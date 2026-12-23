@@ -1,0 +1,584 @@
+import Foundation
+
+/// Category of an uncommitted working-tree or index entry reported by Git.
+public enum GitFileChangeKind: String, Sendable, Equatable, Hashable {
+    case modified
+    case untracked
+    case deleted
+}
+
+/// Single read-only file change entry parsed from `git status --porcelain=v2`.
+public struct GitChangedFile: Sendable, Equatable, Hashable {
+    public let path: String
+    public let originalPath: String?
+    public let kind: GitFileChangeKind
+    public let statusCode: String
+
+    public init(
+        path: String,
+        originalPath: String? = nil,
+        kind: GitFileChangeKind,
+        statusCode: String
+    ) {
+        self.path = path
+        self.originalPath = originalPath
+        self.kind = kind
+        self.statusCode = statusCode
+    }
+}
+
+/// Resolved local Git repository root and `.git` metadata directory (including linked worktrees).
+public struct GitRepositoryLocation: Sendable, Equatable, Hashable {
+    public let repositoryRoot: URL
+    public let gitDirectory: URL
+    public let isWorktree: Bool
+
+    public init(repositoryRoot: URL, gitDirectory: URL, isWorktree: Bool) {
+        self.repositoryRoot = repositoryRoot
+        self.gitDirectory = gitDirectory
+        self.isWorktree = isWorktree
+    }
+}
+
+/// Read-only snapshot of a local Git repository's active branch and uncommitted changes.
+public struct GitRepositoryStatus: Sendable, Equatable, Hashable {
+    public static let defaultMaxFilesPerCategory = 200
+
+    public let repositoryRoot: URL
+    public let branchName: String
+    public let isDetachedHead: Bool
+    public let aheadCount: Int
+    public let behindCount: Int
+    public let modifiedFiles: [GitChangedFile]
+    public let untrackedFiles: [GitChangedFile]
+    public let deletedFiles: [GitChangedFile]
+    public let totalModifiedCount: Int
+    public let totalUntrackedCount: Int
+    public let totalDeletedCount: Int
+    public let isTruncated: Bool
+    public let isFallbackHeadOnly: Bool
+
+    public init(
+        repositoryRoot: URL,
+        branchName: String,
+        isDetachedHead: Bool = false,
+        aheadCount: Int = 0,
+        behindCount: Int = 0,
+        modifiedFiles: [GitChangedFile] = [],
+        untrackedFiles: [GitChangedFile] = [],
+        deletedFiles: [GitChangedFile] = [],
+        totalModifiedCount: Int? = nil,
+        totalUntrackedCount: Int? = nil,
+        totalDeletedCount: Int? = nil,
+        isTruncated: Bool = false,
+        isFallbackHeadOnly: Bool = false
+    ) {
+        self.repositoryRoot = repositoryRoot
+        self.branchName = branchName
+        self.isDetachedHead = isDetachedHead
+        self.aheadCount = max(0, aheadCount)
+        self.behindCount = max(0, behindCount)
+        self.modifiedFiles = modifiedFiles
+        self.untrackedFiles = untrackedFiles
+        self.deletedFiles = deletedFiles
+        self.totalModifiedCount = max(modifiedFiles.count, totalModifiedCount ?? modifiedFiles.count)
+        self.totalUntrackedCount = max(untrackedFiles.count, totalUntrackedCount ?? untrackedFiles.count)
+        self.totalDeletedCount = max(deletedFiles.count, totalDeletedCount ?? deletedFiles.count)
+        self.isTruncated = isTruncated
+        self.isFallbackHeadOnly = isFallbackHeadOnly
+    }
+
+    public var uncommittedCount: Int {
+        totalModifiedCount + totalUntrackedCount + totalDeletedCount
+    }
+
+    public var isDirty: Bool {
+        uncommittedCount > 0
+    }
+
+    public var chipTitle: String {
+        isDirty ? "\(branchName) · \(uncommittedCount)" : branchName
+    }
+}
+
+/// Actor-isolated, strictly read-only Git repository status service with short-lived per-repository caching.
+///
+/// Only local file URLs are inspected. All subprocess calls use `git --no-optional-locks status --porcelain=v2 --branch`
+/// and never mutate the index, working tree, or remotes.
+public actor GitRepositoryStatusService {
+
+    public static let shared = GitRepositoryStatusService()
+
+    private struct CacheEntry: Sendable {
+        let status: GitRepositoryStatus
+        let fetchedAt: Date
+    }
+
+    private let cacheTTL: TimeInterval
+    private let commandTimeout: TimeInterval
+    private let maxFilesPerCategory: Int
+    private let maxStdoutBytes: Int
+    private let gitExecutableOverride: String?
+    private var cache: [String: CacheEntry] = [:]
+
+    public init(
+        cacheTTL: TimeInterval = 5.0,
+        commandTimeout: TimeInterval = 1.5,
+        maxFilesPerCategory: Int = GitRepositoryStatus.defaultMaxFilesPerCategory,
+        maxStdoutBytes: Int = 512 * 1024,
+        gitExecutablePath: String? = nil
+    ) {
+        self.cacheTTL = max(0, cacheTTL)
+        self.commandTimeout = max(0.2, commandTimeout)
+        self.maxFilesPerCategory = max(1, maxFilesPerCategory)
+        self.maxStdoutBytes = max(4096, maxStdoutBytes)
+        self.gitExecutableOverride = gitExecutablePath
+    }
+
+    /// Clears cached status for a specific repository root or all repositories when `nil`.
+    public func invalidate(repositoryRoot: URL? = nil) {
+        if let repositoryRoot {
+            cache.removeValue(forKey: repositoryRoot.standardizedFileURL.path)
+        } else {
+            cache.removeAll()
+        }
+    }
+
+    /// Returns cached status if still fresh for `url`'s enclosing repository, without spawning any process.
+    public func cachedStatus(for url: URL, now: Date = Date()) -> GitRepositoryStatus? {
+        guard let location = Self.discoverRepository(for: url) else { return nil }
+        return validCachedStatus(for: location.repositoryRoot, now: now)
+    }
+
+    /// Resolves read-only Git status for a local file URL, returning `nil` for non-local or non-Git locations.
+    public func status(for url: URL, forceRefresh: Bool = false) async -> GitRepositoryStatus? {
+        guard !Task.isCancelled else { return nil }
+        guard let location = Self.discoverRepository(for: url) else { return nil }
+
+        let now = Date()
+        if !forceRefresh, let cached = validCachedStatus(for: location.repositoryRoot, now: now) {
+            return cached
+        }
+
+        guard !Task.isCancelled else { return nil }
+
+        let fetched: GitRepositoryStatus?
+        if let gitURL = Self.resolveGitExecutableURL(overridePath: gitExecutableOverride) {
+            let result = await AsyncProcessRunner.run(
+                executableURL: gitURL,
+                arguments: ["--no-optional-locks", "status", "--porcelain=v2", "--branch"],
+                environment: [
+                    "GIT_OPTIONAL_LOCKS": "0",
+                    "LC_ALL": "C",
+                ],
+                currentDirectoryURL: location.repositoryRoot,
+                useNullStdin: true,
+                maxStdoutBytes: maxStdoutBytes,
+                timeoutSeconds: commandTimeout
+            )
+
+            if Task.isCancelled || result.cancelled {
+                return nil
+            }
+
+            if result.launchError == nil, !result.timedOut, result.terminationStatus == 0 {
+                let output = String(decoding: result.stdout, as: UTF8.self)
+                fetched = Self.parsePorcelainV2(
+                    output,
+                    repositoryRoot: location.repositoryRoot,
+                    maxFilesPerCategory: maxFilesPerCategory,
+                    outputWasTruncated: result.truncatedStdout
+                )
+            } else {
+                fetched = Self.readHeadFallback(
+                    gitDirectory: location.gitDirectory,
+                    repositoryRoot: location.repositoryRoot
+                )
+            }
+        } else {
+            fetched = Self.readHeadFallback(
+                gitDirectory: location.gitDirectory,
+                repositoryRoot: location.repositoryRoot
+            )
+        }
+
+        guard !Task.isCancelled, let status = fetched else { return nil }
+        storeCachedStatus(status, for: location.repositoryRoot, at: Date())
+        return status
+    }
+
+    private func validCachedStatus(for repositoryRoot: URL, now: Date) -> GitRepositoryStatus? {
+        guard cacheTTL > 0 else { return nil }
+        let key = repositoryRoot.standardizedFileURL.path
+        guard let entry = cache[key] else { return nil }
+        if now.timeIntervalSince(entry.fetchedAt) < cacheTTL {
+            return entry.status
+        }
+        cache.removeValue(forKey: key)
+        return nil
+    }
+
+    private func storeCachedStatus(_ status: GitRepositoryStatus, for repositoryRoot: URL, at timestamp: Date) {
+        guard cacheTTL > 0 else { return }
+        if cache.count >= 64 {
+            cache.removeAll(keepingCapacity: true)
+        }
+        cache[repositoryRoot.standardizedFileURL.path] = CacheEntry(status: status, fetchedAt: timestamp)
+    }
+
+    // MARK: - Pure Discovery, Fallback & Parsing Helpers
+
+    /// Discovers the enclosing local `.git` directory or linked worktree `gitdir:` target.
+    /// Returns `nil` for non-file URLs (cloud, remote, archive) or paths outside a Git repository.
+    public nonisolated static func discoverRepository(for url: URL) -> GitRepositoryLocation? {
+        guard url.isFileURL else { return nil }
+        let fm = FileManager.default
+        let standardized = url.standardizedFileURL
+
+        var isDir: ObjCBool = false
+        guard fm.fileExists(atPath: standardized.path, isDirectory: &isDir) else { return nil }
+        var current = isDir.boolValue ? standardized : standardized.deletingLastPathComponent().standardizedFileURL
+
+        while true {
+            let dotGit = current.appendingPathComponent(".git", isDirectory: false)
+            var dotGitIsDir: ObjCBool = false
+            if fm.fileExists(atPath: dotGit.path, isDirectory: &dotGitIsDir) {
+                if dotGitIsDir.boolValue {
+                    return GitRepositoryLocation(
+                        repositoryRoot: current.standardizedFileURL,
+                        gitDirectory: dotGit.standardizedFileURL,
+                        isWorktree: false
+                    )
+                }
+                if let resolvedGitDir = resolveGitDirPointerFile(at: dotGit, relativeTo: current, fileManager: fm) {
+                    return GitRepositoryLocation(
+                        repositoryRoot: current.standardizedFileURL,
+                        gitDirectory: resolvedGitDir,
+                        isWorktree: true
+                    )
+                }
+            }
+
+            let currentPath = current.path
+            if currentPath == "/" || currentPath.isEmpty {
+                return nil
+            }
+            let parent = current.deletingLastPathComponent().standardizedFileURL
+            if parent.path == currentPath || parent.path.isEmpty {
+                return nil
+            }
+            current = parent
+        }
+    }
+
+    /// Reads `.git/HEAD` directly when the `git` CLI is unavailable or times out.
+    public nonisolated static func readHeadFallback(
+        gitDirectory: URL,
+        repositoryRoot: URL
+    ) -> GitRepositoryStatus? {
+        let headURL = gitDirectory.appendingPathComponent("HEAD", isDirectory: false)
+        guard let rawContent = try? String(contentsOf: headURL, encoding: .utf8) else {
+            return nil
+        }
+        let trimmed = rawContent.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return nil }
+
+        if trimmed.hasPrefix("ref:") {
+            let refPart = trimmed.dropFirst("ref:".count).trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !refPart.isEmpty else { return nil }
+            let branch: String
+            if refPart.hasPrefix("refs/heads/") {
+                branch = String(refPart.dropFirst("refs/heads/".count))
+            } else if refPart.hasPrefix("refs/tags/") {
+                branch = String(refPart.dropFirst("refs/tags/".count))
+            } else {
+                branch = refPart
+            }
+            guard !branch.isEmpty else { return nil }
+            return GitRepositoryStatus(
+                repositoryRoot: repositoryRoot.standardizedFileURL,
+                branchName: branch,
+                isDetachedHead: false,
+                isFallbackHeadOnly: true
+            )
+        }
+
+        let shortSHA = String(trimmed.prefix(7))
+        return GitRepositoryStatus(
+            repositoryRoot: repositoryRoot.standardizedFileURL,
+            branchName: shortSHA,
+            isDetachedHead: true,
+            isFallbackHeadOnly: true
+        )
+    }
+
+    /// Parses read-only `git status --porcelain=v2 --branch` output into a capped `GitRepositoryStatus`.
+    public nonisolated static func parsePorcelainV2(
+        _ output: String,
+        repositoryRoot: URL,
+        maxFilesPerCategory: Int = GitRepositoryStatus.defaultMaxFilesPerCategory,
+        outputWasTruncated: Bool = false
+    ) -> GitRepositoryStatus {
+        let limit = max(1, maxFilesPerCategory)
+        var branchHead: String?
+        var branchOID: String?
+        var aheadCount = 0
+        var behindCount = 0
+
+        var modifiedFiles: [GitChangedFile] = []
+        var untrackedFiles: [GitChangedFile] = []
+        var deletedFiles: [GitChangedFile] = []
+        var totalModifiedCount = 0
+        var totalUntrackedCount = 0
+        var totalDeletedCount = 0
+        var isTruncated = outputWasTruncated
+
+        for rawLine in output.split(separator: "\n", omittingEmptySubsequences: true) {
+            let line = rawLine.hasSuffix("\r") ? rawLine.dropLast() : rawLine
+            guard !line.isEmpty else { continue }
+
+            if line.hasPrefix("# branch.head ") {
+                branchHead = String(line.dropFirst("# branch.head ".count))
+            } else if line.hasPrefix("# branch.oid ") {
+                branchOID = String(line.dropFirst("# branch.oid ".count))
+            } else if line.hasPrefix("# branch.ab ") {
+                let abText = line.dropFirst("# branch.ab ".count)
+                for token in abText.split(separator: " ") {
+                    if token.hasPrefix("+"), let value = Int(token.dropFirst()) {
+                        aheadCount = max(0, value)
+                    } else if token.hasPrefix("-"), let value = Int(token.dropFirst()) {
+                        behindCount = max(0, value)
+                    }
+                }
+            } else if line.hasPrefix("1 ") {
+                let parts = line.split(separator: " ", maxSplits: 8, omittingEmptySubsequences: false)
+                guard parts.count == 9 else { continue }
+                let xy = String(parts[1])
+                let path = unquoteGitPath(String(parts[8]))
+                let kind = classifyPorcelainXY(xy)
+                let code = compactStatusCode(from: xy)
+                appendEntry(
+                    GitChangedFile(path: path, kind: kind, statusCode: code),
+                    limit: limit,
+                    modified: &modifiedFiles,
+                    untracked: &untrackedFiles,
+                    deleted: &deletedFiles,
+                    totalModified: &totalModifiedCount,
+                    totalUntracked: &totalUntrackedCount,
+                    totalDeleted: &totalDeletedCount,
+                    isTruncated: &isTruncated
+                )
+            } else if line.hasPrefix("2 ") {
+                let parts = line.split(separator: " ", maxSplits: 9, omittingEmptySubsequences: false)
+                guard parts.count == 10 else { continue }
+                let xy = String(parts[1])
+                let pathPayload = String(parts[9])
+                let pathPieces = pathPayload.split(separator: "\t", maxSplits: 1, omittingEmptySubsequences: false)
+                let currentPath = unquoteGitPath(String(pathPieces[0]))
+                let originalPath = pathPieces.count > 1 ? unquoteGitPath(String(pathPieces[1])) : nil
+                let code = compactStatusCode(from: xy)
+                appendEntry(
+                    GitChangedFile(path: currentPath, originalPath: originalPath, kind: .modified, statusCode: code),
+                    limit: limit,
+                    modified: &modifiedFiles,
+                    untracked: &untrackedFiles,
+                    deleted: &deletedFiles,
+                    totalModified: &totalModifiedCount,
+                    totalUntracked: &totalUntrackedCount,
+                    totalDeleted: &totalDeletedCount,
+                    isTruncated: &isTruncated
+                )
+            } else if line.hasPrefix("u ") {
+                let parts = line.split(separator: " ", maxSplits: 10, omittingEmptySubsequences: false)
+                guard parts.count == 11 else { continue }
+                let xy = String(parts[1])
+                let path = unquoteGitPath(String(parts[10]))
+                appendEntry(
+                    GitChangedFile(path: path, kind: .modified, statusCode: xy.isEmpty ? "U" : xy),
+                    limit: limit,
+                    modified: &modifiedFiles,
+                    untracked: &untrackedFiles,
+                    deleted: &deletedFiles,
+                    totalModified: &totalModifiedCount,
+                    totalUntracked: &totalUntrackedCount,
+                    totalDeleted: &totalDeletedCount,
+                    isTruncated: &isTruncated
+                )
+            } else if line.hasPrefix("? ") {
+                let path = unquoteGitPath(String(line.dropFirst(2)))
+                appendEntry(
+                    GitChangedFile(path: path, kind: .untracked, statusCode: "?"),
+                    limit: limit,
+                    modified: &modifiedFiles,
+                    untracked: &untrackedFiles,
+                    deleted: &deletedFiles,
+                    totalModified: &totalModifiedCount,
+                    totalUntracked: &totalUntrackedCount,
+                    totalDeleted: &totalDeletedCount,
+                    isTruncated: &isTruncated
+                )
+            }
+        }
+
+        let isDetached: Bool
+        let resolvedBranch: String
+        if let branchHead, branchHead != "(detached)", !branchHead.isEmpty {
+            isDetached = false
+            resolvedBranch = branchHead
+        } else {
+            isDetached = true
+            if let branchOID, branchOID != "(initial)", !branchOID.isEmpty {
+                resolvedBranch = String(branchOID.prefix(7))
+            } else {
+                resolvedBranch = "HEAD"
+            }
+        }
+
+        return GitRepositoryStatus(
+            repositoryRoot: repositoryRoot.standardizedFileURL,
+            branchName: resolvedBranch,
+            isDetachedHead: isDetached,
+            aheadCount: aheadCount,
+            behindCount: behindCount,
+            modifiedFiles: modifiedFiles,
+            untrackedFiles: untrackedFiles,
+            deletedFiles: deletedFiles,
+            totalModifiedCount: totalModifiedCount,
+            totalUntrackedCount: totalUntrackedCount,
+            totalDeletedCount: totalDeletedCount,
+            isTruncated: isTruncated,
+            isFallbackHeadOnly: false
+        )
+    }
+
+    private nonisolated static func resolveGitExecutableURL(overridePath: String?) -> URL? {
+        let fm = FileManager.default
+        if let overridePath {
+            let trimmed = overridePath.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !trimmed.isEmpty, fm.isExecutableFile(atPath: trimmed) else { return nil }
+            return URL(fileURLWithPath: trimmed)
+        }
+        let candidates = [
+            "/usr/bin/git",
+            "/opt/homebrew/bin/git",
+            "/usr/local/bin/git",
+        ]
+        for path in candidates where fm.isExecutableFile(atPath: path) {
+            return URL(fileURLWithPath: path)
+        }
+        return nil
+    }
+
+    private nonisolated static func resolveGitDirPointerFile(
+        at dotGitFile: URL,
+        relativeTo repositoryRoot: URL,
+        fileManager: FileManager
+    ) -> URL? {
+        guard let content = try? String(contentsOf: dotGitFile, encoding: .utf8) else {
+            return nil
+        }
+        for line in content.split(whereSeparator: \.isNewline) {
+            let trimmed = line.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard trimmed.lowercased().hasPrefix("gitdir:") else { continue }
+            let rawPath = trimmed.dropFirst("gitdir:".count).trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !rawPath.isEmpty else { return nil }
+            let candidateURL: URL
+            if rawPath.hasPrefix("/") {
+                candidateURL = URL(fileURLWithPath: rawPath).standardizedFileURL
+            } else {
+                candidateURL = URL(fileURLWithPath: rawPath, relativeTo: repositoryRoot).standardizedFileURL
+            }
+            var isDir: ObjCBool = false
+            if fileManager.fileExists(atPath: candidateURL.path, isDirectory: &isDir), isDir.boolValue {
+                return candidateURL
+            }
+            return nil
+        }
+        return nil
+    }
+
+    private nonisolated static func classifyPorcelainXY(_ xy: String) -> GitFileChangeKind {
+        let chars = Array(xy)
+        let staged = chars.first ?? "."
+        let unstaged = chars.count > 1 ? chars[1] : "."
+        if staged == "D" || unstaged == "D" {
+            return .deleted
+        }
+        return .modified
+    }
+
+    private nonisolated static func compactStatusCode(from xy: String) -> String {
+        let filtered = xy.filter { $0 != "." }
+        return filtered.isEmpty ? "M" : String(filtered)
+    }
+
+    private nonisolated static func appendEntry(
+        _ entry: GitChangedFile,
+        limit: Int,
+        modified: inout [GitChangedFile],
+        untracked: inout [GitChangedFile],
+        deleted: inout [GitChangedFile],
+        totalModified: inout Int,
+        totalUntracked: inout Int,
+        totalDeleted: inout Int,
+        isTruncated: inout Bool
+    ) {
+        switch entry.kind {
+        case .modified:
+            totalModified += 1
+            if modified.count < limit {
+                modified.append(entry)
+            } else {
+                isTruncated = true
+            }
+        case .untracked:
+            totalUntracked += 1
+            if untracked.count < limit {
+                untracked.append(entry)
+            } else {
+                isTruncated = true
+            }
+        case .deleted:
+            totalDeleted += 1
+            if deleted.count < limit {
+                deleted.append(entry)
+            } else {
+                isTruncated = true
+            }
+        }
+    }
+
+    private nonisolated static func unquoteGitPath(_ raw: String) -> String {
+        guard raw.count >= 2, raw.first == "\"", raw.last == "\"" else {
+            return raw
+        }
+        let inner = raw.dropFirst().dropLast()
+        var result = ""
+        result.reserveCapacity(inner.count)
+        var index = inner.startIndex
+        while index < inner.endIndex {
+            let ch = inner[index]
+            if ch == "\\", inner.index(after: index) < inner.endIndex {
+                let nextIndex = inner.index(after: index)
+                let escaped = inner[nextIndex]
+                switch escaped {
+                case "n":
+                    result.append("\n")
+                case "t":
+                    result.append("\t")
+                case "\\":
+                    result.append("\\")
+                case "\"":
+                    result.append("\"")
+                default:
+                    result.append(escaped)
+                }
+                index = inner.index(after: nextIndex)
+            } else {
+                result.append(ch)
+                index = inner.index(after: index)
+            }
+        }
+        return result
+    }
+}

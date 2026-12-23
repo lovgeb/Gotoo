@@ -87,6 +87,8 @@ public final class PluginWebViewHost: NSView, WKNavigationDelegate {
     public let webView: WKWebView
     public let bridgeHandler: PluginBridgeHandler
     public var onDirtyStateChanged: ((PluginDirtyState) -> Void)?
+    public var onReloadRequested: (() -> Void)?
+    public private(set) var loadState: PluginHostLoadState = .ready
 
     public var dirtyState: PluginDirtyState { bridgeHandler.dirtyState }
     public var hasUnsavedBoundFileEdits: Bool { bridgeHandler.dirtyState.isDirty }
@@ -94,8 +96,8 @@ public final class PluginWebViewHost: NSView, WKNavigationDelegate {
     private let schemeHandler: PluginSchemeHandler
     private let userContentController: WKUserContentController
     private let panelCard = FramedPanelCardView(frame: .zero)
+    private let stateOverlayView: PluginHostStateOverlayView
 
-    private var currentTheme: ResolvedTheme
     private var currentSettings: UserSettings
     private var currentLocale: String
     private var isPanelVisible: Bool = true
@@ -103,11 +105,17 @@ public final class PluginWebViewHost: NSView, WKNavigationDelegate {
     private var needsSelectionSyncOnReveal: Bool = false
     private var pendingOpenedFilePayload: [String: Any]?
     private var crashReloadTimestamps: [Date] = []
+    private var pendingLoadingOverlayTask: Task<Void, Never>?
+    private var loadGeneration: UInt64 = 0
 
     internal var onDispatchedShortcutForTesting: ((PluginShortcutPayload) -> Void)?
     internal var hasPendingOpenedFileForTesting: Bool { pendingOpenedFilePayload != nil }
     internal var isPanelVisibleForTesting: Bool { isPanelVisible }
     internal var needsSelectionSyncOnRevealForTesting: Bool { needsSelectionSyncOnReveal }
+    internal var stateOverlayViewForTesting: PluginHostStateOverlayView { stateOverlayView }
+    internal var crashReloadTimestampCountForTesting: Int { crashReloadTimestamps.count }
+    internal var loadingOverlayDelayNanosecondsForTesting: UInt64 = 150_000_000
+    internal var currentDateProviderForTesting: () -> Date = Date.init
     internal var selectionPayloadBuilderForTesting: ((URL?, [FileEntry]) -> [String: Any])?
     internal var onSelectionJavaScriptDispatchedForTesting: ((String) -> Void)?
     internal var flushDirtyOverrideForTesting: (() async -> Void)?
@@ -115,6 +123,10 @@ public final class PluginWebViewHost: NSView, WKNavigationDelegate {
     internal var discardDirtyOverrideForTesting: (() async -> Void)?
 
     internal func markInitialLoadFinishedForTesting() {
+        cancelPendingLoadingOverlayTask()
+        loadGeneration &+= 1
+        loadState = .ready
+        stateOverlayView.update(state: .ready)
         hasFinishedInitialLoad = true
         if isPanelVisible {
             flushPendingWorkspaceSelectionIfNeeded()
@@ -143,7 +155,6 @@ public final class PluginWebViewHost: NSView, WKNavigationDelegate {
             )
 
         self.plugin = plugin
-        self.currentTheme = resolvedTheme
         self.currentSettings = resolvedSettings
         self.currentLocale = resolvedLocale
         self.schemeHandler = PluginSchemeHandler(plugin: plugin, pluginSystemSettings: resolvedSettings.pluginSystem)
@@ -177,10 +188,18 @@ public final class PluginWebViewHost: NSView, WKNavigationDelegate {
         config.setURLSchemeHandler(schemeHandler, forURLScheme: PluginSchemeHandler.scheme)
 
         self.webView = WKWebView(frame: .zero, configuration: config)
+        self.stateOverlayView = PluginHostStateOverlayView(
+            theme: resolvedTheme,
+            locale: resolvedLocale,
+            frame: .zero
+        )
         super.init(frame: frame)
 
         bridgeHandler.onDirtyStateChanged = { [weak self] nextState in
             self?.onDirtyStateChanged?(nextState)
+        }
+        stateOverlayView.onReload = { [weak self] in
+            self?.handleReloadAction()
         }
 
         setupLayoutAndWebView()
@@ -204,6 +223,9 @@ public final class PluginWebViewHost: NSView, WKNavigationDelegate {
         webView.translatesAutoresizingMaskIntoConstraints = false
         panelCard.contentContainer.addSubview(webView)
 
+        stateOverlayView.translatesAutoresizingMaskIntoConstraints = false
+        panelCard.contentContainer.addSubview(stateOverlayView)
+
         NSLayoutConstraint.activate([
             panelCard.topAnchor.constraint(equalTo: topAnchor, constant: 2),
             panelCard.leadingAnchor.constraint(equalTo: leadingAnchor),
@@ -214,11 +236,17 @@ public final class PluginWebViewHost: NSView, WKNavigationDelegate {
             webView.leadingAnchor.constraint(equalTo: panelCard.contentContainer.leadingAnchor),
             webView.trailingAnchor.constraint(equalTo: panelCard.contentContainer.trailingAnchor),
             webView.bottomAnchor.constraint(equalTo: panelCard.contentContainer.bottomAnchor),
+
+            stateOverlayView.topAnchor.constraint(equalTo: panelCard.contentContainer.topAnchor),
+            stateOverlayView.leadingAnchor.constraint(equalTo: panelCard.contentContainer.leadingAnchor),
+            stateOverlayView.trailingAnchor.constraint(equalTo: panelCard.contentContainer.trailingAnchor),
+            stateOverlayView.bottomAnchor.constraint(equalTo: panelCard.contentContainer.bottomAnchor),
         ])
     }
 
     /// 显式释放桥接订阅，便于卸载或停用插件时及时回收 `WKWebView`。
     public func teardown() {
+        cancelPendingLoadingOverlayTask()
         webView.stopLoading()
         webView.navigationDelegate = nil
         userContentController.removeScriptMessageHandler(forName: PluginBridgeHandler.channelName, contentWorld: .page)
@@ -226,18 +254,65 @@ public final class PluginWebViewHost: NSView, WKNavigationDelegate {
     }
 
     public func focusWebView() {
+        if stateOverlayView.focusPrimaryAction() {
+            return
+        }
         window?.makeFirstResponder(webView)
     }
 
     public func loadPluginEntry() {
-        guard let url = PluginSchemeHandler.entryURL(for: plugin) else { return }
+        loadPluginEntry(isCrashRecovery: false)
+    }
+
+    private func loadPluginEntry(isCrashRecovery: Bool) {
+        cancelPendingLoadingOverlayTask()
+        loadGeneration &+= 1
+        let generation = loadGeneration
         hasFinishedInitialLoad = false
+
+        guard let url = PluginSchemeHandler.entryURL(for: plugin) else {
+            loadState = .loadFailed(reason: .missingEntryURL)
+            stateOverlayView.update(state: loadState)
+            return
+        }
+
+        let nextState: PluginHostLoadState = .loading(isCrashRecovery: isCrashRecovery)
+        loadState = nextState
+        // Hide any previous error/crash card immediately; defer showing the loading card to avoid flicker on fast local loads.
+        stateOverlayView.update(state: .ready)
+
+        let delay = loadingOverlayDelayNanosecondsForTesting
+        if delay == 0 {
+            stateOverlayView.update(state: nextState)
+        } else {
+            pendingLoadingOverlayTask = Task { @MainActor [weak self] in
+                try? await Task.sleep(for: .nanoseconds(delay))
+                guard !Task.isCancelled, let self else { return }
+                guard self.loadGeneration == generation, case .loading = self.loadState else { return }
+                self.stateOverlayView.update(state: self.loadState)
+            }
+        }
+
         webView.load(URLRequest(url: url, cachePolicy: .reloadIgnoringLocalCacheData))
     }
 
     public func reload() {
+        crashReloadTimestamps.removeAll()
         refreshBootstrapUserScript()
         loadPluginEntry()
+    }
+
+    private func handleReloadAction() {
+        if let onReloadRequested {
+            onReloadRequested()
+        } else {
+            reload()
+        }
+    }
+
+    private func cancelPendingLoadingOverlayTask() {
+        pendingLoadingOverlayTask?.cancel()
+        pendingLoadingOverlayTask = nil
     }
 
     /// 请求插件在有界超时内将未保存草稿立即刷盘到 `bridge.storage`，避免无响应 WebContent 阻塞关闭/退出。
@@ -330,7 +405,7 @@ public final class PluginWebViewHost: NSView, WKNavigationDelegate {
             let oneShot = OneShotContinuation(continuation)
             let timeoutTask = Task { @MainActor in
                 let clampedSeconds = max(0.05, timeoutSeconds)
-                try? await Task.sleep(nanoseconds: UInt64(clampedSeconds * 1_000_000_000))
+                try? await Task.sleep(for: .seconds(clampedSeconds))
                 oneShot.resume(returning: .timedOut)
             }
 
@@ -372,12 +447,12 @@ public final class PluginWebViewHost: NSView, WKNavigationDelegate {
     }
 
     public func applyTheme(_ theme: ResolvedTheme, settings: UserSettings) {
-        currentTheme = theme
         currentSettings = settings
         bridgeHandler.updateTheme(theme, settings: settings)
 
         layer?.backgroundColor = NSColor.clear.cgColor
         panelCard.applyTheme(theme, style: .dockedHairline, surfaceColor: theme.surfaceBackground)
+        stateOverlayView.applyTheme(theme)
 
         refreshBootstrapUserScript()
         if hasFinishedInitialLoad, bridgeHandler.hasEffectivePermission(.themeRead) {
@@ -389,6 +464,7 @@ public final class PluginWebViewHost: NSView, WKNavigationDelegate {
         let normalized = GotooL10n.normalizeLocaleIdentifier(locale)
         currentLocale = normalized
         bridgeHandler.updateLocale(normalized)
+        stateOverlayView.applyLocale(normalized)
         refreshBootstrapUserScript()
         if hasFinishedInitialLoad {
             pushLocaleToWebView()
@@ -614,6 +690,10 @@ public final class PluginWebViewHost: NSView, WKNavigationDelegate {
     }
 
     public func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
+        cancelPendingLoadingOverlayTask()
+        loadGeneration &+= 1
+        loadState = .ready
+        stateOverlayView.update(state: .ready)
         hasFinishedInitialLoad = true
         pushLocaleToWebView()
         if bridgeHandler.hasEffectivePermission(.themeRead) {
@@ -637,10 +717,87 @@ public final class PluginWebViewHost: NSView, WKNavigationDelegate {
         }
     }
 
+    public func webView(
+        _ webView: WKWebView,
+        didFailProvisionalNavigation navigation: WKNavigation!,
+        withError error: Error
+    ) {
+        handleNavigationFailure(error)
+    }
+
+    public func webView(
+        _ webView: WKWebView,
+        didFail navigation: WKNavigation!,
+        withError error: Error
+    ) {
+        handleNavigationFailure(error)
+    }
+
+    private func handleNavigationFailure(_ error: Error) {
+        guard !Self.shouldIgnoreNavigationError(error) else { return }
+        cancelPendingLoadingOverlayTask()
+        loadGeneration &+= 1
+        hasFinishedInitialLoad = false
+        DiagnosticsService.logPluginDebug(
+            "Navigation failed for plugin \(plugin.id): \(error.localizedDescription)",
+            settings: currentSettings.pluginSystem
+        )
+        let reason = Self.failureReason(for: error)
+        loadState = .loadFailed(reason: reason)
+        stateOverlayView.update(state: loadState)
+    }
+
+    internal static func shouldIgnoreNavigationError(_ error: Error) -> Bool {
+        let nsError = error as NSError
+        if nsError.domain == NSURLErrorDomain && nsError.code == NSURLErrorCancelled {
+            return true
+        }
+        // WebKit frame load interrupted by policy change (e.g. blocked external navigation)
+        if nsError.domain == "WebKitErrorDomain" && nsError.code == 102 {
+            return true
+        }
+        return false
+    }
+
+    internal static func failureReason(for error: Error) -> PluginHostLoadFailureReason {
+        let nsError = error as NSError
+        if nsError.domain == PluginSchemeHandler.errorDomain {
+            let sanitized = sanitizedSchemeErrorMessage(nsError.localizedDescription)
+            return .schemeResourceFailure(localizedDetail: sanitized)
+        }
+        return .navigationFailed
+    }
+
+    internal static func sanitizedSchemeErrorMessage(_ raw: String) -> String? {
+        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return nil }
+        let forbiddenTokens = [
+            "/Users/",
+            "/var/",
+            "/private/",
+            "/tmp/",
+            "/Applications/",
+            "/Library/",
+            "/System/",
+            "file://",
+            "ErrorDomain",
+            "Code=",
+        ]
+        for token in forbiddenTokens where trimmed.contains(token) {
+            return nil
+        }
+        return trimmed
+    }
+
     public func webViewWebContentProcessDidTerminate(_ webView: WKWebView) {
-        let now = Date()
+        let now = currentDateProviderForTesting()
         crashReloadTimestamps = crashReloadTimestamps.filter { now.timeIntervalSince($0) < 10.0 }
         guard crashReloadTimestamps.count < 2 else {
+            cancelPendingLoadingOverlayTask()
+            loadGeneration &+= 1
+            hasFinishedInitialLoad = false
+            loadState = .crashedRepeatedly
+            stateOverlayView.update(state: .crashedRepeatedly)
             DiagnosticsService.logPluginDebug(
                 "WebContent process terminated repeatedly for plugin \(plugin.id); suppressing auto-reload.",
                 settings: currentSettings.pluginSystem
@@ -672,6 +829,6 @@ public final class PluginWebViewHost: NSView, WKNavigationDelegate {
                 }
             }
         }
-        loadPluginEntry()
+        loadPluginEntry(isCrashRecovery: true)
     }
 }

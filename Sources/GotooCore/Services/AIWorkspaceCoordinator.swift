@@ -90,7 +90,6 @@ public final class AIWorkspaceCoordinator {
     }
 
     public var activeInboxWatcherCount: Int { inboxWatchersByPath.count }
-    public var onIndexActivityChanged: ((Bool) -> Void)?
     public var onInboxUpdated: ((Int) -> Void)?
     public var onAutoExecutionCompleted: ((AutoExecutionSummary) -> Void)?
     public var onStorageHealthChanged: ((StorageHealth) -> Void)?
@@ -112,7 +111,6 @@ public final class AIWorkspaceCoordinator {
     }
 
     private func notifyIndexActivityChanged(_ active: Bool) {
-        onIndexActivityChanged?(active)
         for observer in indexActivityObservers.values {
             observer(active)
         }
@@ -306,7 +304,9 @@ public final class AIWorkspaceCoordinator {
             let fallbackPerm: AIPathPermission = (settings.privacyMode == .hybridOptIn) ? .allowCloud : .localOnly
             resolution = PrivacyGuard.AIPathPermissionResolution(permission: fallbackPerm, matchedRulePath: nil, isFromPathRule: false)
         }
-        let permBadge = permissionSummaryText(for: resolution)
+        let permBadge = AIPathPermissionFormatter.summaryText(
+            for: AIPathPermissionFormatter.resolve(for: directory, resolution: resolution, settings: settings)
+        )
         let trimmedKey = (cloudAPIKey ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
         let hasCloudCandidate =
             (resolution.permission == .allowCloud) && !trimmedKey.isEmpty && !settings.cloudBaseURL.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
@@ -344,7 +344,9 @@ public final class AIWorkspaceCoordinator {
             let fallbackPerm: AIPathPermission = (settings.privacyMode == .hybridOptIn) ? .allowCloud : .localOnly
             resolution = PrivacyGuard.AIPathPermissionResolution(permission: fallbackPerm, matchedRulePath: nil, isFromPathRule: false)
         }
-        let permBadge = Self.permissionSummaryText(for: resolution)
+        let permBadge = AIPathPermissionFormatter.summaryText(
+            for: AIPathPermissionFormatter.resolve(for: directory, resolution: resolution, settings: settings)
+        )
 
         let appleAvail = await AppleFoundationProvider().availability()
         let hasApple = appleAvail.isAvailable
@@ -410,15 +412,6 @@ public final class AIWorkspaceCoordinator {
             permissionBadgeText: permBadge,
             bannerMessage: bannerMessage
         )
-    }
-
-    private static func permissionSummaryText(for resolution: PrivacyGuard.AIPathPermissionResolution) -> String {
-        let base = resolution.permission == .allowCloud ? "当前路径允许云端 AI" : "当前路径仅限本地 AI"
-        if resolution.isFromPathRule, let rulePath = resolution.matchedRulePath {
-            let shortPath = (rulePath as NSString).abbreviatingWithTildeInPath
-            return "\(base)（规则：\(shortPath)）"
-        }
-        return base
     }
 
     public func probeEngineStatus(settings: AISettings, cloudAPIKey: String?) async -> String {

@@ -194,6 +194,16 @@ public enum SemanticEmbedder {
             }
         }
 
+        // 1b. 保留含下划线的复合标识符（如 unique_token_0 / doc_0），避免拆词后丢失单字符数字或字母后缀
+        let identifierSplitChars = splitChars.subtracting(CharacterSet(charactersIn: "_"))
+        let underscoreSet = CharacterSet(charactersIn: "_")
+        for segment in text.components(separatedBy: identifierSplitChars) where segment.contains("_") {
+            let trimmed = segment.trimmingCharacters(in: underscoreSet)
+            if trimmed.count >= 3 && trimmed.contains("_") {
+                result.append((trimmed.lowercased(), 1.4))
+            }
+        }
+
         // 2. CJK 连续字符段内单字 + 2-gram 滑窗（绝不跨越空格、标点或英文字符边界）
         var currentRun: [String] = []
         func flushRun() {

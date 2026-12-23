@@ -1,0 +1,84 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title data-i18n="app.title">AI Agents</title>
+  <link rel="stylesheet" href="style.css" />
+</head>
+<body>
+  <div id="app" class="app-shell">
+    <header class="agent-toolbar" role="toolbar" data-i18n-aria-label="toolbar.ariaLabel" aria-label="AI Agents toolbar">
+      <div id="workspace-pill" class="workspace-pill" title="">
+        <svg class="icon-svg" viewBox="0 0 16 16" aria-hidden="true">
+          <path d="M2.2 4.4A1.2 1.2 0 0 1 3.4 3.2h3l1.3 1.4h4.9a1.2 1.2 0 0 1 1.2 1.2v6a1.2 1.2 0 0 1-1.2 1.2H3.4a1.2 1.2 0 0 1-1.2-1.2z" fill="none" stroke="currentColor" stroke-width="1.3" stroke-linejoin="round" />
+        </svg>
+        <span id="workspace-name" class="workspace-name btn-label" data-i18n="workspace.none">No folder</span>
+      </div>
+
+      <div class="toolbar-actions">
+        <button
+          id="copy-setup-btn"
+          type="button"
+          class="tool-btn"
+          data-i18n-title="action.copySetup.title"
+          data-i18n-aria-label="action.copySetup.ariaLabel"
+          title="Copy detected agent configs to another folder…"
+          aria-label="Copy detected agent configs to another folder"
+        >
+          <svg class="icon-svg" viewBox="0 0 16 16" aria-hidden="true">
+            <path d="M6 3.5h5.5a1.5 1.5 0 0 1 1.5 1.5v5.5M4.5 6H9a1.5 1.5 0 0 1 1.5 1.5V12A1.5 1.5 0 0 1 9 13.5H4.5A1.5 1.5 0 0 1 3 12V7.5A1.5 1.5 0 0 1 4.5 6z" fill="none" stroke="currentColor" stroke-width="1.3" stroke-linecap="round" stroke-linejoin="round" />
+          </svg>
+          <span class="btn-label" data-i18n="action.copySetup.label">Copy Setup</span>
+        </button>
+
+        <button
+          id="refresh-btn"
+          type="button"
+          class="tool-btn"
+          data-i18n-title="action.refresh.title"
+          data-i18n-aria-label="action.refresh.ariaLabel"
+          title="Refresh localhost servers, MCP cards, and agent configs"
+          aria-label="Refresh AI Agents panel"
+        >
+          <svg class="icon-svg" viewBox="0 0 16 16" aria-hidden="true">
+            <path d="M13 8a5 5 0 1 1-1.35-3.42M13 3.2v2.6h-2.6" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round" />
+          </svg>
+          <span class="btn-label" data-i18n="action.refresh.label">Refresh</span>
+        </button>
+      </div>
+    </header>
+
+    <main id="content-scroll" class="content-scroll">
+      <section class="panel-section" aria-labelledby="localhost-heading">
+        <div class="section-header">
+          <h2 id="localhost-heading" class="section-title" data-i18n="section.localhost">Localhost Servers</h2>
+          <span id="localhost-count" class="count-pill">0</span>
+        </div>
+        <div id="localhost-list" class="card-stack" role="list"></div>
+      </section>
+
+      <section class="panel-section" aria-labelledby="mcp-heading">
+        <div class="section-header">
+          <h2 id="mcp-heading" class="section-title" data-i18n="section.mcp">MCP Servers</h2>
+          <span id="mcp-count" class="count-pill">0</span>
+        </div>
+        <div id="mcp-list" class="card-stack" role="list"></div>
+      </section>
+
+      <section class="panel-section" aria-labelledby="configs-heading">
+        <div class="section-header">
+          <h2 id="configs-heading" class="section-title" data-i18n="section.configs">Project Agent Configs</h2>
+          <span id="configs-count" class="count-pill">0</span>
+        </div>
+        <div id="configs-list" class="card-stack" role="list"></div>
+      </section>
+    </main>
+
+    <div id="toast" class="toast" role="status" aria-live="polite" hidden></div>
+  </div>
+
+  <script src="i18n.js"></script>
+  <script src="app.js"></script>
+</body>
+</html>
