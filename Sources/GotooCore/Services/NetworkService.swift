@@ -113,10 +113,6 @@ public enum NetworkService {
         WebDAVSessionPool.shared.invalidateProxySessions()
     }
 
-    public static func invalidateAllWebDAVSessions() {
-        WebDAVSessionPool.shared.invalidateAll()
-    }
-
     internal static func performWebDAVDataRequest(
         _ request: URLRequest,
         config: ServerConnectionConfig,
@@ -468,8 +464,13 @@ public enum NetworkService {
         }
 
         let concurrencyLimit = max(1, min(maxConcurrency, items.count))
-        let aggregator = WebDAVBatchProgressAggregator(itemSizes: items.map(\.byteSize), onProgress: onProgress)
-        let activeTasks = ActiveURLSessionTaskRegistry()
+        let aggregator = BatchTransferProgressAggregator(itemSizes: items.map(\.byteSize), onProgress: onProgress)
+        let activeTasks = ActiveTransferRegistry<Int, URLSessionTask>(
+            retainOnPause: true,
+            onCancel: { $0.cancel() },
+            onPause: { $0.suspend() },
+            onResume: { $0.resume() }
+        )
 
         if let taskItem {
             activeTasks.bind(to: taskItem)
@@ -482,7 +483,7 @@ public enum NetworkService {
             func waitWhilePaused() async -> Bool {
                 guard let taskItem else { return !Task.isCancelled }
                 while taskItem.isPaused && !taskItem.isCancelled && !Task.isCancelled {
-                    try? await Task.sleep(nanoseconds: 50_000_000)
+                    try? await Task.sleep(for: .milliseconds(50))
                 }
                 return !taskItem.isCancelled && !Task.isCancelled
             }
@@ -503,11 +504,11 @@ public enum NetworkService {
                         },
                         onTaskCreated: { urlTask in
                             taskIDBox.set(urlTask.taskIdentifier)
-                            activeTasks.register(urlTask)
+                            activeTasks.register(urlTask, key: urlTask.taskIdentifier)
                         }
                     )
                     if let id = taskIDBox.value {
-                        activeTasks.unregister(taskIdentifier: id)
+                        activeTasks.unregister(key: id)
                     }
                     if case .success = res {
                         aggregator.markCompleted(index: idx)
@@ -710,7 +711,7 @@ public enum NetworkService {
     }
 
     public static func validatedSFTPPath(_ path: String) -> Result<String, FileOpError> {
-        if path.contains("\n") || path.contains("\r") || path.contains("\0") {
+        if path.unicodeScalars.contains(where: { $0.value < 0x20 || $0.value == 0x7F }) {
             return .failure(FileOpError(message: "SFTP 路径包含非法控制字符或换行符"))
         }
         if path.hasPrefix("-") {
@@ -720,6 +721,41 @@ public enum NetworkService {
             return .failure(FileOpError(message: "SFTP 路径不允许 '..' 上级穿越段"))
         }
         return .success(escapeSFTPPath(path))
+    }
+
+    public static func validatedSFTPSymlinkTarget(_ target: String) -> Result<String, FileOpError> {
+        let trimmed = target.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else {
+            return .failure(
+                FileOpError(message: GotooL10n.text("sftp.error.emptySymlinkTarget", defaultValue: "Symlink target path cannot be empty"))
+            )
+        }
+        if target.unicodeScalars.contains(where: { $0.value < 0x20 || $0.value == 0x7F }) {
+            return .failure(
+                FileOpError(
+                    message: GotooL10n.text(
+                        "sftp.error.invalidControlChars",
+                        defaultValue: "Remote path contains illegal control characters or newlines"
+                    )
+                )
+            )
+        }
+        if trimmed.hasPrefix("-") {
+            return .failure(
+                FileOpError(message: GotooL10n.text("sftp.error.leadingDashPath", defaultValue: "Remote path cannot start with '-'"))
+            )
+        }
+        return .success(escapeSFTPPath(trimmed))
+    }
+
+    public static func validatedPOSIXMode(_ mode: Int) -> Result<String, FileOpError> {
+        guard (0...0o7777).contains(mode) else {
+            return .failure(
+                FileOpError(message: GotooL10n.text("remotePerm.error.invalidOctalMode", defaultValue: "Invalid POSIX permission mode"))
+            )
+        }
+        let octal = mode <= 0o777 ? String(format: "%03o", mode) : String(format: "%04o", mode)
+        return .success(octal)
     }
 
     private static func validateSSHHostAndUser(config: ServerConnectionConfig) -> Result<String, FileOpError> {
@@ -777,7 +813,8 @@ public enum NetworkService {
         for config: ServerConnectionConfig,
         usePasswordAuth: Bool = false,
         tailscaleRoute: TailscaleDialRoute? = nil,
-        controlSocketPath: String? = nil
+        controlSocketPath: String? = nil,
+        bandwidthLimitKBps: Int? = nil
     ) -> Result<[String], FileOpError> {
         let targetSpec: String
         switch validateSSHHostAndUser(config: config) {
@@ -823,6 +860,10 @@ public enum NetworkService {
         }
         if let controlSocketPath, !controlSocketPath.isEmpty {
             args.append(contentsOf: SSHControlMasterPool.controlMasterArguments(socketPath: controlSocketPath))
+        }
+        if let limitKBps = bandwidthLimitKBps, limitKBps > 0 {
+            let limitKbps = limitKBps <= (Int.max / 8) ? (limitKBps * 8) : Int.max
+            args.append(contentsOf: ["-l", "\(limitKbps)"])
         }
         args.append(contentsOf: ["--", targetSpec])
         return .success(args)
@@ -905,6 +946,7 @@ public enum NetworkService {
         commands: [String],
         password: String? = nil,
         tailscaleRoute: TailscaleDialRoute? = nil,
+        bandwidthLimitKBps: Int? = nil,
         timeoutSeconds: TimeInterval = 25,
         executableURL: URL = URL(fileURLWithPath: "/usr/bin/sftp"),
         ignoreExitStatus: Bool = false,
@@ -929,7 +971,8 @@ public enum NetworkService {
             for: config,
             usePasswordAuth: hasPassword,
             tailscaleRoute: tailscaleRoute,
-            controlSocketPath: controlSocketPath
+            controlSocketPath: controlSocketPath,
+            bandwidthLimitKBps: bandwidthLimitKBps
         ) {
         case .success(let built): args = built
         case .failure(let err): return .failure(err)
@@ -992,6 +1035,7 @@ public enum NetworkService {
                         commands: commands,
                         password: password,
                         tailscaleRoute: tailscaleRoute,
+                        bandwidthLimitKBps: bandwidthLimitKBps,
                         timeoutSeconds: timeoutSeconds,
                         executableURL: executableURL,
                         ignoreExitStatus: ignoreExitStatus,
@@ -1020,12 +1064,14 @@ public enum NetworkService {
 
     private static func runSFTPTransferWithPTY(
         config: ServerConnectionConfig,
-        command: String,
+        initialCommand: String,
+        resumeCommand: String,
         localURL: URL,
         isUpload: Bool,
         knownTotalBytes: Int64,
         password: String?,
         tailscaleRoute: TailscaleDialRoute?,
+        bandwidthLimitKBps: Int?,
         inactivityTimeout: TimeInterval,
         isCancelled: @Sendable () -> Bool,
         isPaused: @Sendable () -> Bool,
@@ -1040,6 +1086,7 @@ public enum NetworkService {
         }
 
         let staleRetryGate = LockedOneShotFlag()
+        let firstAttemptGate = LockedOneShotFlag()
         let runnerConfig = ResumablePTYTransferRunner.Configuration(
             localDownloadURL: isUpload ? nil : localURL,
             inactivityTimeout: inactivityTimeout,
@@ -1066,18 +1113,23 @@ public enum NetworkService {
                 tailscaleRoute: tailscaleRoute
             )
             let hasPassword = (password?.isEmpty == false)
+            let effectiveLimitKBps =
+                bandwidthLimitKBps
+                ?? (isUpload ? TaskQueue.currentUploadBandwidthLimitKBps : TaskQueue.currentDownloadBandwidthLimitKBps)
             let args: [String]
             switch buildSFTPArguments(
                 for: config,
                 usePasswordAuth: hasPassword,
                 tailscaleRoute: tailscaleRoute,
-                controlSocketPath: controlSocketPath
+                controlSocketPath: controlSocketPath,
+                bandwidthLimitKBps: effectiveLimitKBps > 0 ? effectiveLimitKBps : nil
             ) {
             case .success(let built): args = built
             case .failure(let err): return .failure(err)
             }
 
             let (env, askpassDir) = makeAskpassEnvironment(password: password)
+            let command = firstAttemptGate.consumeIfAvailable() ? initialCommand : resumeCommand
             let script = "\(command)\nbye\n"
             return .success(
                 ResumablePTYTransferRunner.Attempt(
@@ -1244,6 +1296,8 @@ public enum NetworkService {
         isDirectory: Bool = false,
         password: String? = nil,
         tailscaleRoute: TailscaleDialRoute? = nil,
+        resumeExisting: Bool = false,
+        bandwidthLimitKBps: Int? = nil,
         inactivityTimeout: TimeInterval = 60,
         isCancelled: @Sendable () -> Bool = { false },
         isPaused: @Sendable () -> Bool = { false },
@@ -1261,15 +1315,19 @@ public enum NetworkService {
         } catch {
             return .failure(FileOpError.from(error, action: "创建下载目标目录"))
         }
-        let command = isDirectory ? "reget -r \(escRemote) \(escLocal)" : "reget \(escRemote) \(escLocal)"
+        let initialVerb = resumeExisting ? "reget" : "get"
+        let initialCommand = isDirectory ? "\(initialVerb) -r \(escRemote) \(escLocal)" : "\(initialVerb) \(escRemote) \(escLocal)"
+        let resumeCommand = isDirectory ? "reget -r \(escRemote) \(escLocal)" : "reget \(escRemote) \(escLocal)"
         let res = runSFTPTransferWithPTY(
             config: config,
-            command: command,
+            initialCommand: initialCommand,
+            resumeCommand: resumeCommand,
             localURL: localURL,
             isUpload: false,
             knownTotalBytes: 0,
             password: password,
             tailscaleRoute: tailscaleRoute,
+            bandwidthLimitKBps: bandwidthLimitKBps,
             inactivityTimeout: inactivityTimeout,
             isCancelled: isCancelled,
             isPaused: isPaused,
@@ -1342,6 +1400,8 @@ public enum NetworkService {
         remotePath: String,
         password: String? = nil,
         tailscaleRoute: TailscaleDialRoute? = nil,
+        resumeExisting: Bool = false,
+        bandwidthLimitKBps: Int? = nil,
         inactivityTimeout: TimeInterval = 60,
         isCancelled: @Sendable () -> Bool = { false },
         isPaused: @Sendable () -> Bool = { false },
@@ -1364,15 +1424,19 @@ public enum NetworkService {
         } else {
             total = (try? FileManager.default.attributesOfItem(atPath: localURL.path)[.size] as? Int64) ?? 0
         }
-        let command = isLocalDir.boolValue ? "reput -r \(escLocal) \(escRemote)" : "reput \(escLocal) \(escRemote)"
+        let initialVerb = resumeExisting ? "reput" : "put"
+        let initialCommand = isLocalDir.boolValue ? "\(initialVerb) -r \(escLocal) \(escRemote)" : "\(initialVerb) \(escLocal) \(escRemote)"
+        let resumeCommand = isLocalDir.boolValue ? "reput -r \(escLocal) \(escRemote)" : "reput \(escLocal) \(escRemote)"
         let res = runSFTPTransferWithPTY(
             config: config,
-            command: command,
+            initialCommand: initialCommand,
+            resumeCommand: resumeCommand,
             localURL: localURL,
             isUpload: true,
             knownTotalBytes: total,
             password: password,
             tailscaleRoute: tailscaleRoute,
+            bandwidthLimitKBps: bandwidthLimitKBps,
             inactivityTimeout: inactivityTimeout,
             isCancelled: isCancelled,
             isPaused: isPaused,
@@ -1391,6 +1455,7 @@ public enum NetworkService {
         config: ServerConnectionConfig,
         password: String? = nil,
         tailscaleRoute: TailscaleDialRoute? = nil,
+        bandwidthLimitKBps: Int? = nil,
         onProgress: (@Sendable (Double, Int64, Int64) -> Void)? = nil,
         onProcessCreated: (@Sendable (Process) -> Void)? = nil
     ) -> OpResult {
@@ -1399,6 +1464,7 @@ public enum NetworkService {
             config: config,
             password: password,
             tailscaleRoute: tailscaleRoute,
+            bandwidthLimitKBps: bandwidthLimitKBps,
             executableURL: URL(fileURLWithPath: "/usr/bin/sftp"),
             onAskpassCreated: nil,
             onProgress: onProgress,
@@ -1411,6 +1477,7 @@ public enum NetworkService {
         config: ServerConnectionConfig,
         password: String? = nil,
         tailscaleRoute: TailscaleDialRoute? = nil,
+        bandwidthLimitKBps: Int? = nil,
         executableURL: URL,
         onAskpassCreated: (@Sendable (URL) -> Void)? = nil,
         onProgress: (@Sendable (Double, Int64, Int64) -> Void)? = nil,
@@ -1428,11 +1495,13 @@ public enum NetworkService {
         let tracker = SFTPBatchProgressTracker(items: items, onProgress: onProgress)
         onProgress?(0.02, 0, plan.totalBytes)
 
+        let effectiveLimitKBps = bandwidthLimitKBps ?? TaskQueue.currentUploadBandwidthLimitKBps
         let res = runSFTPBatch(
             config: config,
             commands: plan.commands,
             password: password,
             tailscaleRoute: tailscaleRoute,
+            bandwidthLimitKBps: effectiveLimitKBps > 0 ? effectiveLimitKBps : nil,
             timeoutSeconds: plan.timeoutSeconds,
             executableURL: executableURL,
             onStdoutLine: { line in
@@ -1618,6 +1687,591 @@ public enum NetworkService {
         ).map { _ in () }
     }
 
+    public static func buildSFTPRecursiveChmodCommands(
+        rootPath: String,
+        mode: Int,
+        childrenProvider: (String) -> Result<[FileEntry], FileOpError>,
+        isCancelled: () -> Bool = { false }
+    ) -> Result<[String], FileOpError> {
+        let octalMode: String
+        switch validatedPOSIXMode(mode) {
+        case .success(let octal): octalMode = octal
+        case .failure(let err): return .failure(err)
+        }
+
+        var commands: [String] = []
+        var visited: Set<String> = []
+
+        func normalizePath(_ raw: String) -> String {
+            var p = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+            while p.contains("//") {
+                p = p.replacingOccurrences(of: "//", with: "/")
+            }
+            if p.count > 1 && p.hasSuffix("/") {
+                p.removeLast()
+            }
+            return p.isEmpty ? "/" : p
+        }
+
+        func walk(directoryPath: String) -> FileOpError? {
+            if isCancelled() {
+                return FileOpError(message: GotooL10n.text("sftp.error.chmodCancelled", defaultValue: "SFTP permission update was cancelled"))
+            }
+            let normalized = normalizePath(directoryPath)
+            guard visited.insert(normalized).inserted else {
+                return nil
+            }
+            let escDir: String
+            switch validatedSFTPPath(normalized) {
+            case .success(let escaped): escDir = escaped
+            case .failure(let err): return err
+            }
+            commands.append("chmod \(octalMode) \(escDir)")
+
+            let children: [FileEntry]
+            switch childrenProvider(normalized) {
+            case .success(let list):
+                children = list
+            case .failure(let err):
+                return err
+            }
+            for child in children {
+                if isCancelled() {
+                    return FileOpError(message: GotooL10n.text("sftp.error.chmodCancelled", defaultValue: "SFTP permission update was cancelled"))
+                }
+                if child.name == "." || child.name == ".." || child.name.isEmpty {
+                    continue
+                }
+                if child.isSymlink {
+                    continue
+                }
+                let childPath: String
+                if let parsed = RemoteLocationURL.parse(child.url) {
+                    childPath = normalizePath(parsed.remotePath)
+                } else if !child.url.path.isEmpty && child.url.path != "/" {
+                    childPath = normalizePath(child.url.path)
+                } else {
+                    let prefix = normalized == "/" ? "" : normalized
+                    childPath = normalizePath("\(prefix)/\(child.name)")
+                }
+                let expectedPrefix = normalized == "/" ? "/" : "\(normalized)/"
+                guard childPath != "/", childPath != normalized, childPath.hasPrefix(expectedPrefix) else {
+                    return FileOpError(
+                        message: String(
+                            format: GotooL10n.text("sftp.error.outOfBoundsChild", defaultValue: "Detected out-of-bounds or invalid SFTP child path: %@"),
+                            child.name
+                        )
+                    )
+                }
+                if child.isDirectory {
+                    if let err = walk(directoryPath: childPath) {
+                        return err
+                    }
+                } else {
+                    switch validatedSFTPPath(childPath) {
+                    case .success(let escChild):
+                        commands.append("chmod \(octalMode) \(escChild)")
+                    case .failure(let err):
+                        return err
+                    }
+                }
+            }
+            return nil
+        }
+
+        guard normalizePath(rootPath) != "/" else {
+            return .failure(
+                FileOpError(
+                    message: GotooL10n.text(
+                        "sftp.error.refuseRecursiveRootChmod",
+                        defaultValue: "Refusing to recursively change permissions on remote root '/'"
+                    )
+                )
+            )
+        }
+        if let err = walk(directoryPath: rootPath) {
+            return .failure(err)
+        }
+        return .success(commands)
+    }
+
+    public static func chmodSFTP(
+        config: ServerConnectionConfig,
+        remotePath: String,
+        mode: Int,
+        recursive: Bool = false,
+        password: String? = nil,
+        tailscaleRoute: TailscaleDialRoute? = nil,
+        isCancelled: @Sendable () -> Bool = { false }
+    ) -> OpResult {
+        let octalMode: String
+        switch validatedPOSIXMode(mode) {
+        case .success(let octal): octalMode = octal
+        case .failure(let err): return .failure(err)
+        }
+        let escRemote: String
+        switch validatedSFTPPath(remotePath) {
+        case .success(let escaped): escRemote = escaped
+        case .failure(let err): return .failure(err)
+        }
+        if !recursive {
+            return runSFTPBatch(
+                config: config,
+                commands: ["chmod \(octalMode) \(escRemote)"],
+                password: password,
+                tailscaleRoute: tailscaleRoute
+            ).map { _ in () }
+        }
+        let commandsResult = buildSFTPRecursiveChmodCommands(
+            rootPath: remotePath,
+            mode: mode,
+            childrenProvider: { dirPath in
+                listSFTP(
+                    config: config,
+                    remotePath: dirPath,
+                    password: password,
+                    tailscaleRoute: tailscaleRoute
+                )
+            },
+            isCancelled: isCancelled
+        )
+        switch commandsResult {
+        case .failure(let err):
+            return .failure(err)
+        case .success(let commands):
+            guard !commands.isEmpty else {
+                return .success(())
+            }
+            if isCancelled() {
+                return .failure(
+                    FileOpError(message: GotooL10n.text("sftp.error.chmodCancelled", defaultValue: "SFTP permission update was cancelled"))
+                )
+            }
+            return runSFTPBatch(
+                config: config,
+                commands: commands,
+                password: password,
+                tailscaleRoute: tailscaleRoute,
+                timeoutSeconds: 120
+            ).map { _ in () }
+        }
+    }
+
+    public static func buildSFTPSymlinkCommand(targetPath: String, linkPath: String) -> Result<String, FileOpError> {
+        let escTarget: String
+        switch validatedSFTPSymlinkTarget(targetPath) {
+        case .success(let escaped): escTarget = escaped
+        case .failure(let err): return .failure(err)
+        }
+        let escLink: String
+        switch validatedSFTPPath(linkPath) {
+        case .success(let escaped): escLink = escaped
+        case .failure(let err): return .failure(err)
+        }
+        return .success("ln -s \(escTarget) \(escLink)")
+    }
+
+    public static func createSFTPSymlink(
+        config: ServerConnectionConfig,
+        targetPath: String,
+        linkPath: String,
+        password: String? = nil,
+        tailscaleRoute: TailscaleDialRoute? = nil
+    ) -> OpResult {
+        let command: String
+        switch buildSFTPSymlinkCommand(targetPath: targetPath, linkPath: linkPath) {
+        case .success(let cmd): command = cmd
+        case .failure(let err): return .failure(err)
+        }
+        return runSFTPBatch(
+            config: config,
+            commands: [command],
+            password: password,
+            tailscaleRoute: tailscaleRoute
+        ).map { _ in () }
+    }
+
+    // MARK: - 远程归档操作（基于非交互式 /usr/bin/ssh）
+
+    public enum RemoteArchiveFormat: String, Sendable, CaseIterable {
+        case tarGz = "tar.gz"
+        case zip = "zip"
+    }
+
+    public enum RemoteExtractFormat: String, Sendable, Equatable {
+        case tar
+        case tarGz
+        case zip
+    }
+
+    public static func detectRemoteArchiveFormat(for filename: String) -> RemoteExtractFormat? {
+        let lower = filename.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        if lower.hasSuffix(".tar.gz") || lower.hasSuffix(".tgz") {
+            return .tarGz
+        }
+        if lower.hasSuffix(".tar") {
+            return .tar
+        }
+        if lower.hasSuffix(".zip") {
+            return .zip
+        }
+        return nil
+    }
+
+    public static func isSupportedRemoteArchive(name: String) -> Bool {
+        detectRemoteArchiveFormat(for: name) != nil
+    }
+
+    public static func validateRemoteShellPath(_ path: String) -> Result<String, FileOpError> {
+        if path.unicodeScalars.contains(where: { $0.value < 0x20 || $0.value == 0x7F }) {
+            return .failure(
+                FileOpError(
+                    message: GotooL10n.text(
+                        "sftp.error.invalidControlChars",
+                        defaultValue: "Remote path contains illegal control characters or newlines"
+                    )
+                )
+            )
+        }
+        let trimmed = path.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else {
+            return .failure(
+                FileOpError(message: GotooL10n.text("remoteArchive.error.emptyPath", defaultValue: "Remote path cannot be empty"))
+            )
+        }
+        if trimmed.split(separator: "/").contains("..") {
+            return .failure(
+                FileOpError(message: GotooL10n.text("remoteArchive.error.pathTraversal", defaultValue: "Remote path cannot contain '..' segments"))
+            )
+        }
+        return .success(trimmed)
+    }
+
+    private static func validateRemoteShellFilename(_ name: String) -> Result<String, FileOpError> {
+        if name.unicodeScalars.contains(where: { $0.value < 0x20 || $0.value == 0x7F }) {
+            return .failure(
+                FileOpError(
+                    message: GotooL10n.text(
+                        "sftp.error.invalidControlChars",
+                        defaultValue: "Remote path contains illegal control characters or newlines"
+                    )
+                )
+            )
+        }
+        let trimmed = name.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty,
+            trimmed != ".",
+            trimmed != "..",
+            !trimmed.contains("/")
+        else {
+            return .failure(
+                FileOpError(message: GotooL10n.text("remoteArchive.error.invalidItemName", defaultValue: "Invalid remote filename"))
+            )
+        }
+        return .success(trimmed)
+    }
+
+    public static func buildRemoteCompressCommand(
+        directoryPath: String,
+        itemNames: [String],
+        archiveName: String,
+        format: RemoteArchiveFormat
+    ) -> Result<String, FileOpError> {
+        guard !itemNames.isEmpty else {
+            return .failure(
+                FileOpError(message: GotooL10n.text("remoteArchive.error.noItemsSelected", defaultValue: "No remote items selected to compress"))
+            )
+        }
+        let validDir: String
+        switch validateRemoteShellPath(directoryPath) {
+        case .success(let dir): validDir = dir
+        case .failure(let err): return .failure(err)
+        }
+        let validArchive: String
+        switch validateRemoteShellFilename(archiveName) {
+        case .success(let name): validArchive = name
+        case .failure(let err): return .failure(err)
+        }
+        var quotedItems: [String] = []
+        quotedItems.reserveCapacity(itemNames.count)
+        for item in itemNames {
+            switch validateRemoteShellFilename(item) {
+            case .success(let validName):
+                quotedItems.append(QuickLaunchService.shellQuote(validName))
+            case .failure(let err):
+                return .failure(err)
+            }
+        }
+        let quotedDir = QuickLaunchService.shellQuote(validDir)
+        let quotedArchive = QuickLaunchService.shellQuote(validArchive)
+        let joinedItems = quotedItems.joined(separator: " ")
+        switch format {
+        case .tarGz:
+            return .success("cd \(quotedDir) && tar -czf \(quotedArchive) -- \(joinedItems)")
+        case .zip:
+            return .success("cd \(quotedDir) && zip -r \(quotedArchive) -- \(joinedItems)")
+        }
+    }
+
+    public static func buildRemoteExtractCommand(
+        archivePath: String,
+        destinationDirectory: String
+    ) -> Result<String, FileOpError> {
+        let validArchive: String
+        switch validateRemoteShellPath(archivePath) {
+        case .success(let path): validArchive = path
+        case .failure(let err): return .failure(err)
+        }
+        let validDest: String
+        switch validateRemoteShellPath(destinationDirectory) {
+        case .success(let dir): validDest = dir
+        case .failure(let err): return .failure(err)
+        }
+        let filename = (validArchive as NSString).lastPathComponent
+        guard let format = detectRemoteArchiveFormat(for: filename) else {
+            return .failure(
+                FileOpError(
+                    message: GotooL10n.text(
+                        "remoteArchive.error.unsupportedFormat",
+                        defaultValue: "Unsupported remote archive format. Supported formats: .tar, .tar.gz, .tgz, .zip."
+                    )
+                )
+            )
+        }
+        let quotedArchive = QuickLaunchService.shellQuote(validArchive)
+        let quotedDest = QuickLaunchService.shellQuote(validDest)
+        switch format {
+        case .tarGz:
+            return .success("tar -xzf \(quotedArchive) -C \(quotedDest)")
+        case .tar:
+            return .success("tar -xf \(quotedArchive) -C \(quotedDest)")
+        case .zip:
+            return .success("unzip -o \(quotedArchive) -d \(quotedDest)")
+        }
+    }
+
+    public static func buildSSHCommandArguments(
+        for config: ServerConnectionConfig,
+        remoteCommand: String,
+        usePasswordAuth: Bool = false,
+        tailscaleRoute: TailscaleDialRoute? = nil,
+        controlSocketPath: String? = nil
+    ) -> Result<[String], FileOpError> {
+        let built = SSHConnectionService.buildLaunchSpec(
+            for: .savedServer(config),
+            initialRemotePath: nil,
+            tailscaleCLIPath: nil,
+            fallbackUsername: NSUserName(),
+            tailscaleDialRoute: tailscaleRoute
+        )
+        let spec: SSHProcessSpec
+        switch built {
+        case .success(let s): spec = s
+        case .failure(let err): return .failure(err)
+        }
+
+        var args: [String] = [
+            "-T",
+            "-o", "ConnectTimeout=10",
+        ]
+        if usePasswordAuth {
+            args.append(contentsOf: [
+                "-o", "PreferredAuthentications=publickey,keyboard-interactive,password",
+                "-o", "NumberOfPasswordPrompts=1",
+            ])
+        } else {
+            args.append(contentsOf: ["-o", "BatchMode=yes"])
+        }
+        if let controlSocketPath, !controlSocketPath.isEmpty {
+            args.append(contentsOf: SSHControlMasterPool.controlMasterArguments(socketPath: controlSocketPath))
+        }
+        args.append(contentsOf: spec.arguments)
+        args.append(remoteCommand)
+        return .success(args)
+    }
+
+    public static func friendlySSHRemoteCommandError(
+        from rawStderr: String,
+        stdout: String = "",
+        exitCode: Int32 = 1
+    ) -> String {
+        let combined = [rawStderr, stdout]
+            .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
+            .filter { !$0.isEmpty }
+            .joined(separator: "\n")
+        let lower = combined.lowercased()
+        if lower.contains("allows sftp connections only")
+            || lower.contains("sftp only")
+            || lower.contains("sftp-only")
+            || lower.contains("shell access is not enabled")
+            || lower.contains("shell access is disabled")
+            || lower.contains("no shell")
+            || lower.contains("nologin")
+            || lower.contains("/bin/false")
+            || lower.contains("command not allowed")
+            || lower.contains("exec request failed")
+            || lower.contains("subsystem request failed")
+            || lower.contains("interactive shell")
+            || lower.contains("pty allocation request failed")
+        {
+            return GotooL10n.text(
+                "remoteArchive.error.sshShellUnavailable",
+                defaultValue: "SSH shell access is unavailable on this server. Remote archive commands require SSH command execution."
+            )
+        }
+        if exitCode == 127
+            || lower.contains("zip: command not found")
+            || lower.contains("unzip: command not found")
+            || lower.contains("tar: command not found")
+            || lower.contains("command not found")
+        {
+            return GotooL10n.text(
+                "remoteArchive.error.remoteToolMissing",
+                defaultValue: "The required archive tool (tar/zip/unzip) is not installed on the remote server."
+            )
+        }
+        let fallback = GotooL10n.text("remoteArchive.error.commandFailed", defaultValue: "Remote SSH command failed")
+        return friendlySSHErrorMessage(from: combined, fallback: fallback)
+    }
+
+    public static func runSSHCommand(
+        config: ServerConnectionConfig,
+        remoteCommand: String,
+        password: String? = nil,
+        tailscaleRoute: TailscaleDialRoute? = nil,
+        timeoutSeconds: TimeInterval = 180,
+        retryOnStaleSocket: Bool = true
+    ) async -> Result<String, FileOpError> {
+        let targetSpec: String
+        switch validateSSHHostAndUser(config: config) {
+        case .success(let spec): targetSpec = spec
+        case .failure(let err): return .failure(err)
+        }
+        let controlSocketPath = SSHControlMasterPool.shared.controlSocketPath(
+            for: config,
+            targetSpec: targetSpec,
+            tailscaleRoute: tailscaleRoute
+        )
+        let hasPassword = (password?.isEmpty == false)
+        let args: [String]
+        switch buildSSHCommandArguments(
+            for: config,
+            remoteCommand: remoteCommand,
+            usePasswordAuth: hasPassword,
+            tailscaleRoute: tailscaleRoute,
+            controlSocketPath: controlSocketPath
+        ) {
+        case .success(let built): args = built
+        case .failure(let err): return .failure(err)
+        }
+
+        let (env, askpassDir) = makeAskpassEnvironment(password: password)
+        defer {
+            if let askpassDir {
+                try? FileManager.default.removeItem(at: askpassDir)
+            }
+        }
+
+        let result = await AsyncProcessRunner.run(
+            executableURL: URL(fileURLWithPath: "/usr/bin/ssh"),
+            arguments: args,
+            environment: env,
+            captureStdout: true,
+            captureStderr: true,
+            useNullStdin: true,
+            timeoutSeconds: max(5.0, timeoutSeconds),
+            terminationGraceSeconds: 0.8
+        )
+        if let error = result.launchError {
+            return .failure(FileOpError.from(error, action: GotooL10n.text("remoteArchive.action.sshCommand", defaultValue: "Run remote SSH command")))
+        }
+        if result.timedOut {
+            return .failure(
+                FileOpError(message: GotooL10n.text("remoteArchive.error.timeout", defaultValue: "Remote archive command timed out"))
+            )
+        }
+        if result.cancelled {
+            return .failure(
+                FileOpError(message: GotooL10n.text("remoteArchive.error.cancelled", defaultValue: "Remote archive operation was cancelled"))
+            )
+        }
+        let outText = String(data: result.stdout, encoding: .utf8) ?? ""
+        let errText = String(data: result.stderr, encoding: .utf8) ?? ""
+        if result.terminationStatus != 0 {
+            if let controlSocketPath, retryOnStaleSocket && SSHControlMasterPool.isStaleControlSocketError(errText) {
+                SSHControlMasterPool.shared.evictStaleSocket(at: controlSocketPath)
+                return await runSSHCommand(
+                    config: config,
+                    remoteCommand: remoteCommand,
+                    password: password,
+                    tailscaleRoute: tailscaleRoute,
+                    timeoutSeconds: timeoutSeconds,
+                    retryOnStaleSocket: false
+                )
+            }
+            return .failure(
+                FileOpError(
+                    message: friendlySSHRemoteCommandError(
+                        from: errText,
+                        stdout: outText,
+                        exitCode: result.terminationStatus
+                    )
+                )
+            )
+        }
+        return .success(outText)
+    }
+
+    public static func compressRemoteSFTP(
+        config: ServerConnectionConfig,
+        directoryPath: String,
+        itemNames: [String],
+        archiveName: String,
+        format: RemoteArchiveFormat,
+        password: String? = nil,
+        tailscaleRoute: TailscaleDialRoute? = nil
+    ) async -> OpResult {
+        let cmd: String
+        switch buildRemoteCompressCommand(
+            directoryPath: directoryPath,
+            itemNames: itemNames,
+            archiveName: archiveName,
+            format: format
+        ) {
+        case .success(let built): cmd = built
+        case .failure(let err): return .failure(err)
+        }
+        return await runSSHCommand(
+            config: config,
+            remoteCommand: cmd,
+            password: password,
+            tailscaleRoute: tailscaleRoute
+        ).map { _ in () }
+    }
+
+    public static func extractRemoteSFTP(
+        config: ServerConnectionConfig,
+        archivePath: String,
+        destinationDirectory: String,
+        password: String? = nil,
+        tailscaleRoute: TailscaleDialRoute? = nil
+    ) async -> OpResult {
+        let cmd: String
+        switch buildRemoteExtractCommand(
+            archivePath: archivePath,
+            destinationDirectory: destinationDirectory
+        ) {
+        case .success(let built): cmd = built
+        case .failure(let err): return .failure(err)
+        }
+        return await runSSHCommand(
+            config: config,
+            remoteCommand: cmd,
+            password: password,
+            tailscaleRoute: tailscaleRoute
+        ).map { _ in () }
+    }
+
     public static func parseSFTPLongListing(
         _ output: String,
         config: ServerConnectionConfig,
@@ -1649,13 +2303,20 @@ public enum NetworkService {
             let rawName = String(parts[8])
             let isSymlink = trimmed.hasPrefix("l")
             let name: String
+            let symlinkTarget: String?
             if isSymlink, let arrowRange = rawName.range(of: " -> ") {
                 name = String(rawName[..<arrowRange.lowerBound])
+                let target = String(rawName[arrowRange.upperBound...])
+                symlinkTarget = target.isEmpty ? nil : target
             } else {
                 name = rawName
+                symlinkTarget = nil
             }
             if name == "." || name == ".." || name.isEmpty { continue }
             let isDir = trimmed.hasPrefix("d") || (isSymlink && directorySymlinkNames.contains(name))
+            let posixPermissions = FileService.parsePOSIXPermissionString(String(parts[0]))
+            let ownerName = String(parts[2])
+            let groupName = String(parts[3])
             let sizeVal = Int64(parts[4])
             let modDate = parseSFTPDate(month: String(parts[5]), day: String(parts[6]), timeOrYear: String(parts[7]))
             let fullRemote = "\(base)/\(name)"
@@ -1668,7 +2329,11 @@ public enum NetworkService {
                         isSymlink: isSymlink,
                         fileSize: isDir ? nil : sizeVal,
                         modificationDate: modDate,
-                        isRemote: true
+                        isRemote: true,
+                        posixPermissions: posixPermissions,
+                        ownerName: ownerName.isEmpty ? nil : ownerName,
+                        groupName: groupName.isEmpty ? nil : groupName,
+                        symlinkTarget: symlinkTarget
                     ))
             }
         }
@@ -1725,6 +2390,8 @@ public enum NetworkService {
         to localURL: URL,
         password: String? = nil,
         tailscaleRoute: TailscaleDialRoute? = nil,
+        resumeExisting: Bool = false,
+        bandwidthLimitKBps: Int? = nil,
         inactivityTimeout: TimeInterval = 60,
         isCancelled: @Sendable () -> Bool = { false },
         isPaused: @Sendable () -> Bool = { false },
@@ -1736,6 +2403,36 @@ public enum NetworkService {
             config: config,
             remotePath: remotePath,
             to: localURL,
+            password: password,
+            tailscaleRoute: tailscaleRoute,
+            resumeExisting: resumeExisting,
+            bandwidthLimitKBps: bandwidthLimitKBps,
+            inactivityTimeout: inactivityTimeout,
+            isCancelled: isCancelled,
+            isPaused: isPaused,
+            waitIfPaused: waitIfPaused,
+            onProgress: onProgress,
+            onProcessCreated: onProcessCreated
+        )
+    }
+
+    public static func downloadFTPDirectory(
+        config: ServerConnectionConfig,
+        remotePath: String,
+        to destinationDir: URL,
+        password: String? = nil,
+        tailscaleRoute: TailscaleDialRoute? = nil,
+        inactivityTimeout: TimeInterval = 60,
+        isCancelled: @Sendable () -> Bool = { false },
+        isPaused: @Sendable () -> Bool = { false },
+        waitIfPaused: @Sendable () -> Bool = { true },
+        onProgress: (@Sendable (Double, Int64, Int64) -> Void)? = nil,
+        onProcessCreated: (@Sendable (Process) -> Void)? = nil
+    ) -> OpResult {
+        FTPService.downloadFTPDirectory(
+            config: config,
+            remotePath: remotePath,
+            to: destinationDir,
             password: password,
             tailscaleRoute: tailscaleRoute,
             inactivityTimeout: inactivityTimeout,
@@ -1753,6 +2450,8 @@ public enum NetworkService {
         remotePath: String,
         password: String? = nil,
         tailscaleRoute: TailscaleDialRoute? = nil,
+        resumeExisting: Bool = false,
+        bandwidthLimitKBps: Int? = nil,
         inactivityTimeout: TimeInterval = 60,
         isCancelled: @Sendable () -> Bool = { false },
         isPaused: @Sendable () -> Bool = { false },
@@ -1766,6 +2465,8 @@ public enum NetworkService {
             remotePath: remotePath,
             password: password,
             tailscaleRoute: tailscaleRoute,
+            resumeExisting: resumeExisting,
+            bandwidthLimitKBps: bandwidthLimitKBps,
             inactivityTimeout: inactivityTimeout,
             isCancelled: isCancelled,
             isPaused: isPaused,
@@ -1807,6 +2508,22 @@ public enum NetworkService {
         )
     }
 
+    public static func chmodFTP(
+        config: ServerConnectionConfig,
+        remotePath: String,
+        mode: Int,
+        password: String? = nil,
+        tailscaleRoute: TailscaleDialRoute? = nil
+    ) -> OpResult {
+        FTPService.chmodFTP(
+            config: config,
+            remotePath: remotePath,
+            mode: mode,
+            password: password,
+            tailscaleRoute: tailscaleRoute
+        )
+    }
+
     public static func createFTPDirectoriesBatch(
         config: ServerConnectionConfig,
         remotePaths: [String],
@@ -1832,6 +2549,7 @@ public enum NetworkService {
         config: ServerConnectionConfig,
         password: String? = nil,
         tailscaleRoute: TailscaleDialRoute? = nil,
+        bandwidthLimitKBps: Int? = nil,
         maxConcurrency: Int = FTPService.defaultMaxConcurrency,
         chunkSize: Int = FTPService.defaultTransferBatchSize,
         inactivityTimeout: TimeInterval = 60,
@@ -1843,6 +2561,7 @@ public enum NetworkService {
             config: config,
             password: password,
             tailscaleRoute: tailscaleRoute,
+            bandwidthLimitKBps: bandwidthLimitKBps,
             maxConcurrency: maxConcurrency,
             chunkSize: chunkSize,
             inactivityTimeout: inactivityTimeout,
@@ -2620,167 +3339,6 @@ private final class WebDAVXMLParser: NSObject, XMLParserDelegate {
     }
 }
 
-internal final class StreamingTransferDelegate: NSObject, URLSessionDownloadDelegate, URLSessionTaskDelegate, @unchecked Sendable {
-    private struct TaskHandler {
-        let destinationURL: URL?
-        let onProgress: (@Sendable (Double, Int64, Int64) -> Void)?
-        let onComplete: @Sendable (OpResult) -> Void
-    }
-
-    private let destinationURL: URL?
-    private let policy: WebDAVSessionPolicy
-    private let onProgress: (@Sendable (Double, Int64, Int64) -> Void)?
-    private let semaphore = DispatchSemaphore(value: 0)
-    private let lock = NSLock()
-    private var result: OpResult = .failure(FileOpError(message: "传输未完成"))
-    private var handlersByTaskID: [Int: TaskHandler] = [:]
-
-    init(
-        destinationURL: URL?,
-        host: String,
-        allowInsecureTLS: Bool,
-        tailscaleRoute: TailscaleDialRoute? = nil,
-        onProgress: (@Sendable (Double, Int64, Int64) -> Void)?
-    ) {
-        self.destinationURL = destinationURL
-        self.policy = WebDAVSessionPolicy(host: host, allowInsecureTLS: allowInsecureTLS, tailscaleRoute: tailscaleRoute)
-        self.onProgress = onProgress
-    }
-
-    func registerTask(
-        _ taskIdentifier: Int,
-        destinationURL: URL?,
-        onProgress: (@Sendable (Double, Int64, Int64) -> Void)?,
-        onComplete: @escaping @Sendable (OpResult) -> Void
-    ) {
-        lock.withLock {
-            handlersByTaskID[taskIdentifier] = TaskHandler(
-                destinationURL: destinationURL,
-                onProgress: onProgress,
-                onComplete: onComplete
-            )
-        }
-    }
-
-    func urlSession(
-        _ session: URLSession, didReceive challenge: URLAuthenticationChallenge,
-        completionHandler: @escaping (URLSession.AuthChallengeDisposition, URLCredential?) -> Void
-    ) {
-        policy.handleAuthenticationChallenge(challenge, completionHandler: completionHandler)
-    }
-
-    func urlSession(
-        _ session: URLSession, task: URLSessionTask, didReceive challenge: URLAuthenticationChallenge,
-        completionHandler: @escaping (URLSession.AuthChallengeDisposition, URLCredential?) -> Void
-    ) {
-        policy.handleAuthenticationChallenge(challenge, completionHandler: completionHandler)
-    }
-
-    func urlSession(
-        _ session: URLSession, task: URLSessionTask, willPerformHTTPRedirection response: HTTPURLResponse, newRequest request: URLRequest,
-        completionHandler: @escaping @Sendable (URLRequest?) -> Void
-    ) {
-        policy.handleRedirect(task: task, response: response, newRequest: request, completionHandler: completionHandler)
-    }
-
-    func wait() -> OpResult {
-        semaphore.wait()
-        return lock.withLock { result }
-    }
-
-    private func finish(_ res: OpResult) {
-        lock.withLock { result = res }
-        semaphore.signal()
-    }
-
-    private func handler(for taskIdentifier: Int) -> TaskHandler? {
-        lock.withLock { handlersByTaskID[taskIdentifier] }
-    }
-
-    private func takeHandler(for taskIdentifier: Int) -> TaskHandler? {
-        lock.withLock { handlersByTaskID.removeValue(forKey: taskIdentifier) }
-    }
-
-    func urlSession(
-        _ session: URLSession, downloadTask: URLSessionDownloadTask, didWriteData bytesWritten: Int64, totalBytesWritten: Int64,
-        totalBytesExpectedToWrite: Int64
-    ) {
-        let progressCallback = handler(for: downloadTask.taskIdentifier)?.onProgress ?? onProgress
-        TransferDelegateHelpers.reportInFlightProgress(completedBytes: totalBytesWritten, expectedBytes: totalBytesExpectedToWrite, to: progressCallback)
-    }
-
-    func urlSession(_ session: URLSession, downloadTask: URLSessionDownloadTask, didFinishDownloadingTo location: URL) {
-        if let handler = takeHandler(for: downloadTask.taskIdentifier) {
-            guard let dest = handler.destinationURL else {
-                handler.onComplete(TransferDelegateHelpers.validateDownloadHTTPStatus(response: downloadTask.response).map(OpResult.failure) ?? .success(()))
-                return
-            }
-            switch TransferDelegateHelpers.finalizeDownload(
-                from: location, to: dest, response: downloadTask.response, currentRequest: downloadTask.currentRequest,
-                originalRequest: downloadTask.originalRequest)
-            {
-            case .success(let size):
-                handler.onProgress?(1.0, size, size)
-                handler.onComplete(.success(()))
-            case .failure(let err):
-                handler.onComplete(.failure(err))
-            }
-            return
-        }
-        guard let dest = destinationURL else {
-            finish(TransferDelegateHelpers.validateDownloadHTTPStatus(response: downloadTask.response).map(OpResult.failure) ?? .success(()))
-            return
-        }
-        switch TransferDelegateHelpers.finalizeDownload(
-            from: location, to: dest, response: downloadTask.response, currentRequest: downloadTask.currentRequest,
-            originalRequest: downloadTask.originalRequest)
-        {
-        case .success(let size):
-            onProgress?(1.0, size, size)
-            finish(.success(()))
-        case .failure(let err):
-            finish(.failure(err))
-        }
-    }
-
-    func urlSession(_ session: URLSession, task: URLSessionTask, didSendBodyData bytesSent: Int64, totalBytesSent: Int64, totalBytesExpectedToSend: Int64) {
-        let progressCallback = handler(for: task.taskIdentifier)?.onProgress ?? onProgress
-        TransferDelegateHelpers.reportInFlightProgress(completedBytes: totalBytesSent, expectedBytes: totalBytesExpectedToSend, to: progressCallback)
-    }
-
-    func urlSession(_ session: URLSession, task: URLSessionTask, didCompleteWithError error: Error?) {
-        if let handler = takeHandler(for: task.taskIdentifier) {
-            if let error {
-                handler.onComplete(.failure(FileOpError.from(error, action: "传输文件")))
-                return
-            }
-            if handler.destinationURL == nil {
-                if let http = task.response as? HTTPURLResponse, !(200...299).contains(http.statusCode) {
-                    handler.onComplete(.failure(FileOpError(message: "上传失败：HTTP \(http.statusCode)")))
-                    return
-                }
-                handler.onProgress?(1.0, task.countOfBytesSent, max(task.countOfBytesSent, task.countOfBytesExpectedToSend))
-                handler.onComplete(.success(()))
-            } else {
-                handler.onComplete(.success(()))
-            }
-            return
-        }
-        if let error {
-            finish(.failure(FileOpError.from(error, action: "传输文件")))
-            return
-        }
-        if destinationURL == nil {
-            if let http = task.response as? HTTPURLResponse, !(200...299).contains(http.statusCode) {
-                finish(.failure(FileOpError(message: "上传失败：HTTP \(http.statusCode)")))
-                return
-            }
-            onProgress?(1.0, task.countOfBytesSent, max(task.countOfBytesSent, task.countOfBytesExpectedToSend))
-            finish(.success(()))
-        }
-    }
-}
-
 private final class LockedOneShotFlag: @unchecked Sendable {
     private let lock = NSLock()
     private var available = true
@@ -2960,168 +3518,5 @@ internal final class SFTPBatchProgressTracker: @unchecked Sendable {
             ratio = min(0.99, Double(completedCount) / Double(max(1, items.count)))
         }
         return (ratio, completedBytes, totalBytes)
-    }
-}
-
-internal final class WebDAVBatchProgressAggregator: @unchecked Sendable {
-    private let lock = NSLock()
-    private let itemSizes: [Int64]
-    private let totalBytes: Int64
-    private let onProgress: (@Sendable (Double, Int64, Int64) -> Void)?
-    private var perItemCompleted: [Int64]
-    private var completedItems: Int = 0
-    private var highWaterBytes: Int64 = 0
-    private var highWaterRatio: Double = 0
-
-    init(
-        itemSizes: [Int64],
-        onProgress: (@Sendable (Double, Int64, Int64) -> Void)?
-    ) {
-        self.itemSizes = itemSizes.map { max(0, $0) }
-        self.totalBytes = self.itemSizes.reduce(0, +)
-        self.onProgress = onProgress
-        self.perItemCompleted = Array(repeating: 0, count: itemSizes.count)
-    }
-
-    func update(index: Int, bytesSent: Int64, expectedBytes: Int64) {
-        let sample: (Double, Int64, Int64)? = lock.withLock {
-            guard index >= 0 && index < perItemCompleted.count else { return nil }
-            let cap = max(itemSizes[index], max(0, expectedBytes))
-            let clamped = cap > 0 ? min(cap, max(0, bytesSent)) : max(0, bytesSent)
-            if clamped > perItemCompleted[index] {
-                perItemCompleted[index] = clamped
-            }
-            return buildSampleLocked()
-        }
-        if let (ratio, done, total) = sample {
-            onProgress?(ratio, done, total)
-        }
-    }
-
-    func markCompleted(index: Int) {
-        let sample: (Double, Int64, Int64)? = lock.withLock {
-            guard index >= 0 && index < perItemCompleted.count else { return nil }
-            completedItems += 1
-            if itemSizes[index] > perItemCompleted[index] {
-                perItemCompleted[index] = itemSizes[index]
-            }
-            return buildSampleLocked()
-        }
-        if let (ratio, done, total) = sample {
-            onProgress?(ratio, done, total)
-        }
-    }
-
-    func finishAll() {
-        let total = lock.withLock {
-            highWaterBytes = totalBytes
-            highWaterRatio = 1.0
-            return totalBytes
-        }
-        onProgress?(1.0, total, total)
-    }
-
-    private func buildSampleLocked() -> (Double, Int64, Int64)? {
-        let sum = perItemCompleted.reduce(0, +)
-        let targetTotal = max(totalBytes, sum)
-        let nextBytes = max(highWaterBytes, min(targetTotal, sum))
-        let rawRatio: Double
-        if targetTotal > 0 {
-            rawRatio = min(0.99, Double(nextBytes) / Double(targetTotal))
-        } else {
-            rawRatio = min(0.99, Double(completedItems) / Double(max(1, itemSizes.count)))
-        }
-        let nextRatio = max(highWaterRatio, rawRatio)
-        if nextBytes == highWaterBytes && nextRatio == highWaterRatio {
-            return nil
-        }
-        highWaterBytes = nextBytes
-        highWaterRatio = nextRatio
-        return (nextRatio, nextBytes, targetTotal)
-    }
-}
-
-private final class ActiveURLSessionTaskRegistry: @unchecked Sendable {
-    private let lock = NSLock()
-    private var tasks: [Int: URLSessionTask] = [:]
-    private var cancelled = false
-    private var paused = false
-
-    func bind(to taskItem: TaskQueue.TaskItem) {
-        let previousCancel = taskItem.cancelHook
-        taskItem.cancelHook = {
-            self.cancelAll()
-            previousCancel?()
-        }
-        let previousPause = taskItem.pauseHook
-        taskItem.pauseHook = {
-            self.pauseAll()
-            previousPause?()
-        }
-        let previousResume = taskItem.resumeHook
-        taskItem.resumeHook = {
-            self.resumeAll()
-            previousResume?()
-        }
-        if taskItem.isCancelled {
-            cancelAll()
-        } else if taskItem.isPaused {
-            pauseAll()
-        }
-    }
-
-    func register(_ task: URLSessionTask) {
-        let action: (cancel: Bool, pause: Bool) = lock.withLock {
-            if cancelled {
-                return (true, false)
-            }
-            tasks[task.taskIdentifier] = task
-            return (false, paused)
-        }
-        if action.cancel {
-            task.cancel()
-        } else if action.pause {
-            task.suspend()
-        }
-    }
-
-    func unregister(taskIdentifier: Int) {
-        _ = lock.withLock {
-            tasks.removeValue(forKey: taskIdentifier)
-        }
-    }
-
-    func cancelAll() {
-        let active: [URLSessionTask] = lock.withLock {
-            cancelled = true
-            let list = Array(tasks.values)
-            tasks.removeAll()
-            return list
-        }
-        for task in active {
-            task.cancel()
-        }
-    }
-
-    func pauseAll() {
-        let active: [URLSessionTask] = lock.withLock {
-            guard !cancelled else { return [] }
-            paused = true
-            return Array(tasks.values)
-        }
-        for task in active {
-            task.suspend()
-        }
-    }
-
-    func resumeAll() {
-        let active: [URLSessionTask] = lock.withLock {
-            guard !cancelled else { return [] }
-            paused = false
-            return Array(tasks.values)
-        }
-        for task in active {
-            task.resume()
-        }
     }
 }

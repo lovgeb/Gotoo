@@ -17,10 +17,12 @@ public enum FTPService {
         public let localURL: URL
         public let remotePath: String
         public let byteSize: Int64
+        public let resumeExisting: Bool
 
-        public init(localURL: URL, remotePath: String, byteSize: Int64? = nil) {
+        public init(localURL: URL, remotePath: String, byteSize: Int64? = nil, resumeExisting: Bool = false) {
             self.localURL = localURL
             self.remotePath = remotePath
+            self.resumeExisting = resumeExisting
             if let byteSize {
                 self.byteSize = max(0, byteSize)
             } else {
@@ -157,7 +159,8 @@ public enum FTPService {
         items: [(index: Int, item: FTPUploadItem)],
         resume: Bool = true,
         authConfigPath: String? = nil,
-        tailscaleRoute: TailscaleDialRoute? = nil
+        tailscaleRoute: TailscaleDialRoute? = nil,
+        bandwidthLimitKBps: Int? = nil
     ) -> Result<[String], FileOpError> {
         guard !items.isEmpty else {
             return .success([])
@@ -179,7 +182,10 @@ public enum FTPService {
             }
             args.append(contentsOf: commonCurlBaseArguments(config: config, authConfigPath: authConfigPath, tailscaleRoute: tailscaleRoute))
             args.append("--ftp-create-dirs")
-            if resume {
+            if let limitKBps = bandwidthLimitKBps, limitKBps > 0 {
+                args.append(contentsOf: ["--limit-rate", "\(limitKBps)K"])
+            }
+            if resume || entry.item.resumeExisting {
                 args.append(contentsOf: ["-C", "-"])
             }
             args.append(contentsOf: [
@@ -414,7 +420,7 @@ public enum FTPService {
     }
 
     public static func validateFTPRemotePath(_ path: String) -> Result<String, FileOpError> {
-        if path.contains("\n") || path.contains("\r") || path.contains("\0") {
+        if path.unicodeScalars.contains(where: { $0.value < 0x20 || $0.value == 0x7F }) {
             return .failure(FileOpError(message: "FTP 路径包含非法控制字符或换行符"))
         }
         if path.split(separator: "/").contains("..") {
@@ -445,7 +451,8 @@ public enum FTPService {
         remotePath: String,
         operation: CurlOperation,
         authConfigPath: String? = nil,
-        tailscaleRoute: TailscaleDialRoute? = nil
+        tailscaleRoute: TailscaleDialRoute? = nil,
+        bandwidthLimitKBps: Int? = nil
     ) -> Result<[String], FileOpError> {
         let normalizedPath: String
         switch validateFTPRemotePath(remotePath) {
@@ -496,12 +503,18 @@ public enum FTPService {
             args.append(contentsOf: ["--silent", "--max-time", "30"])
             args.append(contentsOf: ["--", targetURL.absoluteString])
         case .download(let localPath, let resume):
+            if let limitKBps = bandwidthLimitKBps, limitKBps > 0 {
+                args.append(contentsOf: ["--limit-rate", "\(limitKBps)K"])
+            }
             if resume {
                 args.append(contentsOf: ["-C", "-"])
             }
             args.append(contentsOf: ["-o", localPath, "--", targetURL.absoluteString])
         case .upload(let localPath, let resume):
             args.append("--ftp-create-dirs")
+            if let limitKBps = bandwidthLimitKBps, limitKBps > 0 {
+                args.append(contentsOf: ["--limit-rate", "\(limitKBps)K"])
+            }
             if resume {
                 args.append(contentsOf: ["-C", "-"])
             }
@@ -574,13 +587,20 @@ public enum FTPService {
         let rawName = String(parts[8])
         let isSymlink = trimmed.hasPrefix("l")
         let name: String
+        let symlinkTarget: String?
         if isSymlink, let arrowRange = rawName.range(of: " -> ") {
             name = String(rawName[..<arrowRange.lowerBound])
+            let target = String(rawName[arrowRange.upperBound...])
+            symlinkTarget = target.isEmpty ? nil : target
         } else {
             name = rawName
+            symlinkTarget = nil
         }
         if name == "." || name == ".." || name.isEmpty { return nil }
         let isDir = trimmed.hasPrefix("d")
+        let posixPermissions = FileService.parsePOSIXPermissionString(String(parts[0]))
+        let ownerName = String(parts[2])
+        let groupName = String(parts[3])
         let sizeVal = Int64(parts[4])
         let modDate = parseUnixDate(month: String(parts[5]), day: String(parts[6]), timeOrYear: String(parts[7]))
         let fullRemote = "\(base)/\(name)"
@@ -594,7 +614,11 @@ public enum FTPService {
             isSymlink: isSymlink,
             fileSize: isDir ? nil : sizeVal,
             modificationDate: modDate,
-            isRemote: true
+            isRemote: true,
+            posixPermissions: posixPermissions,
+            ownerName: ownerName.isEmpty ? nil : ownerName,
+            groupName: groupName.isEmpty ? nil : groupName,
+            symlinkTarget: symlinkTarget
         )
     }
 
@@ -734,6 +758,8 @@ public enum FTPService {
         to localURL: URL,
         password: String? = nil,
         tailscaleRoute: TailscaleDialRoute? = nil,
+        resumeExisting: Bool = false,
+        bandwidthLimitKBps: Int? = nil,
         inactivityTimeout: TimeInterval = 60,
         isCancelled: @Sendable () -> Bool = { false },
         isPaused: @Sendable () -> Bool = { false },
@@ -752,6 +778,8 @@ public enum FTPService {
             remotePath: remotePath,
             localURL: localURL,
             isUpload: false,
+            resumeExisting: resumeExisting,
+            bandwidthLimitKBps: bandwidthLimitKBps,
             password: password,
             tailscaleRoute: tailscaleRoute,
             inactivityTimeout: inactivityTimeout,
@@ -773,12 +801,173 @@ public enum FTPService {
         return res
     }
 
+    public static func downloadFTPDirectory(
+        config: ServerConnectionConfig,
+        remotePath: String,
+        to destinationDir: URL,
+        password: String? = nil,
+        tailscaleRoute: TailscaleDialRoute? = nil,
+        inactivityTimeout: TimeInterval = 60,
+        isCancelled: @Sendable () -> Bool = { false },
+        isPaused: @Sendable () -> Bool = { false },
+        waitIfPaused: @Sendable () -> Bool = { true },
+        onProgress: (@Sendable (Double, Int64, Int64) -> Void)? = nil,
+        onProcessCreated: (@Sendable (Process) -> Void)? = nil
+    ) -> OpResult {
+        downloadFTPDirectory(
+            config: config,
+            remotePath: remotePath,
+            to: destinationDir,
+            isCancelled: isCancelled,
+            listDirectory: { dirPath in
+                listFTP(
+                    config: config,
+                    remotePath: dirPath,
+                    password: password,
+                    tailscaleRoute: tailscaleRoute
+                )
+            },
+            downloadFile: { fileRemotePath, localURL in
+                downloadFTP(
+                    config: config,
+                    remotePath: fileRemotePath,
+                    to: localURL,
+                    password: password,
+                    tailscaleRoute: tailscaleRoute,
+                    inactivityTimeout: inactivityTimeout,
+                    isCancelled: isCancelled,
+                    isPaused: isPaused,
+                    waitIfPaused: waitIfPaused,
+                    onProgress: onProgress,
+                    onProcessCreated: onProcessCreated
+                )
+            }
+        )
+    }
+
+    internal static func downloadFTPDirectory(
+        config: ServerConnectionConfig,
+        remotePath: String,
+        to destinationDir: URL,
+        isCancelled: @Sendable () -> Bool = { false },
+        listDirectory: (String) -> Result<[FileEntry], FileOpError>,
+        downloadFile: (String, URL) -> OpResult
+    ) -> OpResult {
+        let normalizedRoot: String
+        switch validateFTPRemotePath(remotePath) {
+        case .success(let valid):
+            normalizedRoot = valid.hasSuffix("/") && valid != "/" ? String(valid.dropLast()) : valid
+        case .failure(let err):
+            return .failure(err)
+        }
+
+        let fm = FileManager.default
+        do {
+            try fm.createDirectory(at: destinationDir, withIntermediateDirectories: true)
+        } catch {
+            return .failure(
+                UserFacingErrorMapper.fileOpError(
+                    from: error,
+                    action: GotooL10n.text("transfer.action.createDownloadDir", defaultValue: "Create download folder")
+                )
+            )
+        }
+
+        var visitedDirectories: Set<String> = []
+        var pendingDirectories: [(remoteDir: String, relativeSegments: [String])] = [(normalizedRoot, [])]
+        var cursor = 0
+
+        while cursor < pendingDirectories.count {
+            if isCancelled() {
+                return .failure(FileOpError(message: GotooL10n.text("ftp.error.directoryDownloadCancelled", defaultValue: "FTP folder download cancelled")))
+            }
+
+            let current = pendingDirectories[cursor]
+            cursor += 1
+
+            let normalizedDir =
+                current.remoteDir.hasSuffix("/") && current.remoteDir != "/"
+                ? String(current.remoteDir.dropLast())
+                : current.remoteDir
+            guard visitedDirectories.insert(normalizedDir).inserted else {
+                continue
+            }
+
+            let listResult = listDirectory(normalizedDir)
+            let items: [FileEntry]
+            switch listResult {
+            case .success(let listed):
+                items = listed
+            case .failure(let err):
+                return .failure(err)
+            }
+
+            for item in items {
+                if isCancelled() {
+                    return .failure(
+                        FileOpError(message: GotooL10n.text("ftp.error.directoryDownloadCancelled", defaultValue: "FTP folder download cancelled"))
+                    )
+                }
+
+                let nextSegments = current.relativeSegments + [item.name]
+                guard
+                    let localTarget = CloudDriveService.sanitizedRelativeURL(
+                        under: destinationDir,
+                        relativeSegments: nextSegments
+                    )
+                else {
+                    continue
+                }
+
+                let rawChildPath: String
+                if !item.url.path.isEmpty {
+                    rawChildPath = item.url.path
+                } else {
+                    rawChildPath = normalizedDir == "/" ? "/\(item.name)" : "\(normalizedDir)/\(item.name)"
+                }
+                guard case .success(let childRemotePath) = validateFTPRemotePath(rawChildPath) else {
+                    continue
+                }
+
+                if item.isDirectory {
+                    if item.isSymlink {
+                        continue
+                    }
+                    do {
+                        try fm.createDirectory(at: localTarget, withIntermediateDirectories: true)
+                    } catch {
+                        return .failure(
+                            UserFacingErrorMapper.fileOpError(
+                                from: error,
+                                action: GotooL10n.text("transfer.action.createLocalDir", defaultValue: "Create local folder")
+                            )
+                        )
+                    }
+                    pendingDirectories.append((childRemotePath, nextSegments))
+                } else {
+                    let fileRes = downloadFile(childRemotePath, localTarget)
+                    if case .failure(let err) = fileRes {
+                        return .failure(err)
+                    }
+                    let sourceURL = buildFTPURL(config: config, remotePath: childRemotePath)
+                    if case .failure(let quarantineError) = FileQuarantine.ensureQuarantined(at: localTarget, sourceURL: sourceURL) {
+                        return .failure(quarantineError)
+                    }
+                }
+            }
+        }
+
+        return .success(())
+    }
+
     public static func uploadFTP(
         localURL: URL,
         config: ServerConnectionConfig,
         remotePath: String,
         password: String? = nil,
         tailscaleRoute: TailscaleDialRoute? = nil,
+        resumeExisting: Bool = false,
+        bandwidthLimitKBps: Int? = nil,
         inactivityTimeout: TimeInterval = 60,
         isCancelled: @Sendable () -> Bool = { false },
         isPaused: @Sendable () -> Bool = { false },
@@ -795,6 +984,8 @@ public enum FTPService {
             remotePath: remotePath,
             localURL: localURL,
             isUpload: true,
+            resumeExisting: resumeExisting,
+            bandwidthLimitKBps: bandwidthLimitKBps,
             password: password,
             tailscaleRoute: tailscaleRoute,
             inactivityTimeout: inactivityTimeout,
@@ -853,6 +1044,74 @@ public enum FTPService {
         ).map { _ in () }
     }
 
+    public static func buildChmodQuoteCommand(remotePath: String, mode: Int) -> Result<String, FileOpError> {
+        guard (0...0o7777).contains(mode) else {
+            return .failure(
+                FileOpError(message: GotooL10n.text("remotePerm.error.invalidOctalMode", defaultValue: "Invalid POSIX permission mode"))
+            )
+        }
+        let normalized: String
+        switch validateFTPRemotePath(remotePath) {
+        case .success(let valid): normalized = valid
+        case .failure(let err): return .failure(err)
+        }
+        let octal = mode <= 0o777 ? String(format: "%03o", mode) : String(format: "%04o", mode)
+        return .success("SITE CHMOD \(octal) \(normalized)")
+    }
+
+    public static func friendlyFTPChmodErrorMessage(from rawError: String, fallback: String) -> String {
+        let lower = rawError.lowercased()
+        if lower.contains("500")
+            || lower.contains("502")
+            || lower.contains("504")
+            || lower.contains("not understood")
+            || lower.contains("not implemented")
+            || lower.contains("not supported")
+            || lower.contains("quote command")
+        {
+            return GotooL10n.text(
+                "ftp.error.siteChmodUnsupported",
+                defaultValue: "This FTP server rejected SITE CHMOD. Changing permissions may not be supported by the server."
+            )
+        }
+        if lower.contains("550") || lower.contains("permission denied") || lower.contains("operation not permitted") {
+            return GotooL10n.text(
+                "ftp.error.siteChmodDenied",
+                defaultValue: "Permission denied: the FTP server rejected changing permissions for this item."
+            )
+        }
+        return friendlyFTPErrorMessage(from: rawError, fallback: fallback)
+    }
+
+    public static func chmodFTP(
+        config: ServerConnectionConfig,
+        remotePath: String,
+        mode: Int,
+        password: String? = nil,
+        tailscaleRoute: TailscaleDialRoute? = nil
+    ) -> OpResult {
+        let cmd: String
+        switch buildChmodQuoteCommand(remotePath: remotePath, mode: mode) {
+        case .success(let built): cmd = built
+        case .failure(let err): return .failure(err)
+        }
+        let res = runCurlCommand(
+            config: config,
+            remotePath: "/",
+            operation: .quote([cmd]),
+            password: password,
+            tailscaleRoute: tailscaleRoute,
+            timeoutSeconds: 25
+        )
+        switch res {
+        case .success:
+            return .success(())
+        case .failure(let err):
+            let fallback = GotooL10n.text("ftp.error.siteChmodFailed", defaultValue: "Failed to update FTP permissions")
+            return .failure(FileOpError(message: friendlyFTPChmodErrorMessage(from: err.message, fallback: fallback)))
+        }
+    }
+
     public static func createFTPDirectoriesBatch(
         config: ServerConnectionConfig,
         remotePaths: [String],
@@ -902,6 +1161,7 @@ public enum FTPService {
         config: ServerConnectionConfig,
         password: String? = nil,
         tailscaleRoute: TailscaleDialRoute? = nil,
+        bandwidthLimitKBps: Int? = nil,
         maxConcurrency: Int = defaultMaxConcurrency,
         chunkSize: Int = defaultTransferBatchSize,
         inactivityTimeout: TimeInterval = 60,
@@ -926,8 +1186,20 @@ public enum FTPService {
         let cappedConcurrency = max(1, min(maxSafeConcurrency, maxConcurrency))
         let indexedItems = items.enumerated().map { (index: $0.offset, item: $0.element) }
         let initialChunks = chunkItems(indexedItems, chunkSize: max(1, chunkSize))
-        let aggregator = FTPBatchProgressAggregator(itemSizes: items.map(\.byteSize), onProgress: onProgress)
-        let registry = ActiveSubprocessRegistry()
+        let aggregator = BatchTransferProgressAggregator(itemSizes: items.map(\.byteSize), onProgress: onProgress)
+        let registry = ActiveTransferRegistry<ObjectIdentifier, Process>(
+            retainOnPause: false,
+            onCancel: { process in
+                if process.isRunning {
+                    process.terminate()
+                }
+            },
+            onPause: { process in
+                if process.isRunning {
+                    process.terminate()
+                }
+            }
+        )
         if let taskItem {
             registry.bind(to: taskItem)
         }
@@ -940,13 +1212,14 @@ public enum FTPService {
         let waitWhilePaused: @Sendable () async -> Bool = {
             guard let taskItem else { return !Task.isCancelled }
             while taskItem.isPaused && !taskItem.isCancelled && !Task.isCancelled {
-                try? await Task.sleep(nanoseconds: 50_000_000)
+                try? await Task.sleep(for: .milliseconds(50))
             }
             return !taskItem.isCancelled && !Task.isCancelled
         }
 
         @Sendable func runWorkerChunk(_ chunk: [(index: Int, item: FTPUploadItem)], allowFallback: Bool) async {
             var remaining = chunk.filter { !completedIndices.contains($0.index) }
+            var forceResumeAfterPause = false
             while !remaining.isEmpty {
                 if Task.isCancelled || taskItem?.isCancelled == true {
                     return
@@ -959,12 +1232,16 @@ public enum FTPService {
                     return
                 }
                 let batchToRun = remaining
+                let shouldForceResume = forceResumeAfterPause
+                let effectiveLimitKBps = bandwidthLimitKBps ?? TaskQueue.currentUploadBandwidthLimitKBps
                 let outcome = await BlockingIOExecutor.run {
                     runCurlBatchUploadChunk(
                         config: config,
                         items: batchToRun,
+                        resume: shouldForceResume,
                         authConfigPath: authPath,
                         tailscaleRoute: tailscaleRoute,
+                        bandwidthLimitKBps: effectiveLimitKBps > 0 ? effectiveLimitKBps : nil,
                         inactivityTimeout: inactivityTimeout,
                         isCancelled: { taskItem?.isCancelled == true },
                         isPaused: { taskItem?.isPaused == true },
@@ -977,6 +1254,7 @@ public enum FTPService {
                     return
                 }
                 if outcome.wasPaused || taskItem?.isPaused == true {
+                    forceResumeAfterPause = true
                     remaining = batchToRun.filter { !completedIndices.contains($0.index) }
                     continue
                 }
@@ -1440,13 +1718,15 @@ public enum FTPService {
     private static func runCurlBatchUploadChunk(
         config: ServerConnectionConfig,
         items: [(index: Int, item: FTPUploadItem)],
+        resume: Bool,
         authConfigPath: String?,
         tailscaleRoute: TailscaleDialRoute?,
+        bandwidthLimitKBps: Int?,
         inactivityTimeout: TimeInterval,
         isCancelled: @Sendable () -> Bool,
         isPaused: @Sendable () -> Bool,
-        registry: ActiveSubprocessRegistry,
-        aggregator: FTPBatchProgressAggregator,
+        registry: ActiveTransferRegistry<ObjectIdentifier, Process>,
+        aggregator: BatchTransferProgressAggregator,
         completedIndices: LockedIntSet
     ) -> BatchChunkExecutionOutcome {
         var preflightFailures: [FTPUploadFailure] = []
@@ -1481,9 +1761,10 @@ public enum FTPService {
         switch buildBatchUploadArguments(
             config: config,
             items: activeItems,
-            resume: true,
+            resume: resume,
             authConfigPath: authConfigPath,
-            tailscaleRoute: tailscaleRoute
+            tailscaleRoute: tailscaleRoute,
+            bandwidthLimitKBps: bandwidthLimitKBps
         ) {
         case .success(let built):
             args = built
@@ -1596,13 +1877,13 @@ public enum FTPService {
         process.terminationHandler = { _ in finishSem.signal() }
 
         defer {
-            registry.unregister(process)
+            registry.unregister(key: ObjectIdentifier(process))
             try? outPipe.fileHandleForReading.close()
             try? errPipe.fileHandleForReading.close()
         }
 
         do {
-            registry.register(process)
+            registry.register(process, key: ObjectIdentifier(process))
             if isCancelled() {
                 return BatchChunkExecutionOutcome(
                     wasCancelled: true,
@@ -1763,6 +2044,8 @@ public enum FTPService {
         remotePath: String,
         localURL: URL,
         isUpload: Bool,
+        resumeExisting: Bool,
+        bandwidthLimitKBps: Int?,
         password: String?,
         tailscaleRoute: TailscaleDialRoute?,
         inactivityTimeout: TimeInterval,
@@ -1785,6 +2068,7 @@ public enum FTPService {
             ? ((try? FileManager.default.attributesOfItem(atPath: localURL.path)[.size] as? Int64) ?? 0)
             : 0
 
+        let attemptCounter = LockedIntValue(0)
         let runnerConfig = ResumablePTYTransferRunner.Configuration(
             localDownloadURL: isUpload ? nil : localURL,
             inactivityTimeout: inactivityTimeout,
@@ -1805,17 +2089,24 @@ public enum FTPService {
             onProgress: onProgress,
             onProcessCreated: onProcessCreated
         ) {
+            let attemptIndex = attemptCounter.value
+            attemptCounter.set(attemptIndex + 1)
+            let shouldResume = resumeExisting || attemptIndex > 0
+            let effectiveLimitKBps =
+                bandwidthLimitKBps
+                ?? (isUpload ? TaskQueue.currentUploadBandwidthLimitKBps : TaskQueue.currentDownloadBandwidthLimitKBps)
             let operation: CurlOperation =
                 isUpload
-                ? .upload(localPath: localURL.path, resume: true)
-                : .download(localPath: localURL.path, resume: true)
+                ? .upload(localPath: localURL.path, resume: shouldResume)
+                : .download(localPath: localURL.path, resume: shouldResume)
             let args: [String]
             switch buildCurlFTPArguments(
                 config: config,
                 remotePath: remotePath,
                 operation: operation,
                 authConfigPath: authConfigPath,
-                tailscaleRoute: tailscaleRoute
+                tailscaleRoute: tailscaleRoute,
+                bandwidthLimitKBps: effectiveLimitKBps > 0 ? effectiveLimitKBps : nil
             ) {
             case .success(let built): args = built
             case .failure(let err): return .failure(err)
@@ -1843,176 +2134,58 @@ public enum FTPService {
             .last ?? rawError.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !cleaned.isEmpty else { return fallback }
         let lower = cleaned.lowercased()
-        if lower.contains("67") || lower.contains("access denied") || lower.contains("login denied") {
+        if isFTPConnectionLimitError(cleaned) {
+            return GotooL10n.text("ftp.error.connectionLimitRejected", defaultValue: "FTP server rejected concurrent connections")
+        }
+        if lower.contains("(67)") || lower.contains("curl: (67)") || lower.contains("login denied")
+            || (lower.contains("530") && !lower.contains("550"))
+            || (lower.contains("access denied") && !lower.contains("(9)") && !lower.contains("550") && !lower.contains("permission"))
+        {
             return "FTP 登录认证失败：请检查用户名或密码"
         }
-        if lower.contains("could not resolve host") {
+        if lower.contains("(6)") || lower.contains("could not resolve host") {
             return "无法解析 FTP 主机地址"
         }
-        if lower.contains("failed to connect") || lower.contains("connection refused") {
+        if lower.contains("(7)") || lower.contains("failed to connect") || lower.contains("connection refused")
+            || lower.contains("network is unreachable")
+        {
             return "无法连接到 FTP 服务器（端口未开放或服务未启动）"
         }
-        if lower.contains("ssl") || lower.contains("certificate") {
+        if lower.contains("(35)") || lower.contains("(51)") || lower.contains("(60)")
+            || lower.contains("ssl") || lower.contains("certificate") || lower.contains("tls")
+        {
             return "FTPS TLS 证书校验失败（如使用自签名证书请勾选允许不安全 TLS）"
         }
+        if lower.contains("(28)") || lower.contains("operation timed out") || lower.contains("timed out")
+            || lower.contains("timeout")
+        {
+            return GotooL10n.text("ftp.error.operationTimedOut", defaultValue: "FTP connection or transfer timed out")
+        }
+        if lower.contains("is a directory") || lower.contains("not a regular file") || lower.contains("not a plain file")
+            || lower.contains("cannot retr a directory")
+            || (lower.contains("550") && lower.contains("directory") && !lower.contains("no such file"))
+        {
+            return GotooL10n.text(
+                "ftp.error.directoryTransferUnsupported",
+                defaultValue: "Target is a directory and cannot be transferred as a single file"
+            )
+        }
+        if lower.contains("(9)") || lower.contains("server denied you to change") || lower.contains("permission denied")
+            || lower.contains("550 permission") || lower.contains("553") || lower.contains("not permitted")
+            || lower.contains("read-only")
+        {
+            return GotooL10n.text("ftp.error.permissionDenied", defaultValue: "FTP permission denied for this path or operation")
+        }
+        if lower.contains("(78)") || lower.contains("(19)") || lower.contains("remote file not found")
+            || lower.contains("no such file") || lower.contains("does not exist") || lower.contains("not found")
+            || lower.contains("550 failed to open") || lower.contains("550 can't open") || lower.contains("failed to retrieve")
+        {
+            return GotooL10n.text("ftp.error.pathNotFound", defaultValue: "Remote FTP file or folder does not exist")
+        }
+        if lower.contains("curl:") {
+            return fallback
+        }
         return cleaned
-    }
-}
-
-internal final class FTPBatchProgressAggregator: @unchecked Sendable {
-    private let lock = NSLock()
-    private let itemSizes: [Int64]
-    private let totalBytes: Int64
-    private let onProgress: (@Sendable (Double, Int64, Int64) -> Void)?
-    private var perItemCompleted: [Int64]
-    private var completedIndices = Set<Int>()
-    private var highWaterBytes: Int64 = 0
-    private var highWaterRatio: Double = 0
-
-    init(
-        itemSizes: [Int64],
-        onProgress: (@Sendable (Double, Int64, Int64) -> Void)?
-    ) {
-        self.itemSizes = itemSizes.map { max(0, $0) }
-        self.totalBytes = self.itemSizes.reduce(0, +)
-        self.onProgress = onProgress
-        self.perItemCompleted = Array(repeating: 0, count: itemSizes.count)
-    }
-
-    func update(index: Int, bytesSent: Int64, expectedBytes: Int64) {
-        let sample: (Double, Int64, Int64)? = lock.withLock {
-            guard index >= 0 && index < perItemCompleted.count else { return nil }
-            let cap = max(itemSizes[index], max(0, expectedBytes))
-            let clamped = cap > 0 ? min(cap, max(0, bytesSent)) : max(0, bytesSent)
-            if clamped > perItemCompleted[index] {
-                perItemCompleted[index] = clamped
-            }
-            return buildSampleLocked()
-        }
-        if let (ratio, done, total) = sample {
-            onProgress?(ratio, done, total)
-        }
-    }
-
-    func markCompleted(index: Int) {
-        let sample: (Double, Int64, Int64)? = lock.withLock {
-            guard index >= 0 && index < perItemCompleted.count else { return nil }
-            completedIndices.insert(index)
-            if itemSizes[index] > perItemCompleted[index] {
-                perItemCompleted[index] = itemSizes[index]
-            }
-            return buildSampleLocked()
-        }
-        if let (ratio, done, total) = sample {
-            onProgress?(ratio, done, total)
-        }
-    }
-
-    func finishAll() {
-        let total = lock.withLock {
-            highWaterBytes = totalBytes
-            highWaterRatio = 1.0
-            return totalBytes
-        }
-        onProgress?(1.0, total, total)
-    }
-
-    private func buildSampleLocked() -> (Double, Int64, Int64)? {
-        let sum = perItemCompleted.reduce(0, +)
-        let targetTotal = max(totalBytes, sum)
-        let nextBytes = max(highWaterBytes, min(targetTotal, sum))
-        let rawRatio: Double
-        if targetTotal > 0 {
-            rawRatio = min(0.99, Double(nextBytes) / Double(targetTotal))
-        } else {
-            rawRatio = min(0.99, Double(completedIndices.count) / Double(max(1, itemSizes.count)))
-        }
-        let nextRatio = max(highWaterRatio, rawRatio)
-        if nextBytes == highWaterBytes && nextRatio == highWaterRatio {
-            return nil
-        }
-        highWaterBytes = nextBytes
-        highWaterRatio = nextRatio
-        return (nextRatio, nextBytes, targetTotal)
-    }
-}
-
-private final class ActiveSubprocessRegistry: @unchecked Sendable {
-    private let lock = NSLock()
-    private var processes: [ObjectIdentifier: Process] = [:]
-    private var cancelled = false
-    private var paused = false
-
-    func bind(to taskItem: TaskQueue.TaskItem) {
-        let previousCancel = taskItem.cancelHook
-        taskItem.cancelHook = {
-            self.cancelAll()
-            previousCancel?()
-        }
-        let previousPause = taskItem.pauseHook
-        taskItem.pauseHook = {
-            self.pauseAll()
-            previousPause?()
-        }
-        let previousResume = taskItem.resumeHook
-        taskItem.resumeHook = {
-            self.resumeAll()
-            previousResume?()
-        }
-        if taskItem.isCancelled {
-            cancelAll()
-        } else if taskItem.isPaused {
-            pauseAll()
-        }
-    }
-
-    func register(_ process: Process) {
-        let shouldTerminate: Bool = lock.withLock {
-            if cancelled || paused {
-                return true
-            }
-            processes[ObjectIdentifier(process)] = process
-            return false
-        }
-        if shouldTerminate && process.isRunning {
-            process.terminate()
-        }
-    }
-
-    func unregister(_ process: Process) {
-        _ = lock.withLock {
-            processes.removeValue(forKey: ObjectIdentifier(process))
-        }
-    }
-
-    func cancelAll() {
-        let active: [Process] = lock.withLock {
-            cancelled = true
-            let list = Array(processes.values)
-            processes.removeAll()
-            return list
-        }
-        for proc in active where proc.isRunning {
-            proc.terminate()
-        }
-    }
-
-    func pauseAll() {
-        let active: [Process] = lock.withLock {
-            guard !cancelled else { return [] }
-            paused = true
-            return Array(processes.values)
-        }
-        for proc in active where proc.isRunning {
-            proc.terminate()
-        }
-    }
-
-    func resumeAll() {
-        lock.withLock {
-            guard !cancelled else { return }
-            paused = false
-        }
     }
 }
 

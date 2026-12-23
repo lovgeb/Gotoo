@@ -85,7 +85,7 @@ git tag v1.2.0
 git push origin v1.2.0
 ```
 
-也可在 GitHub Actions 页面通过 **Run workflow (`workflow_dispatch`)** 手动指定已有语义化版本标签重新触发发布流程。
+也可在 GitHub Actions 页面通过 **Run workflow (`workflow_dispatch`)** 手动重新触发已有语义化版本标签的发布流程；触发时请将 **Use workflow from** 切换到目标发布标签（例如 `v1.2.0`），或使用 CLI `gh workflow run release.yml --ref v1.2.0 -f tag=v1.2.0`，以确保 `GITHUB_SHA`、`GITHUB_REF` 与 SLSA 构建来源证明绑定到该标签提交。
 
 ### 可选 Apple Developer ID 签名与公证 Secrets
 在仓库的 **Settings → Secrets and variables → Actions** 中配置以下 Secrets 时，发布流水线会自动使用 Developer ID 硬化运行时签名（先签 `Contents/Helpers/gotoo-tsnet`，再签 `Gotoo.app`），并通过 `xcrun notarytool` 提交 Apple 公证与 `xcrun stapler` 装订票据：

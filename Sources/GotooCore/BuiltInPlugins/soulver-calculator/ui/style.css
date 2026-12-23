@@ -18,8 +18,8 @@
   --calc-font-size: calc(13.5px * var(--calc-text-scale));
   --calc-line-height: calc(26px * var(--calc-text-scale));
   --calc-gutter-font-size: calc(10.5px * var(--calc-text-scale));
-  --calc-gutter-width: 20px;
-  --calc-answer-width: clamp(78px, 34%, 112px);
+  --calc-gutter-width: calc(20px * var(--calc-text-scale));
+  --calc-answer-width: clamp(78px, 34%, calc(112px * var(--calc-text-scale)));
   --calc-sheet-pad-top: 10px;
   --calc-sheet-pad-bottom: 64px;
 
@@ -308,19 +308,19 @@ button:focus-visible {
 
 /* Responsive 3-tier widths (match #4 specification) */
 .app-shell.tier-wide {
-  --calc-gutter-width: 24px;
-  --calc-answer-width: clamp(88px, 36%, 140px);
+  --calc-gutter-width: calc(24px * var(--calc-text-scale));
+  --calc-answer-width: clamp(88px, 36%, calc(140px * var(--calc-text-scale)));
   --calc-font-size: calc(13.5px * var(--calc-text-scale));
 }
 
 .app-shell.tier-medium {
-  --calc-gutter-width: 20px;
-  --calc-answer-width: clamp(78px, 34%, 112px);
+  --calc-gutter-width: calc(20px * var(--calc-text-scale));
+  --calc-answer-width: clamp(78px, 34%, calc(112px * var(--calc-text-scale)));
   --calc-font-size: calc(13.5px * var(--calc-text-scale));
 }
 
 .app-shell.tier-compact {
-  --calc-gutter-width: 18px;
+  --calc-gutter-width: calc(18px * var(--calc-text-scale));
   --calc-answer-width: clamp(72px, 35%, 96px);
   --calc-font-size: calc(13px * var(--calc-text-scale));
 }
@@ -409,6 +409,7 @@ button:focus-visible {
 .filename-preview[hidden],
 .file-pill[hidden],
 .file-dirty-dot[hidden],
+.file-readonly-icon[hidden],
 .file-readonly-tag[hidden] {
   display: none;
 }
@@ -474,6 +475,22 @@ button:focus-visible {
   box-shadow: 0 0 0 1.5px color-mix(in srgb, var(--calc-accent) 22%, transparent);
 }
 
+.file-readonly-icon {
+  display: none;
+  flex: 0 0 auto;
+  align-items: center;
+  justify-content: center;
+  width: 11px;
+  height: 11px;
+  color: var(--calc-ink-secondary);
+}
+
+.readonly-lock-svg {
+  width: 11px;
+  height: 11px;
+  display: block;
+}
+
 .file-readonly-tag {
   flex: 0 0 auto;
   padding: 1.5px 4px;
@@ -497,6 +514,11 @@ button:focus-visible {
 
 .app-shell.tier-compact .file-readonly-tag {
   display: none;
+}
+
+.app-shell.tier-compact .file-readonly-icon:not([hidden]),
+.app-shell.tier-icon-only .file-readonly-icon:not([hidden]) {
+  display: inline-flex;
 }
 
 .app-shell.tier-compact .save-btn {
@@ -1098,7 +1120,7 @@ button.answer-line:focus-visible {
 
 .answer-line.is-error {
   color: var(--calc-danger);
-  font-size: 11.5px;
+  font-size: calc(11.5px * var(--calc-text-scale));
   opacity: 0.88;
 }
 
@@ -1112,16 +1134,16 @@ button.answer-line:focus-visible {
 }
 
 .answer-value.is-compact-text {
-  font-size: 11.5px;
+  font-size: calc(11.5px * var(--calc-text-scale));
 }
 
 .answer-value.is-tiny-text {
-  font-size: 10.5px;
+  font-size: calc(10px * var(--calc-text-scale));
 }
 
 .answer-copied {
   color: var(--calc-success);
-  font-size: 11.5px;
+  font-size: calc(11.5px * var(--calc-text-scale));
   font-weight: 500;
 }
 
