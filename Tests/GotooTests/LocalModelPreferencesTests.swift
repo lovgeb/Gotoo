@@ -375,4 +375,367 @@ struct LocalModelPreferencesTests {
         let recheckFrame = recheck200.convert(recheck200.bounds, to: prefs.bodyDocForTesting)
         #expect(recheckFrame.maxX <= docWidth)
     }
+
+    @MainActor
+    private final class MockAnnouncementPoster: AccessibilityAnnouncementPosting {
+        var posted: [(message: String, priority: NSAccessibilityPriorityLevel)] = []
+
+        func postAnnouncement(
+            _ message: String,
+            priority: NSAccessibilityPriorityLevel,
+            element: Any?
+        ) {
+            posted.append((message, priority))
+        }
+    }
+
+    @MainActor
+    private final class VirtualClock {
+        var now: Date
+
+        init(start: Date = Date(timeIntervalSince1970: 1_700_000_000)) {
+            self.now = start
+        }
+
+        func advance(by seconds: TimeInterval) {
+            now = now.addingTimeInterval(seconds)
+        }
+    }
+
+    @MainActor
+    private final class NoOpScheduler: AccessibilityAnnouncementScheduling {
+        private final class Token: AccessibilityScheduledWork {
+            func cancel() {}
+        }
+
+        func schedule(
+            after delay: TimeInterval,
+            action: @escaping @MainActor @Sendable () -> Void
+        ) -> AccessibilityScheduledWork {
+            Token()
+        }
+    }
+
+    @MainActor
+    private final class PullTestController {
+        var onProgress: (@Sendable (OllamaPullProgress) -> Void)?
+        var finishContinuation: CheckedContinuation<Void, Error>?
+
+        func resume() {
+            finishContinuation?.resume()
+            finishContinuation = nil
+        }
+    }
+
+    @MainActor
+    private func findView(in view: NSView, identifier: String) -> NSView? {
+        if view.identifier?.rawValue == identifier {
+            return view
+        }
+        for sub in view.subviews {
+            if let hit = findView(in: sub, identifier: identifier) {
+                return hit
+            }
+        }
+        return nil
+    }
+
+    @Test("ResolvedTheme.progressTrack meets WCAG 3:1 non-text contrast over surfaceRaised across all 10 themes")
+    @MainActor
+    func progressTrackMeets3To1ContrastAcrossAllThemes() {
+        for preset in ThemePreset.allCases {
+            for isDark in [false, true] {
+                let defaultTheme = ResolvedTheme.resolve(preset: preset, isDark: isDark, increasedContrast: false)
+                let defaultRatio = defaultTheme.progressTrack.wcagContrastRatio(over: defaultTheme.surfaceRaised)
+                #expect(
+                    defaultRatio >= 3.0,
+                    "Expected progressTrack >= 3.0:1 over surfaceRaised for \(preset) (isDark=\(isDark)), got \(defaultRatio)"
+                )
+
+                let highContrastTheme = ResolvedTheme.resolve(preset: preset, isDark: isDark, increasedContrast: true)
+                let highContrastRatio = highContrastTheme.progressTrack.wcagContrastRatio(over: highContrastTheme.surfaceRaised)
+                #expect(
+                    highContrastRatio >= 3.0,
+                    "Expected increased-contrast progressTrack >= 3.0:1 for \(preset) (isDark=\(isDark)), got \(highContrastRatio)"
+                )
+            }
+        }
+    }
+
+    @Test("Streaming model downloads update progress in place, preserve subviews and first responder, expose progressbar semantics, and announce milestones")
+    @MainActor
+    func inPlaceProgressUpdatesPreserveSubviewsFirstResponderAndAccessibility() async throws {
+        let originalSettings = AppState.shared.settings
+        defer { AppState.shared.replaceSettings(originalSettings) }
+
+        AppState.shared.updateSettings { s in
+            s.themePreset = .classic
+            s.appearanceMode = .light
+            s.ai.privacyMode = .strictLocal
+            s.ai.providerPreference = .localOpenAICompatible
+            s.ai.ollamaBaseURL = LocalModelRuntimeKind.ollama.defaultBaseURL
+            s.ai.ollamaModel = "qwen3:8b"
+        }
+
+        let poster = MockAnnouncementPoster()
+        let clock = VirtualClock()
+        let service = AccessibilityAnnouncementService(
+            poster: poster,
+            scheduler: NoOpScheduler(),
+            nowProvider: { clock.now },
+            isLowPriorityEnabled: { true }
+        )
+
+        let gib: UInt64 = 1_073_741_824
+        let prefs = PreferencesWindowController(restoreLastCategory: false)
+        defer { prefs.close() }
+        prefs.announcementService = service
+        prefs.hardwareProfileOverrideForTesting = LocalHardwareProfile(
+            physicalMemoryBytes: 48 * gib,
+            gpuBudgetBytes: UInt64(37.4 * Double(gib)),
+            hasUnifiedMemory: true,
+            gpuName: "Apple M5 Pro"
+        )
+        prefs.localRuntimeDetectorForTesting = {
+            [
+                .ollama: LocalRuntimeStatus(
+                    runtime: .ollama,
+                    installState: .running,
+                    endpointURL: LocalModelRuntimeKind.ollama.defaultBaseURL,
+                    versionString: "0.6.5",
+                    discoveredModels: ["qwen3:8b"]
+                )
+            ]
+        }
+
+        let pullController = PullTestController()
+        defer { pullController.resume() }
+        prefs.ollamaPullRunnerForTesting = { _, _, onProgress in
+            await MainActor.run {
+                pullController.onProgress = onProgress
+            }
+            try await withCheckedThrowingContinuation { continuation in
+                Task { @MainActor in
+                    pullController.finishContinuation = continuation
+                }
+            }
+        }
+
+        prefs.showPage(.ai)
+        try await Task.sleep(for: .milliseconds(80))
+        // Silent initial background detection must not announce
+        #expect(poster.posted.isEmpty)
+
+        let entry = try #require(LocalModelCatalog.entries.first { $0.id == "qwen3-30b-a3b" })
+        let pullBtn = try #require(findButton(in: prefs.bodyDocForTesting, identifier: "localmodel.action:qwen3-30b-a3b"))
+        pullBtn.performClick(nil)
+        try await Task.sleep(for: .milliseconds(50))
+
+        let onProgress = try #require(pullController.onProgress)
+        #expect(poster.posted.count == 1)
+        #expect(poster.posted.first?.message.contains(entry.displayName) == true)
+
+        let initialSubviews = prefs.bodyDocForTesting.subviews
+        let track = try #require(findView(in: prefs.bodyDocForTesting, identifier: "localmodel.progress:qwen3-30b-a3b") as? BackgroundView)
+        let fill = try #require(findView(in: prefs.bodyDocForTesting, identifier: "localmodel.progressFill:qwen3-30b-a3b") as? BackgroundView)
+        let label = try #require(findView(in: prefs.bodyDocForTesting, identifier: "localmodel.progressLabel:qwen3-30b-a3b") as? NSTextField)
+
+        #expect(track.isAccessibilityElement())
+        #expect(track.accessibilityRole() == .progressIndicator)
+        #expect(track.accessibilityLabel()?.contains(entry.displayName) == true)
+        #expect((track.accessibilityMinValue() as? Int) == 0)
+        #expect((track.accessibilityMaxValue() as? Int) == 100)
+        #expect(track.accessibilityValue() == nil)
+        #expect(!fill.isAccessibilityElement())
+        if !AppState.shared.resolvedTheme.isIncreasedContrast {
+            #expect(track.borderWidth == 0)
+        }
+
+        let cancelBtn = try #require(findButton(in: prefs.bodyDocForTesting, identifier: "localmodel.action:qwen3-30b-a3b"))
+        prefs.window?.makeFirstResponder(cancelBtn)
+        #expect(prefs.window?.firstResponder === cancelBtn)
+
+        // Determinate progress ticks update in place without rebuilding bodyDoc or dropping first responder
+        clock.advance(by: 0.2)
+        onProgress(OllamaPullProgress(status: "pulling", completedBytes: 25, totalBytes: 100))
+        try await Task.sleep(for: .milliseconds(30))
+
+        #expect(prefs.bodyDocForTesting.subviews.count == initialSubviews.count)
+        for (lhs, rhs) in zip(prefs.bodyDocForTesting.subviews, initialSubviews) {
+            #expect(lhs === rhs)
+        }
+        #expect(prefs.window?.firstResponder === cancelBtn)
+        #expect((track.accessibilityValue() as? Int) == 25)
+        #expect(track.accessibilityValueDescription() == "pulling · 25%")
+        #expect(label.stringValue == "pulling · 25%")
+        let widthAt25 = fill.frame.width
+        let announcementsAt25 = poster.posted.count
+        #expect(poster.posted.last?.message.contains("25%") == true)
+
+        // Intermediate ticks within the same 25% bucket must not flood announcements
+        clock.advance(by: 0.2)
+        onProgress(OllamaPullProgress(status: "pulling", completedBytes: 35, totalBytes: 100))
+        try await Task.sleep(for: .milliseconds(30))
+        clock.advance(by: 0.2)
+        onProgress(OllamaPullProgress(status: "pulling", completedBytes: 45, totalBytes: 100))
+        try await Task.sleep(for: .milliseconds(30))
+
+        #expect((track.accessibilityValue() as? Int) == 45)
+        #expect(fill.frame.width > widthAt25)
+        #expect(poster.posted.count == announcementsAt25)
+
+        // Crossing the 50% milestone announces once
+        clock.advance(by: 0.2)
+        onProgress(OllamaPullProgress(status: "pulling", completedBytes: 50, totalBytes: 100))
+        try await Task.sleep(for: .milliseconds(30))
+        #expect(poster.posted.count == announcementsAt25 + 1)
+        #expect(poster.posted.last?.message.contains("50%") == true)
+
+        // Indeterminate phase clears numeric accessibilityValue and exposes status description
+        clock.advance(by: 0.2)
+        onProgress(OllamaPullProgress(status: "verifying sha256 digest"))
+        try await Task.sleep(for: .milliseconds(30))
+
+        #expect(track.accessibilityValue() == nil)
+        #expect(track.accessibilityValueDescription() == "verifying sha256 digest")
+        #expect(label.stringValue == "verifying sha256 digest")
+        #expect(poster.posted.last?.message.contains("verifying sha256 digest") == true)
+        #expect(prefs.window?.firstResponder === cancelBtn)
+
+        // Switching away and returning to .ai mid-download rebinds progress refs cleanly
+        prefs.showPage(.general)
+        prefs.showPage(.ai)
+        let reboundTrack = try #require(findView(in: prefs.bodyDocForTesting, identifier: "localmodel.progress:qwen3-30b-a3b") as? BackgroundView)
+        let reboundLabel = try #require(findView(in: prefs.bodyDocForTesting, identifier: "localmodel.progressLabel:qwen3-30b-a3b") as? NSTextField)
+        #expect(reboundTrack !== track)
+
+        clock.advance(by: 0.2)
+        onProgress(OllamaPullProgress(status: "pulling", completedBytes: 75, totalBytes: 100))
+        try await Task.sleep(for: .milliseconds(30))
+
+        #expect((reboundTrack.accessibilityValue() as? Int) == 75)
+        #expect(reboundLabel.stringValue == "pulling · 75%")
+
+        pullController.resume()
+        try await Task.sleep(for: .milliseconds(80))
+    }
+
+    @Test("Local runtime and model transitions announce appropriately and display non-color error cues")
+    @MainActor
+    func localRuntimeAnnouncementsAndNonColorErrorCues() async throws {
+        let originalSettings = AppState.shared.settings
+        defer { AppState.shared.replaceSettings(originalSettings) }
+
+        AppState.shared.updateSettings { s in
+            s.ai.privacyMode = .strictLocal
+            s.ai.providerPreference = .localOpenAICompatible
+            s.ai.ollamaBaseURL = LocalModelRuntimeKind.ollama.defaultBaseURL
+            s.ai.ollamaModel = "qwen2.5:7b"
+        }
+
+        let poster = MockAnnouncementPoster()
+        let clock = VirtualClock()
+        let service = AccessibilityAnnouncementService(
+            poster: poster,
+            scheduler: NoOpScheduler(),
+            nowProvider: { clock.now },
+            isLowPriorityEnabled: { true }
+        )
+
+        let prefs = PreferencesWindowController(restoreLastCategory: false)
+        defer { prefs.close() }
+        prefs.announcementService = service
+        prefs.openURLHandlerForTesting = { _ in }
+        prefs.localRuntimeDetectorForTesting = {
+            [
+                .ollama: LocalRuntimeStatus(
+                    runtime: .ollama,
+                    installState: .notInstalled,
+                    endpointURL: LocalModelRuntimeKind.ollama.defaultBaseURL
+                )
+            ]
+        }
+
+        // Silent initial background detection does not announce
+        prefs.showPage(.ai)
+        try await Task.sleep(for: .milliseconds(80))
+        #expect(poster.posted.isEmpty)
+
+        // Unchanged non-forced detection stays silent
+        prefs.detectLocalRuntimesAsync(force: false)
+        try await Task.sleep(for: .milliseconds(80))
+        #expect(poster.posted.isEmpty)
+
+        // User-triggered forced detection announces runtime state
+        prefs.detectLocalRuntimesAsync(force: true)
+        try await Task.sleep(for: .milliseconds(80))
+        #expect(poster.posted.count == 1)
+        #expect(poster.posted.last?.message.contains("Ollama") == true)
+
+        // Clicking Download announces opened download page
+        let dlBtn = try #require(findButton(in: prefs.bodyDocForTesting, identifier: "localruntime.download"))
+        dlBtn.performClick(nil)
+        #expect(poster.posted.count == 2)
+
+        // Failed runtime start displays non-color error cue prefix and icon
+        enum TestLaunchError: LocalizedError {
+            case failed
+            var errorDescription: String? { "Could not start Ollama" }
+        }
+        prefs.localRuntimeLauncherForTesting = { _, _ in .failure(TestLaunchError.failed) }
+        prefs.localRuntimeDetectorForTesting = {
+            [
+                .ollama: LocalRuntimeStatus(
+                    runtime: .ollama,
+                    installState: .installedStopped,
+                    endpointURL: LocalModelRuntimeKind.ollama.defaultBaseURL,
+                    appBundlePath: "/Applications/Ollama.app"
+                )
+            ]
+        }
+        prefs.detectLocalRuntimesAsync(force: true)
+        try await Task.sleep(for: .milliseconds(80))
+
+        let startBtn = try #require(findButton(in: prefs.bodyDocForTesting, identifier: "localruntime.start"))
+        startBtn.performClick(nil)
+        try await Task.sleep(for: .milliseconds(100))
+
+        let errorCue = DesignTokens.statusCue(for: .error)
+        let actionMsgLabel = try #require(findView(in: prefs.bodyDocForTesting, identifier: "localruntime.actionMessage") as? NSTextField)
+        let actionErrorIcon = findView(in: prefs.bodyDocForTesting, identifier: "localruntime.actionErrorIcon")
+        #expect(actionMsgLabel.stringValue.hasPrefix(errorCue.textPrefix))
+        #expect(actionMsgLabel.stringValue.contains("Could not start Ollama"))
+        #expect(actionErrorIcon != nil)
+
+        // Running runtime -> model activation and pull cancellation both announce
+        prefs.localRuntimeDetectorForTesting = {
+            [
+                .ollama: LocalRuntimeStatus(
+                    runtime: .ollama,
+                    installState: .running,
+                    endpointURL: LocalModelRuntimeKind.ollama.defaultBaseURL,
+                    discoveredModels: ["qwen3:8b"]
+                )
+            ]
+        }
+        prefs.detectLocalRuntimesAsync(force: true)
+        try await Task.sleep(for: .milliseconds(80))
+
+        let countBeforeSelect = poster.posted.count
+        let useBtn = try #require(findButton(in: prefs.bodyDocForTesting, identifier: "localmodel.action:qwen3-8b"))
+        useBtn.performClick(nil)
+        #expect(poster.posted.count == countBeforeSelect + 1)
+        #expect(poster.posted.last?.message.contains("qwen3:8b") == true)
+
+        prefs.ollamaPullRunnerForTesting = { _, _, _ in
+            try await Task.sleep(for: .seconds(5))
+        }
+        let pullBtn = try #require(findButton(in: prefs.bodyDocForTesting, identifier: "localmodel.action:qwen3-30b-a3b"))
+        pullBtn.performClick(nil)
+        try await Task.sleep(for: .milliseconds(40))
+        let countBeforeCancel = poster.posted.count
+        let cancelBtn = try #require(findButton(in: prefs.bodyDocForTesting, identifier: "localmodel.action:qwen3-30b-a3b"))
+        cancelBtn.performClick(nil)
+        #expect(poster.posted.count == countBeforeCancel + 1)
+    }
 }

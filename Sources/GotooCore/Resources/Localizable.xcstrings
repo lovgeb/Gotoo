@@ -25147,6 +25147,22 @@
         }
       }
     },
+    "prefs.ai.models.pullProgressA11yLabel": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%@ download progress"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%@ 下载进度"
+          }
+        }
+      }
+    },
     "prefs.ai.models.pullSucceeded": {
       "localizations": {
         "en": {
