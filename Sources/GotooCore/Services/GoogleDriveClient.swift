@@ -309,10 +309,6 @@ public final class GoogleDriveClient: Sendable {
         .fromBundle()
     }
 
-    public static var hasBundledDesktopOAuth: Bool {
-        bundledDesktopConfiguration.isConfigured
-    }
-
     public static func resolvedClientID(
         override: String? = nil,
         account: CloudDriveAccount? = nil,

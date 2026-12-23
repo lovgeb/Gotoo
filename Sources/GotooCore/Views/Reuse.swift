@@ -191,57 +191,121 @@ public final class ShortcutBadgeView: NSView, TextScaleResponsive {
 @MainActor
 public final class EmptyFolderView: NSView {
     private let iconView = NSImageView()
-    private let titleLabel = NSTextField(wrappingLabelWithString: "此文件夹为空")
-    private let subLabel = NSTextField(wrappingLabelWithString: "按 ⇧⌘N 新建文件夹，或按 / 进行当前目录快速筛选")
+    private let titleLabel = NSTextField.gotooOpticallyCenteredLabel(
+        "",
+        font: DesignTokens.fontTitle(14),
+        alignment: .center,
+        lineBreakMode: .byTruncatingTail
+    )
+    private let subLabel = NSTextField(wrappingLabelWithString: "")
+    private let actionsStack = NSStackView()
+    private var actionButtons: [GotooPillButton] = []
+    private var currentActions: [PaneEmptyAction] = []
+    private var currentSymbolName: String = "folder"
+
+    public var onAction: ((PaneEmptyAction) -> Void)?
+    public private(set) var currentState: PaneEmptyState?
+
+    public var displayedTitle: String { titleLabel.stringValue }
+    public var displayedSubtitle: String { subLabel.stringValue }
+    public var displayedActions: [PaneEmptyAction] { currentActions }
 
     public override init(frame frameRect: NSRect) {
         super.init(frame: frameRect)
         wantsLayer = true
         clipsToBounds = true
-        if let img = NSImage(systemSymbolName: "folder", accessibilityDescription: nil) {
-            let cfg = NSImage.SymbolConfiguration(pointSize: 36, weight: .light)
-            let styled = img.withSymbolConfiguration(cfg) ?? img
-            styled.isTemplate = true
-            iconView.image = styled
-        }
+
         iconView.imageScaling = .scaleProportionallyUpOrDown
-        titleLabel.font = DesignTokens.fontTitle(14)
-        titleLabel.alignment = .center
-        titleLabel.lineBreakMode = .byWordWrapping
-        titleLabel.maximumNumberOfLines = 0
+        updateSymbolImage("folder")
+
+        titleLabel.stringValue = GotooL10n.text("emptyState.emptyFolder.title", defaultValue: "This Folder Is Empty")
+        subLabel.stringValue = GotooL10n.text(
+            "emptyState.emptyFolder.subtitle",
+            defaultValue: "Create a folder or file, or drag items here to get started."
+        )
         subLabel.font = DesignTokens.fontSmall(11.5)
         subLabel.alignment = .center
         subLabel.lineBreakMode = .byWordWrapping
         subLabel.maximumNumberOfLines = 0
 
-        for v: NSView in [iconView, titleLabel, subLabel] {
+        actionsStack.orientation = .horizontal
+        actionsStack.alignment = .centerY
+        actionsStack.distribution = .gravityAreas
+        actionsStack.spacing = 8
+        actionsStack.isHidden = true
+
+        for v: NSView in [iconView, titleLabel, subLabel, actionsStack] {
             v.translatesAutoresizingMaskIntoConstraints = false
             addSubview(v)
         }
         NSLayoutConstraint.activate([
             iconView.centerXAnchor.constraint(equalTo: centerXAnchor),
-            iconView.centerYAnchor.constraint(equalTo: centerYAnchor, constant: -24),
+            iconView.centerYAnchor.constraint(equalTo: centerYAnchor, constant: -34),
             iconView.widthAnchor.constraint(equalToConstant: 42),
             iconView.heightAnchor.constraint(equalToConstant: 42),
             titleLabel.topAnchor.constraint(equalTo: iconView.bottomAnchor, constant: 10),
             titleLabel.centerXAnchor.constraint(equalTo: centerXAnchor),
+            titleLabel.heightAnchor.constraint(greaterThanOrEqualToConstant: 20),
             titleLabel.leadingAnchor.constraint(greaterThanOrEqualTo: leadingAnchor, constant: 20),
             titleLabel.trailingAnchor.constraint(lessThanOrEqualTo: trailingAnchor, constant: -20),
             subLabel.topAnchor.constraint(equalTo: titleLabel.bottomAnchor, constant: 4),
             subLabel.centerXAnchor.constraint(equalTo: centerXAnchor),
-            subLabel.leadingAnchor.constraint(greaterThanOrEqualTo: leadingAnchor, constant: 20),
-            subLabel.trailingAnchor.constraint(lessThanOrEqualTo: trailingAnchor, constant: -20),
+            subLabel.leadingAnchor.constraint(greaterThanOrEqualTo: leadingAnchor, constant: 24),
+            subLabel.trailingAnchor.constraint(lessThanOrEqualTo: trailingAnchor, constant: -24),
+            subLabel.widthAnchor.constraint(lessThanOrEqualToConstant: 380),
+            actionsStack.topAnchor.constraint(equalTo: subLabel.bottomAnchor, constant: 14),
+            actionsStack.centerXAnchor.constraint(equalTo: centerXAnchor),
+            actionsStack.leadingAnchor.constraint(greaterThanOrEqualTo: leadingAnchor, constant: 16),
+            actionsStack.trailingAnchor.constraint(lessThanOrEqualTo: trailingAnchor, constant: -16),
         ])
         applyTheme()
     }
 
     required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
 
-    public override func hitTest(_ point: NSPoint) -> NSView? { nil }
+    public override func hitTest(_ point: NSPoint) -> NSView? {
+        guard !isHidden, alphaValue > 0.01, !actionsStack.isHidden, !actionButtons.isEmpty else {
+            return nil
+        }
+        let localPoint = convert(point, from: superview)
+        guard bounds.contains(localPoint) else { return nil }
+        let pointInStack = convert(localPoint, to: actionsStack)
+        for button in actionButtons where !button.isHidden {
+            if button.frame.contains(pointInStack) {
+                return button.hitTest(pointInStack) ?? button
+            }
+        }
+        return nil
+    }
+
+    public func configure(state: PaneEmptyState) {
+        if currentState == state {
+            return
+        }
+        currentState = state
+        updateSymbolImage(state.symbolName)
+        titleLabel.stringValue = state.title
+        subLabel.stringValue = state.subtitle
+        setAccessibilityLabel(state.accessibilityLabel)
+        rebuildActionButtons(for: state.actions)
+        applyTheme()
+        needsLayout = true
+    }
 
     public func setTitle(_ title: String, subtitle: String) {
+        currentState = nil
+        updateSymbolImage("folder")
         titleLabel.stringValue = title
         subLabel.stringValue = subtitle
+        setAccessibilityLabel("\(title). \(subtitle)")
+        rebuildActionButtons(for: [])
+        applyTheme()
+        needsLayout = true
+    }
+
+    public func actionButton(for action: PaneEmptyAction) -> GotooPillButton? {
+        guard let idx = currentActions.firstIndex(of: action) else { return nil }
+        return actionButtons[safe: idx]
     }
 
     public func applyTheme() {
@@ -249,6 +313,58 @@ public final class EmptyFolderView: NSView {
         iconView.contentTintColor = theme.inkTertiary
         titleLabel.textColor = theme.inkSecondary
         subLabel.textColor = theme.inkTertiary
+        for button in actionButtons {
+            button.needsDisplay = true
+        }
+    }
+
+    private func updateSymbolImage(_ symbolName: String) {
+        currentSymbolName = symbolName
+        if let img = NSImage(systemSymbolName: symbolName, accessibilityDescription: nil) {
+            let cfg = NSImage.SymbolConfiguration(pointSize: 36, weight: .light)
+            let styled = img.withSymbolConfiguration(cfg) ?? img
+            styled.isTemplate = true
+            iconView.image = styled
+        }
+    }
+
+    private func rebuildActionButtons(for actions: [PaneEmptyAction]) {
+        currentActions = actions
+        for button in actionButtons {
+            actionsStack.removeArrangedSubview(button)
+            button.removeFromSuperview()
+        }
+        actionButtons.removeAll(keepingCapacity: true)
+
+        guard !actions.isEmpty else {
+            actionsStack.isHidden = true
+            return
+        }
+
+        for (idx, action) in actions.enumerated() {
+            let button = GotooPillButton(frame: .zero)
+            button.title = action.title
+            button.symbolName = action.symbolName
+            button.symbolPointSize = 11.5
+            button.style = action.isPrimary ? .accent : .neutral
+            button.font = DesignTokens.fontMedium(11.5)
+            button.horizontalPadding = 11
+            button.verticalPadding = 5
+            button.toolTip = action.tooltipText
+            button.setAccessibilityLabel(action.accessibilityDescription)
+            button.tag = idx
+            button.target = self
+            button.action = #selector(handleActionButton(_:))
+            button.translatesAutoresizingMaskIntoConstraints = false
+            actionsStack.addArrangedSubview(button)
+            actionButtons.append(button)
+        }
+        actionsStack.isHidden = false
+    }
+
+    @objc private func handleActionButton(_ sender: GotooPillButton) {
+        guard let action = currentActions[safe: sender.tag] else { return }
+        onAction?(action)
     }
 }
 
@@ -6789,12 +6905,16 @@ public final class GotooTooltipController {
         return sc.isEmpty ? label : "\(label) (\(sc))"
     }
 
+    private static func isFunctionKeyToken(_ token: String) -> Bool {
+        guard token.hasPrefix("F"), token.count >= 2, token.count <= 3,
+            let num = Int(token.dropFirst()), (1...12).contains(num)
+        else { return false }
+        return true
+    }
+
     /// 拆分单行提示文本中的操作名称与快捷键徽标，兼容括号形式 `名称 (⌘[)` 与空格分隔形式 `名称 ⌘[`。
     public static func parseTooltipLine(_ rawLine: String) -> (label: String, shortcut: String?) {
-        let functionKeyHints = ["F12", "F11", "F10", "F9", "F8", "F7", "F6", "F5", "F4", "F3", "F2", "F1"]
-        let shortcutHints =
-            ["⌘", "⌥", "⌃", "⇧", "Space", "Esc", "Return", "Enter", "Tab", "⇥", "⌫", "↵", "↑", "↓", "←", "→"]
-            + functionKeyHints
+        let shortcutHints = ["⌘", "⌥", "⌃", "⇧", "⇥", "Space", "Esc", "Return", "Enter", "Tab", "⌫", "↵", "↑", "↓", "←", "→"]
         let trimmed = rawLine.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return ("", nil) }
 
@@ -6804,7 +6924,7 @@ public final class GotooTooltipController {
             let innerStart = openRange.upperBound
             let innerEnd = trimmed.index(before: trimmed.endIndex)
             let inner = String(trimmed[innerStart..<innerEnd]).trimmingCharacters(in: .whitespacesAndNewlines)
-            if !inner.isEmpty && shortcutHints.contains(where: { inner.contains($0) }) {
+            if !inner.isEmpty && (shortcutHints.contains(where: { inner.contains($0) }) || isFunctionKeyToken(inner)) {
                 let label = String(trimmed[..<openRange.lowerBound]).trimmingCharacters(in: .whitespacesAndNewlines)
                 return label.isEmpty ? (inner, nil) : (label, inner)
             }
@@ -6817,9 +6937,7 @@ public final class GotooTooltipController {
                 || trailing.hasPrefix("⌥")
                 || trailing.hasPrefix("⌃")
                 || trailing.hasPrefix("⇧")
-                || trailing == "⇥"
-                || functionKeyHints.contains(trailing)
-            if startsWithModifier {
+            if startsWithModifier || isFunctionKeyToken(trailing) || trailing == "⇥" {
                 let label = String(trimmed[..<lastSpace.lowerBound]).trimmingCharacters(in: .whitespacesAndNewlines)
                 if !label.isEmpty {
                     return (label, trailing)

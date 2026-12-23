@@ -82,7 +82,7 @@ Run the relevant checks below before committing or opening a pull request.
 
 ### 1. Swift (`Package.swift`)
 
-Prerequisites: macOS with Xcode or Apple Command Line Tools providing the Swift 6 toolchain (`swift --version`).
+Prerequisites: macOS with Xcode or Apple Command Line Tools providing the Swift 6 toolchain and macOS 26+ SDK (`swift --version`; minimum deployment target remains macOS 14.0).
 
 ```bash
 # Build all Swift targets and test targets once (matches CI)
@@ -93,17 +93,17 @@ swift build
 swift build --product GotooAI
 
 # Run Swift unit tests per suite without rebuilding (matches CI)
-swift test --skip-build --filter GotooAITests
-swift test --skip-build --filter GotooTests
+swift test --skip-build --no-parallel --filter GotooAITests
+swift test --skip-build --no-parallel --filter GotooTests
 
 # Or run all Swift unit tests together with full Xcode
-swift test
+swift test --no-parallel
 
 # Run Swift unit tests under macOS Command Line Tools (loads TestingMacros plugin)
-swift test -Xswiftc -plugin-path -Xswiftc /Library/Developer/CommandLineTools/usr/lib/swift/host/plugins/testing
+swift test --no-parallel -Xswiftc -plugin-path -Xswiftc /Library/Developer/CommandLineTools/usr/lib/swift/host/plugins/testing
 ```
 
-- **Command Line Tools note**: If you use standalone macOS Command Line Tools without full Xcode, pass the `-plugin-path` flag above so Swift Testing resolves `TestingMacros` (combine with `--filter GotooAITests` or `--filter GotooTests` to run a single suite).
+- **Command Line Tools note**: If you use standalone macOS Command Line Tools without full Xcode, pass the `-plugin-path` flag above so Swift Testing resolves `TestingMacros` (combine with `--no-parallel --filter GotooAITests` or `--no-parallel --filter GotooTests` to run a single suite).
 
 ### 2. Go (`Tools/gotoo-tsnet/`)
 

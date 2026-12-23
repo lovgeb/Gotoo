@@ -29,7 +29,6 @@ public final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate,
         activeController?.state ?? AppState.activeWindowState
     }
     private var shortcutMenuItems: [ShortcutActionID: NSMenuItem] = [:]
-    private var shortcutsObserverID: UUID?
     private var sortSubMenu = NSMenu(title: GotooL10n.text("menu.view.sort", defaultValue: "Sort By", comment: "Sort submenu title"))
     private var groupSubMenu = NSMenu(title: GotooL10n.text("menu.view.group", defaultValue: "Group By", comment: "Group submenu title"))
     private var sortKeyMenuItems: [(SortKey, NSMenuItem)] = []
@@ -150,7 +149,9 @@ public final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate,
         controller.bootstrap()
 
         buildMainMenu()
-        shortcutsObserverID = state.observe(.shortcuts) { [weak self] in
+        NSApplication.shared.registerServicesMenuSendTypes([.fileURL, .string], returnTypes: [])
+        QuickActionsService.shared.refreshExternalActionsAsync()
+        state.observe(.shortcuts) { [weak self] in
             self?.applyShortcuts(from: AppState.shared.settings)
         }
 
@@ -394,6 +395,31 @@ public final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate,
                 GotooL10n.text("menu.app.emptyTrash", defaultValue: "Empty Trash…", comment: "Empty trash menu item"), #selector(emptyTrash), key: "\u{8}",
                 mods: [.command, .shift], actionID: .emptyTrash))
         appMenu.addItem(.separator())
+        let servicesTitle = GotooL10n.text("menu.app.services", defaultValue: "Services", comment: "Services submenu title")
+        let servicesMenuItem = NSMenuItem(
+            title: servicesTitle,
+            action: nil,
+            keyEquivalent: ""
+        )
+        let servicesMenu: NSMenu
+        if let existing = app.servicesMenu {
+            if let parentMenu = existing.supermenu {
+                for item in parentMenu.items where item.submenu === existing {
+                    item.submenu = nil
+                }
+            }
+            existing.removeAllItems()
+            existing.title = servicesTitle
+            servicesMenu = existing
+        } else {
+            servicesMenu = NSMenu(title: servicesTitle)
+        }
+        servicesMenuItem.submenu = servicesMenu
+        appMenu.addItem(servicesMenuItem)
+        if app.servicesMenu !== servicesMenu {
+            app.servicesMenu = servicesMenu
+        }
+        appMenu.addItem(.separator())
         appMenu.addItem(
             makeItem(
                 GotooL10n.text("menu.app.hide", defaultValue: "Hide Gotoo", comment: "Hide Gotoo menu item"), #selector(NSApplication.hide(_:)), key: "h",
@@ -425,6 +451,10 @@ public final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate,
             makeItem(
                 GotooL10n.text("menu.file.newTab", defaultValue: "New Tab", comment: "New tab menu item"), #selector(newTab), key: "t", mods: [.command],
                 actionID: .newTab))
+        fileMenu.addItem(
+            makeItem(
+                GotooL10n.text("menu.file.newPaneTab", defaultValue: "New Tab in Active Pane", comment: "New tab in active pane menu item"),
+                #selector(newPaneTab), key: "t", mods: [.control, .command], actionID: .newPaneTab))
         fileMenu.addItem(
             makeItem(
                 GotooL10n.text("menu.file.reopenClosedTab", defaultValue: "Reopen Closed Tab", comment: "Reopen closed tab menu item"),
@@ -895,7 +925,34 @@ public final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate,
         groupSubMenu.removeAllItems()
         groupSubMenu.delegate = self
         for g in GroupByKey.allCases {
-            let gi = makeItem(g.localizedTitle, #selector(groupByMenuItem(_:)))
+            let groupActionID: ShortcutActionID?
+            let groupKey: String
+            let groupMods: NSEvent.ModifierFlags
+            switch g {
+            case .none:
+                groupActionID = .groupByNone
+                groupKey = "0"
+                groupMods = [.control, .option, .command]
+            case .kind:
+                groupActionID = .groupByKind
+                groupKey = "1"
+                groupMods = [.control, .option, .command]
+            case .dateAdded:
+                groupActionID = .groupByDateAdded
+                groupKey = "2"
+                groupMods = [.control, .option, .command]
+            default:
+                groupActionID = nil
+                groupKey = ""
+                groupMods = []
+            }
+            let gi = makeItem(
+                g.localizedTitle,
+                #selector(groupByMenuItem(_:)),
+                key: groupKey,
+                mods: groupMods,
+                actionID: groupActionID
+            )
             gi.representedObject = g.rawValue
             gi.image = NSImage(systemSymbolName: g.symbolName, accessibilityDescription: g.localizedTitle)
             groupByMenuItems.append((g, gi))
@@ -1002,7 +1059,7 @@ public final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate,
                 actionID: .focusPath))
         goMenu.addItem(
             makeItem(
-                GotooL10n.text("menu.go.goToFolder", defaultValue: "Go to Folder…", comment: "Go to folder menu item"), #selector(focusPath), key: "g",
+                GotooL10n.text("menu.go.goToFolder", defaultValue: "Go to Folder…", comment: "Go to folder menu item"), #selector(openGoToFolder), key: "g",
                 mods: [.command, .shift], actionID: .goToFolder))
         goMenu.addItem(
             makeItem(
@@ -1084,6 +1141,10 @@ public final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate,
                 #selector(aiOrganizeFolder), key: "o", mods: [.command, .option], actionID: .aiOrganize))
         toolsMenu.addItem(
             makeItem(
+                GotooL10n.text("menu.tools.tidyDownloads", defaultValue: "Tidy Downloads…", comment: "Tidy Downloads menu item"),
+                #selector(tidyDownloads), key: "t", mods: [.command, .option, .shift], actionID: .tidyDownloads))
+        toolsMenu.addItem(
+            makeItem(
                 GotooL10n.text("menu.tools.aiDedupe", defaultValue: "Visual & Byte Dedupe Studio…", comment: "AI dedupe studio menu item"),
                 #selector(aiDedupeStudio), key: "u", mods: [.command, .option], actionID: .aiDedupe))
         toolsMenu.addItem(
@@ -1094,6 +1155,10 @@ public final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate,
             makeItem(
                 GotooL10n.text("menu.tools.aiTimeline", defaultValue: "Action Timeline (Time-Travel Undo)…", comment: "AI timeline menu item"),
                 #selector(aiTimeline), key: "t", mods: [.command, .option], actionID: .aiTimeline))
+        toolsMenu.addItem(
+            makeItem(
+                GotooL10n.text("menu.tools.smartClean", defaultValue: "Smart Clean…", comment: "Smart Clean menu item"),
+                #selector(showSmartClean), key: "k", mods: [.command, .option], actionID: .smartClean))
         toolsMenu.addItem(.separator())
         toolsMenu.addItem(
             makeItem(
@@ -1125,6 +1190,72 @@ public final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate,
             makeItem(
                 GotooL10n.text("menu.window.previousTab", defaultValue: "Previous Tab", comment: "Previous tab menu item"), #selector(previousTab), key: "[",
                 mods: [.command, .shift], actionID: .previousTab))
+        winMenu.addItem(
+            makeItem(
+                GotooL10n.text("menu.window.nextPaneTab", defaultValue: "Next Pane Tab", comment: "Next pane tab menu item"), #selector(nextPaneTab),
+                key: "]", mods: [.command, .option], actionID: .nextPaneTab))
+        winMenu.addItem(
+            makeItem(
+                GotooL10n.text("menu.window.previousPaneTab", defaultValue: "Previous Pane Tab", comment: "Previous pane tab menu item"),
+                #selector(previousPaneTab), key: "[", mods: [.command, .option], actionID: .previousPaneTab))
+        winMenu.addItem(.separator())
+        winMenu.addItem(
+            makeItem(
+                GotooL10n.text("menu.window.duplicatePaneTab", defaultValue: "Duplicate Pane Tab", comment: "Duplicate active pane tab menu item"),
+                #selector(duplicateActivePaneTab), key: "t", mods: [.control, .option], actionID: .duplicatePaneTab))
+        winMenu.addItem(
+            makeItem(
+                GotooL10n.text("menu.window.togglePinPaneTab", defaultValue: "Pin / Unpin Pane Tab", comment: "Toggle pin on active pane tab menu item"),
+                #selector(togglePinActivePaneTab), key: "p", mods: [.control, .option], actionID: .togglePinPaneTab))
+        winMenu.addItem(
+            makeItem(
+                GotooL10n.text("menu.window.toggleLockPaneTab", defaultValue: "Lock / Unlock Pane Tab", comment: "Toggle lock on active pane tab menu item"),
+                #selector(toggleLockActivePaneTab), key: "l", mods: [.control, .option], actionID: .toggleLockPaneTab))
+        winMenu.addItem(.separator())
+        let workspaceMenuItem = NSMenuItem(
+            title: GotooL10n.text("menu.window.workspaces", defaultValue: "Workspaces", comment: "Workspaces submenu title"),
+            action: nil,
+            keyEquivalent: ""
+        )
+        let workspaceSubmenu = NSMenu(title: workspaceMenuItem.title)
+        workspaceSubmenu.addItem(
+            makeItem(
+                GotooL10n.text("menu.window.previousWorkspace", defaultValue: "Previous Workspace", comment: "Previous workspace menu item"),
+                #selector(previousWorkspace), key: "[", mods: [.control, .option], actionID: .previousWorkspace))
+        workspaceSubmenu.addItem(
+            makeItem(
+                GotooL10n.text("menu.window.nextWorkspace", defaultValue: "Next Workspace", comment: "Next workspace menu item"),
+                #selector(nextWorkspace), key: "]", mods: [.control, .option], actionID: .nextWorkspace))
+        workspaceSubmenu.addItem(.separator())
+        let switchWorkspaceActions: [ShortcutActionID] = [
+            .switchWorkspace1,
+            .switchWorkspace2,
+            .switchWorkspace3,
+            .switchWorkspace4,
+            .switchWorkspace5,
+            .switchWorkspace6,
+            .switchWorkspace7,
+            .switchWorkspace8,
+            .switchWorkspace9,
+        ]
+        let switchWorkspaceFormat = GotooL10n.text(
+            "menu.window.switchWorkspaceSlotFormat",
+            defaultValue: "Switch to Workspace %d",
+            comment: "Switch to saved workspace slot menu item format"
+        )
+        for (idx, actionID) in switchWorkspaceActions.enumerated() {
+            let item = makeItem(
+                String(format: switchWorkspaceFormat, idx + 1),
+                #selector(switchWorkspaceBySlot(_:)),
+                key: "\(idx + 1)",
+                mods: [.control, .option],
+                actionID: actionID
+            )
+            item.tag = idx
+            workspaceSubmenu.addItem(item)
+        }
+        workspaceMenuItem.submenu = workspaceSubmenu
+        winMenu.addItem(workspaceMenuItem)
         winMenu.addItem(.separator())
         winMenu.addItem(
             makeItem(
@@ -1366,8 +1497,6 @@ public final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate,
                 #selector(duplicateSelected),
                 #selector(renameSelected),
                 #selector(batchRename),
-                #selector(copyToOtherPane),
-                #selector(moveToOtherPane),
             ]
             if terminalBlockedActions.contains(action) {
                 return false
@@ -1389,8 +1518,6 @@ public final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate,
                 #selector(duplicateSelected),
                 #selector(renameSelected),
                 #selector(batchRename),
-                #selector(copyToOtherPane),
-                #selector(moveToOtherPane),
             ]
             if pluginBlockedActions.contains(action) {
                 return false
@@ -1498,7 +1625,9 @@ public final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate,
             if pane.activeServerID != nil { return (pane.remotePath ?? "/") != "/" }
             return pane.currentURL.path != "/"
         case #selector(reopenClosedTab):
-            return !currentState.closedTabs.isEmpty
+            return currentState.hasClosedTabsToReopen
+        case #selector(newPaneTab):
+            return currentState.activePane != nil
         case #selector(closeTab):
             if let keyWin = NSApp.keyWindow,
                 GotooWindowManager.shared.controller(for: keyWin) == nil,
@@ -1529,12 +1658,20 @@ public final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate,
             return currentState.activeTab?.isMultiPane == true
         case #selector(copyToOtherPane):
             guard !editing else { return false }
-            return activeController?.canCopySelectedToOtherPane == true
+            return activeController?.canTransferSelectedToOtherPane(isMove: false) == true
         case #selector(moveToOtherPane):
             guard !editing else { return false }
-            return activeController?.canMoveSelectedToOtherPane == true
+            return activeController?.canTransferSelectedToOtherPane(isMove: true) == true
         case #selector(nextTab), #selector(previousTab):
             return currentState.tabs.count > 1
+        case #selector(nextPaneTab), #selector(previousPaneTab):
+            return (currentState.activePane?.paneTabs.count ?? 0) > 1
+        case #selector(duplicateActivePaneTab), #selector(togglePinActivePaneTab), #selector(toggleLockActivePaneTab):
+            return pane != nil
+        case #selector(nextWorkspace), #selector(previousWorkspace):
+            return !currentState.settings.workspaces.isEmpty
+        case #selector(switchWorkspaceBySlot(_:)):
+            return currentState.settings.workspaces.indices.contains(menuItem.tag)
         case #selector(closeTerminalSession):
             return activeController?.canCloseEmbeddedTerminalTab == true
         case #selector(zoomInIcons), #selector(zoomOutIcons), #selector(resetIconZoom):
@@ -1590,6 +1727,7 @@ public final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate,
         }
     }
     @objc private func newTab() { activeController?.newTab() }
+    @objc private func newPaneTab() { activeController?.newPaneTabInActivePane() }
     @objc private func reopenClosedTab() { activeController?.reopenClosedTab() }
     @objc private func closeTab() {
         if let keyWin = NSApp.keyWindow,
@@ -1617,6 +1755,16 @@ public final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate,
     @objc private func closeWholeTab() { activeController?.closeCurrentTab() }
     @objc private func nextTab() { activeController?.selectNextTab() }
     @objc private func previousTab() { activeController?.selectPreviousTab() }
+    @objc private func nextPaneTab() { activeController?.selectNextPaneTab() }
+    @objc private func previousPaneTab() { activeController?.selectPreviousPaneTab() }
+    @objc private func duplicateActivePaneTab() { activeController?.duplicateActivePaneTab() }
+    @objc private func togglePinActivePaneTab() { activeController?.togglePinActivePaneTab() }
+    @objc private func toggleLockActivePaneTab() { activeController?.toggleLockActivePaneTab() }
+    @objc private func nextWorkspace() { activeController?.switchToNextWorkspace() }
+    @objc private func previousWorkspace() { activeController?.switchToPreviousWorkspace() }
+    @objc private func switchWorkspaceBySlot(_ sender: NSMenuItem) {
+        activeController?.switchToWorkspace(atIndex: sender.tag)
+    }
     @objc private func newFolder() { activeController?.newFolder() }
     @objc private func newFile() { activeController?.newFile() }
     @objc private func newFolderWithSelection() { activeController?.newFolderWithSelection() }
@@ -1770,6 +1918,7 @@ public final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate,
     @objc private func goTrash() { activeController?.goTrash() }
     @objc private func refresh() { activeController?.refresh() }
     @objc private func focusPath() { activeController?.focusPathEditor() }
+    @objc private func openGoToFolder() { activeController?.openGoToFolder() }
     @objc private func connectServer() { activeController?.showConnectServer() }
     @objc private func connectCloudDrive() { activeController?.openConnectCloudDrive() }
     @objc private func ejectAllAppDiskImages() { activeController?.ejectAllAppDiskImages() }
@@ -1788,9 +1937,11 @@ public final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate,
     @objc private func syncSelect() { activeController?.showSyncSelect() }
     @objc private func showFolderSync() { activeController?.showFolderSync() }
     @objc private func aiOrganizeFolder() { activeController?.promptAIOrganizeActiveFolder() }
+    @objc private func tidyDownloads() { activeController?.tidyDownloads() }
     @objc private func aiDedupeStudio() { activeController?.toggleBottomAIPanel(.dedupe) }
     @objc private func aiAutoInbox() { activeController?.toggleBottomAIPanel(.inbox) }
     @objc private func aiTimeline() { activeController?.toggleBottomAIPanel(.timeline) }
+    @objc private func showSmartClean() { activeController?.showSmartClean() }
     @objc private func saveWorkspace() { activeController?.promptSaveWorkspace() }
     @objc private func saveTabGroup() { activeController?.promptSaveTabGroup() }
 

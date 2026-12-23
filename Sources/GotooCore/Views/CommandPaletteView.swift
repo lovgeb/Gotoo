@@ -386,23 +386,64 @@ public final class CommandPaletteView: AccessibleFloatingPanel, NSTextFieldDeleg
             ("新建文件", "在当前目录创建空白文件", "doc.badge.plus", sc(.newFile), "newFile"),
             ("批量重命名…", "按规则或 $n 模板重命名选中项目", "textformat.abc", sc(.batchRename), "batchRename"),
             ("AI 整理当前目录…", "生成可预览审阅的智能整理方案", "wand.and.stars", sc(.aiOrganize), "aiOrganize"),
+            (
+                GotooL10n.text("commandPalette.tidyDownloads.title", defaultValue: "Tidy Downloads…"),
+                GotooL10n.text(
+                    "commandPalette.tidyDownloads.subtitle",
+                    defaultValue: "Preview and sort loose Downloads files into kind folders with Undo"
+                ),
+                "sparkles",
+                sc(.tidyDownloads),
+                "tidyDownloads"
+            ),
             ("视觉与重复文件去重…", "按文件内容精确去重，并对比相似图片", "square.on.square.dashed", sc(.aiDedupe), "aiDedupe"),
             ("AI 智能收件箱与自动规则…", "查看待审队列并管理自然语言监控规则", "tray.2.fill", sc(.aiAutoInbox), "aiInbox"),
             ("操作时间轴 (时间旅行撤销)…", "查看已持久化批次并一键整批回滚", "clock.arrow.2.circlepath", sc(.aiTimeline), "aiTimeline"),
+            (
+                GotooL10n.text("commandPalette.smartClean.title", defaultValue: "Smart Clean…"),
+                GotooL10n.text(
+                    "commandPalette.smartClean.subtitle",
+                    defaultValue: "Inspect disk usage and safely clear developer caches, old .dmg installers, and duplicates"
+                ),
+                "sparkles.rectangle.stack",
+                sc(.smartClean),
+                "smartClean"
+            ),
             ("切换多窗格布局", "在单窗格/双栏/三分屏/四分屏间循环切换", PaneLayout.quartered.symbol, sc(.cycleLayout), "cycleLayout"),
+            (
+                GotooL10n.text("commandPalette.action.newPaneTab.title", defaultValue: "New Tab in Active Pane"),
+                GotooL10n.text("commandPalette.action.newPaneTab.subtitle", defaultValue: "Open a new independent tab inside the active pane"),
+                "plus.rectangle.on.rectangle",
+                sc(.newPaneTab),
+                "newPaneTab"
+            ),
+            (
+                GotooL10n.text("commandPalette.action.nextPaneTab.title", defaultValue: "Next Pane Tab"),
+                GotooL10n.text("commandPalette.action.nextPaneTab.subtitle", defaultValue: "Switch to the next tab in the active pane"),
+                "arrow.right.square",
+                sc(.nextPaneTab),
+                "nextPaneTab"
+            ),
+            (
+                GotooL10n.text("commandPalette.action.previousPaneTab.title", defaultValue: "Previous Pane Tab"),
+                GotooL10n.text("commandPalette.action.previousPaneTab.subtitle", defaultValue: "Switch to the previous tab in the active pane"),
+                "arrow.left.square",
+                sc(.previousPaneTab),
+                "previousPaneTab"
+            ),
             ("切换活动窗格", "在多窗格间循环移动焦点", "arrow.right.square", sc(.cyclePane), "cyclePane"),
             ("交换双窗格目录", "互换左右/上下两侧窗格所在路径", "arrow.left.arrow.right.square", sc(.swapPanes), "swapPanes"),
             ("同步当前目录到另一窗格", "让另一窗格快速跳转到当前路径", "arrow.right.to.line", sc(.syncPaneFolder), "syncPaneFolder"),
             (
                 GotooL10n.text("commandPalette.action.copyToOtherPane.title", defaultValue: "Copy to Other Pane"),
-                GotooL10n.text("commandPalette.action.copyToOtherPane.subtitle", defaultValue: "Copy selected items to the opposite pane"),
+                GotooL10n.text("commandPalette.action.copyToOtherPane.subtitle", defaultValue: "Copy selected items into the opposite pane folder"),
                 "doc.on.doc",
                 sc(.copyToOtherPane),
                 "copyToOtherPane"
             ),
             (
                 GotooL10n.text("commandPalette.action.moveToOtherPane.title", defaultValue: "Move to Other Pane"),
-                GotooL10n.text("commandPalette.action.moveToOtherPane.subtitle", defaultValue: "Move selected items to the opposite pane"),
+                GotooL10n.text("commandPalette.action.moveToOtherPane.subtitle", defaultValue: "Move selected items into the opposite pane folder"),
                 "arrow.right.doc.on.clipboard",
                 sc(.moveToOtherPane),
                 "moveToOtherPane"
@@ -457,6 +498,17 @@ public final class CommandPaletteView: AccessibleFloatingPanel, NSTextFieldDeleg
             ("在外部终端中打开当前目录", "使用所选外部终端应用打开当前文件夹", "arrow.up.forward.app", "", "openExternalTerminal"),
             ("在编辑器中打开当前项目", "使用偏好设置中选定的代码/文本编辑器打开", "chevron.left.forwardslash.chevron.right", "", "openEditor"),
             ("前往路径…", "输入绝对路径直达目录", "arrow.turn.down.right", sc(.focusPath), "editPath"),
+            (
+                GotooL10n.text("menu.go.goToFolder", defaultValue: "Go to Folder…", comment: "Go to folder command palette item"),
+                GotooL10n.text(
+                    "commandPalette.action.goToFolder.subtitle",
+                    defaultValue: "Open floating Go to Folder panel with live candidates and recent history",
+                    comment: "Subtitle for Go to Folder command in Command Palette"
+                ),
+                "folder.badge.magnifyingglass",
+                sc(.goToFolder),
+                "goToFolder"
+            ),
             ("刷新当前目录", "重新读取当前窗格文件列表", "arrow.clockwise", sc(.refresh), "refresh"),
         ]
         for (title, sub, icon, shortcutText, key) in actions {
@@ -557,6 +609,55 @@ public final class CommandPaletteView: AccessibleFloatingPanel, NSTextFieldDeleg
                 ))
         }
 
+        // 2.55 项目集线器与网页书签索引
+        list.append(
+            Command(
+                title: GotooL10n.text("palette.action.newProjectHub", defaultValue: "New Project Hub…"),
+                subtitle: GotooL10n.text(
+                    "palette.action.newProjectHub.subtitle", defaultValue: "Create a virtual page to group local, cloud, and web resources"),
+                icon: ProjectHub.defaultIconName,
+                shortcut: "",
+                payload: .action("newProjectHub")
+            ))
+        for hub in state.settings.projectHubs {
+            list.append(
+                Command(
+                    title: hub.name,
+                    subtitle: String(
+                        format: GotooL10n.text("palette.hub.subtitle", defaultValue: "Project Hub · %d items"),
+                        hub.items.count
+                    ),
+                    icon: hub.iconName,
+                    shortcut: "",
+                    payload: .navigate(hub.hubURL)
+                ))
+            for item in hub.items {
+                if let url = item.resolvedURL {
+                    list.append(
+                        Command(
+                            title: item.displayTitle,
+                            subtitle: "\(hub.name) · \(item.displaySubtitle)",
+                            icon: item.symbolName,
+                            shortcut: "",
+                            payload: .navigate(url)
+                        ))
+                }
+            }
+        }
+        for bm in state.settings.bookmarks where bm.isWebLink {
+            if let webURL = bm.resolvedWebURL {
+                let tagSuffix = bm.tags.isEmpty ? "" : " · \(bm.tags.joined(separator: ", "))"
+                list.append(
+                    Command(
+                        title: bm.displayTitle,
+                        subtitle: "\(bm.displaySubtitle ?? webURL.host ?? webURL.absoluteString)\(tagSuffix)",
+                        icon: bm.isStarred ? "star.fill" : "globe",
+                        shortcut: "",
+                        payload: .navigate(webURL)
+                    ))
+            }
+        }
+
         // 2.6 Tailscale / SSH 主机直连（自动排除本机、同机伴生节点与 Colima/Lima 本地 VM）
         let localIdentity = LocalHostIdentity.current(tailscale: state.tailscaleStatus)
         for node in state.tailscaleStatus.onlinePeers where !localIdentity.shouldExcludeFromRemoteDiscovery(tailscaleNode: node) {
@@ -630,7 +731,35 @@ public final class CommandPaletteView: AccessibleFloatingPanel, NSTextFieldDeleg
                 ))
         }
 
-        // 4. 工作区与书签
+        // 4. 最近访问文件夹、工作区与书签
+        let activeEntryPaths = Set(activeEntries.prefix(60).map { $0.url.standardizedFileURL.path })
+        let recentBadge = GotooL10n.text(
+            "commandPalette.recentFolder.badge",
+            defaultValue: "Recent",
+            comment: "Badge for recent folder items in Command Palette"
+        )
+        let recentTitlePrefix = GotooL10n.text(
+            "commandPalette.recentFolder.titlePrefix",
+            defaultValue: "Recent Folder: ",
+            comment: "Title prefix for recent folder items in Command Palette"
+        )
+        var seenRecentPaths = Set<String>()
+        for rawPath in state.settings.recentLocations {
+            let trimmed = rawPath.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !trimmed.isEmpty else { continue }
+            let url = URL(fileURLWithPath: (trimmed as NSString).expandingTildeInPath).standardizedFileURL
+            guard !activeEntryPaths.contains(url.path), seenRecentPaths.insert(url.path).inserted else { continue }
+            let name = url.path == "/" ? "/" : url.lastPathComponent
+            let subtitle = PathCompletionEngine.formatPath(url, homeDirectory: home, preferTilde: true, appendTrailingSlash: false)
+            list.append(
+                Command(
+                    title: "\(recentTitlePrefix)\(name)",
+                    subtitle: subtitle,
+                    icon: "clock.arrow.circlepath",
+                    shortcut: recentBadge,
+                    payload: .navigate(url)
+                ))
+        }
         for ws in state.settings.workspaces {
             list.append(Command(title: "工作区：\(ws.name)", subtitle: "恢复 \(ws.tabs.count) 个标签页", icon: ws.iconName, shortcut: "", payload: .workspace(ws.id)))
         }
@@ -700,12 +829,19 @@ public final class CommandPaletteView: AccessibleFloatingPanel, NSTextFieldDeleg
                 payload: .action("toggleSortDirection")
             ))
         for g in GroupByKey.allCases {
+            let groupShortcut: String
+            switch g {
+            case .none: groupShortcut = sc(.groupByNone)
+            case .kind: groupShortcut = sc(.groupByKind)
+            case .dateAdded: groupShortcut = sc(.groupByDateAdded)
+            default: groupShortcut = ""
+            }
             list.append(
                 Command(
                     title: g == .none ? "分组显示：取消分组" : "分组显示：按\(g.localizedTitle)",
                     subtitle: "在列表与图标视图中按\(g.localizedTitle)分段",
                     icon: g.symbolName,
-                    shortcut: g == .kind ? sc(.toggleGroupByKind) : "",
+                    shortcut: groupShortcut,
                     payload: .groupBy(g)
                 ))
         }

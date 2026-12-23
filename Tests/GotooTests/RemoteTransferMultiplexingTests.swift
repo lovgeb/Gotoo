@@ -453,12 +453,154 @@ struct RemoteTransferMultiplexingTests {
         let deadline = Date().addingTimeInterval(3.0)
         while Date() < deadline {
             if case .finished = task.state { break }
-            try await Task.sleep(nanoseconds: 25_000_000)
+            try await Task.sleep(for: .milliseconds(25))
         }
         if case .finished = task.state {
             #expect(true)
         } else {
             Issue.record("Expected task to finish after clean resume, got \(task.stateText)")
         }
+    }
+
+    // MARK: - 8. SFTP & FTP Bandwidth Limit and Explicit Resume Arguments
+
+    @Test("NetworkService.buildSFTPArguments emits -l in Kbit/s only when bandwidthLimitKBps is positive")
+    func sftpBandwidthLimitArguments() throws {
+        let config = ServerConnectionConfig(name: "SFTP", kind: .sftp, host: "sftp.example.com", port: 22, username: "alice")
+
+        let throttled = try NetworkService.buildSFTPArguments(
+            for: config,
+            usePasswordAuth: false,
+            bandwidthLimitKBps: 512
+        ).get()
+        let flagIndex = try #require(throttled.firstIndex(of: "-l"))
+        #expect(throttled.indices.contains(flagIndex + 1))
+        #expect(throttled[flagIndex + 1] == "4096")
+
+        for unlimited in [nil, 0, -10] as [Int?] {
+            let args = try NetworkService.buildSFTPArguments(
+                for: config,
+                usePasswordAuth: false,
+                bandwidthLimitKBps: unlimited
+            ).get()
+            #expect(!args.contains("-l"))
+        }
+    }
+
+    @Test("FTPService.buildCurlFTPArguments applies --limit-rate only to transfers and toggles -C - via resume")
+    func ftpBandwidthLimitAndResumeArguments() throws {
+        let cfg = ServerConnectionConfig(name: "FTP", kind: .ftp, host: "ftp.example.com", port: 21, username: "alice")
+
+        let freshDownload = try FTPService.buildCurlFTPArguments(
+            config: cfg,
+            remotePath: "/pub/file.zip",
+            operation: .download(localPath: "/tmp/file.zip", resume: false),
+            bandwidthLimitKBps: 256
+        ).get()
+        let dlLimitIdx = try #require(freshDownload.firstIndex(of: "--limit-rate"))
+        #expect(freshDownload[dlLimitIdx + 1] == "256K")
+        #expect(!freshDownload.contains("-C"))
+
+        let resumedDownload = try FTPService.buildCurlFTPArguments(
+            config: cfg,
+            remotePath: "/pub/file.zip",
+            operation: .download(localPath: "/tmp/file.zip", resume: true),
+            bandwidthLimitKBps: 256
+        ).get()
+        let dlResumeIdx = try #require(resumedDownload.firstIndex(of: "-C"))
+        #expect(resumedDownload[dlResumeIdx + 1] == "-")
+
+        let freshUpload = try FTPService.buildCurlFTPArguments(
+            config: cfg,
+            remotePath: "/pub/upload.bin",
+            operation: .upload(localPath: "/tmp/upload.bin", resume: false),
+            bandwidthLimitKBps: 128
+        ).get()
+        let ulLimitIdx = try #require(freshUpload.firstIndex(of: "--limit-rate"))
+        #expect(freshUpload[ulLimitIdx + 1] == "128K")
+        #expect(!freshUpload.contains("-C"))
+
+        let resumedUpload = try FTPService.buildCurlFTPArguments(
+            config: cfg,
+            remotePath: "/pub/upload.bin",
+            operation: .upload(localPath: "/tmp/upload.bin", resume: true),
+            bandwidthLimitKBps: 128
+        ).get()
+        let ulResumeIdx = try #require(resumedUpload.firstIndex(of: "-C"))
+        #expect(resumedUpload[ulResumeIdx + 1] == "-")
+
+        let listArgs = try FTPService.buildCurlFTPArguments(
+            config: cfg,
+            remotePath: "/pub",
+            operation: .list,
+            bandwidthLimitKBps: 256
+        ).get()
+        #expect(!listArgs.contains("--limit-rate"))
+
+        let quoteArgs = try FTPService.buildCurlFTPArguments(
+            config: cfg,
+            remotePath: "/pub",
+            operation: .quote(["MKD /pub/new"]),
+            bandwidthLimitKBps: 256
+        ).get()
+        #expect(!quoteArgs.contains("--limit-rate"))
+
+        for unlimited in [nil, 0, -5] as [Int?] {
+            let args = try FTPService.buildCurlFTPArguments(
+                config: cfg,
+                remotePath: "/pub/file.zip",
+                operation: .download(localPath: "/tmp/file.zip", resume: false),
+                bandwidthLimitKBps: unlimited
+            ).get()
+            #expect(!args.contains("--limit-rate"))
+        }
+    }
+
+    @Test("FTPService.buildBatchUploadArguments applies --limit-rate and per-item resumeExisting across --next blocks")
+    func ftpBatchUploadBandwidthAndResumeArguments() throws {
+        let cfg = ServerConnectionConfig(name: "FTP", kind: .ftp, host: "ftp.example.com", port: 21, username: "alice")
+        let itemFresh = FTPService.FTPUploadItem(
+            localURL: URL(fileURLWithPath: "/tmp/fresh.bin"),
+            remotePath: "/pub/fresh.bin",
+            byteSize: 1024,
+            resumeExisting: false
+        )
+        let itemResume = FTPService.FTPUploadItem(
+            localURL: URL(fileURLWithPath: "/tmp/partial.bin"),
+            remotePath: "/pub/partial.bin",
+            byteSize: 2048,
+            resumeExisting: true
+        )
+
+        let args = try FTPService.buildBatchUploadArguments(
+            config: cfg,
+            items: [(index: 0, item: itemFresh), (index: 1, item: itemResume)],
+            resume: false,
+            bandwidthLimitKBps: 512
+        ).get()
+
+        let blocks = args.split(separator: "--next").map(Array.init)
+        #expect(blocks.count == 2)
+
+        let firstBlock = blocks[0]
+        let firstLimitIdx = try #require(firstBlock.firstIndex(of: "--limit-rate"))
+        #expect(firstBlock[firstLimitIdx + 1] == "512K")
+        #expect(!firstBlock.contains("-C"))
+
+        let secondBlock = blocks[1]
+        let secondLimitIdx = try #require(secondBlock.firstIndex(of: "--limit-rate"))
+        #expect(secondBlock[secondLimitIdx + 1] == "512K")
+        let secondResumeIdx = try #require(secondBlock.firstIndex(of: "-C"))
+        #expect(secondBlock[secondResumeIdx + 1] == "-")
+
+        let retryArgs = try FTPService.buildBatchUploadArguments(
+            config: cfg,
+            items: [(index: 0, item: itemFresh), (index: 1, item: itemResume)],
+            resume: true,
+            bandwidthLimitKBps: 0
+        ).get()
+        let retryBlocks = retryArgs.split(separator: "--next").map(Array.init)
+        #expect(retryBlocks.count == 2)
+        #expect(retryBlocks.allSatisfy { $0.contains("-C") && !$0.contains("--limit-rate") })
     }
 }

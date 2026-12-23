@@ -804,6 +804,7 @@ struct ComprehensiveOptimizationTests {
         bar.layoutSubtreeIfNeeded()
         let pillBtns = bar.subviews.compactMap { $0 as? GotooPillButton }.filter {
             $0 !== bar.statusActionButtonForTesting && $0 !== bar.searchTriggerButtonForTesting
+                && $0 !== bar.freeSpaceButtonForTesting
         }
         #expect(pillBtns.count == 4)
         #expect(bar.searchTriggerButtonForTesting.compactIconOnly == true)
@@ -1163,7 +1164,7 @@ struct ComprehensiveOptimizationTests {
                 sawExternalAuto = true
                 break
             }
-            try await Task.sleep(nanoseconds: 50_000_000)
+            try await Task.sleep(for: .milliseconds(50))
         }
         #expect(sawExternalAuto == true)
         #expect(colView.columnSelectionCounts.first == 1)
@@ -1434,11 +1435,27 @@ struct ComprehensiveOptimizationTests {
         bar.layoutSubtreeIfNeeded()
         let barButtons = bar.subviews.compactMap { $0 as? GotooPillButton }.filter {
             $0 !== bar.statusActionButtonForTesting && $0 !== bar.searchTriggerButtonForTesting
+                && $0 !== bar.freeSpaceButtonForTesting
         }
         #expect(barButtons.count == 4)
         #expect(bar.searchTriggerButtonForTesting.isHidden == true)
         #expect(bar.searchTriggerButtonForTesting.compactIconOnly == true)
         #expect(barButtons.allSatisfy { $0.compactIconOnly == true && $0.title.isEmpty })
+        #expect(bar.freeSpaceButtonForTesting.isHidden == false)
+        try assertPillButtonAligned(bar.freeSpaceButtonForTesting)
+
+        let smartCleanCtrl = SmartCleanWindowController(undoService: nil, autoScan: false)
+        smartCleanCtrl.window?.layoutIfNeeded()
+        for btn in [
+            smartCleanCtrl.rescanButtonForTesting,
+            smartCleanCtrl.emptyTrashButtonForTesting,
+            smartCleanCtrl.cleanButtonForTesting,
+        ] {
+            let w = max(72, ceil(btn.intrinsicContentSize.width))
+            btn.frame = NSRect(x: 0, y: 0, width: w, height: 28)
+            btn.layoutSubtreeIfNeeded()
+            try assertPillButtonAligned(btn)
+        }
 
         func assertStatusBarRowAligned(_ statusBar: StatusBarView, label: String) throws {
             let rep = try renderComposite2x(statusBar)
@@ -4770,13 +4787,13 @@ struct ComprehensiveOptimizationTests {
 
         let localReadiness = AIWorkspaceCoordinator.quickOrganizeReadiness(for: dir, settings: state.settings.ai, cloudAPIKey: nil)
         #expect(localReadiness.effectivePermission == .localOnly)
-        #expect(localReadiness.bannerMessage.contains("仅限本地 AI"))
+        #expect(localReadiness.bannerMessage.contains(AIPathPermissionFormatter.policyTitle(for: .localOnly)))
 
         var cloudPathSettings = state.settings.ai
         cloudPathSettings.setPathPermission(.allowCloud, forPath: dir.path)
         let cloudReadiness = AIWorkspaceCoordinator.quickOrganizeReadiness(for: dir, settings: cloudPathSettings, cloudAPIKey: nil)
         #expect(cloudReadiness.effectivePermission == .allowCloud)
-        #expect(cloudReadiness.bannerMessage.contains("允许云端 AI"))
+        #expect(cloudReadiness.bannerMessage.contains(AIPathPermissionFormatter.policyTitle(for: .allowCloud)))
         palette.dismiss(restoreFocus: false)
 
         // 3. findSimilarForSelection routes local non-image files into SpatialCanvasView .relationMap without overwriting search state
@@ -5066,155 +5083,140 @@ struct ComprehensiveOptimizationTests {
     }
 
     @MainActor
-    @Test("DualPaneHintFooterView aligns chips, arrow, and target folder optically at 2x and adapts to narrow widths")
-    func dualPaneHintFooterViewRetina2xOpticalAlignment() throws {
+    @Test("DualPaneHintFooterView preserves Retina 2x optical centering, narrow middle-truncation, and archive/selection gating")
+    func dualPaneHintFooterRetina2xOpticalAlignment() throws {
         let state = AppState.shared
-        let prevPreset = state.settings.themePreset
-        let prevApp = state.settings.appearance
-        defer {
-            state.applyTheme(preset: prevPreset, appearance: prevApp)
-        }
+        let orig = state.settings
+        defer { state.replaceSettings(orig) }
 
-        func renderFooter2x(_ root: NSView) throws -> NSBitmapImageRep {
-            let size = root.bounds.size
-            let pw = max(2, Int(ceil(size.width * 2)))
-            let ph = max(2, Int(ceil(size.height * 2)))
-            let rep = try #require(
-                NSBitmapImageRep(
-                    bitmapDataPlanes: nil,
-                    pixelsWide: pw,
-                    pixelsHigh: ph,
-                    bitsPerSample: 8,
-                    samplesPerPixel: 4,
-                    hasAlpha: true,
-                    isPlanar: false,
-                    colorSpaceName: .deviceRGB,
-                    bytesPerRow: 0,
-                    bitsPerPixel: 0
-                )
-            )
-            rep.size = size
+        let customUI =
+            SystemFontCatalog.isFamilyInstalled("PingFang SC") ? "PingFang SC" : "Helvetica Neue"
+        state.applyUIFontFamily(customUI)
+        state.applyTheme(preset: .classic, appearance: .light)
 
-            func drawNode(_ view: NSView, in cg: CGContext, parentFlipped: Bool, parentH: CGFloat) {
-                guard !view.isHidden, view.bounds.width > 0, view.bounds.height > 0 else { return }
-                cg.saveGState()
-                let f = view.frame
-                let topY = parentFlipped ? f.origin.y : (parentH - f.maxY)
-                cg.translateBy(x: f.origin.x, y: topY)
-                cg.saveGState()
-                if !view.isFlipped {
-                    cg.translateBy(x: 0, y: f.height)
-                    cg.scaleBy(x: 1, y: -1)
-                }
-                let prevCtx = NSGraphicsContext.current
-                NSGraphicsContext.current = NSGraphicsContext(cgContext: cg, flipped: view.isFlipped)
-                view.draw(view.bounds)
-                NSGraphicsContext.current = prevCtx
-                cg.restoreGState()
-                for sub in view.subviews {
-                    drawNode(sub, in: cg, parentFlipped: view.isFlipped, parentH: view.bounds.height)
-                }
-                cg.restoreGState()
-            }
+        func verticalSpan2x(in rep: NSBitmapImageRep, xMinPt: CGFloat, xMaxPt: CGFloat, yPadPt: CGFloat = 3, bgPt: NSPoint) throws -> (
+            minY: Double, maxY: Double, midY: Double
+        ) {
+            let scale = Double(rep.pixelsHigh) / Double(rep.size.height)
+            let data = try #require(rep.bitmapData)
+            let bpr = rep.bytesPerRow
+            let spp = rep.samplesPerPixel
+            let bx = min(rep.pixelsWide - 1, max(0, Int(round(bgPt.x * scale))))
+            let by = min(rep.pixelsHigh - 1, max(0, Int(round(bgPt.y * scale))))
+            let bgOff = by * bpr + bx * spp
+            let bgR = Int(data[bgOff])
+            let bgG = Int(data[bgOff + 1])
+            let bgB = Int(data[bgOff + 2])
 
-            NSGraphicsContext.saveGraphicsState()
-            let ctx = try #require(NSGraphicsContext(bitmapImageRep: rep))
-            let cg = ctx.cgContext
-            cg.translateBy(x: 0, y: size.height)
-            cg.scaleBy(x: 1, y: -1)
-            NSGraphicsContext.current = NSGraphicsContext(cgContext: cg, flipped: true)
-            state.resolvedTheme.surfaceBackground.setFill()
-            root.bounds.fill()
-            for sub in root.subviews {
-                drawNode(sub, in: cg, parentFlipped: root.isFlipped, parentH: root.bounds.height)
-            }
-            NSGraphicsContext.restoreGraphicsState()
-            return rep
-        }
-
-        func inkVerticalMidY(in rep: NSBitmapImageRep, frame: NSRect) throws -> Double {
-            let minX = max(0, Int(round(frame.minX * 2)) + 2)
-            let maxX = min(rep.pixelsWide - 1, Int(round(frame.maxX * 2)) - 2)
-            let bg = try #require(rep.colorAt(x: 1, y: 1)?.usingColorSpace(.deviceRGB))
-            let bgR = bg.redComponent * 255
-            let bgG = bg.greenComponent * 255
-            let bgB = bg.blueComponent * 255
-            var minY = Int.max
-            var maxY = Int.min
-            for y in 4..<(rep.pixelsHigh - 4) {
-                for x in minX...maxX {
-                    guard let c = rep.colorAt(x: x, y: y)?.usingColorSpace(.deviceRGB) else { continue }
-                    let diff =
-                        abs(c.redComponent * 255 - bgR)
-                        + abs(c.greenComponent * 255 - bgG)
-                        + abs(c.blueComponent * 255 - bgB)
-                    if diff > 28 {
-                        if y < minY { minY = y }
-                        if y > maxY { maxY = y }
+            let xLo = max(0, Int(floor(xMinPt * scale)))
+            let xHi = min(rep.pixelsWide - 1, Int(ceil(xMaxPt * scale)))
+            let yLo = max(0, Int(floor(yPadPt * scale)))
+            let yHi = min(rep.pixelsHigh - 1, rep.pixelsHigh - 1 - Int(floor(yPadPt * scale)))
+            var lo = Int.max
+            var hi = Int.min
+            for x in xLo...xHi {
+                for y in yLo...yHi {
+                    let off = y * bpr + x * spp
+                    let diff = abs(Int(data[off]) - bgR) + abs(Int(data[off + 1]) - bgG) + abs(Int(data[off + 2]) - bgB)
+                    if diff > 55 && data[off + 3] > 60 {
+                        lo = min(lo, y)
+                        hi = max(hi, y)
                     }
                 }
             }
-            #expect(minY <= maxY, "Expected visible ink in frame \(frame)")
-            return Double(minY + maxY) / 2.0
+            #expect(lo <= hi)
+            let normLo = Double(lo) / (scale / 2.0)
+            let normHi = Double(hi) / (scale / 2.0)
+            return (normLo, normHi, (normLo + normHi) / 2.0)
         }
 
-        for appearance: AppearanceMode in [.light, .dark] {
-            state.applyTheme(preset: .classic, appearance: appearance)
+        let footer = DualPaneHintFooterView(frame: NSRect(x: 0, y: 0, width: 520, height: DualPaneHintFooterView.barHeight))
+        var copyClicks = 0
+        var moveClicks = 0
+        footer.onCopyToOtherPane = { copyClicks += 1 }
+        footer.onMoveToOtherPane = { moveClicks += 1 }
 
-            let footer = DualPaneHintFooterView(frame: NSRect(x: 0, y: 0, width: 640, height: DualPaneHintFooterView.barHeight))
+        // 1. Optical midline alignment across Copy, Move, Switch, arrow, and target folder label in standard & compact tiers
+        for tier in [TypographyTier.standard, TypographyTier.compact] {
+            footer.setTypographyTier(tier)
             footer.configure(
-                targetFolderName: "Downloads",
+                targetFolderName: "QuarterlyReports",
                 hasSelection: true,
                 sourceIsReadOnlyArchive: false,
-                targetIsReadOnlyArchive: false
+                targetIsReadOnlyArchive: false,
+                targetIsLocal: true
             )
-            footer.applyTheme()
+            footer.frame = NSRect(x: 0, y: 0, width: 520, height: DualPaneHintFooterView.barHeight)
+            let win = NSWindow(contentRect: footer.bounds, styleMask: [.borderless], backing: .buffered, defer: false)
+            win.appearance = state.resolvedTheme.appearance
+            win.contentView = footer
             footer.layoutSubtreeIfNeeded()
 
-            // Default contrast mode enforces 0.5pt hairline border
-            let expectedBorder = state.resolvedTheme.isIncreasedContrast ? DesignTokens.strokeRegular : DesignTokens.strokeHairline
-            #expect(footer.layer?.borderWidth == expectedBorder)
-            #expect(footer.isCopyActionEnabled == true)
-            #expect(footer.isMoveActionEnabled == true)
-            #expect(footer.targetFolderDisplayText == "Downloads")
-            #expect(footer.visibleSwitchHintFrame.width > 0)
+            let rep = try #require(footer.bitmapImageRepForCachingDisplay(in: footer.bounds))
+            footer.cacheDisplay(in: footer.bounds, to: rep)
 
-            let rep = try renderFooter2x(footer)
-            let midYs = try [
-                footer.visibleCopyButtonFrame,
-                footer.visibleMoveButtonFrame,
-                footer.visibleTargetArrowFrame,
-                footer.visibleTargetFolderFrame,
-                footer.visibleSwitchHintFrame,
-            ].map { try inkVerticalMidY(in: rep, frame: $0) }
+            let copyF = footer.copyButtonFrameForTesting
+            let moveF = footer.moveButtonFrameForTesting
+            let targetF = footer.targetLabelFrameForTesting
+            #expect(copyF.width > 20 && moveF.width > 20 && targetF.width > 20)
+            #expect(footer.copyButtonTitleForTesting.contains("F5"))
+            #expect(footer.moveButtonTitleForTesting.contains("F6"))
 
-            if let lo = midYs.min(), let hi = midYs.max() {
-                #expect((hi - lo) <= 1.0, "DualPaneHintFooterView optical midline spread \(hi - lo)px exceeded 1.0px")
-            }
+            let bgPt = NSPoint(x: moveF.maxX + 4, y: 12)
+            let copySpan = try verticalSpan2x(in: rep, xMinPt: copyF.minX + 2, xMaxPt: copyF.maxX - 2, bgPt: bgPt)
+            let moveSpan = try verticalSpan2x(in: rep, xMinPt: moveF.minX + 2, xMaxPt: moveF.maxX - 2, bgPt: bgPt)
+            let targetSpan = try verticalSpan2x(in: rep, xMinPt: targetF.minX + 1, xMaxPt: targetF.maxX - 1, bgPt: bgPt)
+            #expect(abs(copySpan.midY - moveSpan.midY) <= 1.0)
+            #expect(abs(copySpan.midY - targetSpan.midY) <= 1.0)
         }
 
-        // Narrow split width hides trailing switch hint to avoid overlap and preserves target folder label
-        let narrowFooter = DualPaneHintFooterView(frame: NSRect(x: 0, y: 0, width: 260, height: DualPaneHintFooterView.barHeight))
-        narrowFooter.configure(
-            targetFolderName: "VeryLongDestinationFolderNameForNarrowDualPaneSplit",
+        // 2. Narrow split width middle-truncates long target folder name without overlapping buttons
+        footer.configure(
+            targetFolderName: "VeryLongDestinationFolderNameForSplitWidthVerification2026",
+            hasSelection: true,
+            sourceIsReadOnlyArchive: false,
+            targetIsReadOnlyArchive: false,
+            targetIsLocal: true
+        )
+        footer.frame = NSRect(x: 0, y: 0, width: 260, height: DualPaneHintFooterView.barHeight)
+        footer.layoutSubtreeIfNeeded()
+        #expect(footer.targetLabelLineBreakModeForTesting == .byTruncatingMiddle)
+        #expect(footer.switchButtonFrameForTesting == .zero)
+        #expect(footer.targetArrowFrameForTesting.minX >= footer.moveButtonFrameForTesting.maxX)
+
+        // 3. Click callbacks and read-only archive / empty selection gating
+        footer.simulateCopyClickForTesting()
+        footer.simulateMoveClickForTesting()
+        #expect(copyClicks == 1 && moveClicks == 1)
+
+        footer.configure(
+            targetFolderName: "Dest",
+            hasSelection: false,
+            sourceIsReadOnlyArchive: false,
+            targetIsReadOnlyArchive: false,
+            targetIsLocal: true
+        )
+        #expect(footer.isCopyEnabledForTesting == false && footer.isMoveEnabledForTesting == false)
+        footer.simulateCopyClickForTesting()
+        footer.simulateMoveClickForTesting()
+        #expect(copyClicks == 1 && moveClicks == 1)
+
+        footer.configure(
+            targetFolderName: "Dest",
             hasSelection: true,
             sourceIsReadOnlyArchive: true,
-            targetIsReadOnlyArchive: false
+            targetIsReadOnlyArchive: false,
+            targetIsLocal: true
         )
-        narrowFooter.layoutSubtreeIfNeeded()
-        #expect(narrowFooter.visibleSwitchHintFrame == .zero)
-        #expect(narrowFooter.visibleTargetFolderFrame.width > 0)
-        #expect(narrowFooter.isCopyActionEnabled == true)
-        #expect(narrowFooter.isMoveActionEnabled == false)
+        #expect(footer.isCopyEnabledForTesting == true && footer.isMoveEnabledForTesting == false)
 
-        // Read-only archive target disables both copy and move
-        narrowFooter.configure(
+        footer.configure(
             targetFolderName: "Archive.zip",
             hasSelection: true,
             sourceIsReadOnlyArchive: false,
-            targetIsReadOnlyArchive: true
+            targetIsReadOnlyArchive: true,
+            targetIsLocal: true
         )
-        #expect(narrowFooter.isCopyActionEnabled == false)
-        #expect(narrowFooter.isMoveActionEnabled == false)
+        #expect(footer.isCopyEnabledForTesting == false && footer.isMoveEnabledForTesting == false)
     }
 }
