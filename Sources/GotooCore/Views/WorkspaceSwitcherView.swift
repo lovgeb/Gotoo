@@ -357,6 +357,7 @@ public final class WorkspacePopoverController: NSViewController, NSWindowDelegat
     public var onRestoreChanges: (() -> Void)?
     public var onRenameWorkspace: ((UUID, String, String) -> Void)?
     public var onDeleteWorkspace: ((UUID) -> Void)?
+    public var onOpenLinkedHub: ((UUID) -> Void)?
     public var onLayoutSummaryRequested: (() -> String)?
     public var onChangeSummaryRequested: (() -> WorkspaceChangeSummary)?
     public var onPopoverOpened: (() -> Void)?
@@ -1173,6 +1174,10 @@ public final class WorkspacePopoverController: NSViewController, NSWindowDelegat
                 self?.onDeleteWorkspace?(ws.id)
                 self?.reloadData()
             }
+            row.onOpenLinkedHub = { [weak self] hubID in
+                self?.closePopover()
+                self?.onOpenLinkedHub?(hubID)
+            }
             row.onMenuTracking = { [weak self] tracking in
                 self?.isContextMenuOpen = tracking
             }
@@ -1651,6 +1656,7 @@ private final class WorkspaceRowView: NSView {
     var onUpdateHere: (() -> Void)?
     var onEdit: (() -> Void)?
     var onDelete: (() -> Void)?
+    var onOpenLinkedHub: ((UUID) -> Void)?
     var onMenuTracking: ((Bool) -> Void)?
 
     private var workspace: SavedWorkspace?
@@ -1664,6 +1670,10 @@ private final class WorkspaceRowView: NSView {
     private let subtitleLabel = NSTextField(labelWithString: "")
     private let activeBadge = GotooCenteredSymbolView(symbol: "checkmark.circle.fill", pointSize: 12, weight: .medium, accessibilityLabel: "当前工作区")
     private let returnHintLabel = NSTextField(labelWithString: "↵")
+    private let hubBtn = IconToolButton(
+        symbol: ProjectHub.defaultIconName,
+        tooltip: GotooL10n.text("workspace.hub.openLinked", defaultValue: "Open Linked Project Hub")
+    )
     private let editBtn = IconToolButton(symbol: "pencil", tooltip: "编辑")
     private let deleteBtn = IconToolButton(symbol: "trash", tooltip: "删除")
 
@@ -1684,6 +1694,13 @@ private final class WorkspaceRowView: NSView {
         subtitleLabel.lineBreakMode = .byTruncatingTail
         subtitleLabel.maximumNumberOfLines = 1
 
+        hubBtn.symbolPointSize = 11
+        hubBtn.isHidden = true
+        hubBtn.onClick = { [weak self] in
+            guard let hubID = self?.workspace?.linkedHubID else { return }
+            self?.onOpenLinkedHub?(hubID)
+        }
+
         editBtn.symbolPointSize = 11
         editBtn.isHidden = true
         editBtn.onClick = { [weak self] in self?.onEdit?() }
@@ -1700,7 +1717,7 @@ private final class WorkspaceRowView: NSView {
         returnHintLabel.isHidden = true
 
         iconBg.addSubview(iconView)
-        for v: NSView in [iconBg, titleLabel, subtitleLabel, activeBadge, returnHintLabel, editBtn, deleteBtn] {
+        for v: NSView in [iconBg, titleLabel, subtitleLabel, activeBadge, returnHintLabel, hubBtn, editBtn, deleteBtn] {
             addSubview(v)
         }
     }
@@ -1734,6 +1751,7 @@ private final class WorkspaceRowView: NSView {
         subtitleLabel.textColor = theme.inkTertiary
         activeBadge.tintColor = theme.accent
         returnHintLabel.textColor = theme.inkSecondary
+        hubBtn.needsDisplay = true
         editBtn.needsDisplay = true
         deleteBtn.needsDisplay = true
         needsDisplay = true
@@ -1747,6 +1765,7 @@ private final class WorkspaceRowView: NSView {
         iconView.frame = iconBg.bounds
 
         var rightX = w - 6
+        let hasLinkedHub = (workspace?.linkedHubID.flatMap { AppState.shared.projectHub(id: $0) } != nil)
         if isHovered {
             deleteBtn.isHidden = false
             editBtn.isHidden = false
@@ -1754,10 +1773,25 @@ private final class WorkspaceRowView: NSView {
             deleteBtn.frame = NSRect(x: rightX, y: floor((h - 22) / 2), width: 22, height: 22)
             rightX -= 22
             editBtn.frame = NSRect(x: rightX, y: floor((h - 22) / 2), width: 22, height: 22)
+            if hasLinkedHub {
+                hubBtn.isHidden = false
+                rightX -= 22
+                hubBtn.frame = NSRect(x: rightX, y: floor((h - 22) / 2), width: 22, height: 22)
+            } else {
+                hubBtn.isHidden = true
+            }
             rightX -= 4
         } else {
             deleteBtn.isHidden = true
             editBtn.isHidden = true
+            if hasLinkedHub {
+                hubBtn.isHidden = false
+                rightX -= 22
+                hubBtn.frame = NSRect(x: rightX, y: floor((h - 22) / 2), width: 22, height: 22)
+                rightX -= 2
+            } else {
+                hubBtn.isHidden = true
+            }
         }
 
         if isActiveWorkspace {

@@ -747,7 +747,7 @@ struct IterationOptimizationTests {
             // Mutate watched dirs after stop() and pump past debounce (0.18s) + rearm (0.25s)
             try Data("a2".utf8).write(to: dirA.appendingPathComponent("3.txt"))
             try Data("b2".utf8).write(to: dirB.appendingPathComponent("4.txt"))
-            try await Task.sleep(nanoseconds: 400_000_000)
+            try await Task.sleep(for: .milliseconds(400))
             #expect(callbackCount.get() == 0)
 
             // Also ensure deinit while armed/mutating does not crash or fire stale callbacks
@@ -755,7 +755,7 @@ struct IterationOptimizationTests {
             try Data("a3".utf8).write(to: dirA.appendingPathComponent("5.txt"))
         }
 
-        try await Task.sleep(nanoseconds: 400_000_000)
+        try await Task.sleep(for: .milliseconds(400))
         #expect(callbackCount.get() == 0)
     }
 

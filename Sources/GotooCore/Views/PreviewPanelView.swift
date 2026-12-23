@@ -1,5 +1,4 @@
 import AppKit
-import Quartz
 
 /// 右侧预览与检查器面板（QuickLook + 文本/代码内联预览 + 图像尺寸/POSIX权限 + Finder 标签 + 异步文件夹大小 + 多选摘要）。
 @MainActor
@@ -12,6 +11,9 @@ public final class PreviewPanelView: NSView {
     public var onCompress: (([FileEntry]) -> Void)?
     public var onFindSimilar: ((FileEntry) -> Void)?
     public var onDownloadForPreview: ((FileEntry) -> Void)?
+    public var onOpenMarkdownEditor: ((URL) -> Void)?
+    public var onShare: (([FileEntry], NSView) -> Void)?
+    public var onQuickActions: (([FileEntry], NSView) -> Void)?
 
     private struct LoadedPreviewState: Equatable {
         let entries: [FileEntry]
@@ -38,8 +40,7 @@ public final class PreviewPanelView: NSView {
     private let titleLabel = NSTextField(labelWithString: "检查器")
     private let subtitleLabel = NSTextField(labelWithString: "未选择项目")
     private let quickLookContainer = BackgroundView(frame: .zero)
-    private var quickLook: QLPreviewView?
-    private let fallbackImageView = NSImageView()
+    private let previewSurface = InlineQuickLookSurface(frame: .zero)
     private let emptyPreviewBox = NSView(frame: .zero)
     private let emptyPreviewIcon = NSImageView()
     private let emptyPreviewLabel = NSTextField(labelWithString: "选择项目以预览")
@@ -47,15 +48,45 @@ public final class PreviewPanelView: NSView {
     private let lazyCloudIcon = NSImageView()
     private let lazyStatusLabel = NSTextField(wrappingLabelWithString: "")
     private let downloadPreviewBtn = GotooPillButton(title: "下载并预览 (≤ 8 MB)", symbol: "icloud.and.arrow.down", style: .accent)
+    private let openWebLinkBtn = GotooPillButton(
+        title: GotooL10n.text("preview.webLink.openInBrowser", defaultValue: "Open in Browser"),
+        symbol: "safari",
+        style: .accent
+    )
 
-    // 内联文本/代码片段预览卡
+    // 内联 Markdown 预览卡（普通文本片段与 Quick Look 由 previewSurface 承载）
     private let codeCard = BackgroundView(frame: .zero)
+    private let codeHeaderRow = NSView(frame: .zero)
     private let codeHeaderLabel = NSTextField(labelWithString: "")
+    private let markdownHeaderControls = NSStackView()
+    private let markdownSourceToggleBtn = GotooPillButton(
+        title: GotooL10n.text("markdown.inspector.action.source", defaultValue: "Source"),
+        symbol: "chevron.left.forwardslash.chevron.right",
+        style: .neutral,
+        tooltip: GotooL10n.text("markdown.inspector.tooltip.source", defaultValue: "Toggle Markdown Source"),
+        isToggleable: true
+    )
+    private let markdownOutlineBtn = GotooPillButton(
+        title: GotooL10n.text("markdown.inspector.action.outline", defaultValue: "Outline"),
+        symbol: "list.bullet.indent",
+        style: .neutral,
+        tooltip: GotooL10n.text("markdown.inspector.tooltip.outline", defaultValue: "Jump to Heading")
+    )
+    private let markdownEditBtn = GotooPillButton(
+        title: GotooL10n.text("markdown.inspector.action.edit", defaultValue: "Edit"),
+        symbol: "square.and.pencil",
+        style: .accent,
+        tooltip: GotooL10n.text("markdown.inspector.tooltip.openEditor", defaultValue: "Open in Markdown Editor")
+    )
     private let codeScroll = GotooScrollView(frame: .zero)
     private let codeBottomFade = BottomFadeScrimView(frame: .zero)
     private let codeDocView = FlippedView(frame: .zero)
     private let codeLabel = NSTextField(wrappingLabelWithString: "")
-
+    private let markdownTextView = NSTextView(frame: .zero)
+    private var markdownOutlinePopover: NSPopover?
+    private var activeMarkdownDocument: MarkdownLoadedDocument?
+    private var activeMarkdownHeadings: [MarkdownHeadingItem] = []
+    private var isShowingMarkdownSource: Bool = false
     private let metaCard = BackgroundView(frame: .zero)
     private let metaDivider = HairlineView(frame: .zero)
     private let actionDivider = HairlineView(frame: .zero)
@@ -77,6 +108,18 @@ public final class PreviewPanelView: NSView {
     private let tagTokenField = FinderTagTokenField(frame: .zero)
     private var previousCommonTags: [String] = []
     private let actionBar = NSStackView()
+    private let shareBtn = GotooPillButton(
+        title: GotooL10n.text("inspector.action.share", defaultValue: "Share"),
+        symbol: "square.and.arrow.up",
+        style: .neutral,
+        tooltip: GotooL10n.text("inspector.action.shareTooltip", defaultValue: "Share selected items")
+    )
+    private let quickActionsBtn = GotooPillButton(
+        title: GotooL10n.text("inspector.action.quickActions", defaultValue: "Quick Actions"),
+        symbol: "wand.and.stars",
+        style: .neutral,
+        tooltip: GotooL10n.text("inspector.action.quickActionsTooltip", defaultValue: "Run Quick Actions")
+    )
     private let hashBtn = GotooPillButton(title: "哈希", symbol: "number", style: .neutral, tooltip: "哈希 (⌥⌘H)")
     private let similarBtn = GotooPillButton(title: "查找相似", symbol: "sparkles", style: .neutral, tooltip: "查找相似文件")
     private var actionBarHeightConstraints: [NSLayoutConstraint] = []
@@ -138,7 +181,7 @@ public final class PreviewPanelView: NSView {
     public var activeTypographyTier: TypographyTier { inspectorTypographyTier }
     public var titleFontSize: CGFloat { titleLabel.font?.pointSize ?? 0 }
     public var subtitleFontSize: CGFloat { subtitleLabel.font?.pointSize ?? 0 }
-    public var codeFontSize: CGFloat { codeLabel.font?.pointSize ?? 0 }
+    public var codeFontSize: CGFloat { previewSurface.codeFontSize }
     public var metaFontSize: CGFloat { kindRow.valueFontSize }
     public var headerIconDimension: CGFloat { headerIconWidthConstraint?.constant ?? headerIcon.bounds.width }
     public var isHeaderVisible: Bool { !headerIcon.isHidden && !titleLabel.isHidden && !subtitleLabel.isHidden }
@@ -166,9 +209,32 @@ public final class PreviewPanelView: NSView {
         if !actionBar.isHidden { frames.append(actionBar.frame) }
         return frames
     }
-    public var isActionBarCompactIconOnly: Bool { hashBtn.compactIconOnly && similarBtn.compactIconOnly }
+    public var isActionBarCompactIconOnly: Bool {
+        shareBtn.compactIconOnly && quickActionsBtn.compactIconOnly && hashBtn.compactIconOnly && similarBtn.compactIconOnly
+    }
+    internal var shareButtonForTesting: GotooPillButton { shareBtn }
+    internal var quickActionsButtonForTesting: GotooPillButton { quickActionsBtn }
+    internal var hashButtonForTesting: GotooPillButton { hashBtn }
+    internal var similarButtonForTesting: GotooPillButton { similarBtn }
     public var isDownloadButtonCompactIconOnlyForTesting: Bool { downloadPreviewBtn.compactIconOnly }
     public var isClearTagButtonCompactIconOnlyForTesting: Bool { clearTagBtn.compactIconOnly }
+    public var isMarkdownPreviewActiveForTesting: Bool { activeMarkdownDocument != nil && !codeCard.isHidden }
+    public var isMarkdownSourceModeForTesting: Bool { isShowingMarkdownSource }
+    public var markdownHeadingCountForTesting: Int { activeMarkdownHeadings.count }
+    public var isMarkdownControlsCompactIconOnlyForTesting: Bool {
+        markdownSourceToggleBtn.compactIconOnly
+            && markdownOutlineBtn.compactIconOnly
+            && markdownEditBtn.compactIconOnly
+    }
+    public var markdownControlFramesInCardForTesting: [NSRect] {
+        [markdownSourceToggleBtn, markdownOutlineBtn, markdownEditBtn].map {
+            $0.convert($0.bounds, to: codeCard)
+        }
+    }
+    public var markdownDisplayedStringForTesting: String { markdownTextView.string }
+    public var markdownDisplayedAttributedStringForTesting: NSAttributedString { markdownTextView.attributedString() }
+    public func toggleMarkdownSourceForTesting() { actToggleMarkdownSource() }
+    public func jumpToMarkdownHeadingForTesting(at index: Int) { jumpToMarkdownHeading(at: index) }
     public var tagBarFittingMaxX: CGFloat { tagBar.frame.maxX }
     internal var tagDotFramesForTesting: [NSRect] { dotButtons.map { $0.button.frame } }
     internal private(set) var backgroundTaskSpawnCountForTesting: Int = 0
@@ -194,7 +260,14 @@ public final class PreviewPanelView: NSView {
     }
 
     /// 无头截图模式禁用 QLPreviewView 渲染避免系统沙盒/WindowServer 挂起，改用高分缩略图与文本代码预览。
-    public var disableLiveQuickLookView: Bool = false
+    public var disableLiveQuickLookView: Bool = false {
+        didSet {
+            previewSurface.disableLiveQuickLookView = disableLiveQuickLookView
+            onDisableLiveQuickLookViewChanged?(disableLiveQuickLookView)
+        }
+    }
+    internal var onDisableLiveQuickLookViewChanged: ((Bool) -> Void)?
+    internal var previewSurfaceForTesting: InlineQuickLookSurface { previewSurface }
 
     public override init(frame frameRect: NSRect) {
         super.init(frame: frameRect)
@@ -226,9 +299,13 @@ public final class PreviewPanelView: NSView {
         quickLookContainer.cornerRadius = DesignTokens.radiusPanel
         quickLookContainer.borderWidth = 0
 
-        fallbackImageView.imageScaling = .scaleProportionallyUpOrDown
-        fallbackImageView.translatesAutoresizingMaskIntoConstraints = false
-        quickLookContainer.addSubview(fallbackImageView)
+        previewSurface.prefersHighResolutionThumbnailSize = 180
+        previewSurface.showsCodeHeader = true
+        previewSurface.autoLoadTextSnippet = false
+        previewSurface.codeFont = DesignTokens.fontMonospace(10.5)
+        previewSurface.codeHeaderFont = DesignTokens.fontMicro(10)
+        previewSurface.translatesAutoresizingMaskIntoConstraints = false
+        quickLookContainer.addSubview(previewSurface)
 
         emptyPreviewBox.translatesAutoresizingMaskIntoConstraints = false
         emptyPreviewIcon.image = NSImage(systemSymbolName: "doc.text.magnifyingglass", accessibilityDescription: "未选择项目")
@@ -260,17 +337,71 @@ public final class PreviewPanelView: NSView {
         downloadPreviewBtn.action = #selector(actDownloadForPreview)
         downloadPreviewBtn.translatesAutoresizingMaskIntoConstraints = false
 
+        openWebLinkBtn.font = DesignTokens.fontSmall(11.5)
+        openWebLinkBtn.cornerRadius = DesignTokens.radiusControl
+        openWebLinkBtn.horizontalPadding = 12
+        openWebLinkBtn.verticalPadding = 5
+        openWebLinkBtn.toolTip = GotooL10n.text("preview.webLink.openInBrowser", defaultValue: "Open in Browser")
+        openWebLinkBtn.target = self
+        openWebLinkBtn.action = #selector(actOpenWebLink)
+        openWebLinkBtn.isHidden = true
+        openWebLinkBtn.translatesAutoresizingMaskIntoConstraints = false
+
         lazyPreviewBox.addSubview(lazyCloudIcon)
         lazyPreviewBox.addSubview(lazyStatusLabel)
         lazyPreviewBox.addSubview(downloadPreviewBtn)
+        lazyPreviewBox.addSubview(openWebLinkBtn)
         quickLookContainer.addSubview(lazyPreviewBox)
 
         codeCard.cornerRadius = DesignTokens.radiusPanel
         codeCard.borderWidth = 0
         codeCard.isHidden = true
         codeCard.translatesAutoresizingMaskIntoConstraints = false
+
+        codeHeaderRow.translatesAutoresizingMaskIntoConstraints = false
         codeHeaderLabel.font = DesignTokens.fontMicro(10)
+        codeHeaderLabel.lineBreakMode = .byTruncatingTail
+        codeHeaderLabel.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
         codeHeaderLabel.translatesAutoresizingMaskIntoConstraints = false
+
+        markdownHeaderControls.orientation = .horizontal
+        markdownHeaderControls.alignment = .centerY
+        markdownHeaderControls.spacing = 4
+        markdownHeaderControls.isHidden = true
+        markdownHeaderControls.setContentHuggingPriority(.required, for: .horizontal)
+        markdownHeaderControls.setContentCompressionResistancePriority(.required, for: .horizontal)
+        markdownHeaderControls.translatesAutoresizingMaskIntoConstraints = false
+
+        markdownSourceToggleBtn.font = DesignTokens.fontMicro(10.5)
+        markdownSourceToggleBtn.symbolPointSize = 10.5
+        markdownSourceToggleBtn.horizontalPadding = 6
+        markdownSourceToggleBtn.verticalPadding = 2
+        markdownSourceToggleBtn.target = self
+        markdownSourceToggleBtn.action = #selector(actToggleMarkdownSource)
+
+        markdownOutlineBtn.font = DesignTokens.fontMicro(10.5)
+        markdownOutlineBtn.symbolPointSize = 10.5
+        markdownOutlineBtn.horizontalPadding = 6
+        markdownOutlineBtn.verticalPadding = 2
+        markdownOutlineBtn.target = self
+        markdownOutlineBtn.action = #selector(actShowMarkdownOutline)
+
+        markdownEditBtn.font = DesignTokens.fontMicro(10.5)
+        markdownEditBtn.symbolPointSize = 10.5
+        markdownEditBtn.horizontalPadding = 6
+        markdownEditBtn.verticalPadding = 2
+        markdownEditBtn.target = self
+        markdownEditBtn.action = #selector(actOpenMarkdownEditor)
+
+        for btn in [markdownSourceToggleBtn, markdownOutlineBtn, markdownEditBtn] {
+            btn.setContentHuggingPriority(.required, for: .horizontal)
+            btn.setContentCompressionResistancePriority(.required, for: .horizontal)
+            btn.heightAnchor.constraint(equalToConstant: DesignTokens.minPointerTarget).isActive = true
+            markdownHeaderControls.addArrangedSubview(btn)
+        }
+
+        codeHeaderRow.addSubview(codeHeaderLabel)
+        codeHeaderRow.addSubview(markdownHeaderControls)
 
         codeLabel.isEditable = false
         codeLabel.isSelectable = true
@@ -279,6 +410,17 @@ public final class PreviewPanelView: NSView {
         codeLabel.usesSingleLineMode = false
         codeLabel.translatesAutoresizingMaskIntoConstraints = false
         codeDocView.addSubview(codeLabel)
+
+        markdownTextView.isEditable = false
+        markdownTextView.isSelectable = true
+        markdownTextView.isRichText = true
+        markdownTextView.drawsBackground = false
+        markdownTextView.isVerticallyResizable = true
+        markdownTextView.isHorizontallyResizable = false
+        markdownTextView.autoresizingMask = [.width]
+        markdownTextView.textContainerInset = NSSize(width: 8, height: 6)
+        markdownTextView.textContainer?.widthTracksTextView = true
+        markdownTextView.textContainer?.containerSize = NSSize(width: 240, height: CGFloat.greatestFiniteMagnitude)
 
         codeScroll.documentView = codeDocView
         codeScroll.hasVerticalScroller = true
@@ -293,19 +435,21 @@ public final class PreviewPanelView: NSView {
         codeBottomFade.translatesAutoresizingMaskIntoConstraints = false
         codeBottomFade.attach(to: codeScroll) { [weak self] in
             guard let self, !self.codeCard.isHidden else { return nil }
+            if self.activeMarkdownDocument != nil {
+                return self.markdownTextView.frame.height
+            }
             return self.codeDocView.frame.height
         }
 
-        codeCard.addSubview(codeHeaderLabel)
+        codeCard.addSubview(codeHeaderRow)
         codeCard.addSubview(codeScroll)
         codeCard.addSubview(codeBottomFade)
         quickLookContainer.addSubview(codeCard)
-
         NSLayoutConstraint.activate([
-            fallbackImageView.centerXAnchor.constraint(equalTo: quickLookContainer.centerXAnchor),
-            fallbackImageView.centerYAnchor.constraint(equalTo: quickLookContainer.centerYAnchor),
-            fallbackImageView.widthAnchor.constraint(lessThanOrEqualTo: quickLookContainer.widthAnchor, constant: -24),
-            fallbackImageView.heightAnchor.constraint(lessThanOrEqualTo: quickLookContainer.heightAnchor, constant: -24),
+            previewSurface.topAnchor.constraint(equalTo: quickLookContainer.topAnchor),
+            previewSurface.leadingAnchor.constraint(equalTo: quickLookContainer.leadingAnchor),
+            previewSurface.trailingAnchor.constraint(equalTo: quickLookContainer.trailingAnchor),
+            previewSurface.bottomAnchor.constraint(equalTo: quickLookContainer.bottomAnchor),
 
             emptyPreviewBox.topAnchor.constraint(equalTo: quickLookContainer.topAnchor),
             emptyPreviewBox.leadingAnchor.constraint(equalTo: quickLookContainer.leadingAnchor),
@@ -338,17 +482,29 @@ public final class PreviewPanelView: NSView {
 
             downloadPreviewBtn.topAnchor.constraint(equalTo: lazyStatusLabel.bottomAnchor, constant: 10),
             downloadPreviewBtn.centerXAnchor.constraint(equalTo: lazyPreviewBox.centerXAnchor),
+            openWebLinkBtn.topAnchor.constraint(equalTo: lazyStatusLabel.bottomAnchor, constant: 10),
+            openWebLinkBtn.centerXAnchor.constraint(equalTo: lazyPreviewBox.centerXAnchor),
 
             codeCard.topAnchor.constraint(equalTo: quickLookContainer.topAnchor),
             codeCard.leadingAnchor.constraint(equalTo: quickLookContainer.leadingAnchor),
             codeCard.trailingAnchor.constraint(equalTo: quickLookContainer.trailingAnchor),
             codeCard.bottomAnchor.constraint(equalTo: quickLookContainer.bottomAnchor),
 
-            codeHeaderLabel.topAnchor.constraint(equalTo: codeCard.topAnchor, constant: 6),
-            codeHeaderLabel.leadingAnchor.constraint(equalTo: codeCard.leadingAnchor, constant: 10),
-            codeHeaderLabel.trailingAnchor.constraint(equalTo: codeCard.trailingAnchor, constant: -10),
+            codeHeaderRow.topAnchor.constraint(equalTo: codeCard.topAnchor, constant: 6),
+            codeHeaderRow.leadingAnchor.constraint(equalTo: codeCard.leadingAnchor, constant: 8),
+            codeHeaderRow.trailingAnchor.constraint(equalTo: codeCard.trailingAnchor, constant: -8),
+            codeHeaderRow.heightAnchor.constraint(greaterThanOrEqualToConstant: DesignTokens.minPointerTarget),
 
-            codeScroll.topAnchor.constraint(equalTo: codeHeaderLabel.bottomAnchor, constant: 4),
+            codeHeaderLabel.leadingAnchor.constraint(equalTo: codeHeaderRow.leadingAnchor, constant: 2),
+            codeHeaderLabel.centerYAnchor.constraint(equalTo: codeHeaderRow.centerYAnchor),
+            codeHeaderLabel.trailingAnchor.constraint(lessThanOrEqualTo: markdownHeaderControls.leadingAnchor, constant: -6),
+
+            markdownHeaderControls.trailingAnchor.constraint(equalTo: codeHeaderRow.trailingAnchor),
+            markdownHeaderControls.centerYAnchor.constraint(equalTo: codeHeaderRow.centerYAnchor),
+            markdownHeaderControls.topAnchor.constraint(greaterThanOrEqualTo: codeHeaderRow.topAnchor),
+            markdownHeaderControls.bottomAnchor.constraint(lessThanOrEqualTo: codeHeaderRow.bottomAnchor),
+
+            codeScroll.topAnchor.constraint(equalTo: codeHeaderRow.bottomAnchor, constant: 4),
             codeScroll.leadingAnchor.constraint(equalTo: codeCard.leadingAnchor, constant: 4),
             codeScroll.trailingAnchor.constraint(equalTo: codeCard.trailingAnchor, constant: -4),
             codeScroll.bottomAnchor.constraint(equalTo: codeCard.bottomAnchor, constant: -6),
@@ -445,8 +601,11 @@ public final class PreviewPanelView: NSView {
         actionBar.distribution = .fillEqually
         actionBar.setContentHuggingPriority(.required, for: .vertical)
         actionBar.setContentCompressionResistancePriority(.required, for: .vertical)
+        actionBar.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
         var barHeights: [NSLayoutConstraint] = []
         for (btn, sel) in [
+            (shareBtn, #selector(actShare)),
+            (quickActionsBtn, #selector(actQuickActions)),
             (hashBtn, #selector(actHash)),
             (similarBtn, #selector(actSimilar)),
         ] {
@@ -457,6 +616,7 @@ public final class PreviewPanelView: NSView {
             btn.symbolPointSize = 11.5
             btn.target = self
             btn.action = sel
+            btn.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
             btn.translatesAutoresizingMaskIntoConstraints = false
             actionBar.addArrangedSubview(btn)
             let h = btn.heightAnchor.constraint(equalToConstant: 26)
@@ -534,6 +694,8 @@ public final class PreviewPanelView: NSView {
     }
 
     public func refreshShortcutTooltips() {
+        shareBtn.toolTip = GotooL10n.text("inspector.action.shareTooltip", defaultValue: "Share selected items")
+        quickActionsBtn.toolTip = GotooL10n.text("inspector.action.quickActionsTooltip", defaultValue: "Run Quick Actions")
         hashBtn.toolTip = GotooTooltipController.tooltipText("哈希", action: .calcHash)
         similarBtn.toolTip = "查找相似文件"
     }
@@ -606,6 +768,13 @@ public final class PreviewPanelView: NSView {
 
         codeHeaderLabel.font = scale.microFont
         codeLabel.font = scale.codeFont
+        for btn in [markdownSourceToggleBtn, markdownOutlineBtn, markdownEditBtn] {
+            btn.font = scale.microFont
+            btn.symbolPointSize = (tier == .standard) ? 10.5 : 10.0
+            btn.needsDisplay = true
+        }
+        previewSurface.codeHeaderFont = scale.microFont
+        previewSurface.codeFont = scale.codeFont
         emptyPreviewLabel.font = scale.metaFont
         lazyStatusLabel.font = scale.metaFont
         let btnFontSize: CGFloat = (tier == .standard) ? 11.0 : 10.5
@@ -613,10 +782,13 @@ public final class PreviewPanelView: NSView {
         downloadPreviewBtn.font = (tier == .standard) ? DesignTokens.fontSmall(11.5) : btnFont
         downloadPreviewBtn.symbolPointSize = (tier == .standard) ? 11.5 : 11.0
         downloadPreviewBtn.needsDisplay = true
+        openWebLinkBtn.font = (tier == .standard) ? DesignTokens.fontSmall(11.5) : btnFont
+        openWebLinkBtn.symbolPointSize = (tier == .standard) ? 11.5 : 11.0
+        openWebLinkBtn.needsDisplay = true
         clearTagBtn.font = scale.microFont
 
         let symPt: CGFloat = (tier == .standard) ? 11.5 : 11.0
-        for btn in [hashBtn, similarBtn] {
+        for btn in [shareBtn, quickActionsBtn, hashBtn, similarBtn] {
             btn.font = btnFont
             btn.symbolPointSize = symPt
             btn.needsDisplay = true
@@ -628,7 +800,14 @@ public final class PreviewPanelView: NSView {
             row.applyTypography(scale)
         }
         if !codeCard.isHidden {
-            syncCodeDocumentSize()
+            if activeMarkdownDocument != nil {
+                renderActiveMarkdown()
+            } else {
+                syncCodeDocumentSize()
+            }
+        }
+        if previewSurface.displayMode == .textSnippet {
+            previewSurface.syncCodeDocumentSize()
         }
     }
 
@@ -1016,7 +1195,9 @@ public final class PreviewPanelView: NSView {
         }
         applyVerticalAdaptiveLayout(availableCardHeight: cardH)
         super.layout()
-        syncCodeDocumentSize()
+        if previewSurface.displayMode == .textSnippet {
+            previewSurface.syncCodeDocumentSize()
+        }
     }
 
     private func applyCompactInspectorMode(_ compact: Bool) {
@@ -1029,11 +1210,18 @@ public final class PreviewPanelView: NSView {
 
             downloadPreviewBtn.compactIconOnly = true
             downloadPreviewBtn.horizontalPadding = 8
+            openWebLinkBtn.compactIconOnly = true
+            openWebLinkBtn.horizontalPadding = 8
 
             actionBar.distribution = .fillEqually
-            for btn in [hashBtn, similarBtn] {
+            for btn in [shareBtn, quickActionsBtn, hashBtn, similarBtn] {
                 btn.compactIconOnly = true
                 btn.horizontalPadding = 5
+            }
+            for btn in [markdownSourceToggleBtn, markdownOutlineBtn, markdownEditBtn] {
+                btn.compactIconOnly = true
+                btn.horizontalPadding = 4
+                btn.symbolPointSize = 10.5
             }
         } else {
             clearTagBtn.symbolName = nil
@@ -1042,20 +1230,45 @@ public final class PreviewPanelView: NSView {
 
             downloadPreviewBtn.compactIconOnly = false
             downloadPreviewBtn.horizontalPadding = 12
+            openWebLinkBtn.compactIconOnly = false
+            openWebLinkBtn.horizontalPadding = 12
 
             actionBar.distribution = .fillEqually
-            for btn in [hashBtn, similarBtn] {
+            for btn in [shareBtn, quickActionsBtn, hashBtn, similarBtn] {
                 btn.compactIconOnly = false
                 btn.horizontalPadding = 8
+            }
+            for btn in [markdownSourceToggleBtn, markdownOutlineBtn, markdownEditBtn] {
+                btn.compactIconOnly = false
+                btn.horizontalPadding = 6
+                btn.symbolPointSize = 10.5
             }
         }
         downloadPreviewBtn.invalidateIntrinsicContentSize()
         downloadPreviewBtn.needsDisplay = true
+        for btn in [markdownSourceToggleBtn, markdownOutlineBtn, markdownEditBtn] {
+            btn.invalidateIntrinsicContentSize()
+            btn.needsDisplay = true
+        }
+        openWebLinkBtn.invalidateIntrinsicContentSize()
+        openWebLinkBtn.needsDisplay = true
         applyVerticalAdaptiveLayout(availableCardHeight: currentCardHeight())
     }
 
     private func syncCodeDocumentSize() {
         let scrollW = max(140, codeScroll.contentSize.width > 20 ? codeScroll.contentSize.width : (quickLookContainer.bounds.width - 8))
+        if activeMarkdownDocument != nil {
+            markdownTextView.frame.size.width = scrollW
+            if let tc = markdownTextView.textContainer, let lm = markdownTextView.layoutManager {
+                tc.containerSize = NSSize(width: max(120, scrollW - 16), height: CGFloat.greatestFiniteMagnitude)
+                lm.ensureLayout(for: tc)
+                let used = lm.usedRect(for: tc)
+                let docH = max(codeScroll.contentSize.height, ceil(used.height) + 20)
+                markdownTextView.frame = NSRect(x: 0, y: 0, width: scrollW, height: docH)
+            }
+            codeBottomFade.refreshVisibility()
+            return
+        }
         codeLabel.preferredMaxLayoutWidth = max(120, scrollW - 14)
         codeLabel.sizeToFit()
         let fitting = codeLabel.fittingSize
@@ -1063,7 +1276,6 @@ public final class PreviewPanelView: NSView {
         codeDocView.frame = NSRect(x: 0, y: 0, width: scrollW, height: docH)
         codeBottomFade.refreshVisibility()
     }
-
     public func applyTheme() {
         let theme = AppState.shared.resolvedTheme
         layer?.backgroundColor = NSColor.clear.cgColor
@@ -1082,6 +1294,18 @@ public final class PreviewPanelView: NSView {
         codeBottomFade.baseColor = theme.surfaceBackground
         codeHeaderLabel.textColor = theme.inkTertiary
         codeLabel.textColor = theme.inkPrimary
+        markdownTextView.linkTextAttributes = [
+            .foregroundColor: theme.accent,
+            .underlineStyle: NSUnderlineStyle.single.rawValue,
+            .cursor: NSCursor.pointingHand,
+        ]
+        for btn in [markdownSourceToggleBtn, markdownOutlineBtn, markdownEditBtn] {
+            btn.applyTheme()
+        }
+        if activeMarkdownDocument != nil {
+            renderActiveMarkdown()
+        }
+        previewSurface.applyTheme()
         lazyCloudIcon.contentTintColor = theme.inkSecondary
         lazyStatusLabel.textColor = theme.inkSecondary
         metaCard.backgroundColor = .clear
@@ -1094,7 +1318,7 @@ public final class PreviewPanelView: NSView {
         refreshTagButtonsAppearance(compact: isCompactInspector)
         tagTokenField.applyTheme()
         updateTagBarEnabled(!FileService.localFileURLs(from: currentEntries).isEmpty)
-        for btn in [downloadPreviewBtn, clearTagBtn, hashBtn, similarBtn] {
+        for btn in [downloadPreviewBtn, openWebLinkBtn, clearTagBtn, shareBtn, quickActionsBtn, hashBtn, similarBtn] {
             btn.needsDisplay = true
         }
         needsDisplay = true
@@ -1156,23 +1380,23 @@ public final class PreviewPanelView: NSView {
         currentEntries = entries
 
         guard !entries.isEmpty else {
+            clearMarkdownPreviewState()
             setHeaderVisible(false)
             titleLabel.stringValue = "检查器"
             titleLabel.toolTip = nil
             subtitleLabel.stringValue = "未选择项目"
             headerIcon.image = NSImage(systemSymbolName: "doc.text.magnifyingglass", accessibilityDescription: nil)
-            fallbackImageView.image = nil
-            fallbackImageView.isHidden = true
+            previewSurface.clear()
+            previewSurface.isHidden = true
             emptyPreviewBox.isHidden = false
             lazyPreviewBox.isHidden = true
-            codeCard.isHidden = true
-            quickLook?.isHidden = true
-            quickLook?.previewItem = nil
             for row in prioritizedMetaRows {
                 setMetaRow(row, dataVisible: false)
             }
             refreshAdaptiveVerticalLayout()
             updateTagBarEnabled(false)
+            shareBtn.isEnabled = false
+            quickActionsBtn.isEnabled = false
             hashBtn.isEnabled = false
             similarBtn.isEnabled = false
             return
@@ -1186,18 +1410,16 @@ public final class PreviewPanelView: NSView {
         quickLookContainer.backgroundColor = useTransparentPreviewCard ? .clear : AppState.shared.resolvedTheme.surfaceBackground
 
         if entries.count > 1 {
+            clearMarkdownPreviewState()
             titleLabel.stringValue = "已选择 \(entries.count) 个项目"
             titleLabel.toolTip = nil
             let dirs = entries.filter(\.isDirectory).count
             let files = entries.count - dirs
             subtitleLabel.stringValue = "\(dirs) 个文件夹 · \(files) 个文件"
             headerIcon.image = NSImage(systemSymbolName: "square.stack.fill", accessibilityDescription: nil)
-            fallbackImageView.image = NSImage(systemSymbolName: "square.stack.3d.up", accessibilityDescription: nil)
-            fallbackImageView.isHidden = false
+            previewSurface.isHidden = false
+            previewSurface.showFallbackImage(NSImage(systemSymbolName: "square.stack.3d.up", accessibilityDescription: nil))
             lazyPreviewBox.isHidden = true
-            codeCard.isHidden = true
-            quickLook?.isHidden = true
-            quickLook?.previewItem = nil
             let knownBytes = entries.compactMap(\.fileSize).reduce(0, +)
             kindRow.setValue("多项选择")
             setMetaRow(kindRow, dataVisible: true)
@@ -1215,12 +1437,59 @@ public final class PreviewPanelView: NSView {
             pathRow.setValue(entries[0].parent.map { Self.displayPath(for: $0) } ?? "—")
             setMetaRow(pathRow, dataVisible: true)
             refreshAdaptiveVerticalLayout()
+            let hasLocalMaterialized = !QuickActionsService.localMaterializedURLs(from: entries).isEmpty
+            shareBtn.isEnabled = hasLocalMaterialized
+            quickActionsBtn.isEnabled = hasLocalMaterialized
             hashBtn.isEnabled = false
             similarBtn.isEnabled = false
             return
         }
 
         let entry = entries[0]
+        if let scheme = entry.url.scheme?.lowercased(), scheme == "http" || scheme == "https" {
+            let webTitle = entry.name.isEmpty ? (entry.url.host ?? entry.url.absoluteString) : entry.name
+            titleLabel.stringValue = webTitle
+            titleLabel.toolTip = webTitle
+            subtitleLabel.stringValue = entry.url.host ?? entry.url.absoluteString
+            headerIcon.image = NSImage(systemSymbolName: "globe", accessibilityDescription: nil)
+            kindRow.setValue(GotooL10n.text("preview.webLink.kind", defaultValue: "Web Link"))
+            setMetaRow(kindRow, dataVisible: true)
+            setMetaRow(tagsRow, dataVisible: false)
+            setMetaRow(sizeRow, dataVisible: false)
+            setMetaRow(availabilityRow, dataVisible: false)
+            setMetaRow(sizeOnDiskRow, dataVisible: false)
+            setMetaRow(permRow, dataVisible: false)
+            setMetaRow(dimsRow, dataVisible: false)
+            modifiedRow.setValue(entry.formattedDate)
+            setMetaRow(modifiedRow, dataVisible: true)
+            createdRow.setValue(entry.formattedCreatedDate)
+            setMetaRow(createdRow, dataVisible: false)
+            pathRow.setValue(entry.url.absoluteString)
+            setMetaRow(pathRow, dataVisible: true)
+
+            hashBtn.isEnabled = false
+            similarBtn.isEnabled = false
+            codeCard.isHidden = true
+
+            let cachedPreviewPath = cachedWebPreviewImagePath(for: entry.url)
+            if let imgPath = cachedPreviewPath, let img = NSImage(contentsOfFile: imgPath) {
+                previewSurface.isHidden = false
+                previewSurface.showFallbackImage(img)
+                lazyPreviewBox.isHidden = true
+            } else {
+                previewSurface.clear()
+                previewSurface.isHidden = true
+                lazyPreviewBox.isHidden = false
+                lazyCloudIcon.image = NSImage(systemSymbolName: "globe", accessibilityDescription: nil)
+                lazyStatusLabel.stringValue = entry.url.host ?? entry.url.absoluteString
+                downloadPreviewBtn.isHidden = true
+                openWebLinkBtn.isHidden = false
+            }
+            refreshAdaptiveVerticalLayout()
+            return
+        }
+
+        openWebLinkBtn.isHidden = true
         titleLabel.stringValue = entry.name
         titleLabel.toolTip = entry.name
         subtitleLabel.stringValue = entry.localizedKind
@@ -1258,6 +1527,9 @@ public final class PreviewPanelView: NSView {
 
         let isUncachedCloudOrRemote = (localMaterializedURL == nil)
 
+        let isLocalMaterialized = QuickActionsService.isLocalMaterializedEntry(entry)
+        shareBtn.isEnabled = isLocalMaterialized
+        quickActionsBtn.isEnabled = isLocalMaterialized
         hashBtn.isEnabled = !entry.isDirectory && (localMaterializedURL != nil)
         similarBtn.isEnabled = !entry.isDirectory && !entry.isRemote
 
@@ -1268,12 +1540,11 @@ public final class PreviewPanelView: NSView {
         }
 
         // 先显示缩略图/图标占位，同时后台异步提取尺寸、权限与文本片段，避免快速切换阻塞主线程
+        clearMarkdownPreviewState()
         codeCard.isHidden = true
-
         if isUncachedCloudOrRemote {
-            quickLook?.isHidden = true
-            quickLook?.previewItem = nil
-            fallbackImageView.isHidden = true
+            previewSurface.clear()
+            previewSurface.isHidden = true
             lazyPreviewBox.isHidden = false
             let maxPreviewBytes: Int64 = 8 * 1024 * 1024
             if entry.isDirectory {
@@ -1294,37 +1565,16 @@ public final class PreviewPanelView: NSView {
         }
 
         lazyPreviewBox.isHidden = true
+        previewSurface.isHidden = false
         refreshAdaptiveVerticalLayout()
         let previewURL = localMaterializedURL ?? entry.url
-        let previewEntry =
-            (previewURL == entry.url)
-            ? entry
-            : FileEntry(
-                url: previewURL,
-                name: entry.name,
-                isDirectory: entry.isDirectory,
-                fileSize: entry.fileSize,
-                modificationDate: entry.modificationDate,
-                creationDate: entry.creationDate,
-                localizedKind: entry.localizedKind,
-                isRemote: false
-            )
-
-        ThumbnailService.shared.thumbnail(for: previewEntry, size: 180) { [weak self] img in
-            guard let self, self.currentEntries.first?.id == entry.id else { return }
-            self.fallbackImageView.image = img
-        }
-
-        let likelyText = !entry.isDirectory && FileService.isLikelyTextPreview(for: previewURL)
-        if disableLiveQuickLookView || entry.isDirectory || likelyText {
-            quickLook?.isHidden = true
-            quickLook?.previewItem = nil
-            fallbackImageView.isHidden = false
+        let isMarkdown = !entry.isDirectory && MarkdownDocumentService.isMarkdownFile(for: previewURL)
+        let likelyText = !entry.isDirectory && !isMarkdown && FileService.isLikelyTextPreview(for: previewURL)
+        previewSurface.disableLiveQuickLookView = disableLiveQuickLookView
+        if isMarkdown {
+            previewSurface.showFallbackImage(ThumbnailService.shared.immediateIcon(for: entry, size: 128))
         } else {
-            ensureQuickLookView()
-            quickLook?.isHidden = false
-            fallbackImageView.isHidden = true
-            quickLook?.previewItem = previewURL as NSURL
+            previewSurface.display(entry: entry)
         }
 
         let cancelToken = CancellationToken()
@@ -1338,15 +1588,24 @@ public final class PreviewPanelView: NSView {
             directoryScanCountForTesting += 1
         }
         sizeTask = Task { @MainActor [weak self] in
-            async let metaTask: (posix: Int?, imgMeta: ImageMetadata?, snippet: (text: String, lineCount: Int, truncated: Bool)?) =
-                Task.detached(priority: .userInitiated) {
+            async let metaTask:
+                (
+                    posix: Int?,
+                    imgMeta: ImageMetadata?,
+                    snippet: (text: String, lineCount: Int, truncated: Bool)?,
+                    markdownDoc: MarkdownLoadedDocument?
+                ) = Task.detached(priority: .userInitiated) {
                     if cancelToken.isCancelled || Task.isCancelled {
-                        return (nil, nil, nil)
+                        return (nil, nil, nil, nil)
                     }
                     let posix = !isRemote ? FileService.readPOSIXPermissions(for: previewURL) : nil
                     let imgMeta = isImage ? ImageToolsService.metadata(for: previewURL) : nil
+                    if isMarkdown {
+                        let mdDoc = try? MarkdownDocumentService.loadDocument(from: previewURL)
+                        return (posix, imgMeta, nil, mdDoc)
+                    }
                     let snippet = !isDirectory ? FileService.readTextSnippet(for: previewURL) : nil
-                    return (posix, imgMeta, snippet)
+                    return (posix, imgMeta, snippet, nil)
                 }.value
 
             let dirStats: DirectorySizeResult? =
@@ -1379,59 +1638,139 @@ public final class PreviewPanelView: NSView {
             } else if isDirectory && !isRemote {
                 self.sizeRow.setValue("—")
             }
-            if let snippet = meta.snippet {
-                self.codeCard.isHidden = false
-                self.fallbackImageView.isHidden = true
-                self.quickLook?.isHidden = true
-                self.quickLook?.previewItem = nil
-                self.codeHeaderLabel.stringValue =
-                    snippet.truncated
-                    ? "UTF-8 · 前 \(snippet.lineCount) 行（已截断）"
-                    : "UTF-8 · \(snippet.lineCount) 行"
-                self.codeLabel.stringValue = snippet.text
-                self.codeLabel.textColor = AppState.shared.resolvedTheme.inkPrimary
-                self.syncCodeDocumentSize()
-            } else if likelyText && !isDirectory {
-                if !self.disableLiveQuickLookView {
-                    self.ensureQuickLookView()
-                    if let ql = self.quickLook {
-                        ql.isHidden = false
-                        self.fallbackImageView.isHidden = true
-                        ql.previewItem = previewURL as NSURL
-                    } else {
-                        self.fallbackImageView.isHidden = false
-                    }
-                } else {
-                    self.fallbackImageView.isHidden = false
-                }
+            if let markdownDoc = meta.markdownDoc {
+                self.presentMarkdownDocument(markdownDoc)
+            } else {
+                self.clearMarkdownPreviewState()
+                self.codeCard.isHidden = true
+                self.previewSurface.isHidden = false
+                self.previewSurface.applyTextSnippet(meta.snippet, fallbackURL: previewURL, likelyText: (likelyText || isMarkdown) && !isDirectory)
             }
+        }
+    }
+
+    private func clearMarkdownPreviewState() {
+        markdownOutlinePopover?.close()
+        markdownOutlinePopover = nil
+        activeMarkdownDocument = nil
+        activeMarkdownHeadings = []
+        isShowingMarkdownSource = false
+        markdownSourceToggleBtn.isToggledOn = false
+        markdownHeaderControls.isHidden = true
+    }
+
+    private func presentMarkdownDocument(_ document: MarkdownLoadedDocument) {
+        activeMarkdownDocument = document
+        isShowingMarkdownSource = false
+        markdownSourceToggleBtn.isToggledOn = false
+        markdownHeaderControls.isHidden = false
+        previewSurface.clear()
+        previewSurface.isHidden = true
+        codeCard.isHidden = false
+        if codeScroll.documentView !== markdownTextView {
+            codeScroll.documentView = markdownTextView
+        }
+        renderActiveMarkdown()
+    }
+
+    private func renderActiveMarkdown() {
+        guard let document = activeMarkdownDocument else { return }
+        let theme = AppState.shared.resolvedTheme
+        let scale = DesignTokens.typography(for: inspectorTypographyTier)
+        let notice =
+            document.isTruncatedLargeFile
+            ? MarkdownDocumentService.largeFileNotice(fileSizeBytes: document.fileSizeBytes)
+            : nil
+        let rendered = MarkdownDocumentService.render(
+            document.text,
+            theme: theme,
+            baseFontSize: max(11.0, scale.bodySize - 1.0),
+            largeFileNotice: notice
+        )
+        activeMarkdownHeadings = rendered.headings
+        markdownOutlineBtn.isEnabled = !activeMarkdownHeadings.isEmpty
+
+        if document.isTruncatedLargeFile {
+            codeHeaderLabel.stringValue = GotooL10n.text(
+                "markdown.inspector.header.truncated",
+                defaultValue: "Markdown · Read-only (> 5 MB)"
+            )
+        } else {
+            codeHeaderLabel.stringValue = String(
+                format: GotooL10n.text(
+                    "markdown.inspector.header.lines",
+                    defaultValue: "Markdown · %d lines"
+                ),
+                document.lineCount
+            )
+        }
+
+        if isShowingMarkdownSource {
+            let style = NSMutableParagraphStyle()
+            style.lineSpacing = 2.0
+            let attrs: [NSAttributedString.Key: Any] = [
+                .font: scale.codeFont,
+                .foregroundColor: theme.inkPrimary,
+                .paragraphStyle: style,
+            ]
+            markdownTextView.textStorage?.setAttributedString(NSAttributedString(string: document.text, attributes: attrs))
+        } else {
+            markdownTextView.textStorage?.setAttributedString(rendered.attributedString)
+        }
+        syncCodeDocumentSize()
+    }
+
+    @objc
+    private func actToggleMarkdownSource() {
+        guard activeMarkdownDocument != nil else { return }
+        isShowingMarkdownSource.toggle()
+        markdownSourceToggleBtn.isToggledOn = isShowingMarkdownSource
+        renderActiveMarkdown()
+    }
+
+    @objc
+    private func actShowMarkdownOutline() {
+        guard !activeMarkdownHeadings.isEmpty else { return }
+        if let existing = markdownOutlinePopover, existing.isShown {
+            existing.close()
+            markdownOutlinePopover = nil
+            return
+        }
+        let popover = NSPopover()
+        popover.behavior = .transient
+        let controller = MarkdownOutlinePopoverController(headings: activeMarkdownHeadings) { [weak self] index in
+            self?.jumpToMarkdownHeading(at: index)
+            self?.markdownOutlinePopover?.close()
+            self?.markdownOutlinePopover = nil
+        }
+        popover.contentViewController = controller
+        popover.show(relativeTo: markdownOutlineBtn.bounds, of: markdownOutlineBtn, preferredEdge: .minY)
+        markdownOutlinePopover = popover
+    }
+
+    @objc
+    private func actOpenMarkdownEditor() {
+        guard let url = activeMarkdownDocument?.url else { return }
+        onOpenMarkdownEditor?(url)
+    }
+
+    private func jumpToMarkdownHeading(at index: Int) {
+        guard index >= 0 && index < activeMarkdownHeadings.count else { return }
+        let heading = activeMarkdownHeadings[index]
+        let targetRange = isShowingMarkdownSource ? heading.sourceRange : heading.renderedRange
+        let textLen = (markdownTextView.string as NSString).length
+        guard textLen > 0 else { return }
+        let loc = min(targetRange.location, max(0, textLen - 1))
+        let len = min(targetRange.length, max(0, textLen - loc))
+        let clamped = NSRange(location: loc, length: len)
+        markdownTextView.scrollRangeToVisible(clamped)
+        if window?.isVisible == true {
+            markdownTextView.showFindIndicator(for: clamped)
         }
     }
 
     private func resolvedLocalMaterializedURL(for entry: FileEntry) -> URL? {
-        if entry.cloudSyncState == .cloudOnly {
-            return nil
-        }
-        if entry.isRemote {
-            if let parsed = CloudLocationURL.parse(entry.url),
-                let acc = AppState.shared.cloudAccount(id: parsed.accountID),
-                AppState.shared.cloudDriveService.isMaterialized(account: acc, entry: entry)
-            {
-                return AppState.shared.cloudDriveService.cachedFileURL(account: acc, entry: entry)
-            }
-            return nil
-        }
-        return entry.url.isFileURL ? entry.url : nil
-    }
-
-    private func ensureQuickLookView() {
-        guard quickLook == nil else { return }
-        let ql = QLPreviewView(frame: quickLookContainer.bounds, style: .normal)
-        ql?.autoresizingMask = [.width, .height]
-        if let ql {
-            quickLookContainer.addSubview(ql)
-            quickLook = ql
-        }
+        InlineQuickLookSurface.resolvedLocalMaterializedURL(for: entry)
     }
 
     private static func displayPath(for url: URL) -> String {
@@ -1526,9 +1865,43 @@ public final class PreviewPanelView: NSView {
         onSetTag?(currentEntries, nil)
     }
 
+    @objc private func actShare() {
+        guard !currentEntries.isEmpty else { return }
+        onShare?(currentEntries, shareBtn)
+    }
+    @objc private func actQuickActions() {
+        guard !currentEntries.isEmpty else { return }
+        onQuickActions?(currentEntries, quickActionsBtn)
+    }
     @objc private func actHash() { if let first = currentEntries.first { onCalculateHash?(first) } }
     @objc private func actSimilar() { if let first = currentEntries.first { onFindSimilar?(first) } }
     @objc private func actDownloadForPreview() { if let first = currentEntries.first { onDownloadForPreview?(first) } }
+    @objc private func actOpenWebLink() {
+        guard let first = currentEntries.first,
+            let scheme = first.url.scheme?.lowercased(),
+            scheme == "http" || scheme == "https"
+        else { return }
+        NSWorkspace.shared.open(first.url)
+    }
+
+    private func cachedWebPreviewImagePath(for url: URL) -> String? {
+        let target = url.absoluteString
+        for hub in AppState.shared.settings.projectHubs {
+            if let item = hub.items.first(where: { $0.target == target }),
+                let path = item.linkMetadata?.previewImagePath,
+                FileManager.default.fileExists(atPath: path)
+            {
+                return path
+            }
+        }
+        if let bm = AppState.shared.settings.bookmarks.first(where: { $0.webURL == target }),
+            let path = bm.linkMetadata?.previewImagePath,
+            FileManager.default.fileExists(atPath: path)
+        {
+            return path
+        }
+        return nil
+    }
 }
 
 @MainActor
@@ -1630,5 +2003,120 @@ private final class FullWidthStackView: NSStackView {
         let constraint = view.widthAnchor.constraint(equalTo: widthAnchor)
         constraint.isActive = true
         rowWidthConstraints[id] = constraint
+    }
+}
+
+@MainActor
+private final class MarkdownOutlinePopoverController: NSViewController, NSTableViewDataSource, NSTableViewDelegate {
+    private let headings: [MarkdownHeadingItem]
+    private let onSelect: (Int) -> Void
+    private let scrollView = GotooScrollView(frame: .zero)
+    private let tableView = NSTableView(frame: .zero)
+    private let headerLabel = NSTextField.gotooOpticallyCenteredLabel(
+        GotooL10n.text("markdown.outline.title", defaultValue: "On this page"),
+        font: DesignTokens.fontSection(11.0),
+        lineBreakMode: .byTruncatingTail
+    )
+
+    init(headings: [MarkdownHeadingItem], onSelect: @escaping (Int) -> Void) {
+        self.headings = headings
+        self.onSelect = onSelect
+        super.init(nibName: nil, bundle: nil)
+    }
+
+    required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
+
+    override func loadView() {
+        let width: CGFloat = 240
+        let height: CGFloat = min(320, max(120, CGFloat(headings.count) * 26 + 44))
+        let root = BackgroundView(frame: NSRect(x: 0, y: 0, width: width, height: height))
+        let theme = AppState.shared.resolvedTheme
+        root.backgroundColor = theme.surfaceBackground
+        root.borderColor = .clear
+
+        headerLabel.textColor = theme.sidebarSectionTitle
+        headerLabel.translatesAutoresizingMaskIntoConstraints = false
+
+        let col = NSTableColumn(identifier: NSUserInterfaceItemIdentifier("outline"))
+        col.resizingMask = .autoresizingMask
+        tableView.addTableColumn(col)
+        tableView.headerView = nil
+        tableView.rowHeight = 26
+        tableView.backgroundColor = .clear
+        tableView.dataSource = self
+        tableView.delegate = self
+
+        scrollView.documentView = tableView
+        scrollView.hasVerticalScroller = true
+        scrollView.drawsBackground = false
+        scrollView.borderType = .noBorder
+        scrollView.translatesAutoresizingMaskIntoConstraints = false
+
+        root.addSubview(headerLabel)
+        root.addSubview(scrollView)
+
+        NSLayoutConstraint.activate([
+            headerLabel.topAnchor.constraint(equalTo: root.topAnchor, constant: 8),
+            headerLabel.leadingAnchor.constraint(equalTo: root.leadingAnchor, constant: 12),
+            headerLabel.trailingAnchor.constraint(equalTo: root.trailingAnchor, constant: -12),
+            headerLabel.heightAnchor.constraint(equalToConstant: 18),
+
+            scrollView.topAnchor.constraint(equalTo: headerLabel.bottomAnchor, constant: 4),
+            scrollView.leadingAnchor.constraint(equalTo: root.leadingAnchor, constant: 4),
+            scrollView.trailingAnchor.constraint(equalTo: root.trailingAnchor, constant: -4),
+            scrollView.bottomAnchor.constraint(equalTo: root.bottomAnchor, constant: -6),
+        ])
+
+        self.view = root
+        self.preferredContentSize = NSSize(width: width, height: height)
+    }
+
+    func numberOfRows(in tableView: NSTableView) -> Int {
+        headings.count
+    }
+
+    func tableView(_ tableView: NSTableView, viewFor tableColumn: NSTableColumn?, row: Int) -> NSView? {
+        guard row >= 0 && row < headings.count else { return nil }
+        let heading = headings[row]
+        let cell = Reuse.cell(tableView, MarkdownPopoverOutlineCell.self)
+        cell.configure(heading: heading)
+        return cell
+    }
+
+    func tableViewSelectionDidChange(_ notification: Notification) {
+        let row = tableView.selectedRow
+        guard row >= 0 && row < headings.count else { return }
+        onSelect(row)
+    }
+}
+
+@MainActor
+private final class MarkdownPopoverOutlineCell: NSTableCellView {
+    private let label = NSTextField.gotooOpticallyCenteredLabel(
+        "",
+        font: DesignTokens.fontSmall(11.5),
+        lineBreakMode: .byTruncatingTail
+    )
+    private var indent: CGFloat = 10
+
+    override init(frame frameRect: NSRect) {
+        super.init(frame: frameRect)
+        addSubview(label)
+    }
+
+    required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
+
+    override func layout() {
+        super.layout()
+        label.frame = NSRect(x: indent, y: 0, width: max(40, bounds.width - indent - 8), height: bounds.height)
+    }
+
+    func configure(heading: MarkdownHeadingItem) {
+        let theme = AppState.shared.resolvedTheme
+        indent = 10 + CGFloat(max(0, heading.level - 1)) * 10
+        label.stringValue = heading.title
+        label.font = heading.level <= 2 ? DesignTokens.fontMedium(11.5) : DesignTokens.fontSmall(11.0)
+        label.textColor = heading.level <= 2 ? theme.inkPrimary : theme.inkSecondary
+        needsLayout = true
     }
 }

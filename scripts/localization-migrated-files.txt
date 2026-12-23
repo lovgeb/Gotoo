@@ -23,4 +23,6 @@ Sources/GotooCore/Plugins/PluginManager.swift
 Sources/GotooCore/Plugins/PluginSchemeHandler.swift
 Sources/GotooCore/Plugins/PluginBridgeHandler.swift
 Sources/GotooCore/Plugins/PluginWebViewHost.swift
+Sources/GotooCore/Plugins/PluginHostStateOverlayView.swift
+Sources/GotooCore/Views/PaneTabStripView.swift
 Sources/GotooCore/Views/WelcomeWindowController.swift

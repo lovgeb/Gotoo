@@ -152,7 +152,7 @@ struct WelcomeWindowControllerTests {
         granted = true
         NotificationCenter.default.post(name: NSApplication.didBecomeActiveNotification, object: NSApp)
         await Task.yield()
-        try await Task.sleep(nanoseconds: 20_000_000)
+        try await Task.sleep(for: .milliseconds(20))
 
         #expect(controller.isFullDiskAccessGrantedForTesting == true)
         #expect(

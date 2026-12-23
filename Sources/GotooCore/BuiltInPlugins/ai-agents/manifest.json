@@ -1,0 +1,55 @@
+{
+  "schemaVersion": 1,
+  "id": "com.gotoo.ai-agents",
+  "name": "AI Agents",
+  "version": "1.0.0",
+  "minGotooVersion": "1.0.0",
+  "author": {
+    "name": "Gotoo Official",
+    "url": "https://github.com/gotoo-app/gotoo"
+  },
+  "description": "Monitor active localhost dev servers with safe stop confirmation, inspect MCP server cards, and reveal or copy per-project Claude Code, Codex, Cursor, Gemini CLI, and Copilot setups.",
+  "symbolName": "cpu",
+  "kind": [
+    "widget"
+  ],
+  "slots": [
+    "slot.rightPanel.tab",
+    "slot.commandPalette.actions"
+  ],
+  "widget": {
+    "entry": "ui/index.html",
+    "tabTitle": "AI Agents",
+    "symbolName": "cpu",
+    "preferredMinWidth": 220
+  },
+  "fileAssociations": [],
+  "permissions": [
+    "theme.read",
+    "workspace.read.metadata",
+    "workspace.chooseFolder",
+    "storage.local",
+    "clipboard.write",
+    "ui.status",
+    "system.localhost.read",
+    "system.localhost.stop",
+    "agents.config.read"
+  ],
+  "settingsSchema": [],
+  "localizations": {
+    "en": {
+      "name": "AI Agents",
+      "description": "Monitor active localhost dev servers with safe stop confirmation, inspect MCP server cards, and reveal or copy per-project Claude Code, Codex, Cursor, Gemini CLI, and Copilot setups.",
+      "widget": {
+        "tabTitle": "AI Agents"
+      }
+    },
+    "zh-Hans": {
+      "name": "AI 代理",
+      "description": "监控活跃本地开发服务器（带安全停止确认）、查看 MCP 服务器卡片，并定位或复制当前项目中的 Claude Code、Codex、Cursor、Gemini CLI 与 Copilot 配置。",
+      "widget": {
+        "tabTitle": "AI 代理"
+      }
+    }
+  }
+}

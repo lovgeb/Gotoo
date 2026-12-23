@@ -66,15 +66,43 @@ public final class FileListView: NSView {
     private var displayRows: [DisplayRow] = []
     private var entryRowIndices: [Int] = []
     private var rowToEntryIndex: [Int?] = []
+    private var rowIndicesByPath: [String: IndexSet] = [:]
     private var sortKey: SortKey = .name
     private var sortAscending: Bool = true
     private var expandedFolderIDs: Set<String> = []
     private var loadingFolderIDs: Set<String> = []
     private var expandedChildrenByParentID: [String: [FileEntry]] = [:]
     nonisolated(unsafe) private var childLoadTasks: [String: Task<Void, Never>] = [:]
+    private var childLoadTaskTokens: [String: UUID] = [:]
+    nonisolated(unsafe) private var expandedReloadTask: Task<Void, Never>?
+    private var expandedReloadToken: UUID = UUID()
     private var cachedFolderSizes: [String: Int64] = [:]
     nonisolated(unsafe) private var folderSizeTask: Task<Void, Never>?
-    private var springLoadingState = SpringLoadingState<Int>()
+    nonisolated(unsafe) private var folderSizeFlushTask: Task<Void, Never>?
+    private var pendingFolderSizePaths: Set<String> = []
+    internal var folderSizeCacheForTesting: DirectorySizeCache?
+    internal var folderSizeFlushIntervalNanosecondsForTesting: UInt64 = 75_000_000
+    internal private(set) var rebuildDisplayRowsCountForTesting: Int = 0
+    internal private(set) var sizeColumnReloadCountForTesting: Int = 0
+    private lazy var springLoadingBridge = SpringLoadingBridge<Int>(
+        refreshOnEnter: false,
+        refreshOnEmptyExit: false,
+        exitBeforeActivate: true,
+        resolveTarget: { [weak self] info in
+            self?.springLoadingTargetRow(for: info)
+        },
+        onRefresh: { [weak self] in
+            self?.refreshRowStates()
+        },
+        onActivate: { [weak self] row in
+            guard let self,
+                case .entry(let entry, let depth, _, _, _) = self.displayRows[safe: row]
+            else {
+                return
+            }
+            self.expandFolder(entry, depth: depth, recursive: false)
+        }
+    )
     public private(set) var typographyTier: TypographyTier = .standard
 
     public func setTypographyTier(_ tier: TypographyTier) {
@@ -88,10 +116,14 @@ public final class FileListView: NSView {
         syncColumnsAndLayout()
         bottomFadeScrim.refreshVisibility()
     }
+    public var onEmptyStateAction: ((PaneEmptyAction) -> Void)?
+    internal var emptyStateViewForTesting: EmptyFolderView { emptyView }
     private var groupBy: GroupByKey = .none
     private var folderPlacement: FolderPlacement = .top
     private var lastInputEntries: [FileEntry] = []
     private var lastEmptyMessage: String?
+    private var lastEmptyState: PaneEmptyState?
+    private var contentSnippetsByPath: [String: SearchContentSnippet] = [:]
     private var hasLoadedOnce: Bool = false
     private var finderCommentCache: [String: String] = [:]
     internal var cachedFinderCommentCountForTesting: Int { finderCommentCache.count }
@@ -156,7 +188,9 @@ public final class FileListView: NSView {
         for task in childLoadTasks.values {
             task.cancel()
         }
+        expandedReloadTask?.cancel()
         folderSizeTask?.cancel()
+        folderSizeFlushTask?.cancel()
     }
 
     private func setup() {
@@ -222,21 +256,7 @@ public final class FileListView: NSView {
         table.onDropEnded = { [weak self] in
             self?.clearDropHighlights()
         }
-        table.onSpringLoadingEntered = { [weak self] info in
-            self?.handleSpringLoadingEntered(info) ?? []
-        }
-        table.onSpringLoadingUpdated = { [weak self] info in
-            self?.handleSpringLoadingUpdated(info) ?? []
-        }
-        table.onSpringLoadingHighlightChanged = { [weak self] info in
-            self?.handleSpringLoadingHighlightChanged(info)
-        }
-        table.onSpringLoadingActivated = { [weak self] activated, info in
-            self?.handleSpringLoadingActivated(activated, draggingInfo: info)
-        }
-        table.onSpringLoadingExited = { [weak self] _ in
-            self?.handleSpringLoadingExited()
-        }
+        table.springLoadingDestination = springLoadingBridge
         table.isBlankRowPoint = { [weak self] row, pt in
             guard let self else { return false }
             let col = self.table.column(at: pt)
@@ -275,6 +295,9 @@ public final class FileListView: NSView {
         addSubview(bottomFadeScrim)
 
         emptyView.isHidden = true
+        emptyView.onAction = { [weak self] action in
+            self?.onEmptyStateAction?(action)
+        }
         addSubview(emptyView)
 
         applyTheme()
@@ -428,22 +451,34 @@ public final class FileListView: NSView {
         ascending: Bool,
         groupBy: GroupByKey = .none,
         folderPlacement: FolderPlacement = AppState.shared.settings.folderPlacement,
-        emptyMessage: String? = nil
+        emptyMessage: String? = nil,
+        emptyState: PaneEmptyState? = nil,
+        contentSnippets: [URL: SearchContentSnippet] = [:]
     ) {
+        let normalizedSnippets = Dictionary(
+            contentSnippets.map { ($0.key.standardizedFileURL.path, $0.value) },
+            uniquingKeysWith: { first, _ in first }
+        )
         if hasLoadedOnce,
             FileEntry.listContentEquals(newEntries, lastInputEntries),
             self.sortKey == sortKey,
             self.sortAscending == ascending,
             self.groupBy == groupBy,
             self.folderPlacement == folderPlacement,
-            self.lastEmptyMessage == emptyMessage
+            self.lastEmptyMessage == emptyMessage,
+            self.lastEmptyState == emptyState,
+            self.contentSnippetsByPath == normalizedSnippets
         {
             return
         }
+        let hadSnippets = !contentSnippetsByPath.isEmpty
         hasLoadedOnce = true
         lastInputEntries = newEntries
         lastEmptyMessage = emptyMessage
+        lastEmptyState = emptyState
+        contentSnippetsByPath = normalizedSnippets
         finderCommentCache.removeAll()
+        pruneUnreachableExpansionState()
 
         let prevSelectedIDs = Set(selectedEntries.map(\.id))
         self.sortKey = sortKey
@@ -452,14 +487,25 @@ public final class FileListView: NSView {
         self.folderPlacement = folderPlacement
 
         rebuildDisplayRows(preserveSelection: false, explicitSelectionIDs: prevSelectedIDs)
+        if (hadSnippets || !normalizedSnippets.isEmpty) && table.numberOfRows > 0 {
+            table.noteHeightOfRows(withIndexesChanged: IndexSet(integersIn: 0..<table.numberOfRows))
+        }
         syncColumnsAndLayout()
         updateHeaderTitles()
         emptyView.isHidden = !newEntries.isEmpty
         if newEntries.isEmpty {
-            if let emptyMessage {
-                emptyView.setTitle(emptyMessage, subtitle: "尝试修改筛选关键词或新建文件/文件夹")
+            if let emptyState {
+                emptyView.configure(state: emptyState)
+            } else if let emptyMessage {
+                emptyView.setTitle(
+                    emptyMessage,
+                    subtitle: GotooL10n.text(
+                        "emptyState.quickFilterNoMatch.subtitle",
+                        defaultValue: "Clear the quick filter or try a different keyword."
+                    )
+                )
             } else {
-                emptyView.setTitle("此文件夹为空", subtitle: "按 ⇧⌘N 新建文件夹，或按 / 进行当前目录快速筛选")
+                emptyView.configure(state: .emptyFolder(canPaste: false))
             }
         }
         bottomFadeScrim.refreshVisibility()
@@ -471,6 +517,10 @@ public final class FileListView: NSView {
     }
 
     private func rebuildDisplayRows(preserveSelection: Bool, explicitSelectionIDs: Set<String>? = nil) {
+        rebuildDisplayRowsCountForTesting += 1
+        folderSizeFlushTask?.cancel()
+        folderSizeFlushTask = nil
+        pendingFolderSizePaths.removeAll()
         let prevSelectedIDs = explicitSelectionIDs ?? (preserveSelection ? Set(selectedEntries.map(\.id)) : [])
         let sizeMap = activeCachedDirectorySizes()
         let shouldResortsRoots = !sizeMap.isEmpty && (sortKey == .size || sortKey == .sizeOnDisk)
@@ -489,6 +539,7 @@ public final class FileListView: NSView {
         var rows: [DisplayRow] = []
         var entryRows: [Int] = []
         var rowMap: [Int?] = []
+        var pathToRows: [String: IndexSet] = [:]
         var expandedRowCount = 0
 
         func appendEntryTree(_ entry: FileEntry, depth: Int, parentID: String?) {
@@ -502,6 +553,9 @@ public final class FileListView: NSView {
             rows.append(.entry(entry, depth: depth, parentID: parentID, isExpanded: isExpanded, isLoading: isLoading))
             entryRows.append(rowIdx)
             rowMap.append(entryIdx)
+            if !entry.isRemote && entry.url.isFileURL {
+                pathToRows[entry.id, default: IndexSet()].insert(rowIdx)
+            }
 
             guard isExpanded, expandedRowCount < Self.maxExpandedRows,
                 let rawChildren = expandedChildrenByParentID[entry.id]
@@ -527,6 +581,7 @@ public final class FileListView: NSView {
             rows.reserveCapacity(rootEntries.count)
             entryRows.reserveCapacity(rootEntries.count)
             rowMap.reserveCapacity(rootEntries.count)
+            pathToRows.reserveCapacity(rootEntries.count)
             for item in rootEntries {
                 appendEntryTree(item, depth: 0, parentID: nil)
             }
@@ -543,6 +598,7 @@ public final class FileListView: NSView {
             rows.reserveCapacity(rootEntries.count + groups.count)
             entryRows.reserveCapacity(rootEntries.count)
             rowMap.reserveCapacity(rootEntries.count + groups.count)
+            pathToRows.reserveCapacity(rootEntries.count)
             for grp in groups {
                 rows.append(.groupHeader(title: grp.title, count: grp.entries.count, groupID: grp.id))
                 rowMap.append(nil)
@@ -556,6 +612,7 @@ public final class FileListView: NSView {
         self.displayRows = rows
         self.entryRowIndices = entryRows
         self.rowToEntryIndex = rowMap
+        self.rowIndicesByPath = pathToRows
 
         table.reloadData()
 
@@ -574,13 +631,153 @@ public final class FileListView: NSView {
     }
 
     private func resetExpansionState() {
+        expandedReloadToken = UUID()
+        expandedReloadTask?.cancel()
+        expandedReloadTask = nil
         for task in childLoadTasks.values {
             task.cancel()
         }
         childLoadTasks.removeAll()
+        childLoadTaskTokens.removeAll()
         expandedFolderIDs.removeAll()
         loadingFolderIDs.removeAll()
         expandedChildrenByParentID.removeAll()
+    }
+
+    private func pruneUnreachableExpansionState() {
+        guard !expandedFolderIDs.isEmpty || !expandedChildrenByParentID.isEmpty || !loadingFolderIDs.isEmpty || !childLoadTasks.isEmpty else {
+            return
+        }
+        var reachableIDs: Set<String> = []
+        var stack: [(entry: FileEntry, depth: Int)] = []
+        for root in lastInputEntries where Self.isExpandableDirectory(root) {
+            stack.append((root, 0))
+        }
+        while let current = stack.popLast() {
+            guard current.depth < Self.maxExpansionDepth, expandedFolderIDs.contains(current.entry.id) else {
+                continue
+            }
+            guard reachableIDs.insert(current.entry.id).inserted else { continue }
+            if let children = expandedChildrenByParentID[current.entry.id] {
+                for child in children where Self.isExpandableDirectory(child) {
+                    stack.append((child, current.depth + 1))
+                }
+            }
+        }
+
+        expandedFolderIDs = expandedFolderIDs.intersection(reachableIDs)
+        loadingFolderIDs = loadingFolderIDs.intersection(reachableIDs)
+        for id in Array(expandedChildrenByParentID.keys) where !reachableIDs.contains(id) {
+            expandedChildrenByParentID.removeValue(forKey: id)
+        }
+        for id in Array(childLoadTasks.keys) where !reachableIDs.contains(id) {
+            childLoadTasks[id]?.cancel()
+            childLoadTasks.removeValue(forKey: id)
+            childLoadTaskTokens.removeValue(forKey: id)
+        }
+    }
+
+    public func reloadExpandedFolders() {
+        expandedReloadToken = UUID()
+        let reloadToken = expandedReloadToken
+        expandedReloadTask?.cancel()
+        expandedReloadTask = nil
+
+        for task in childLoadTasks.values {
+            task.cancel()
+        }
+        childLoadTasks.removeAll()
+        childLoadTaskTokens.removeAll()
+        loadingFolderIDs.removeAll()
+
+        guard !expandedFolderIDs.isEmpty else {
+            expandedChildrenByParentID.removeAll()
+            return
+        }
+
+        let expectedDirectoryKey = currentDirectory.map { $0.isFileURL ? $0.standardizedFileURL.path : $0.absoluteString }
+        let initialExpandedIDs = expandedFolderIDs
+        let settings = AppState.shared.settings
+        let showHidden = settings.showHiddenFiles
+        let customPatterns = settings.customHiddenPatterns
+        let currentSortKey = sortKey
+        let currentSortAsc = sortAscending
+        let currentPlacement = folderPlacement
+
+        expandedReloadTask = Task { @MainActor [weak self] in
+            guard let self else { return }
+            defer {
+                if self.expandedReloadToken == reloadToken {
+                    self.expandedReloadTask = nil
+                }
+            }
+
+            var queue: [(entry: FileEntry, depth: Int)] = []
+            var visitedPaths: Set<String> = []
+            for root in self.lastInputEntries where Self.isExpandableDirectory(root) && self.expandedFolderIDs.contains(root.id) {
+                let stdPath = root.url.standardizedFileURL.path
+                if visitedPaths.insert(stdPath).inserted {
+                    queue.append((root, 0))
+                }
+            }
+
+            var updatedChildrenByParentID: [String: [FileEntry]] = [:]
+            var survivingExpandedIDs: Set<String> = []
+            var totalExpandedRows = 0
+
+            while !queue.isEmpty, !Task.isCancelled, totalExpandedRows < Self.maxExpandedRows {
+                let current = queue.removeFirst()
+                guard current.depth < Self.maxExpansionDepth, self.expandedFolderIDs.contains(current.entry.id) else {
+                    continue
+                }
+                let result = await FileService.loadEntriesResultAsync(
+                    at: current.entry.url,
+                    showHidden: showHidden,
+                    sortKey: currentSortKey,
+                    ascending: currentSortAsc,
+                    folderPlacement: currentPlacement,
+                    customHiddenPatterns: customPatterns
+                )
+                guard !Task.isCancelled, self.expandedReloadToken == reloadToken else { return }
+                let currentDirKey = self.currentDirectory.map { $0.isFileURL ? $0.standardizedFileURL.path : $0.absoluteString }
+                guard currentDirKey == expectedDirectoryKey else { return }
+                guard self.expandedFolderIDs.contains(current.entry.id) else { continue }
+
+                switch result {
+                case .success(let loaded):
+                    survivingExpandedIDs.insert(current.entry.id)
+                    updatedChildrenByParentID[current.entry.id] = loaded
+                    let remainingBudget = max(0, Self.maxExpandedRows - totalExpandedRows)
+                    totalExpandedRows += min(loaded.count, remainingBudget)
+
+                    if current.depth + 1 < Self.maxExpansionDepth, totalExpandedRows < Self.maxExpandedRows {
+                        for child in loaded where Self.isExpandableDirectory(child) && self.expandedFolderIDs.contains(child.id) {
+                            let stdPath = child.url.standardizedFileURL.path
+                            if visitedPaths.insert(stdPath).inserted {
+                                queue.append((child, current.depth + 1))
+                            }
+                        }
+                    }
+                case .failure:
+                    break
+                }
+            }
+
+            guard !Task.isCancelled, self.expandedReloadToken == reloadToken else { return }
+            let currentDirKey = self.currentDirectory.map { $0.isFileURL ? $0.standardizedFileURL.path : $0.absoluteString }
+            guard currentDirKey == expectedDirectoryKey else { return }
+
+            for staleID in initialExpandedIDs where !survivingExpandedIDs.contains(staleID) {
+                self.expandedFolderIDs.remove(staleID)
+                self.expandedChildrenByParentID.removeValue(forKey: staleID)
+            }
+            for (parentID, children) in updatedChildrenByParentID where self.expandedFolderIDs.contains(parentID) {
+                self.expandedChildrenByParentID[parentID] = children
+            }
+            self.pruneUnreachableExpansionState()
+            self.rebuildDisplayRows(preserveSelection: true)
+            self.syncFolderSizeCalculationsWithSettings()
+        }
     }
 
     private func currentExpandedRowCount() -> Int {
@@ -601,24 +798,22 @@ public final class FileListView: NSView {
     }
 
     private func collapseFolder(_ entry: FileEntry, recursive: Bool) {
-        if recursive {
-            var stack: [String] = [entry.id]
-            while let id = stack.popLast() {
+        var stack: [String] = [entry.id]
+        var visitedIDs: Set<String> = []
+        while let id = stack.popLast() {
+            guard visitedIDs.insert(id).inserted else { continue }
+            if recursive || id == entry.id {
                 expandedFolderIDs.remove(id)
-                loadingFolderIDs.remove(id)
-                childLoadTasks[id]?.cancel()
-                childLoadTasks.removeValue(forKey: id)
-                if let children = expandedChildrenByParentID[id] {
-                    for child in children where Self.isExpandableDirectory(child) {
-                        stack.append(child.id)
-                    }
+            }
+            loadingFolderIDs.remove(id)
+            childLoadTasks[id]?.cancel()
+            childLoadTasks.removeValue(forKey: id)
+            childLoadTaskTokens.removeValue(forKey: id)
+            if let children = expandedChildrenByParentID.removeValue(forKey: id) {
+                for child in children where Self.isExpandableDirectory(child) {
+                    stack.append(child.id)
                 }
             }
-        } else {
-            expandedFolderIDs.remove(entry.id)
-            loadingFolderIDs.remove(entry.id)
-            childLoadTasks[entry.id]?.cancel()
-            childLoadTasks.removeValue(forKey: entry.id)
         }
         rebuildDisplayRows(preserveSelection: true)
     }
@@ -629,13 +824,6 @@ public final class FileListView: NSView {
 
         let targetID = entry.id
         expandedFolderIDs.insert(targetID)
-
-        if !recursive, expandedChildrenByParentID[targetID] != nil {
-            loadingFolderIDs.remove(targetID)
-            rebuildDisplayRows(preserveSelection: true)
-            syncFolderSizeCalculationsWithSettings()
-            return
-        }
 
         let settings = AppState.shared.settings
         let showHidden = settings.showHiddenFiles
@@ -648,28 +836,16 @@ public final class FileListView: NSView {
         rebuildDisplayRows(preserveSelection: true)
 
         childLoadTasks[targetID]?.cancel()
+        let loadToken = UUID()
+        childLoadTaskTokens[targetID] = loadToken
         childLoadTasks[targetID] = Task { @MainActor [weak self] in
             guard let self else { return }
             defer {
-                self.loadingFolderIDs.remove(targetID)
-                self.childLoadTasks.removeValue(forKey: targetID)
-            }
-
-            if !recursive {
-                let loaded = await FileService.loadEntriesAsync(
-                    at: entry.url,
-                    showHidden: showHidden,
-                    sortKey: currentSortKey,
-                    ascending: currentSortAsc,
-                    folderPlacement: currentPlacement,
-                    customHiddenPatterns: customPatterns
-                )
-                guard !Task.isCancelled, self.expandedFolderIDs.contains(targetID) else { return }
-                self.expandedChildrenByParentID[targetID] = loaded
-                self.loadingFolderIDs.remove(targetID)
-                self.rebuildDisplayRows(preserveSelection: true)
-                self.syncFolderSizeCalculationsWithSettings()
-                return
+                if self.childLoadTaskTokens[targetID] == loadToken {
+                    self.loadingFolderIDs.remove(targetID)
+                    self.childLoadTasks.removeValue(forKey: targetID)
+                    self.childLoadTaskTokens.removeValue(forKey: targetID)
+                }
             }
 
             var queue: [(entry: FileEntry, depth: Int)] = [(entry, depth)]
@@ -679,38 +855,51 @@ public final class FileListView: NSView {
             while !queue.isEmpty, !Task.isCancelled, totalInserted < Self.maxExpandedRows {
                 let current = queue.removeFirst()
                 guard current.depth < Self.maxExpansionDepth else { continue }
-                let loaded: [FileEntry]
-                if let existing = self.expandedChildrenByParentID[current.entry.id] {
-                    loaded = existing
-                } else {
-                    loaded = await FileService.loadEntriesAsync(
-                        at: current.entry.url,
-                        showHidden: showHidden,
-                        sortKey: currentSortKey,
-                        ascending: currentSortAsc,
-                        folderPlacement: currentPlacement,
-                        customHiddenPatterns: customPatterns
-                    )
-                    guard !Task.isCancelled, self.expandedFolderIDs.contains(targetID) else { return }
+                let result = await FileService.loadEntriesResultAsync(
+                    at: current.entry.url,
+                    showHidden: showHidden,
+                    sortKey: currentSortKey,
+                    ascending: currentSortAsc,
+                    folderPlacement: currentPlacement,
+                    customHiddenPatterns: customPatterns
+                )
+                guard !Task.isCancelled, self.childLoadTaskTokens[targetID] == loadToken else { return }
+
+                switch result {
+                case .success(let loaded):
+                    guard self.expandedFolderIDs.contains(targetID) else { return }
                     self.expandedChildrenByParentID[current.entry.id] = loaded
-                }
 
-                let remainingBudget = max(0, Self.maxExpandedRows - totalInserted)
-                let counted = min(loaded.count, remainingBudget)
-                totalInserted += counted
+                    let remainingBudget = max(0, Self.maxExpandedRows - totalInserted)
+                    let counted = min(loaded.count, remainingBudget)
+                    totalInserted += counted
 
-                if current.depth + 1 < Self.maxExpansionDepth, totalInserted < Self.maxExpandedRows {
-                    for child in loaded where Self.isExpandableDirectory(child) {
-                        let stdPath = child.url.standardizedFileURL.path
-                        if visitedPaths.insert(stdPath).inserted {
-                            self.expandedFolderIDs.insert(child.id)
-                            queue.append((child, current.depth + 1))
+                    if current.depth + 1 < Self.maxExpansionDepth, totalInserted < Self.maxExpandedRows {
+                        for child in loaded where Self.isExpandableDirectory(child) {
+                            let shouldExpandChild = recursive || self.expandedFolderIDs.contains(child.id)
+                            guard shouldExpandChild else { continue }
+                            let stdPath = child.url.standardizedFileURL.path
+                            if visitedPaths.insert(stdPath).inserted {
+                                if recursive {
+                                    self.expandedFolderIDs.insert(child.id)
+                                }
+                                queue.append((child, current.depth + 1))
+                            }
                         }
+                    }
+                case .failure:
+                    self.expandedFolderIDs.remove(current.entry.id)
+                    self.expandedChildrenByParentID.removeValue(forKey: current.entry.id)
+                    if current.entry.id == targetID {
+                        self.loadingFolderIDs.remove(targetID)
+                        self.rebuildDisplayRows(preserveSelection: true)
+                        self.syncFolderSizeCalculationsWithSettings()
+                        return
                     }
                 }
             }
 
-            guard !Task.isCancelled, self.expandedFolderIDs.contains(targetID) else { return }
+            guard !Task.isCancelled, self.childLoadTaskTokens[targetID] == loadToken, self.expandedFolderIDs.contains(targetID) else { return }
             self.loadingFolderIDs.remove(targetID)
             self.rebuildDisplayRows(preserveSelection: true)
             self.syncFolderSizeCalculationsWithSettings()
@@ -720,6 +909,9 @@ public final class FileListView: NSView {
     private func cancelFolderSizeCalculations() {
         folderSizeTask?.cancel()
         folderSizeTask = nil
+        folderSizeFlushTask?.cancel()
+        folderSizeFlushTask = nil
+        pendingFolderSizePaths.removeAll()
     }
 
     private func syncFolderSizeCalculationsWithSettings() {
@@ -731,8 +923,36 @@ public final class FileListView: NSView {
         scheduleFolderSizeCalculations()
     }
 
+    private func enqueuePendingFolderSizeUpdate(forPath path: String) {
+        let wasEmpty = pendingFolderSizePaths.isEmpty
+        pendingFolderSizePaths.insert(path)
+        guard wasEmpty, folderSizeFlushTask == nil else { return }
+        let flushInterval = folderSizeFlushIntervalNanosecondsForTesting
+        folderSizeFlushTask = Task { @MainActor [weak self] in
+            if flushInterval > 0 {
+                try? await Task.sleep(for: .nanoseconds(flushInterval))
+            }
+            guard let self, !Task.isCancelled else { return }
+            self.flushPendingFolderSizeUpdates()
+        }
+    }
+
+    private func flushPendingFolderSizeUpdates() {
+        folderSizeFlushTask?.cancel()
+        folderSizeFlushTask = nil
+        guard !pendingFolderSizePaths.isEmpty else { return }
+        let paths = pendingFolderSizePaths
+        pendingFolderSizePaths.removeAll()
+        guard AppState.shared.settings.calculateAllFolderSizes else { return }
+        if sortKey == .size || sortKey == .sizeOnDisk {
+            rebuildDisplayRows(preserveSelection: true)
+        } else {
+            reloadSizeColumns(forPaths: paths)
+        }
+    }
+
     private func scheduleFolderSizeCalculations() {
-        var pendingURLs: [URL] = []
+        var pendingEntries: [(path: String, url: URL)] = []
         var seenPaths: Set<String> = []
         for row in displayRows {
             guard case .entry(let entry, _, _, _, _) = row,
@@ -740,50 +960,97 @@ public final class FileListView: NSView {
             else {
                 continue
             }
-            let path = entry.url.standardizedFileURL.path
+            let path = (!entry.isRemote && entry.url.isFileURL) ? entry.id : entry.url.standardizedFileURL.path
             guard cachedFolderSizes[path] == nil, seenPaths.insert(path).inserted else { continue }
-            pendingURLs.append(entry.url)
+            pendingEntries.append((path: path, url: entry.url))
         }
-        guard !pendingURLs.isEmpty else { return }
+        guard !pendingEntries.isEmpty else { return }
+
+        let sizeCache = folderSizeCacheForTesting ?? DirectorySizeCache.shared
+        let expectedDirectoryKey = currentDirectory.map {
+            $0.isFileURL ? $0.standardizedFileURL.path : $0.absoluteString
+        }
 
         folderSizeTask?.cancel()
         folderSizeTask = Task { @MainActor [weak self] in
             guard let self else { return }
+            let warmHits = await sizeCache.cachedSizes(for: pendingEntries.map(\.url))
+            guard !Task.isCancelled, AppState.shared.settings.calculateAllFolderSizes else { return }
+            let currentDirectoryKey = self.currentDirectory.map {
+                $0.isFileURL ? $0.standardizedFileURL.path : $0.absoluteString
+            }
+            guard currentDirectoryKey == expectedDirectoryKey else { return }
+
+            var uncachedEntries: [(path: String, url: URL)] = []
+            var hitPaths: [String] = []
+            uncachedEntries.reserveCapacity(pendingEntries.count)
+            hitPaths.reserveCapacity(warmHits.count)
+
+            for item in pendingEntries {
+                if let hit = warmHits[item.path] {
+                    self.cachedFolderSizes[item.path] = hit.bytes
+                    hitPaths.append(item.path)
+                } else {
+                    uncachedEntries.append(item)
+                }
+            }
+
+            if !hitPaths.isEmpty {
+                if self.sortKey == .size || self.sortKey == .sizeOnDisk {
+                    self.rebuildDisplayRows(preserveSelection: true)
+                } else {
+                    self.reloadSizeColumns(forPaths: hitPaths)
+                }
+            }
+
+            guard !uncachedEntries.isEmpty else { return }
+
             await withTaskGroup(of: (String, DirectorySizeResult?).self) { group in
-                var iterator = pendingURLs.makeIterator()
+                var iterator = uncachedEntries.makeIterator()
                 let maxInFlight = 2
 
                 for _ in 0..<maxInFlight {
-                    guard let nextURL = iterator.next() else { break }
-                    let path = nextURL.standardizedFileURL.path
+                    guard let nextItem = iterator.next() else { break }
                     group.addTask {
-                        let result = await DirectorySizeCache.shared.size(for: nextURL)
-                        return (path, result)
+                        let result = await sizeCache.size(for: nextItem.url)
+                        return (nextItem.path, result)
                     }
                 }
 
                 for await (path, result) in group {
-                    guard !Task.isCancelled, AppState.shared.settings.calculateAllFolderSizes else {
+                    let activeDirectoryKey = self.currentDirectory.map {
+                        $0.isFileURL ? $0.standardizedFileURL.path : $0.absoluteString
+                    }
+                    guard !Task.isCancelled,
+                        AppState.shared.settings.calculateAllFolderSizes,
+                        activeDirectoryKey == expectedDirectoryKey
+                    else {
                         group.cancelAll()
                         break
                     }
                     if let result {
                         self.cachedFolderSizes[path] = result.bytes
-                        if self.sortKey == .size || self.sortKey == .sizeOnDisk {
-                            self.rebuildDisplayRows(preserveSelection: true)
-                        } else {
-                            self.reloadSizeColumns(forPath: path)
-                        }
+                        self.enqueuePendingFolderSizeUpdate(forPath: path)
                     }
-                    if let nextURL = iterator.next() {
-                        let nextPath = nextURL.standardizedFileURL.path
+                    if let nextItem = iterator.next() {
                         group.addTask {
-                            let res = await DirectorySizeCache.shared.size(for: nextURL)
-                            return (nextPath, res)
+                            let res = await sizeCache.size(for: nextItem.url)
+                            return (nextItem.path, res)
                         }
                     }
                 }
             }
+
+            let finalDirectoryKey = self.currentDirectory.map {
+                $0.isFileURL ? $0.standardizedFileURL.path : $0.absoluteString
+            }
+            guard !Task.isCancelled,
+                AppState.shared.settings.calculateAllFolderSizes,
+                finalDirectoryKey == expectedDirectoryKey
+            else {
+                return
+            }
+            self.flushPendingFolderSizeUpdates()
         }
     }
 
@@ -798,18 +1065,17 @@ public final class FileListView: NSView {
         return cols
     }
 
-    private func reloadSizeColumns(forPath path: String) {
+    private func reloadSizeColumns(forPaths paths: some Collection<String>) {
         let cols = sizeColumnIndexSet()
         guard !cols.isEmpty else { return }
         var rows = IndexSet()
-        for (rowIdx, item) in displayRows.enumerated() {
-            if case .entry(let entry, _, _, _, _) = item,
-                entry.url.standardizedFileURL.path == path
-            {
-                rows.insert(rowIdx)
+        for path in paths {
+            if let indexedRows = rowIndicesByPath[path] {
+                rows.formUnion(indexedRows)
             }
         }
         if !rows.isEmpty {
+            sizeColumnReloadCountForTesting += 1
             table.reloadData(forRowIndexes: rows, columnIndexes: cols)
         }
     }
@@ -827,10 +1093,14 @@ public final class FileListView: NSView {
     }
 
     internal func waitForPendingExpansionsForTesting() async {
-        while !childLoadTasks.isEmpty {
+        while !childLoadTasks.isEmpty || expandedReloadTask != nil {
             let tasks = Array(childLoadTasks.values)
+            let reloadTask = expandedReloadTask
             for t in tasks {
                 await t.value
+            }
+            if let reloadTask {
+                await reloadTask.value
             }
         }
     }
@@ -839,6 +1109,14 @@ public final class FileListView: NSView {
         if let task = folderSizeTask {
             await task.value
         }
+        if let flushTask = folderSizeFlushTask {
+            await flushTask.value
+        }
+    }
+
+    internal func resetFolderSizeMetricsForTesting() {
+        rebuildDisplayRowsCountForTesting = 0
+        sizeColumnReloadCountForTesting = 0
     }
 
     internal var displayRowCountForTesting: Int { displayRows.count }
@@ -1008,7 +1286,7 @@ public final class FileListView: NSView {
             if let rv = table.rowView(atRow: row, makeIfNecessary: false) as? FileListRowView {
                 rv.isRowFocused = isFocused
                 rv.isDropTarget = (dropHighlightRow == row)
-                rv.springLoadingHighlight = (springLoadingState.target == row) ? springLoadingState.highlight : .none
+                rv.springLoadingHighlight = (springLoadingBridge.target == row) ? springLoadingBridge.highlight : .none
                 rv.isHovered = (row == table.hoveredRow)
                 rv.needsDisplay = true
             }
@@ -1308,7 +1586,24 @@ extension FileListView: NSTableViewDataSource, NSTableViewDelegate {
             let s = DesignTokens.activeTextScale
             return s <= 1.0 ? base : ceil(base * s)
         }
-        return AppState.shared.settings.density.scaledListRowHeight(for: typographyTier)
+        let baseHeight = AppState.shared.settings.density.scaledListRowHeight(for: typographyTier)
+        if case .entry(let entry, _, _, _, _) = displayRows[safe: row],
+            contentSnippetsByPath[entry.url.standardizedFileURL.path] != nil
+        {
+            let s = DesignTokens.activeTextScale
+            let extra: CGFloat = s <= 1.0 ? 16 : ceil(16 * s)
+            return baseHeight + extra
+        }
+        return baseHeight
+    }
+
+    internal func rowHeightForTesting(at row: Int) -> CGFloat {
+        tableView(table, heightOfRow: row)
+    }
+
+    internal func nameCellViewForTesting(at row: Int) -> FileNameCellView? {
+        guard let col = table.tableColumns.first(where: { $0.identifier.rawValue == "name" }) else { return nil }
+        return tableView(table, viewFor: col, row: row) as? FileNameCellView
     }
 
     public func tableView(_ tableView: NSTableView, rowViewForRow row: Int) -> NSTableRowView? {
@@ -1318,7 +1613,7 @@ extension FileListView: NSTableViewDataSource, NSTableViewDelegate {
         let rv = Reuse.row(tableView, FileListRowView.self)
         rv.isRowFocused = (window?.firstResponder === tableView)
         rv.isDropTarget = (dropHighlightRow == row)
-        rv.springLoadingHighlight = (springLoadingState.target == row) ? springLoadingState.highlight : .none
+        rv.springLoadingHighlight = (springLoadingBridge.target == row) ? springLoadingBridge.highlight : .none
         rv.isHovered = (row == table.hoveredRow)
         let settings = AppState.shared.settings
         if let entry = entryAtRow(row) {
@@ -1349,6 +1644,7 @@ extension FileListView: NSTableViewDataSource, NSTableViewDelegate {
         if colID == "name" {
             let cell = Reuse.cell(tableView, FileNameCellView.self)
             let canExpand = Self.isExpandableDirectory(entry) && depth < Self.maxExpansionDepth
+            let snippet = contentSnippetsByPath[entry.url.standardizedFileURL.path]
             cell.configure(
                 entry: entry,
                 selected: selected,
@@ -1358,7 +1654,8 @@ extension FileListView: NSTableViewDataSource, NSTableViewDelegate {
                 depth: depth,
                 canExpand: canExpand,
                 isExpanded: isExpanded,
-                isLoading: isLoading
+                isLoading: isLoading,
+                snippet: snippet
             )
             cell.onToggleDisclosure = { [weak self] optionPressed in
                 self?.toggleFolderExpansion(for: entry, depth: depth, recursive: optionPressed)
@@ -1483,7 +1780,7 @@ extension FileListView: NSTableViewDataSource, NSTableViewDelegate {
     }
 
     private func clearDropHighlights() {
-        let hadSpring = springLoadingState.exit()
+        let hadSpring = springLoadingBridge.exit()
         if dropHighlightRow != nil || dropHighlightAll || hadSpring {
             dropHighlightRow = nil
             dropHighlightAll = false
@@ -1514,257 +1811,54 @@ extension FileListView: NSTableViewDataSource, NSTableViewDelegate {
         }
         return row
     }
-
-    private func handleSpringLoadingEntered(_ draggingInfo: any NSDraggingInfo) -> NSSpringLoadingOptions {
-        let targetRow = springLoadingTargetRow(for: draggingInfo)
-        return springLoadingState.enter(target: targetRow)
-    }
-
-    private func handleSpringLoadingUpdated(_ draggingInfo: any NSDraggingInfo) -> NSSpringLoadingOptions {
-        let targetRow = springLoadingTargetRow(for: draggingInfo)
-        let result = springLoadingState.update(target: targetRow)
-        if result.targetChanged {
-            draggingInfo.resetSpringLoading()
-            refreshRowStates()
-        }
-        return result.options
-    }
-
-    private func handleSpringLoadingHighlightChanged(_ draggingInfo: any NSDraggingInfo) {
-        if springLoadingState.updateHighlight(draggingInfo.springLoadingHighlight) {
-            refreshRowStates()
-        }
-    }
-
-    private func handleSpringLoadingActivated(_ activated: Bool, draggingInfo: any NSDraggingInfo) {
-        guard let row = springLoadingState.activate(activated),
-            case .entry(let entry, let depth, _, _, _) = displayRows[safe: row]
-        else {
-            return
-        }
-        springLoadingState.exit()
-        refreshRowStates()
-        expandFolder(entry, depth: depth, recursive: false)
-    }
-
-    private func handleSpringLoadingExited() {
-        if springLoadingState.exit() {
-            refreshRowStates()
-        }
-    }
 }
 
-private final class FileTableView: NSTableView, NSSpringLoadingDestination {
-    var onKeyAction: ((NSEvent) -> Bool)?
-    var onBecameFirstResponder: (() -> Void)?
-    var onDropEnded: (() -> Void)?
-    var onResignFirstResponder: (() -> Void)?
-    var isBlankRowPoint: ((Int, NSPoint) -> Bool)?
-    var onSpringLoadingEntered: ((any NSDraggingInfo) -> NSSpringLoadingOptions)?
-    var onSpringLoadingUpdated: ((any NSDraggingInfo) -> NSSpringLoadingOptions)?
-    var onSpringLoadingHighlightChanged: ((any NSDraggingInfo) -> Void)?
-    var onSpringLoadingActivated: ((Bool, any NSDraggingInfo) -> Void)?
-    var onSpringLoadingExited: ((any NSDraggingInfo) -> Void)?
-    let marqueeController = TableMarqueeSelectionController()
-    private(set) var hoveredRow: Int = -1
-    private var hoverTrackingArea: NSTrackingArea?
-    private weak var observedWindow: NSWindow?
-    private weak var observedClipView: NSClipView?
+private final class FileTableView: FileBrowserTableView {
+    private lazy var hoverController = TableRowHoverController(tableView: self)
 
-    deinit {
-        NotificationCenter.default.removeObserver(self)
-    }
+    var hoveredRow: Int { hoverController.hoveredRow }
 
     override func updateTrackingAreas() {
         super.updateTrackingAreas()
-        if let existing = hoverTrackingArea {
-            removeTrackingArea(existing)
-        }
-        let area = NSTrackingArea(
-            rect: bounds,
-            options: [.mouseMoved, .mouseEnteredAndExited, .activeInKeyWindow, .inVisibleRect],
-            owner: self,
-            userInfo: nil
-        )
-        addTrackingArea(area)
-        hoverTrackingArea = area
+        hoverController.updateTrackingAreas()
     }
 
     override func viewDidMoveToSuperview() {
         super.viewDidMoveToSuperview()
-        if let oldClip = observedClipView {
-            NotificationCenter.default.removeObserver(self, name: NSView.boundsDidChangeNotification, object: oldClip)
-            observedClipView = nil
-        }
-        if let clip = superview as? NSClipView {
-            clip.postsBoundsChangedNotifications = true
-            NotificationCenter.default.addObserver(
-                self,
-                selector: #selector(handleHoverInvalidation(_:)),
-                name: NSView.boundsDidChangeNotification,
-                object: clip
-            )
-            observedClipView = clip
-        }
-        clearHover()
+        hoverController.handleSuperviewChanged()
     }
 
     override func viewWillMove(toWindow newWindow: NSWindow?) {
         super.viewWillMove(toWindow: newWindow)
-        if let oldWin = observedWindow {
-            NotificationCenter.default.removeObserver(self, name: NSWindow.didResignKeyNotification, object: oldWin)
-            observedWindow = nil
-        }
-        if let newWindow {
-            NotificationCenter.default.addObserver(
-                self,
-                selector: #selector(handleHoverInvalidation(_:)),
-                name: NSWindow.didResignKeyNotification,
-                object: newWindow
-            )
-            observedWindow = newWindow
-        }
-        clearHover()
+        hoverController.handleWindowWillChange(to: newWindow)
     }
 
     override func reloadData() {
-        clearHover()
+        hoverController.clearHover()
         super.reloadData()
-        if selectedRowIndexes.isEmpty {
-            marqueeController.resetAnchor()
-        }
     }
 
     override func mouseEntered(with event: NSEvent) {
-        updateHover(with: event)
+        hoverController.handleMouseEvent(event)
         super.mouseEntered(with: event)
     }
 
     override func mouseMoved(with event: NSEvent) {
-        updateHover(with: event)
+        hoverController.handleMouseEvent(event)
         super.mouseMoved(with: event)
     }
 
     override func mouseExited(with event: NSEvent) {
-        clearHover()
+        hoverController.handleMouseExited()
         super.mouseExited(with: event)
     }
 
-    @objc private func handleHoverInvalidation(_ notification: Notification) {
-        clearHover()
-    }
-
-    private func updateHover(with event: NSEvent) {
-        let pt = convert(event.locationInWindow, from: nil)
-        let candidate = row(at: pt)
-        if candidate >= 0,
-            rowView(atRow: candidate, makeIfNecessary: false) is FileListRowView
-        {
-            setHoveredRow(candidate)
-        } else {
-            setHoveredRow(-1)
-        }
-    }
-
-    func setHoveredRow(_ newRow: Int) {
-        guard hoveredRow != newRow else { return }
-        let oldRow = hoveredRow
-        hoveredRow = newRow
-        if oldRow >= 0, oldRow < numberOfRows,
-            let oldRV = rowView(atRow: oldRow, makeIfNecessary: false) as? FileListRowView
-        {
-            oldRV.isHovered = false
-        }
-        if newRow >= 0, newRow < numberOfRows,
-            let newRV = rowView(atRow: newRow, makeIfNecessary: false) as? FileListRowView
-        {
-            newRV.isHovered = true
-        }
-    }
-
     func clearHover() {
-        setHoveredRow(-1)
-    }
-
-    override func becomeFirstResponder() -> Bool {
-        let ok = super.becomeFirstResponder()
-        if ok { onBecameFirstResponder?() }
-        return ok
-    }
-
-    override func resignFirstResponder() -> Bool {
-        let ok = super.resignFirstResponder()
-        if ok { onResignFirstResponder?() }
-        return ok
-    }
-
-    override func draggingExited(_ sender: (any NSDraggingInfo)?) {
-        if (Self.superclass() as? NSObject.Type)?.instancesRespond(to: #selector(NSDraggingDestination.draggingExited(_:))) == true {
-            super.draggingExited(sender)
-        }
-        onDropEnded?()
-    }
-
-    override func draggingEnded(_ sender: any NSDraggingInfo) {
-        if (Self.superclass() as? NSObject.Type)?.instancesRespond(to: #selector(NSDraggingDestination.draggingEnded(_:))) == true {
-            super.draggingEnded(sender)
-        }
-        onDropEnded?()
-    }
-
-    override func concludeDragOperation(_ sender: (any NSDraggingInfo)?) {
-        if (Self.superclass() as? NSObject.Type)?.instancesRespond(to: #selector(NSDraggingDestination.concludeDragOperation(_:))) == true {
-            super.concludeDragOperation(sender)
-        }
-        onDropEnded?()
-    }
-
-    func springLoadingEntered(_ draggingInfo: any NSDraggingInfo) -> NSSpringLoadingOptions {
-        onSpringLoadingEntered?(draggingInfo) ?? []
-    }
-
-    func springLoadingUpdated(_ draggingInfo: any NSDraggingInfo) -> NSSpringLoadingOptions {
-        onSpringLoadingUpdated?(draggingInfo) ?? []
-    }
-
-    func springLoadingHighlightChanged(_ draggingInfo: any NSDraggingInfo) {
-        onSpringLoadingHighlightChanged?(draggingInfo)
-    }
-
-    func springLoadingActivated(_ activated: Bool, draggingInfo: any NSDraggingInfo) {
-        onSpringLoadingActivated?(activated, draggingInfo)
-    }
-
-    func springLoadingExited(_ draggingInfo: any NSDraggingInfo) {
-        onSpringLoadingExited?(draggingInfo)
-    }
-
-    override func mouseDown(with event: NSEvent) {
-        if window?.firstResponder !== self {
-            window?.makeFirstResponder(self)
-        }
-        onBecameFirstResponder?()
-        if marqueeController.handleMouseDown(
-            in: self, event: event,
-            isBlankRowPoint: { [weak self] row, pt in
-                self?.isBlankRowPoint?(row, pt) ?? false
-            })
-        {
-            return
-        }
-        super.mouseDown(with: event)
-        if selectedRowIndexes.count == 1, let single = selectedRowIndexes.first {
-            marqueeController.noteSingleRowSelection(single)
-        } else if selectedRowIndexes.isEmpty {
-            marqueeController.resetAnchor()
-        }
-    }
-
-    override func keyDown(with event: NSEvent) {
-        if onKeyAction?(event) == true { return }
-        super.keyDown(with: event)
+        hoverController.clearHover()
     }
 }
+
+extension FileListRowView: HoverableRowView {}
 
 public final class FileListRowView: NSTableRowView {
     public var isRowFocused: Bool = true
@@ -1836,9 +1930,13 @@ final class FileNameCellView: NSTableCellView, NSTextFieldDelegate {
     private var originalName = ""
     var onToggleDisclosure: ((Bool) -> Void)?
     private var treeDepth: Int = 0
-    private var canExpandFolder: Bool = false
-    private var isFolderExpanded: Bool = false
-    private var isFolderLoading: Bool = false
+    private let snippetField = NSTextField.gotooOpticallyCenteredLabel(
+        "",
+        font: DesignTokens.fontSmall(11),
+        alignment: .left,
+        lineBreakMode: .byTruncatingTail
+    )
+    private var hasSnippet: Bool = false
 
     override init(frame frameRect: NSRect) {
         super.init(frame: frameRect)
@@ -1892,11 +1990,30 @@ final class FileNameCellView: NSTableCellView, NSTextFieldDelegate {
         nameField.lineBreakMode = .byTruncatingMiddle
         nameField.delegate = self
 
+        snippetField.isBordered = false
+        snippetField.isEditable = false
+        snippetField.isSelectable = false
+        snippetField.drawsBackground = false
+        snippetField.focusRingType = .none
+        snippetField.isHidden = true
+
         tagStack.orientation = .horizontal
         tagStack.alignment = .centerY
         tagStack.spacing = 4
 
-        for v: NSView in [disclosureButton, expansionSpinner, iconView, symlinkBadge, nameField, cloudBadgeView, transferSpinner, transferLabel, tagStack] {
+        let subviews: [NSView] = [
+            disclosureButton,
+            expansionSpinner,
+            iconView,
+            symlinkBadge,
+            nameField,
+            snippetField,
+            cloudBadgeView,
+            transferSpinner,
+            transferLabel,
+            tagStack,
+        ]
+        for v in subviews {
             addSubview(v)
         }
     }
@@ -1951,8 +2068,18 @@ final class FileNameCellView: NSTableCellView, NSTextFieldDelegate {
         }
 
         let textX = rail + iconSz + 8
-        let fieldH = max(16, h - 4)
-        nameField.frame = NSRect(x: textX, y: (h - fieldH) / 2, width: max(30, rightX - textX - 4), height: fieldH)
+        let textW = max(30, rightX - textX - 4)
+        if hasSnippet {
+            let s = DesignTokens.activeTextScale
+            let snippetH: CGFloat = s <= 1.0 ? 15 : ceil(15 * s)
+            let topH = max(16, h - snippetH - 4)
+            nameField.frame = NSRect(x: textX, y: snippetH + 2, width: textW, height: topH)
+            snippetField.frame = NSRect(x: textX, y: 2, width: textW, height: snippetH)
+        } else {
+            let fieldH = max(16, h - 4)
+            nameField.frame = NSRect(x: textX, y: (h - fieldH) / 2, width: textW, height: fieldH)
+            snippetField.frame = .zero
+        }
     }
 
     func configure(
@@ -1964,13 +2091,11 @@ final class FileNameCellView: NSTableCellView, NSTextFieldDelegate {
         depth: Int = 0,
         canExpand: Bool = false,
         isExpanded: Bool = false,
-        isLoading: Bool = false
+        isLoading: Bool = false,
+        snippet: SearchContentSnippet? = nil
     ) {
         self.typographyTier = typographyTier
         self.treeDepth = max(0, depth)
-        self.canExpandFolder = canExpand
-        self.isFolderExpanded = isExpanded
-        self.isFolderLoading = isLoading
         let theme = AppState.shared.resolvedTheme
         let density = AppState.shared.settings.density
         let scale = DesignTokens.typography(for: typographyTier)
@@ -2076,6 +2201,7 @@ final class FileNameCellView: NSTableCellView, NSTextFieldDelegate {
         nameField.font = DesignTokens.fontBody(density.effectiveListFontSize(for: typographyTier))
         nameField.stringValue = entry.displayName(showExtension: showExtension)
         nameField.textColor = resolvedNameColor(selected: selected, entry: entry, theme: theme)
+        configureSnippet(snippet, selected: selected, theme: theme)
         alphaValue = isCut ? 0.42 : (entry.isHidden ? 0.54 : 1.0)
 
         tagStack.arrangedSubviews.forEach { $0.removeFromSuperview() }
@@ -2148,6 +2274,45 @@ final class FileNameCellView: NSTableCellView, NSTextFieldDelegate {
 
     internal var disclosureButtonFrameForTesting: NSRect { disclosureButton.frame }
     internal var isDisclosureButtonVisibleForTesting: Bool { !disclosureButton.isHidden }
+    internal var isSnippetVisibleForTesting: Bool { !snippetField.isHidden }
+    internal var snippetTextForTesting: String { snippetField.stringValue }
+
+    private func configureSnippet(_ snippet: SearchContentSnippet?, selected: Bool, theme: ResolvedTheme) {
+        guard let snippet, !snippet.text.isEmpty else {
+            hasSnippet = false
+            snippetField.isHidden = true
+            snippetField.stringValue = ""
+            snippetField.toolTip = nil
+            return
+        }
+        hasSnippet = true
+        snippetField.isHidden = false
+        let baseFont = DesignTokens.fontSmall(11)
+        let highlightFont = NSFont.systemFont(ofSize: baseFont.pointSize, weight: .semibold)
+        let baseColor = selected ? theme.inkSecondary : theme.inkTertiary
+        let attributed = NSMutableAttributedString(
+            string: snippet.text,
+            attributes: [
+                .font: baseFont,
+                .foregroundColor: baseColor,
+            ]
+        )
+        let totalLen = (snippet.text as NSString).length
+        let range = snippet.matchRange
+        if range.location >= 0 && range.length > 0 && range.location + range.length <= totalLen {
+            let highlightBG = theme.accent.withAlphaComponent(theme.isDark ? 0.28 : 0.18)
+            attributed.addAttributes(
+                [
+                    .font: highlightFont,
+                    .foregroundColor: theme.inkPrimary,
+                    .backgroundColor: highlightBG,
+                ],
+                range: range
+            )
+        }
+        snippetField.attributedStringValue = attributed
+        snippetField.toolTip = snippet.text
+    }
 
     private func resolvedNameColor(selected: Bool, entry: FileEntry, theme: ResolvedTheme) -> NSColor {
         let settings = AppState.shared.settings

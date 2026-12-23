@@ -28,7 +28,7 @@ struct PluginSystemTests {
         var activeDir: URL?
         var selectedEntries: [FileEntry] = []
         var chosenFolderToReturn: URL?
-        var chooseFolderAsyncDelayNanoseconds: UInt64 = 0
+        var chooseFolderAsyncDelay: Duration = .zero
         var lastChooseFolderDefault: URL?
         var lastChooseFolderTitle: String?
         var revealedURLs: [URL] = []
@@ -43,8 +43,8 @@ struct PluginSystemTests {
         func chooseFolder(defaultDirectory: URL?, title: String?) async -> URL? {
             lastChooseFolderDefault = defaultDirectory
             lastChooseFolderTitle = title
-            if chooseFolderAsyncDelayNanoseconds > 0 {
-                try? await Task.sleep(nanoseconds: chooseFolderAsyncDelayNanoseconds)
+            if chooseFolderAsyncDelay > .zero {
+                try? await Task.sleep(for: chooseFolderAsyncDelay)
             }
             return chosenFolderToReturn
         }
@@ -875,7 +875,7 @@ struct PluginSystemTests {
 
         // 2.5) workspace.chooseFolder 正常选择（含异步挂起）与取消
         hostContext.chosenFolderToReturn = saveDir
-        hostContext.chooseFolderAsyncDelayNanoseconds = 1_000_000
+        hostContext.chooseFolderAsyncDelay = .milliseconds(1)
         let chosenRes = try await bridge.handleRequest(
             method: "workspace.chooseFolder",
             params: ["defaultPath": saveDir.path, "title": "选择保存目录"]
@@ -885,7 +885,7 @@ struct PluginSystemTests {
         #expect(hostContext.lastChooseFolderTitle == "选择保存目录")
 
         hostContext.chosenFolderToReturn = nil
-        hostContext.chooseFolderAsyncDelayNanoseconds = 0
+        hostContext.chooseFolderAsyncDelay = .zero
         let cancelledRes = try await bridge.handleRequest(method: "workspace.chooseFolder", params: [:]).get()
         #expect((cancelledRes["cancelled"] as? Bool) == true)
         #expect(cancelledRes["path"] is NSNull)
@@ -1226,7 +1226,7 @@ struct PluginSystemTests {
         #expect((disabledRes["reason"] as? String) == "disabled_by_user")
 
         for _ in 0..<25 where delivery.delivered.count < 3 {
-            try? await Task.sleep(nanoseconds: 10_000_000)
+            try? await Task.sleep(for: .milliseconds(10))
         }
         #expect(delivery.delivered.count == 3)
         #expect(delivery.delivered.map(\.title) == ["喝水", "仅系统", "紧急"])
@@ -1756,7 +1756,7 @@ struct PluginSystemTests {
                 if try await condition() {
                     return true
                 }
-                try? await Task.sleep(nanoseconds: 25_000_000)
+                try? await Task.sleep(for: .milliseconds(25))
             }
             return try await condition()
         }
@@ -3471,7 +3471,7 @@ struct PluginSystemTests {
         // 1) Rapid selection change cancels stale load for first.calc.md and delivers only second.calc.md
         controller.fileAssociationLoaderForTesting = { url in
             if url.lastPathComponent == "first.calc.md" {
-                try? await Task.sleep(nanoseconds: 80_000_000)
+                try? await Task.sleep(for: .milliseconds(80))
             }
             return await PluginBridgeHandler.makeOpenedFileEntryAsync(for: url)
         }
@@ -3485,7 +3485,7 @@ struct PluginSystemTests {
             entries: [FileEntry(url: secondFile, isDirectory: false)]
         )
         await controller.waitForPendingFileAssociationLoadForTesting()
-        try? await Task.sleep(nanoseconds: 100_000_000)
+        try? await Task.sleep(for: .milliseconds(100))
 
         let activeHost = try #require(controller.rightPanelContainer.activePluginWebViewHost)
         #expect((activeHost.bridgeHandler.currentOpenedFilePayload()?["fileName"] as? String) == "second.calc.md")
@@ -3494,7 +3494,7 @@ struct PluginSystemTests {
         // 2) Failed async load restores previous right-panel mode (.preview)
         controller.rightPanelContainer.setMode(.preview, notify: true)
         controller.fileAssociationLoaderForTesting = { _ in
-            try? await Task.sleep(nanoseconds: 10_000_000)
+            try? await Task.sleep(for: .milliseconds(10))
             return nil
         }
 
@@ -3530,7 +3530,7 @@ struct PluginSystemTests {
         let okTask = MockURLSchemeTask(url: entryURL)
         handler.webView(webView, start: okTask)
         for _ in 0..<50 where okTask.didFinishCount == 0 && okTask.receivedErrors.isEmpty {
-            try? await Task.sleep(nanoseconds: 10_000_000)
+            try? await Task.sleep(for: .milliseconds(10))
         }
         #expect(okTask.didFinishCount == 1)
         #expect(okTask.receivedErrors.isEmpty)
@@ -3541,7 +3541,7 @@ struct PluginSystemTests {
 
         // 2) Task stopped while in flight must never receive didReceive, didFinish, or didFailWithError
         handler.resolveOverrideForTesting = { _ in
-            try? await Task.sleep(nanoseconds: 60_000_000)
+            try? await Task.sleep(for: .milliseconds(60))
             return .success(
                 PluginSchemeResponse(
                     data: Data("late".utf8),
@@ -3554,12 +3554,449 @@ struct PluginSystemTests {
         let stoppedTask = MockURLSchemeTask(url: entryURL)
         handler.webView(webView, start: stoppedTask)
         handler.webView(webView, stop: stoppedTask)
-        try? await Task.sleep(nanoseconds: 120_000_000)
+        try? await Task.sleep(for: .milliseconds(120))
 
         #expect(stoppedTask.receivedResponses.isEmpty)
         #expect(stoppedTask.receivedData.isEmpty)
         #expect(stoppedTask.didFinishCount == 0)
         #expect(stoppedTask.receivedErrors.isEmpty)
         #expect(handler.pendingTaskCountForTesting == 0)
+    }
+
+    @MainActor
+    @Test("Preferences search omits dead GitHub community registry entry for registry and store queries")
+    func preferencesCatalogOmitsStubRegistrySearchEntry() {
+        let registryMatches = PreferenceSearchIndex.search("registry")
+        let storeMatches = PreferenceSearchIndex.search("store")
+        #expect(!registryMatches.contains { $0.pageID == .plugins })
+        #expect(!storeMatches.contains { $0.pageID == .plugins })
+    }
+
+    @MainActor
+    @Test("Preferences guards local plugin install and uninstall with permission review, dirty-edit checks, destructive confirm, and in-window errors")
+    func preferencesGuardedLocalInstallAndUninstallFlows() async throws {
+        let workspace = try Self.makeTempWorkspace(prefix: "gotoo-prefs-guarded-plugin")
+        defer { try? FileManager.default.removeItem(at: workspace) }
+
+        let builtInDir = workspace.appendingPathComponent("BuiltIn", isDirectory: true)
+        let installedDir = workspace.appendingPathComponent("Installed", isDirectory: true)
+        let dataDir = workspace.appendingPathComponent("PluginData", isDirectory: true)
+        try FileManager.default.createDirectory(at: builtInDir, withIntermediateDirectories: true)
+        try FileManager.default.createDirectory(at: installedDir, withIntermediateDirectories: true)
+
+        let settingsBox = SettingsBox(PluginSystemSettings(enabled: true))
+        let manager = PluginManager(
+            builtInDirectory: builtInDir,
+            installedDirectory: installedDir,
+            pluginDataDirectory: dataDir,
+            settingsProvider: { settingsBox.value },
+            settingsUpdater: { mutate in mutate(&settingsBox.value) }
+        )
+        manager.reloadAll()
+
+        let prefs = PreferencesWindowController()
+        let previewPanel = PreviewPanelView(frame: NSRect(x: 0, y: 0, width: 300, height: 480))
+        let terminalPanel = EmbeddedTerminalPanelView(frame: NSRect(x: 0, y: 0, width: 300, height: 480))
+        let container = RightPanelContainerView(
+            previewPanel: previewPanel,
+            terminalPanel: terminalPanel,
+            frame: NSRect(x: 0, y: 0, width: 300, height: 480)
+        )
+
+        defer {
+            WindowSheetCoordinator.confirmHandlerForTesting = nil
+            WindowSheetCoordinator.saveDiscardCancelHandlerForTesting = nil
+            WindowSheetCoordinator.informHandlerForTesting = nil
+            container.teardownAllPluginHosts()
+            prefs.close()
+        }
+
+        // 1) Valid local plugin folder: permission sheet shown; canceling leaves installed dir empty
+        let validSource = workspace.appendingPathComponent("guarded-demo.gotooplugin", isDirectory: true)
+        try Self.writePluginFixture(
+            at: validSource,
+            id: "com.example.guarded",
+            name: "Guarded Demo",
+            version: "1.0.0",
+            permissions: ["theme.read", "storage.local"]
+        )
+
+        var capturedInstallConfirmMessage = ""
+        WindowSheetCoordinator.confirmHandlerForTesting = { _, message, _, _, _, _ in
+            capturedInstallConfirmMessage = message
+            return false
+        }
+        await prefs.performLocalPluginInstall(from: validSource, pluginManager: manager)
+        #expect(capturedInstallConfirmMessage.contains("com.example.guarded"))
+        #expect(capturedInstallConfirmMessage.contains("theme.read"))
+        #expect(manager.plugin(id: "com.example.guarded") == nil)
+
+        // 2) Approving permission sheet installs the plugin
+        WindowSheetCoordinator.confirmHandlerForTesting = { _, _, _, _, _, _ in true }
+        await prefs.performLocalPluginInstall(from: validSource, pluginManager: manager)
+        let installedPlugin = try #require(manager.plugin(id: "com.example.guarded"))
+        #expect(installedPlugin.source == .installed)
+
+        // 3) Invalid local plugin package surfaces an in-window error sheet
+        let invalidFolder = workspace.appendingPathComponent("broken-plugin", isDirectory: true)
+        try FileManager.default.createDirectory(at: invalidFolder, withIntermediateDirectories: true)
+        var informCalls: [(title: String, message: String)] = []
+        WindowSheetCoordinator.informHandlerForTesting = { title, message, _ in
+            informCalls.append((title, message))
+        }
+        await prefs.performLocalPluginInstall(from: invalidFolder, pluginManager: manager)
+        #expect(informCalls.count == 1)
+        #expect(informCalls[0].title == GotooL10n.text("prefs.plugins.error.installTitle", defaultValue: "Could Not Install Plugin"))
+
+        // 4) Mount installed plugin in right panel with unsaved bound-file edits
+        container.syncPlugins([installedPlugin], pluginSystemSettings: settingsBox.value, notifyOnFallback: false)
+        #expect(container.showPlugin(id: installedPlugin.id, notify: false))
+        let host = try #require(container.activePluginWebViewHost)
+        host.bridgeHandler.updateDirtyState(
+            PluginDirtyState(
+                isDirty: true,
+                dirtyFiles: ["/tmp/unsaved.calc.md"],
+                activeFilePath: "/tmp/unsaved.calc.md",
+                activeFileName: "unsaved.calc.md"
+            )
+        )
+
+        // 4a) Cancel on dirty-edit prompt aborts before destructive confirmation and preserves plugin
+        var uninstallConfirmCalls = 0
+        WindowSheetCoordinator.saveDiscardCancelHandlerForTesting = { _, message, _, _, _ in
+            #expect(message.contains("unsaved.calc.md"))
+            return .cancel
+        }
+        WindowSheetCoordinator.confirmHandlerForTesting = { _, _, _, _, _, _ in
+            uninstallConfirmCalls += 1
+            return true
+        }
+        await prefs.performPluginUninstall(
+            pluginID: installedPlugin.id,
+            pluginManager: manager,
+            rightPanelContainers: [container]
+        )
+        #expect(uninstallConfirmCalls == 0)
+        #expect(manager.plugin(id: installedPlugin.id) != nil)
+
+        // 4b) Discard proceeds to destructive confirmation; canceling confirmation preserves plugin
+        var discardCalled = false
+        host.discardDirtyOverrideForTesting = {
+            discardCalled = true
+            host.bridgeHandler.updateDirtyState(PluginDirtyState())
+        }
+        var lastConfirmDestructive = false
+        WindowSheetCoordinator.saveDiscardCancelHandlerForTesting = { _, _, _, _, _ in .discard }
+        WindowSheetCoordinator.confirmHandlerForTesting = { _, _, _, _, _, isDestructive in
+            uninstallConfirmCalls += 1
+            lastConfirmDestructive = isDestructive
+            return false
+        }
+        await prefs.performPluginUninstall(
+            pluginID: installedPlugin.id,
+            pluginManager: manager,
+            rightPanelContainers: [container]
+        )
+        #expect(discardCalled)
+        #expect(uninstallConfirmCalls == 1)
+        #expect(lastConfirmDestructive)
+        #expect(manager.plugin(id: installedPlugin.id) != nil)
+
+        // 4c) Re-mark dirty, choose Save, then approve destructive confirmation -> saves and uninstalls
+        host.bridgeHandler.updateDirtyState(
+            PluginDirtyState(
+                isDirty: true,
+                dirtyFiles: ["/tmp/unsaved.calc.md"],
+                activeFilePath: "/tmp/unsaved.calc.md",
+                activeFileName: "unsaved.calc.md"
+            )
+        )
+        var saveCalled = false
+        host.saveDirtyOverrideForTesting = {
+            saveCalled = true
+            host.bridgeHandler.updateDirtyState(PluginDirtyState())
+            return .saved
+        }
+        WindowSheetCoordinator.saveDiscardCancelHandlerForTesting = { _, _, _, _, _ in .save }
+        WindowSheetCoordinator.confirmHandlerForTesting = { _, _, _, _, _, isDestructive in
+            lastConfirmDestructive = isDestructive
+            return true
+        }
+        await prefs.performPluginUninstall(
+            pluginID: installedPlugin.id,
+            pluginManager: manager,
+            rightPanelContainers: [container]
+        )
+        #expect(saveCalled)
+        #expect(lastConfirmDestructive)
+        #expect(manager.plugin(id: installedPlugin.id) == nil)
+
+        // 5) Failing uninstall (non-existent plugin) surfaces an in-window error sheet
+        informCalls.removeAll()
+        WindowSheetCoordinator.confirmHandlerForTesting = { _, _, _, _, _, _ in true }
+        await prefs.performPluginUninstall(
+            pluginID: "com.example.missing",
+            pluginManager: manager,
+            rightPanelContainers: [container]
+        )
+        #expect(informCalls.count == 1)
+        #expect(informCalls[0].title == GotooL10n.text("prefs.plugins.error.uninstallTitle", defaultValue: "Could Not Uninstall Plugin"))
+    }
+
+    @MainActor
+    @Test("PluginWebViewHost shows localized error overlay on missing entry URL and scheme errors, ignoring NSURLErrorCancelled")
+    func pluginHostOverlayMissingEntryAndSchemeErrors() throws {
+        let workspace = try Self.makeTempWorkspace(prefix: "gotoo-host-overlay-errors")
+        defer { try? FileManager.default.removeItem(at: workspace) }
+
+        // 1) Missing entry URL immediately displays localized error overlay with Reload button
+        let missingManifest = PluginManifest(
+            id: "com.gotoo.missingentry",
+            name: "Missing Entry",
+            version: "1.0.0",
+            kind: [.widget],
+            slots: [.rightPanelTab],
+            widget: nil
+        )
+        let missingPlugin = LoadedPlugin(
+            manifest: missingManifest,
+            rootURL: workspace,
+            source: .builtIn,
+            isEnabled: true
+        )
+        let missingHost = PluginWebViewHost(
+            plugin: missingPlugin,
+            hostContext: nil,
+            locale: "en",
+            frame: NSRect(x: 0, y: 0, width: 320, height: 480)
+        )
+        defer { missingHost.teardown() }
+
+        #expect(missingHost.loadState == .loadFailed(reason: .missingEntryURL))
+        let missingOverlay = missingHost.stateOverlayViewForTesting
+        #expect(!missingOverlay.isHidden)
+        #expect(missingOverlay.displayedTitle == GotooL10n.text("plugin.host.error.title", localeIdentifier: "en"))
+        #expect(missingOverlay.displayedMessage == GotooL10n.text("plugin.host.error.missingEntry.message", localeIdentifier: "en"))
+        #expect(!missingOverlay.reloadButtonForTesting.isHidden)
+
+        // 2) Valid plugin ignores NSURLErrorCancelled and WebKit frame load interrupted (102), but displays PluginSchemeHandler errors
+        let pluginDir = workspace.appendingPathComponent("valid-plugin", isDirectory: true)
+        try Self.writePluginFixture(at: pluginDir, id: "com.gotoo.overlayerrors", permissions: ["theme.read"])
+        let validManifest = try PluginManifest.loadAndValidate(from: pluginDir).get()
+        let validPlugin = LoadedPlugin(manifest: validManifest, rootURL: pluginDir, source: .builtIn, isEnabled: true)
+
+        let host = PluginWebViewHost(
+            plugin: validPlugin,
+            hostContext: nil,
+            locale: "en",
+            frame: NSRect(x: 0, y: 0, width: 320, height: 480)
+        )
+        defer { host.teardown() }
+        host.markInitialLoadFinishedForTesting()
+        #expect(host.loadState == .ready)
+        #expect(host.stateOverlayViewForTesting.isHidden)
+
+        let cancelledError = NSError(domain: NSURLErrorDomain, code: NSURLErrorCancelled, userInfo: nil)
+        host.webView(host.webView, didFailProvisionalNavigation: nil, withError: cancelledError)
+        #expect(host.loadState == .ready)
+        #expect(host.stateOverlayViewForTesting.isHidden)
+
+        let interruptedError = NSError(domain: "WebKitErrorDomain", code: 102, userInfo: nil)
+        host.webView(host.webView, didFailProvisionalNavigation: nil, withError: interruptedError)
+        #expect(host.loadState == .ready)
+        #expect(host.stateOverlayViewForTesting.isHidden)
+
+        let schemeError = NSError(
+            domain: PluginSchemeHandler.errorDomain,
+            code: 404,
+            userInfo: [NSLocalizedDescriptionKey: PluginSchemeError.resourceNotFound("ui/missing.html").localizedDescription]
+        )
+        host.webView(host.webView, didFailProvisionalNavigation: nil, withError: schemeError)
+        #expect(
+            host.loadState
+                == .loadFailed(
+                    reason: .schemeResourceFailure(
+                        localizedDetail: PluginSchemeError.resourceNotFound("ui/missing.html").localizedDescription
+                    )
+                )
+        )
+        #expect(!host.stateOverlayViewForTesting.isHidden)
+        #expect(host.stateOverlayViewForTesting.displayedMessage.contains("ui/missing.html"))
+
+        // 3) Raw sandbox paths or internal error domains are sanitized to generic localized copy
+        let leakingError = NSError(
+            domain: PluginSchemeHandler.errorDomain,
+            code: 500,
+            userInfo: [NSLocalizedDescriptionKey: "Failed to read /Users/test/Library/Application Support/plugin/index.html"]
+        )
+        host.webView(host.webView, didFail: nil, withError: leakingError)
+        #expect(host.loadState == .loadFailed(reason: .schemeResourceFailure(localizedDetail: nil)))
+        #expect(!host.stateOverlayViewForTesting.displayedMessage.contains("/Users/"))
+        #expect(host.stateOverlayViewForTesting.displayedMessage == GotooL10n.text("plugin.host.error.loadFailed.message", localeIdentifier: "en"))
+    }
+
+    @MainActor
+    @Test("PluginWebViewHost transitions to crash recovery on third termination within 10s and resets on Reload")
+    func pluginHostCrashRecoveryAndReloadRouting() async throws {
+        let workspace = try Self.makeTempWorkspace(prefix: "gotoo-host-crash-recovery")
+        defer { try? FileManager.default.removeItem(at: workspace) }
+
+        let pluginDir = workspace.appendingPathComponent("calc", isDirectory: true)
+        try Self.writePluginFixture(at: pluginDir, id: "com.gotoo.crashrecovery", permissions: ["theme.read"])
+        let manifest = try PluginManifest.loadAndValidate(from: pluginDir).get()
+        let loaded = LoadedPlugin(manifest: manifest, rootURL: pluginDir, source: .builtIn, isEnabled: true)
+
+        let previewPanel = PreviewPanelView(frame: NSRect(x: 0, y: 0, width: 320, height: 480))
+        let terminalPanel = EmbeddedTerminalPanelView(frame: NSRect(x: 0, y: 0, width: 320, height: 480))
+        let container = RightPanelContainerView(
+            previewPanel: previewPanel,
+            terminalPanel: terminalPanel,
+            frame: NSRect(x: 0, y: 0, width: 320, height: 480)
+        )
+        defer {
+            WindowSheetCoordinator.saveDiscardCancelHandlerForTesting = nil
+            container.teardownAllPluginHosts()
+        }
+
+        container.syncPlugins([loaded], pluginSystemSettings: PluginSystemSettings(), notifyOnFallback: false)
+        #expect(container.showPlugin(id: loaded.id, notify: false))
+        let host = try #require(container.activePluginWebViewHost)
+        host.loadingOverlayDelayNanosecondsForTesting = 0
+
+        let fixedNow = Date(timeIntervalSince1970: 1_700_000_000)
+        host.currentDateProviderForTesting = { fixedNow }
+
+        // Crash 1 & 2 within 10s -> auto-reload with crash-recovery loading state
+        host.webViewWebContentProcessDidTerminate(host.webView)
+        #expect(host.crashReloadTimestampCountForTesting == 1)
+        #expect(host.loadState == .loading(isCrashRecovery: true))
+        #expect(!host.stateOverlayViewForTesting.isHidden)
+
+        host.webViewWebContentProcessDidTerminate(host.webView)
+        #expect(host.crashReloadTimestampCountForTesting == 2)
+        #expect(host.loadState == .loading(isCrashRecovery: true))
+
+        // Crash 3 within 10s -> pauses auto-reload and displays crash recovery overlay
+        host.webViewWebContentProcessDidTerminate(host.webView)
+        #expect(host.crashReloadTimestampCountForTesting == 2)
+        #expect(host.loadState == .crashedRepeatedly)
+        #expect(!host.stateOverlayViewForTesting.isHidden)
+        #expect(!host.stateOverlayViewForTesting.reloadButtonForTesting.isHidden)
+
+        // When unsaved bound file edits exist, clicking Reload routes through RightPanelContainerView.reloadActivePluginIfNeeded()
+        host.bridgeHandler.updateDirtyState(
+            PluginDirtyState(
+                isDirty: true,
+                dirtyFiles: ["/tmp/budget.calc.md"],
+                activeFilePath: "/tmp/budget.calc.md",
+                activeFileName: "budget.calc.md"
+            )
+        )
+        var dirtyGuardPrompted = false
+        WindowSheetCoordinator.saveDiscardCancelHandlerForTesting = { _, _, _, _, _ in
+            dirtyGuardPrompted = true
+            return .cancel
+        }
+        host.stateOverlayViewForTesting.triggerReloadForTesting()
+        await container.pendingDirtyPluginGuardTaskForTesting?.value
+        #expect(dirtyGuardPrompted)
+        #expect(host.loadState == .crashedRepeatedly)
+        #expect(host.crashReloadTimestampCountForTesting == 2)
+
+        // Clicking Reload when clean resets crashReloadTimestamps, hides crash card, and reloads
+        host.bridgeHandler.updateDirtyState(PluginDirtyState())
+        host.loadingOverlayDelayNanosecondsForTesting = 150_000_000
+        host.stateOverlayViewForTesting.triggerReloadForTesting()
+        #expect(host.crashReloadTimestampCountForTesting == 0)
+        #expect(host.loadState == .loading(isCrashRecovery: false))
+        #expect(host.stateOverlayViewForTesting.isHidden)
+    }
+
+    @MainActor
+    @Test("PluginHostStateOverlayView adapts narrow widths (<246pt), strokes, themes, locales, and keyboard focus")
+    func pluginHostOverlayNarrowLayoutThemeLocaleAndFocus() throws {
+        _ = NSApplication.shared
+        let workspace = try Self.makeTempWorkspace(prefix: "gotoo-host-overlay-layout")
+        defer { try? FileManager.default.removeItem(at: workspace) }
+
+        let missingManifest = PluginManifest(
+            id: "com.gotoo.narrowoverlay",
+            name: "Narrow Overlay",
+            version: "1.0.0",
+            kind: [.widget],
+            slots: [.rightPanelTab],
+            widget: nil
+        )
+        let plugin = LoadedPlugin(manifest: missingManifest, rootURL: workspace, source: .builtIn, isEnabled: true)
+        let defaultTheme = ResolvedTheme.resolve(preset: .classic, isDark: false, increasedContrast: false)
+        let increasedContrastTheme = ResolvedTheme.resolve(preset: .classic, isDark: true, increasedContrast: true)
+
+        let host = PluginWebViewHost(
+            plugin: plugin,
+            hostContext: nil,
+            theme: defaultTheme,
+            locale: "en",
+            frame: NSRect(x: 0, y: 0, width: DesignTokens.previewCompactMinWidth, height: 480)
+        )
+        let window = NSWindow(
+            contentRect: NSRect(x: -2000, y: -2000, width: DesignTokens.previewCompactMinWidth, height: 480),
+            styleMask: [.borderless],
+            backing: .buffered,
+            defer: false
+        )
+        window.contentView = host
+        defer {
+            host.teardown()
+            window.orderOut(nil)
+        }
+
+        let overlay = host.stateOverlayViewForTesting
+        let card = overlay.cardViewForTesting
+        let reloadBtn = overlay.reloadButtonForTesting
+
+        // 1) Narrow 208pt and 220pt widths switch Reload button to icon-only with tooltip & zero horizontal overflow
+        for narrowWidth in [DesignTokens.previewCompactMinWidth, DesignTokens.previewMinWidth] {
+            window.setContentSize(NSSize(width: narrowWidth, height: 480))
+            host.frame = NSRect(x: 0, y: 0, width: narrowWidth, height: 480)
+            host.layoutSubtreeIfNeeded()
+
+            #expect(overlay.isReloadButtonCompactIconOnly == true)
+            #expect(reloadBtn.toolTip == GotooL10n.text("plugin.host.action.reloadTooltip", localeIdentifier: "en"))
+            #expect(card.frame.minX >= 0)
+            #expect(card.frame.maxX <= overlay.bounds.width)
+            #expect(reloadBtn.frame.minX >= 0)
+            #expect(reloadBtn.frame.maxX <= card.bounds.width)
+        }
+
+        // 2) Wide 320pt restores full-text Reload pill button
+        window.setContentSize(NSSize(width: 320, height: 480))
+        host.frame = NSRect(x: 0, y: 0, width: 320, height: 480)
+        host.layoutSubtreeIfNeeded()
+        #expect(overlay.isReloadButtonCompactIconOnly == false)
+        #expect(card.frame.maxX <= overlay.bounds.width)
+        #expect(reloadBtn.frame.maxX <= card.bounds.width)
+
+        // 3) Guardrail #5 stroke widths: error card uses strokeRegular (1.0pt); loading card uses strokeHairline (0.5pt) in default contrast and strokeRegular in increased contrast
+        #expect(card.borderWidth == DesignTokens.strokeRegular)
+
+        overlay.update(state: .loading(isCrashRecovery: false))
+        #expect(card.borderWidth == DesignTokens.strokeHairline)
+        host.applyTheme(increasedContrastTheme, settings: AppState.shared.settings)
+        #expect(card.borderWidth == DesignTokens.strokeRegular)
+
+        // Restore error state and verify dynamic locale & theme updates without reopening
+        overlay.update(state: .loadFailed(reason: .missingEntryURL))
+        host.applyLocale("zh-Hans")
+        #expect(overlay.displayedTitle == GotooL10n.text("plugin.host.error.title", localeIdentifier: "zh-Hans"))
+        #expect(overlay.displayedMessage == GotooL10n.text("plugin.host.error.missingEntry.message", localeIdentifier: "zh-Hans"))
+        #expect(reloadBtn.title == GotooL10n.text("plugin.host.action.reload", localeIdentifier: "zh-Hans"))
+        #expect(reloadBtn.toolTip == GotooL10n.text("plugin.host.action.reloadTooltip", localeIdentifier: "zh-Hans"))
+
+        host.applyLocale("en")
+        #expect(overlay.displayedTitle == GotooL10n.text("plugin.host.error.title", localeIdentifier: "en"))
+
+        // 4) Keyboard focus routes to the primary Reload button when overlay is visible
+        host.focusWebView()
+        #expect(window.firstResponder === reloadBtn)
     }
 }

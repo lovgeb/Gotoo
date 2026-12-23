@@ -33,6 +33,15 @@ public final class FileColumnsView: NSView {
         super.keyDown(with: event)
     }
 
+    public static let minColumnWidth: CGFloat = 140
+    public static let maxColumnWidth: CGFloat = 4000
+
+    public var disableLiveQuickLookView: Bool = false {
+        didSet {
+            previewColumnView?.disableLiveQuickLookView = disableLiveQuickLookView
+        }
+    }
+
     public var currentDirectory: URL?
     public var currentArchiveAllEntries: [ArchiveEntry] = []
     public var cutPaths: Set<String> = [] {
@@ -48,14 +57,20 @@ public final class FileColumnsView: NSView {
         columnViews[safe: activeColumnDepth]?.directoryURL ?? currentDirectory
     }
 
+    public var onEmptyStateAction: ((PaneEmptyAction) -> Void)?
+    internal var emptyStateViewForTesting: EmptyFolderView { emptyView }
     private let scrollView = ColumnsHorizontalScrollView(frame: .zero)
     private let columnsContainer = FlippedView(frame: .zero)
     private let emptyView = EmptyFolderView(frame: .zero)
+    private var lastEmptyState: PaneEmptyState?
     private var isDropHighlighted = false
 
     private var rootEntries: [FileEntry] = []
     private var displayedRootKey: String?
     private var columnViews: [MillerColumnView] = []
+    private var previewColumnView: MillerPreviewColumnView?
+    private var uniformCustomColumnWidth: CGFloat?
+    private var activeResizeStartWidth: CGFloat?
     private var columnWatchers: [Int: DirectoryWatcher] = [:]
     private var loadToken: UInt64 = 0
     private var selectionLoadTask: Task<Void, Never>?
@@ -74,11 +89,20 @@ public final class FileColumnsView: NSView {
         for col in columnViews {
             col.setTypographyTier(tier)
         }
+        previewColumnView?.setTypographyTier(tier)
         layoutColumns()
     }
 
     public var columnWidths: [CGFloat] {
         columnViews.map(\.frame.width)
+    }
+
+    public var isPreviewColumnVisible: Bool {
+        previewColumnView != nil
+    }
+
+    public var previewColumnForTesting: MillerPreviewColumnView? {
+        previewColumnView
     }
 
     public var columnEntryNames: [[String]] {
@@ -99,6 +123,26 @@ public final class FileColumnsView: NSView {
 
     internal func columnTableForTesting(at depth: Int) -> NSTableView? {
         columnViews[safe: depth]?.tableForTesting
+    }
+
+    internal func columnResizeHandleFrameForTesting(at depth: Int) -> NSRect? {
+        columnViews[safe: depth]?.resizeHandleFrameForTesting
+    }
+
+    internal func columnRightHairlineFrameForTesting(at depth: Int) -> NSRect? {
+        columnViews[safe: depth]?.rightHairlineFrameForTesting
+    }
+
+    internal func simulateColumnDividerDragForTesting(at depth: Int, deltaX: CGFloat, optionPressed: Bool = false) {
+        handleColumnResizeBegan(at: depth)
+        handleColumnResizeChanged(at: depth, deltaX: deltaX, optionPressed: optionPressed)
+        activeResizeStartWidth = nil
+        layoutSubtreeIfNeeded()
+    }
+
+    internal func simulateColumnDividerDoubleClickForTesting(at depth: Int, optionPressed: Bool = false) {
+        handleColumnResizeDoubleClick(at: depth, optionPressed: optionPressed)
+        layoutSubtreeIfNeeded()
     }
 
     public var horizontalScrollOffset: CGFloat {
@@ -146,6 +190,9 @@ public final class FileColumnsView: NSView {
         addSubview(scrollView)
 
         emptyView.isHidden = true
+        emptyView.onAction = { [weak self] action in
+            self?.onEmptyStateAction?(action)
+        }
         addSubview(emptyView)
         applyTheme()
     }
@@ -158,14 +205,57 @@ public final class FileColumnsView: NSView {
         layoutColumns()
     }
 
+    private static func clampColumnWidth(_ width: CGFloat) -> CGFloat {
+        min(maxColumnWidth, max(minColumnWidth, round(width)))
+    }
+
+    private func handleColumnResizeBegan(at depth: Int) {
+        activeResizeStartWidth = columnViews[safe: depth]?.effectiveWidth
+    }
+
+    private func handleColumnResizeChanged(at depth: Int, deltaX: CGFloat, optionPressed: Bool) {
+        guard let col = columnViews[safe: depth] else { return }
+        let startW = activeResizeStartWidth ?? col.effectiveWidth
+        let clamped = Self.clampColumnWidth(startW + deltaX)
+        if optionPressed {
+            uniformCustomColumnWidth = clamped
+            for c in columnViews {
+                c.customWidth = clamped
+            }
+        } else {
+            uniformCustomColumnWidth = nil
+            col.customWidth = clamped
+        }
+        layoutColumns()
+    }
+
+    private func handleColumnResizeDoubleClick(at depth: Int, optionPressed: Bool) {
+        uniformCustomColumnWidth = nil
+        activeResizeStartWidth = nil
+        if optionPressed {
+            for c in columnViews {
+                c.customWidth = nil
+            }
+        } else {
+            columnViews[safe: depth]?.customWidth = nil
+        }
+        layoutColumns()
+    }
+
     private func layoutColumns() {
         let contentH = max(120, scrollView.contentSize.height)
         var x: CGFloat = 0
         for col in columnViews {
-            let w = col.idealWidth
+            let w = col.effectiveWidth
             col.frame = NSRect(x: x, y: 0, width: w, height: contentH)
             col.needsLayout = true
             x += w
+        }
+        if let preview = previewColumnView {
+            let pw = MillerPreviewColumnView.defaultWidth
+            preview.frame = NSRect(x: x, y: 0, width: pw, height: contentH)
+            preview.needsLayout = true
+            x += pw
         }
         columnsContainer.frame = NSRect(x: 0, y: 0, width: max(bounds.width, x), height: contentH)
         let visibleW = scrollView.contentSize.width
@@ -205,6 +295,7 @@ public final class FileColumnsView: NSView {
         layer?.backgroundColor = AppState.shared.resolvedTheme.canvasBackground.cgColor
         scrollView.applyThemeToScrollers()
         for col in columnViews { col.applyTheme() }
+        previewColumnView?.applyTheme()
         emptyView.applyTheme()
         layoutColumns()
     }
@@ -222,6 +313,8 @@ public final class FileColumnsView: NSView {
         rootEntries = []
         activeColumnDepth = 0
         selectedEntries = []
+        uniformCustomColumnWidth = nil
+        activeResizeStartWidth = nil
         clearColumns(from: 0)
         scrollView.contentView.scroll(to: .zero)
         scrollView.reflectScrolledClipView(scrollView.contentView)
@@ -249,7 +342,8 @@ public final class FileColumnsView: NSView {
         ascending: Bool = true,
         groupBy: GroupByKey = .none,
         folderPlacement: FolderPlacement = AppState.shared.settings.folderPlacement,
-        contextKey: String? = nil
+        contextKey: String? = nil,
+        emptyState: PaneEmptyState? = nil
     ) {
         let configChanged =
             (self.sortKey != sortKey
@@ -260,13 +354,18 @@ public final class FileColumnsView: NSView {
         self.sortAscending = ascending
         self.groupBy = groupBy
         self.folderPlacement = folderPlacement
+        let emptyStateChanged = (lastEmptyState != emptyState)
+        lastEmptyState = emptyState
 
         let incomingRootDir = currentDirectory ?? newEntries.first?.url.deletingLastPathComponent()
         let incomingRootKey = contextKey ?? Self.directoryKey(for: incomingRootDir)
         let sameRoot = (displayedRootKey != nil && incomingRootKey != nil && displayedRootKey == incomingRootKey)
 
-        if !columnViews.isEmpty && sameRoot && FileEntry.listContentEquals(newEntries, rootEntries) && !configChanged {
+        if !columnViews.isEmpty && sameRoot && FileEntry.listContentEquals(newEntries, rootEntries) && !configChanged && !emptyStateChanged {
             emptyView.isHidden = !newEntries.isEmpty
+            if newEntries.isEmpty {
+                emptyView.configure(state: emptyState ?? .emptyFolder(canPaste: false))
+            }
             return
         }
         if !columnViews.isEmpty && !newEntries.isEmpty && sameRoot {
@@ -306,6 +405,9 @@ public final class FileColumnsView: NSView {
         selectedEntries = []
         clearColumns(from: 0)
         emptyView.isHidden = !newEntries.isEmpty
+        if newEntries.isEmpty {
+            emptyView.configure(state: emptyState ?? .emptyFolder(canPaste: false))
+        }
         if !newEntries.isEmpty {
             appendColumn(entries: newEntries, title: "当前目录", depth: 0, directoryURL: incomingRootDir)
             updateActiveColumnFlags()
@@ -456,7 +558,11 @@ public final class FileColumnsView: NSView {
                         }
                     } else {
                         self.clearColumns(from: depth + 1)
-                        self.layoutColumns()
+                        if !selected.isDirectory {
+                            self.showPreviewColumn(for: selected)
+                        } else {
+                            self.layoutColumns()
+                        }
                     }
                 } else {
                     self.selectedEntries = []
@@ -586,6 +692,11 @@ public final class FileColumnsView: NSView {
                 if depth == self.activeColumnDepth {
                     self.selectedEntries = col.selectedEntries
                     self.onSelectionChanged?(self.selectedEntries)
+                    if self.selectedEntries.count == 1, let single = self.selectedEntries.first, !single.isDirectory {
+                        self.showPreviewColumn(for: single)
+                    } else {
+                        self.removePreviewColumn()
+                    }
                 }
                 self.layoutColumns()
                 self.updateActiveColumnFlags()
@@ -707,7 +818,35 @@ public final class FileColumnsView: NSView {
         columnViews[safe: depth]?.clearDropHighlightsForTesting()
     }
 
+    private func showPreviewColumn(for entry: FileEntry) {
+        let preview: MillerPreviewColumnView
+        if let existing = previewColumnView {
+            preview = existing
+        } else {
+            let created = MillerPreviewColumnView(frame: .zero)
+            created.disableLiveQuickLookView = disableLiveQuickLookView
+            created.setTypographyTier(typographyTier)
+            created.onNavigationKeyDown = { [weak self] event in
+                self?.forwardKeyDown(event) ?? false
+            }
+            columnsContainer.addSubview(created)
+            previewColumnView = created
+            preview = created
+        }
+        preview.disableLiveQuickLookView = disableLiveQuickLookView
+        preview.display(entry: entry)
+        layoutColumns()
+    }
+
+    private func removePreviewColumn() {
+        guard let preview = previewColumnView else { return }
+        preview.clear()
+        preview.removeFromSuperview()
+        previewColumnView = nil
+    }
+
     private func clearColumns(from depth: Int) {
+        removePreviewColumn()
         for (taskDepth, entry) in columnReloadTasks where taskDepth >= depth {
             entry.task.cancel()
             columnReloadTasks.removeValue(forKey: taskDepth)
@@ -742,7 +881,20 @@ public final class FileColumnsView: NSView {
         )
         col.isActiveColumn = (depth == activeColumnDepth)
         col.cutPaths = cutPaths
+        col.customWidth = uniformCustomColumnWidth
         col.setTypographyTier(typographyTier)
+        col.onResizeBegan = { [weak self] colDepth in
+            self?.handleColumnResizeBegan(at: colDepth)
+        }
+        col.onResizeChanged = { [weak self] colDepth, deltaX, optionPressed in
+            self?.handleColumnResizeChanged(at: colDepth, deltaX: deltaX, optionPressed: optionPressed)
+        }
+        col.onResizeEnded = { [weak self] in
+            self?.activeResizeStartWidth = nil
+        }
+        col.onResizeDoubleClick = { [weak self] colDepth, optionPressed in
+            self?.handleColumnResizeDoubleClick(at: colDepth, optionPressed: optionPressed)
+        }
         col.onOpenSystemSettings = { [weak self] in
             if let handler = self?.onOpenSystemSettings {
                 handler()
@@ -839,6 +991,8 @@ public final class FileColumnsView: NSView {
             return
         }
         setActiveColumn(depth: depth - 1)
+        removePreviewColumn()
+        layoutColumns()
         prevCol.focusTable()
         scrollToRevealColumn(at: depth - 1)
         selectedEntries = prevCol.selectedEntries
@@ -924,6 +1078,12 @@ public final class FileColumnsView: NSView {
                 for col in self.columnViews { col.refreshRowHighlights() }
                 self.scrollToRevealColumn(at: depth + 1)
             }
+        } else if entries.count == 1, let entry = entries.first, !entry.isDirectory {
+            loadToken &+= 1
+            selectionLoadTask?.cancel()
+            selectionLoadTask = nil
+            showPreviewColumn(for: entry)
+            updateActiveColumnFlags()
         } else {
             loadToken &+= 1
             selectionLoadTask?.cancel()
@@ -1024,99 +1184,6 @@ private final class VerticalPassthroughScrollView: GotooScrollView {
     }
 }
 
-private final class MillerTableView: NSTableView, NSSpringLoadingDestination {
-    var onKeyAction: ((NSEvent) -> Bool)?
-    var onBecameFirstResponder: (() -> Void)?
-    var onDropEnded: (() -> Void)?
-    var isBlankRowPoint: ((Int, NSPoint) -> Bool)?
-    var onSpringLoadingEntered: ((NSDraggingInfo) -> NSSpringLoadingOptions)?
-    var onSpringLoadingUpdated: ((NSDraggingInfo) -> NSSpringLoadingOptions)?
-    var onSpringLoadingHighlightChanged: ((NSDraggingInfo) -> Void)?
-    var onSpringLoadingActivated: ((Bool, NSDraggingInfo) -> Void)?
-    var onSpringLoadingExited: ((NSDraggingInfo) -> Void)?
-    let marqueeController = TableMarqueeSelectionController()
-
-    func springLoadingEntered(_ draggingInfo: any NSDraggingInfo) -> NSSpringLoadingOptions {
-        onSpringLoadingEntered?(draggingInfo) ?? []
-    }
-
-    func springLoadingUpdated(_ draggingInfo: any NSDraggingInfo) -> NSSpringLoadingOptions {
-        onSpringLoadingUpdated?(draggingInfo) ?? []
-    }
-
-    func springLoadingHighlightChanged(_ draggingInfo: any NSDraggingInfo) {
-        onSpringLoadingHighlightChanged?(draggingInfo)
-    }
-
-    func springLoadingActivated(_ activated: Bool, draggingInfo: any NSDraggingInfo) {
-        onSpringLoadingActivated?(activated, draggingInfo)
-    }
-
-    func springLoadingExited(_ draggingInfo: any NSDraggingInfo) {
-        onSpringLoadingExited?(draggingInfo)
-    }
-
-    override func reloadData() {
-        super.reloadData()
-        if selectedRowIndexes.isEmpty {
-            marqueeController.resetAnchor()
-        }
-    }
-
-    override func becomeFirstResponder() -> Bool {
-        let ok = super.becomeFirstResponder()
-        if ok { onBecameFirstResponder?() }
-        return ok
-    }
-
-    override func draggingExited(_ sender: (any NSDraggingInfo)?) {
-        if (Self.superclass() as? NSObject.Type)?.instancesRespond(to: #selector(NSDraggingDestination.draggingExited(_:))) == true {
-            super.draggingExited(sender)
-        }
-        onDropEnded?()
-    }
-
-    override func draggingEnded(_ sender: any NSDraggingInfo) {
-        if (Self.superclass() as? NSObject.Type)?.instancesRespond(to: #selector(NSDraggingDestination.draggingEnded(_:))) == true {
-            super.draggingEnded(sender)
-        }
-        onDropEnded?()
-    }
-
-    override func concludeDragOperation(_ sender: (any NSDraggingInfo)?) {
-        if (Self.superclass() as? NSObject.Type)?.instancesRespond(to: #selector(NSDraggingDestination.concludeDragOperation(_:))) == true {
-            super.concludeDragOperation(sender)
-        }
-        onDropEnded?()
-    }
-
-    override func mouseDown(with event: NSEvent) {
-        if window?.firstResponder !== self {
-            window?.makeFirstResponder(self)
-        }
-        onBecameFirstResponder?()
-        if marqueeController.handleMouseDown(
-            in: self, event: event,
-            isBlankRowPoint: { [weak self] row, pt in
-                self?.isBlankRowPoint?(row, pt) ?? false
-            })
-        {
-            return
-        }
-        super.mouseDown(with: event)
-        if selectedRowIndexes.count == 1, let single = selectedRowIndexes.first {
-            marqueeController.noteSingleRowSelection(single)
-        } else if selectedRowIndexes.isEmpty {
-            marqueeController.resetAnchor()
-        }
-    }
-
-    override func keyDown(with event: NSEvent) {
-        if onKeyAction?(event) == true { return }
-        super.keyDown(with: event)
-    }
-}
-
 @MainActor
 private final class MillerColumnView: NSView, NSTableViewDataSource, NSTableViewDelegate, NSMenuDelegate {
     var onSelectionChanged: (([FileEntry], Int) -> Void)?
@@ -1137,6 +1204,12 @@ private final class MillerColumnView: NSView, NSTableViewDataSource, NSTableView
     var onOpenSystemSettings: (() -> Void)?
     var onRetryColumn: ((Int, URL) -> Void)?
     var onKeyViewLoopNeedsRebuild: (() -> Void)?
+    var onResizeBegan: ((Int) -> Void)?
+    var onResizeChanged: ((Int, CGFloat, Bool) -> Void)?
+    var onResizeEnded: (() -> Void)?
+    var onResizeDoubleClick: ((Int, Bool) -> Void)?
+    var customWidth: CGFloat?
+    var effectiveWidth: CGFloat { customWidth ?? idealWidth }
     var directoryURL: URL? {
         didSet {
             updateDraggingSourceOperationMasks()
@@ -1198,16 +1271,34 @@ private final class MillerColumnView: NSView, NSTableViewDataSource, NSTableView
     private var groupBy: GroupByKey
     private var folderPlacement: FolderPlacement
     private let scrollView = VerticalPassthroughScrollView()
-    private let table = MillerTableView()
+    private let table = FileBrowserTableView()
     private let bottomFadeScrim = BottomFadeScrimView(frame: .zero)
     private let rightHairline = HairlineView(frame: .zero)
+    private let resizeHandle = MillerColumnResizeHandleView(frame: .zero)
     private let errorOverlay = DirectoryErrorOverlayView(frame: .zero, compact: true)
     private var isUpdatingLoadError = false
     private var pendingKeyViewLoopRebuild = false
     private var isSuppressingSelectCallback = false
     private var dropHighlightRow: Int?
     private var dropHighlightColumn: Bool = false
-    private var springLoadingState = SpringLoadingState<Int>()
+    private lazy var springLoadingBridge = SpringLoadingBridge<Int>(
+        resolveTarget: { [weak self] info in
+            self?.springLoadingTargetRow(for: info)
+        },
+        onRefresh: { [weak self] in
+            self?.refreshRowHighlights()
+        },
+        onActivate: { [weak self] row in
+            guard let self, row >= 0, row < self.displayRows.count, self.entryAtRow(row) != nil else {
+                return
+            }
+            let idxSet = IndexSet(integer: row)
+            if self.table.selectedRowIndexes != idxSet {
+                self.table.selectRowIndexes(idxSet, byExtendingSelection: false)
+                self.table.scrollRowToVisible(row)
+            }
+        }
+    )
     private var lastHighlightedSpringLoadingRow: Int?
     private weak var activeRenameField: InlineRenameOverlayField?
     private var cachedIdealWidth: CGFloat?
@@ -1396,21 +1487,7 @@ private final class MillerColumnView: NSView, NSTableViewDataSource, NSTableView
         table.onDropEnded = { [weak self] in
             self?.clearDropHighlights()
         }
-        table.onSpringLoadingEntered = { [weak self] info in
-            self?.handleSpringLoadingEntered(info) ?? []
-        }
-        table.onSpringLoadingUpdated = { [weak self] info in
-            self?.handleSpringLoadingUpdated(info) ?? []
-        }
-        table.onSpringLoadingHighlightChanged = { [weak self] info in
-            self?.handleSpringLoadingHighlightChanged(info)
-        }
-        table.onSpringLoadingActivated = { [weak self] activated, info in
-            self?.handleSpringLoadingActivated(activated, draggingInfo: info)
-        }
-        table.onSpringLoadingExited = { [weak self] info in
-            self?.handleSpringLoadingExited(info)
-        }
+        table.springLoadingDestination = springLoadingBridge
         table.isBlankRowPoint = { [weak self] row, pt in
             guard let self,
                 let cell = self.table.view(atColumn: 0, row: row, makeIfNecessary: false) as? MillerCellView
@@ -1461,6 +1538,22 @@ private final class MillerColumnView: NSView, NSTableViewDataSource, NSTableView
         }
         addSubview(errorOverlay)
         addSubview(rightHairline)
+        resizeHandle.onDragBegan = { [weak self] in
+            guard let self else { return }
+            self.onResizeBegan?(self.depth)
+        }
+        resizeHandle.onDragChanged = { [weak self] deltaX, optionPressed in
+            guard let self else { return }
+            self.onResizeChanged?(self.depth, deltaX, optionPressed)
+        }
+        resizeHandle.onDragEnded = { [weak self] in
+            self?.onResizeEnded?()
+        }
+        resizeHandle.onDoubleClick = { [weak self] optionPressed in
+            guard let self else { return }
+            self.onResizeDoubleClick?(self.depth, optionPressed)
+        }
+        addSubview(resizeHandle)
 
         applyTheme()
         table.reloadData()
@@ -1509,6 +1602,8 @@ private final class MillerColumnView: NSView, NSTableViewDataSource, NSTableView
 
     var errorOverlayForTesting: DirectoryErrorOverlayView { errorOverlay }
     var tableForTesting: NSTableView { table }
+    var resizeHandleFrameForTesting: NSRect { resizeHandle.frame }
+    var rightHairlineFrameForTesting: NSRect { rightHairline.frame }
 
     func triggerRetryForTesting() {
         errorOverlay.retryButton.performClick(nil)
@@ -1523,6 +1618,8 @@ private final class MillerColumnView: NSView, NSTableViewDataSource, NSTableView
         bottomFadeScrim.frame = NSRect(x: 0, y: bottomSafeInset, width: scrollW, height: min(12, scrollView.frame.height))
         errorOverlay.frame = NSRect(x: 0, y: 0, width: scrollW, height: bounds.height)
         rightHairline.frame = NSRect(x: bounds.width - 0.5, y: 0, width: 0.5, height: bounds.height)
+        let hitW = min(MillerColumnResizeHandleView.hitWidth, bounds.width)
+        resizeHandle.frame = NSRect(x: max(0, bounds.width - hitW), y: 0, width: hitW, height: bounds.height)
         let colW = max(80, floor(scrollView.contentSize.width))
         if let col = table.tableColumns.first {
             col.minWidth = 40
@@ -1795,7 +1892,7 @@ private final class MillerColumnView: NSView, NSTableViewDataSource, NSTableView
         if let prevSpring = lastHighlightedSpringLoadingRow {
             rowsToRefresh.insert(prevSpring)
         }
-        if let curSpring = springLoadingState.target {
+        if let curSpring = springLoadingBridge.target {
             rowsToRefresh.insert(curSpring)
         }
 
@@ -1806,7 +1903,7 @@ private final class MillerColumnView: NSView, NSTableViewDataSource, NSTableView
             refreshedCount += 1
             let selected = currentSelectedRows.contains(r)
             let springHighlight: NSSpringLoadingHighlight =
-                (springLoadingState.target == r) ? springLoadingState.highlight : .none
+                (springLoadingBridge.target == r) ? springLoadingBridge.highlight : .none
             if let rv = table.rowView(atRow: r, makeIfNecessary: false) as? FileListRowView {
                 // 活跃列使用强高亮，祖先选中列使用次级持久胶囊高亮
                 rv.isRowFocused = isActiveColumn
@@ -1827,7 +1924,7 @@ private final class MillerColumnView: NSView, NSTableViewDataSource, NSTableView
         }
         lastHighlightedSelectedRows = currentSelectedRows
         lastHighlightedDropRow = dropHighlightRow
-        lastHighlightedSpringLoadingRow = springLoadingState.target
+        lastHighlightedSpringLoadingRow = springLoadingBridge.target
         lastRefreshedRowCount = refreshedCount
         updateColumnDropBorder()
     }
@@ -1852,8 +1949,8 @@ private final class MillerColumnView: NSView, NSTableViewDataSource, NSTableView
     }
 
     private func clearDropHighlights() {
-        let hadSpring = springLoadingState.target != nil || springLoadingState.highlight != .none
-        springLoadingState.exit()
+        let hadSpring = springLoadingBridge.target != nil || springLoadingBridge.highlight != .none
+        springLoadingBridge.exit()
         if dropHighlightRow != nil || dropHighlightColumn || hadSpring {
             dropHighlightRow = nil
             dropHighlightColumn = false
@@ -1884,46 +1981,6 @@ private final class MillerColumnView: NSView, NSTableViewDataSource, NSTableView
         }
         let promises = FileDragDrop.filePromiseReceivers(from: draggingInfo)
         return promises.isEmpty ? nil : row
-    }
-
-    private func handleSpringLoadingEntered(_ draggingInfo: NSDraggingInfo) -> NSSpringLoadingOptions {
-        let target = springLoadingTargetRow(for: draggingInfo)
-        let options = springLoadingState.enter(target: target)
-        refreshRowHighlights()
-        return options
-    }
-
-    private func handleSpringLoadingUpdated(_ draggingInfo: NSDraggingInfo) -> NSSpringLoadingOptions {
-        let target = springLoadingTargetRow(for: draggingInfo)
-        let (options, targetChanged) = springLoadingState.update(target: target)
-        if targetChanged {
-            draggingInfo.resetSpringLoading()
-            refreshRowHighlights()
-        }
-        return options
-    }
-
-    private func handleSpringLoadingHighlightChanged(_ draggingInfo: NSDraggingInfo) {
-        if springLoadingState.updateHighlight(draggingInfo.springLoadingHighlight) {
-            refreshRowHighlights()
-        }
-    }
-
-    private func handleSpringLoadingActivated(_ activated: Bool, draggingInfo: NSDraggingInfo) {
-        let target = springLoadingState.activate(activated)
-        refreshRowHighlights()
-        if let row = target, row >= 0, row < displayRows.count, entryAtRow(row) != nil {
-            let idxSet = IndexSet(integer: row)
-            if table.selectedRowIndexes != idxSet {
-                table.selectRowIndexes(idxSet, byExtendingSelection: false)
-                table.scrollRowToVisible(row)
-            }
-        }
-    }
-
-    private func handleSpringLoadingExited(_ draggingInfo: NSDraggingInfo) {
-        springLoadingState.exit()
-        refreshRowHighlights()
     }
 
     func handleKeyEvent(_ event: NSEvent) -> Bool {
@@ -2292,5 +2349,348 @@ private final class MillerGroupRowView: NSTableRowView {
         let theme = AppState.shared.resolvedTheme
         theme.canvasBackground.setFill()
         bounds.fill()
+    }
+}
+
+@MainActor
+private final class MillerColumnResizeHandleView: NSView {
+    static let hitWidth: CGFloat = 8
+
+    var onDragBegan: (() -> Void)?
+    var onDragChanged: ((CGFloat, Bool) -> Void)?
+    var onDragEnded: (() -> Void)?
+    var onDoubleClick: ((Bool) -> Void)?
+
+    private var trackingArea: NSTrackingArea?
+    private var isDragging = false
+    private var dragStartWindowX: CGFloat = 0
+
+    override var acceptsFirstResponder: Bool { false }
+
+    override init(frame frameRect: NSRect) {
+        super.init(frame: frameRect)
+        setAccessibilityElement(true)
+        setAccessibilityRole(.splitter)
+        setAccessibilityOrientation(.vertical)
+        setAccessibilityLabel(
+            GotooL10n.text("columns.resizeHandle.accessibilityLabel", defaultValue: "Resize column")
+        )
+    }
+
+    required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
+
+    override func updateTrackingAreas() {
+        super.updateTrackingAreas()
+        if let existing = trackingArea {
+            removeTrackingArea(existing)
+            trackingArea = nil
+        }
+        guard bounds.width > 0, bounds.height > 0 else { return }
+        let area = NSTrackingArea(
+            rect: bounds,
+            options: [.mouseEnteredAndExited, .cursorUpdate, .activeInActiveApp, .inVisibleRect],
+            owner: self,
+            userInfo: nil
+        )
+        addTrackingArea(area)
+        trackingArea = area
+    }
+
+    override func resetCursorRects() {
+        super.resetCursorRects()
+        if bounds.width > 0, bounds.height > 0 {
+            addCursorRect(bounds, cursor: .resizeLeftRight)
+        }
+    }
+
+    override func cursorUpdate(with event: NSEvent) {
+        NSCursor.resizeLeftRight.set()
+    }
+
+    override func mouseEntered(with event: NSEvent) {
+        super.mouseEntered(with: event)
+        NSCursor.resizeLeftRight.set()
+    }
+
+    override func mouseExited(with event: NSEvent) {
+        super.mouseExited(with: event)
+        if !isDragging {
+            NSCursor.arrow.set()
+        }
+    }
+
+    override func mouseDown(with event: NSEvent) {
+        if event.clickCount == 2 {
+            onDoubleClick?(event.modifierFlags.contains(.option))
+            return
+        }
+        isDragging = true
+        dragStartWindowX = event.locationInWindow.x
+        NSCursor.resizeLeftRight.set()
+        onDragBegan?()
+    }
+
+    override func mouseDragged(with event: NSEvent) {
+        guard isDragging else { return }
+        NSCursor.resizeLeftRight.set()
+        let deltaX = event.locationInWindow.x - dragStartWindowX
+        onDragChanged?(deltaX, event.modifierFlags.contains(.option))
+    }
+
+    override func mouseUp(with event: NSEvent) {
+        guard isDragging else { return }
+        isDragging = false
+        onDragEnded?()
+        let local = convert(event.locationInWindow, from: nil)
+        if bounds.contains(local) {
+            NSCursor.resizeLeftRight.set()
+        } else {
+            NSCursor.arrow.set()
+        }
+    }
+}
+
+/// Inline end-column preview card rendered in `FileColumnsView` when a single file is selected.
+@MainActor
+public final class MillerPreviewColumnView: NSView {
+    public static let defaultWidth: CGFloat = 280
+
+    public var disableLiveQuickLookView: Bool = false {
+        didSet {
+            previewSurface.disableLiveQuickLookView = disableLiveQuickLookView
+        }
+    }
+
+    public var onNavigationKeyDown: ((NSEvent) -> Bool)? {
+        didSet {
+            previewSurface.onNavigationKeyDown = onNavigationKeyDown
+        }
+    }
+
+    public private(set) var currentEntry: FileEntry?
+
+    internal var previewSurfaceForTesting: InlineQuickLookSurface { previewSurface }
+    internal var displayedFilenameForTesting: String { titleLabel.stringValue }
+    internal var displayedKindForTesting: String { kindValueLabel.stringValue }
+    internal var displayedSizeForTesting: String { sizeValueLabel.stringValue }
+    internal var displayedModifiedForTesting: String { modifiedValueLabel.stringValue }
+    internal var displayedDimensionsForTesting: String? { dimsKeyLabel.isHidden ? nil : dimsValueLabel.stringValue }
+
+    private let previewContainer = BackgroundView(frame: .zero)
+    private let previewSurface = InlineQuickLookSurface(frame: .zero)
+    private let titleLabel = NSTextField(labelWithString: "")
+    private let divider = HairlineView(frame: .zero)
+
+    private let kindKeyLabel = NSTextField(
+        labelWithString: GotooL10n.text("columns.preview.meta.kind", defaultValue: "Kind")
+    )
+    private let kindValueLabel = NSTextField(labelWithString: "—")
+    private let sizeKeyLabel = NSTextField(
+        labelWithString: GotooL10n.text("columns.preview.meta.size", defaultValue: "Size")
+    )
+    private let sizeValueLabel = NSTextField(labelWithString: "—")
+    private let modifiedKeyLabel = NSTextField(
+        labelWithString: GotooL10n.text("columns.preview.meta.modified", defaultValue: "Modified")
+    )
+    private let modifiedValueLabel = NSTextField(labelWithString: "—")
+    private let dimsKeyLabel = NSTextField(
+        labelWithString: GotooL10n.text("columns.preview.meta.dimensions", defaultValue: "Dimensions")
+    )
+    private let dimsValueLabel = NSTextField(labelWithString: "—")
+
+    private var typographyTier: TypographyTier = .standard
+    private var metadataToken = UUID()
+    nonisolated(unsafe) private var metadataTask: Task<Void, Never>?
+
+    public override var isFlipped: Bool { true }
+    public override var acceptsFirstResponder: Bool { false }
+
+    public override init(frame frameRect: NSRect) {
+        super.init(frame: frameRect)
+        setup()
+    }
+
+    required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
+
+    deinit {
+        metadataTask?.cancel()
+    }
+
+    private func setup() {
+        wantsLayer = true
+        clipsToBounds = true
+
+        previewContainer.cornerRadius = DesignTokens.radiusPanel
+        previewContainer.borderWidth = 0
+        previewSurface.prefersHighResolutionThumbnailSize = 280
+        previewSurface.showsCodeHeader = false
+        previewContainer.addSubview(previewSurface)
+        addSubview(previewContainer)
+
+        titleLabel.alignment = .left
+        titleLabel.lineBreakMode = .byTruncatingMiddle
+        addSubview(titleLabel)
+        addSubview(divider)
+
+        for keyLabel in [kindKeyLabel, sizeKeyLabel, modifiedKeyLabel, dimsKeyLabel] {
+            keyLabel.alignment = .left
+            keyLabel.lineBreakMode = .byTruncatingTail
+            addSubview(keyLabel)
+        }
+        for valLabel in [kindValueLabel, sizeValueLabel, modifiedValueLabel, dimsValueLabel] {
+            valLabel.alignment = .right
+            valLabel.lineBreakMode = .byTruncatingMiddle
+            addSubview(valLabel)
+        }
+        dimsKeyLabel.isHidden = true
+        dimsValueLabel.isHidden = true
+
+        applyTypography()
+        applyTheme()
+    }
+
+    public func setTypographyTier(_ tier: TypographyTier) {
+        guard typographyTier != tier else { return }
+        typographyTier = tier
+        applyTypography()
+        needsLayout = true
+    }
+
+    private func applyTypography() {
+        let scale = DesignTokens.typography(for: typographyTier)
+        titleLabel.font = scale.panelTitleFont
+        previewSurface.codeFont = scale.codeFont
+        for keyLabel in [kindKeyLabel, sizeKeyLabel, modifiedKeyLabel, dimsKeyLabel] {
+            keyLabel.font = scale.metaFont
+        }
+        for valLabel in [kindValueLabel, sizeValueLabel, modifiedValueLabel, dimsValueLabel] {
+            valLabel.font = DesignTokens.fontMonoDigits(scale.metaFont.pointSize)
+        }
+    }
+
+    public func applyTheme() {
+        let theme = AppState.shared.resolvedTheme
+        layer?.backgroundColor = theme.canvasBackground.cgColor
+        previewContainer.backgroundColor = theme.surfaceBackground
+        previewContainer.borderColor = .clear
+        previewSurface.codeCardBackgroundColor = theme.surfaceBackground
+        previewSurface.applyTheme()
+        titleLabel.textColor = theme.inkPrimary
+        divider.lineColor = theme.hairline.scalingAlpha(by: 0.75)
+        for keyLabel in [kindKeyLabel, sizeKeyLabel, modifiedKeyLabel, dimsKeyLabel] {
+            keyLabel.textColor = theme.inkSecondary
+        }
+        for valLabel in [kindValueLabel, sizeValueLabel, modifiedValueLabel, dimsValueLabel] {
+            valLabel.textColor = theme.inkPrimary
+        }
+    }
+
+    public func display(entry: FileEntry) {
+        metadataTask?.cancel()
+        metadataTask = nil
+        let token = UUID()
+        metadataToken = token
+        currentEntry = entry
+
+        titleLabel.stringValue = entry.name
+        titleLabel.toolTip = entry.name
+        kindValueLabel.stringValue = entry.localizedKind
+        sizeValueLabel.stringValue = entry.formattedSize
+        modifiedValueLabel.stringValue = entry.formattedDate
+        dimsKeyLabel.isHidden = true
+        dimsValueLabel.isHidden = true
+        dimsValueLabel.stringValue = "—"
+
+        previewSurface.disableLiveQuickLookView = disableLiveQuickLookView
+        previewSurface.display(entry: entry)
+        needsLayout = true
+
+        if entry.isImage, let localURL = InlineQuickLookSurface.resolvedLocalMaterializedURL(for: entry) {
+            let entryID = entry.id
+            metadataTask = Task { @MainActor [weak self] in
+                let imgMeta = await Task.detached(priority: .userInitiated) {
+                    ImageToolsService.metadata(for: localURL)
+                }.value
+                guard let self, !Task.isCancelled, self.metadataToken == token, self.currentEntry?.id == entryID else {
+                    return
+                }
+                self.metadataTask = nil
+                if let imgMeta {
+                    self.dimsValueLabel.stringValue = imgMeta.formattedSummary
+                    self.dimsKeyLabel.isHidden = false
+                    self.dimsValueLabel.isHidden = false
+                    self.needsLayout = true
+                }
+            }
+        }
+    }
+
+    public func clear() {
+        metadataTask?.cancel()
+        metadataTask = nil
+        metadataToken = UUID()
+        currentEntry = nil
+        previewSurface.clear()
+        titleLabel.stringValue = ""
+        titleLabel.toolTip = nil
+        kindValueLabel.stringValue = "—"
+        sizeValueLabel.stringValue = "—"
+        modifiedValueLabel.stringValue = "—"
+        dimsKeyLabel.isHidden = true
+        dimsValueLabel.isHidden = true
+    }
+
+    internal func waitForPendingMetadataForTesting() async {
+        if let task = metadataTask {
+            await task.value
+        }
+    }
+
+    public override func layout() {
+        super.layout()
+        let padX: CGFloat = 14
+        let padTop: CGFloat = 12
+        let padBottom: CGFloat = 12
+        let contentW = max(60, bounds.width - padX * 2)
+
+        let visibleRows: [(NSTextField, NSTextField)] =
+            dimsKeyLabel.isHidden
+            ? [
+                (kindKeyLabel, kindValueLabel),
+                (sizeKeyLabel, sizeValueLabel),
+                (modifiedKeyLabel, modifiedValueLabel),
+            ]
+            : [
+                (kindKeyLabel, kindValueLabel),
+                (sizeKeyLabel, sizeValueLabel),
+                (modifiedKeyLabel, modifiedValueLabel),
+                (dimsKeyLabel, dimsValueLabel),
+            ]
+
+        let rowH: CGFloat = 18
+        let rowSpacing: CGFloat = 5
+        let titleH: CGFloat = 20
+        let metaBlockH =
+            titleH + 8 + 1 + 8 + CGFloat(visibleRows.count) * rowH + CGFloat(max(0, visibleRows.count - 1)) * rowSpacing
+
+        let previewH = max(96, min(bounds.height - padTop - padBottom - metaBlockH - 12, floor(bounds.height * 0.56)))
+        previewContainer.frame = NSRect(x: padX, y: padTop, width: contentW, height: previewH)
+        previewSurface.frame = previewContainer.bounds
+
+        var y = previewContainer.frame.maxY + 12
+        titleLabel.frame = NSRect(x: padX, y: y, width: contentW, height: titleH)
+        y += titleH + 8
+
+        divider.frame = NSRect(x: padX, y: y, width: contentW, height: 0.5)
+        y += 8.5
+
+        let keyW: CGFloat = min(78, floor(contentW * 0.36))
+        let valX = padX + keyW + 8
+        let valW = max(40, contentW - keyW - 8)
+        for (keyLbl, valLbl) in visibleRows {
+            keyLbl.frame = NSRect(x: padX, y: y, width: keyW, height: rowH)
+            valLbl.frame = NSRect(x: valX, y: y, width: valW, height: rowH)
+            y += rowH + rowSpacing
+        }
     }
 }
