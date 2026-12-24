@@ -1,9 +1,10 @@
+import AppKit
 import Darwin
 import Foundation
 import Testing
 @testable import GotooCore
 
-@Suite("AppUninstallService Tests")
+@Suite("AppUninstallService Tests", .serialized)
 @MainActor
 struct AppUninstallTests {
 
@@ -919,6 +920,466 @@ struct AppUninstallTests {
         }
         #expect(appFailure?.errorMessage == "mv: Operation not permitted")
         #expect(daemon2Failure?.errorMessage == "mv: Resource busy")
+    }
+
+    private func allDescendants(in root: NSView) -> [NSView] {
+        var result: [NSView] = [root]
+        for sub in root.subviews {
+            result.append(contentsOf: allDescendants(in: sub))
+        }
+        return result
+    }
+
+    @Test("AppUninstallSheetController enforces visual keyViewLoopRoots and safe initial focus")
+    func sheetControllerFocusOrderWithTracesAndEmptyList() throws {
+        let root = try makeTempRoot()
+        defer { try? FileManager.default.removeItem(at: root) }
+
+        let (_, appsDir, _, userLib, sysLib, _) = try makeEnvironment(root: root)
+        let appURL = try createSyntheticApp(
+            in: appsDir,
+            fileName: "FocusApp.app",
+            bundleID: "com.example.focusapp",
+            displayName: "FocusApp"
+        )
+        let userCache = AppTraceItem(
+            url: userLib.appendingPathComponent("Caches/com.example.focusapp"),
+            category: .caches,
+            scope: .user,
+            sizeBytes: 1024
+        )
+        let sysDaemon = AppTraceItem(
+            url: sysLib.appendingPathComponent("LaunchDaemons/com.example.focusapp.plist"),
+            category: .launchDaemons,
+            scope: .system,
+            sizeBytes: 512
+        )
+        let identity = AppBundleIdentity(
+            appURL: appURL,
+            displayName: "FocusApp",
+            bundleName: "FocusApp",
+            bundleIdentifier: "com.example.focusapp",
+            version: "1.0",
+            executableName: "FocusApp",
+            appSizeBytes: 4096
+        )
+        let planWithTraces = AppUninstallPlan(
+            app: identity,
+            traces: [userCache, sysDaemon],
+            hasFullDiskAccess: false
+        )
+
+        let controller = AppUninstallSheetController(plans: [planWithTraces], mode: .moveToTrash)
+        let roots = controller.keyViewLoopRoots()
+        #expect(roots.count == 7)
+
+        let loop = controller.rebuildKeyViewLoop()
+        let openSettingsTitle = GotooL10n.text("appUninstall.sheet.openSettings", defaultValue: "Open Settings")
+        let selectUserTitle = GotooL10n.text("appUninstall.sheet.selectUserTraces", defaultValue: "Select User Traces")
+        let deselectAllTitle = GotooL10n.text("appUninstall.sheet.deselectAll", defaultValue: "Deselect All")
+        let cancelTitle = GotooL10n.text("common.cancel", defaultValue: "Cancel")
+        let appOnlyTitle = GotooL10n.text("appUninstall.sheet.moveAppOnly", defaultValue: "Move App Only")
+
+        let fdaIndex = loop.firstIndex { ($0 as? NSButton)?.title == openSettingsTitle }
+        let selectUserIndex = loop.firstIndex { ($0 as? NSButton)?.title == selectUserTitle }
+        let deselectIndex = loop.firstIndex { ($0 as? NSButton)?.title == deselectAllTitle }
+        let firstCheckboxIndex = loop.firstIndex { $0 is GotooCheckBox }
+        let lastCheckboxIndex = loop.lastIndex { $0 is GotooCheckBox }
+        let cancelIndex = loop.firstIndex { ($0 as? NSButton)?.title == cancelTitle }
+        let appOnlyIndex = loop.firstIndex { ($0 as? NSButton)?.title == appOnlyTitle }
+
+        let resolvedFda = try #require(fdaIndex)
+        let resolvedSelectUser = try #require(selectUserIndex)
+        let resolvedDeselect = try #require(deselectIndex)
+        let resolvedFirstCheckbox = try #require(firstCheckboxIndex)
+        let resolvedLastCheckbox = try #require(lastCheckboxIndex)
+        let resolvedCancel = try #require(cancelIndex)
+        let resolvedAppOnly = try #require(appOnlyIndex)
+
+        #expect(resolvedFda < resolvedSelectUser)
+        #expect(resolvedSelectUser < resolvedDeselect)
+        #expect(resolvedDeselect < resolvedFirstCheckbox)
+        #expect(resolvedLastCheckbox < resolvedCancel)
+        #expect(resolvedCancel < resolvedAppOnly)
+        #expect(resolvedAppOnly < loop.count - 1)
+
+        let preferredWithTraces = try #require(controller.preferredInitialFirstResponder())
+        #expect((preferredWithTraces as? NSButton)?.title == selectUserTitle)
+        #expect(controller.window?.initialFirstResponder === preferredWithTraces)
+
+        // Empty trace list skips hidden trace controls and focuses Cancel
+        let emptyPlan = AppUninstallPlan(app: identity, traces: [], hasFullDiskAccess: true)
+        let emptyController = AppUninstallSheetController(plans: [emptyPlan], mode: .moveToTrash)
+        let emptyRoots = emptyController.keyViewLoopRoots()
+        #expect(emptyRoots.count == 2)
+        let emptyLoop = emptyController.rebuildKeyViewLoop()
+        #expect(emptyLoop.count == 2)
+        let preferredEmpty = try #require(emptyController.preferredInitialFirstResponder())
+        #expect((preferredEmpty as? NSButton)?.title == cancelTitle)
+        #expect(emptyController.window?.initialFirstResponder === preferredEmpty)
+    }
+
+    @Test("AppUninstallSheetController renders GotooStatusBadge for Shared and System Admin traces")
+    func sheetControllerUsesStatusBadgesForSharedAndSystemTraces() throws {
+        let root = try makeTempRoot()
+        defer { try? FileManager.default.removeItem(at: root) }
+
+        let (_, appsDir, _, userLib, sysLib, _) = try makeEnvironment(root: root)
+        let appURL = try createSyntheticApp(
+            in: appsDir,
+            fileName: "BadgeApp.app",
+            bundleID: "com.example.badgeapp",
+            displayName: "BadgeApp"
+        )
+        let userCache = AppTraceItem(
+            url: userLib.appendingPathComponent("Caches/com.example.badgeapp"),
+            category: .caches,
+            scope: .user,
+            sizeBytes: 1024
+        )
+        let sharedGroup = AppTraceItem(
+            url: userLib.appendingPathComponent("Group Containers/TEAM.shared"),
+            category: .groupContainers,
+            scope: .user,
+            sizeBytes: 2048,
+            isSharedWithOtherApps: true,
+            sharedAppNames: ["OtherApp"]
+        )
+        let sysDaemon = AppTraceItem(
+            url: sysLib.appendingPathComponent("LaunchDaemons/com.example.badgeapp.plist"),
+            category: .launchDaemons,
+            scope: .system,
+            sizeBytes: 512
+        )
+        let identity = AppBundleIdentity(
+            appURL: appURL,
+            displayName: "BadgeApp",
+            bundleName: "BadgeApp",
+            bundleIdentifier: "com.example.badgeapp",
+            version: "1.0",
+            executableName: "BadgeApp",
+            appSizeBytes: 4096
+        )
+        let plan = AppUninstallPlan(app: identity, traces: [userCache, sharedGroup, sysDaemon], hasFullDiskAccess: true)
+        let controller = AppUninstallSheetController(plans: [plan], mode: .moveToTrash)
+        let content = try #require(controller.window?.contentView)
+
+        let badges = allDescendants(in: content).compactMap { $0 as? GotooStatusBadge }
+        #expect(badges.count == 3)
+
+        let visibleBadgeTexts = badges.filter { !$0.isHidden }.map(\.text)
+        let expectedShared = GotooL10n.text("appUninstall.sheet.badgeShared", defaultValue: "Shared")
+        let expectedSystem = GotooL10n.text("appUninstall.sheet.badgeSystemAdmin", defaultValue: "System · Admin")
+        #expect(visibleBadgeTexts.count == 2)
+        #expect(visibleBadgeTexts.contains(expectedShared))
+        #expect(visibleBadgeTexts.contains(expectedSystem))
+    }
+
+    @Test("AppUninstallSheetController conforms to TextScaleResponsive and expands rows and notices at 200% scale")
+    func sheetControllerScalesAt200PercentAndRegistersForThemeUpdates() throws {
+        _ = NSApplication.shared
+        let prevScale = AppState.shared.settings.textScale
+        defer { AppState.shared.applyTextScale(prevScale) }
+        AppState.shared.applyTextScale(1.0)
+
+        let root = try makeTempRoot()
+        defer { try? FileManager.default.removeItem(at: root) }
+
+        let (_, appsDir, _, userLib, _, _) = try makeEnvironment(root: root)
+        let appURL = try createSyntheticApp(
+            in: appsDir,
+            fileName: "ScaleApp.app",
+            bundleID: "com.example.scaleapp",
+            displayName: "ScaleApp"
+        )
+        let userCache = AppTraceItem(
+            url: userLib.appendingPathComponent("Caches/com.example.scaleapp"),
+            category: .caches,
+            scope: .user,
+            sizeBytes: 1024
+        )
+        let identity = AppBundleIdentity(
+            appURL: appURL,
+            displayName: "ScaleApp",
+            bundleName: "ScaleApp",
+            bundleIdentifier: "com.example.scaleapp",
+            version: "1.0",
+            executableName: "ScaleApp",
+            appSizeBytes: 4096,
+            isRunning: true
+        )
+        let plan = AppUninstallPlan(app: identity, traces: [userCache], hasFullDiskAccess: false)
+        let controller = AppUninstallSheetController(plans: [plan], mode: .moveToTrash)
+
+        let responsive: any TextScaleResponsive = controller
+        _ = responsive
+        let isRegisteredForTheme = GotooThemeRegistry.shared.activeTargets.contains { $0 === controller }
+        #expect(isRegisteredForTheme)
+
+        let window = try #require(controller.window)
+        let content = try #require(window.contentView)
+        let noticeContainer = try #require(controller.keyViewLoopRoots().first)
+        let noticeLabel = try #require(
+            allDescendants(in: noticeContainer).compactMap { $0 as? NSTextField }.first
+        )
+        let firstCheckbox = try #require(allDescendants(in: content).compactMap { $0 as? GotooCheckBox }.first)
+        let rowView = try #require(firstCheckbox.superview)
+
+        #expect(noticeLabel.maximumNumberOfLines == 0)
+        #expect(noticeLabel.lineBreakMode == .byWordWrapping)
+        #expect(rowView is any TextScaleResponsive)
+        #expect(rowView.frame.height == 48)
+
+        let noticeHeight100 = noticeContainer.frame.height
+        let sheetHeight100 = content.bounds.height
+        let minHeight100 = window.minSize.height
+
+        AppState.shared.applyTextScale(2.0)
+        controller.applyTextScale()
+
+        #expect(rowView.frame.height == DesignTokens.scaledRowHeight(48))
+        #expect(rowView.frame.height == 96)
+        #expect(noticeContainer.frame.height > noticeHeight100)
+        #expect(content.bounds.height > sheetHeight100)
+        #expect(window.minSize.height > minHeight100)
+    }
+
+    @Test("AppUninstallSheetController hides decorative icons and exposes full VoiceOver trace metadata")
+    func sheetControllerVoiceOverMetadataAndHiddenDecorativeIcons() throws {
+        let root = try makeTempRoot()
+        defer { try? FileManager.default.removeItem(at: root) }
+
+        let (_, appsDir, _, userLib, sysLib, _) = try makeEnvironment(root: root)
+        let appURL1 = try createSyntheticApp(
+            in: appsDir,
+            fileName: "AlphaApp.app",
+            bundleID: "com.example.alpha",
+            displayName: "AlphaApp"
+        )
+        let appURL2 = try createSyntheticApp(
+            in: appsDir,
+            fileName: "BetaApp.app",
+            bundleID: "com.example.beta",
+            displayName: "BetaApp"
+        )
+        let sharedGroup = AppTraceItem(
+            url: userLib.appendingPathComponent("Group Containers/TEAM.shared"),
+            category: .groupContainers,
+            scope: .user,
+            sizeBytes: 2048,
+            isSharedWithOtherApps: true,
+            sharedAppNames: ["PartnerApp", "HelperApp"]
+        )
+        let sysDaemon = AppTraceItem(
+            url: sysLib.appendingPathComponent("LaunchDaemons/com.example.beta.plist"),
+            category: .launchDaemons,
+            scope: .system,
+            sizeBytes: 512
+        )
+        let id1 = AppBundleIdentity(
+            appURL: appURL1,
+            displayName: "AlphaApp",
+            bundleName: "AlphaApp",
+            bundleIdentifier: "com.example.alpha",
+            version: "1.0",
+            executableName: "AlphaApp",
+            appSizeBytes: 4096,
+            isRunning: true
+        )
+        let id2 = AppBundleIdentity(
+            appURL: appURL2,
+            displayName: "BetaApp",
+            bundleName: "BetaApp",
+            bundleIdentifier: "com.example.beta",
+            version: "1.0",
+            executableName: "BetaApp",
+            appSizeBytes: 2048
+        )
+        let plan1 = AppUninstallPlan(app: id1, traces: [sharedGroup], hasFullDiskAccess: false)
+        let plan2 = AppUninstallPlan(app: id2, traces: [sysDaemon], hasFullDiskAccess: true)
+
+        let controller = AppUninstallSheetController(plans: [plan1, plan2], mode: .moveToTrash)
+        let content = try #require(controller.window?.contentView)
+        let descendants = allDescendants(in: content)
+
+        let imageViews = descendants.compactMap { $0 as? NSImageView }
+        #expect(!imageViews.isEmpty)
+        for imageView in imageViews {
+            #expect(imageView.isAccessibilityElement() == false)
+        }
+
+        let symbolViews = descendants.compactMap { $0 as? GotooCenteredSymbolView }
+        #expect(!symbolViews.isEmpty)
+        for symbolView in symbolViews {
+            #expect(symbolView.isAccessibilityElement() == false)
+        }
+
+        let checkboxes = descendants.compactMap { $0 as? GotooCheckBox }
+        #expect(checkboxes.count == 2)
+
+        let sharedLabel = try #require(checkboxes[0].accessibilityLabel())
+        let sharedHelp = try #require(checkboxes[0].accessibilityHelp())
+        let expectedSharedBadge = GotooL10n.text("appUninstall.sheet.badgeShared", defaultValue: "Shared")
+        let expectedSharedSize = ByteCountFormatter.string(fromByteCount: sharedGroup.sizeBytes, countStyle: .file)
+
+        #expect(sharedLabel.hasPrefix(expectedSharedBadge))
+        #expect(sharedLabel.contains(expectedSharedSize))
+        #expect(sharedLabel.contains("AlphaApp"))
+        #expect(sharedLabel.contains(sharedGroup.category.localizedTitle))
+        #expect(sharedLabel.contains(sharedGroup.url.lastPathComponent))
+        #expect(!sharedLabel.contains("PartnerApp"))
+        #expect(sharedHelp.contains("PartnerApp, HelperApp"))
+
+        let sysLabel = try #require(checkboxes[1].accessibilityLabel())
+        let sysHelp = try #require(checkboxes[1].accessibilityHelp())
+        let expectedSystemBadge = GotooL10n.text("appUninstall.sheet.badgeSystemAdmin", defaultValue: "System · Admin")
+        let expectedAuthHint = GotooL10n.text("appUninstall.sheet.mayRequestAuth", defaultValue: "Admin auth may be requested")
+        #expect(sysLabel.hasPrefix(expectedSystemBadge))
+        #expect(sysLabel.contains("BetaApp"))
+        #expect(sysLabel.contains(sysDaemon.url.lastPathComponent))
+        #expect(sysHelp.contains(expectedAuthHint))
+    }
+
+    @Test("AppUninstallSheetController announces debounced selection totals via AccessibilityAnnouncementService")
+    func sheetControllerDebouncesSelectionAnnouncements() throws {
+        final class MockPoster: AccessibilityAnnouncementPosting {
+            var posted: [(message: String, priority: NSAccessibilityPriorityLevel, element: Any?)] = []
+
+            func postAnnouncement(
+                _ message: String,
+                priority: NSAccessibilityPriorityLevel,
+                element: Any?
+            ) {
+                posted.append((message, priority, element))
+            }
+        }
+
+        final class ManualScheduler: AccessibilityAnnouncementScheduling {
+            private final class Entry: AccessibilityScheduledWork {
+                let id = UUID()
+                let fireAt: Date
+                let action: @MainActor @Sendable () -> Void
+                var isCancelled = false
+
+                init(fireAt: Date, action: @escaping @MainActor @Sendable () -> Void) {
+                    self.fireAt = fireAt
+                    self.action = action
+                }
+
+                func cancel() {
+                    isCancelled = true
+                }
+            }
+
+            var now = Date(timeIntervalSince1970: 1_700_000_000)
+            private var entries: [Entry] = []
+
+            func schedule(
+                after delay: TimeInterval,
+                action: @escaping @MainActor @Sendable () -> Void
+            ) -> AccessibilityScheduledWork {
+                let entry = Entry(fireAt: now.addingTimeInterval(max(0, delay)), action: action)
+                entries.append(entry)
+                return entry
+            }
+
+            func advance(by seconds: TimeInterval) {
+                let target = now.addingTimeInterval(max(0, seconds))
+                while true {
+                    let due =
+                        entries
+                        .filter { !$0.isCancelled && $0.fireAt <= target }
+                        .sorted { $0.fireAt < $1.fireAt }
+                    guard let next = due.first else { break }
+                    entries.removeAll { $0.id == next.id }
+                    now = next.fireAt
+                    next.action()
+                }
+                now = target
+                entries.removeAll { $0.isCancelled }
+            }
+        }
+
+        let root = try makeTempRoot()
+        defer { try? FileManager.default.removeItem(at: root) }
+
+        let (_, appsDir, _, userLib, sysLib, _) = try makeEnvironment(root: root)
+        let appURL = try createSyntheticApp(
+            in: appsDir,
+            fileName: "AnnounceApp.app",
+            bundleID: "com.example.announce",
+            displayName: "AnnounceApp"
+        )
+        let userCache = AppTraceItem(
+            url: userLib.appendingPathComponent("Caches/com.example.announce"),
+            category: .caches,
+            scope: .user,
+            sizeBytes: 1024
+        )
+        let sysDaemon = AppTraceItem(
+            url: sysLib.appendingPathComponent("LaunchDaemons/com.example.announce.plist"),
+            category: .launchDaemons,
+            scope: .system,
+            sizeBytes: 512
+        )
+        let identity = AppBundleIdentity(
+            appURL: appURL,
+            displayName: "AnnounceApp",
+            bundleName: "AnnounceApp",
+            bundleIdentifier: "com.example.announce",
+            version: "1.0",
+            executableName: "AnnounceApp",
+            appSizeBytes: 4096
+        )
+        let plan = AppUninstallPlan(app: identity, traces: [userCache, sysDaemon], hasFullDiskAccess: true)
+
+        let poster = MockPoster()
+        let scheduler = ManualScheduler()
+        let service = AccessibilityAnnouncementService(
+            poster: poster,
+            scheduler: scheduler,
+            nowProvider: { scheduler.now },
+            isLowPriorityEnabled: { true }
+        )
+
+        let controller = AppUninstallSheetController(plans: [plan], mode: .moveToTrash)
+        controller.announcementService = service
+        #expect(poster.posted.isEmpty)
+
+        // Rapid mutations coalesce within the 0.25s fileTools debounce window
+        controller.toggleTrace(id: sysDaemon.id)
+        controller.deselectAllTraces()
+        #expect(poster.posted.isEmpty)
+
+        scheduler.advance(by: 0.3)
+        #expect(poster.posted.count == 1)
+        #expect(poster.posted[0].priority == .medium)
+        let firstElementIsWindow = (poster.posted[0].element as? NSWindow) === controller.window
+        #expect(firstElementIsWindow)
+        let zeroSummary = String(
+            format: GotooL10n.text(
+                "appUninstall.sheet.tracesSummaryFormat",
+                defaultValue: "%lld associated traces found · %lld selected (%@)"
+            ),
+            Int64(2),
+            Int64(0),
+            ByteCountFormatter.string(fromByteCount: 0, countStyle: .file)
+        )
+        #expect(poster.posted[0].message == zeroSummary)
+
+        controller.selectUserTraces()
+        scheduler.advance(by: 0.3)
+        #expect(poster.posted.count == 2)
+        let oneSummary = String(
+            format: GotooL10n.text(
+                "appUninstall.sheet.tracesSummaryFormat",
+                defaultValue: "%lld associated traces found · %lld selected (%@)"
+            ),
+            Int64(2),
+            Int64(1),
+            ByteCountFormatter.string(fromByteCount: userCache.sizeBytes, countStyle: .file)
+        )
+        #expect(poster.posted[1].message == oneSummary)
     }
 
     @Test("MainWindowController intercepts installed .app moveToTrash and runs selected trace cleanup")

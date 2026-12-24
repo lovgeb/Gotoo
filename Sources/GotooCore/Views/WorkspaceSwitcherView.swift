@@ -420,8 +420,8 @@ public final class WorkspacePopoverController: NSViewController, NSWindowDelegat
     private let activeIconView = GotooCenteredSymbolView(symbol: SavedWorkspace.defaultIconName, pointSize: 13, weight: .medium)
     private let activeTitleLabel = NSTextField(labelWithString: "")
     private let activeSubtitleLabel = NSTextField(labelWithString: "")
-    private let statusBadgeBg = BackgroundView(frame: .zero)
-    private let statusBadgeLabel = NSTextField(labelWithString: "")
+    private let statusBadge = GotooStatusBadge(frame: .zero)
+    private var statusBadgeText: String = ""
     private let savePrimaryBtn = GotooPillButton(title: "保存工作区", symbol: "square.and.arrow.down", style: .accent)
     private let restoreBtn = GotooPillButton(title: "恢复变动", symbol: "arrow.uturn.backward", style: .neutral)
 
@@ -527,10 +527,7 @@ public final class WorkspacePopoverController: NSViewController, NSWindowDelegat
         activeSubtitleLabel.lineBreakMode = .byTruncatingTail
         activeSubtitleLabel.maximumNumberOfLines = 1
 
-        statusBadgeBg.cornerRadius = DesignTokens.radiusPanel
-        statusBadgeLabel.font = DesignTokens.fontMicro(10)
-        statusBadgeLabel.alignment = .center
-        statusBadgeBg.addSubview(statusBadgeLabel)
+        statusBadge.cornerRadiusOverride = DesignTokens.radiusPanel
 
         savePrimaryBtn.font = DesignTokens.fontMedium(11)
         savePrimaryBtn.symbolPointSize = 10.5
@@ -549,7 +546,7 @@ public final class WorkspacePopoverController: NSViewController, NSWindowDelegat
         restoreBtn.action = #selector(restoreClicked)
 
         activeIconBg.addSubview(activeIconView)
-        for v: NSView in [activeIconBg, activeTitleLabel, activeSubtitleLabel, statusBadgeBg, savePrimaryBtn, restoreBtn] {
+        for v: NSView in [activeIconBg, activeTitleLabel, activeSubtitleLabel, statusBadge, savePrimaryBtn, restoreBtn] {
             activeCard.addSubview(v)
         }
 
@@ -1071,7 +1068,7 @@ public final class WorkspacePopoverController: NSViewController, NSWindowDelegat
                 summary.hasChanges
                 ? "恢复「\(activeWS.name)」布局"
                 : "与已保存布局一致"
-            statusBadgeLabel.stringValue = summary.shortDescription
+            statusBadgeText = summary.shortDescription
             showFooterRow = summary.hasChanges
         } else {
             activeIconView.symbolName = SavedWorkspace.defaultIconName
@@ -1086,7 +1083,7 @@ public final class WorkspacePopoverController: NSViewController, NSWindowDelegat
                 summary.hasChanges
                 ? "恢复初始布局"
                 : "暂无变动"
-            statusBadgeLabel.stringValue = summary.hasChanges ? summary.shortDescription : "未保存"
+            statusBadgeText = summary.hasChanges ? summary.shortDescription : "未保存"
             showFooterRow = false
         }
 
@@ -1128,13 +1125,14 @@ public final class WorkspacePopoverController: NSViewController, NSWindowDelegat
         let named = hasNamedWorkspace ?? (AppState.shared.activeWorkspace != nil)
         activeIconBg.backgroundColor = named ? theme.accentSoft : theme.controlBg
         activeIconView.tintColor = named ? theme.accent : theme.inkSecondary
-        if summary {
-            statusBadgeBg.backgroundColor = theme.accentSoft
-            statusBadgeLabel.textColor = theme.accent
-        } else {
-            statusBadgeBg.backgroundColor = theme.controlBg
-            statusBadgeLabel.textColor = theme.inkTertiary
-        }
+        statusBadge.configure(
+            text: statusBadgeText,
+            tone: summary ? .accent : .neutralSecondary,
+            surface: .surfaceBackground,
+            style: .micro,
+            showsDefaultHairline: false,
+            cornerRadius: DesignTokens.radiusPanel
+        )
     }
 
     private func rebuildListRows() {
@@ -1400,12 +1398,11 @@ public final class WorkspacePopoverController: NSViewController, NSWindowDelegat
         activeIconBg.frame = NSRect(x: 10, y: activeCardH - 36, width: 26, height: 26)
         activeIconView.frame = activeIconBg.bounds
 
-        let badgeW = min(118, max(48, ceil(statusBadgeLabel.intrinsicContentSize.width) + 14))
-        statusBadgeBg.frame = NSRect(x: innerW - 10 - badgeW, y: activeCardH - 32, width: badgeW, height: 18)
-        statusBadgeLabel.frame = NSRect(x: 6, y: 1.5, width: badgeW - 12, height: 15)
+        let badgeW = min(118, max(48, ceil(statusBadge.intrinsicContentSize.width)))
+        statusBadge.frame = NSRect(x: innerW - 10 - badgeW, y: activeCardH - 32, width: badgeW, height: 18)
 
         let titleX: CGFloat = 44
-        let titleMaxW = max(60, statusBadgeBg.frame.minX - titleX - 8)
+        let titleMaxW = max(60, statusBadge.frame.minX - titleX - 8)
         activeTitleLabel.frame = NSRect(x: titleX, y: activeCardH - 25, width: titleMaxW, height: 16)
         activeSubtitleLabel.frame = NSRect(x: titleX, y: activeCardH - 40, width: innerW - titleX - 10, height: 14)
 

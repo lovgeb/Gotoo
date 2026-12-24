@@ -35,6 +35,7 @@ public final class StashShelfView: NSView {
     public private(set) var isAutoStashEnabled: Bool = false
     public private(set) var countdownState: AutoHideCountdownState = .inactive
     public let hoverCoordinator = StashHoverCoordinator()
+    internal var announcementService: AccessibilityAnnouncementService = .shared
 
     private let cardContainer = BackgroundView(frame: .zero)
     private let titleLabel = NSTextField.gotooOpticallyCenteredLabel("暂存架", font: DesignTokens.fontSection(11))
@@ -78,6 +79,9 @@ public final class StashShelfView: NSView {
     public var countdownBadgeViewForTesting: NSView { countdownBadge }
     internal var stackSummaryViewForTesting: StashStackSummaryView { stackSummaryView }
     public var autoStashIndicatorViewForTesting: NSView { autoStashIndicator }
+    internal var smartClassifyButtonForTesting: GotooPillButton { smartClassifyBtn }
+    internal var putHereButtonForTesting: GotooPillButton { putHereBtn }
+    internal var moreButtonForTesting: GotooPillButton { moreBtn }
     public var activeHoverTriggerForTesting: StashHoverTrigger? { hoverCoordinator.activeTrigger }
     public var visibleActionButtonTitlesForTesting: [String] {
         [smartClassifyBtn, putHereBtn, moreBtn].filter { !$0.isHidden }.map(\.title)
@@ -161,6 +165,23 @@ public final class StashShelfView: NSView {
             btn.target = self
         }
 
+        let smartClassifyLabel = GotooL10n.text("stash.shelf.smartClassify", defaultValue: "Smart Organize")
+        smartClassifyBtn.toolTip = smartClassifyLabel
+        smartClassifyBtn.setAccessibilityLabel(smartClassifyLabel)
+
+        let putHereLabel = GotooL10n.text("stash.shelf.putHere", defaultValue: "Put Here")
+        putHereBtn.toolTip = putHereLabel
+        putHereBtn.setAccessibilityLabel(putHereLabel)
+
+        let moreLabel = GotooL10n.text("stash.shelf.more", defaultValue: "More")
+        moreBtn.toolTip = moreLabel
+        moreBtn.setAccessibilityLabel(moreLabel)
+
+        stackSummaryView.onFocusChanged = makeFocusObserver(for: stackSummaryView)
+        smartClassifyBtn.onFocusChanged = makeFocusObserver(for: smartClassifyBtn)
+        putHereBtn.onFocusChanged = makeFocusObserver(for: putHereBtn)
+        moreBtn.onFocusChanged = makeFocusObserver(for: moreBtn)
+
         smartClassifyBtn.action = #selector(actSmartClassify)
         smartClassifyBtn.onHoverChanged = { [weak self] hovered in
             guard let self else { return }
@@ -214,7 +235,10 @@ public final class StashShelfView: NSView {
             self.moreBtn.isToggledOn = (active == .more)
             if active != nil {
                 self.pauseCountdownIfRunning()
-            } else if !self.isMouseInsideShelf && !self.isPointerCurrentlyInsideShelf() {
+            } else if !self.isMouseInsideShelf
+                && !self.isPointerCurrentlyInsideShelf()
+                && !self.isKeyboardFocusInsideShelf()
+            {
                 self.resumeCountdownIfPaused()
             }
         }
@@ -261,7 +285,7 @@ public final class StashShelfView: NSView {
             lastReconciledTrigger = nil
             notifyTriggerHoverChanged(prev, hovered: false, immediateForTesting: false)
         }
-        if !hoverCoordinator.isPanelVisible {
+        if !hoverCoordinator.isPanelVisible && !isKeyboardFocusInsideShelf() {
             resumeCountdownIfPaused()
         }
     }
@@ -385,7 +409,7 @@ public final class StashShelfView: NSView {
             return
         }
 
-        if isPointerCurrentlyInsideShelf() || hoverCoordinator.isPanelVisible {
+        if isPointerCurrentlyInsideShelf() || hoverCoordinator.isPanelVisible || isKeyboardFocusInsideShelf() {
             isMouseInsideShelf = isPointerCurrentlyInsideShelf()
             countdownState = .paused(remaining: seconds, total: seconds)
             updateCountdownBadgePresentation()
@@ -394,6 +418,50 @@ public final class StashShelfView: NSView {
             updateCountdownBadgePresentation()
             startCountdownTicker()
         }
+    }
+
+    public func pinShelf() {
+        recordUserAction()
+    }
+
+    private func makeFocusObserver(for control: NSView) -> (Bool) -> Void {
+        { [weak self, weak control] focused in
+            guard let self else { return }
+            if focused {
+                self.pauseCountdownIfRunning()
+            } else if !self.isMouseInsideShelf
+                && !self.isPointerCurrentlyInsideShelf()
+                && !self.hoverCoordinator.isPanelVisible
+                && !self.isKeyboardFocusInsideShelf(excluding: control)
+            {
+                self.resumeCountdownIfPaused()
+            }
+        }
+    }
+
+    public func isKeyboardFocusInsideShelf(excluding excludedView: NSView? = nil) -> Bool {
+        if let win = window,
+            let responderView = win.firstResponder as? NSView,
+            responderView !== excludedView,
+            responderView === self || responderView.isDescendant(of: self)
+        {
+            return true
+        }
+        if hoverCoordinator.isPanelVisible,
+            let panel = hoverCoordinator.panelForTesting
+        {
+            if panel.isKeyWindow || NSApp?.keyWindow === panel {
+                return true
+            }
+            if let responderView = panel.firstResponder as? NSView,
+                responderView !== excludedView,
+                let contentView = panel.contentView,
+                responderView === contentView || responderView.isDescendant(of: contentView)
+            {
+                return true
+            }
+        }
+        return false
     }
 
     public func cancelAutoHideCountdown() {
@@ -412,7 +480,7 @@ public final class StashShelfView: NSView {
         isMouseInsideShelf = isHovered
         if isHovered {
             pauseCountdownIfRunning()
-        } else if !hoverCoordinator.isPanelVisible {
+        } else if !hoverCoordinator.isPanelVisible && !isKeyboardFocusInsideShelf() {
             resumeCountdownIfPaused()
         }
     }
@@ -549,9 +617,29 @@ public final class StashShelfView: NSView {
     private func makeSmartClassifyHoverController(pinned: Bool) -> NSViewController? {
         guard !items.isEmpty else { return nil }
         if let requester = onRequestSmartClassifyHover {
-            let loadingVC = StashHoverLoadingController(message: "正在分析智能归类建议…", symbol: "wand.and.stars")
+            let loadingVC = StashHoverLoadingController(
+                message: "正在分析智能归类建议…",
+                symbol: "wand.and.stars",
+                announcementService: announcementService
+            )
             requester(smartClassifyBtn, pinned) { [weak self] readyController in
-                self?.hoverCoordinator.replaceActiveContent(with: readyController, for: .smartClassify)
+                guard let self, self.hoverCoordinator.activeTrigger == .smartClassify else { return }
+                self.hoverCoordinator.replaceActiveContent(with: readyController, for: .smartClassify)
+                if let smartVC = readyController as? StashSmartClassifyPopoverController {
+                    let message = String(
+                        format: GotooL10n.text(
+                            "stash.a11y.smartClassifyReady",
+                            defaultValue: "Smart Organize ready with %lld suggestions"
+                        ),
+                        Int64(smartVC.suggestionCount)
+                    )
+                    self.announcementService.announce(
+                        message,
+                        priority: .medium,
+                        channel: .stash,
+                        element: self.hoverCoordinator.panelForTesting ?? self.window ?? self
+                    )
+                }
             }
             return loadingVC
         }
@@ -622,6 +710,41 @@ public final class StashShelfView: NSView {
         let hasItems = !items.isEmpty
         let renameShortcut = AppState.shared.binding(for: .batchRename).displayString
         let hashShortcut = AppState.shared.binding(for: .calcHash).displayString
+        var footerSectionItems: [StashMenuActionItem] = [
+            StashMenuActionItem(
+                id: "stash.clear",
+                title: "清空暂存架",
+                symbol: "trash",
+                isEnabled: hasItems,
+                isDestructive: true,
+                action: { [weak self] in
+                    self?.actClear()
+                }
+            ),
+            StashMenuActionItem(
+                id: "stash.preferences",
+                title: "暂存架设置…",
+                symbol: "gearshape",
+                isEnabled: true,
+                action: { [weak self] in
+                    self?.recordUserAction()
+                    self?.onOpenPreferencesForStash?()
+                }
+            ),
+        ]
+        if countdownState != .inactive {
+            footerSectionItems.append(
+                StashMenuActionItem(
+                    id: "stash.pinOpen",
+                    title: GotooL10n.text("stash.shelf.pinOpen", defaultValue: "Keep Shelf Open"),
+                    symbol: "pin",
+                    isEnabled: true,
+                    action: { [weak self] in
+                        self?.pinShelf()
+                    }
+                )
+            )
+        }
         return [
             StashMenuActionSection(items: [
                 StashMenuActionItem(
@@ -686,28 +809,7 @@ public final class StashShelfView: NSView {
                     }
                 ),
             ]),
-            StashMenuActionSection(items: [
-                StashMenuActionItem(
-                    id: "stash.clear",
-                    title: "清空暂存架",
-                    symbol: "trash",
-                    isEnabled: hasItems,
-                    isDestructive: true,
-                    action: { [weak self] in
-                        self?.actClear()
-                    }
-                ),
-                StashMenuActionItem(
-                    id: "stash.preferences",
-                    title: "暂存架设置…",
-                    symbol: "gearshape",
-                    isEnabled: true,
-                    action: { [weak self] in
-                        self?.recordUserAction()
-                        self?.onOpenPreferencesForStash?()
-                    }
-                ),
-            ]),
+            StashMenuActionSection(items: footerSectionItems),
         ]
     }
 
@@ -715,6 +817,7 @@ public final class StashShelfView: NSView {
 
     public func setAutoStashEnabled(_ enabled: Bool) {
         isAutoStashEnabled = enabled
+        autoStashIndicator.isEnabledState = enabled
         autoStashIndicator.toolTip =
             enabled
             ? "已开启自动收入：监控目录（默认下载）的新增文件会自动进入暂存架（可在「更多」中切换）"
@@ -1044,6 +1147,8 @@ public final class StashShelfView: NSView {
 
 @MainActor
 private final class StashAutoIndicatorView: NSView {
+    var isEnabledState: Bool = false
+
     override func draw(_ dirtyRect: NSRect) {
         let theme = AppState.shared.resolvedTheme
         let dotSize: CGFloat = 6
@@ -1057,6 +1162,20 @@ private final class StashAutoIndicatorView: NSView {
         theme.accent.setFill()
         path.fill()
     }
+
+    override func isAccessibilityElement() -> Bool { true }
+
+    override func accessibilityRole() -> NSAccessibility.Role? { .staticText }
+
+    override func accessibilityLabel() -> String? {
+        GotooL10n.text("stash.a11y.autoStashIndicator.label", defaultValue: "Auto-Add to Stash")
+    }
+
+    override func accessibilityValue() -> Any? {
+        isEnabledState
+            ? GotooL10n.text("stash.a11y.autoStashIndicator.enabled", defaultValue: "Enabled")
+            : GotooL10n.text("stash.a11y.autoStashIndicator.disabled", defaultValue: "Disabled")
+    }
 }
 
 // MARK: - 5 秒倒计时环徽标（严格遵循光学居中）
@@ -1069,6 +1188,33 @@ private final class StashCountdownBadgeView: NSView {
     func update(state: StashShelfView.AutoHideCountdownState) {
         self.state = state
         needsDisplay = true
+    }
+
+    override func isAccessibilityElement() -> Bool { true }
+
+    override func accessibilityRole() -> NSAccessibility.Role? { .staticText }
+
+    override func accessibilityLabel() -> String? {
+        GotooL10n.text("stash.a11y.countdownBadge.label", defaultValue: "Auto-Hide Countdown")
+    }
+
+    override func accessibilityValue() -> Any? {
+        switch state {
+        case .inactive:
+            return nil
+        case .running(let remaining, _):
+            let secs = Int64(max(1, Int(ceil(remaining))))
+            return String(
+                format: GotooL10n.text("stash.a11y.countdownBadge.running", defaultValue: "%lld seconds remaining"),
+                secs
+            )
+        case .paused(let remaining, _):
+            let secs = Int64(max(1, Int(ceil(remaining))))
+            return String(
+                format: GotooL10n.text("stash.a11y.countdownBadge.paused", defaultValue: "Paused, %lld seconds remaining"),
+                secs
+            )
+        }
     }
 
     override func draw(_ dirtyRect: NSRect) {
