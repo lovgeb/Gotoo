@@ -1911,6 +1911,7 @@ public final class GotooPillButton: NSButton {
     }
     public var onHoverChanged: ((Bool) -> Void)?
     public var onRightClick: ((NSEvent) -> Void)?
+    public var onFocusChanged: ((Bool) -> Void)?
 
     private var isHovered = false
     public private(set) var showsKeyboardFocusRing = false
@@ -2084,6 +2085,7 @@ public final class GotooPillButton: NSButton {
         if isKeyboardFocus && !suppressesHoverTooltip {
             GotooTooltipController.shared.showForFocus(text: resolvedHoverTooltip, for: self, anchorRect: bounds)
         }
+        onFocusChanged?(true)
         return true
     }
 
@@ -2091,7 +2093,11 @@ public final class GotooPillButton: NSButton {
         showsKeyboardFocusRing = false
         needsDisplay = true
         GotooTooltipController.shared.hideForFocus(for: self)
-        return super.resignFirstResponder()
+        let ok = super.resignFirstResponder()
+        if ok {
+            onFocusChanged?(false)
+        }
+        return ok
     }
 
     public override func accessibilityRole() -> NSAccessibility.Role? {
@@ -2377,6 +2383,7 @@ public enum GotooKeyboardNavigation {
 open class GotooFocusableView: NSView {
 
     public private(set) var showsKeyboardFocusRing: Bool = false
+    public var onFocusChanged: ((Bool) -> Void)?
 
     /// 子类可覆写以根据启用态或数据非空态控制是否允许键盘聚焦。
     open var isKeyboardFocusable: Bool { true }
@@ -2425,6 +2432,7 @@ open class GotooFocusableView: NSView {
         if accepted {
             showsKeyboardFocusRing = !isCurrentEventMouseClick()
             needsDisplay = true
+            onFocusChanged?(true)
         }
         return accepted
     }
@@ -2434,6 +2442,7 @@ open class GotooFocusableView: NSView {
         if resigned {
             showsKeyboardFocusRing = false
             needsDisplay = true
+            onFocusChanged?(false)
         }
         return resigned
     }
@@ -5284,13 +5293,29 @@ public final class GotooCheckBox: NSControl, TextScaleResponsive {
     }
 }
 
-/// Gotoo 轻量级语义状态胶囊（低透明度色底 + 细描边 + 微字号）。
+/// Gotoo 轻量级语义状态胶囊（低透明度色底 + 细描边 + 微字号 / 紧凑信息胶囊）。
 @MainActor
 public final class GotooStatusBadge: NSView, TextScaleResponsive {
 
+    public enum Style: Sendable {
+        case micro
+        case compact
+        case mini
+    }
+
     public private(set) var text: String = ""
+    public private(set) var symbolName: String?
+    public private(set) var semanticTone: SemanticChipTone?
+    public private(set) var hostSurface: SemanticChipSurface = .surfaceRaised
+    public private(set) var badgeStyle: Style = .micro
+    public private(set) var showsDefaultHairline: Bool = true
+    public var cornerRadiusOverride: CGFloat? {
+        didSet { needsDisplay = true }
+    }
+
     private var tint: NSColor = .systemBlue
     private var opaqueSurface: Bool = false
+    private var customAccessibilityLabel: String?
 
     public override init(frame frameRect: NSRect) {
         super.init(frame: frameRect)
@@ -5303,21 +5328,177 @@ public final class GotooStatusBadge: NSView, TextScaleResponsive {
         self.text = text
         self.tint = tint
         self.opaqueSurface = opaqueSurface
+        self.semanticTone = nil
+        self.symbolName = nil
+        self.hostSurface = opaqueSurface ? .surfaceRaised : .canvasBackground
+        self.badgeStyle = .micro
+        self.showsDefaultHairline = true
+        self.customAccessibilityLabel = nil
         isHidden = text.isEmpty
         invalidateIntrinsicContentSize()
         needsDisplay = true
     }
 
+    public func configure(
+        text: String,
+        tone: SemanticChipTone,
+        symbol: String? = nil,
+        surface: SemanticChipSurface = .surfaceRaised,
+        style: Style = .compact,
+        showsDefaultHairline: Bool = false,
+        cornerRadius: CGFloat? = nil,
+        tooltip: String? = nil,
+        accessibilityLabel: String? = nil
+    ) {
+        self.text = text
+        self.semanticTone = tone
+        self.symbolName = symbol
+        self.hostSurface = surface
+        self.badgeStyle = style
+        self.showsDefaultHairline = showsDefaultHairline
+        self.opaqueSurface = false
+        self.cornerRadiusOverride = cornerRadius
+        self.toolTip = tooltip
+        self.customAccessibilityLabel = accessibilityLabel
+        isHidden = text.isEmpty
+        invalidateIntrinsicContentSize()
+        needsDisplay = true
+    }
+
+    public func resolvedColors(for theme: ResolvedTheme? = nil) -> SemanticChipColors {
+        let resolvedTheme = theme ?? AppState.shared.resolvedTheme
+        if let tone = semanticTone {
+            return resolvedTheme.chipColors(
+                for: tone,
+                on: hostSurface,
+                showsDefaultHairline: showsDefaultHairline
+            )
+        }
+
+        let rawBg = tint.scalingAlpha(by: resolvedTheme.isDark ? 0.24 : 0.14)
+        let badgeBg = opaqueSurface ? rawBg.composited(over: resolvedTheme.surfaceRaised) : rawBg
+        let surfaceColor = resolvedTheme.surfaceColor(for: hostSurface)
+        let effectiveSurface = opaqueSurface ? badgeBg : badgeBg.composited(over: surfaceColor)
+        let minimumRatio: Double = resolvedTheme.isIncreasedContrast ? 7.0 : 4.5
+        var fg = tint.blendedToEnsureContrast(
+            over: effectiveSurface,
+            minimumRatio: minimumRatio,
+            target: resolvedTheme.inkPrimary
+        )
+        if fg.wcagContrastRatio(over: effectiveSurface) < minimumRatio {
+            let extremeTarget =
+                resolvedTheme.isDark
+                ? NSColor(srgbRed: 1, green: 1, blue: 1, alpha: 1)
+                : NSColor(srgbRed: 0, green: 0, blue: 0, alpha: 1)
+            fg = fg.blendedToEnsureContrast(
+                over: effectiveSurface,
+                minimumRatio: minimumRatio,
+                target: extremeTarget
+            )
+        }
+
+        let border: NSColor?
+        let borderWidth: CGFloat
+        if resolvedTheme.isIncreasedContrast {
+            border = fg.withAlphaComponent(resolvedTheme.isDark ? 0.78 : 0.72)
+            borderWidth = DesignTokens.strokeRegular
+        } else if showsDefaultHairline {
+            border = tint.scalingAlpha(by: resolvedTheme.isDark ? 0.30 : 0.22)
+            borderWidth = DesignTokens.strokeHairline
+        } else {
+            border = nil
+            borderWidth = 0
+        }
+
+        return SemanticChipColors(
+            background: badgeBg,
+            foreground: fg,
+            border: border,
+            borderWidth: borderWidth
+        )
+    }
+
+    private func resolvedFont() -> NSFont {
+        switch badgeStyle {
+        case .micro:
+            return DesignTokens.fontMicro(10)
+        case .compact:
+            return DesignTokens.fontMedium(10.5)
+        case .mini:
+            return DesignTokens.fontMicro(9.5)
+        }
+    }
+
+    private func resolvedSymbolPointSize() -> CGFloat {
+        switch badgeStyle {
+        case .micro:
+            return DesignTokens.scaledDimension(10)
+        case .compact:
+            return DesignTokens.scaledDimension(10.5)
+        case .mini:
+            return DesignTokens.scaledDimension(9.5)
+        }
+    }
+
     public override var intrinsicContentSize: NSSize {
-        let font = DesignTokens.fontMicro(10)
+        let font = resolvedFont()
         let attrs: [NSAttributedString.Key: Any] = [.font: font]
-        let w = (text as NSString).size(withAttributes: attrs).width
+        let textW = (text as NSString).size(withAttributes: attrs).width
         let lineH = ceil(font.ascender - font.descender)
-        let h: CGFloat =
-            DesignTokens.activeTextScale <= 1.0
-            ? 18
-            : max(DesignTokens.scaledDimension(18), lineH + 4)
-        return NSSize(width: max(36, ceil(w) + 14), height: h)
+
+        switch badgeStyle {
+        case .micro:
+            let h: CGFloat =
+                DesignTokens.activeTextScale <= 1.0
+                ? 18
+                : max(DesignTokens.scaledDimension(18), lineH + 4)
+            let extraIconW: CGFloat = symbolName != nil ? (DesignTokens.scaledDimension(11) + 3) : 0
+            return NSSize(width: max(36, ceil(textW) + extraIconW + 14), height: h)
+
+        case .compact:
+            let h = max(DesignTokens.scaledDimension(20), lineH + 6)
+            let padX: CGFloat = 8
+            let measuredTextW = ceil(textW) + 4
+            if let symbolName {
+                let symPt = resolvedSymbolPointSize()
+                let styled = GotooSymbolMetrics.configuredImage(symbolName, pointSize: symPt, weight: .medium)
+                let inkW =
+                    styled.map {
+                        GotooSymbolMetrics.inkBounds(for: symbolName, pointSize: symPt, weight: .medium, image: $0).width
+                    } ?? 0
+                let iconW = max(DesignTokens.scaledDimension(12), ceil(inkW))
+                let iconGap: CGFloat = 4
+                return NSSize(width: padX + iconW + iconGap + measuredTextW + padX, height: h)
+            }
+            return NSSize(width: measuredTextW + padX * 2, height: h)
+
+        case .mini:
+            let h = max(DesignTokens.scaledDimension(16), lineH + 4)
+            let extraIconW: CGFloat = symbolName != nil ? (DesignTokens.scaledDimension(10) + 3) : 0
+            return NSSize(width: max(30, ceil(textW) + extraIconW + 10), height: h)
+        }
+    }
+
+    public override func isAccessibilityElement() -> Bool {
+        !isHidden && !text.isEmpty
+    }
+
+    public override func accessibilityRole() -> NSAccessibility.Role? {
+        .staticText
+    }
+
+    public override func accessibilityLabel() -> String? {
+        if let customAccessibilityLabel, !customAccessibilityLabel.isEmpty {
+            return customAccessibilityLabel
+        }
+        if let explicit = super.accessibilityLabel(), !explicit.isEmpty {
+            return explicit
+        }
+        return text
+    }
+
+    public override func accessibilityValue() -> Any? {
+        text
     }
 
     public func applyTheme() {
@@ -5333,30 +5514,49 @@ public final class GotooStatusBadge: NSView, TextScaleResponsive {
     public override func draw(_ dirtyRect: NSRect) {
         guard !text.isEmpty else { return }
         let theme = AppState.shared.resolvedTheme
-        let rect = bounds.insetBy(dx: 0.5, dy: 0.5)
-        let path = NSBezierPath(roundedRect: rect, xRadius: DesignTokens.radiusControl, yRadius: DesignTokens.radiusControl)
-        let rawBg = tint.scalingAlpha(by: theme.isDark ? 0.24 : 0.14)
-        let badgeBg = opaqueSurface ? rawBg.composited(over: theme.surfaceRaised) : rawBg
-        badgeBg.setFill()
+        let colors = resolvedColors(for: theme)
+        let radius = cornerRadiusOverride ?? DesignTokens.radiusControl
+        let inset = colors.border != nil && colors.borderWidth > 0 ? max(0.5, colors.borderWidth / 2) : 0
+        let rect = bounds.insetBy(dx: inset, dy: inset)
+        let path = NSBezierPath(roundedRect: rect, xRadius: radius, yRadius: radius)
+        colors.background.setFill()
         path.fill()
-        tint.scalingAlpha(by: theme.isDark ? 0.38 : 0.24).setStroke()
-        path.lineWidth = 0.6
-        path.stroke()
+        if let border = colors.border, colors.borderWidth > 0 {
+            border.setStroke()
+            path.lineWidth = colors.borderWidth
+            path.stroke()
+        }
 
-        let effectiveSurface = opaqueSurface ? badgeBg : badgeBg.composited(over: theme.canvasBackground)
-        let fg = tint.blendedToEnsureContrast(over: effectiveSurface, minimumRatio: 4.5, target: theme.inkPrimary)
         let attrs: [NSAttributedString.Key: Any] = [
-            .font: DesignTokens.fontMicro(10),
-            .foregroundColor: fg,
+            .font: resolvedFont(),
+            .foregroundColor: colors.foreground,
         ]
-        GotooTextMetrics.drawOpticallyCenteredText(
-            text,
-            attributes: attrs,
-            in: bounds,
-            alignment: .center,
-            isFlipped: false,
-            backingScale: max(1.0, window?.backingScaleFactor ?? 2.0)
-        )
+        let scale = max(1.0, window?.backingScaleFactor ?? 2.0)
+        if let symbolName {
+            GotooTextMetrics.drawOpticallyCenteredIconAndText(
+                symbolName: symbolName,
+                symbolPointSize: resolvedSymbolPointSize(),
+                symbolWeight: .medium,
+                title: text,
+                attributes: attrs,
+                tint: colors.foreground,
+                in: bounds,
+                horizontalInset: badgeStyle == .compact ? 8 : 6,
+                spacing: badgeStyle == .compact ? 4 : 3,
+                accessibilityDescription: nil,
+                isFlipped: false,
+                backingScale: scale
+            )
+        } else {
+            GotooTextMetrics.drawOpticallyCenteredText(
+                text,
+                attributes: attrs,
+                in: bounds,
+                alignment: .center,
+                isFlipped: false,
+                backingScale: scale
+            )
+        }
     }
 }
 
@@ -6670,6 +6870,7 @@ public final class GotooAccessibilityProxyElement: NSAccessibilityElement {
     public var enabledProvider: () -> Bool
     public var selectedProvider: (() -> Bool)?
     public var pressHandler: (() -> Bool)?
+    public var customActionsProvider: (() -> [NSAccessibilityCustomAction])?
 
     public init(
         hostView: NSView,
@@ -6681,7 +6882,8 @@ public final class GotooAccessibilityProxyElement: NSAccessibilityElement {
         value: (() -> Any?)? = nil,
         isEnabled: @escaping () -> Bool = { true },
         isSelected: (() -> Bool)? = nil,
-        onPress: (() -> Bool)? = nil
+        onPress: (() -> Bool)? = nil,
+        customActions: (() -> [NSAccessibilityCustomAction])? = nil
     ) {
         self.hostView = hostView
         self.roleValue = role
@@ -6693,6 +6895,7 @@ public final class GotooAccessibilityProxyElement: NSAccessibilityElement {
         self.enabledProvider = isEnabled
         self.selectedProvider = isSelected
         self.pressHandler = onPress
+        self.customActionsProvider = customActions
         super.init()
         setAccessibilityParent(hostView)
     }
@@ -6715,6 +6918,10 @@ public final class GotooAccessibilityProxyElement: NSAccessibilityElement {
     public override func accessibilityPerformPress() -> Bool {
         guard enabledProvider(), let pressHandler else { return false }
         return pressHandler()
+    }
+
+    public override func accessibilityCustomActions() -> [NSAccessibilityCustomAction]? {
+        customActionsProvider?()
     }
 }
 

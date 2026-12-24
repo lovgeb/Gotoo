@@ -736,3 +736,363 @@ struct BatchRenamePipelineAndRemoteTests {
         }
     }
 }
+
+@Suite("BatchRename Pipeline Accessibility Tests", .serialized)
+struct BatchRenamePipelineAccessibilityTests {
+
+    @MainActor
+    private final class RecordedAnnouncement {
+        let message: String
+        let priority: NSAccessibilityPriorityLevel
+
+        init(message: String, priority: NSAccessibilityPriorityLevel) {
+            self.message = message
+            self.priority = priority
+        }
+    }
+
+    @MainActor
+    private final class MockAnnouncementPoster: AccessibilityAnnouncementPosting {
+        var posted: [RecordedAnnouncement] = []
+
+        func postAnnouncement(
+            _ message: String,
+            priority: NSAccessibilityPriorityLevel,
+            element: Any?
+        ) {
+            posted.append(RecordedAnnouncement(message: message, priority: priority))
+        }
+    }
+
+    private func makeTempDir() throws -> URL {
+        let dir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("gotoo-batch-rename-a11y-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        return dir
+    }
+
+    @MainActor
+    private func makeKeyEvent(
+        keyCode: UInt16,
+        characters: String = "",
+        modifiers: NSEvent.ModifierFlags = []
+    ) throws -> NSEvent {
+        try #require(
+            NSEvent.keyEvent(
+                with: .keyDown,
+                location: .zero,
+                modifierFlags: modifiers,
+                timestamp: 0,
+                windowNumber: 0,
+                context: nil,
+                characters: characters,
+                charactersIgnoringModifiers: characters,
+                isARepeat: false,
+                keyCode: keyCode
+            )
+        )
+    }
+
+    @MainActor
+    private func makeEntries(in dir: URL, names: [String] = ["IMG_001.JPG", "IMG_002.JPG"]) throws -> [FileEntry] {
+        try names.map { name in
+            let url = dir.appendingPathComponent(name)
+            try Data("x".utf8).write(to: url)
+            return FileService.makeEntry(for: url)
+        }
+    }
+
+    @MainActor
+    @Test("BatchRenameStepRowView supports keyboard selection, arrow navigation, key-view loop order, and hairline unfocused border")
+    func keyboardSelectionArrowNavigationAndKeyViewLoopOrder() throws {
+        GotooKeyboardNavigation.fullKeyboardAccessOverrideForTesting = false
+        defer { GotooKeyboardNavigation.fullKeyboardAccessOverrideForTesting = nil }
+
+        let dir = try makeTempDir()
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let entries = try makeEntries(in: dir)
+
+        let poster = MockAnnouncementPoster()
+        let service = AccessibilityAnnouncementService(poster: poster, deduplicationWindow: 0)
+        let wc = BatchRenameWindowController(entries: entries)
+        wc.announcementService = service
+        defer { wc.close() }
+
+        var secondRule = BatchRenameRule()
+        secondRule.mode = .caseChange
+        wc.addStepForTesting(secondRule)
+
+        let window = try #require(wc.window)
+        let content = try #require(window.contentView)
+        content.layoutSubtreeIfNeeded()
+
+        let step0 = try #require(wc.stepRowControlsForTesting(at: 0))
+        let step1 = try #require(wc.stepRowControlsForTesting(at: 1))
+
+        #expect(step0.row.requiresFullKeyboardAccess == false)
+        #expect(step1.row.requiresFullKeyboardAccess == false)
+        #expect(step0.row.canBecomeKeyView)
+        #expect(step1.row.canBecomeKeyView)
+
+        let loopViews = GotooKeyViewLoop.focusableViews(in: content)
+        let idxRow0 = try #require(loopViews.firstIndex(where: { $0 === step0.row }))
+        let idxRow1 = try #require(loopViews.firstIndex(where: { $0 === step1.row }))
+        #expect(idxRow0 < idxRow1)
+
+        if !AppState.shared.resolvedTheme.isIncreasedContrast {
+            #expect(step0.row.layer?.borderWidth == DesignTokens.strokeHairline)
+        }
+
+        #expect(window.makeFirstResponder(step0.row))
+        step0.row.keyDown(with: try makeKeyEvent(keyCode: 125))
+        #expect(window.firstResponder === step1.row)
+
+        step1.row.keyDown(with: try makeKeyEvent(keyCode: 126))
+        #expect(window.firstResponder === step0.row)
+
+        poster.posted.removeAll()
+        step0.row.keyDown(with: try makeKeyEvent(keyCode: 49, characters: " "))
+        #expect(wc.selectedStepIndexForTesting == 0)
+        #expect(poster.posted.count == 1)
+        #expect(poster.posted[0].priority == .medium)
+
+        step0.row.keyDown(with: try makeKeyEvent(keyCode: 125))
+        #expect(window.firstResponder === step1.row)
+        poster.posted.removeAll()
+        step1.row.keyDown(with: try makeKeyEvent(keyCode: 36, characters: "\r"))
+        #expect(wc.selectedStepIndexForTesting == 1)
+        #expect(poster.posted.count == 1)
+        #expect(poster.posted[0].priority == .medium)
+    }
+
+    @MainActor
+    @Test("Pipeline add, reorder, and remove restore focus with boundary fallback and post announcements")
+    func focusRestorationAndAnnouncementsAcrossStepMutations() throws {
+        GotooKeyboardNavigation.fullKeyboardAccessOverrideForTesting = true
+        defer { GotooKeyboardNavigation.fullKeyboardAccessOverrideForTesting = nil }
+
+        let dir = try makeTempDir()
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let entries = try makeEntries(in: dir)
+
+        let poster = MockAnnouncementPoster()
+        let service = AccessibilityAnnouncementService(poster: poster, deduplicationWindow: 0)
+        let wc = BatchRenameWindowController(entries: entries)
+        wc.announcementService = service
+        defer { wc.close() }
+
+        let window = try #require(wc.window)
+
+        // 1. Add step while focused on step 0 row -> focus restored to step 0 row, add announced
+        let initialStep0 = try #require(wc.stepRowControlsForTesting(at: 0))
+        #expect(window.makeFirstResponder(initialStep0.row))
+        poster.posted.removeAll()
+        wc.triggerAddRuleStepForTesting()
+        #expect(wc.currentStepsForTesting.count == 2)
+        let afterAddStep0 = try #require(wc.stepRowControlsForTesting(at: 0))
+        #expect(window.firstResponder === afterAddStep0.row)
+        #expect(poster.posted.count == 1)
+        #expect(poster.posted[0].priority == .medium)
+
+        // 2. Move step 1 up to index 0 while focused on upBtn -> upBtn disables at index 0, focus falls back to row 0
+        let beforeMoveStep1 = try #require(wc.stepRowControlsForTesting(at: 1))
+        #expect(beforeMoveStep1.upBtn.isEnabled)
+        #expect(window.makeFirstResponder(beforeMoveStep1.upBtn))
+        poster.posted.removeAll()
+        wc.moveStepForTesting(from: 1, to: 0)
+        let afterMoveStep0 = try #require(wc.stepRowControlsForTesting(at: 0))
+        #expect(!afterMoveStep0.upBtn.isEnabled)
+        #expect(window.firstResponder === afterMoveStep0.row)
+        #expect(poster.posted.count == 1)
+        #expect(poster.posted[0].priority == .medium)
+
+        // 3. Remove step 0 down to single remaining step while focused on removeBtn -> removeBtn disables, focus falls back to remaining row
+        #expect(afterMoveStep0.removeBtn.isEnabled)
+        #expect(window.makeFirstResponder(afterMoveStep0.removeBtn))
+        poster.posted.removeAll()
+        wc.removeStepForTesting(at: 0)
+        #expect(wc.currentStepsForTesting.count == 1)
+        let remainingStep0 = try #require(wc.stepRowControlsForTesting(at: 0))
+        #expect(!remainingStep0.removeBtn.isEnabled)
+        #expect(window.firstResponder === remainingStep0.row)
+        #expect(poster.posted.count == 1)
+        #expect(poster.posted[0].priority == .medium)
+    }
+
+    @MainActor
+    @Test("Step rows expose VoiceOver container semantics, contextual button labels, and AI template label association")
+    func voiceOverContainerSemanticsContextualLabelsAndAIHintAssociation() throws {
+        let dir = try makeTempDir()
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let entries = try makeEntries(in: dir)
+
+        let wc = BatchRenameWindowController(entries: entries)
+        defer { wc.close() }
+
+        var secondRule = BatchRenameRule()
+        secondRule.mode = .caseChange
+        wc.addStepForTesting(secondRule)
+
+        let step0 = try #require(wc.stepRowControlsForTesting(at: 0))
+        let step1 = try #require(wc.stepRowControlsForTesting(at: 1))
+
+        #expect(step0.row.isAccessibilityElement() == false)
+        #expect(step0.row.accessibilityRole() == .row)
+        #expect(step0.row.isAccessibilitySelected() == false)
+        #expect(step1.row.isAccessibilitySelected() == true)
+
+        let row0Label = try #require(step0.row.accessibilityLabel())
+        let row1Label = try #require(step1.row.accessibilityLabel())
+        #expect(row0Label.contains("1"))
+        #expect(row0Label.contains(BatchRenameRule.Mode.addReplace.localizedTitle))
+        #expect(row1Label.contains("2"))
+        #expect(row1Label.contains(BatchRenameRule.Mode.caseChange.localizedTitle))
+
+        let row0Children = try #require(step0.row.accessibilityChildren())
+        #expect(row0Children.count == 4)
+
+        for control: NSView in [step0.enableCheck, step0.upBtn, step0.downBtn, step0.removeBtn] {
+            let label = try #require(control.accessibilityLabel())
+            #expect(label.contains("1"))
+            #expect(label.contains(BatchRenameRule.Mode.addReplace.localizedTitle))
+        }
+        for control: NSView in [step1.enableCheck, step1.upBtn, step1.downBtn, step1.removeBtn] {
+            let label = try #require(control.accessibilityLabel())
+            #expect(label.contains("2"))
+            #expect(label.contains(BatchRenameRule.Mode.caseChange.localizedTitle))
+        }
+
+        #expect(step0.row.accessibilityPerformPress())
+        #expect(wc.selectedStepIndexForTesting == 0)
+        #expect(step0.row.isAccessibilitySelected() == true)
+
+        wc.selectModeForTesting(.template)
+        #expect((wc.templateFieldForTesting.accessibilityTitleUIElement() as? NSObject) === wc.templateLabelForTesting)
+
+        wc.selectModeForTesting(.aiSemantic)
+        #expect((wc.templateFieldForTesting.accessibilityTitleUIElement() as? NSObject) === wc.aiHintLabelForTesting)
+    }
+
+    @MainActor
+    @Test("Checkboxes and step action buttons enforce 24pt minimum pointer targets and 4pt gaps at 1.0x text scale")
+    func minimumPointerTargetSizesAndStepRowSpacingAtDefaultScale() throws {
+        let prevScale = DesignTokens.activeTextScale
+        defer { DesignTokens.configureTextScale(prevScale) }
+        DesignTokens.configureTextScale(1.0)
+
+        let dir = try makeTempDir()
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let entries = try makeEntries(in: dir)
+
+        let wc = BatchRenameWindowController(entries: entries)
+        defer { wc.close() }
+
+        var secondRule = BatchRenameRule()
+        secondRule.mode = .range
+        wc.addStepForTesting(secondRule)
+        wc.applyTextScale()
+        wc.window?.contentView?.layoutSubtreeIfNeeded()
+
+        for check in wc.formCheckboxesForTesting {
+            #expect(check.frame.height >= DesignTokens.minPointerTarget)
+            #expect(check.frame.width >= DesignTokens.minPointerTarget)
+        }
+
+        for index in 0..<wc.currentStepsForTesting.count {
+            let step = try #require(wc.stepRowControlsForTesting(at: index))
+            step.row.layoutSubtreeIfNeeded()
+            #expect(step.row.frame.height >= 32)
+            #expect(step.enableCheck.frame.width >= DesignTokens.minPointerTarget)
+            #expect(step.enableCheck.frame.height >= DesignTokens.minPointerTarget)
+            for btn in [step.upBtn, step.downBtn, step.removeBtn] {
+                #expect(btn.frame.width >= DesignTokens.minPointerTarget)
+                #expect(btn.frame.height >= DesignTokens.minPointerTarget)
+            }
+            #expect(step.downBtn.frame.minX - step.upBtn.frame.maxX >= 4)
+            #expect(step.removeBtn.frame.minX - step.downBtn.frame.maxX >= 4)
+        }
+    }
+
+    @MainActor
+    @Test("Preview cells expose non-color warning icons, text prefixes, and accessibility labels for validation errors")
+    func previewCellsShowNonColorErrorIndicatorsAndAccessibilityLabels() throws {
+        let dir = try makeTempDir()
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let entries = try makeEntries(in: dir, names: ["alpha.txt", "beta.txt"])
+
+        // Invalid name error
+        let invalidWC = BatchRenameWindowController(entries: entries)
+        defer { invalidWC.close() }
+        invalidWC.setFindReplaceForTesting(find: "alpha", replace: "bad/name")
+        let invalidTable = invalidWC.previewTableForTesting
+        let newCol = try #require(invalidTable.tableColumns.first(where: { $0.identifier.rawValue == "new" }))
+        let invalidCell = try #require(invalidWC.tableView(invalidTable, viewFor: newCol, row: 0) as? NSTableCellView)
+        let invalidIcon = try #require(invalidCell.subviews.first(where: { $0 is GotooCenteredSymbolView }))
+        #expect(!invalidIcon.isHidden)
+        let invalidText = try #require(invalidCell.textField?.stringValue)
+        let invalidPrefix = GotooL10n.text("batchRename.preview.error.invalid", defaultValue: "Invalid")
+        #expect(invalidText.contains(invalidPrefix))
+        #expect(invalidCell.accessibilityLabel()?.contains(invalidPrefix) == true)
+
+        // Duplicate name error
+        let dupWC = BatchRenameWindowController(entries: entries)
+        defer { dupWC.close() }
+        dupWC.setFindReplaceForTesting(find: "alpha", replace: "beta")
+        let dupTable = dupWC.previewTableForTesting
+        let dupNewCol = try #require(dupTable.tableColumns.first(where: { $0.identifier.rawValue == "new" }))
+        let dupCell = try #require(dupWC.tableView(dupTable, viewFor: dupNewCol, row: 0) as? NSTableCellView)
+        let dupIcon = try #require(dupCell.subviews.first(where: { $0 is GotooCenteredSymbolView }))
+        #expect(!dupIcon.isHidden)
+        let dupPrefix = GotooL10n.text("batchRename.preview.error.duplicate", defaultValue: "Duplicate")
+        #expect(dupCell.textField?.stringValue.contains(dupPrefix) == true)
+        #expect(dupCell.accessibilityLabel()?.contains(dupPrefix) == true)
+
+        // Collision error with existing sibling
+        let cloudAccount = CloudDriveAccount(provider: .cloud123, displayName: "123 Pan")
+        let cloudService = CloudDriveService()
+        let collisionWC = BatchRenameWindowController(
+            entries: [entries[0]],
+            context: .cloud(account: cloudAccount, existingNames: ["existing.txt"], service: cloudService)
+        )
+        defer { collisionWC.close() }
+        collisionWC.setFindReplaceForTesting(find: "alpha", replace: "existing")
+        let colTable = collisionWC.previewTableForTesting
+        let colNewCol = try #require(colTable.tableColumns.first(where: { $0.identifier.rawValue == "new" }))
+        let colCell = try #require(collisionWC.tableView(colTable, viewFor: colNewCol, row: 0) as? NSTableCellView)
+        let colIcon = try #require(colCell.subviews.first(where: { $0 is GotooCenteredSymbolView }))
+        #expect(!colIcon.isHidden)
+        let colPrefix = GotooL10n.text("batchRename.preview.error.collision", defaultValue: "Conflict")
+        #expect(colCell.textField?.stringValue.contains(colPrefix) == true)
+        #expect(colCell.accessibilityLabel()?.contains(colPrefix) == true)
+    }
+
+    @MainActor
+    @Test("Dynamic horizontal layout prevents label clipping at 200% text scale while keeping fields bounded")
+    func labelsDoNotClipAt200PercentTextScale() throws {
+        let prevScale = DesignTokens.activeTextScale
+        defer { DesignTokens.configureTextScale(prevScale) }
+        DesignTokens.configureTextScale(2.0)
+
+        let dir = try makeTempDir()
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let entries = try makeEntries(in: dir)
+
+        let wc = BatchRenameWindowController(entries: entries)
+        defer { wc.close() }
+        wc.window?.setContentSize(NSSize(width: 660, height: 530))
+        wc.applyTextScale()
+
+        for mode in BatchRenameRule.Mode.allCases {
+            wc.selectModeForTesting(mode)
+            wc.window?.contentView?.layoutSubtreeIfNeeded()
+            for label in wc.formLabelsForTesting {
+                guard !label.isHidden, !(label.superview?.isHidden ?? false) else { continue }
+                #expect(label.frame.width >= ceil(label.intrinsicContentSize.width))
+                #expect(label.frame.height >= ceil(label.intrinsicContentSize.height))
+            }
+            if mode == .template || mode == .aiSemantic {
+                #expect(wc.templateFieldForTesting.frame.width >= 140)
+            }
+        }
+    }
+}
