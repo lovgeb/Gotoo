@@ -1069,6 +1069,11 @@ public enum SettingsStore {
         }
     }
 
+    private static func isBuiltInSafeDiffToolPreset(_ rawValue: String) -> Bool {
+        guard let preset = DiffToolPreset(rawValue: rawValue) else { return false }
+        return preset != .custom
+    }
+
     public static func sanitizeImportedSettings(_ settings: UserSettings) -> UserSettings {
         var sanitized = settings
         sanitized.maxConcurrentTasks = max(1, min(6, sanitized.maxConcurrentTasks))
@@ -1086,7 +1091,13 @@ public enum SettingsStore {
         sanitized.customTailscaleCLIPath = ""
         sanitized.customTerminalApp = UserSettings.defaultCustomTerminalApp
         sanitized.customEditorApp = ""
+        let trimmedDiffPreset = sanitized.diffToolPreset.trimmingCharacters(in: .whitespacesAndNewlines)
+        sanitized.diffToolPreset = Self.isBuiltInSafeDiffToolPreset(trimmedDiffPreset) ? trimmedDiffPreset : ""
+        sanitized.customDiffToolCommand = ""
         sanitized.pluginSystem.localDevPluginPaths = []
+        sanitized.pluginSystem.approvedPermissionsByPluginID = [:]
+        sanitized.pluginSystem.developerModeEnabled = false
+        sanitized.pluginSystem.enableWebViewInspector = false
         for idx in sanitized.savedServers.indices {
             sanitized.savedServers[idx].allowInsecureTLS = false
         }
@@ -1105,8 +1116,52 @@ public enum SettingsStore {
         if !settings.customEditorApp.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
             stripped.append("自定义外部编辑器")
         }
+        let diffPreset = settings.diffToolPreset.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !diffPreset.isEmpty && !Self.isBuiltInSafeDiffToolPreset(diffPreset) {
+            stripped.append(
+                GotooL10n.text(
+                    "settings.import.stripped.diffToolPreset",
+                    defaultValue: "Custom or unrecognized diff tool preset"
+                )
+            )
+        }
+        if !settings.customDiffToolCommand.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            stripped.append(
+                GotooL10n.text(
+                    "settings.import.stripped.customDiffToolCommand",
+                    defaultValue: "Custom diff tool command"
+                )
+            )
+        }
         if !settings.pluginSystem.localDevPluginPaths.isEmpty {
             stripped.append("本地开发插件路径（\(settings.pluginSystem.localDevPluginPaths.count) 项）")
+        }
+        if !settings.pluginSystem.approvedPermissionsByPluginID.isEmpty {
+            stripped.append(
+                String(
+                    format: GotooL10n.text(
+                        "settings.import.stripped.pluginApprovedPermissions",
+                        defaultValue: "Pre-approved plugin permissions (%d)"
+                    ),
+                    settings.pluginSystem.approvedPermissionsByPluginID.count
+                )
+            )
+        }
+        if settings.pluginSystem.developerModeEnabled {
+            stripped.append(
+                GotooL10n.text(
+                    "settings.import.stripped.pluginDeveloperMode",
+                    defaultValue: "Plugin developer mode"
+                )
+            )
+        }
+        if settings.pluginSystem.enableWebViewInspector {
+            stripped.append(
+                GotooL10n.text(
+                    "settings.import.stripped.pluginWebViewInspector",
+                    defaultValue: "Plugin WebView inspector"
+                )
+            )
         }
         let insecureTLSCount = settings.savedServers.filter(\.allowInsecureTLS).count
         if insecureTLSCount > 0 {
@@ -1132,6 +1187,30 @@ public enum SettingsStore {
         let termCmd = settings.customTerminalCommand.trimmingCharacters(in: .whitespacesAndNewlines)
         if !termCmd.isEmpty {
             warnings.append("自定义终端命令：\(termCmd)")
+        }
+        let diffPreset = settings.diffToolPreset.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !diffPreset.isEmpty && !Self.isBuiltInSafeDiffToolPreset(diffPreset) {
+            warnings.append(
+                String(
+                    format: GotooL10n.text(
+                        "settings.import.sensitive.diffToolPreset",
+                        defaultValue: "Custom or unrecognized diff tool preset: %@"
+                    ),
+                    diffPreset
+                )
+            )
+        }
+        let diffCmd = settings.customDiffToolCommand.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !diffCmd.isEmpty {
+            warnings.append(
+                String(
+                    format: GotooL10n.text(
+                        "settings.import.sensitive.customDiffToolCommand",
+                        defaultValue: "Custom diff tool command: %@"
+                    ),
+                    diffCmd
+                )
+            )
         }
         let shell = settings.embeddedTerminalShell.trimmingCharacters(in: .whitespacesAndNewlines)
         if !shell.isEmpty {
@@ -1193,6 +1272,47 @@ public enum SettingsStore {
         let pluginRegistry = settings.pluginSystem.registryURL.trimmingCharacters(in: .whitespacesAndNewlines)
         if !pluginRegistry.isEmpty && pluginRegistry != PluginSystemSettings.defaultRegistryURL {
             warnings.append("自定义插件仓库地址：\(pluginRegistry)")
+        }
+        if !settings.pluginSystem.approvedPermissionsByPluginID.isEmpty {
+            let pluginIDs = settings.pluginSystem.approvedPermissionsByPluginID.keys.sorted()
+            let preview = pluginIDs.prefix(3).joined(separator: ", ")
+            let suffix =
+                pluginIDs.count > 3
+                ? String(
+                    format: GotooL10n.text(
+                        "settings.import.sensitive.moreCountSuffix",
+                        defaultValue: " (+%d more)"
+                    ),
+                    pluginIDs.count - 3
+                )
+                : ""
+            warnings.append(
+                String(
+                    format: GotooL10n.text(
+                        "settings.import.sensitive.pluginApprovedPermissions",
+                        defaultValue: "Pre-approved plugin permissions (%d): %@%@"
+                    ),
+                    pluginIDs.count,
+                    preview,
+                    suffix
+                )
+            )
+        }
+        if settings.pluginSystem.developerModeEnabled {
+            warnings.append(
+                GotooL10n.text(
+                    "settings.import.sensitive.pluginDeveloperMode",
+                    defaultValue: "Plugin developer mode enabled"
+                )
+            )
+        }
+        if settings.pluginSystem.enableWebViewInspector {
+            warnings.append(
+                GotooL10n.text(
+                    "settings.import.sensitive.pluginWebViewInspector",
+                    defaultValue: "Plugin WebView inspector enabled"
+                )
+            )
         }
         return warnings
     }

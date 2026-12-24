@@ -9317,7 +9317,26 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
                 if !taskItem.pauseGate.waitIfPaused() || taskItem.isCancelled || Task.isCancelled {
                     return .failure(FileOpError(message: GotooL10n.text("paste.error.taskCancelled", defaultValue: "Task cancelled")))
                 }
-                let stagedURL = FileService.uniqueTarget(stagingDir, stagedFilename(item))
+                guard
+                    let stagedURL = MainWindowController.stagedTransferTargetURL(
+                        in: stagingDir,
+                        rawFilename: stagedFilename(item)
+                    )
+                else {
+                    let name = itemName(item)
+                    let message = GotooL10n.text("paste.error.stagedTransferFailed", defaultValue: "Staged transfer failed")
+                    failures.append("\(name): \(message)")
+                    if configuration.trackStagedErrorEntries {
+                        errorEntries.append(
+                            TaskQueue.TaskErrorEntry(
+                                itemName: name,
+                                sourcePath: sourcePath?(item) ?? "",
+                                message: message
+                            )
+                        )
+                    }
+                    continue
+                }
                 let downProgress: @Sendable (Double, Int64, Int64) -> Void
                 let upProgress: @Sendable (Double, Int64, Int64) -> Void
                 switch configuration.progressMode {
@@ -18559,17 +18578,22 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
         }
     }
 
-    private func sanitizedLocalDownloadFilename(_ raw: String) -> String {
-        let replaced =
-            raw
-            .replacingOccurrences(of: "/", with: "_")
-            .replacingOccurrences(of: "\\", with: "_")
-            .replacingOccurrences(of: "\0", with: "")
-            .trimmingCharacters(in: .whitespacesAndNewlines)
-        if replaced.isEmpty || replaced == "." || replaced == ".." {
-            return "untitled"
+    nonisolated internal static func stagedTransferTargetURL(
+        in stagingDir: URL,
+        rawFilename: String,
+        fm: FileManager = .default
+    ) -> URL? {
+        let safeName = FileService.sanitizedSinglePathComponent(rawFilename)
+        let resolvedDir = FileService.canonicalizedPathPreservingMissingTail(stagingDir, fm: fm)
+        let stagedURL = FileService.uniqueTarget(resolvedDir, safeName, fm)
+        guard FileService.isStrictlyContained(stagedURL, in: resolvedDir) else {
+            return nil
         }
-        return replaced
+        return stagedURL
+    }
+
+    private func sanitizedLocalDownloadFilename(_ raw: String) -> String {
+        FileService.sanitizedSinglePathComponent(raw)
     }
 
     private func downloadCloudEntriesToLocal(
