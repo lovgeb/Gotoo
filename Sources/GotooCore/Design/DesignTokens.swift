@@ -1075,6 +1075,7 @@ public struct ResolvedTheme: Sendable {
 
     public let sliderTrack: NSColor
     public let sliderTrackDisabled: NSColor
+    public let progressTrack: NSColor
     public let sliderKnobFill: NSColor
     public let sliderKnobFillDisabled: NSColor
     public let sliderKnobStroke: NSColor
@@ -1156,6 +1157,7 @@ public struct ResolvedTheme: Sendable {
         controlBorderDisabled: NSColor? = nil,
         sliderTrack: NSColor? = nil,
         sliderTrackDisabled: NSColor? = nil,
+        progressTrack: NSColor? = nil,
         sliderKnobFill: NSColor? = nil,
         sliderKnobFillDisabled: NSColor? = nil,
         sliderKnobStroke: NSColor? = nil,
@@ -1176,6 +1178,12 @@ public struct ResolvedTheme: Sendable {
         let resolvedControlBorderDisabled = controlBorderDisabled ?? (isDark ? hairline.scalingAlpha(by: 0.65) : inkPrimary.withAlphaComponent(0.08))
         let resolvedSliderTrack = sliderTrack ?? inkPrimary.withAlphaComponent(isDark ? 0.22 : 0.16)
         let resolvedSliderTrackDisabled = sliderTrackDisabled ?? inkPrimary.withAlphaComponent(isDark ? 0.18 : 0.12)
+        let baseProgressTrack = progressTrack ?? controlBg.composited(over: surfaceRaised)
+        let resolvedProgressTrack = baseProgressTrack.blendedToEnsureContrast(
+            over: surfaceRaised,
+            minimumRatio: 3.0,
+            target: inkPrimary.composited(over: surfaceRaised)
+        )
         let resolvedSliderKnobFill = sliderKnobFill ?? (isDark ? inkPrimary : resolvedInputBg)
         let resolvedSliderKnobFillDisabled = sliderKnobFillDisabled ?? (isDark ? surfaceRaised : surfaceBackground)
         let resolvedSliderKnobStroke = sliderKnobStroke ?? inkPrimary.withAlphaComponent(isDark ? 0.35 : 0.24)
@@ -1221,6 +1229,7 @@ public struct ResolvedTheme: Sendable {
         self.controlBorderDisabled = resolvedControlBorderDisabled
         self.sliderTrack = resolvedSliderTrack
         self.sliderTrackDisabled = resolvedSliderTrackDisabled
+        self.progressTrack = resolvedProgressTrack
         self.sliderKnobFill = resolvedSliderKnobFill
         self.sliderKnobFillDisabled = resolvedSliderKnobFillDisabled
         self.sliderKnobStroke = resolvedSliderKnobStroke
@@ -1750,6 +1759,7 @@ public struct ResolvedTheme: Sendable {
                 controlBorderDisabled: controlBorderDisabled,
                 sliderTrack: sliderTrack,
                 sliderTrackDisabled: sliderTrackDisabled,
+                progressTrack: progressTrack,
                 sliderKnobFill: sliderKnobFill,
                 sliderKnobFillDisabled: sliderKnobFillDisabled,
                 sliderKnobStroke: sliderKnobStroke,
@@ -1768,6 +1778,26 @@ public struct ResolvedTheme: Sendable {
         let sharpSecondary = inkSecondary.blended(withFraction: 0.45, of: inkPrimary) ?? inkPrimary
         let sharpTertiary = inkTertiary.blended(withFraction: 0.50, of: inkPrimary) ?? inkPrimary
         let sharpSection = sidebarSectionTitle.blended(withFraction: 0.45, of: inkPrimary) ?? inkPrimary
+        let extremeTarget = isDark ? NSColor(srgbRed: 1, green: 1, blue: 1, alpha: 1) : NSColor(srgbRed: 0, green: 0, blue: 0, alpha: 1)
+        func sharpenSemantic(_ color: NSColor) -> NSColor {
+            let primaryBlended = color.blendedToEnsureContrast(
+                over: canvasBackground,
+                minimumRatio: 7.0,
+                target: inkPrimary
+            )
+            if primaryBlended.wcagContrastRatio(over: canvasBackground) >= 7.0 {
+                return primaryBlended
+            }
+            return primaryBlended.blendedToEnsureContrast(
+                over: canvasBackground,
+                minimumRatio: 7.0,
+                target: extremeTarget
+            )
+        }
+        let sharpAccent = sharpenSemantic(accent)
+        let sharpDanger = sharpenSemantic(danger)
+        let sharpSuccess = sharpenSemantic(success)
+        let sharpWarning = sharpenSemantic(warning)
         let borderWhite: CGFloat = isDark ? 1 : 0
         return ResolvedTheme(
             preset: preset,
@@ -1798,7 +1828,7 @@ public struct ResolvedTheme: Sendable {
             inkSecondary: sharpSecondary,
             inkTertiary: sharpTertiary,
             sidebarSectionTitle: sharpSection,
-            accent: accent,
+            accent: sharpAccent,
             accentSoft: accentSoft,
             accentForeground: accentForeground,
             controlBg: controlBg,
@@ -1809,6 +1839,7 @@ public struct ResolvedTheme: Sendable {
             controlBorderDisabled: NSColor(white: borderWhite, alpha: 0.28),
             sliderTrack: sliderTrack,
             sliderTrackDisabled: sliderTrackDisabled,
+            progressTrack: progressTrack,
             sliderKnobFill: sliderKnobFill,
             sliderKnobFillDisabled: sliderKnobFillDisabled,
             sliderKnobStroke: NSColor(white: borderWhite, alpha: 0.48),
@@ -1817,12 +1848,133 @@ public struct ResolvedTheme: Sendable {
             rowSelected: rowSelected,
             rowSelectedUnfocused: rowSelectedUnfocused,
             sidebarSelected: sidebarSelected,
-            danger: danger,
+            danger: sharpDanger,
             dangerForeground: dangerForeground,
-            success: success,
-            warning: warning,
+            success: sharpSuccess,
+            warning: sharpWarning,
             searchHit: searchHit
         )
+    }
+
+    public func surfaceColor(for surface: SemanticChipSurface) -> NSColor {
+        switch surface {
+        case .surfaceRaised:
+            return surfaceRaised
+        case .canvasBackground:
+            return canvasBackground
+        case .surfaceBackground:
+            return surfaceBackground
+        case .windowBackground:
+            return windowBackground
+        }
+    }
+
+    public func chipColors(
+        for tone: SemanticChipTone,
+        on surface: SemanticChipSurface = .surfaceRaised,
+        showsDefaultHairline: Bool = false
+    ) -> SemanticChipColors {
+        chipColors(for: tone, over: surfaceColor(for: surface), showsDefaultHairline: showsDefaultHairline)
+    }
+
+    public func chipColors(
+        for tone: SemanticChipTone,
+        over surface: NSColor,
+        showsDefaultHairline: Bool = false
+    ) -> SemanticChipColors {
+        let background: NSColor
+        let rawForeground: NSColor
+        switch tone {
+        case .neutral:
+            background = controlBg
+            rawForeground = inkPrimary
+        case .neutralSecondary:
+            background = controlBg
+            rawForeground = inkSecondary
+        case .accent:
+            background = accentSoft
+            rawForeground = accent
+        case .success:
+            background = success.withAlphaComponent(isDark ? 0.18 : 0.12)
+            rawForeground = success
+        case .warning:
+            background = warning.withAlphaComponent(isDark ? 0.18 : 0.12)
+            rawForeground = warning
+        case .danger:
+            background = danger.withAlphaComponent(isDark ? 0.16 : 0.10)
+            rawForeground = danger
+        }
+
+        let effectiveSurface = background.composited(over: surface)
+        let minimumRatio: Double = isIncreasedContrast ? 7.0 : 4.5
+        var foreground = rawForeground.blendedToEnsureContrast(
+            over: effectiveSurface,
+            minimumRatio: minimumRatio,
+            target: inkPrimary
+        )
+        if foreground.wcagContrastRatio(over: effectiveSurface) < minimumRatio {
+            let extremeTarget = isDark ? NSColor(srgbRed: 1, green: 1, blue: 1, alpha: 1) : NSColor(srgbRed: 0, green: 0, blue: 0, alpha: 1)
+            foreground = foreground.blendedToEnsureContrast(
+                over: effectiveSurface,
+                minimumRatio: minimumRatio,
+                target: extremeTarget
+            )
+        }
+
+        let border: NSColor?
+        let borderWidth: CGFloat
+        if isIncreasedContrast {
+            border = foreground.withAlphaComponent(isDark ? 0.78 : 0.72)
+            borderWidth = DesignTokens.strokeRegular
+        } else if showsDefaultHairline {
+            switch tone {
+            case .neutral, .neutralSecondary:
+                border = hairline
+            case .accent, .success, .warning, .danger:
+                border = rawForeground.withAlphaComponent(isDark ? 0.28 : 0.22)
+            }
+            borderWidth = DesignTokens.strokeHairline
+        } else {
+            border = nil
+            borderWidth = 0
+        }
+
+        return SemanticChipColors(
+            background: background,
+            foreground: foreground,
+            border: border,
+            borderWidth: borderWidth
+        )
+    }
+}
+
+public enum SemanticChipTone: Sendable, CaseIterable {
+    case neutral
+    case neutralSecondary
+    case accent
+    case success
+    case warning
+    case danger
+}
+
+public enum SemanticChipSurface: Sendable, CaseIterable {
+    case surfaceRaised
+    case canvasBackground
+    case surfaceBackground
+    case windowBackground
+}
+
+public struct SemanticChipColors: Sendable {
+    public let background: NSColor
+    public let foreground: NSColor
+    public let border: NSColor?
+    public let borderWidth: CGFloat
+
+    public init(background: NSColor, foreground: NSColor, border: NSColor?, borderWidth: CGFloat) {
+        self.background = background
+        self.foreground = foreground
+        self.border = border
+        self.borderWidth = borderWidth
     }
 }
 

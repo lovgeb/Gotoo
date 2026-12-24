@@ -78,9 +78,9 @@ public final class FileListView: NSView {
     private var displayRows: [DisplayRow] = []
     private var entryRowIndices: [Int] = []
     private var rowToEntryIndex: [Int?] = []
+    private var rowIndicesByPath: [String: IndexSet] = [:]
     private var rowIndexByEntryID: [String: Int] = [:]
     private var childRowIndicesByParentID: [String: [Int]] = [:]
-    private var rowIndicesByPath: [String: IndexSet] = [:]
     private var sortKey: SortKey = .name
     private var sortAscending: Bool = true
     private var expandedFolderIDs: Set<String> = []
@@ -553,9 +553,9 @@ public final class FileListView: NSView {
         var rows: [DisplayRow] = []
         var entryRows: [Int] = []
         var rowMap: [Int?] = []
+        var pathToRows: [String: IndexSet] = [:]
         var rowByEntryID: [String: Int] = [:]
         var childrenByParent: [String: [Int]] = [:]
-        var pathToRows: [String: IndexSet] = [:]
         var expandedRowCount = 0
         let depthCap = effectiveMaxExpansionDepth
         let rowCap = effectiveMaxExpandedRows
@@ -571,12 +571,12 @@ public final class FileListView: NSView {
             rows.append(.entry(entry, depth: depth, parentID: parentID, isExpanded: isExpanded, isLoading: isLoading))
             entryRows.append(rowIdx)
             rowMap.append(entryIdx)
+            if !entry.isRemote && entry.url.isFileURL {
+                pathToRows[entry.id, default: IndexSet()].insert(rowIdx)
+            }
             rowByEntryID[entry.id] = rowIdx
             if let parentID {
                 childrenByParent[parentID, default: []].append(rowIdx)
-            }
-            if !entry.isRemote && entry.url.isFileURL {
-                pathToRows[entry.id, default: IndexSet()].insert(rowIdx)
             }
 
             guard isExpanded, expandedRowCount < rowCap,
@@ -634,9 +634,9 @@ public final class FileListView: NSView {
         self.displayRows = rows
         self.entryRowIndices = entryRows
         self.rowToEntryIndex = rowMap
+        self.rowIndicesByPath = pathToRows
         self.rowIndexByEntryID = rowByEntryID
         self.childRowIndicesByParentID = childrenByParent
-        self.rowIndicesByPath = pathToRows
 
         table.reloadData()
 
@@ -655,10 +655,10 @@ public final class FileListView: NSView {
     }
 
     private func resetExpansionState() {
-        announcementService.cancelPending(for: .fileList)
         expandedReloadToken = UUID()
         expandedReloadTask?.cancel()
         expandedReloadTask = nil
+        announcementService.cancelPending(for: .fileList)
         for task in childLoadTasks.values {
             task.cancel()
         }
@@ -669,84 +669,17 @@ public final class FileListView: NSView {
         expandedChildrenByParentID.removeAll()
     }
 
-    private func announceFileList(_ message: String, priority: NSAccessibilityPriorityLevel) {
-        announcementService.announce(
-            message,
-            priority: priority,
-            channel: .fileList,
-            element: window ?? table
-        )
-    }
-
-    private func postRowAccessibilityNotification(_ notification: NSAccessibility.Notification) {
-        postedRowAccessibilityNotificationsForTesting.append(notification)
-        NSAccessibility.post(element: table, notification: notification)
-    }
-
-    private func expandedDescendantCount(for rootID: String) -> Int {
-        guard let rootRow = rowIndexByEntryID[rootID],
-            case .entry(_, let rootDepth, _, _, _) = displayRows[safe: rootRow]
-        else {
-            return 0
-        }
-        var count = 0
-        var idx = rootRow + 1
-        while idx < displayRows.count {
-            guard case .entry(_, let depth, _, _, _) = displayRows[idx], depth > rootDepth else {
-                break
-            }
-            count += 1
-            idx += 1
-        }
-        return count
-    }
-
-    private func announceNonRecursiveExpansion(for entry: FileEntry, loadedCount: Int, visibleChildrenCount: Int, rowCap: Int) {
-        if loadedCount == 0 {
-            let msg = String(
-                format: GotooL10n.text("list.announcement.expandedEmpty", defaultValue: "Expanded %@, empty folder"),
-                entry.name
-            )
-            announceFileList(msg, priority: .medium)
-        } else if visibleChildrenCount < loadedCount {
-            let msg = String(
-                format: GotooL10n.text(
-                    "list.announcement.expandedRowCap",
-                    defaultValue: "Expanded %@, %d items shown (maximum of %d expanded rows reached)"
-                ),
-                entry.name,
-                visibleChildrenCount,
-                rowCap
-            )
-            announceFileList(msg, priority: .medium)
-        } else if loadedCount == 1 {
-            let msg = String(
-                format: GotooL10n.text("list.announcement.expandedOne", defaultValue: "Expanded %@, 1 item"),
-                entry.name
-            )
-            announceFileList(msg, priority: .medium)
-        } else {
-            let msg = String(
-                format: GotooL10n.text("list.announcement.expandedCount", defaultValue: "Expanded %@, %d items"),
-                entry.name,
-                loadedCount
-            )
-            announceFileList(msg, priority: .medium)
-        }
-    }
-
     private func pruneUnreachableExpansionState() {
         guard !expandedFolderIDs.isEmpty || !expandedChildrenByParentID.isEmpty || !loadingFolderIDs.isEmpty || !childLoadTasks.isEmpty else {
             return
         }
-        let depthCap = effectiveMaxExpansionDepth
         var reachableIDs: Set<String> = []
         var stack: [(entry: FileEntry, depth: Int)] = []
         for root in lastInputEntries where Self.isExpandableDirectory(root) {
             stack.append((root, 0))
         }
         while let current = stack.popLast() {
-            guard current.depth < depthCap, expandedFolderIDs.contains(current.entry.id) else {
+            guard current.depth < effectiveMaxExpansionDepth, expandedFolderIDs.contains(current.entry.id) else {
                 continue
             }
             guard reachableIDs.insert(current.entry.id).inserted else { continue }
@@ -789,14 +722,14 @@ public final class FileListView: NSView {
 
         let expectedDirectoryKey = currentDirectory.map { $0.isFileURL ? $0.standardizedFileURL.path : $0.absoluteString }
         let initialExpandedIDs = expandedFolderIDs
-        let depthCap = effectiveMaxExpansionDepth
-        let rowCap = effectiveMaxExpandedRows
         let settings = AppState.shared.settings
         let showHidden = settings.showHiddenFiles
         let customPatterns = settings.customHiddenPatterns
         let currentSortKey = sortKey
         let currentSortAsc = sortAscending
         let currentPlacement = folderPlacement
+        let depthCap = effectiveMaxExpansionDepth
+        let rowCap = effectiveMaxExpandedRows
 
         expandedReloadTask = Task { @MainActor [weak self] in
             guard let self else { return }
@@ -871,6 +804,72 @@ public final class FileListView: NSView {
             self.pruneUnreachableExpansionState()
             self.rebuildDisplayRows(preserveSelection: true)
             self.syncFolderSizeCalculationsWithSettings()
+        }
+    }
+
+    private func announceFileList(_ message: String, priority: NSAccessibilityPriorityLevel) {
+        announcementService.announce(
+            message,
+            priority: priority,
+            channel: .fileList,
+            element: window ?? table
+        )
+    }
+
+    private func postRowAccessibilityNotification(_ notification: NSAccessibility.Notification) {
+        postedRowAccessibilityNotificationsForTesting.append(notification)
+        NSAccessibility.post(element: table, notification: notification)
+    }
+
+    private func expandedDescendantCount(for rootID: String) -> Int {
+        guard let rootRow = rowIndexByEntryID[rootID],
+            case .entry(_, let rootDepth, _, _, _) = displayRows[safe: rootRow]
+        else {
+            return 0
+        }
+        var count = 0
+        var idx = rootRow + 1
+        while idx < displayRows.count {
+            guard case .entry(_, let depth, _, _, _) = displayRows[idx], depth > rootDepth else {
+                break
+            }
+            count += 1
+            idx += 1
+        }
+        return count
+    }
+
+    private func announceNonRecursiveExpansion(for entry: FileEntry, loadedCount: Int, visibleChildrenCount: Int, rowCap: Int) {
+        if loadedCount == 0 {
+            let msg = String(
+                format: GotooL10n.text("list.announcement.expandedEmpty", defaultValue: "Expanded %@, empty folder"),
+                entry.name
+            )
+            announceFileList(msg, priority: .medium)
+        } else if visibleChildrenCount < loadedCount {
+            let msg = String(
+                format: GotooL10n.text(
+                    "list.announcement.expandedRowCap",
+                    defaultValue: "Expanded %@, %d items shown (maximum of %d expanded rows reached)"
+                ),
+                entry.name,
+                visibleChildrenCount,
+                rowCap
+            )
+            announceFileList(msg, priority: .medium)
+        } else if loadedCount == 1 {
+            let msg = String(
+                format: GotooL10n.text("list.announcement.expandedOne", defaultValue: "Expanded %@, 1 item"),
+                entry.name
+            )
+            announceFileList(msg, priority: .medium)
+        } else {
+            let msg = String(
+                format: GotooL10n.text("list.announcement.expandedCount", defaultValue: "Expanded %@, %d items"),
+                entry.name,
+                loadedCount
+            )
+            announceFileList(msg, priority: .medium)
         }
     }
 
@@ -953,6 +952,20 @@ public final class FileListView: NSView {
         let targetID = entry.id
         expandedFolderIDs.insert(targetID)
 
+        if !recursive, let cached = expandedChildrenByParentID[targetID] {
+            loadingFolderIDs.remove(targetID)
+            rebuildDisplayRows(preserveSelection: true)
+            postRowAccessibilityNotification(.rowExpanded)
+            let visibleChildren = childRowIndicesByParentID[targetID]?.count ?? 0
+            announceNonRecursiveExpansion(
+                for: entry,
+                loadedCount: cached.count,
+                visibleChildrenCount: visibleChildren,
+                rowCap: rowCap
+            )
+            syncFolderSizeCalculationsWithSettings()
+            return
+        }
         let settings = AppState.shared.settings
         let showHidden = settings.showHiddenFiles
         let customPatterns = settings.customHiddenPatterns
@@ -984,7 +997,6 @@ public final class FileListView: NSView {
             var queue: [(entry: FileEntry, depth: Int)] = [(entry, depth)]
             var totalInserted = self.currentExpandedRowCount()
             var visitedPaths: Set<String> = [entry.url.standardizedFileURL.path]
-            var rootLoadedCount = 0
             var hitDepthCap = false
             var hitRowCap = false
 
@@ -1010,9 +1022,6 @@ public final class FileListView: NSView {
                 case .success(let loaded):
                     guard self.expandedFolderIDs.contains(targetID) else { return }
                     self.expandedChildrenByParentID[current.entry.id] = loaded
-                    if current.entry.id == targetID {
-                        rootLoadedCount = loaded.count
-                    }
 
                     let remainingBudget = max(0, rowCap - totalInserted)
                     let counted = min(loaded.count, remainingBudget)
@@ -1021,19 +1030,19 @@ public final class FileListView: NSView {
                     }
                     totalInserted += counted
 
-                    let expandableChildren = loaded.filter { Self.isExpandableDirectory($0) }
+                    let expandableChildren = loaded.filter { child in
+                        Self.isExpandableDirectory(child) && (recursive || self.expandedFolderIDs.contains(child.id))
+                    }
                     if current.depth + 1 >= depthCap {
-                        if recursive, !expandableChildren.isEmpty {
+                        if recursive && !expandableChildren.isEmpty {
                             hitDepthCap = true
                         }
                     } else if totalInserted >= rowCap {
-                        if recursive, !expandableChildren.isEmpty {
+                        if !expandableChildren.isEmpty {
                             hitRowCap = true
                         }
                     } else {
                         for child in expandableChildren {
-                            let shouldExpandChild = recursive || self.expandedFolderIDs.contains(child.id)
-                            guard shouldExpandChild else { continue }
                             let stdPath = child.url.standardizedFileURL.path
                             if visitedPaths.insert(stdPath).inserted {
                                 if recursive {
@@ -1048,7 +1057,6 @@ public final class FileListView: NSView {
                     self.expandedChildrenByParentID.removeValue(forKey: current.entry.id)
                     if current.entry.id == targetID {
                         self.loadingFolderIDs.remove(targetID)
-                        self.announcementService.cancelPending(for: .fileList)
                         self.rebuildDisplayRows(preserveSelection: true)
                         self.syncFolderSizeCalculationsWithSettings()
                         return
@@ -1065,10 +1073,11 @@ public final class FileListView: NSView {
             self.rebuildDisplayRows(preserveSelection: true)
             self.postRowAccessibilityNotification(.rowExpanded)
             if !recursive {
+                let loadedCount = self.expandedChildrenByParentID[targetID]?.count ?? 0
                 let visibleChildren = self.childRowIndicesByParentID[targetID]?.count ?? 0
                 self.announceNonRecursiveExpansion(
                     for: entry,
-                    loadedCount: rootLoadedCount,
+                    loadedCount: loadedCount,
                     visibleChildrenCount: visibleChildren,
                     rowCap: rowCap
                 )
@@ -2650,6 +2659,8 @@ final class FileNameCellView: NSTableCellView, NSTextFieldDelegate {
 
     internal var disclosureButtonFrameForTesting: NSRect { disclosureButton.frame }
     internal var isDisclosureButtonVisibleForTesting: Bool { !disclosureButton.isHidden }
+    internal var isSnippetVisibleForTesting: Bool { !snippetField.isHidden }
+    internal var snippetTextForTesting: String { snippetField.stringValue }
     internal var disclosureButtonForTesting: NSButton { disclosureButton }
     internal var iconViewFrameForTesting: NSRect { iconView.frame }
     internal var expansionSpinnerForTesting: NSProgressIndicator { expansionSpinner }
@@ -2658,8 +2669,6 @@ final class FileNameCellView: NSTableCellView, NSTextFieldDelegate {
     internal var tagBadgesForTesting: [GotooStatusBadge] {
         tagStack.arrangedSubviews.compactMap { $0 as? GotooStatusBadge }
     }
-    internal var isSnippetVisibleForTesting: Bool { !snippetField.isHidden }
-    internal var snippetTextForTesting: String { snippetField.stringValue }
 
     private func configureSnippet(_ snippet: SearchContentSnippet?, selected: Bool, theme: ResolvedTheme) {
         guard let snippet, !snippet.text.isEmpty else {

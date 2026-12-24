@@ -311,7 +311,7 @@ struct FileListExpandableRowsAccessibilityTests {
             url: URL(fileURLWithPath: "/tmp/Deck.pdf"),
             name: "Deck.pdf",
             isDirectory: false,
-            cloudSyncState: .downloading(progress: nil)
+            cloudSyncState: .downloading(nil)
         )
         cell.configure(
             entry: downloadingFile,
@@ -333,7 +333,7 @@ struct FileListExpandableRowsAccessibilityTests {
             url: URL(fileURLWithPath: "/tmp/Notes.txt"),
             name: "Notes.txt",
             isDirectory: false,
-            cloudSyncState: .uploading(progress: nil)
+            cloudSyncState: .uploading(nil)
         )
         cell.configure(
             entry: uploadingFile,

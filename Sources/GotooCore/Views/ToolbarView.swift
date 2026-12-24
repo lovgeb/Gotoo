@@ -1625,7 +1625,6 @@ public final class IconToolButton: GotooFocusableView {
     public var onRightClick: ((NSEvent) -> Void)?
     public var onKeyboardOpenMenu: (() -> Void)?
     public var onHoverChanged: ((Bool) -> Void)?
-    public var onFocusChanged: ((Bool) -> Void)?
     public var suppressesHoverTooltip: Bool = false
     public var acceptsKeyboardFocus: Bool = true
     public var tracksHoverWhenInactive: Bool = false {
@@ -1744,7 +1743,6 @@ public final class IconToolButton: GotooFocusableView {
             if showsKeyboardFocusRing && !suppressesHoverTooltip {
                 GotooTooltipController.shared.showForFocus(text: customTooltipText, for: self, anchorRect: bounds)
             }
-            onFocusChanged?(true)
         }
         return accepted
     }
@@ -1753,7 +1751,6 @@ public final class IconToolButton: GotooFocusableView {
         let resigned = super.resignFirstResponder()
         if resigned {
             GotooTooltipController.shared.hideForFocus(for: self)
-            onFocusChanged?(false)
         }
         return resigned
     }

@@ -1707,7 +1707,7 @@ public final class TerminalCanvasView: NSView, @preconcurrency NSTextInputClient
 // MARK: - 右栏内置终端面板（多标签本地 + SSH / Tailscale 会话 + 智能命令记忆补全）
 
 @MainActor
-public final class EmbeddedTerminalPanelView: NSView {
+public final class EmbeddedTerminalPanelView: NSView, TextScaleResponsive {
 
     private final class PTYOutputCoalescer: @unchecked Sendable {
         private let lock = NSLock()
@@ -2382,6 +2382,12 @@ public final class EmbeddedTerminalPanelView: NSView {
         canvasView.invalidateThemeCache()
         canvasView.syncCursorBlinkState()
         canvasView.needsDisplay = true
+    }
+
+    public func applyTextScale() {
+        completionPopup.applyTextScale()
+        positionCompletionPopup()
+        needsLayout = true
     }
 
     public func syncCursorBlinkState() {
@@ -3576,6 +3582,26 @@ public final class EmbeddedTerminalPanelView: NSView {
         }
         let x = max(8, min(cursorInCard.minX, containerW - popupW - 8))
         completionPopup.frame = NSRect(x: floor(x), y: floor(y), width: floor(popupW), height: floor(h))
+    }
+
+    internal func showCompletionPopupForTesting(
+        mode: TerminalCompletionPopupView.Mode,
+        suggestions: [TerminalCommandSuggestion],
+        limitToCurrentScope: Bool = true,
+        scopeLabel: String = "Gotoo"
+    ) {
+        isHistoryPopupOpen = (mode == .historySearch)
+        currentSuggestions = suggestions
+        selectedSuggestionIndex = 0
+        completionPopup.isHidden = false
+        completionPopup.configure(
+            mode: mode,
+            suggestions: suggestions,
+            selectedIndex: 0,
+            limitToCurrentScope: limitToCurrentScope,
+            scopeLabel: scopeLabel
+        )
+        positionCompletionPopup()
     }
 }
 
