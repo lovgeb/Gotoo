@@ -612,6 +612,7 @@ public final class StashSmartClassifyPopoverController: NSViewController, StashH
     private struct RowControls {
         let checkBtn: GotooPillButton
         let pickBtn: GotooPillButton
+        let titleLabel: NSTextField
     }
 
     static let defaultWidth: CGFloat = 508
@@ -896,9 +897,21 @@ public final class StashSmartClassifyPopoverController: NSViewController, StashH
         return true
     }
 
+    private static func checkButtonTooltip(isSelected: Bool) -> String {
+        isSelected ? "取消勾选此项" : "勾选此项"
+    }
+
     private func rebuildRows(width: CGFloat) {
         let theme = AppState.shared.resolvedTheme
         let rowH = Self.rowHeight
+        // Clear closed key-view links before removing old row buttons so AppKit never retains stale nextKeyView targets.
+        scopeSeg.nextKeyView = nil
+        ghostDiffBtn.nextKeyView = nil
+        confirmBtn.nextKeyView = nil
+        for controls in rowControls {
+            controls.checkBtn.nextKeyView = nil
+            controls.pickBtn.nextKeyView = nil
+        }
         listDoc.subviews.forEach { $0.removeFromSuperview() }
         rowControls.removeAll()
 
@@ -911,7 +924,7 @@ public final class StashSmartClassifyPopoverController: NSViewController, StashH
                 symbol: item.isSelected ? "checkmark" : nil,
                 style: item.isSelected ? .accent : .neutral,
                 compactIconOnly: true,
-                tooltip: item.isSelected ? "取消勾选此项" : "勾选此项",
+                tooltip: Self.checkButtonTooltip(isSelected: item.isSelected),
                 isToggleable: true
             )
             checkBtn.isToggledOn = item.isSelected
@@ -960,8 +973,6 @@ public final class StashSmartClassifyPopoverController: NSViewController, StashH
             )
             row.addSubview(pickBtn)
 
-            rowControls.append(RowControls(checkBtn: checkBtn, pickBtn: pickBtn))
-
             let textW = max(120, pickBtn.frame.minX - 74 - 10)
             let titleLbl = NSTextField.gotooOpticallyCenteredLabel(
                 "\(item.entry.name)  →  \(item.displayDestinationPath)",
@@ -972,6 +983,8 @@ public final class StashSmartClassifyPopoverController: NSViewController, StashH
             titleLbl.textColor = item.isSelected ? theme.inkPrimary : theme.inkTertiary
             titleLbl.frame = NSRect(x: 74, y: 8, width: textW, height: 18)
             row.addSubview(titleLbl)
+
+            rowControls.append(RowControls(checkBtn: checkBtn, pickBtn: pickBtn, titleLabel: titleLbl))
 
             let subLbl = NSTextField.gotooOpticallyCenteredLabel(
                 "\(item.categoryName) · \(item.rationale)",
@@ -1025,15 +1038,21 @@ public final class StashSmartClassifyPopoverController: NSViewController, StashH
         onInteractionPin?()
         let idx = sender.tag
         guard suggestions.indices.contains(idx) else { return }
-        let win = view.window
-        let wasFocused = (win?.firstResponder === sender)
         keyboardSelectedRowIndex = idx
         suggestions[idx].isSelected.toggle()
-        rebuildRows(width: view.bounds.width)
-        updateFooterButtonStates()
-        if wasFocused, rowControls.indices.contains(idx) {
-            _ = win?.makeFirstResponder(rowControls[idx].checkBtn)
+        let isSelected = suggestions[idx].isSelected
+        if rowControls.indices.contains(idx) {
+            let theme = AppState.shared.resolvedTheme
+            let controls = rowControls[idx]
+            controls.checkBtn.isToggledOn = isSelected
+            controls.checkBtn.symbolName = isSelected ? "checkmark" : nil
+            controls.checkBtn.style = isSelected ? .accent : .neutral
+            controls.checkBtn.toolTip = Self.checkButtonTooltip(isSelected: isSelected)
+            controls.titleLabel.textColor = isSelected ? theme.inkPrimary : theme.inkTertiary
+        } else {
+            rebuildRows(width: view.bounds.width)
         }
+        updateFooterButtonStates()
     }
 
     @objc private func pickCustomFolderClicked(_ sender: NSButton) {
