@@ -469,6 +469,16 @@ public final class CommandPaletteView: AccessibleFloatingPanel, NSTextFieldDeleg
             ("智能分类移动暂存架内容", "按类型、OCR 与书签目录为暂存架文件推荐路径并批量移动", "wand.and.stars", "", "smartClassifyStash"),
             ("自动安装选中安装包到「应用程序」", "打开 DMG / ZIP / App 安装包并将应用自动复制到 /Applications", "arrow.down.app", "", "installSelectedPackages"),
             ("显示/隐藏侧栏", "展开或收起左侧导航栏", "sidebar.left", sc(.toggleSidebar), "toggleSidebar"),
+            (
+                GotooL10n.text("commandPalette.showViewOptions.title", defaultValue: "Show View Options"),
+                GotooL10n.text(
+                    "commandPalette.showViewOptions.subtitle",
+                    defaultValue: "Configure per-folder view mode, icon size, list columns, and folder sizes"
+                ),
+                "slider.horizontal.3",
+                sc(.showViewOptions),
+                "showViewOptions"
+            ),
             ("显示/隐藏预览检查器", "展开或收起右侧 QuickLook 检查器", "sidebar.right", sc(.togglePreview), "togglePreview"),
             ("显示/隐藏隐藏文件", "切换点文件可见性", "eye", sc(.toggleHidden), "toggleHidden"),
             ("连接服务器…", "连接 WebDAV / SFTP / SMB / FTP", "server.rack", sc(.connectServer), "connectServer"),

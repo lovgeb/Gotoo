@@ -328,14 +328,45 @@ public final class FileListView: NSView {
         bottomFadeScrim.refreshVisibility()
     }
 
+    private var effectiveVisibleListColumns: [String] {
+        let settings = AppState.shared.settings
+        if isSearchResultsMode {
+            var cols = settings.resolvedVisibleListColumns(for: nil)
+            if !cols.contains("location") {
+                cols.append("location")
+            }
+            return cols
+        }
+        return settings.resolvedVisibleListColumns(for: currentDirectory)
+    }
+
+    private var effectiveCalculateAllFolderSizes: Bool {
+        let settings = AppState.shared.settings
+        if isSearchResultsMode {
+            return settings.calculateAllFolderSizes
+        }
+        return settings.resolvedCalculateAllFolderSizes(for: currentDirectory)
+    }
+
     public func syncColumnsFromSettings() {
         syncColumnsAndLayout()
         updateHeaderTitles()
     }
 
+    public func refreshViewPreferencesFromSettings() {
+        syncColumnsAndLayout()
+        updateHeaderTitles()
+        syncFolderSizeCalculationsWithSettings()
+        if !effectiveCalculateAllFolderSizes && (sortKey == .size || sortKey == .sizeOnDisk) {
+            rebuildDisplayRows(preserveSelection: true)
+        } else {
+            table.reloadData()
+        }
+    }
+
     private func syncColumnsAndLayout() {
         let settings = AppState.shared.settings
-        var allowed = Set(settings.visibleListColumns)
+        var allowed = Set(effectiveVisibleListColumns)
         allowed.insert("name")
         if isSearchResultsMode {
             allowed.insert("location")
@@ -527,7 +558,7 @@ public final class FileListView: NSView {
     }
 
     private func activeCachedDirectorySizes() -> [String: Int64] {
-        AppState.shared.settings.calculateAllFolderSizes ? cachedFolderSizes : [:]
+        effectiveCalculateAllFolderSizes ? cachedFolderSizes : [:]
     }
 
     private func rebuildDisplayRows(preserveSelection: Bool, explicitSelectionIDs: Set<String>? = nil) {
@@ -1136,7 +1167,7 @@ public final class FileListView: NSView {
     }
 
     private func syncFolderSizeCalculationsWithSettings() {
-        guard AppState.shared.settings.calculateAllFolderSizes else {
+        guard effectiveCalculateAllFolderSizes else {
             cancelFolderSizeCalculations()
             reloadSizeColumnsForVisibleRows()
             return
@@ -1164,7 +1195,7 @@ public final class FileListView: NSView {
         guard !pendingFolderSizePaths.isEmpty else { return }
         let paths = pendingFolderSizePaths
         pendingFolderSizePaths.removeAll()
-        guard AppState.shared.settings.calculateAllFolderSizes else { return }
+        guard effectiveCalculateAllFolderSizes else { return }
         if sortKey == .size || sortKey == .sizeOnDisk {
             rebuildDisplayRows(preserveSelection: true)
         } else {
@@ -1196,7 +1227,7 @@ public final class FileListView: NSView {
         folderSizeTask = Task { @MainActor [weak self] in
             guard let self else { return }
             let warmHits = await sizeCache.cachedSizes(for: pendingEntries.map(\.url))
-            guard !Task.isCancelled, AppState.shared.settings.calculateAllFolderSizes else { return }
+            guard !Task.isCancelled, self.effectiveCalculateAllFolderSizes else { return }
             let currentDirectoryKey = self.currentDirectory.map {
                 $0.isFileURL ? $0.standardizedFileURL.path : $0.absoluteString
             }
@@ -1243,7 +1274,7 @@ public final class FileListView: NSView {
                         $0.isFileURL ? $0.standardizedFileURL.path : $0.absoluteString
                     }
                     guard !Task.isCancelled,
-                        AppState.shared.settings.calculateAllFolderSizes,
+                        self.effectiveCalculateAllFolderSizes,
                         activeDirectoryKey == expectedDirectoryKey
                     else {
                         group.cancelAll()
@@ -1266,7 +1297,7 @@ public final class FileListView: NSView {
                 $0.isFileURL ? $0.standardizedFileURL.path : $0.absoluteString
             }
             guard !Task.isCancelled,
-                AppState.shared.settings.calculateAllFolderSizes,
+                self.effectiveCalculateAllFolderSizes,
                 finalDirectoryKey == expectedDirectoryKey
             else {
                 return
@@ -1351,7 +1382,7 @@ public final class FileListView: NSView {
 
     internal func formattedSizeTextForTesting(at row: Int) -> String? {
         guard let entry = entryAtRow(row) else { return nil }
-        let cached = AppState.shared.settings.calculateAllFolderSizes ? cachedFolderSizes[entry.url.standardizedFileURL.path] : nil
+        let cached = effectiveCalculateAllFolderSizes ? cachedFolderSizes[entry.url.standardizedFileURL.path] : nil
         return entry.formattedSize(cachedDirectorySize: cached)
     }
 
@@ -1704,7 +1735,7 @@ extension FileListView: NSMenuDelegate {
             menu.removeAllItems()
             menu.autoenablesItems = false
             let settings = AppState.shared.settings
-            let visible = Set(settings.visibleListColumns)
+            let visible = Set(effectiveVisibleListColumns)
             let toggleable: [(id: String, title: String)] = [
                 ("location", "位置"),
                 ("size", "大小"),
@@ -1733,7 +1764,7 @@ extension FileListView: NSMenuDelegate {
             let calcSizesTitle = GotooL10n.text("list.headerMenu.calculateAllFolderSizes", defaultValue: "Calculate All Sizes")
             let calcSizesItem = NSMenuItem(title: calcSizesTitle, action: #selector(toggleCalculateAllFolderSizes), keyEquivalent: "")
             calcSizesItem.target = self
-            calcSizesItem.state = settings.calculateAllFolderSizes ? .on : .off
+            calcSizesItem.state = effectiveCalculateAllFolderSizes ? .on : .off
             menu.addItem(calcSizesItem)
             return
         }
@@ -1761,17 +1792,34 @@ extension FileListView: NSMenuDelegate {
 
     @objc private func toggleColumnVisibility(_ sender: NSMenuItem) {
         guard let colID = sender.representedObject as? String, colID != "name" else { return }
-        AppState.shared.updateSettings { s in
-            var cols = s.visibleListColumns
-            if !cols.contains("name") {
-                cols.insert("name", at: 0)
+        if !isSearchResultsMode, let dir = currentDirectory, AppState.shared.settings.rememberFolderSort {
+            AppState.shared.updateSettings { s in
+                var cols = s.resolvedVisibleListColumns(for: dir)
+                if !cols.contains("name") {
+                    cols.insert("name", at: 0)
+                }
+                if let idx = cols.firstIndex(of: colID) {
+                    cols.remove(at: idx)
+                } else {
+                    cols.append(colID)
+                }
+                s.updateFolderPreference(for: dir) { pref in
+                    pref.visibleListColumns = cols
+                }
             }
-            if let idx = cols.firstIndex(of: colID) {
-                cols.remove(at: idx)
-            } else {
-                cols.append(colID)
+        } else {
+            AppState.shared.updateSettings { s in
+                var cols = s.visibleListColumns
+                if !cols.contains("name") {
+                    cols.insert("name", at: 0)
+                }
+                if let idx = cols.firstIndex(of: colID) {
+                    cols.remove(at: idx)
+                } else {
+                    cols.append(colID)
+                }
+                s.visibleListColumns = cols
             }
-            s.visibleListColumns = cols
         }
         if colID == "comments" {
             finderCommentCache.removeAll()
@@ -1789,11 +1837,20 @@ extension FileListView: NSMenuDelegate {
     }
 
     @objc private func toggleCalculateAllFolderSizes() {
-        AppState.shared.updateSettings { s in
-            s.calculateAllFolderSizes.toggle()
+        if !isSearchResultsMode, let dir = currentDirectory, AppState.shared.settings.rememberFolderSort {
+            let nextValue = !effectiveCalculateAllFolderSizes
+            AppState.shared.updateSettings { s in
+                s.updateFolderPreference(for: dir) { pref in
+                    pref.calculateAllFolderSizes = nextValue
+                }
+            }
+        } else {
+            AppState.shared.updateSettings { s in
+                s.calculateAllFolderSizes.toggle()
+            }
         }
         syncFolderSizeCalculationsWithSettings()
-        if !AppState.shared.settings.calculateAllFolderSizes {
+        if !effectiveCalculateAllFolderSizes {
             if sortKey == .size || sortKey == .sizeOnDisk {
                 rebuildDisplayRows(preserveSelection: true)
             }
@@ -1932,7 +1989,7 @@ extension FileListView: NSTableViewDataSource, NSTableViewDelegate {
 
         let cell = Reuse.cell(tableView, FileMetaCellView.self)
         let cachedSize: Int64? =
-            AppState.shared.settings.calculateAllFolderSizes
+            effectiveCalculateAllFolderSizes
             ? cachedFolderSizes[entry.url.standardizedFileURL.path]
             : nil
         let text: String

@@ -37,6 +37,7 @@ public final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate,
     private var folderPlacementMenuItems: [(FolderPlacement, NSMenuItem)] = []
     private var rememberFolderSortMenuItem: NSMenuItem?
     private var resetFolderSortMenuItem: NSMenuItem?
+    private var showViewOptionsMenuItem: NSMenuItem?
     private var groupByMenuItems: [(GroupByKey, NSMenuItem)] = []
     private var themeSubMenu = NSMenu(title: GotooL10n.text("menu.view.themeAndAppearance", defaultValue: "Theme & Appearance", comment: "Theme submenu title"))
     private var themePresetMenuItems: [(ThemePreset, NSMenuItem)] = []
@@ -971,6 +972,18 @@ public final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate,
 
         viewMenu.addItem(.separator())
 
+        let viewOptionsItem = makeItem(
+            GotooL10n.text("menu.view.showViewOptions", defaultValue: "Show View Options", comment: "Show view options menu item"),
+            #selector(toggleViewOptions),
+            key: "j",
+            mods: [.command],
+            actionID: .showViewOptions
+        )
+        showViewOptionsMenuItem = viewOptionsItem
+        viewMenu.addItem(viewOptionsItem)
+
+        viewMenu.addItem(.separator())
+
         let darkItem = makeItem(
             GotooL10n.text("menu.view.toggleDarkMode", defaultValue: "Toggle Dark Mode", comment: "Toggle dark mode menu item"), #selector(toggleDarkMode),
             key: "d", mods: [.command, .shift], actionID: .toggleDarkMode)
@@ -1676,6 +1689,13 @@ public final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate,
             return activeController?.canCloseEmbeddedTerminalTab == true
         case #selector(zoomInIcons), #selector(zoomOutIcons), #selector(resetIconZoom):
             return pane?.viewMode == .icons
+        case #selector(toggleViewOptions):
+            let isOpen = activeController?.isViewOptionsPanelVisible == true
+            menuItem.title =
+                isOpen
+                ? GotooL10n.text("menu.view.hideViewOptions", defaultValue: "Hide View Options", comment: "Hide view options menu item")
+                : GotooL10n.text("menu.view.showViewOptions", defaultValue: "Show View Options", comment: "Show view options menu item")
+            return activeController != nil
         case #selector(zoomInText):
             return currentState.settings.textScale < 2.0 - 0.001
         case #selector(zoomOutText):
@@ -1800,6 +1820,7 @@ public final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate,
     @objc private func zoomInIcons() { activeController?.zoomInIcons() }
     @objc private func zoomOutIcons() { activeController?.zoomOutIcons() }
     @objc private func resetIconZoom() { activeController?.resetIconZoom() }
+    @objc private func toggleViewOptions() { activeController?.toggleViewOptionsPanel() }
     @objc private func zoomInText() { activeState.zoomInTextScale() }
     @objc private func zoomOutText() { activeState.zoomOutTextScale() }
     @objc private func resetTextSize() { activeState.resetTextScale() }
