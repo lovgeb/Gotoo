@@ -25,14 +25,14 @@ repos:
         entry: swiftlint lint --strict --config .swiftlint.yml
         language: system
         types: [swift]
-        files: ^(Package\.swift|Sources/|Tests/|scripts/generate-icon\.swift)$
+        files: ^(Package\.swift|(Sources|Tests)/.+\.swift|scripts/generate-icon\.swift)$
 
       - id: swift-format-lint
         name: swift format lint (strict)
         entry: swift format lint --strict --configuration .swift-format
         language: system
         types: [swift]
-        files: ^(Package\.swift|Sources/|Tests/|scripts/generate-icon\.swift)$
+        files: ^(Package\.swift|(Sources|Tests)/.+\.swift|scripts/generate-icon\.swift)$
 
       - id: gofmt
         name: gofmt check
