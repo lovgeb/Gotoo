@@ -1,0 +1,132 @@
+# Manual-only Swift Build & Test workflow for self-hosted macOS ARM64 runners.
+#
+# Security boundary:
+#   This workflow is intentionally restricted to `workflow_dispatch` only and MUST NOT
+#   add automatic triggers (`pull_request`, `pull_request_target`, or `push`) so that
+#   untrusted/external PRs on this public repository can never schedule onto self-hosted
+#   runners. Automatic CI remains strictly on GitHub-hosted runners in `ci.yml`.
+#
+# Usage examples:
+#   # Run on main:
+#   gh workflow run swift-self-hosted.yml --ref main
+#
+#   # Run on a feature branch (when this workflow exists on that branch):
+#   gh workflow run swift-self-hosted.yml --ref <branch-name>
+#
+#   # Run against any branch, tag, SHA, or PR head ref from main:
+#   gh workflow run swift-self-hosted.yml --ref main -f ref=<branch-name>
+#   gh workflow run swift-self-hosted.yml --ref main -f ref=refs/pull/<PR_NUMBER>/head
+#
+#   # Run a specific test suite or clean build:
+#   gh workflow run swift-self-hosted.yml --ref main -f test_filter=GotooAITests
+#   gh workflow run swift-self-hosted.yml --ref main -f clean_build=true
+
+name: Swift (Self-Hosted macOS)
+
+on:
+  workflow_dispatch:
+    inputs:
+      ref:
+        description: 'Optional Git ref to check out (branch, tag, SHA, or refs/pull/<PR>/head; defaults to dispatched --ref)'
+        required: false
+        type: string
+        default: ''
+      test_filter:
+        description: 'Optional swift test --filter pattern (leave blank to run GotooAITests and GotooTests)'
+        required: false
+        type: string
+        default: ''
+      clean_build:
+        description: 'Skip SwiftPM build cache and perform a clean build'
+        required: false
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+concurrency:
+  group: swift-self-hosted-${{ inputs.ref != '' && inputs.ref || github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  swift:
+    name: Swift (Self-Hosted Build & Test)
+    runs-on: ["self-hosted", "macOS", "ARM64"]
+    timeout-minutes: 30
+    steps:
+      - name: Validate inputs
+        if: ${{ inputs.test_filter != '' }}
+        shell: bash
+        env:
+          TEST_FILTER: ${{ inputs.test_filter }}
+        run: |
+          set -euo pipefail
+          if [[ ! "$TEST_FILTER" =~ ^[A-Za-z0-9_][A-Za-z0-9_./-]*$ ]]; then
+            echo "::error::Invalid test_filter '${TEST_FILTER}'. Allowed characters: letters, digits, '_', '.', '/', '-' (must not start with '-')."
+            exit 1
+          fi
+
+      - name: Checkout repository
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          ref: ${{ inputs.ref }}
+          persist-credentials: false
+
+      - name: Determine Swift toolchain version
+        id: swift-version
+        shell: bash
+        run: |
+          set -euo pipefail
+          SWIFT_VERSION="$(swift --version | head -n 1)"
+          echo "Swift toolchain: ${SWIFT_VERSION}"
+          echo "hash=$(printf '%s' "${SWIFT_VERSION}" | shasum -a 256 | awk '{print $1}')" >> "$GITHUB_OUTPUT"
+
+      - name: Restore SwiftPM build artifacts
+        id: swift-cache
+        if: ${{ !inputs.clean_build }}
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: .build
+          key: self-hosted-macos-${{ runner.arch }}-swift-${{ steps.swift-version.outputs.hash }}-${{ hashFiles('Package.swift', 'Sources/**/*.swift', 'Tests/**/*.swift') }}
+          restore-keys: |
+            self-hosted-macos-${{ runner.arch }}-swift-${{ steps.swift-version.outputs.hash }}-
+
+      - name: Clean SwiftPM build directory
+        if: ${{ inputs.clean_build }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          rm -rf .build
+
+      - name: Build Swift targets and tests
+        id: build-swift
+        timeout-minutes: 10
+        run: swift build --build-tests
+
+      - name: Save SwiftPM build artifacts
+        if: ${{ !cancelled() && steps.build-swift.outcome == 'success' && !inputs.clean_build && steps.swift-cache.outputs.cache-hit != 'true' }}
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: .build
+          key: ${{ steps.swift-cache.outputs.cache-primary-key }}
+
+      - name: Run GotooAITests
+        if: ${{ inputs.test_filter == '' }}
+        timeout-minutes: 6
+        run: script -q /dev/null swift test --skip-build --no-parallel --filter GotooAITests < /dev/null
+
+      - name: Run GotooTests
+        if: ${{ !cancelled() && steps.build-swift.outcome == 'success' && inputs.test_filter == '' }}
+        timeout-minutes: 12
+        run: script -q /dev/null swift test --skip-build --no-parallel --filter GotooTests < /dev/null
+
+      - name: Run filtered Swift tests
+        if: ${{ inputs.test_filter != '' }}
+        timeout-minutes: 18
+        shell: bash
+        env:
+          TEST_FILTER: ${{ inputs.test_filter }}
+        run: |
+          set -euo pipefail
+          script -q /dev/null swift test --skip-build --no-parallel --filter "$TEST_FILTER" < /dev/null
