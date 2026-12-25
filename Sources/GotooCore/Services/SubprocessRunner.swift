@@ -408,6 +408,7 @@ internal enum SubprocessRunner {
             _ = fcntl(master, F_SETFL, currentMasterFlags | O_NONBLOCK)
         }
 
+        let binaryStdoutFd: Int32 = 3
         if request.captureStdout {
             var pipeFds: [Int32] = [-1, -1]
             guard Darwin.pipe(&pipeFds) == 0 else {
@@ -417,6 +418,14 @@ internal enum SubprocessRunner {
             stdoutWriteFd = pipeFds[1]
             _ = fcntl(stdoutReadFd, F_SETFD, FD_CLOEXEC)
             _ = fcntl(stdoutWriteFd, F_SETFD, FD_CLOEXEC)
+            if stdoutWriteFd == binaryStdoutFd {
+                let relocated = fcntl(stdoutWriteFd, F_DUPFD_CLOEXEC, binaryStdoutFd + 1)
+                guard relocated >= 0 else {
+                    throw PTYSpawnError.pipeFailed(errno: errno)
+                }
+                Darwin.close(stdoutWriteFd)
+                stdoutWriteFd = relocated
+            }
             let readFlags = fcntl(stdoutReadFd, F_GETFL)
             if readFlags >= 0 {
                 _ = fcntl(stdoutReadFd, F_SETFL, readFlags | O_NONBLOCK)
@@ -432,21 +441,17 @@ internal enum SubprocessRunner {
         posix_spawn_file_actions_init(&actions)
         defer { posix_spawn_file_actions_destroy(&actions) }
 
-        // Child is a new session leader (POSIX_SPAWN_SETSID); opening slaveName without O_NOCTTY
-        // assigns it as the child's controlling terminal (/dev/tty).
+        // Spawn via /usr/bin/script so the child acquires a real controlling terminal (/dev/tty)
+        // on macOS while inheriting our outer no-echo PTY termios.
         posix_spawn_file_actions_addopen(&actions, STDIN_FILENO, slaveName, O_RDWR, 0)
+        posix_spawn_file_actions_adddup2(&actions, STDIN_FILENO, STDOUT_FILENO)
+        posix_spawn_file_actions_adddup2(&actions, STDIN_FILENO, STDERR_FILENO)
         if request.captureStdout {
-            posix_spawn_file_actions_adddup2(&actions, stdoutWriteFd, STDOUT_FILENO)
-            if stdoutReadFd != STDOUT_FILENO {
+            posix_spawn_file_actions_adddup2(&actions, stdoutWriteFd, binaryStdoutFd)
+            if stdoutReadFd != binaryStdoutFd {
                 posix_spawn_file_actions_addclose(&actions, stdoutReadFd)
             }
-            if stdoutWriteFd != STDOUT_FILENO {
-                posix_spawn_file_actions_addclose(&actions, stdoutWriteFd)
-            }
-            posix_spawn_file_actions_adddup2(&actions, STDIN_FILENO, STDERR_FILENO)
-        } else {
-            posix_spawn_file_actions_adddup2(&actions, STDIN_FILENO, STDOUT_FILENO)
-            posix_spawn_file_actions_adddup2(&actions, STDIN_FILENO, STDERR_FILENO)
+            posix_spawn_file_actions_addclose(&actions, stdoutWriteFd)
         }
 
         if let cwd = request.currentDirectoryURL?.path {
@@ -457,8 +462,24 @@ internal enum SubprocessRunner {
             }
         }
 
+        let scriptPath = "/usr/bin/script"
         let executablePath = request.executableURL.path
-        var argvStorage: [UnsafeMutablePointer<CChar>?] = [strdup(executablePath)]
+        var argvStorage: [UnsafeMutablePointer<CChar>?] = [
+            strdup(scriptPath),
+            strdup("-q"),
+            strdup("/dev/null"),
+        ]
+        if request.captureStdout {
+            argvStorage.append(contentsOf: [
+                strdup("/bin/sh"),
+                strdup("-c"),
+                strdup(#"exec "$@" 1>&3 3>&-"#),
+                strdup("_"),
+                strdup(executablePath),
+            ])
+        } else {
+            argvStorage.append(strdup(executablePath))
+        }
         for arg in request.arguments {
             argvStorage.append(strdup(arg))
         }
@@ -478,7 +499,7 @@ internal enum SubprocessRunner {
         }
 
         var pid: pid_t = 0
-        let spawnResult = posix_spawn(&pid, executablePath, &actions, &attr, &argvStorage, &envStorage)
+        let spawnResult = posix_spawn(&pid, scriptPath, &actions, &attr, &argvStorage, &envStorage)
         Darwin.close(slave)
         slaveOpen = false
         if stdoutWriteFd >= 0 {
@@ -499,7 +520,7 @@ internal enum SubprocessRunner {
         request.beforeRun?(proxy)
 
         var passwordLine = Data((request.password + "\n").utf8)
-        let eofByte = Data([0x04])
+        let eofBytes = Data([0x04, 0x0a])
         defer {
             if !passwordLine.isEmpty {
                 passwordLine.resetBytes(in: 0..<passwordLine.count)
@@ -513,6 +534,7 @@ internal enum SubprocessRunner {
         var status: Int32 = 0
         var childReaped = false
         var timedOutWaitingForPrompt = false
+        var eofSentAt: Date?
         var cancelled = false
         var truncatedStdout = false
         var ptyEOF = false
@@ -634,7 +656,10 @@ internal enum SubprocessRunner {
                             ptyEOF = true
                             break
                         }
-                        if !writeAllToPTY(fd: master, data: eofByte) {
+                        if eofSentAt == nil {
+                            eofSentAt = Date()
+                        }
+                        if !writeAllToPTY(fd: master, data: eofBytes) {
                             ptyEOF = true
                         }
                         continue
@@ -677,6 +702,10 @@ internal enum SubprocessRunner {
                 timedOutWaitingForPrompt = true
                 break
             }
+
+            if let eofSentAt, Date().timeIntervalSince(eofSentAt) >= 2.0 {
+                break
+            }
         }
 
         if masterOpen {
@@ -688,7 +717,7 @@ internal enum SubprocessRunner {
             stdoutReadFd = -1
         }
 
-        if timedOutWaitingForPrompt || cancelled || truncatedStdout || promptTracker.sentEOFCount >= 3 {
+        if timedOutWaitingForPrompt || cancelled || truncatedStdout || promptTracker.sentEOFCount >= 3 || eofSentAt != nil {
             if !childReaped {
                 terminateAndReapChild(pid: pid, status: &status)
                 childReaped = true
