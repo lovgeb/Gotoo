@@ -11,15 +11,41 @@ public final class ThumbnailService {
 
     private let cache = NSCache<NSString, NSImage>()
     private let iconCache = NSCache<NSString, NSImage>()
+    private var folderAppearanceMemoryCache: [String: FolderResolvedAppearance] = [:]
     private var pendingCallbacks: [String: [@MainActor (NSImage) -> Void]] = [:]
 
     private init() {
         cache.countLimit = 400
         cache.totalCostLimit = 96 * 1024 * 1024
-        iconCache.countLimit = 250
+        iconCache.countLimit = 512
     }
 
-    public func immediateIcon(for entry: FileEntry, size: CGFloat) -> NSImage {
+    /// Stores a resolved folder appearance in main-actor memory for zero-I/O synchronous lookup during scrolling.
+    public func cacheFolderAppearance(_ appearance: FolderResolvedAppearance, for url: URL) {
+        let key = url.standardizedFileURL.path
+        if folderAppearanceMemoryCache.count > 2048 {
+            folderAppearanceMemoryCache.removeAll(keepingCapacity: true)
+        }
+        folderAppearanceMemoryCache[key] = appearance
+    }
+
+    public func cachedFolderAppearance(for url: URL) -> FolderResolvedAppearance? {
+        folderAppearanceMemoryCache[url.standardizedFileURL.path]
+    }
+
+    public func invalidateFolderAppearance(for urls: [URL]) {
+        for url in urls {
+            folderAppearanceMemoryCache.removeValue(forKey: url.standardizedFileURL.path)
+        }
+        iconCache.removeAllObjects()
+    }
+
+    public func clearFolderAppearanceCache() {
+        folderAppearanceMemoryCache.removeAll()
+        iconCache.removeAllObjects()
+    }
+
+    public func immediateIcon(for entry: FileEntry, size: CGFloat, appearance: FolderResolvedAppearance? = nil) -> NSImage {
         if entry.isRemote || !entry.url.isFileURL {
             if !entry.isDirectory && !entry.isPackage && !entry.fileExtension.isEmpty {
                 let iconKey = "ext:\(entry.fileExtension)#\(Int(size))" as NSString
@@ -39,11 +65,20 @@ public final class ThumbnailService {
             img.size = NSSize(width: size, height: size)
             return img
         }
+
+        if entry.isDirectory && !entry.isPackage {
+            let resolved = appearance ?? cachedFolderAppearance(for: entry.url)
+            if let resolved {
+                return folderIcon(for: entry, size: size, appearance: resolved)
+            }
+        }
+
         let iconKey: NSString?
         if !entry.isDirectory && !entry.isPackage && !entry.fileExtension.isEmpty {
             iconKey = "ext:\(entry.fileExtension)#\(Int(size))" as NSString
         } else if entry.isDirectory && !entry.isPackage {
-            iconKey = "folder#\(Int(size))" as NSString
+            let genericKey = FolderResolvedAppearance(symbolName: nil, colorHex: nil, source: .generic).cacheKeyFragment
+            iconKey = "folder#\(Int(size))#\(genericKey)" as NSString
         } else {
             iconKey = nil
         }
@@ -55,6 +90,8 @@ public final class ThumbnailService {
         let img: NSImage
         if let iconKey, (iconKey as String).hasPrefix("ext:"), let ut = UTType(filenameExtension: entry.fileExtension) {
             img = NSWorkspace.shared.icon(for: ut)
+        } else if entry.isDirectory && !entry.isPackage {
+            img = NSWorkspace.shared.icon(for: .folder)
         } else {
             img = NSWorkspace.shared.icon(forFile: entry.url.path)
         }
@@ -64,6 +101,125 @@ public final class ThumbnailService {
             iconCache.setObject(copy, forKey: iconKey)
         }
         return copy
+    }
+
+    /// Renders and caches a styled folder icon for a local directory using a composite appearance key.
+    public func folderIcon(for entry: FileEntry, size: CGFloat, appearance: FolderResolvedAppearance) -> NSImage {
+        cacheFolderAppearance(appearance, for: entry.url)
+        let isDark = AppState.shared.resolvedTheme.isDark
+
+        // Native Finder special folder icon when user hasn't overridden symbol or color.
+        if appearance.source == .finderSpecialFolder && appearance.symbolName == nil && appearance.colorHex == nil {
+            let specialKey = "folder#\(Int(size))#special:\(entry.url.standardizedFileURL.path)" as NSString
+            if let cached = iconCache.object(forKey: specialKey) {
+                return cached
+            }
+            let native = NSWorkspace.shared.icon(forFile: entry.url.path)
+            let copy = (native.copy() as? NSImage) ?? native
+            copy.size = NSSize(width: size, height: size)
+            iconCache.setObject(copy, forKey: specialKey)
+            return copy
+        }
+
+        let compositeKey = "folder#\(Int(size))#\(appearance.cacheKeyFragment)#\(isDark ? "d" : "l")" as NSString
+        if let cached = iconCache.object(forKey: compositeKey) {
+            return cached
+        }
+
+        let baseFolder = NSWorkspace.shared.icon(for: .folder)
+        let rendered = Self.renderFolderIcon(size: size, baseFolderImage: baseFolder, appearance: appearance, isDark: isDark)
+        iconCache.setObject(rendered, forKey: compositeKey)
+        return rendered
+    }
+
+    /// Renders a folder icon with optional tint color and an optically centered SF Symbol on the folder body.
+    /// Shared by `ThumbnailService.folderIcon` and `FolderSymbolPickerSheetController`'s live preview tile.
+    public static func renderFolderIcon(
+        size: CGFloat,
+        baseFolderImage: NSImage? = nil,
+        appearance: FolderResolvedAppearance,
+        isDark: Bool = false
+    ) -> NSImage {
+        let clampedSize = max(12, size)
+        let canvasSize = NSSize(width: clampedSize, height: clampedSize)
+        let base = baseFolderImage ?? NSWorkspace.shared.icon(for: .folder)
+        let tintColor = appearance.colorHex.flatMap { LocationColorPalette.nsColor(fromHex: $0) }
+        let symbolName = appearance.symbolName
+
+        guard tintColor != nil || symbolName != nil else {
+            let copy = (base.copy() as? NSImage) ?? base
+            copy.size = canvasSize
+            return copy
+        }
+
+        let img = NSImage(size: canvasSize, flipped: false) { rect in
+            let folderLayer: NSImage
+            if let tintColor {
+                folderLayer = tintedFolderImage(base: base, size: canvasSize, tint: tintColor)
+            } else {
+                folderLayer = base
+            }
+            folderLayer.draw(in: rect, from: .zero, operation: .sourceOver, fraction: 1.0)
+
+            if let symbolName, !symbolName.isEmpty {
+                let targetRect = folderSymbolTargetRect(for: rect)
+                let symbolPt = max(6.5, min(clampedSize * 0.34, targetRect.height * 0.62))
+                let symbolWeight: NSFont.Weight = clampedSize <= 20 ? .semibold : .medium
+                let symbolTint = resolvedSymbolTint(folderTint: tintColor, isDark: isDark)
+                GotooSymbolMetrics.drawCenteredSymbol(
+                    symbolName,
+                    pointSize: symbolPt,
+                    weight: symbolWeight,
+                    tint: symbolTint,
+                    in: targetRect,
+                    accessibilityDescription: symbolName,
+                    backingScale: 2.0,
+                    isFlipped: false
+                )
+            }
+            return true
+        }
+        img.isTemplate = false
+        return img
+    }
+
+    /// Returns the front-face target rect of the macOS folder artwork (slightly below vertical midpoint
+    /// to account for the top-left folder tab) for optically centering the SF Symbol.
+    public static func folderSymbolTargetRect(for canvasRect: NSRect) -> NSRect {
+        let insetX = canvasRect.width * 0.22
+        let bodyHeight = canvasRect.height * 0.56
+        // Unflipped AppKit coordinates: minY is bottom; folder front face sits slightly below center.
+        let bodyBottom = canvasRect.minY + canvasRect.height * 0.16
+        return NSRect(
+            x: canvasRect.minX + insetX,
+            y: bodyBottom,
+            width: canvasRect.width - insetX * 2,
+            height: bodyHeight
+        )
+    }
+
+    private static func tintedFolderImage(base: NSImage, size: NSSize, tint: NSColor) -> NSImage {
+        NSImage(size: size, flipped: false) { rect in
+            base.draw(in: rect, from: .zero, operation: .sourceOver, fraction: 1.0)
+            tint.withAlphaComponent(0.78).setFill()
+            rect.fill(using: .sourceAtop)
+            // Restore subtle highlight/depth modulation from the original folder shading.
+            base.draw(in: rect, from: .zero, operation: .softLight, fraction: 0.45)
+            return true
+        }
+    }
+
+    private static func resolvedSymbolTint(folderTint: NSColor?, isDark: Bool) -> NSColor {
+        if let folderTint, let rgb = folderTint.usingColorSpace(.sRGB) {
+            let luminance = 0.2126 * rgb.redComponent + 0.7152 * rgb.greenComponent + 0.0722 * rgb.blueComponent
+            if luminance > 0.62 {
+                return NSColor(srgbRed: 0.12, green: 0.10, blue: 0.06, alpha: 0.62)
+            }
+            return NSColor.white.withAlphaComponent(0.86)
+        }
+        return isDark
+            ? NSColor(srgbRed: 0.05, green: 0.22, blue: 0.42, alpha: 0.62)
+            : NSColor(srgbRed: 0.08, green: 0.30, blue: 0.55, alpha: 0.56)
     }
 
     public func thumbnail(

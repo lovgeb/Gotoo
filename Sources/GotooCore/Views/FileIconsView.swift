@@ -865,6 +865,7 @@ public final class FileIconGridItem: NSCollectionViewItem {
     private var iconWidthConstraint: NSLayoutConstraint?
     private var iconHeightConstraint: NSLayoutConstraint?
     private var currentEntryID: String = ""
+    private var folderAppearanceTask: Task<Void, Never>?
     private var isDropHighlighted = false
     private var springLoadingHighlight: NSSpringLoadingHighlight = .none
 
@@ -934,6 +935,13 @@ public final class FileIconGridItem: NSCollectionViewItem {
         ])
     }
 
+    public override func prepareForReuse() {
+        super.prepareForReuse()
+        folderAppearanceTask?.cancel()
+        folderAppearanceTask = nil
+        currentEntryID = ""
+    }
+
     public func configure(
         entry: FileEntry,
         selected: Bool,
@@ -942,6 +950,8 @@ public final class FileIconGridItem: NSCollectionViewItem {
         iconExtent: CGFloat = 52,
         typographyTier: TypographyTier = .standard
     ) {
+        folderAppearanceTask?.cancel()
+        folderAppearanceTask = nil
         currentEntryID = entry.id
         let theme = AppState.shared.resolvedTheme
         let targetID = entry.id
@@ -949,10 +959,22 @@ public final class FileIconGridItem: NSCollectionViewItem {
         iconWidthConstraint?.constant = iconExtent
         iconHeightConstraint?.constant = iconExtent
         iconView.image = ThumbnailService.shared.immediateIcon(for: entry, size: iconExtent)
-        let thumbTarget = max(96, iconExtent * 2)
-        ThumbnailService.shared.thumbnail(for: entry, size: thumbTarget) { [weak self] img in
-            guard let self, self.currentEntryID == targetID else { return }
-            self.iconView.image = img
+        if FolderAppearanceService.isLocalFolderCandidate(entry) {
+            let automaticEnabled = AppState.shared.settings.automaticFolderSymbolsEnabled
+            let targetSize = iconExtent
+            folderAppearanceTask = Task { @MainActor [weak self] in
+                guard let appearance = await FolderAppearanceService.shared.appearance(for: entry, automaticEnabled: automaticEnabled) else {
+                    return
+                }
+                guard !Task.isCancelled, let self, self.currentEntryID == targetID else { return }
+                self.iconView.image = ThumbnailService.shared.folderIcon(for: entry, size: targetSize, appearance: appearance)
+            }
+        } else {
+            let thumbTarget = max(96, iconExtent * 2)
+            ThumbnailService.shared.thumbnail(for: entry, size: thumbTarget) { [weak self] img in
+                guard let self, self.currentEntryID == targetID else { return }
+                self.iconView.image = img
+            }
         }
 
         if let syncState = entry.cloudSyncState, syncState != .local, let sym = syncState.symbolName {
