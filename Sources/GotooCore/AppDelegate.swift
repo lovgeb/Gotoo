@@ -29,6 +29,8 @@ public final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate,
         activeController?.state ?? AppState.activeWindowState
     }
     private var shortcutMenuItems: [ShortcutActionID: NSMenuItem] = [:]
+    private var menuBarController: MenuBarStatusController?
+    private var menuBarObserverID: UUID?
     private var sortSubMenu = NSMenu(title: GotooL10n.text("menu.view.sort", defaultValue: "Sort By", comment: "Sort submenu title"))
     private var groupSubMenu = NSMenu(title: GotooL10n.text("menu.view.group", defaultValue: "Group By", comment: "Group submenu title"))
     private var sortKeyMenuItems: [(SortKey, NSMenuItem)] = []
@@ -154,6 +156,7 @@ public final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate,
         state.observe(.shortcuts) { [weak self] in
             self?.applyShortcuts(from: AppState.shared.settings)
         }
+        setupMenuBarStatusController()
 
         if !pendingExternalOpenURLs.isEmpty {
             let urls = pendingExternalOpenURLs
@@ -215,6 +218,12 @@ public final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate,
     }
 
     public func applicationWillTerminate(_ notification: Notification) {
+        if let id = menuBarObserverID {
+            state.removeObserver(id)
+            menuBarObserverID = nil
+        }
+        menuBarController?.teardown()
+        menuBarController = nil
         RemoteEditSessionWatcher.shared.stopAll()
         RemotePreviewCache.shared.clearAll()
         ArchivePreviewCache.shared.clearAll()
@@ -277,6 +286,61 @@ public final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate,
             created.bootstrap()
         }
         return created
+    }
+
+    private func setupMenuBarStatusController() {
+        let controller = MenuBarStatusController(appState: state)
+        controller.onOpenGotoo = { [weak self] in
+            guard let self else { return }
+            let primary = self.ensurePrimaryController()
+            primary.showWindow(nil)
+            primary.window?.makeKeyAndOrderFront(nil)
+            NSApp.activate()
+        }
+        controller.onOpenSettings = { [weak self] in
+            guard let self else { return }
+            let primary = self.ensurePrimaryController()
+            primary.showWindow(nil)
+            primary.window?.makeKeyAndOrderFront(nil)
+            NSApp.activate()
+            primary.showPreferences(
+                page: .general,
+                scrollToSection: GotooL10n.text("prefs.section.general.menuBar", defaultValue: "Menu Bar & Apple Shortcuts")
+            )
+        }
+        controller.onOpenFolder = { [weak self] url in
+            guard let self else { return }
+            let primary = self.ensurePrimaryController()
+            primary.showWindow(nil)
+            primary.window?.makeKeyAndOrderFront(nil)
+            NSApp.activate()
+            primary.openExternalURLs([url], preferCurrentPaneIfSingleLaunch: true)
+        }
+        controller.onActivateWorkspace = { [weak self] workspaceID in
+            guard let self else { return }
+            let primary = self.ensurePrimaryController()
+            primary.showWindow(nil)
+            primary.window?.makeKeyAndOrderFront(nil)
+            NSApp.activate()
+            primary.activateWorkspace(id: workspaceID)
+        }
+        controller.onOpenStashInGotoo = { [weak self] in
+            guard let self else { return }
+            let primary = self.ensurePrimaryController()
+            primary.showWindow(nil)
+            primary.window?.makeKeyAndOrderFront(nil)
+            NSApp.activate()
+            primary.showStashShelf()
+        }
+        menuBarController = controller
+        if ProcessInfo.processInfo.environment["GOTOO_SNAPSHOT"] == nil {
+            controller.setEnabled(state.settings.menuBarEnabled)
+        }
+        menuBarObserverID = state.observe(.menuBarSettings) { [weak self] in
+            guard let self else { return }
+            guard ProcessInfo.processInfo.environment["GOTOO_SNAPSHOT"] == nil else { return }
+            self.menuBarController?.setEnabled(self.state.settings.menuBarEnabled)
+        }
     }
 
     public static func extractFileURLs(from descriptor: NSAppleEventDescriptor) -> [URL] {

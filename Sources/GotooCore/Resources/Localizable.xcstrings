@@ -43922,6 +43922,774 @@
           }
         }
       }
+    },
+    "menubar.statusItem.a11yLabel": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Gotoo Menu Bar"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Gotoo 菜单栏"
+          }
+        }
+      }
+    },
+    "menubar.statusItem.tooltip": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Gotoo Quick Access — Click to open or drop files to stage in Stash Shelf"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Gotoo 快捷访问 — 点击打开，或拖入文件以暂存到暂存架"
+          }
+        }
+      }
+    },
+    "menubar.drop.undo": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Undo"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "撤销"
+          }
+        }
+      }
+    },
+    "menubar.drop.undoTooltip": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Remove the dropped items from Stash Shelf"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "从暂存架移出刚刚拖入的项目"
+          }
+        }
+      }
+    },
+    "menubar.drop.addedAndSkipped": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Staged %lld · skipped %lld downloading"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "已暂存 %lld 项 · 已跳过 %lld 个下载中文件"
+          }
+        }
+      }
+    },
+    "menubar.drop.addedCount": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Added %lld item(s) to Stash"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "已添加 %lld 项到暂存架"
+          }
+        }
+      }
+    },
+    "menubar.drop.skippedOnly": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Skipped incomplete download(s)"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "已跳过未完成的下载文件"
+          }
+        }
+      }
+    },
+    "menubar.stash.openInGotoo": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Open in Gotoo"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "在 Gotoo 中打开"
+          }
+        }
+      }
+    },
+    "menubar.stash.openInGotooTooltip": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Open Stash Shelf in Gotoo"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "在 Gotoo 主窗口中打开暂存架"
+          }
+        }
+      }
+    },
+    "menubar.stash.countFormat": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Stash Shelf · %lld items"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "暂存架 · %lld 项"
+          }
+        }
+      }
+    },
+    "menubar.section.latestDownloads": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Latest Downloads"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "最近下载"
+          }
+        }
+      }
+    },
+    "menubar.section.latestDownloadsHint": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Drag out or click"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "可拖出或点击打开"
+          }
+        }
+      }
+    },
+    "menubar.downloads.empty": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "No completed files in ~/Downloads"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "~/Downloads 中暂无已完成的文件"
+          }
+        }
+      }
+    },
+    "menubar.section.quickAccess": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Quick Access"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "快捷访问"
+          }
+        }
+      }
+    },
+    "menubar.quickAccess.empty": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Pin folders or workspaces in Settings (⌘,)"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "可在偏好设置（⌘,）中固定文件夹或工作区"
+          }
+        }
+      }
+    },
+    "menubar.quickAccess.recentBadge": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Recent"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "最近"
+          }
+        }
+      }
+    },
+    "menubar.quickAccess.workspaceTabs": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%lld tabs"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%lld 个标签页"
+          }
+        }
+      }
+    },
+    "menubar.footer.openGotoo": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Open Gotoo"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "打开 Gotoo"
+          }
+        }
+      }
+    },
+    "menubar.footer.openGotooTooltip": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Bring Gotoo window to front (↵)"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "将 Gotoo 主窗口置前（↵）"
+          }
+        }
+      }
+    },
+    "menubar.footer.settings": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Settings… ⌘,"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "偏好设置… ⌘,"
+          }
+        }
+      }
+    },
+    "menubar.footer.settingsTooltip": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Configure Menu Bar & Shortcuts (⌘,)"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "配置菜单栏与快捷指令（⌘,）"
+          }
+        }
+      }
+    },
+    "menubar.footer.escHintTooltip": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Press Esc to close popover"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "按 Esc 关闭浮层"
+          }
+        }
+      }
+    },
+    "prefs.section.general.menuBar": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Menu Bar & Apple Shortcuts"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "菜单栏与 Apple 快捷指令"
+          }
+        }
+      }
+    },
+    "prefs.search.general.menuBar.title": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Menu Bar Popover & Quick Access"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "菜单栏浮层与快捷访问"
+          }
+        }
+      }
+    },
+    "prefs.search.general.menuBar.subtitle": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Toggle the opt-in menu bar icon, reorder Quick Access folders, and choose workspaces shown in the popover"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "开关可选菜单栏图标、调整快捷访问文件夹顺序，并选择显示在浮层中的工作区"
+          }
+        }
+      }
+    },
+    "prefs.search.general.menuBar.keywords": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "menubar,menu bar,status bar,popover,downloads,quick access,stash"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "菜单栏,状态栏,浮层,下载,快捷访问,暂存架,menubar,popover"
+          }
+        }
+      }
+    },
+    "prefs.search.general.appleShortcuts.title": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Apple Shortcuts & Siri Actions"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Apple 快捷指令与 Siri 操作"
+          }
+        }
+      }
+    },
+    "prefs.search.general.appleShortcuts.subtitle": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Open the macOS Shortcuts app to run non-destructive Gotoo workspace, folder, Stash, and Dedupe Studio actions"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "打开 macOS 快捷指令应用，运行无损的 Gotoo 工作区、文件夹、暂存架与去重工作室操作"
+          }
+        }
+      }
+    },
+    "prefs.search.general.appleShortcuts.keywords": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "shortcuts,siri,appintents,automation,apple shortcuts"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "快捷指令,Siri,自动化,AppIntents,shortcuts"
+          }
+        }
+      }
+    },
+    "prefs.general.menuBar.enableTitle": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Show Gotoo in Menu Bar"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "在菜单栏显示 Gotoo 图标"
+          }
+        }
+      }
+    },
+    "prefs.general.menuBar.enableSub": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Access recent Downloads, Quick Access folders and workspaces, or drop files onto the icon to stage in Stash Shelf"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "随时访问最近下载、快捷访问文件夹与工作区，或将文件拖到图标上暂存至暂存架"
+          }
+        }
+      }
+    },
+    "prefs.general.menuBar.foldersTitle": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Quick Access Folders"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "快捷访问文件夹"
+          }
+        }
+      }
+    },
+    "prefs.general.menuBar.foldersEmptySub": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Pin up to 6 folders (up to 2 recent folders are shown automatically)"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "最多固定 6 个文件夹（同时自动展示最多 2 个最近访问文件夹）"
+          }
+        }
+      }
+    },
+    "prefs.general.menuBar.foldersCountSub": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%lld of 6 pinned folders"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "已固定 %lld / 6 个文件夹"
+          }
+        }
+      }
+    },
+    "prefs.general.menuBar.addFolderBtn": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Add Folder…"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "添加文件夹…"
+          }
+        }
+      }
+    },
+    "prefs.general.menuBar.addFolderTooltip": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Pin up to 6 folders to the Menu Bar Quick Access list"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "最多固定 6 个文件夹到菜单栏快捷访问列表"
+          }
+        }
+      }
+    },
+    "prefs.general.menuBar.resetFoldersTooltip": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Clear all pinned Quick Access folders"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "清空所有已固定的快捷访问文件夹"
+          }
+        }
+      }
+    },
+    "prefs.general.menuBar.removeFolderTooltip": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Remove Quick Access folder"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "移除快捷访问文件夹"
+          }
+        }
+      }
+    },
+    "prefs.general.menuBar.moveUpTooltip": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Move folder up"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "上移文件夹"
+          }
+        }
+      }
+    },
+    "prefs.general.menuBar.moveDownTooltip": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Move folder down"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "下移文件夹"
+          }
+        }
+      }
+    },
+    "prefs.general.menuBar.workspacesTitle": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Workspaces in Menu Bar"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "菜单栏中显示的工作区"
+          }
+        }
+      }
+    },
+    "prefs.general.menuBar.workspacesEmptySub": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Save a workspace first to pin up to 4 workspaces in the Menu Bar popover"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "请先保存工作区，随后可选择最多 4 个工作区显示在菜单栏浮层中"
+          }
+        }
+      }
+    },
+    "prefs.general.menuBar.workspaceItemSub": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Show in Menu Bar (%lld tabs, max 4 workspaces)"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "在菜单栏浮层中显示（%lld 个标签页，最多 4 个工作区）"
+          }
+        }
+      }
+    },
+    "prefs.general.shortcutsApp.title": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Apple Shortcuts & Siri"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Apple 快捷指令与 Siri"
+          }
+        }
+      }
+    },
+    "prefs.general.shortcutsApp.sub": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Use Open Workspace, Open Folder, New Workspace, Add Files to Stash, and Open Dedupe Studio in macOS Shortcuts"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "在 macOS 快捷指令中使用「打开工作区」「打开文件夹」「新建工作区」「添加到暂存架」与「打开去重工作室」"
+          }
+        }
+      }
+    },
+    "prefs.general.shortcutsApp.openBtn": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Open Shortcuts App"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "打开快捷指令应用"
+          }
+        }
+      }
+    },
+    "prefs.general.shortcutsApp.openTooltip": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Launch the macOS Shortcuts app to browse Gotoo actions"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "启动 macOS 快捷指令应用以浏览和编排 Gotoo 操作"
+          }
+        }
+      }
+    },
+    "prefs.panel.addMenuBarFolderTitle": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Add Quick Access Folder for Menu Bar"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "为菜单栏添加快捷访问文件夹"
+          }
+        }
+      }
     }
   },
   "version": "1.0"

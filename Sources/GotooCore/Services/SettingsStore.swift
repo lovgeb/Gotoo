@@ -472,6 +472,13 @@ public struct UserSettings: Codable, Sendable {
     public var pluginSystem: PluginSystemSettings = PluginSystemSettings()
     public var notifications: NotificationSettings = NotificationSettings()
     public var hasCompletedPermissionOnboarding: Bool = false
+    public var menuBarEnabled: Bool = false
+    public var menuBarQuickAccessFolders: [String] = []
+    public var menuBarPinnedWorkspaceIDs: [UUID] = []
+
+    public static let maxMenuBarQuickAccessFolders: Int = 6
+    public static let maxMenuBarRecentFolders: Int = 2
+    public static let maxMenuBarPinnedWorkspaces: Int = 4
 
     private enum CodingKeys: String, CodingKey {
         case themePreset, appearanceMode, density, textScale, motionSpeed, uiFontFamily, terminalFontFamily
@@ -505,6 +512,7 @@ public struct UserSettings: Codable, Sendable {
         case hoverBarMenusEnabled, enableBackgroundAccessibilityAnnouncements
         case pluginSystem, notifications
         case hasCompletedPermissionOnboarding
+        case menuBarEnabled, menuBarQuickAccessFolders, menuBarPinnedWorkspaceIDs
     }
 
     private enum LegacyCodingKeys: String, CodingKey {
@@ -675,6 +683,11 @@ public struct UserSettings: Codable, Sendable {
         pluginSystem = try c.decodeIfPresent(PluginSystemSettings.self, forKey: .pluginSystem) ?? PluginSystemSettings()
         notifications = try c.decodeIfPresent(NotificationSettings.self, forKey: .notifications) ?? NotificationSettings()
         hasCompletedPermissionOnboarding = try c.decodeIfPresent(Bool.self, forKey: .hasCompletedPermissionOnboarding) ?? false
+        menuBarEnabled = try c.decodeIfPresent(Bool.self, forKey: .menuBarEnabled) ?? false
+        let decodedMenuBarFolders = try c.decodeIfPresent([String].self, forKey: .menuBarQuickAccessFolders) ?? []
+        menuBarQuickAccessFolders = Self.normalizeMenuBarQuickAccessFolders(decodedMenuBarFolders)
+        let decodedMenuBarWorkspaces = try c.decodeIfPresent([UUID].self, forKey: .menuBarPinnedWorkspaceIDs) ?? []
+        menuBarPinnedWorkspaceIDs = Self.normalizeMenuBarPinnedWorkspaceIDs(decodedMenuBarWorkspaces)
     }
 
     public static let maxRecentLocationsCount: Int = 50
@@ -739,6 +752,68 @@ public struct UserSettings: Codable, Sendable {
             }) == [stdDefault]
         {
             autoStashDirectories = []
+        }
+    }
+
+    public static func normalizeMenuBarQuickAccessFolders(_ rawPaths: [String]) -> [String] {
+        var result: [String] = []
+        var seen = Set<String>()
+        for raw in rawPaths {
+            let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !trimmed.isEmpty else { continue }
+            let std = URL(fileURLWithPath: (trimmed as NSString).expandingTildeInPath).standardizedFileURL.path
+            if seen.insert(std).inserted {
+                result.append(std)
+                if result.count >= maxMenuBarQuickAccessFolders {
+                    break
+                }
+            }
+        }
+        return result
+    }
+
+    public static func normalizeMenuBarPinnedWorkspaceIDs(_ rawIDs: [UUID]) -> [UUID] {
+        var result: [UUID] = []
+        var seen = Set<UUID>()
+        for id in rawIDs {
+            if seen.insert(id).inserted {
+                result.append(id)
+                if result.count >= maxMenuBarPinnedWorkspaces {
+                    break
+                }
+            }
+        }
+        return result
+    }
+
+    public mutating func addMenuBarQuickAccessFolders(_ newPaths: [String]) {
+        menuBarQuickAccessFolders = Self.normalizeMenuBarQuickAccessFolders(menuBarQuickAccessFolders + newPaths)
+    }
+
+    public mutating func removeMenuBarQuickAccessFolder(_ path: String) {
+        let stdTarget = URL(fileURLWithPath: (path.trimmingCharacters(in: .whitespacesAndNewlines) as NSString).expandingTildeInPath)
+            .standardizedFileURL.path
+        menuBarQuickAccessFolders.removeAll { raw in
+            URL(fileURLWithPath: (raw as NSString).expandingTildeInPath).standardizedFileURL.path == stdTarget
+        }
+    }
+
+    public mutating func moveMenuBarQuickAccessFolder(from sourceIndex: Int, to destinationIndex: Int) {
+        guard menuBarQuickAccessFolders.indices.contains(sourceIndex),
+            menuBarQuickAccessFolders.indices.contains(destinationIndex),
+            sourceIndex != destinationIndex
+        else { return }
+        let moved = menuBarQuickAccessFolders.remove(at: sourceIndex)
+        menuBarQuickAccessFolders.insert(moved, at: destinationIndex)
+    }
+
+    public mutating func setMenuBarWorkspacePinned(_ id: UUID, pinned: Bool) {
+        if pinned {
+            guard !menuBarPinnedWorkspaceIDs.contains(id) else { return }
+            guard menuBarPinnedWorkspaceIDs.count < Self.maxMenuBarPinnedWorkspaces else { return }
+            menuBarPinnedWorkspaceIDs.append(id)
+        } else {
+            menuBarPinnedWorkspaceIDs.removeAll { $0 == id }
         }
     }
 
