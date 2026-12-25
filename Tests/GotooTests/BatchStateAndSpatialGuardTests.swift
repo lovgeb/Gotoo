@@ -412,7 +412,8 @@ struct BatchStateAndSpatialGuardTests {
         await controller.waitForPendingDirectoryLoads()
         // Flush any pending main-runloop / workspace notifications scheduled during bootstrap before resetting counters
         await Task.yield()
-        try? await Task.sleep(for: .milliseconds(50))
+        try await Task.sleep(for: .milliseconds(50))
+        await Task.yield()
         await controller.waitForPendingDirectoryLoads()
 
         let switchCount = 50
