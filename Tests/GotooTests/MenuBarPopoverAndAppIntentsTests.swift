@@ -1,4 +1,5 @@
 import AppIntents
+import AppKit
 import Foundation
 import Testing
 @testable import GotooCore
@@ -190,6 +191,7 @@ struct MenuBarPopoverAndAppIntentsTests {
     @MainActor
     @Test("MenuBarStatusController attaches and removes NSStatusItem immediately when toggled")
     func statusControllerImmediateToggle() {
+        _ = NSApplication.shared
         let controller = MenuBarStatusController(appState: .shared)
         defer { controller.teardown() }
 

@@ -353,7 +353,7 @@ internal final class MenuBarPopoverViewController: NSViewController {
             card.layer?.backgroundColor = theme.accentSoft.cgColor
             card.layer?.cornerRadius = DesignTokens.radiusControl
             card.layer?.borderWidth = theme.isIncreasedContrast ? DesignTokens.strokeRegular : DesignTokens.strokeHairline
-            card.layer?.borderColor = theme.hairline.cgColor
+            card.layer?.borderColor = (theme.isIncreasedContrast ? theme.strokeStrong : theme.hairline).cgColor
 
             let icon = GotooCenteredSymbolView(
                 symbol: "checkmark.circle.fill",
@@ -421,7 +421,7 @@ internal final class MenuBarPopoverViewController: NSViewController {
             bar.layer?.backgroundColor = theme.controlBg.cgColor
             bar.layer?.cornerRadius = DesignTokens.radiusControl
             bar.layer?.borderWidth = theme.isIncreasedContrast ? DesignTokens.strokeRegular : DesignTokens.strokeHairline
-            bar.layer?.borderColor = theme.hairline.cgColor
+            bar.layer?.borderColor = (theme.isIncreasedContrast ? theme.strokeStrong : theme.hairline).cgColor
 
             let stashIcon = GotooCenteredSymbolView(
                 symbol: "tray.and.arrow.down.fill",
@@ -589,7 +589,7 @@ internal final class MenuBarPopoverViewController: NSViewController {
             tooltip: GotooL10n.text("menubar.footer.settingsTooltip", defaultValue: "Configure Menu Bar & Shortcuts (⌘,)")
         )
         settingsBtn.controlSize = .small
-        settingsBtn.font = DesignTokens.fontRegular(11.5)
+        settingsBtn.font = DesignTokens.fontSmall(11.5)
         settingsBtn.sizeToFit()
         let settingsW = max(96, settingsBtn.frame.width)
         settingsBtn.frame = NSRect(x: popoverWidth - padX - settingsW, y: floor((footerH - btnH) * 0.5), width: settingsW, height: btnH)
@@ -625,7 +625,7 @@ internal final class MenuBarPopoverViewController: NSViewController {
         let padX: CGFloat = 12
         let titleLabel = NSTextField.gotooOpticallyCenteredLabel(
             title.uppercased(),
-            font: DesignTokens.fontSemibold(10),
+            font: DesignTokens.fontSection(10),
             textColor: theme.inkTertiary,
             alignment: .left,
             lineBreakMode: .byTruncatingTail
@@ -633,7 +633,7 @@ internal final class MenuBarPopoverViewController: NSViewController {
         if let subtitle, !subtitle.isEmpty {
             let subLabel = NSTextField.gotooOpticallyCenteredLabel(
                 subtitle,
-                font: DesignTokens.fontRegular(10),
+                font: DesignTokens.fontSmall(10),
                 textColor: theme.inkTertiary,
                 alignment: .right,
                 lineBreakMode: .byTruncatingTail
@@ -653,7 +653,7 @@ internal final class MenuBarPopoverViewController: NSViewController {
         let rowH: CGFloat = 26
         let lbl = NSTextField.gotooOpticallyCenteredLabel(
             text,
-            font: DesignTokens.fontRegular(11.5),
+            font: DesignTokens.fontSmall(11.5),
             textColor: theme.inkTertiary,
             alignment: .left,
             lineBreakMode: .byTruncatingTail
@@ -666,7 +666,7 @@ internal final class MenuBarPopoverViewController: NSViewController {
     private func addHairlineDivider(atY y: CGFloat, theme: ResolvedTheme) -> CGFloat {
         let dividerH = theme.isIncreasedContrast ? DesignTokens.strokeRegular : DesignTokens.strokeHairline
         let divider = HairlineView(frame: NSRect(x: 12, y: y, width: popoverWidth - 24, height: dividerH))
-        divider.lineColor = theme.hairline
+        divider.lineColor = theme.isIncreasedContrast ? theme.strokeStrong : theme.hairline
         rootView.addSubview(divider)
         return y + dividerH
     }
@@ -762,7 +762,7 @@ private final class MenuBarDownloadRowView: GotooFocusableView, NSDraggingSource
         let nameX: CGFloat = 36
         let nameLabel = NSTextField.gotooOpticallyCenteredLabel(
             item.name,
-            font: DesignTokens.fontRegular(12),
+            font: DesignTokens.fontBody(12),
             textColor: theme.inkPrimary,
             alignment: .left,
             lineBreakMode: .byTruncatingMiddle
@@ -878,7 +878,7 @@ private final class MenuBarQuickAccessRowView: GotooFocusableView {
             let detailW: CGFloat = 94
             let detailLabel = NSTextField.gotooOpticallyCenteredLabel(
                 detail,
-                font: DesignTokens.fontRegular(10.5),
+                font: DesignTokens.fontSmall(10.5),
                 textColor: theme.inkTertiary,
                 alignment: .right,
                 lineBreakMode: .byTruncatingMiddle
@@ -891,7 +891,7 @@ private final class MenuBarQuickAccessRowView: GotooFocusableView {
         let titleX: CGFloat = 36
         let titleLabel = NSTextField.gotooOpticallyCenteredLabel(
             title,
-            font: DesignTokens.fontRegular(12),
+            font: DesignTokens.fontBody(12),
             textColor: theme.inkPrimary,
             alignment: .left,
             lineBreakMode: .byTruncatingTail
