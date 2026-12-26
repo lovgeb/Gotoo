@@ -107,7 +107,7 @@ public final class FolderSymbolPickerSheetController: GotooAccessibleWindowContr
         let applyTitle = GotooL10n.text("folderPicker.action.apply", defaultValue: "Apply")
         self.applyButton = GotooPillButton(
             title: applyTitle,
-            style: .primary,
+            style: .accent,
             tooltip: "\(applyTitle) ↵"
         )
 
@@ -290,8 +290,8 @@ public final class FolderSymbolPickerSheetController: GotooAccessibleWindowContr
         // 4. Category filter segmented pill
         topY -= 34
         categoryPill.frame = NSRect(x: pad, y: topY, width: contentW, height: 26)
-        categoryPill.setItems(
-            FolderSymbolCategory.allCases.map { category in
+        categoryPill.configure(
+            items: FolderSymbolCategory.allCases.map { category in
                 GotooSegmentedPill.Item(title: category.localizedTitle, tooltip: category.localizedTitle)
             }
         )
@@ -404,10 +404,10 @@ public final class FolderSymbolPickerSheetController: GotooAccessibleWindowContr
     public func applyTheme() {
         let theme = AppState.shared.resolvedTheme
         window?.appearance = theme.isDark ? NSAppearance(named: .darkAqua) : NSAppearance(named: .aqua)
-        window?.backgroundColor = theme.surfaceBase
+        window?.backgroundColor = theme.windowBackground
 
         previewCard.backgroundColor = theme.surfaceRaised
-        previewCard.borderColor = theme.isIncreasedContrast ? theme.borderStrong : theme.hairline
+        previewCard.borderColor = theme.isIncreasedContrast ? theme.strokeStrong : theme.hairline
         previewCard.borderWidth = theme.isIncreasedContrast ? DesignTokens.strokeRegular : DesignTokens.strokeHairline
 
         titleLabel.textColor = theme.inkPrimary
@@ -415,12 +415,12 @@ public final class FolderSymbolPickerSheetController: GotooAccessibleWindowContr
         colorRowLabel.textColor = theme.inkSecondary
 
         gridContainer.backgroundColor = theme.surfaceRaised
-        gridContainer.borderColor = theme.isIncreasedContrast ? theme.borderStrong : theme.hairline
+        gridContainer.borderColor = theme.isIncreasedContrast ? theme.strokeStrong : theme.hairline
         gridContainer.borderWidth = theme.isIncreasedContrast ? DesignTokens.strokeRegular : DesignTokens.strokeHairline
         emptyLabel.textColor = theme.inkTertiary
 
         searchField.applyTheme()
-        categoryPill.needsDisplay = true
+        categoryPill.applyTheme()
         colorRowView.needsDisplay = true
         for tile in tileViews {
             tile.needsDisplay = true
