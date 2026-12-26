@@ -1,7 +1,6 @@
 import AppIntents
 import AppKit
 import Foundation
-import UniformTypeIdentifiers
 
 /// Recoverable errors surfaced by Gotoo's native AppIntents actions.
 public enum GotooIntentError: Error, CustomLocalizedStringResourceConvertible, Equatable, Sendable {
@@ -223,7 +222,7 @@ public struct OpenFolderIntent: AppIntent {
     public static let description = IntentDescription("Opens a local folder in Gotoo without modifying files on disk.")
     public static let openAppWhenRun: Bool = true
 
-    @Parameter(title: "Folder", supportedContentTypes: [.folder])
+    @Parameter(title: "Folder")
     public var folder: IntentFile
 
     public init() {}
@@ -237,6 +236,12 @@ public struct OpenFolderIntent: AppIntent {
             throw GotooIntentError.invalidFolderURL
         }
         let standardized = url.standardizedFileURL
+        var isDirectory: ObjCBool = false
+        guard FileManager.default.fileExists(atPath: standardized.path, isDirectory: &isDirectory),
+            isDirectory.boolValue
+        else {
+            throw GotooIntentError.invalidFolderURL
+        }
         await MainActor.run {
             GotooIntentRouter.shared.openFolderHandler(standardized)
         }
@@ -317,7 +322,7 @@ public struct OpenDedupeStudioIntent: AppIntent {
     )
     public static let openAppWhenRun: Bool = true
 
-    @Parameter(title: "Folder", supportedContentTypes: [.folder])
+    @Parameter(title: "Folder")
     public var folder: IntentFile?
 
     public init() {}
@@ -327,7 +332,22 @@ public struct OpenDedupeStudioIntent: AppIntent {
     }
 
     public func perform() async throws -> some IntentResult & ProvidesDialog {
-        let targetURL = folder?.fileURL?.standardizedFileURL
+        let targetURL: URL?
+        if let folder {
+            guard let url = folder.fileURL, url.isFileURL else {
+                throw GotooIntentError.invalidFolderURL
+            }
+            let standardized = url.standardizedFileURL
+            var isDirectory: ObjCBool = false
+            guard FileManager.default.fileExists(atPath: standardized.path, isDirectory: &isDirectory),
+                isDirectory.boolValue
+            else {
+                throw GotooIntentError.invalidFolderURL
+            }
+            targetURL = standardized
+        } else {
+            targetURL = nil
+        }
         await MainActor.run {
             GotooIntentRouter.shared.openDedupeStudioHandler(targetURL)
         }

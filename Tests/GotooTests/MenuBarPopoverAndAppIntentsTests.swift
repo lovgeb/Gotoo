@@ -317,5 +317,17 @@ struct MenuBarPopoverAndAppIntentsTests {
         let openDedupe = OpenDedupeStudioIntent(folder: IntentFile(fileURL: dir))
         _ = try await openDedupe.perform()
         #expect(captured.dedupeFolderURL == dir.standardizedFileURL)
+
+        let openDedupeDefault = OpenDedupeStudioIntent(folder: nil)
+        _ = try await openDedupeDefault.perform()
+        #expect(captured.dedupeFolderURL == nil)
+
+        // Regular files must be rejected with invalidFolderURL
+        await #expect(throws: GotooIntentError.invalidFolderURL) {
+            _ = try await OpenFolderIntent(folder: IntentFile(fileURL: fileURL)).perform()
+        }
+        await #expect(throws: GotooIntentError.invalidFolderURL) {
+            _ = try await OpenDedupeStudioIntent(folder: IntentFile(fileURL: fileURL)).perform()
+        }
     }
 }
