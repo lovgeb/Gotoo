@@ -1437,4 +1437,275 @@ struct TerminalEnhancedTests {
             }
         }
     }
+
+    // MARK: - 12. Remote SFTP/SSH Terminal Dispatch & Context Menu
+
+    @Test("MainWindowController resolves SFTP/SSH remote targets, forwards forceAppPath, and rejects non-SSH remote/cloud targets")
+    @MainActor
+    func remoteSSHTerminalDispatchAndNonSSHRejection() throws {
+        _ = NSApplication.shared
+        let tempDir = try makeTempDir()
+        defer { try? FileManager.default.removeItem(at: tempDir) }
+
+        let sftpServer = ServerConnectionConfig(
+            name: "Prod SFTP",
+            kind: .sftp,
+            host: "sftp.example.com",
+            port: 2222,
+            username: "deploy",
+            basePath: "/srv/app"
+        )
+        let sshServer = ServerConnectionConfig(
+            name: "Prod SSH",
+            kind: .ssh,
+            host: "ssh.example.com",
+            port: 22,
+            username: "ops",
+            basePath: "/opt/service"
+        )
+        let ftpServer = ServerConnectionConfig(
+            name: "Legacy FTP",
+            kind: .ftp,
+            host: "ftp.example.com",
+            port: 21,
+            username: "ftpuser"
+        )
+        let webdavServer = ServerConnectionConfig(
+            name: "Docs WebDAV",
+            kind: .webdav,
+            host: "dav.example.com",
+            port: 443,
+            username: "davuser"
+        )
+
+        var initialSettings = UserSettings()
+        initialSettings.motionSpeed = .off
+        initialSettings.terminalLaunchMode = .externalApp
+        initialSettings.savedServers = [sftpServer, sshServer, ftpServer, webdavServer]
+
+        let isolatedState = AppState(
+            settingsURL: tempDir.appendingPathComponent("settings.json"),
+            initialSettings: initialSettings,
+            monitorVolumes: false
+        )
+        defer { isolatedState.detachFromSharedParent() }
+
+        let controller = MainWindowController(state: isolatedState)
+        controller.previewPanel.disableLiveQuickLookView = true
+        defer {
+            controller.terminalPanel.terminateSession()
+            controller.window?.orderOut(nil)
+        }
+
+        let tab = isolatedState.addTab(url: tempDir, layout: .single, activate: true)
+        let paneID = try #require(tab.panes.first?.id)
+
+        var externalLaunches: [(spec: SSHProcessSpec, forceAppPath: String?)] = []
+        controller.externalSSHLauncherOverrideForTesting = { spec, forceAppPath in
+            externalLaunches.append((spec, forceAppPath))
+            return .success("ok")
+        }
+
+        var embeddedLaunches: [(target: SSHLaunchTarget, remotePath: String?)] = []
+        controller.embeddedSSHLauncherOverrideForTesting = { target, remotePath in
+            embeddedLaunches.append((target, remotePath))
+            return true
+        }
+
+        // 1. Active SFTP pane resolves with override == nil and dispatches external SSH via invokeTerminalInCurrentFolder & openExternalTerminal
+        let sftpPaneURL = RemoteLocationURL.make(serverID: sftpServer.id, remotePath: "/srv/app/releases")
+        isolatedState.updatePane(id: paneID) { pane in
+            pane.activeServerID = sftpServer.id
+            pane.activeCloudAccountID = nil
+            pane.remotePath = "/srv/app/releases"
+            pane.currentURL = sftpPaneURL
+        }
+
+        let activeSFTPTarget = try #require(controller.activeRemoteSSHTargetForTerminal(override: nil))
+        #expect(activeSFTPTarget.config.id == sftpServer.id)
+        #expect(activeSFTPTarget.remotePath == "/srv/app/releases")
+
+        controller.invokeTerminalInCurrentFolder(targetDirectory: nil, toggleIfAlreadyActive: true)
+        #expect(externalLaunches.count == 1)
+        #expect(externalLaunches[0].spec.target == .savedServer(sftpServer))
+        #expect(externalLaunches[0].forceAppPath == nil)
+        #expect(externalLaunches[0].spec.arguments.contains(where: { $0.contains("cd '/srv/app/releases'") }))
+
+        let customAppPath = "/Applications/iTerm.app"
+        controller.openExternalTerminal(in: nil, appPath: customAppPath)
+        #expect(externalLaunches.count == 2)
+        #expect(externalLaunches[1].spec.target == .savedServer(sftpServer))
+        #expect(externalLaunches[1].forceAppPath == customAppPath)
+        #expect(externalLaunches[1].spec.arguments.contains(where: { $0.contains("cd '/srv/app/releases'") }))
+
+        // 2. Explicit gotoo-remote:// subfolder URL (with spaces/quotes) resolves and routes both external and embedded SSH
+        let sftpSubfolderURL = RemoteLocationURL.make(serverID: sftpServer.id, remotePath: "/srv/my app/it's live")
+        let resolvedSubfolder = try #require(controller.activeRemoteSSHTargetForTerminal(override: sftpSubfolderURL))
+        #expect(resolvedSubfolder.config.id == sftpServer.id)
+        #expect(resolvedSubfolder.remotePath == "/srv/my app/it's live")
+
+        controller.openExternalTerminal(in: sftpSubfolderURL, appPath: "/Applications/Ghostty.app")
+        #expect(externalLaunches.count == 3)
+        #expect(externalLaunches[2].forceAppPath == "/Applications/Ghostty.app")
+        #expect(externalLaunches[2].spec.arguments.contains(where: { $0.contains("cd '/srv/my app/it'\\''s live'") }))
+
+        controller.openEmbeddedTerminal(in: sftpSubfolderURL, toggleIfAlreadyActive: false)
+        #expect(embeddedLaunches.count == 1)
+        #expect(embeddedLaunches[0].target == .savedServer(sftpServer))
+        #expect(embeddedLaunches[0].remotePath == "/srv/my app/it's live")
+
+        // 3. SSH server subfolder URL also resolves and forwards forceAppPath
+        let sshSubfolderURL = RemoteLocationURL.make(serverID: sshServer.id, remotePath: "/opt/service/logs")
+        controller.openExternalTerminal(in: sshSubfolderURL, appPath: "/Applications/WezTerm.app")
+        #expect(externalLaunches.count == 4)
+        #expect(externalLaunches[3].spec.target == .savedServer(sshServer))
+        #expect(externalLaunches[3].forceAppPath == "/Applications/WezTerm.app")
+        #expect(externalLaunches[3].spec.arguments.contains(where: { $0.contains("cd '/opt/service/logs'") }))
+
+        // 4. FTP, WebDAV, Cloud, and local file URLs are rejected by activeRemoteSSHTargetForTerminal
+        let ftpURL = RemoteLocationURL.make(serverID: ftpServer.id, remotePath: "/pub")
+        let webdavURL = RemoteLocationURL.make(serverID: webdavServer.id, remotePath: "/docs")
+        let cloudURL = CloudLocationURL.make(provider: .googleDrive, accountID: UUID(), remoteID: "folder-1")
+        #expect(controller.activeRemoteSSHTargetForTerminal(override: ftpURL) == nil)
+        #expect(controller.activeRemoteSSHTargetForTerminal(override: webdavURL) == nil)
+        #expect(controller.activeRemoteSSHTargetForTerminal(override: cloudURL) == nil)
+        #expect(controller.activeRemoteSSHTargetForTerminal(override: tempDir) == nil)
+
+        // Active FTP pane keeps local-only info status message and does not launch external SSH
+        isolatedState.updatePane(id: paneID) { pane in
+            pane.activeServerID = ftpServer.id
+            pane.activeCloudAccountID = nil
+            pane.remotePath = "/pub"
+            pane.currentURL = ftpURL
+        }
+        #expect(controller.activeRemoteSSHTargetForTerminal(override: nil) == nil)
+        controller.invokeTerminalInCurrentFolder(targetDirectory: nil, toggleIfAlreadyActive: true)
+        #expect(externalLaunches.count == 4)
+        #expect(isolatedState.statusMessage == "仅支持在本地文件夹中调用外部终端")
+
+        controller.openExternalTerminal(in: webdavURL, appPath: customAppPath)
+        #expect(externalLaunches.count == 4)
+        #expect(isolatedState.statusMessage == "仅支持在本地文件夹中调用外部终端")
+
+        // Active Cloud pane is also rejected
+        let cloudAccountID = UUID()
+        isolatedState.updatePane(id: paneID) { pane in
+            pane.activeServerID = nil
+            pane.activeCloudAccountID = cloudAccountID
+            pane.currentURL = cloudURL
+        }
+        #expect(controller.activeRemoteSSHTargetForTerminal(override: nil) == nil)
+        controller.openExternalTerminal(in: nil, appPath: customAppPath)
+        #expect(externalLaunches.count == 4)
+        #expect(isolatedState.statusMessage == "仅支持在本地文件夹中调用外部终端")
+
+        // 5. Existing close-panel toggle behavior is preserved when right terminal is already visible and directory == nil
+        controller.openEmbeddedTerminal(in: tempDir, toggleIfAlreadyActive: false)
+        #expect(controller.isRightTerminalVisibleForTesting == true)
+        isolatedState.updatePane(id: paneID) { pane in
+            pane.activeServerID = sftpServer.id
+            pane.activeCloudAccountID = nil
+            pane.remotePath = "/srv/app"
+            pane.currentURL = sftpPaneURL
+        }
+        controller.openEmbeddedTerminal(in: nil, toggleIfAlreadyActive: true)
+        #expect(controller.isRightTerminalVisibleForTesting == false)
+        #expect(embeddedLaunches.count == 1)
+    }
+
+    @Test("FileContextMenu exposes remote SSH terminal actions only when supportsRemoteSSH is enabled")
+    @MainActor
+    func fileContextMenuRemoteSSHTerminalVisibility() throws {
+        let origMode = AppState.shared.settings.terminalLaunchMode
+        defer { AppState.shared.updateSettings { $0.terminalLaunchMode = origMode } }
+
+        let menuBuilder = FileContextMenu()
+        var actions: [FileContextMenu.ContextAction] = []
+        menuBuilder.onAction = { actions.append($0) }
+
+        let serverID = UUID()
+        let remoteDir = RemoteLocationURL.make(serverID: serverID, remotePath: "/srv")
+        let remoteFolder = FileEntry(
+            url: RemoteLocationURL.make(serverID: serverID, remotePath: "/srv/app"),
+            name: "app",
+            isDirectory: true,
+            isRemote: true
+        )
+
+        let openTerminalTitle = GotooL10n.text("contextMenu.openInTerminal", defaultValue: "Open in Terminal")
+        let openExternalTitle = GotooL10n.text("contextMenu.openInExternalTerminal", defaultValue: "Open in External Terminal")
+        let openRightTitle = GotooL10n.text("contextMenu.openInEmbeddedTerminal", defaultValue: "Open in Right Terminal")
+
+        // 1. Embedded launch mode + supportsRemoteSSH: shows Open in Terminal + Open in External Terminal
+        AppState.shared.updateSettings { $0.terminalLaunchMode = .embedded }
+        let sftpEmbeddedMenu = menuBuilder.buildMenu(
+            for: [remoteFolder],
+            directory: remoteDir,
+            hasClipboard: false,
+            hasOtherPane: false,
+            isRemoteDirectory: true,
+            supportsRemoteSSH: true
+        )
+        let primaryItem = try #require(sftpEmbeddedMenu.items.first { $0.title == openTerminalTitle })
+        let externalItem = try #require(sftpEmbeddedMenu.items.first { $0.title == openExternalTitle })
+        #expect(sftpEmbeddedMenu.items.contains { $0.title == openRightTitle } == false)
+        #expect(primaryItem.isEnabled)
+        #expect(externalItem.isEnabled)
+        if let action = primaryItem.action {
+            _ = menuBuilder.perform(action, with: primaryItem)
+        }
+        if let action = externalItem.action {
+            _ = menuBuilder.perform(action, with: externalItem)
+        }
+
+        // 2. External launch mode + supportsRemoteSSH (blank area): shows Open in Terminal + Open in Right Terminal
+        AppState.shared.updateSettings { $0.terminalLaunchMode = .externalApp }
+        let sftpExternalBlankMenu = menuBuilder.buildMenu(
+            for: [],
+            directory: remoteDir,
+            hasClipboard: false,
+            hasOtherPane: false,
+            isRemoteDirectory: true,
+            supportsRemoteSSH: true
+        )
+        #expect(sftpExternalBlankMenu.items.contains { $0.title == openTerminalTitle })
+        let rightItem = try #require(sftpExternalBlankMenu.items.first { $0.title == openRightTitle })
+        #expect(sftpExternalBlankMenu.items.contains { $0.title == openExternalTitle } == false)
+        if let action = rightItem.action {
+            _ = menuBuilder.perform(action, with: rightItem)
+        }
+
+        #expect(actions.count == 3)
+        if case .openInTerminal = actions[0] {} else { Issue.record("Expected .openInTerminal") }
+        if case .openInExternalTerminal = actions[1] {} else { Issue.record("Expected .openInExternalTerminal") }
+        if case .openInEmbeddedTerminal = actions[2] {} else { Issue.record("Expected .openInEmbeddedTerminal") }
+
+        // 3. Non-SSH remote context (FTP / WebDAV, supportsRemoteSSH == false): hides all terminal items
+        let ftpMenu = menuBuilder.buildMenu(
+            for: [remoteFolder],
+            directory: remoteDir,
+            hasClipboard: false,
+            hasOtherPane: false,
+            isRemoteDirectory: true,
+            supportsRemoteSSH: false
+        )
+        #expect(ftpMenu.items.contains { $0.title == openTerminalTitle } == false)
+        #expect(ftpMenu.items.contains { $0.title == openExternalTitle } == false)
+        #expect(ftpMenu.items.contains { $0.title == openRightTitle } == false)
+
+        // 4. Cloud context never exposes remote SSH terminal items even if supportsRemoteSSH is true
+        let cloudDir = CloudLocationURL.make(provider: .googleDrive, accountID: UUID(), remoteID: "root")
+        let cloudMenu = menuBuilder.buildMenu(
+            for: [],
+            directory: cloudDir,
+            hasClipboard: false,
+            hasOtherPane: false,
+            isRemoteDirectory: false,
+            isCloudDirectory: true,
+            supportsRemoteSSH: true
+        )
+        #expect(cloudMenu.items.contains { $0.title == openTerminalTitle } == false)
+        #expect(cloudMenu.items.contains { $0.title == openExternalTitle } == false)
+        #expect(cloudMenu.items.contains { $0.title == openRightTitle } == false)
+    }
 }

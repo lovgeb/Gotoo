@@ -231,6 +231,8 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
     }
     private var activeSaveBackUploadPaths: Set<String> = []
     internal var onRemoteEditSavedObservedForTesting: ((RemoteEditSession) -> Void)?
+    internal var externalSSHLauncherOverrideForTesting: ((SSHProcessSpec, String?) -> Result<String, FileOpError>)?
+    internal var embeddedSSHLauncherOverrideForTesting: ((SSHLaunchTarget, String?) -> Bool)?
     private var pendingSaveBackSessionsByPath: [String: RemoteEditSession] = [:]
     nonisolated(unsafe) private var pruneRemoteSessionsWork: DispatchWorkItem?
 
@@ -14301,6 +14303,7 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
             entries.count == 1
             && entries.first.flatMap { resolveOtherPaneCompareTarget(for: $0, fromPaneID: paneID) } != nil
         let remoteServerKind = pane?.activeServerID.flatMap { resolveServerConfig(id: $0)?.kind }
+        let supportsRemoteSSH = remoteServerKind == .sftp || remoteServerKind == .ssh
         return contextMenuHelper.buildMenu(
             for: entries,
             directory: targetDir,
@@ -14310,6 +14313,7 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
             isRemoteDirectory: pane?.activeServerID != nil,
             isCloudDirectory: pane?.activeCloudAccountID != nil,
             isArchiveDirectory: pane?.isBrowsingArchive == true,
+            supportsRemoteSSH: supportsRemoteSSH,
             pane: pane,
             remoteServerKind: remoteServerKind
         )
@@ -14622,6 +14626,27 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
         state.setStatus(statusMessage, severity: .info)
     }
 
+    internal func activeRemoteSSHTargetForTerminal(override: URL? = nil) -> (config: ServerConnectionConfig, remotePath: String)? {
+        if let override {
+            guard let parsed = RemoteLocationURL.parse(override),
+                let cfg = resolveServerConfig(id: parsed.serverID),
+                cfg.kind == .sftp || cfg.kind == .ssh
+            else {
+                return nil
+            }
+            return (cfg, parsed.remotePath)
+        }
+        guard let pane = state.activePane,
+            pane.activeCloudAccountID == nil,
+            let srvID = pane.activeServerID,
+            let cfg = resolveServerConfig(id: srvID),
+            cfg.kind == .sftp || cfg.kind == .ssh
+        else {
+            return nil
+        }
+        return (cfg, pane.remotePath)
+    }
+
     private func activeLocalDirectoryForTerminal(override: URL? = nil) -> URL? {
         if let override {
             guard override.isFileURL else { return nil }
@@ -14692,6 +14717,10 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
         case .embedded:
             openEmbeddedTerminal(in: targetDirectory, toggleIfAlreadyActive: toggleIfAlreadyActive)
         case .externalApp, .customCommand:
+            if let remoteTarget = activeRemoteSSHTargetForTerminal(override: targetDirectory) {
+                launchExternalSSH(target: .savedServer(remoteTarget.config), initialRemotePath: remoteTarget.remotePath)
+                return
+            }
             guard let dir = activeLocalDirectoryForTerminal(override: targetDirectory) else {
                 state.setStatus("仅支持在本地文件夹中调用外部终端", severity: .info)
                 return
@@ -14706,17 +14735,12 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
     }
 
     public func openEmbeddedTerminal(in directory: URL? = nil, toggleIfAlreadyActive: Bool = false) {
-        if directory == nil,
-            let pane = state.activePane,
-            let srvID = pane.activeServerID,
-            let cfg = resolveServerConfig(id: srvID),
-            (cfg.kind == .sftp || cfg.kind == .ssh)
-        {
-            if toggleIfAlreadyActive && previewVisible && rightPanelMode == .terminal {
+        if let remoteTarget = activeRemoteSSHTargetForTerminal(override: directory) {
+            if directory == nil && toggleIfAlreadyActive && previewVisible && rightPanelMode == .terminal {
                 setRightPanelVisible(false)
                 return
             }
-            openEmbeddedSSHSession(target: .savedServer(cfg), initialRemotePath: pane.remotePath)
+            openEmbeddedSSHSession(target: .savedServer(remoteTarget.config), initialRemotePath: remoteTarget.remotePath)
             return
         }
 
@@ -14794,6 +14818,9 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
         initialRemotePath: String? = nil,
         forceRemoteSSH: Bool = false
     ) -> Bool {
+        if let hook = embeddedSSHLauncherOverrideForTesting {
+            return hook(target, initialRemotePath)
+        }
         let localIdentity = LocalHostIdentity.current(tailscale: state.tailscaleStatus)
         if !forceRemoteSSH, case .local(let reason) = localIdentity.classify(target: target) {
             let dir: URL
@@ -14840,7 +14867,7 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
         return started
     }
 
-    public func launchExternalSSH(target: SSHLaunchTarget, initialRemotePath: String? = nil) {
+    public func launchExternalSSH(target: SSHLaunchTarget, initialRemotePath: String? = nil, forceAppPath: String? = nil) {
         let preferredUser = state.settings.sshPreferredUsernames[target.hostKey] ?? state.settings.sshDefaultUsername
         let dialRoute = TailscaleService.resolveDialRoute(forHost: target.effectiveHost, snapshot: state.tailscaleStatus)
         switch SSHConnectionService.buildLaunchSpec(
@@ -14851,14 +14878,23 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
             tailscaleDialRoute: dialRoute
         ) {
         case .success(let spec):
-            launchExternalSSH(spec: spec)
+            launchExternalSSH(spec: spec, forceAppPath: forceAppPath)
         case .failure(let err):
             state.setStatus(err.message, severity: .error)
         }
     }
 
-    public func launchExternalSSH(spec: SSHProcessSpec) {
-        switch TerminalService.launchExternalSSH(spec: spec, settings: state.settings) {
+    public func launchExternalSSH(spec: SSHProcessSpec, forceAppPath: String? = nil) {
+        if let hook = externalSSHLauncherOverrideForTesting {
+            switch hook(spec, forceAppPath) {
+            case .success(let msg):
+                state.setStatus(msg, severity: .success)
+            case .failure(let err):
+                state.setStatus(err.message, severity: .error)
+            }
+            return
+        }
+        switch TerminalService.launchExternalSSH(spec: spec, settings: state.settings, forceAppPath: forceAppPath) {
         case .success(let msg):
             state.setStatus(msg, severity: .success)
         case .failure(let err):
@@ -14905,6 +14941,14 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
     }
 
     public func openExternalTerminal(in directory: URL? = nil, appPath: String? = nil) {
+        if let remoteTarget = activeRemoteSSHTargetForTerminal(override: directory) {
+            launchExternalSSH(
+                target: .savedServer(remoteTarget.config),
+                initialRemotePath: remoteTarget.remotePath,
+                forceAppPath: appPath
+            )
+            return
+        }
         guard let dir = activeLocalDirectoryForTerminal(override: directory) else {
             state.setStatus("仅支持在本地文件夹中调用外部终端", severity: .info)
             return
