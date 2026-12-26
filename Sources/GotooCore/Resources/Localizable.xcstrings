@@ -43923,6 +43923,662 @@
         }
       }
     },
+    "menu.help.setupGuide": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Setup Guide…"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "设置引导…"
+          }
+        }
+      }
+    },
+    "welcome.windowTitle": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Welcome to Gotoo"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "欢迎使用 Gotoo"
+          }
+        }
+      }
+    },
+    "welcome.header.title": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Welcome to Gotoo"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "欢迎使用 Gotoo"
+          }
+        }
+      }
+    },
+    "welcome.header.subtitle": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Configure permissions, shortcuts, and local tools now, or skip and start browsing immediately."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "现在配置权限、快捷键与本地工具，或直接跳过立即开始浏览文件。"
+          }
+        }
+      }
+    },
+    "welcome.fda.title": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Full Disk Access"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "完全磁盘访问权限"
+          }
+        }
+      }
+    },
+    "welcome.fda.description": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Allow Gotoo to browse Desktop, Documents, Downloads, external drives, and clean up leftover app files smoothly. Status updates automatically when you return to Gotoo."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "允许 Gotoo 顺畅访问桌面、文稿、下载、外置磁盘并彻底清理应用残留文件。授权后切回 Gotoo 将自动刷新状态。"
+          }
+        }
+      }
+    },
+    "welcome.fda.status.granted": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Granted"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "已授权"
+          }
+        }
+      }
+    },
+    "welcome.fda.status.notGranted": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Not Granted"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "未授权"
+          }
+        }
+      }
+    },
+    "welcome.fda.openSettings": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Open System Settings"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "打开系统设置"
+          }
+        }
+      }
+    },
+    "welcome.fda.openSettingsGranted": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Review in System Settings"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "在系统设置中查看"
+          }
+        }
+      }
+    },
+    "welcome.fda.openSettingsTooltip": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Open System Settings > Privacy & Security > Full Disk Access"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "打开「系统设置 > 隐私与安全性 > 完全磁盘访问权限」"
+          }
+        }
+      }
+    },
+    "welcome.shortcuts.title": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Keyboard Shortcuts"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "快捷键方案"
+          }
+        }
+      }
+    },
+    "welcome.shortcuts.summary.gotooDefault": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Gotoo Default maps ⌘D to Cycle Pane Layout, ⇧⌘D to Toggle Dark Mode, and ⌥⌘B to Duplicate."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Gotoo 默认方案将 ⌘D 设为切换窗格布局、⇧⌘D 切换深色模式、⌥⌘B 创建副本。"
+          }
+        }
+      }
+    },
+    "welcome.shortcuts.summary.finderCompatible": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Finder Compatible maps ⌘D to Duplicate, ⇧⌘D to Desktop, ⌥⌘B to Cycle Pane Layout, and ⌥⇧⌘D to Toggle Dark Mode."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "访达兼容方案将 ⌘D 设为创建副本、⇧⌘D 前往桌面、⌥⌘B 切换窗格布局、⌥⇧⌘D 切换深色模式。"
+          }
+        }
+      }
+    },
+    "welcome.defaultFM.title": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Default File Manager"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "默认文件管理器"
+          }
+        }
+      }
+    },
+    "welcome.defaultFM.status.active": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Active"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "已设为默认"
+          }
+        }
+      }
+    },
+    "welcome.defaultFM.status.partial": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Partial"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "部分生效"
+          }
+        }
+      }
+    },
+    "welcome.defaultFM.status.finder": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Not Set"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "未接管"
+          }
+        }
+      }
+    },
+    "welcome.defaultFM.summary.active": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Gotoo is registered as your default folder handler and Reveal in Finder viewer."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Gotoo 已接管系统文件夹打开与「在访达中显示」操作。"
+          }
+        }
+      }
+    },
+    "welcome.defaultFM.summary.partial": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Gotoo handles part of system file reveal actions. Click below to complete registration."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Gotoo 已接管部分系统文件显示操作，点击下方按钮可完成全部接管。"
+          }
+        }
+      }
+    },
+    "welcome.defaultFM.summary.notSet": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Open folders and Reveal in Finder requests from other apps directly in Gotoo."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "让其他应用的打开文件夹与「在访达中显示」请求直接在 Gotoo 中打开。"
+          }
+        }
+      }
+    },
+    "welcome.defaultFM.setButton": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Set as Default"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "设为默认"
+          }
+        }
+      }
+    },
+    "welcome.defaultFM.setButtonTooltip": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Register Gotoo as the default folder handler and file viewer"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "将 Gotoo 注册为系统默认文件夹打开方式与文件查看器"
+          }
+        }
+      }
+    },
+    "welcome.defaultFM.alreadyDefault": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Gotoo Is Default"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "已是默认应用"
+          }
+        }
+      }
+    },
+    "welcome.defaultFM.updating": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Updating default file manager setting…"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "正在更新默认文件管理器设置…"
+          }
+        }
+      }
+    },
+    "welcome.defaultFM.success": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Gotoo is now set as your default file manager. Some running apps may need a restart."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "已将 Gotoo 设为默认文件管理器，部分已运行的应用可能需要重启后生效。"
+          }
+        }
+      }
+    },
+    "welcome.defaultFM.missingApp": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Gotoo.app was not found in /Applications. Move Gotoo.app into /Applications and try again."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "未在 /Applications 目录中找到 Gotoo.app，请先将 Gotoo.app 移入 /Applications 后重试。"
+          }
+        }
+      }
+    },
+    "welcome.defaultFM.failed": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Could not update the default file manager setting."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "无法更新默认文件管理器设置。"
+          }
+        }
+      }
+    },
+    "welcome.ai.title": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Local AI Readiness"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "本地 AI 就绪状态"
+          }
+        }
+      }
+    },
+    "welcome.ai.description": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Gotoo detects local runtimes on this Mac so you can use private, on-device AI workflows."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Gotoo 会检测本机已安装的本地模型运行时，方便使用私密的端侧 AI 工作流。"
+          }
+        }
+      }
+    },
+    "welcome.ai.status.checking": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Checking…"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "检测中…"
+          }
+        }
+      }
+    },
+    "welcome.ai.status.running": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Running"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "运行中"
+          }
+        }
+      }
+    },
+    "welcome.ai.status.runningModels": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Running · %lld"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "运行中 · %lld"
+          }
+        }
+      }
+    },
+    "welcome.ai.status.installed": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Installed"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "已安装"
+          }
+        }
+      }
+    },
+    "welcome.ai.status.notInstalled": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Not Installed"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "未安装"
+          }
+        }
+      }
+    },
+    "welcome.ai.openPrefsButton": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Open AI Settings…"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "打开 AI 设置…"
+          }
+        }
+      }
+    },
+    "welcome.ai.openPrefsTooltip": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Configure local or cloud AI providers in Settings"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "在设置中配置本地或云端 AI 服务"
+          }
+        }
+      }
+    },
+    "welcome.button.skip": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Skip for Now"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "暂时跳过"
+          }
+        }
+      }
+    },
+    "welcome.button.skipTooltip": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Close setup guide and browse files (Esc)"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "关闭设置引导并立即浏览文件 (Esc)"
+          }
+        }
+      }
+    },
+    "welcome.button.getStarted": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Get Started"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "开始使用"
+          }
+        }
+      }
+    },
+    "welcome.button.getStartedTooltip": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Finish setup and start using Gotoo"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "完成设置并开始使用 Gotoo"
+          }
+        }
+      }
+    },
     "appUninstall.sheet.nonAppSummaryFormat": {
       "localizations": {
         "en": {

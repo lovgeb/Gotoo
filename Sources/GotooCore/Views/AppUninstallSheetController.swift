@@ -873,9 +873,9 @@ public final class AppUninstallSheetController: GotooAccessibleWindowController,
         guard let win = window, let content = win.contentView else { return }
         let theme = AppState.shared.resolvedTheme
         win.appearance = theme.appearance
-        win.backgroundColor = theme.surfaceCanvas
+        win.backgroundColor = theme.windowBackground
         content.wantsLayer = true
-        content.layer?.backgroundColor = theme.surfaceCanvas.cgColor
+        content.layer?.backgroundColor = theme.windowBackground.cgColor
 
         titleLabel.textColor = theme.inkPrimary
         subtitleLabel.textColor = theme.inkSecondary
