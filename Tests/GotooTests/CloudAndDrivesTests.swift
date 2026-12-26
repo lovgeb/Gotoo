@@ -4706,7 +4706,10 @@ struct CloudAndDrivesTests {
         #expect(sawConcurrentOverlap.current)
         #expect(drivesFieldsByPageSize.current["1"] == "drives(id)")
         #expect(rootEntries.first?.remoteID == GoogleDriveClient.sharedDrivesVirtualID)
-        #expect(rootEntries.contains(where: { $0.remoteID == "root-file-1" && $0.remoteParentIDs == ["root"] }))
+        let hasRootFile = rootEntries.contains {
+            $0.remoteID == "root-file-1" && $0.remoteParentIDs == ["root"]
+        }
+        #expect(hasRootFile)
 
         let sharedEntries = try await client.listDirectory(account: account, folderID: GoogleDriveClient.sharedDrivesVirtualID)
         #expect(drivesFieldsByPageSize.current["100"] == "nextPageToken,drives(id,name)")
