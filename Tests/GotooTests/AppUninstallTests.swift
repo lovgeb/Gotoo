@@ -829,8 +829,10 @@ struct AppUninstallTests {
             accompanyingNonAppEntries: nonAppEntries,
             mode: .moveToTrash
         )
-        #expect(defaultController.traceRowHeight == DesignTokens.scaledDimension(48, for: 1.0))
-        #expect(defaultController.nonAppRowHeight == DesignTokens.scaledDimension(48, for: 1.0))
+        let defaultTraceRowHeight = defaultController.traceRowHeight
+        let defaultNonAppRowHeight = defaultController.nonAppRowHeight
+        #expect(defaultTraceRowHeight == DesignTokens.scaledDimension(48, for: 1.0))
+        #expect(defaultNonAppRowHeight == DesignTokens.scaledDimension(48, for: 1.0))
 
         DesignTokens.configureTextScale(1.5)
         let scaledController = AppUninstallSheetController(
@@ -840,8 +842,9 @@ struct AppUninstallTests {
         )
         let expectedScaledHeight = DesignTokens.scaledDimension(48, for: 1.5)
         #expect(scaledController.traceRowHeight == expectedScaledHeight)
-        #expect(scaledController.traceRowHeight > defaultController.traceRowHeight)
+        #expect(scaledController.traceRowHeight > defaultTraceRowHeight)
         #expect(scaledController.nonAppRowHeight == expectedScaledHeight)
+        #expect(scaledController.nonAppRowHeight > defaultNonAppRowHeight)
 
         let traceMetrics = try #require(scaledController.traceRowMetricsForTesting)
         #expect(traceMetrics.rowHeight == expectedScaledHeight)
