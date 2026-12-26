@@ -70,18 +70,45 @@ public final class ViewOptionsPanelController: NSObject, NSWindowDelegate {
     private static let panelWidth: CGFloat = 312
     private static let panelHeight: CGFloat = 518
 
-    private static let listColumnDefinitions: [(id: String, titleKey: String, defaultTitle: String)] = [
-        ("size", "viewOptions.column.size", "Size"),
-        ("kind", "viewOptions.column.kind", "Kind"),
-        ("date", "viewOptions.column.dateModified", "Date Modified"),
-        ("created", "viewOptions.column.dateCreated", "Date Created"),
-        ("dateAdded", "viewOptions.column.dateAdded", "Date Added"),
-        ("availability", "viewOptions.column.availability", "Availability"),
-        ("sizeOnDisk", "viewOptions.column.sizeOnDisk", "Size on Disk"),
-        ("tags", "viewOptions.column.tags", "Tags"),
-        ("comments", "viewOptions.column.comments", "Comments"),
-        ("location", "viewOptions.column.location", "Location"),
+    private static let listColumnIDs: [String] = [
+        "size",
+        "kind",
+        "date",
+        "created",
+        "dateAdded",
+        "availability",
+        "sizeOnDisk",
+        "tags",
+        "comments",
+        "location",
     ]
+
+    private static func localizedColumnTitle(for columnID: String) -> String {
+        switch columnID {
+        case "size":
+            return GotooL10n.text("viewOptions.column.size", defaultValue: "Size")
+        case "kind":
+            return GotooL10n.text("viewOptions.column.kind", defaultValue: "Kind")
+        case "date":
+            return GotooL10n.text("viewOptions.column.dateModified", defaultValue: "Date Modified")
+        case "created":
+            return GotooL10n.text("viewOptions.column.dateCreated", defaultValue: "Date Created")
+        case "dateAdded":
+            return GotooL10n.text("viewOptions.column.dateAdded", defaultValue: "Date Added")
+        case "availability":
+            return GotooL10n.text("viewOptions.column.availability", defaultValue: "Availability")
+        case "sizeOnDisk":
+            return GotooL10n.text("viewOptions.column.sizeOnDisk", defaultValue: "Size on Disk")
+        case "tags":
+            return GotooL10n.text("viewOptions.column.tags", defaultValue: "Tags")
+        case "comments":
+            return GotooL10n.text("viewOptions.column.comments", defaultValue: "Comments")
+        case "location":
+            return GotooL10n.text("viewOptions.column.location", defaultValue: "Location")
+        default:
+            return columnID
+        }
+    }
 
     public override init() {
         let initialRect = NSRect(x: 0, y: 0, width: Self.panelWidth, height: Self.panelHeight)
@@ -329,17 +356,17 @@ public final class ViewOptionsPanelController: NSObject, NSWindowDelegate {
         columnsHeadingLabel.font = headingFont
         columnsHeadingLabel.stringValue = GotooL10n.text("viewOptions.showColumns", defaultValue: "Show Columns")
 
-        columnCheckBoxes = Self.listColumnDefinitions.map { def in
+        columnCheckBoxes = Self.listColumnIDs.map { colID in
             let cb = GotooCheckBox(
-                title: GotooL10n.text(def.titleKey, defaultValue: def.defaultTitle),
+                title: Self.localizedColumnTitle(for: colID),
                 isChecked: false
             )
             cb.titleFont = labelFont
             cb.onToggle = { [weak self] checked in
                 guard let self, !self.isSyncingControls, !self.isSearchMode else { return }
-                self.onToggleListColumn?(def.id, checked)
+                self.onToggleListColumn?(colID, checked)
             }
-            return (def.id, cb)
+            return (colID, cb)
         }
 
         calculateAllSizesCheckBox.title = GotooL10n.text("viewOptions.calculateAllSizes", defaultValue: "Calculate all sizes")

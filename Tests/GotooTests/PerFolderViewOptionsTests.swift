@@ -258,7 +258,14 @@ struct PerFolderViewOptionsTests {
 
         let state = AppState.shared
         let prevSettings = state.settings
-        defer { state.updateSettings { $0 = prevSettings } }
+        let origTabs = state.currentWorkspaceTabsSnapshot()
+        let origActiveIdx = state.activeTabIndex ?? 0
+        defer {
+            state.updateSettings { $0 = prevSettings }
+            if !origTabs.isEmpty {
+                state.revertToWorkspaceSnapshot(tabs: origTabs, activeTabIndex: origActiveIdx)
+            }
+        }
 
         state.updateSettings { s in
             s.rememberFolderSort = true
@@ -271,8 +278,10 @@ struct PerFolderViewOptionsTests {
         }
 
         let controller = MainWindowController(state: state)
+        controller.previewPanel.disableLiveQuickLookView = true
         defer {
             controller.hideViewOptionsPanel(restoreFocus: false)
+            controller.terminalPanel.terminateSession()
             controller.close()
         }
         controller.bootstrap()
