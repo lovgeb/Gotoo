@@ -14625,7 +14625,7 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
         else {
             return nil
         }
-        return (cfg, pane.remotePath)
+        return (cfg, pane.remotePath ?? cfg.basePath)
     }
 
     private func activeLocalDirectoryForTerminal(override: URL? = nil) -> URL? {

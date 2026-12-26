@@ -1525,6 +1525,18 @@ struct TerminalEnhancedTests {
         #expect(activeSFTPTarget.config.id == sftpServer.id)
         #expect(activeSFTPTarget.remotePath == "/srv/app/releases")
 
+        // When pane.remotePath is nil, activeRemoteSSHTargetForTerminal falls back to cfg.basePath
+        isolatedState.updatePane(id: paneID) { pane in
+            pane.remotePath = nil
+        }
+        let fallbackSFTPTarget = try #require(controller.activeRemoteSSHTargetForTerminal(override: nil))
+        #expect(fallbackSFTPTarget.config.id == sftpServer.id)
+        #expect(fallbackSFTPTarget.remotePath == "/srv/app")
+
+        isolatedState.updatePane(id: paneID) { pane in
+            pane.remotePath = "/srv/app/releases"
+        }
+
         controller.invokeTerminalInCurrentFolder(targetDirectory: nil, toggleIfAlreadyActive: true)
         #expect(externalLaunches.count == 1)
         #expect(externalLaunches[0].spec.target == .savedServer(sftpServer))
