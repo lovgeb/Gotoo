@@ -104,6 +104,106 @@ public enum AsyncProcessRunner {
         timeoutTask?.cancel()
         return coordinator.finishAndBuildResult()
     }
+
+    internal static func runWithPTYPassword(
+        executableURL: URL,
+        arguments: [String] = [],
+        password: String,
+        mode: SubprocessRunner.PTYPasswordMode,
+        environment: [String: String]? = nil,
+        currentDirectoryURL: URL? = nil,
+        captureStdout: Bool = true,
+        maxStdoutBytes: Int? = nil,
+        promptTimeout: TimeInterval = 15.0
+    ) async -> AsyncProcessResult {
+        if Task.isCancelled {
+            return AsyncProcessResult(
+                terminationStatus: -1,
+                stdout: Data(),
+                stderr: Data(),
+                cancelled: true
+            )
+        }
+
+        let cancellationBridge = PTYCancellationBridge()
+        let request = SubprocessRunner.PTYPasswordRequest(
+            executableURL: executableURL,
+            arguments: arguments,
+            password: password,
+            mode: mode,
+            environment: environment,
+            currentDirectoryURL: currentDirectoryURL,
+            captureStdout: captureStdout,
+            maxStdoutBytes: maxStdoutBytes,
+            promptTimeout: promptTimeout,
+            beforeRun: { process in
+                cancellationBridge.attachProcess(process)
+            },
+            shouldCancel: {
+                cancellationBridge.isCancelled
+            }
+        )
+
+        return await withTaskCancellationHandler {
+            await withCheckedContinuation { continuation in
+                escalationQueue.async {
+                    do {
+                        let result = try SubprocessRunner.runWithPTYPassword(request)
+                        continuation.resume(
+                            returning: AsyncProcessResult(
+                                terminationStatus: result.terminationStatus,
+                                stdout: result.stdout,
+                                stderr: result.stderr,
+                                timedOut: result.timedOutWaitingForPrompt,
+                                cancelled: result.cancelled || cancellationBridge.isCancelled,
+                                truncatedStdout: result.truncatedStdout
+                            )
+                        )
+                    } catch {
+                        continuation.resume(
+                            returning: AsyncProcessResult(
+                                terminationStatus: -1,
+                                stdout: Data(),
+                                stderr: Data(),
+                                cancelled: cancellationBridge.isCancelled,
+                                launchError: error
+                            )
+                        )
+                    }
+                }
+            }
+        } onCancel: {
+            cancellationBridge.cancel()
+        }
+    }
+}
+
+private final class PTYCancellationBridge: @unchecked Sendable {
+    private let lock = NSLock()
+    private var cancelled = false
+    private var process: Process?
+
+    var isCancelled: Bool {
+        lock.withLock { cancelled }
+    }
+
+    func attachProcess(_ process: Process) {
+        let shouldTerminate: Bool = lock.withLock {
+            self.process = process
+            return cancelled
+        }
+        if shouldTerminate {
+            process.terminate()
+        }
+    }
+
+    func cancel() {
+        let proc: Process? = lock.withLock {
+            cancelled = true
+            return process
+        }
+        proc?.terminate()
+    }
 }
 
 private final class ProcessRunCoordinator: @unchecked Sendable {

@@ -327,4 +327,363 @@ struct ArchiveDispatcherAndWritableZipTests {
         controller.close()
         #expect(!controller.hasStoredPasswordForTesting)
     }
+
+    @Test("Archive command builders never place plaintext passwords in Process.arguments")
+    func commandBuildersNeverExposePasswordsInArguments() throws {
+        let root = try makeTempDir(prefix: "cmd-spec-pty")
+        defer { try? FileManager.default.removeItem(at: root) }
+
+        let srcFile = root.appendingPathComponent("hello.txt")
+        try "hello".write(to: srcFile, atomically: true, encoding: .utf8)
+        let realZipURL = root.appendingPathComponent("real.zip")
+        try runTool("/usr/bin/zip", args: ["-q", realZipURL.path, "hello.txt"], currentDirectory: root)
+
+        let rarURL = root.appendingPathComponent("sample.rar")
+        let sevenZURL = root.appendingPathComponent("sample.7z")
+        let stagingDir = root.appendingPathComponent("staging", isDirectory: true)
+        let secret = #"s3cr3t!$'&|()#*?[]\~"#
+        let sevenZZTool = ArchiveRarTool.sevenZZ(path: "/opt/homebrew/bin/7zz")
+        let unarTool = ArchiveRarTool.unar(lsarPath: "/opt/homebrew/bin/lsar", unarPath: "/opt/homebrew/bin/unar")
+
+        func assertNoPasswordInArguments(_ spec: ArchiveBrowseService.ArchiveCommandSpec) {
+            #expect(!spec.arguments.contains("-P"))
+            #expect(!spec.arguments.contains(secret))
+            #expect(!spec.arguments.contains(where: { $0.contains(secret) }))
+            #expect(!spec.arguments.contains(where: { $0.hasPrefix("-p") && $0 != "-p" && $0 != "-p-" }))
+        }
+
+        // 1. Full extract commands with password
+        let zipFull = try ArchiveBrowseService.buildFullExtractCommand(archiveURL: realZipURL, stagingDir: stagingDir, password: secret).get()
+        assertNoPasswordInArguments(zipFull)
+        #expect(zipFull.executableURL.path == "/usr/bin/unzip")
+        #expect(zipFull.ptyPassword == .singlePrompt(secret))
+
+        for archiveURL in [rarURL, sevenZURL] {
+            let sevenFull = try ArchiveBrowseService.buildFullExtractCommand(
+                archiveURL: archiveURL,
+                stagingDir: stagingDir,
+                password: secret,
+                rarToolOverride: sevenZZTool
+            ).get()
+            assertNoPasswordInArguments(sevenFull)
+            #expect(!sevenFull.arguments.contains("-p-"))
+            #expect(sevenFull.ptyPassword == .singlePrompt(secret))
+
+            let unarFull = try ArchiveBrowseService.buildFullExtractCommand(
+                archiveURL: archiveURL,
+                stagingDir: stagingDir,
+                password: secret,
+                rarToolOverride: unarTool
+            ).get()
+            assertNoPasswordInArguments(unarFull)
+            #expect(!unarFull.arguments.contains("-p"))
+            #expect(unarFull.ptyPassword == .singlePrompt(secret))
+        }
+
+        // Unencrypted RAR full extract keeps fail-fast flags
+        let rarNoPwdSeven = try ArchiveBrowseService.buildFullExtractCommand(
+            archiveURL: rarURL,
+            stagingDir: stagingDir,
+            password: nil,
+            rarToolOverride: sevenZZTool
+        ).get()
+        #expect(rarNoPwdSeven.arguments.contains("-p-"))
+        #expect(rarNoPwdSeven.ptyPassword == nil)
+
+        let rarNoPwdUnar = try ArchiveBrowseService.buildFullExtractCommand(
+            archiveURL: rarURL,
+            stagingDir: stagingDir,
+            password: nil,
+            rarToolOverride: unarTool
+        ).get()
+        #expect(rarNoPwdUnar.arguments.contains("-p"))
+        #expect(rarNoPwdUnar.ptyPassword == nil)
+
+        // 2. Selective extract commands with password
+        let zipSel = try ArchiveBrowseService.buildExtractCommand(
+            safePaths: ["hello.txt"],
+            archiveURL: realZipURL,
+            stagingDir: stagingDir,
+            password: secret
+        ).get()
+        assertNoPasswordInArguments(zipSel)
+        #expect(zipSel.ptyPassword == .singlePrompt(secret))
+
+        for archiveURL in [rarURL, sevenZURL] {
+            let sevenSel = try ArchiveBrowseService.buildExtractCommand(
+                safePaths: ["hello.txt"],
+                archiveURL: archiveURL,
+                stagingDir: stagingDir,
+                password: secret,
+                rarToolOverride: sevenZZTool
+            ).get()
+            assertNoPasswordInArguments(sevenSel)
+            #expect(sevenSel.ptyPassword == .singlePrompt(secret))
+
+            let unarSel = try ArchiveBrowseService.buildExtractCommand(
+                safePaths: ["hello.txt"],
+                archiveURL: archiveURL,
+                stagingDir: stagingDir,
+                password: secret,
+                rarToolOverride: unarTool
+            ).get()
+            assertNoPasswordInArguments(unarSel)
+            #expect(unarSel.ptyPassword == .singlePrompt(secret))
+        }
+
+        // 3. Preview commands with password (stdout piped separately)
+        let zipPreviewPlan = try ArchiveBrowseService.preparePreviewPlan(
+            for: "hello.txt",
+            in: realZipURL,
+            maxBytes: 4096,
+            password: secret
+        ).get()
+        if case .stream(let spec, _, _) = zipPreviewPlan {
+            assertNoPasswordInArguments(spec)
+            #expect(spec.arguments.first == "-p")
+            #expect(spec.captureStdout)
+            #expect(spec.ptyPassword == .singlePrompt(secret))
+        } else {
+            Issue.record("Expected stream preview plan for ZIP")
+        }
+
+        for archiveURL in [rarURL, sevenZURL] {
+            let sevenPreviewPlan = try ArchiveBrowseService.preparePreviewPlan(
+                for: "hello.txt",
+                in: archiveURL,
+                maxBytes: 4096,
+                password: secret,
+                rarToolOverride: sevenZZTool
+            ).get()
+            if case .stream(let spec, _, _) = sevenPreviewPlan {
+                assertNoPasswordInArguments(spec)
+                #expect(spec.captureStdout)
+                #expect(spec.ptyPassword == .singlePrompt(secret))
+            } else {
+                Issue.record("Expected stream preview plan for 7zz")
+            }
+        }
+
+        let unarPreviewSpec = ArchiveBrowseService.buildUnarPreviewStagingCommand(
+            unarPath: "/opt/homebrew/bin/unar",
+            safePath: "hello.txt",
+            archiveURL: rarURL,
+            stagingDir: stagingDir,
+            password: secret
+        )
+        assertNoPasswordInArguments(unarPreviewSpec)
+        #expect(!unarPreviewSpec.arguments.contains("-p"))
+        #expect(unarPreviewSpec.ptyPassword == .singlePrompt(secret))
+
+        // 4. Writable ZIP addEntries uses -e over PTY confirmPrompt
+        let addSpec = ArchiveBrowseService.buildAddEntriesCommandSpec(
+            tempZipURL: realZipURL,
+            payloadRoot: root,
+            relativeTargets: ["hello.txt"],
+            password: secret
+        )
+        assertNoPasswordInArguments(addSpec)
+        #expect(addSpec.arguments.contains("-e"))
+        #expect(!addSpec.captureStdout)
+        #expect(addSpec.ptyPassword == .confirmPrompt(secret))
+
+        let addUnencryptedSpec = ArchiveBrowseService.buildAddEntriesCommandSpec(
+            tempZipURL: realZipURL,
+            payloadRoot: root,
+            relativeTargets: ["hello.txt"],
+            password: nil
+        )
+        #expect(!addUnencryptedSpec.arguments.contains("-e"))
+        #expect(addUnencryptedSpec.ptyPassword == nil)
+
+        // 5. ZIP password verification uses PTY singlePrompt
+        let verifySpec = ArchiveBrowseService.verifyZipPasswordCommandSpec(secret, for: realZipURL, sampleMember: "hello.txt")
+        assertNoPasswordInArguments(verifySpec)
+        #expect(verifySpec.ptyPassword == .singlePrompt(secret))
+
+        // 6. RAR listing (lsar & 7zz) keeps stdout piped and delivers password via PTY
+        let lsarList = try ArchiveBrowseService.buildRarListCommand(
+            for: rarURL,
+            password: secret,
+            rarToolOverride: unarTool
+        ).get()
+        assertNoPasswordInArguments(lsarList.spec)
+        #expect(lsarList.backend == .lsar)
+        #expect(!lsarList.spec.arguments.contains("-p"))
+        #expect(lsarList.spec.captureStdout)
+        #expect(lsarList.spec.ptyPassword == .singlePrompt(secret))
+
+        let sevenList = try ArchiveBrowseService.buildRarListCommand(
+            for: rarURL,
+            password: secret,
+            rarToolOverride: sevenZZTool
+        ).get()
+        assertNoPasswordInArguments(sevenList.spec)
+        #expect(sevenList.backend == .sevenZZ)
+        #expect(sevenList.spec.captureStdout)
+        #expect(sevenList.spec.ptyPassword == .singlePrompt(secret))
+
+        let sevenListNoPwd = try ArchiveBrowseService.buildRarListCommand(
+            for: rarURL,
+            password: nil,
+            rarToolOverride: sevenZZTool
+        ).get()
+        #expect(sevenListNoPwd.spec.arguments.contains("-p-"))
+        #expect(sevenListNoPwd.spec.ptyPassword == nil)
+    }
+
+    @Test("PTYPasswordPromptTracker handles confirm prompts, single prompts, and wrong-password EOF")
+    func ptyPasswordPromptTrackerStateMachine() {
+        var zipTracker = SubprocessRunner.PTYPasswordPromptTracker(mode: .confirmPrompt)
+        var zipBuf = Data("Enter password: ".utf8)
+        #expect(zipTracker.nextAction(for: zipBuf) == .sendPassword)
+        #expect(zipTracker.nextAction(for: zipBuf) == .none)
+        #expect(!zipTracker.isConfirmCompleted)
+        zipBuf.append(Data("\r\nVerify password: ".utf8))
+        #expect(zipTracker.nextAction(for: zipBuf) == .sendPassword)
+        #expect(zipTracker.isConfirmCompleted)
+        #expect(zipTracker.sentPasswordCount == 2)
+        zipBuf.append(Data("\r\n".utf8))
+        #expect(zipTracker.nextAction(for: zipBuf) == .none)
+
+        var unzipTracker = SubprocessRunner.PTYPasswordPromptTracker(mode: .singlePrompt)
+        var unzipBuf = Data("[locked.zip] secret.txt password: ".utf8)
+        #expect(unzipTracker.nextAction(for: unzipBuf) == .sendPassword)
+        #expect(unzipTracker.nextAction(for: unzipBuf) == .none)
+        unzipBuf.append(Data("\r\npassword incorrect--reenter: ".utf8))
+        #expect(unzipTracker.nextAction(for: unzipBuf) == .sendEOF)
+        unzipBuf.append(Data("\r\nskipping: secret.txt  incorrect password\r\n".utf8))
+        #expect(unzipTracker.nextAction(for: unzipBuf) == .none)
+        #expect(unzipTracker.sentPasswordCount == 1)
+        #expect(unzipTracker.sentEOFCount == 1)
+
+        var sevenTracker = SubprocessRunner.PTYPasswordPromptTracker(mode: .singlePrompt)
+        var sevenBuf = Data("Enter password (will not be echoed):".utf8)
+        #expect(sevenTracker.nextAction(for: sevenBuf) == .sendPassword)
+        sevenBuf.append(Data("\nERROR: Wrong password : secret.txt\n".utf8))
+        #expect(sevenTracker.nextAction(for: sevenBuf) == .none)
+
+        var unarTracker = SubprocessRunner.PTYPasswordPromptTracker(mode: .singlePrompt)
+        var unarBuf = Data("This archive requires a password to unpack.\n".utf8)
+        #expect(unarTracker.nextAction(for: unarBuf) == .none)
+        unarBuf.append(Data("Password (will not be shown): ".utf8))
+        #expect(unarTracker.nextAction(for: unarBuf) == .sendPassword)
+        unarBuf.append(Data("\nPassword (will not be shown): ".utf8))
+        #expect(unarTracker.nextAction(for: unarBuf) == .sendEOF)
+    }
+
+    @Test("Encrypted ZIP add, verify, binary preview, and extract succeed over PTY with shell metacharacter passwords")
+    func encryptedZipWithMetacharacterPasswordRoundTrip() async throws {
+        let root = try makeTempDir(prefix: "encrypted-zip-pty-meta")
+        defer { try? FileManager.default.removeItem(at: root) }
+
+        let secret = #"P@ss!$'&|()#?*[]\~"#
+        let srcDir = root.appendingPathComponent("src", isDirectory: true)
+        try FileManager.default.createDirectory(at: srcDir, withIntermediateDirectories: true)
+
+        let binaryPayload = Data([0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A, 0x00, 0x0A, 0xFF, 0x42])
+        let initialFile = srcDir.appendingPathComponent("blob.bin")
+        try binaryPayload.write(to: initialFile)
+
+        let zipURL = root.appendingPathComponent("meta-locked.zip")
+        let compressRes = FileService.compress(
+            [FileEntry(url: initialFile, name: "blob.bin", isDirectory: false, fileSize: Int64(binaryPayload.count))],
+            to: zipURL,
+            format: .zip,
+            password: secret
+        )
+        guard case .success = compressRes else {
+            Issue.record("Failed to create encrypted ZIP with metacharacter password: \(compressRes)")
+            return
+        }
+
+        let extraDir = root.appendingPathComponent("extra", isDirectory: true)
+        try FileManager.default.createDirectory(at: extraDir, withIntermediateDirectories: true)
+        let extraFile = extraDir.appendingPathComponent("added.txt")
+        try "added-over-pty".write(to: extraFile, atomically: true, encoding: .utf8)
+
+        let addRes = ArchiveBrowseService.addEntries([extraFile], toZipArchive: zipURL, inInternalDirectory: "docs", password: secret)
+        guard case .success = addRes else {
+            Issue.record("addEntries failed on encrypted ZIP: \(addRes)")
+            return
+        }
+
+        // Verify password (sync & async)
+        let syncList = ArchiveBrowseService.listEntries(in: zipURL, password: secret)
+        guard case .success(let entries) = syncList else {
+            Issue.record("listEntries failed with valid password: \(syncList)")
+            return
+        }
+        let paths = Set(entries.filter { !$0.isDirectory }.map(\.path))
+        #expect(paths.contains("blob.bin"))
+        #expect(paths.contains("docs/added.txt"))
+
+        let asyncList = await ArchiveBrowseService.listEntriesAsync(in: zipURL, password: secret)
+        guard case .success = asyncList else {
+            Issue.record("listEntriesAsync failed with valid password: \(asyncList)")
+            return
+        }
+
+        let wrongList = ArchiveBrowseService.listEntries(in: zipURL, password: "wrong-password")
+        guard case .failure(let wrongListErr) = wrongList else {
+            Issue.record("Expected wrong password error for listEntries")
+            return
+        }
+        #expect(wrongListErr.isArchiveWrongPassword)
+
+        let wrongListAsync = await ArchiveBrowseService.listEntriesAsync(in: zipURL, password: "wrong-password")
+        guard case .failure(let wrongListAsyncErr) = wrongListAsync else {
+            Issue.record("Expected wrong password error for listEntriesAsync")
+            return
+        }
+        #expect(wrongListAsyncErr.isArchiveWrongPassword)
+
+        // Binary preview (sync & async) must preserve exact raw bytes without PTY CRLF corruption
+        let syncPreview = ArchiveBrowseService.previewDataResult(for: "blob.bin", in: zipURL, password: secret)
+        guard case .success(let syncBytes) = syncPreview else {
+            Issue.record("previewDataResult failed: \(syncPreview)")
+            return
+        }
+        #expect(syncBytes == binaryPayload)
+
+        let asyncPreview = await ArchiveBrowseService.previewDataResultAsync(for: "docs/added.txt", in: zipURL, password: secret)
+        guard case .success(let asyncBytes) = asyncPreview else {
+            Issue.record("previewDataResultAsync failed: \(asyncPreview)")
+            return
+        }
+        #expect(String(data: asyncBytes, encoding: .utf8) == "added-over-pty")
+
+        let wrongPreviewAsync = await ArchiveBrowseService.previewDataResultAsync(for: "blob.bin", in: zipURL, password: "wrong-password")
+        guard case .failure(let wrongPreviewErr) = wrongPreviewAsync else {
+            Issue.record("Expected wrong password error for previewDataResultAsync")
+            return
+        }
+        #expect(wrongPreviewErr.isArchivePasswordError)
+
+        // Selective & full extract (sync & async)
+        let selOutSync = root.appendingPathComponent("sel-sync", isDirectory: true)
+        let selSyncRes = ArchiveBrowseService.extractSelected(["docs/added.txt"], from: zipURL, to: selOutSync, password: secret)
+        guard case .success = selSyncRes else {
+            Issue.record("extractSelected failed: \(selSyncRes)")
+            return
+        }
+        #expect(try String(contentsOf: selOutSync.appendingPathComponent("docs/added.txt"), encoding: .utf8) == "added-over-pty")
+
+        let selOutAsync = root.appendingPathComponent("sel-async", isDirectory: true)
+        let selAsyncRes = await ArchiveBrowseService.extractSelectedAsync(["blob.bin"], from: zipURL, to: selOutAsync, password: secret)
+        guard case .success = selAsyncRes else {
+            Issue.record("extractSelectedAsync failed: \(selAsyncRes)")
+            return
+        }
+        #expect(try Data(contentsOf: selOutAsync.appendingPathComponent("blob.bin")) == binaryPayload)
+
+        let fullOut = root.appendingPathComponent("full-sync", isDirectory: true)
+        let fullRes = ArchiveBrowseService.extractAll(from: zipURL, to: fullOut, password: secret)
+        guard case .success = fullRes else {
+            Issue.record("extractAll failed: \(fullRes)")
+            return
+        }
+        #expect(try Data(contentsOf: fullOut.appendingPathComponent("blob.bin")) == binaryPayload)
+        #expect(try String(contentsOf: fullOut.appendingPathComponent("docs/added.txt"), encoding: .utf8) == "added-over-pty")
+    }
 }

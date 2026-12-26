@@ -234,6 +234,8 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
     }
     private var activeSaveBackUploadPaths: Set<String> = []
     internal var onRemoteEditSavedObservedForTesting: ((RemoteEditSession) -> Void)?
+    internal var externalSSHLauncherOverrideForTesting: ((SSHProcessSpec, String?) -> Result<String, FileOpError>)?
+    internal var embeddedSSHLauncherOverrideForTesting: ((SSHLaunchTarget, String?) -> Bool)?
     private var pendingSaveBackSessionsByPath: [String: RemoteEditSession] = [:]
     nonisolated(unsafe) private var pruneRemoteSessionsWork: DispatchWorkItem?
 
@@ -9991,6 +9993,10 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
     public func undoLastFileOp() {
         switch state.undoService.undo() {
         case .success(let msg):
+            ThumbnailService.shared.clearFolderAppearanceCache()
+            Task {
+                await FolderAppearanceService.shared.clear()
+            }
             state.setStatus(msg, severity: .success)
             reloadAllVisiblePanes()
             syncWorkspace()
@@ -10002,6 +10008,10 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
     public func redoLastFileOp() {
         switch state.undoService.redo() {
         case .success(let msg):
+            ThumbnailService.shared.clearFolderAppearanceCache()
+            Task {
+                await FolderAppearanceService.shared.clear()
+            }
             state.setStatus(msg, severity: .success)
             reloadAllVisiblePanes()
             syncWorkspace()
@@ -11178,6 +11188,131 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
         reportTagOperation(report)
         if report.affectedCount > 0 || report.hasFailures {
             refresh()
+        }
+    }
+
+    private func showFolderSymbolPicker(for entries: [FileEntry]) {
+        let localFolders = entries.filter(FolderAppearanceService.isLocalFolderCandidate)
+        guard let primary = localFolders.first else {
+            state.setStatus(
+                GotooL10n.text("folderAppearance.error.nonLocal", defaultValue: "Folder symbols and colors can only be customized for local folders."),
+                severity: .info
+            )
+            return
+        }
+        let hostWindow = window
+        let autoEnabled = state.settings.automaticFolderSymbolsEnabled
+        Task { @MainActor [weak self] in
+            guard let self else { return }
+            let primaryAppearance =
+                await FolderAppearanceService.shared.appearance(for: primary, automaticEnabled: autoEnabled)
+                ?? FolderAppearanceService.classifyDirectory(at: primary.url, automaticEnabled: autoEnabled)
+            let existingOverrides = localFolders.map { FolderAppearanceService.readOverride(for: $0.url) }
+            let initialSymbol: String? =
+                if let firstSym = existingOverrides.first??.symbolName,
+                    existingOverrides.allSatisfy({ $0?.symbolName == firstSym })
+                {
+                    firstSym
+                } else {
+                    nil
+                }
+            let initialColor: String? =
+                if let firstCol = existingOverrides.first??.colorHex,
+                    existingOverrides.allSatisfy({ $0?.colorHex?.caseInsensitiveCompare(firstCol) == .orderedSame })
+                {
+                    firstCol
+                } else {
+                    nil
+                }
+            let initialOverride = FolderAppearanceOverride(symbolName: initialSymbol, colorHex: initialColor)
+            let decision = await FolderSymbolPickerSheetController.present(
+                entries: localFolders,
+                primaryAppearance: primaryAppearance,
+                initialOverride: initialOverride.isEmpty ? nil : initialOverride,
+                in: hostWindow
+            )
+            switch decision {
+            case .cancel:
+                return
+            case .automatic:
+                self.resetFolderAppearance(for: localFolders)
+            case .apply(let symbolName, let colorHex):
+                let updated = FolderAppearanceOverride(symbolName: symbolName, colorHex: colorHex)
+                self.applyFolderAppearanceUpdates(
+                    entries: localFolders,
+                    label: GotooL10n.text("folderAppearance.undo.changeSymbol", defaultValue: "Change Folder Symbol")
+                ) { _ in
+                    updated.isEmpty ? nil : updated
+                }
+            }
+        }
+    }
+
+    private func applyFolderColor(_ colorHex: String?, to entries: [FileEntry]) {
+        let localFolders = entries.filter(FolderAppearanceService.isLocalFolderCandidate)
+        guard !localFolders.isEmpty else {
+            state.setStatus(
+                GotooL10n.text("folderAppearance.error.nonLocal", defaultValue: "Folder symbols and colors can only be customized for local folders."),
+                severity: .info
+            )
+            return
+        }
+        let label =
+            colorHex != nil
+            ? GotooL10n.text("folderAppearance.undo.changeColor", defaultValue: "Change Folder Color")
+            : GotooL10n.text("folderAppearance.undo.clearColor", defaultValue: "Clear Folder Color")
+        applyFolderAppearanceUpdates(entries: localFolders, label: label) { existing in
+            let next = FolderAppearanceOverride(symbolName: existing?.symbolName, colorHex: colorHex)
+            return next.isEmpty ? nil : next
+        }
+    }
+
+    private func resetFolderAppearance(for entries: [FileEntry]) {
+        let localFolders = entries.filter(FolderAppearanceService.isLocalFolderCandidate)
+        guard !localFolders.isEmpty else { return }
+        applyFolderAppearanceUpdates(
+            entries: localFolders,
+            label: GotooL10n.text("folderAppearance.undo.resetAutomatic", defaultValue: "Reset Folder Symbol")
+        ) { _ in nil }
+    }
+
+    private func applyFolderAppearanceUpdates(
+        entries: [FileEntry],
+        label: String,
+        transform: (FolderAppearanceOverride?) -> FolderAppearanceOverride?
+    ) {
+        var changes: [(url: URL, previous: FolderAppearanceOverride?, updated: FolderAppearanceOverride?)] = []
+        var firstError: String?
+
+        for entry in entries {
+            let previous = FolderAppearanceService.readOverride(for: entry.url)
+            let updated = transform(previous)
+            if previous == updated { continue }
+            do {
+                try FolderAppearanceService.writeOverride(updated, for: entry.url)
+                changes.append((url: entry.url, previous: previous, updated: updated))
+            } catch let opErr as FileOpError {
+                if firstError == nil { firstError = opErr.message }
+            } catch {
+                if firstError == nil { firstError = error.localizedDescription }
+            }
+        }
+
+        if !changes.isEmpty {
+            state.undoService.record(.folderAppearanceChanges(changes, label: label))
+            let affectedURLs = changes.map(\.url)
+            ThumbnailService.shared.invalidateFolderAppearance(for: affectedURLs)
+            Task {
+                await FolderAppearanceService.shared.invalidate(urls: affectedURLs)
+            }
+            reloadAllVisiblePanes()
+            syncWorkspace()
+        }
+
+        if let firstError {
+            state.setStatus(firstError, severity: .error)
+        } else if !changes.isEmpty {
+            state.setStatus(label, severity: .success)
         }
     }
 
@@ -14577,6 +14712,7 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
             entries.count == 1
             && entries.first.flatMap { resolveOtherPaneCompareTarget(for: $0, fromPaneID: paneID) } != nil
         let remoteServerKind = pane?.activeServerID.flatMap { resolveServerConfig(id: $0)?.kind }
+        let supportsRemoteSSH = remoteServerKind == .sftp || remoteServerKind == .ssh
         return contextMenuHelper.buildMenu(
             for: entries,
             directory: targetDir,
@@ -14586,6 +14722,7 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
             isRemoteDirectory: pane?.activeServerID != nil,
             isCloudDirectory: pane?.activeCloudAccountID != nil,
             isArchiveDirectory: pane?.isBrowsingArchive == true,
+            supportsRemoteSSH: supportsRemoteSSH,
             pane: pane,
             remoteServerKind: remoteServerKind
         )
@@ -14744,6 +14881,9 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
             flattenSelectedFolders(sel)
         case .setTag(let tag): applyTag(tag, to: sel)
         case .editTags: showTagEditorPopover(for: sel)
+        case .chooseFolderSymbol: showFolderSymbolPicker(for: sel)
+        case .setFolderColor(let hex): applyFolderColor(hex, to: sel)
+        case .resetFolderAppearance: resetFolderAppearance(for: sel)
         case .invertSelection: invertSelection()
         case .imageTransform(let tr): transformSelectedImages(tr)
         case .convertImages: showConvertImages(entries: sel)
@@ -14899,6 +15039,27 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
         state.setStatus(statusMessage, severity: .info)
     }
 
+    internal func activeRemoteSSHTargetForTerminal(override: URL? = nil) -> (config: ServerConnectionConfig, remotePath: String)? {
+        if let override {
+            guard let parsed = RemoteLocationURL.parse(override),
+                let cfg = resolveServerConfig(id: parsed.serverID),
+                cfg.kind == .sftp || cfg.kind == .ssh
+            else {
+                return nil
+            }
+            return (cfg, parsed.remotePath)
+        }
+        guard let pane = state.activePane,
+            pane.activeCloudAccountID == nil,
+            let srvID = pane.activeServerID,
+            let cfg = resolveServerConfig(id: srvID),
+            cfg.kind == .sftp || cfg.kind == .ssh
+        else {
+            return nil
+        }
+        return (cfg, pane.remotePath ?? cfg.basePath)
+    }
+
     private func activeLocalDirectoryForTerminal(override: URL? = nil) -> URL? {
         if let override {
             guard override.isFileURL else { return nil }
@@ -14969,6 +15130,10 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
         case .embedded:
             openEmbeddedTerminal(in: targetDirectory, toggleIfAlreadyActive: toggleIfAlreadyActive)
         case .externalApp, .customCommand:
+            if let remoteTarget = activeRemoteSSHTargetForTerminal(override: targetDirectory) {
+                launchExternalSSH(target: .savedServer(remoteTarget.config), initialRemotePath: remoteTarget.remotePath)
+                return
+            }
             guard let dir = activeLocalDirectoryForTerminal(override: targetDirectory) else {
                 state.setStatus("仅支持在本地文件夹中调用外部终端", severity: .info)
                 return
@@ -14983,17 +15148,12 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
     }
 
     public func openEmbeddedTerminal(in directory: URL? = nil, toggleIfAlreadyActive: Bool = false) {
-        if directory == nil,
-            let pane = state.activePane,
-            let srvID = pane.activeServerID,
-            let cfg = resolveServerConfig(id: srvID),
-            (cfg.kind == .sftp || cfg.kind == .ssh)
-        {
-            if toggleIfAlreadyActive && previewVisible && rightPanelMode == .terminal {
+        if let remoteTarget = activeRemoteSSHTargetForTerminal(override: directory) {
+            if directory == nil && toggleIfAlreadyActive && previewVisible && rightPanelMode == .terminal {
                 setRightPanelVisible(false)
                 return
             }
-            openEmbeddedSSHSession(target: .savedServer(cfg), initialRemotePath: pane.remotePath)
+            openEmbeddedSSHSession(target: .savedServer(remoteTarget.config), initialRemotePath: remoteTarget.remotePath)
             return
         }
 
@@ -15071,6 +15231,9 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
         initialRemotePath: String? = nil,
         forceRemoteSSH: Bool = false
     ) -> Bool {
+        if let hook = embeddedSSHLauncherOverrideForTesting {
+            return hook(target, initialRemotePath)
+        }
         let localIdentity = LocalHostIdentity.current(tailscale: state.tailscaleStatus)
         if !forceRemoteSSH, case .local(let reason) = localIdentity.classify(target: target) {
             let dir: URL
@@ -15117,7 +15280,7 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
         return started
     }
 
-    public func launchExternalSSH(target: SSHLaunchTarget, initialRemotePath: String? = nil) {
+    public func launchExternalSSH(target: SSHLaunchTarget, initialRemotePath: String? = nil, forceAppPath: String? = nil) {
         let preferredUser = state.settings.sshPreferredUsernames[target.hostKey] ?? state.settings.sshDefaultUsername
         let dialRoute = TailscaleService.resolveDialRoute(forHost: target.effectiveHost, snapshot: state.tailscaleStatus)
         switch SSHConnectionService.buildLaunchSpec(
@@ -15128,14 +15291,23 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
             tailscaleDialRoute: dialRoute
         ) {
         case .success(let spec):
-            launchExternalSSH(spec: spec)
+            launchExternalSSH(spec: spec, forceAppPath: forceAppPath)
         case .failure(let err):
             state.setStatus(err.message, severity: .error)
         }
     }
 
-    public func launchExternalSSH(spec: SSHProcessSpec) {
-        switch TerminalService.launchExternalSSH(spec: spec, settings: state.settings) {
+    public func launchExternalSSH(spec: SSHProcessSpec, forceAppPath: String? = nil) {
+        if let hook = externalSSHLauncherOverrideForTesting {
+            switch hook(spec, forceAppPath) {
+            case .success(let msg):
+                state.setStatus(msg, severity: .success)
+            case .failure(let err):
+                state.setStatus(err.message, severity: .error)
+            }
+            return
+        }
+        switch TerminalService.launchExternalSSH(spec: spec, settings: state.settings, forceAppPath: forceAppPath) {
         case .success(let msg):
             state.setStatus(msg, severity: .success)
         case .failure(let err):
@@ -15182,6 +15354,14 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
     }
 
     public func openExternalTerminal(in directory: URL? = nil, appPath: String? = nil) {
+        if let remoteTarget = activeRemoteSSHTargetForTerminal(override: directory) {
+            launchExternalSSH(
+                target: .savedServer(remoteTarget.config),
+                initialRemotePath: remoteTarget.remotePath,
+                forceAppPath: appPath
+            )
+            return
+        }
         guard let dir = activeLocalDirectoryForTerminal(override: directory) else {
             state.setStatus("仅支持在本地文件夹中调用外部终端", severity: .info)
             return
