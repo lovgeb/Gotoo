@@ -233,7 +233,6 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
     internal var onRemoteEditSavedObservedForTesting: ((RemoteEditSession) -> Void)?
     internal var externalSSHLauncherOverrideForTesting: ((SSHProcessSpec, String?) -> Result<String, FileOpError>)?
     internal var embeddedSSHLauncherOverrideForTesting: ((SSHLaunchTarget, String?) -> Bool)?
-    internal var isRightTerminalVisibleForTesting: Bool { previewVisible && rightPanelMode == .terminal }
     private var pendingSaveBackSessionsByPath: [String: RemoteEditSession] = [:]
     nonisolated(unsafe) private var pruneRemoteSessionsWork: DispatchWorkItem?
 
