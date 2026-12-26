@@ -3999,7 +3999,7 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
                 pane.sortKey = pref.sortKey
                 pane.sortAscending = pref.sortAscending
                 pane.groupBy = pref.groupBy
-                pane.viewMode = state.settings.resolvedViewMode(for: std)
+                pane.viewMode = state.settings.resolvedViewMode(for: std, fallback: pane.viewMode)
             }
             if prevPath != nextPath {
                 pane.entries = []
@@ -13438,7 +13438,7 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
                 p.sortKey = pref.sortKey
                 p.sortAscending = pref.sortAscending
                 p.groupBy = pref.groupBy
-                p.viewMode = state.settings.resolvedViewMode(for: resolvedURL)
+                p.viewMode = state.settings.resolvedViewMode(for: resolvedURL, fallback: p.viewMode)
             }
             let sorted = FileService.sortEntries(
                 items,
@@ -18115,7 +18115,7 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
                 p.sortKey = pref.sortKey
                 p.sortAscending = pref.sortAscending
                 p.groupBy = pref.groupBy
-                p.viewMode = state.settings.resolvedViewMode(for: targetURL)
+                p.viewMode = state.settings.resolvedViewMode(for: targetURL, fallback: p.viewMode)
             }
             p.activeCloudAccountID = account.id
             p.cloudFolderID = resolvedFolderID

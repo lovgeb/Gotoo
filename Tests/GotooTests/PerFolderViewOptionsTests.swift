@@ -104,6 +104,7 @@ struct PerFolderViewOptionsTests {
             pref.alwaysOpenInViewMode = false
         }
         #expect(toggled.resolvedViewMode(for: pictures) == toggled.defaultViewMode)
+        #expect(toggled.resolvedViewMode(for: pictures, fallback: .columns) == .columns)
     }
 
     @Test("SettingsStore enforces bounded LRU eviction and retains recently accessed folders")
@@ -313,13 +314,22 @@ struct PerFolderViewOptionsTests {
         #expect(panelCtrl.alwaysOpenCheckBoxForTesting.isChecked == true)
         #expect(panelCtrl.iconSizeSliderForTesting.integerValue == 3)
 
-        // Navigate to dirDev -> restores default List view and updates panel title & controls live
+        // Navigate to uncustomized dirDev -> preserves active pane viewMode and updates panel title & controls live
         controller.navigateActivePane(to: dirDev)
-        #expect(state.activePane?.viewMode == .list)
+        #expect(state.activePane?.viewMode == .icons)
         #expect(panelCtrl.trackedDirectoryURL?.standardizedFileURL == dirDev.standardizedFileURL)
         #expect(panelCtrl.panelForTesting.title == dirDev.lastPathComponent)
 
-        // Customize dirDev: enable "created" column and Calculate all sizes
+        // Switching to Columns and navigating to an uncustomized folder preserves Columns (no forced reset to defaultViewMode)
+        controller.setViewMode(.columns)
+        let dirNeutral = try makeTempDir("neutral")
+        defer { try? FileManager.default.removeItem(at: dirNeutral) }
+        controller.navigateActivePane(to: dirNeutral)
+        #expect(state.activePane?.viewMode == .columns)
+
+        // Navigate back to dirDev, switch to List view, and customize columns & folder sizes
+        controller.navigateActivePane(to: dirDev)
+        controller.setViewMode(.list)
         controller.setFolderListColumnVisible("created", visible: true)
         controller.setFolderCalculateAllSizes(true)
         #expect(state.settings.resolvedVisibleListColumns(for: dirDev).contains("created"))
