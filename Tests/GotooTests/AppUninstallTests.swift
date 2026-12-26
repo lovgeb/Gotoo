@@ -1534,8 +1534,7 @@ struct AppUninstallTests {
 
         var observedQuitStatus = false
         var observedCancelAction = false
-        let token = state.subscribe { event in
-            guard event == .status else { return }
+        let token = state.observe(.status) {
             if state.statusMessage.contains("BusyApp"), let action = state.statusAction {
                 observedQuitStatus = true
                 if action.title == GotooL10n.text("common.cancel", defaultValue: "Cancel") {
@@ -1548,7 +1547,7 @@ struct AppUninstallTests {
             .appOnly(accompanyingNonAppURLs: nonApps.map(\.url))
         }
         defer {
-            state.unsubscribe(token)
+            state.removeObserver(token)
             AppUninstallSheetController.presentationHandlerForTesting = nil
             controller.terminalPanel.terminateSession()
             controller.window?.orderOut(nil)
