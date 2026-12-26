@@ -698,13 +698,6 @@ public final class FileContextMenu: NSObject {
 
             menu.addItem(.separator())
             addSortSubmenu(to: menu, directory: directory, pane: pane)
-            add(
-                menu,
-                GotooL10n.text("contextMenu.showViewOptions", defaultValue: "Show View Options"),
-                #selector(actShowViewOptions),
-                enabled: directory != nil,
-                actionID: .showViewOptions
-            )
             add(menu, GotooL10n.text("contextMenu.refresh", defaultValue: "Refresh"), #selector(actRefresh), enabled: true, actionID: .refresh)
             add(
                 menu,
@@ -1595,6 +1588,15 @@ public final class FileContextMenu: NSObject {
 
         moreSortItem.submenu = moreSortSub
         sortSub.addItem(moreSortItem)
+
+        sortSub.addItem(.separator())
+        add(
+            sortSub,
+            GotooL10n.text("contextMenu.showViewOptions", defaultValue: "Show View Options"),
+            #selector(actShowViewOptions),
+            enabled: directory != nil,
+            actionID: .showViewOptions
+        )
 
         sortItem.submenu = sortSub
         menu.addItem(sortItem)

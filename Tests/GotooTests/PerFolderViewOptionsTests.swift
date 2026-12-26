@@ -355,4 +355,39 @@ struct PerFolderViewOptionsTests {
         controller.toggleViewOptionsPanel()
         #expect(controller.isViewOptionsPanelVisible == false)
     }
+
+    @MainActor
+    @Test("Background context menu keeps top level curated and exposes Show View Options in Sort By submenu")
+    func backgroundContextMenuExposesShowViewOptionsInSortSubmenu() throws {
+        _ = NSApplication.shared
+        let dir = try makeTempDir("bg-menu")
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        let menuBuilder = FileContextMenu()
+        var triggeredShowViewOptions = false
+        menuBuilder.onAction = { action in
+            if case .showViewOptions = action {
+                triggeredShowViewOptions = true
+            }
+        }
+
+        let bgMenu = menuBuilder.buildMenu(for: [], directory: dir, hasClipboard: false, hasOtherPane: false)
+        let bgNonSep = bgMenu.items.filter { !$0.isSeparatorItem }
+        #expect(bgNonSep.count <= 10)
+
+        let showViewOptionsTitle = GotooL10n.text("contextMenu.showViewOptions", defaultValue: "Show View Options")
+        #expect(!bgNonSep.map(\.title).contains(showViewOptionsTitle))
+
+        let sortSub = try #require(
+            bgMenu.items.first { $0.title == GotooL10n.text("contextMenu.sortBy", defaultValue: "Sort By") }?.submenu
+        )
+        let viewOptionsItem = try #require(sortSub.items.first { $0.title == showViewOptionsTitle })
+        #expect(viewOptionsItem.isEnabled == true)
+        #expect(viewOptionsItem.keyEquivalent == "j")
+        #expect(viewOptionsItem.keyEquivalentModifierMask == [.command])
+
+        let action = try #require(viewOptionsItem.action)
+        _ = menuBuilder.perform(action, with: viewOptionsItem)
+        #expect(triggeredShowViewOptions == true)
+    }
 }
