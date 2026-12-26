@@ -674,15 +674,252 @@ struct AppUninstallTests {
 
         controller.toggleTrace(id: userCache.id)
         controller.confirmAppAndTracesAction()
-        #expect(controller.decision == .appAndTraces([userCache.url]))
+        #expect(controller.decision == .appAndTraces([userCache.url], accompanyingNonAppURLs: []))
 
         let appOnlyController = AppUninstallSheetController(plans: [plan], mode: .moveToTrash)
         appOnlyController.confirmAppOnlyAction()
-        #expect(appOnlyController.decision == .appOnly)
+        #expect(appOnlyController.decision == .appOnly(accompanyingNonAppURLs: []))
 
         let cancelController = AppUninstallSheetController(plans: [plan], mode: .moveToTrash)
         cancelController.cancelAction()
         #expect(cancelController.decision == .cancel)
+    }
+
+    @Test("AppUninstallSheetController discloses co-selected non-app items, toggles selection, and updates copy")
+    func sheetControllerMixedSelectionDisclosure() throws {
+        let root = try makeTempRoot()
+        defer { try? FileManager.default.removeItem(at: root) }
+
+        let (_, appsDir, _, userLib, _, _) = try makeEnvironment(root: root)
+        let appURL = try createSyntheticApp(
+            in: appsDir,
+            fileName: "MixedApp.app",
+            bundleID: "com.example.mixed",
+            displayName: "MixedApp"
+        )
+        let folderURL = appsDir.appendingPathComponent("ProjectFolder", isDirectory: true)
+        try FileManager.default.createDirectory(at: folderURL, withIntermediateDirectories: true)
+        let noteURL = appsDir.appendingPathComponent("Notes.txt")
+        try writePayload(at: noteURL, bytes: 2048)
+
+        let userCache = AppTraceItem(
+            url: userLib.appendingPathComponent("Caches/com.example.mixed"),
+            category: .caches,
+            scope: .user,
+            sizeBytes: 1024
+        )
+        let identity = AppBundleIdentity(
+            appURL: appURL,
+            displayName: "MixedApp",
+            bundleName: "MixedApp",
+            bundleIdentifier: "com.example.mixed",
+            version: "1.0",
+            executableName: "MixedApp",
+            appSizeBytes: 4096
+        )
+        let plan = AppUninstallPlan(app: identity, traces: [userCache], hasFullDiskAccess: true)
+        let nonAppEntries = [FileService.makeEntry(for: folderURL), FileService.makeEntry(for: noteURL)]
+
+        let controller = AppUninstallSheetController(
+            plans: [plan],
+            accompanyingNonAppEntries: nonAppEntries,
+            mode: .moveToTrash
+        )
+        #expect(controller.selectedAccompanyingNonAppURLs.count == 2)
+        #expect(controller.selectedAccompanyingNonAppByteCount >= 2048)
+        #expect(controller.titleLabel.stringValue.contains("MixedApp"))
+        #expect(controller.nonAppSummaryLabel.stringValue.contains("2"))
+        #expect(controller.appOnlyButton.title.contains("2"))
+
+        let folderKey = AppUninstallService.normalizedPathKey(for: folderURL)
+        controller.toggleAccompanyingNonApp(id: folderKey)
+        #expect(controller.selectedAccompanyingNonAppURLs == [noteURL.standardizedFileURL])
+        #expect(controller.appOnlyButton.title.contains("1"))
+
+        controller.confirmAppAndTracesAction()
+        #expect(
+            controller.decision
+                == .appAndTraces([userCache.url], accompanyingNonAppURLs: [noteURL.standardizedFileURL])
+        )
+    }
+
+    @Test("AppUninstallSheetController disables Return keyEquivalent and glyph in deleteImmediately mode")
+    func sheetControllerDeleteImmediatelyKeyEquivalentSafety() throws {
+        let root = try makeTempRoot()
+        defer { try? FileManager.default.removeItem(at: root) }
+
+        let (_, appsDir, _, userLib, _, _) = try makeEnvironment(root: root)
+        let appURL = try createSyntheticApp(
+            in: appsDir,
+            fileName: "DangerApp.app",
+            bundleID: "com.example.danger",
+            displayName: "DangerApp"
+        )
+        let userCache = AppTraceItem(
+            url: userLib.appendingPathComponent("Caches/com.example.danger"),
+            category: .caches,
+            scope: .user,
+            sizeBytes: 512
+        )
+        let identity = AppBundleIdentity(
+            appURL: appURL,
+            displayName: "DangerApp",
+            bundleName: "DangerApp",
+            bundleIdentifier: "com.example.danger",
+            version: "1.0",
+            executableName: "DangerApp",
+            appSizeBytes: 2048
+        )
+        let planWithTraces = AppUninstallPlan(app: identity, traces: [userCache], hasFullDiskAccess: true)
+        let planWithoutTraces = AppUninstallPlan(app: identity, traces: [], hasFullDiskAccess: true)
+
+        let deleteWithTraces = AppUninstallSheetController(plans: [planWithTraces], mode: .deleteImmediately)
+        #expect(deleteWithTraces.confirmCleanButton.keyEquivalent.isEmpty)
+        #expect(deleteWithTraces.confirmCleanButton.toolTip?.contains("↵") != true)
+        #expect(deleteWithTraces.cancelButton.keyEquivalent == "\u{1b}")
+
+        let deleteWithoutTraces = AppUninstallSheetController(plans: [planWithoutTraces], mode: .deleteImmediately)
+        #expect(deleteWithoutTraces.confirmCleanButton.keyEquivalent.isEmpty)
+        #expect(deleteWithoutTraces.confirmCleanButton.toolTip?.contains("↵") != true)
+        #expect(deleteWithoutTraces.cancelButton.keyEquivalent == "\u{1b}")
+
+        let trashController = AppUninstallSheetController(plans: [planWithTraces], mode: .moveToTrash)
+        #expect(trashController.confirmCleanButton.keyEquivalent == "\r")
+        #expect(trashController.confirmCleanButton.toolTip?.contains("↵") == true)
+    }
+
+    @Test("AppUninstallSheetController scales row heights and vertical layout via DesignTokens.scaledDimension")
+    func sheetControllerScaledRowHeights() throws {
+        let prevScale = DesignTokens.activeTextScale
+        defer { DesignTokens.configureTextScale(prevScale) }
+
+        let root = try makeTempRoot()
+        defer { try? FileManager.default.removeItem(at: root) }
+
+        let (_, appsDir, _, userLib, _, _) = try makeEnvironment(root: root)
+        let appURL = try createSyntheticApp(
+            in: appsDir,
+            fileName: "ScaleApp.app",
+            bundleID: "com.example.scale",
+            displayName: "ScaleApp"
+        )
+        let noteURL = appsDir.appendingPathComponent("Readme.md")
+        try writePayload(at: noteURL, bytes: 256)
+        let userCache = AppTraceItem(
+            url: userLib.appendingPathComponent("Caches/com.example.scale"),
+            category: .caches,
+            scope: .user,
+            sizeBytes: 128
+        )
+        let identity = AppBundleIdentity(
+            appURL: appURL,
+            displayName: "ScaleApp",
+            bundleName: "ScaleApp",
+            bundleIdentifier: "com.example.scale",
+            version: "1.0",
+            executableName: "ScaleApp",
+            appSizeBytes: 1024
+        )
+        let plan = AppUninstallPlan(app: identity, traces: [userCache], hasFullDiskAccess: true)
+        let nonAppEntries = [FileService.makeEntry(for: noteURL)]
+
+        DesignTokens.configureTextScale(1.0)
+        let defaultController = AppUninstallSheetController(
+            plans: [plan],
+            accompanyingNonAppEntries: nonAppEntries,
+            mode: .moveToTrash
+        )
+        #expect(defaultController.traceRowHeight == DesignTokens.scaledDimension(48, for: 1.0))
+        #expect(defaultController.nonAppRowHeight == DesignTokens.scaledDimension(48, for: 1.0))
+
+        DesignTokens.configureTextScale(1.5)
+        let scaledController = AppUninstallSheetController(
+            plans: [plan],
+            accompanyingNonAppEntries: nonAppEntries,
+            mode: .moveToTrash
+        )
+        let expectedScaledHeight = DesignTokens.scaledDimension(48, for: 1.5)
+        #expect(scaledController.traceRowHeight == expectedScaledHeight)
+        #expect(scaledController.traceRowHeight > defaultController.traceRowHeight)
+        #expect(scaledController.nonAppRowHeight == expectedScaledHeight)
+
+        let traceMetrics = try #require(scaledController.traceRowMetricsForTesting)
+        #expect(traceMetrics.rowHeight == expectedScaledHeight)
+        #expect(traceMetrics.titleFrame.maxY <= traceMetrics.pathFrame.minY)
+        #expect(traceMetrics.pathFrame.maxY <= traceMetrics.rowHeight)
+
+        let nonAppMetrics = try #require(scaledController.nonAppRowMetricsForTesting)
+        #expect(nonAppMetrics.rowHeight == expectedScaledHeight)
+        #expect(nonAppMetrics.titleFrame.maxY <= nonAppMetrics.pathFrame.minY)
+        #expect(nonAppMetrics.pathFrame.maxY <= nonAppMetrics.rowHeight)
+    }
+
+    @Test("Tier 3 privileged shell script continues past failures and parses per-item error messages")
+    func tier3PrivilegedScriptContinuationAndPerItemErrors() throws {
+        let root = try makeTempRoot()
+        defer { try? FileManager.default.removeItem(at: root) }
+
+        let (env, appsDir, _, _, sysLib, trashDir) = try makeEnvironment(root: root)
+        let appURL = try createSyntheticApp(
+            in: appsDir,
+            fileName: "Tier3App.app",
+            bundleID: "com.example.tier3",
+            displayName: "Tier3App"
+        )
+        let daemon1 = sysLib.appendingPathComponent("LaunchDaemons/com.example.tier3.a.plist")
+        let daemon2 = sysLib.appendingPathComponent("LaunchDaemons/com.example.tier3.b.plist")
+        try writePayload(at: daemon1, bytes: 64)
+        try writePayload(at: daemon2, bytes: 64)
+
+        let shellCmd = try #require(
+            AppUninstallService.buildPrivilegedRemovalShellCommand(
+                urls: [appURL, daemon1, daemon2],
+                bootoutLaunchDaemonPaths: [daemon1, daemon2],
+                mode: .moveToTrash,
+                userTrashDirectory: trashDir,
+                ownerUID: 501,
+                ownerGID: 20
+            )
+        )
+        #expect(!shellCmd.contains("|| exit 1"))
+        #expect(shellCmd.contains("GOTOO_ITEM_ERROR"))
+
+        let stderr =
+            "execution error: GOTOO_ITEM_ERROR\t\(appURL.path)\tmv: Operation not permitted\r"
+            + "GOTOO_ITEM_ERROR\t\(daemon2.path)\tmv: Resource busy (1)"
+        let classified = SystemAppUninstallBackend.classifyOsascriptError(
+            stderr: stderr,
+            status: 1,
+            treatNotAuthorizedAsAutomationDenied: false
+        )
+        #expect(classified == .failed(stderr))
+
+        let parsed = AppUninstallService.parsePrivilegedItemErrors(from: stderr)
+        #expect(parsed[AppUninstallService.normalizedPathKey(for: appURL)] == "mv: Operation not permitted")
+        #expect(parsed[AppUninstallService.normalizedPathKey(for: daemon2)] == "mv: Resource busy")
+
+        let backend = MockAppUninstallBackend()
+        backend.trashHandler = { _ in
+            throw NSError(domain: NSPOSIXErrorDomain, code: Int(POSIXErrorCode.EACCES.rawValue))
+        }
+        backend.finderHandler = { _ in .automationDenied }
+        backend.adminHandler = { _, _, _, _, _, _ in
+            try? FileManager.default.removeItem(at: daemon1)
+            return .failed(stderr)
+        }
+        let service = AppUninstallService(backend: backend, environment: env)
+        let plan = service.scanPlan(for: appURL)
+        let result = service.uninstall(plan: plan, selectedTraceURLs: [daemon1, daemon2], mode: .moveToTrash)
+
+        #expect(!result.appRemoved)
+        #expect(result.needsAppManagementPermission)
+        #expect(result.removedTraceURLs.contains(daemon1.standardizedFileURL))
+        let appFailure = result.failedItems.first { AppUninstallService.normalizedPathKey(for: $0.url) == AppUninstallService.normalizedPathKey(for: appURL) }
+        let daemon2Failure = result.failedItems.first {
+            AppUninstallService.normalizedPathKey(for: $0.url) == AppUninstallService.normalizedPathKey(for: daemon2)
+        }
+        #expect(appFailure?.errorMessage == "mv: Operation not permitted")
+        #expect(daemon2Failure?.errorMessage == "mv: Resource busy")
     }
 
     private func allDescendants(in root: NSView) -> [NSView] {
@@ -1172,10 +1409,14 @@ struct AppUninstallTests {
         controller.appUninstallService = service
 
         var observedPlans: [AppUninstallPlan] = []
-        AppUninstallSheetController.presentationHandlerForTesting = { plans, mode in
+        AppUninstallSheetController.presentationHandlerForTesting = { plans, nonApps, mode in
             observedPlans = plans
+            #expect(nonApps.isEmpty)
             #expect(mode == .moveToTrash)
-            return .appAndTraces(plans.flatMap { $0.traces.filter(\.isSelectedByDefault).map(\.url) })
+            return .appAndTraces(
+                plans.flatMap { $0.traces.filter(\.isSelectedByDefault).map(\.url) },
+                accompanyingNonAppURLs: nonApps.map(\.url)
+            )
         }
         defer {
             AppUninstallSheetController.presentationHandlerForTesting = nil
@@ -1191,5 +1432,211 @@ struct AppUninstallTests {
         #expect(observedPlans[0].traces.count == 1)
         #expect(!FileManager.default.fileExists(atPath: appURL.path))
         #expect(!FileManager.default.fileExists(atPath: cacheURL.path))
+    }
+
+    @Test("MainWindowController forwards co-selected non-app items to sheet and only deletes confirmed ones")
+    func mainWindowControllerMixedSelectionConfirmation() async throws {
+        let root = try makeTempRoot()
+        defer { try? FileManager.default.removeItem(at: root) }
+
+        let (env, appsDir, _, userLib, _, _) = try makeEnvironment(root: root)
+        let appURL = try createSyntheticApp(
+            in: appsDir,
+            fileName: "MixedDelete.app",
+            bundleID: "com.example.mixeddelete",
+            displayName: "MixedDelete"
+        )
+        let cacheURL = userLib.appendingPathComponent("Caches/com.example.mixeddelete")
+        try writePayload(at: cacheURL.appendingPathComponent("cache.dat"), bytes: 128)
+        let keepFileURL = appsDir.appendingPathComponent("KeepMe.txt")
+        let removeFileURL = appsDir.appendingPathComponent("RemoveMe.txt")
+        try writePayload(at: keepFileURL, bytes: 64)
+        try writePayload(at: removeFileURL, bytes: 64)
+
+        let settingsURL = root.appendingPathComponent("settings.json")
+        let state = AppState(settingsURL: settingsURL, monitorVolumes: false)
+        state.updateSettings { $0.promptAppUninstallCleanup = true }
+
+        let backend = MockAppUninstallBackend()
+        let service = AppUninstallService(backend: backend, environment: env)
+
+        let controller = MainWindowController(state: state)
+        controller.previewPanel.disableLiveQuickLookView = true
+        controller.appUninstallService = service
+
+        var observedNonAppURLs: [URL] = []
+        AppUninstallSheetController.presentationHandlerForTesting = { plans, nonApps, mode in
+            observedNonAppURLs = nonApps.map(\.url)
+            #expect(mode == .deleteImmediately)
+            return .appAndTraces(
+                plans.flatMap { $0.traces.filter(\.isSelectedByDefault).map(\.url) },
+                accompanyingNonAppURLs: [removeFileURL]
+            )
+        }
+        defer {
+            AppUninstallSheetController.presentationHandlerForTesting = nil
+            controller.terminalPanel.terminateSession()
+            controller.window?.orderOut(nil)
+        }
+
+        let entries = [
+            FileService.makeEntry(for: appURL),
+            FileService.makeEntry(for: keepFileURL),
+            FileService.makeEntry(for: removeFileURL),
+        ]
+        let task = controller.deleteDirectly(entries: entries)
+        await task?.value
+
+        #expect(observedNonAppURLs.count == 2)
+        #expect(!FileManager.default.fileExists(atPath: appURL.path))
+        #expect(!FileManager.default.fileExists(atPath: cacheURL.path))
+        #expect(!FileManager.default.fileExists(atPath: removeFileURL.path))
+        #expect(FileManager.default.fileExists(atPath: keepFileURL.path))
+        #expect(state.statusSeverity == .success)
+        #expect(
+            state.statusMessage
+                == String(
+                    format: GotooL10n.text(
+                        "appUninstall.status.succeededWithTracesAndNonApp",
+                        defaultValue: "Removed %lld app(s), %lld leftover item(s), and %lld other item(s)"
+                    ),
+                    Int64(1),
+                    Int64(1),
+                    Int64(1)
+                )
+        )
+    }
+
+    @Test("MainWindowController exposes cancellable status-bar progress during quit polling")
+    func mainWindowControllerCancellableQuitPolling() async throws {
+        let root = try makeTempRoot()
+        defer { try? FileManager.default.removeItem(at: root) }
+
+        let (env, appsDir, _, _, _, _) = try makeEnvironment(root: root)
+        let appURL = try createSyntheticApp(
+            in: appsDir,
+            fileName: "BusyApp.app",
+            bundleID: "com.example.busy",
+            displayName: "BusyApp"
+        )
+
+        let settingsURL = root.appendingPathComponent("settings.json")
+        let state = AppState(settingsURL: settingsURL, monitorVolumes: false)
+        state.updateSettings { $0.promptAppUninstallCleanup = true }
+
+        let backend = MockAppUninstallBackend()
+        backend.runningPIDsHandler = { _, _ in [4242] }
+        let service = AppUninstallService(backend: backend, environment: env)
+
+        let controller = MainWindowController(state: state)
+        controller.previewPanel.disableLiveQuickLookView = true
+        controller.appUninstallService = service
+
+        var observedQuitStatus = false
+        var observedCancelAction = false
+        let token = state.subscribe { event in
+            guard event == .status else { return }
+            if state.statusMessage.contains("BusyApp"), let action = state.statusAction {
+                observedQuitStatus = true
+                if action.title == GotooL10n.text("common.cancel", defaultValue: "Cancel") {
+                    observedCancelAction = true
+                    action.handler()
+                }
+            }
+        }
+        AppUninstallSheetController.presentationHandlerForTesting = { _, nonApps, _ in
+            .appOnly(accompanyingNonAppURLs: nonApps.map(\.url))
+        }
+        defer {
+            state.unsubscribe(token)
+            AppUninstallSheetController.presentationHandlerForTesting = nil
+            controller.terminalPanel.terminateSession()
+            controller.window?.orderOut(nil)
+        }
+
+        let task = controller.uninstallApps(entries: [FileService.makeEntry(for: appURL)], mode: .moveToTrash)
+        await task.value
+
+        #expect(observedQuitStatus)
+        #expect(observedCancelAction)
+        #expect(FileManager.default.fileExists(atPath: appURL.path))
+        #expect(state.statusMessage == GotooL10n.text("appUninstall.status.cancelled", defaultValue: "Uninstall cancelled"))
+    }
+
+    @Test("MainWindowController serializes App Management alert and retains Undo on partial failures")
+    func mainWindowControllerPartialFailureAlertAndUndoRetention() async throws {
+        let root = try makeTempRoot()
+        defer { try? FileManager.default.removeItem(at: root) }
+
+        let (env, appsDir, _, userLib, sysLib, _) = try makeEnvironment(root: root)
+        let appURL = try createSyntheticApp(
+            in: appsDir,
+            fileName: "PartialApp.app",
+            bundleID: "com.example.partial",
+            displayName: "PartialApp"
+        )
+        let cacheURL = userLib.appendingPathComponent("Caches/com.example.partial")
+        try writePayload(at: cacheURL.appendingPathComponent("cache.dat"), bytes: 128)
+        let daemonURL = sysLib.appendingPathComponent("LaunchDaemons/com.example.partial.plist")
+        try writePayload(at: daemonURL, bytes: 64)
+
+        let settingsURL = root.appendingPathComponent("settings.json")
+        let state = AppState(settingsURL: settingsURL, monitorVolumes: false)
+        state.updateSettings { $0.promptAppUninstallCleanup = true }
+
+        let backend = MockAppUninstallBackend()
+        let appKey = AppUninstallService.normalizedPathKey(for: appURL)
+        let daemonKey = AppUninstallService.normalizedPathKey(for: daemonURL)
+        backend.trashHandler = { url in
+            let key = AppUninstallService.normalizedPathKey(for: url)
+            if key == appKey || key == daemonKey {
+                throw NSError(domain: NSPOSIXErrorDomain, code: Int(POSIXErrorCode.EACCES.rawValue))
+            }
+            let trashDest = url.deletingLastPathComponent().appendingPathComponent(".trashed-\(url.lastPathComponent)")
+            try FileManager.default.moveItem(at: url, to: trashDest)
+            return trashDest
+        }
+        backend.finderHandler = { _ in .automationDenied }
+        backend.adminHandler = { _, _, _, _, _, _ in
+            .failed(
+                "GOTOO_ITEM_ERROR\t\(appURL.path)\tmv: Operation not permitted\n"
+                    + "GOTOO_ITEM_ERROR\t\(daemonURL.path)\tmv: Resource busy"
+            )
+        }
+
+        let service = AppUninstallService(backend: backend, environment: env)
+        let controller = MainWindowController(state: state)
+        controller.previewPanel.disableLiveQuickLookView = true
+        controller.appUninstallService = service
+
+        var observedConfirmTitle: String?
+        var observedConfirmMessage: String?
+        WindowSheetCoordinator.confirmHandlerForTesting = { title, message, _, _, _, _ in
+            observedConfirmTitle = title
+            observedConfirmMessage = message
+            return false
+        }
+        AppUninstallSheetController.presentationHandlerForTesting = { plans, nonApps, _ in
+            .appAndTraces(
+                plans.flatMap { $0.traces.map(\.url) },
+                accompanyingNonAppURLs: nonApps.map(\.url)
+            )
+        }
+        defer {
+            WindowSheetCoordinator.confirmHandlerForTesting = nil
+            AppUninstallSheetController.presentationHandlerForTesting = nil
+            controller.terminalPanel.terminateSession()
+            controller.window?.orderOut(nil)
+        }
+
+        let task = controller.uninstallApps(entries: [FileService.makeEntry(for: appURL)], mode: .moveToTrash)
+        await task.value
+
+        #expect(observedConfirmTitle == GotooL10n.text("appUninstall.permission.title", defaultValue: "App Management Permission Required"))
+        #expect(observedConfirmMessage?.contains("PartialApp") == true)
+        #expect(observedConfirmMessage?.contains("com.example.partial.plist") == true)
+        #expect(observedConfirmMessage?.contains("Resource busy") == true)
+        #expect(state.statusSeverity == .error)
+        #expect(state.statusAction?.title == GotooL10n.text("common.undo", defaultValue: "Undo"))
     }
 }

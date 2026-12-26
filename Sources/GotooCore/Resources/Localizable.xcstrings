@@ -44578,6 +44578,358 @@
           }
         }
       }
+    },
+    "appUninstall.sheet.nonAppSummaryFormat": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%lld co-selected item(s) · %lld selected (%@)"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "同时选中 %lld 个其他项目 · 已选 %lld 项（%@）"
+          }
+        }
+      }
+    },
+    "appUninstall.sheet.moveItemsToTrashFormat": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Move %lld Item(s) to Trash"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "移到废纸篓（%lld 项）"
+          }
+        }
+      }
+    },
+    "appUninstall.sheet.deleteItemsImmediatelyFormat": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Delete %lld Item(s) Immediately"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "立即删除（%lld 项）"
+          }
+        }
+      }
+    },
+    "appUninstall.sheet.moveAppAndFilesFormat": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Move App & %lld File(s)"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "移走应用与 %lld 个文件"
+          }
+        }
+      }
+    },
+    "appUninstall.sheet.deleteAppAndFilesFormat": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Delete App & %lld File(s)"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "删除应用与 %lld 个文件"
+          }
+        }
+      }
+    },
+    "appUninstall.sheet.titleTrashSingleWithItems": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Move \"%@\" and %lld Other Item(s) to Trash?"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "要将“%@”及其他 %lld 个项目移到废纸篓吗？"
+          }
+        }
+      }
+    },
+    "appUninstall.sheet.titleDeleteSingleWithItems": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Delete \"%@\" and %lld Other Item(s) Immediately?"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "要立即永久删除“%@”及其他 %lld 个项目吗？"
+          }
+        }
+      }
+    },
+    "appUninstall.sheet.titleTrashMultipleWithItems": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Move %lld Apps and %lld Other Item(s) to Trash?"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "要将 %lld 个应用及其他 %lld 个项目移到废纸篓吗？"
+          }
+        }
+      }
+    },
+    "appUninstall.sheet.titleDeleteMultipleWithItems": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Delete %lld Apps and %lld Other Item(s) Immediately?"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "要立即永久删除 %lld 个应用及其他 %lld 个项目吗？"
+          }
+        }
+      }
+    },
+    "appUninstall.sheet.subtitleNonAppSuffix": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%lld co-selected item(s) (%@)"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "同时选中 %lld 个项目（%@）"
+          }
+        }
+      }
+    },
+    "appUninstall.sheet.badgeFolder": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Folder"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "文件夹"
+          }
+        }
+      }
+    },
+    "appUninstall.sheet.badgeFile": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "File"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "文件"
+          }
+        }
+      }
+    },
+    "appUninstall.status.cancelling": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Cancelling uninstall…"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "正在取消卸载…"
+          }
+        }
+      }
+    },
+    "appUninstall.status.waitingForQuitFormat": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Waiting for \"%@\" to quit…"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "正在等待“%@”退出…"
+          }
+        }
+      }
+    },
+    "appUninstall.status.removingAppFormat": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Removing \"%@\"…"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "正在移除“%@”…"
+          }
+        }
+      }
+    },
+    "appUninstall.status.removingAppAndTracesFormat": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Removing \"%@\" and %lld leftover item(s)…"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "正在移除“%@”及 %lld 个残留项…"
+          }
+        }
+      }
+    },
+    "appUninstall.status.removingNonAppItemsFormat": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Removing %lld co-selected item(s)…"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "正在移除 %lld 个同时选中的项目…"
+          }
+        }
+      }
+    },
+    "appUninstall.alert.partialFailedHeaderFormat": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Removed %lld item(s), but %lld item(s) failed:"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "已移除 %lld 个项目，但有 %lld 个项目失败："
+          }
+        }
+      }
+    },
+    "appUninstall.status.succeededWithTracesAndNonApp": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Removed %lld app(s), %lld leftover item(s), and %lld other item(s)"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "已移除 %lld 个应用、%lld 个残留项及 %lld 个其他项目"
+          }
+        }
+      }
+    },
+    "appUninstall.status.succeededAppAndNonApp": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Removed %lld app(s) and %lld other item(s)"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "已移除 %lld 个应用及 %lld 个其他项目"
+          }
+        }
+      }
+    },
+    "appUninstall.permission.partialSucceededFormat": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Removed %lld other item(s)."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "已移除其余 %lld 个项目。"
+          }
+        }
+      }
+    },
+    "appUninstall.permission.additionalFailuresHeader": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Additional errors:"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "其他错误："
+          }
+        }
+      }
     }
   },
   "version": "1.0"
