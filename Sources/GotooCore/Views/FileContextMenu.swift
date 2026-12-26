@@ -128,6 +128,7 @@ public final class FileContextMenu: NSObject {
         isRemoteDirectory: Bool = false,
         isCloudDirectory: Bool = false,
         isArchiveDirectory: Bool = false,
+        supportsRemoteSSH: Bool = false,
         pane: PaneState? = nil,
         remoteServerKind: ServerProtocolKind? = nil
     ) -> NSMenu {
@@ -363,6 +364,33 @@ public final class FileContextMenu: NSObject {
                 )
             }
             add(menu, GotooL10n.text("contextMenu.refresh", defaultValue: "Refresh"), #selector(actRefresh), enabled: true, actionID: .refresh)
+            if supportsRemoteSSH {
+                menu.addItem(.separator())
+                let embeddedMode = AppState.shared.settings.terminalLaunchMode == .embedded
+                add(
+                    menu,
+                    GotooL10n.text("contextMenu.openInTerminal", defaultValue: "Open in Terminal"),
+                    #selector(actOpenTerminal),
+                    enabled: true,
+                    actionID: .openTerminal
+                )
+                if embeddedMode {
+                    add(
+                        menu,
+                        GotooL10n.text("contextMenu.openInExternalTerminal", defaultValue: "Open in External Terminal"),
+                        #selector(actOpenExternalTerminal),
+                        enabled: true
+                    )
+                } else {
+                    add(
+                        menu,
+                        GotooL10n.text("contextMenu.openInEmbeddedTerminal", defaultValue: "Open in Right Terminal"),
+                        #selector(actOpenEmbeddedTerminal),
+                        enabled: true,
+                        actionID: .toggleRightTerminal
+                    )
+                }
+            }
             if !hasSel {
                 addMultiPaneBlankAreaItems(to: menu, hasOtherPane: hasOtherPane)
             }
