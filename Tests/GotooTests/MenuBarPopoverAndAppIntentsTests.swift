@@ -214,7 +214,7 @@ struct MenuBarPopoverAndAppIntentsTests {
         let wsRelease = SavedWorkspace(
             name: "Release Engineering",
             tabs: [
-                SavedWorkspaceTab(layout: .dualVertical, panePaths: ["/tmp", "/tmp"]),
+                SavedWorkspaceTab(layout: .vertical, panePaths: ["/tmp", "/tmp"]),
                 SavedWorkspaceTab(layout: .single, panePaths: ["/tmp"]),
             ],
             iconName: "hammer.fill"
