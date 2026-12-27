@@ -1353,7 +1353,13 @@ public final class FileContextMenu: NSObject {
             )
             let imgSub = NSMenu()
             imgSub.autoenablesItems = false
-            add(imgSub, GotooL10n.text("contextMenu.convertMedia", defaultValue: "Convert…"), #selector(actConvertImages), enabled: true, actionID: .convertMedia)
+            add(
+                imgSub,
+                GotooL10n.text("contextMenu.convertMedia", defaultValue: "Convert…"),
+                #selector(actConvertImages),
+                enabled: true,
+                actionID: .convertMedia
+            )
             imgSub.addItem(.separator())
             for tr in ImageTransform.allCases {
                 let ti = NSMenuItem(title: tr.localizedTitle, action: #selector(actImageTransform(_:)), keyEquivalent: "")

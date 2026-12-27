@@ -390,7 +390,7 @@ public enum MediaConversionService {
         let scale = preset.dpi / 72.0
         let colorSpace = CGColorSpace(name: CGColorSpace.sRGB) ?? CGColorSpaceCreateDeviceRGB()
         let jpegProps: [CFString: Any] = [
-            kCGImageDestinationLossyCompressionQuality: max(0.1, min(1.0, preset.jpegQuality)),
+            kCGImageDestinationLossyCompressionQuality: max(0.1, min(1.0, preset.jpegQuality))
         ]
 
         for pageIndex in 0..<pageCount {
@@ -699,8 +699,8 @@ public enum MediaConversionService {
 
         let gifFileProps: [CFString: Any] = [
             kCGImagePropertyGIFDictionary: [
-                kCGImagePropertyGIFLoopCount: 0,
-            ],
+                kCGImagePropertyGIFLoopCount: 0
+            ]
         ]
         CGImageDestinationSetProperties(imageDest, gifFileProps as CFDictionary)
 
@@ -708,7 +708,7 @@ public enum MediaConversionService {
             kCGImagePropertyGIFDictionary: [
                 kCGImagePropertyGIFUnclampedDelayTime: frameDelay,
                 kCGImagePropertyGIFDelayTime: frameDelay,
-            ],
+            ]
         ]
 
         var writtenFrames = 0

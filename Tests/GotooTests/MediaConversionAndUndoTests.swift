@@ -60,7 +60,7 @@ struct MediaConversionAndUndoTests {
                 kCGImagePropertyGPSLongitudeRef: "W",
             ],
             kCGImagePropertyIPTCDictionary: [
-                kCGImagePropertyIPTCKeywords: ["Private", "Test"],
+                kCGImagePropertyIPTCKeywords: ["Private", "Test"]
             ],
         ]
         CGImageDestinationAddImage(dest, image, props as CFDictionary)
