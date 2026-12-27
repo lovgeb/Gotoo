@@ -93,6 +93,21 @@ public enum TerminalService {
         return list
     }
 
+    private static let builtInAllowlistedShellPaths: [String] = [
+        "/bin/zsh",
+        "/bin/bash",
+        "/bin/sh",
+    ]
+
+    private static let standardShellCandidates: [(name: String, path: String)] = [
+        ("zsh (/bin/zsh)", "/bin/zsh"),
+        ("bash (/bin/bash)", "/bin/bash"),
+        ("zsh (Homebrew)", "/opt/homebrew/bin/zsh"),
+        ("fish (Homebrew)", "/opt/homebrew/bin/fish"),
+        ("fish (/usr/local)", "/usr/local/bin/fish"),
+        ("Nushell (Homebrew)", "/opt/homebrew/bin/nu"),
+    ]
+
     public static func availableShells() -> [(name: String, path: String)] {
         let fm = FileManager.default
         var result: [(name: String, path: String)] = [("跟随系统 ($SHELL)", "")]
@@ -102,14 +117,7 @@ public enum TerminalService {
         if let envShell = ProcessInfo.processInfo.environment["SHELL"], !envShell.isEmpty {
             candidates.append(("\(URL(fileURLWithPath: envShell).lastPathComponent) (系统 $SHELL)", envShell))
         }
-        candidates.append(contentsOf: [
-            ("zsh (/bin/zsh)", "/bin/zsh"),
-            ("bash (/bin/bash)", "/bin/bash"),
-            ("zsh (Homebrew)", "/opt/homebrew/bin/zsh"),
-            ("fish (Homebrew)", "/opt/homebrew/bin/fish"),
-            ("fish (/usr/local)", "/usr/local/bin/fish"),
-            ("Nushell (Homebrew)", "/opt/homebrew/bin/nu"),
-        ])
+        candidates.append(contentsOf: standardShellCandidates)
 
         for (label, path) in candidates {
             let std = URL(fileURLWithPath: path).standardizedFileURL.path
@@ -120,11 +128,75 @@ public enum TerminalService {
         return result
     }
 
+    private static func etcShellsPaths() -> [String] {
+        guard let content = try? String(contentsOfFile: "/etc/shells", encoding: .utf8) else {
+            return []
+        }
+        return content.split(whereSeparator: \.isNewline).compactMap { rawLine in
+            let line = rawLine.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !line.isEmpty, !line.hasPrefix("#"), line.hasPrefix("/") else { return nil }
+            return URL(fileURLWithPath: line).standardizedFileURL.path
+        }
+    }
+
+    private static func allowlistedShellPaths() -> [String] {
+        var paths: [String] = []
+        var seen = Set<String>()
+        let allCandidates =
+            builtInAllowlistedShellPaths
+            + availableShells().map(\.path).filter { !$0.isEmpty }
+            + etcShellsPaths()
+        for path in allCandidates {
+            let std = URL(fileURLWithPath: path).standardizedFileURL.path
+            if seen.insert(std).inserted {
+                paths.append(std)
+            }
+        }
+        return paths
+    }
+
+    private static func isExecutableRegularFile(atPath path: String) -> Bool {
+        let fm = FileManager.default
+        let resolvedPath = URL(fileURLWithPath: path).resolvingSymlinksInPath().standardizedFileURL.path
+        guard let attrs = try? fm.attributesOfItem(atPath: resolvedPath),
+            (attrs[.type] as? FileAttributeType) == .typeRegular
+        else {
+            return false
+        }
+        return fm.isExecutableFile(atPath: resolvedPath)
+    }
+
+    private static func validatedConfiguredShellPath(_ rawPath: String) -> String? {
+        let trimmed = rawPath.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty,
+            !trimmed.contains("\0"),
+            !containsASCIIControlCharacters(trimmed),
+            trimmed.hasPrefix("/")
+        else {
+            return nil
+        }
+        let standardized = URL(fileURLWithPath: trimmed).standardizedFileURL.path
+        let canonical = URL(fileURLWithPath: standardized).resolvingSymlinksInPath().standardizedFileURL.path
+        guard isExecutableRegularFile(atPath: canonical) else { return nil }
+
+        for entry in allowlistedShellPaths() {
+            let entryStd = URL(fileURLWithPath: entry).standardizedFileURL.path
+            let entryCanonical = URL(fileURLWithPath: entryStd).resolvingSymlinksInPath().standardizedFileURL.path
+            if standardized == entryStd && canonical == entryCanonical {
+                return canonical
+            }
+        }
+        return nil
+    }
+
+    public static func isAllowlistedShellPath(_ rawPath: String) -> Bool {
+        validatedConfiguredShellPath(rawPath) != nil
+    }
+
     public static func resolvedShellPath(configured: String) -> String {
         let fm = FileManager.default
-        let trimmed = (configured.trimmingCharacters(in: .whitespacesAndNewlines) as NSString).expandingTildeInPath
-        if !trimmed.isEmpty, fm.isExecutableFile(atPath: trimmed) {
-            return trimmed
+        if let validated = validatedConfiguredShellPath(configured) {
+            return validated
         }
         if let envShell = ProcessInfo.processInfo.environment["SHELL"],
             !envShell.isEmpty,
