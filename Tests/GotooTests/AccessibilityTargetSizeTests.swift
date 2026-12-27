@@ -792,4 +792,84 @@ struct AccessibilityTargetSizeTests {
         let iconOnlyCapsule = parseCSSDeclarations(in: try extractCSSBlock(from: css, after: "\n.app-shell.tier-icon-only .total-capsule {"))
         #expect(try parseCSSPixels(iconOnlyCapsule["min-height"]) >= 30)
     }
+
+    @MainActor
+    @Test("GhostDiffRowCell sets descriptive checkbox accessibility labels and overwrites stale labels on reuse")
+    func ghostDiffCheckboxAccessibilityLabelsAndReuse() throws {
+        _ = NSApplication.shared
+        let moveOp = AIFileOperation(
+            kind: .move,
+            sourceURL: URL(fileURLWithPath: "/tmp/report-q1.pdf"),
+            destinationURL: URL(fileURLWithPath: "/tmp/Archive/report-q1.pdf"),
+            rationale: "归档报告",
+            hasConflict: false,
+            isApproved: true
+        )
+        let conflictRenameOp = AIFileOperation(
+            kind: .rename,
+            sourceURL: URL(fileURLWithPath: "/tmp/old-notes.txt"),
+            destinationURL: URL(fileURLWithPath: "/tmp/new-notes.txt"),
+            rationale: "统一命名",
+            hasConflict: true,
+            isApproved: false
+        )
+        let mkdirOp = AIFileOperation(
+            kind: .createDirectory,
+            sourceURL: nil,
+            destinationURL: URL(fileURLWithPath: "/tmp/Invoices-2026"),
+            rationale: "创建分类目录",
+            hasConflict: false,
+            isApproved: true
+        )
+        let plan = AIActionPlan(
+            origin: .intentOmnibar,
+            title: "整理计划",
+            summary: "3 项文件操作",
+            providerName: "Test",
+            operations: [moveOp, conflictRenameOp, mkdirOp]
+        )
+        let diffWC = GhostDiffWindowController(plan: plan)
+        defer { diffWC.close() }
+        diffWC.window?.contentView?.layoutSubtreeIfNeeded()
+
+        let tables: [NSTableView] = findViews(in: diffWC.window?.contentView)
+        let table = try #require(tables.first)
+        let conflictToken = GotooL10n.text("ghostDiff.row.conflictStatus", defaultValue: "Conflict")
+
+        let row0 = try #require(table.view(atColumn: 0, row: 0, makeIfNecessary: true) as? GhostDiffRowCell)
+        let check0 = try #require((findViews(in: row0) as [GotooCheckBox]).first)
+        let label0 = try #require(check0.accessibilityLabel())
+        #expect(label0.contains(moveOp.kind.displayName))
+        #expect(label0.contains("report-q1.pdf"))
+        #expect(!label0.contains(conflictToken))
+
+        let row1 = try #require(table.view(atColumn: 0, row: 1, makeIfNecessary: true) as? GhostDiffRowCell)
+        let check1 = try #require((findViews(in: row1) as [GotooCheckBox]).first)
+        let label1 = try #require(check1.accessibilityLabel())
+        #expect(label1.contains(conflictRenameOp.kind.displayName))
+        #expect(label1.contains("old-notes.txt"))
+        #expect(label1.contains("new-notes.txt"))
+        #expect(label1.contains(conflictToken))
+
+        let row2 = try #require(table.view(atColumn: 0, row: 2, makeIfNecessary: true) as? GhostDiffRowCell)
+        let check2 = try #require((findViews(in: row2) as [GotooCheckBox]).first)
+        let label2 = try #require(check2.accessibilityLabel())
+        #expect(label2.contains(mkdirOp.kind.displayName))
+        #expect(label2.contains("Invoices-2026"))
+        #expect(!label2.contains(conflictToken))
+
+        // Reusing an existing cell must overwrite its checkbox label so stale filenames and conflict flags are never spoken
+        row1.configure(
+            op: moveOp,
+            rowIndex: 0,
+            isLastRow: false,
+            target: nil,
+            action: #selector(NSApplication.orderFrontStandardAboutPanel(_:))
+        )
+        let reusedLabel = try #require(check1.accessibilityLabel())
+        #expect(reusedLabel.contains(moveOp.kind.displayName))
+        #expect(reusedLabel.contains("report-q1.pdf"))
+        #expect(!reusedLabel.contains("old-notes.txt"))
+        #expect(!reusedLabel.contains(conflictToken))
+    }
 }

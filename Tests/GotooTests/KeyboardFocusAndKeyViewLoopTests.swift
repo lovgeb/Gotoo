@@ -1542,4 +1542,91 @@ struct KeyboardFocusAndKeyViewLoopTests {
         #expect(controller.statusBar.isCompactSearchPopoverShownForTesting)
         controller.statusBar.resignSearchFocusIfNeeded()
     }
+
+    @MainActor
+    @Test("GhostDiffTableView and GhostDiffRowView show keyboard focus ring only when first responder in a key window")
+    func ghostDiffTableKeyboardFocusRingState() throws {
+        _ = NSApplication.shared
+        defer { GotooKeyboardNavigation.currentEventOverrideForTesting = nil }
+
+        let op = AIFileOperation(
+            kind: .move,
+            sourceURL: URL(fileURLWithPath: "/tmp/focus-item.txt"),
+            destinationURL: URL(fileURLWithPath: "/tmp/Archive/focus-item.txt"),
+            rationale: "归档文件",
+            hasConflict: false,
+            isApproved: true
+        )
+        let plan = AIActionPlan(
+            origin: .intentOmnibar,
+            title: "焦点测试计划",
+            summary: "移动 1 个文件",
+            providerName: "Test",
+            operations: [op]
+        )
+        let diffWC = GhostDiffWindowController(plan: plan)
+        defer { diffWC.close() }
+
+        let contentView = try #require(diffWC.window?.contentView)
+        let keyWin = makeTestWindow(contentView: contentView)
+        defer { keyWin.orderOut(nil) }
+        contentView.layoutSubtreeIfNeeded()
+
+        func findGhostDiffTable(in root: NSView) -> GhostDiffTableView? {
+            if let table = root as? GhostDiffTableView { return table }
+            for sub in root.subviews {
+                if let found = findGhostDiffTable(in: sub) { return found }
+            }
+            return nil
+        }
+
+        let table = try #require(findGhostDiffTable(in: contentView))
+        table.selectRowIndexes(IndexSet(integer: 0), byExtendingSelection: false)
+        let rowView = try #require(table.rowView(atRow: 0, makeIfNecessary: true) as? GhostDiffRowView)
+
+        // Initially not first responder -> no keyboard focus ring
+        #expect(!table.showsKeyboardFocusRing)
+        #expect(!table.isKeyboardFocused)
+        #expect(!rowView.shouldDrawKeyboardFocusRing)
+
+        // Becoming first responder via keyboard enables focus ring on the selected row
+        GotooKeyboardNavigation.currentEventOverrideForTesting = try makeKeyEvent(keyCode: 48, characters: "\t")
+        #expect(keyWin.makeFirstResponder(table))
+        #expect(table.showsKeyboardFocusRing)
+        #expect(table.isKeyboardFocused)
+        #expect(rowView.shouldDrawKeyboardFocusRing)
+
+        // Clicking with mouse clears keyboard focus ring so mouse clicks do not leave stray accent borders
+        let mouseEvent = try #require(
+            NSEvent.mouseEvent(
+                with: .leftMouseDown,
+                location: NSPoint(x: 10, y: 10),
+                modifierFlags: [],
+                timestamp: 0,
+                windowNumber: keyWin.windowNumber,
+                context: nil,
+                eventNumber: 0,
+                clickCount: 1,
+                pressure: 1.0
+            ))
+        GotooKeyboardNavigation.currentEventOverrideForTesting = mouseEvent
+        #expect(keyWin.makeFirstResponder(nil))
+        #expect(keyWin.makeFirstResponder(table))
+        #expect(!table.showsKeyboardFocusRing)
+        #expect(!table.isKeyboardFocused)
+        #expect(!rowView.shouldDrawKeyboardFocusRing)
+
+        // Keyboard interaction while first responder restores focus ring
+        GotooKeyboardNavigation.currentEventOverrideForTesting = nil
+        table.keyDown(with: try makeKeyEvent(keyCode: 49, characters: " "))
+        #expect(table.showsKeyboardFocusRing)
+        #expect(table.isKeyboardFocused)
+        #expect(rowView.shouldDrawKeyboardFocusRing)
+
+        // Resigning first responder clears focus ring
+        #expect(keyWin.makeFirstResponder(nil))
+        #expect(!table.showsKeyboardFocusRing)
+        #expect(!table.isKeyboardFocused)
+        #expect(!rowView.shouldDrawKeyboardFocusRing)
+    }
 }

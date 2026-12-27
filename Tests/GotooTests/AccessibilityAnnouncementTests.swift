@@ -1020,4 +1020,66 @@ struct AccessibilityAnnouncementTests {
         h.scheduler.advance(by: 0.50)
         #expect(h.poster.posted.count == 3)
     }
+
+    // MARK: - 18. AIExecutionErrorSheetController
+
+    @MainActor
+    @Test("AIExecutionErrorSheetController announces summary on open, copy confirmation on copy, stays silent on init/applyTheme, and cancels on dismiss")
+    func aiExecutionErrorSheetAnnouncements() {
+        _ = NSApplication.shared
+        let h = makeHarness()
+        let op = AIFileOperation(
+            kind: .move,
+            sourceURL: URL(fileURLWithPath: "/tmp/locked.txt"),
+            destinationURL: URL(fileURLWithPath: "/tmp/dest/locked.txt"),
+            rationale: "归档文档",
+            hasConflict: false,
+            isApproved: true
+        )
+        let plan = AIActionPlan(
+            origin: .intentOmnibar,
+            title: "整理测试目录",
+            summary: "移动 1 个文件",
+            operations: [op]
+        )
+        let report = AIPlanExecutor.ExecutionReport(
+            transactionID: UUID(),
+            succeededCount: 3,
+            skippedCount: 0,
+            errors: ["Permission denied"],
+            failedOperations: [
+                AIPlanExecutor.FailedOperation(operation: op, fileName: "locked.txt", reason: "Permission denied")
+            ]
+        )
+
+        let sheet = AIExecutionErrorSheetController(report: report, originalPlan: plan)
+        sheet.announcementService = h.service
+        defer { sheet.close() }
+
+        // init and applyTheme must remain silent
+        sheet.applyTheme()
+        h.scheduler.advance(by: 0.50)
+        #expect(h.poster.posted.isEmpty)
+
+        // Opening the sheet posts a .high priority summary immediately on .ghostDiff
+        sheet.showWindow(nil)
+        #expect(h.poster.posted.count == 1)
+        #expect(h.poster.posted[0].priority == .high)
+        #expect(h.poster.posted[0].message.contains("3"))
+        #expect(h.poster.posted[0].message.contains("1"))
+
+        // copyErrors posts a .medium priority copy confirmation on .ghostDiff
+        sheet.copyErrors()
+        h.scheduler.advance(by: 0.25)
+        #expect(h.poster.posted.count == 2)
+        #expect(h.poster.posted[1].priority == .medium)
+        #expect(h.poster.posted[1].message == GotooL10n.text("prefs.status.copiedError", defaultValue: "Copied error message"))
+
+        // Dismissing cancels pending .ghostDiff announcements
+        h.clock.advance(by: 3.0)
+        sheet.copyErrors()
+        sheet.dismissSheet()
+        h.scheduler.advance(by: 0.50)
+        #expect(h.poster.posted.count == 2)
+    }
 }
