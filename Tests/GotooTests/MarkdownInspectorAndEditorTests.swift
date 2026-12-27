@@ -405,4 +405,193 @@ struct MarkdownInspectorAndEditorTests {
         #expect(controller.currentMarkdownPeekPanel == nil)
         #expect(quickLookEvents == [.open(itemCount: 1)])
     }
+
+    // MARK: - 8. Safe URL Scheme Allowlist for Markdown Preview Links
+
+    @Test("Allows only http, https, and mailto URL schemes case-insensitively")
+    func allowsOnlySafeLinkURLSchemes() throws {
+        let allowedStrings = [
+            "http://example.com",
+            "https://example.com/docs",
+            "HTTPS://EXAMPLE.COM/mixed",
+            "HtTp://example.com/path",
+            "mailto:team@example.com",
+            "MAILTO:team@example.com",
+        ]
+        for raw in allowedStrings {
+            let url = try #require(URL(string: raw))
+            #expect(MarkdownDocumentService.isAllowedLinkURL(url) == true)
+            #expect(MarkdownDocumentService.resolvedAllowedLinkURL(from: url) == url)
+            #expect(MarkdownDocumentService.resolvedAllowedLinkURL(from: raw) == url)
+        }
+        #expect(
+            MarkdownDocumentService.resolvedAllowedLinkURL(from: "  https://example.com/trimmed  ")
+                == URL(string: "https://example.com/trimmed")
+        )
+
+        let blockedStrings = [
+            "file:///etc/passwd",
+            "FILE:///etc/passwd",
+            "smb://server/share",
+            "SmB://server/share",
+            "ssh://user@host.example",
+            "shortcuts://run-shortcut?name=Demo",
+            "javascript:alert(1)",
+            "gotoo-custom://action",
+            "/relative/path.md",
+            "#section-anchor",
+        ]
+        for raw in blockedStrings {
+            let url = try #require(URL(string: raw))
+            #expect(MarkdownDocumentService.isAllowedLinkURL(url) == false)
+            #expect(MarkdownDocumentService.resolvedAllowedLinkURL(from: url) == nil)
+            #expect(MarkdownDocumentService.resolvedAllowedLinkURL(from: raw) == nil)
+        }
+
+        #expect(MarkdownDocumentService.resolvedAllowedLinkURL(from: "") == nil)
+        #expect(MarkdownDocumentService.resolvedAllowedLinkURL(from: "   ") == nil)
+        #expect(MarkdownDocumentService.resolvedAllowedLinkURL(from: 42) == nil)
+    }
+
+    @MainActor
+    @Test("Renders only allowed URL schemes as clickable links and renders blocked schemes as plain text")
+    func rendersOnlySafeLinkSchemesAsLinks() throws {
+        _ = NSApplication.shared
+        let markdown = """
+            [HTTP Link](http://example.com)
+            [HTTPS Link](https://example.com/guide)
+            [Mixed HTTPS](HTTPS://example.com/upper)
+            [Email Link](mailto:team@example.com)
+            [File Link](file:///etc/passwd)
+            [Upper File](FILE:///etc/passwd)
+            [SMB Link](smb://server/share)
+            [Mixed SMB](SmB://server/share)
+            [SSH Link](ssh://user@host.example)
+            [Shortcut Link](shortcuts://run-shortcut?name=Test)
+            [JS Link](javascript:alert(1))
+            [Custom Link](gotoo-custom://open)
+            [Relative Link](/docs/readme.md)
+            """
+
+        let theme = AppState.shared.resolvedTheme
+        let rendered = MarkdownDocumentService.render(markdown, theme: theme, baseFontSize: 12.5)
+        let nsText = rendered.attributedString.string as NSString
+
+        let expectedAllowed: [(label: String, url: String)] = [
+            ("HTTP Link", "http://example.com"),
+            ("HTTPS Link", "https://example.com/guide"),
+            ("Mixed HTTPS", "HTTPS://example.com/upper"),
+            ("Email Link", "mailto:team@example.com"),
+        ]
+        for item in expectedAllowed {
+            let range = nsText.range(of: item.label)
+            try #require(range.location != NSNotFound)
+            let attrs = rendered.attributedString.attributes(at: range.location, effectiveRange: nil)
+            #expect(attrs[.link] as? URL == URL(string: item.url))
+            #expect(attrs[.underlineStyle] as? Int == NSUnderlineStyle.single.rawValue)
+        }
+
+        let expectedBlockedLabels = [
+            "File Link",
+            "Upper File",
+            "SMB Link",
+            "Mixed SMB",
+            "SSH Link",
+            "Shortcut Link",
+            "JS Link",
+            "Custom Link",
+            "Relative Link",
+        ]
+        for label in expectedBlockedLabels {
+            let range = nsText.range(of: label)
+            try #require(range.location != NSNotFound)
+            let attrs = rendered.attributedString.attributes(at: range.location, effectiveRange: nil)
+            #expect(attrs[.link] == nil)
+            #expect(attrs[.underlineStyle] == nil)
+        }
+    }
+
+    @MainActor
+    @Test("Enforces safe URL scheme allowlist on link clicks across all Markdown preview hosts")
+    func enforcesSafeLinkSchemesOnClickAcrossPreviewHosts() throws {
+        _ = NSApplication.shared
+        let dir = try makeTempDir()
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        let mdURL = dir.appendingPathComponent("links.md")
+        try "[Safe](https://example.com) and [Unsafe](file:///etc/passwd)\n".write(
+            to: mdURL,
+            atomically: true,
+            encoding: .utf8
+        )
+
+        let allowedLinks: [Any] = [
+            try #require(URL(string: "http://example.com")),
+            try #require(URL(string: "https://example.com/docs")),
+            try #require(URL(string: "HTTPS://EXAMPLE.COM/mixed")),
+            "mailto:team@example.com",
+        ]
+        let blockedLinks: [Any] = [
+            try #require(URL(string: "file:///etc/passwd")),
+            try #require(URL(string: "FILE:///etc/passwd")),
+            try #require(URL(string: "smb://server/share")),
+            "SmB://server/share",
+            try #require(URL(string: "ssh://user@host.example")),
+            try #require(URL(string: "shortcuts://run-shortcut?name=Demo")),
+            "javascript:alert(1)",
+            "gotoo-custom://open",
+            "/relative/path",
+            123,
+        ]
+
+        func verifyClickGuard(
+            textView: NSTextView,
+            linkDelegate: MarkdownPreviewLinkDelegate
+        ) {
+            #expect(textView.delegate === linkDelegate)
+            var openedURLs: [URL] = []
+            linkDelegate.openURLOverrideForTesting = { url in
+                openedURLs.append(url)
+                return true
+            }
+            defer { linkDelegate.openURLOverrideForTesting = nil }
+
+            for link in allowedLinks {
+                let handled = textView.delegate?.textView?(textView, clickedOnLink: link, at: 0)
+                #expect(handled == true)
+            }
+            #expect(openedURLs.count == allowedLinks.count)
+
+            let countBeforeBlocked = openedURLs.count
+            for link in blockedLinks {
+                let handled = textView.delegate?.textView?(textView, clickedOnLink: link, at: 0)
+                #expect(handled == true)
+            }
+            #expect(openedURLs.count == countBeforeBlocked)
+        }
+
+        // 1. MarkdownEditorWindowController preview pane
+        let editor = MarkdownEditorWindowController(fileURL: mdURL, initialMode: .split)
+        defer { editor.close() }
+        verifyClickGuard(
+            textView: editor.previewTextViewForTesting,
+            linkDelegate: editor.previewLinkDelegateForTesting
+        )
+
+        // 2. MarkdownPeekPanelController
+        let peek = MarkdownPeekPanelController(fileURL: mdURL)
+        defer { peek.close() }
+        verifyClickGuard(
+            textView: peek.textViewForTesting,
+            linkDelegate: peek.previewLinkDelegateForTesting
+        )
+
+        // 3. PreviewPanelView inline Markdown preview
+        let panel = PreviewPanelView(frame: NSRect(x: 0, y: 0, width: 300, height: 560))
+        panel.disableLiveQuickLookView = true
+        verifyClickGuard(
+            textView: panel.markdownTextViewForTesting,
+            linkDelegate: panel.markdownLinkDelegateForTesting
+        )
+    }
 }

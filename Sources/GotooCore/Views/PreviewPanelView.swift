@@ -83,6 +83,7 @@ public final class PreviewPanelView: NSView {
     private let codeDocView = FlippedView(frame: .zero)
     private let codeLabel = NSTextField(wrappingLabelWithString: "")
     private let markdownTextView = NSTextView(frame: .zero)
+    private let markdownLinkDelegate = MarkdownPreviewLinkDelegate()
     private var markdownOutlinePopover: NSPopover?
     private var activeMarkdownDocument: MarkdownLoadedDocument?
     private var activeMarkdownHeadings: [MarkdownHeadingItem] = []
@@ -233,6 +234,8 @@ public final class PreviewPanelView: NSView {
     }
     public var markdownDisplayedStringForTesting: String { markdownTextView.string }
     public var markdownDisplayedAttributedStringForTesting: NSAttributedString { markdownTextView.attributedString() }
+    internal var markdownTextViewForTesting: NSTextView { markdownTextView }
+    internal var markdownLinkDelegateForTesting: MarkdownPreviewLinkDelegate { markdownLinkDelegate }
     public func toggleMarkdownSourceForTesting() { actToggleMarkdownSource() }
     public func jumpToMarkdownHeadingForTesting(at index: Int) { jumpToMarkdownHeading(at: index) }
     public var tagBarFittingMaxX: CGFloat { tagBar.frame.maxX }
@@ -421,6 +424,7 @@ public final class PreviewPanelView: NSView {
         markdownTextView.textContainerInset = NSSize(width: 8, height: 6)
         markdownTextView.textContainer?.widthTracksTextView = true
         markdownTextView.textContainer?.containerSize = NSSize(width: 240, height: CGFloat.greatestFiniteMagnitude)
+        markdownTextView.delegate = markdownLinkDelegate
 
         codeScroll.documentView = codeDocView
         codeScroll.hasVerticalScroller = true

@@ -58,9 +58,12 @@ public final class MarkdownPeekPanelController:
     private let headerDivider = HairlineView(frame: .zero)
     private let scrollView = GotooScrollView(frame: .zero)
     private let textView = NSTextView(frame: .zero)
+    private let previewLinkDelegate = MarkdownPreviewLinkDelegate()
 
     public var displayedAttributedStringForTesting: NSAttributedString { textView.attributedString() }
     public var displayedStringForTesting: String { textView.string }
+    internal var textViewForTesting: NSTextView { textView }
+    internal var previewLinkDelegateForTesting: MarkdownPreviewLinkDelegate { previewLinkDelegate }
 
     public init(fileURL: URL) {
         self.fileURL = fileURL.standardizedFileURL
@@ -133,6 +136,7 @@ public final class MarkdownPeekPanelController:
         textView.textContainerInset = NSSize(width: 18, height: 14)
         textView.textContainer?.widthTracksTextView = true
         textView.textContainer?.containerSize = NSSize(width: 660, height: CGFloat.greatestFiniteMagnitude)
+        textView.delegate = previewLinkDelegate
 
         scrollView.documentView = textView
         scrollView.hasVerticalScroller = true
