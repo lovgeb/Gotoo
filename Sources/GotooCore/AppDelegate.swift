@@ -2147,13 +2147,10 @@ public final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate,
     private func presentSettingsRecoveryAlertIfNeeded() -> Bool {
         guard let failure = state.consumeSettingsLoadFailure() else { return false }
         let hostWindow = activeController?.window ?? NSApp.keyWindow ?? NSApp.mainWindow
-        let alert = NSAlert()
-        alert.alertStyle = .warning
-        alert.messageText = GotooL10n.text(
+        let title = GotooL10n.text(
             "settings.recovery.alert.title", defaultValue: "Failed to Parse Settings, Restored Defaults", comment: "Settings recovery alert title")
-        alert.window.appearance = state.resolvedTheme.appearance
         if let backupURL = failure.backupURL {
-            alert.informativeText = String(
+            let message = String(
                 format: GotooL10n.text(
                     "settings.recovery.alert.messageWithBackup",
                     defaultValue:
@@ -2162,51 +2159,74 @@ public final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate,
                 ),
                 backupURL.lastPathComponent
             )
-            alert.addButton(withTitle: GotooL10n.text("common.ok", defaultValue: "OK", comment: "OK button title"))
-            alert.addButton(
-                withTitle: GotooL10n.text("settings.recovery.button.revealBackup", defaultValue: "Reveal Backup in Finder", comment: "Reveal backup button"))
-            alert.addButton(
-                withTitle: GotooL10n.text("settings.recovery.button.openDataDir", defaultValue: "Open Data Folder", comment: "Open data folder button"))
-            if let hostWindow {
-                alert.beginSheetModal(for: hostWindow) { [weak self] response in
+            let buttons = [
+                GotooL10n.text("common.ok", defaultValue: "OK", comment: "OK button title"),
+                GotooL10n.text("settings.recovery.button.revealBackup", defaultValue: "Reveal Backup in Finder", comment: "Reveal backup button"),
+                GotooL10n.text("settings.recovery.button.openDataDir", defaultValue: "Open Data Folder", comment: "Open data folder button"),
+            ]
+            let statusFallback = String(
+                format: GotooL10n.text(
+                    "settings.recovery.status.backedUp", defaultValue: "Settings parse failed; backed up to %@", comment: "Settings backed up status"),
+                backupURL.lastPathComponent
+            )
+            if WindowSheetCoordinator.alertHandlerForTesting == nil,
+                !WindowSheetCoordinator.hasVisibleHostWindow(preferred: hostWindow)
+            {
+                state.setStatus(statusFallback, severity: .error)
+            } else {
+                Task { @MainActor [weak self] in
+                    let response = await WindowSheetCoordinator.presentAlert(
+                        in: hostWindow,
+                        title: title,
+                        message: message,
+                        buttons: buttons,
+                        style: .warning
+                    )
+                    guard let response else {
+                        self?.state.setStatus(statusFallback, severity: .error)
+                        return
+                    }
                     if response == .alertSecondButtonReturn {
                         NSWorkspace.shared.activateFileViewerSelecting([backupURL])
                     } else if response == .alertThirdButtonReturn {
                         self?.openDataDirectory()
                     }
                 }
-            } else {
-                state.setStatus(
-                    String(
-                        format: GotooL10n.text(
-                            "settings.recovery.status.backedUp", defaultValue: "Settings parse failed; backed up to %@", comment: "Settings backed up status"),
-                        backupURL.lastPathComponent
-                    ),
-                    severity: .error
-                )
             }
         } else {
-            alert.informativeText = GotooL10n.text(
+            let message = GotooL10n.text(
                 "settings.recovery.alert.messageNoBackup",
                 defaultValue:
                     "An error occurred while reading settings.json. Gotoo started with default settings. You can open the data folder to inspect the configuration file.",
                 comment: "Settings recovery alert message without backup"
             )
-            alert.addButton(withTitle: GotooL10n.text("common.ok", defaultValue: "OK", comment: "OK button title"))
-            alert.addButton(
-                withTitle: GotooL10n.text("settings.recovery.button.openDataDir", defaultValue: "Open Data Folder", comment: "Open data folder button"))
-            if let hostWindow {
-                alert.beginSheetModal(for: hostWindow) { [weak self] response in
+            let buttons = [
+                GotooL10n.text("common.ok", defaultValue: "OK", comment: "OK button title"),
+                GotooL10n.text("settings.recovery.button.openDataDir", defaultValue: "Open Data Folder", comment: "Open data folder button"),
+            ]
+            let statusFallback = GotooL10n.text(
+                "settings.recovery.status.reset", defaultValue: "Settings parse failed; restored default settings", comment: "Settings reset status")
+            if WindowSheetCoordinator.alertHandlerForTesting == nil,
+                !WindowSheetCoordinator.hasVisibleHostWindow(preferred: hostWindow)
+            {
+                state.setStatus(statusFallback, severity: .error)
+            } else {
+                Task { @MainActor [weak self] in
+                    let response = await WindowSheetCoordinator.presentAlert(
+                        in: hostWindow,
+                        title: title,
+                        message: message,
+                        buttons: buttons,
+                        style: .warning
+                    )
+                    guard let response else {
+                        self?.state.setStatus(statusFallback, severity: .error)
+                        return
+                    }
                     if response == .alertSecondButtonReturn {
                         self?.openDataDirectory()
                     }
                 }
-            } else {
-                state.setStatus(
-                    GotooL10n.text(
-                        "settings.recovery.status.reset", defaultValue: "Settings parse failed; restored default settings", comment: "Settings reset status"),
-                    severity: .error
-                )
             }
         }
         return true

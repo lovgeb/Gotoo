@@ -133,27 +133,34 @@ public enum UserFacingErrorMapper {
         style: NSAlert.Style = .warning,
         for window: NSWindow? = nil
     ) {
-        guard
-            let hostWindow = window
-                ?? NSApp?.keyWindow
-                ?? NSApp?.mainWindow
-                ?? NSApp?.windows.first(where: { $0.isVisible && !$0.isSheet && $0.attachedSheet == nil })
-        else {
+        let trimmedDetail = mapped.technicalDetail?.trimmingCharacters(in: .whitespacesAndNewlines)
+        let detailText = (trimmedDetail?.isEmpty == false) ? trimmedDetail : nil
+        let okTitle = GotooL10n.text("common.ok", defaultValue: "OK")
+
+        if WindowSheetCoordinator.alertHandlerForTesting == nil,
+            !WindowSheetCoordinator.hasVisibleHostWindow(preferred: window)
+        {
             AppState.shared.setStatus(mapped.inlineSummary, severity: .error)
             return
         }
-        let alert = NSAlert()
-        alert.alertStyle = style
-        alert.messageText = title
-        alert.informativeText = mapped.alertInformativeText
-        alert.addButton(withTitle: GotooL10n.text("common.ok", defaultValue: "OK"))
-        if let detail = mapped.technicalDetail?.trimmingCharacters(in: .whitespacesAndNewlines),
-            !detail.isEmpty
-        {
-            alert.accessoryView = TechnicalDetailDisclosureView(detailText: detail, alert: alert)
+
+        Task { @MainActor in
+            let response = await WindowSheetCoordinator.presentAlert(
+                in: window,
+                title: title,
+                message: mapped.alertInformativeText,
+                buttons: [okTitle],
+                style: style,
+                accessoryViewProvider: detailText.map { detail in
+                    { @MainActor alert in
+                        TechnicalDetailDisclosureView(detailText: detail, alert: alert)
+                    }
+                }
+            )
+            if response == nil {
+                AppState.shared.setStatus(mapped.inlineSummary, severity: .error)
+            }
         }
-        alert.window.appearance = AppState.shared.resolvedTheme.appearance
-        alert.beginSheetModal(for: hostWindow) { _ in }
     }
 
     // MARK: - Private Helpers

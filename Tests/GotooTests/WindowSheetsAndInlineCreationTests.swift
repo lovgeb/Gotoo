@@ -297,4 +297,139 @@ struct WindowSheetsAndInlineCreationTests {
         await secondTask.value
         #expect(probe.events == ["first-start", "first-end", "second-start", "second-end"])
     }
+
+    @Test("WindowSheetCoordinator.presentAlert supports custom buttons hook and nil-window fallback")
+    @MainActor
+    func windowSheetCoordinatorPresentAlertHookAndNilFallback() async {
+        defer {
+            WindowSheetCoordinator.alertHandlerForTesting = nil
+            WindowSheetCoordinator.suppressHostWindowLookupForTesting = false
+        }
+
+        var capturedButtons: [String] = []
+        var capturedStyle: NSAlert.Style?
+        WindowSheetCoordinator.alertHandlerForTesting = { title, _, buttons, style in
+            #expect(title == "Settings Recovery")
+            capturedButtons = buttons
+            capturedStyle = style
+            return .alertSecondButtonReturn
+        }
+
+        let response = await WindowSheetCoordinator.presentAlert(
+            in: nil,
+            title: "Settings Recovery",
+            message: "Choose an action.",
+            buttons: ["OK", "Reveal Backup", "Open Data Folder"],
+            style: .warning
+        )
+        #expect(response == .alertSecondButtonReturn)
+        #expect(capturedButtons == ["OK", "Reveal Backup", "Open Data Folder"])
+        #expect(capturedStyle == .warning)
+
+        WindowSheetCoordinator.alertHandlerForTesting = nil
+        WindowSheetCoordinator.suppressHostWindowLookupForTesting = true
+        let hiddenWindow = NSWindow(
+            contentRect: NSRect(x: 0, y: 0, width: 320, height: 200),
+            styleMask: [.titled],
+            backing: .buffered,
+            defer: false
+        )
+        hiddenWindow.isReleasedWhenClosed = false
+        let nilResponse = await WindowSheetCoordinator.presentAlert(
+            in: hiddenWindow,
+            title: "Hidden Host",
+            message: "No visible window."
+        )
+        #expect(nilResponse == nil)
+    }
+
+    @Test("DiffToolService.presentMissingToolAlert routes through WindowSheetCoordinator and falls back to status banner when no window is visible")
+    @MainActor
+    func diffToolMissingAlertRoutingAndStatusFallback() async {
+        let state = AppState.shared
+        defer {
+            WindowSheetCoordinator.alertHandlerForTesting = nil
+            WindowSheetCoordinator.suppressHostWindowLookupForTesting = false
+            state.clearStatusAction()
+        }
+
+        var openSettingsCount = 0
+        WindowSheetCoordinator.alertHandlerForTesting = { title, _, buttons, style in
+            #expect(title == GotooL10n.text("diffTool.alert.missingTitle", defaultValue: "No External Diff Tool Configured"))
+            #expect(buttons.count == 2)
+            #expect(style == .informational)
+            return .alertFirstButtonReturn
+        }
+        DiffToolService.presentMissingToolAlert(window: nil) {
+            openSettingsCount += 1
+        }
+        await Task.yield()
+        #expect(openSettingsCount == 1)
+
+        // When no visible host window exists and no test hook is installed, degrade to an actionable status banner.
+        WindowSheetCoordinator.alertHandlerForTesting = nil
+        WindowSheetCoordinator.suppressHostWindowLookupForTesting = true
+        state.setStatus("", severity: .info)
+        var fallbackActionInvoked = false
+        DiffToolService.presentMissingToolAlert(window: nil) {
+            fallbackActionInvoked = true
+        }
+        #expect(state.statusMessage == GotooL10n.text("diffTool.alert.missingTitle", defaultValue: "No External Diff Tool Configured"))
+        #expect(state.statusAction?.title == GotooL10n.text("diffTool.alert.openSettings", defaultValue: "Open General Settings…"))
+        state.statusAction?.handler()
+        #expect(fallbackActionInvoked == true)
+    }
+
+    @Test("Static audit: Sources/GotooCore has zero .runModal( calls and no direct beginSheetModal/beginSheet outside WindowSheetCoordinator.swift")
+    func staticAuditNoRunModalOrDirectSheetsOutsideCoordinator() throws {
+        let repoRoot = URL(fileURLWithPath: #filePath)
+            .deletingLastPathComponent()
+            .deletingLastPathComponent()
+            .deletingLastPathComponent()
+        let gotooCoreRoot = repoRoot.appendingPathComponent("Sources/GotooCore", isDirectory: true)
+        let coordinatorRelativePath = "Sources/GotooCore/Views/WindowSheetCoordinator.swift"
+
+        guard
+            let enumerator = FileManager.default.enumerator(
+                at: gotooCoreRoot,
+                includingPropertiesForKeys: [.isRegularFileKey],
+                options: [.skipsHiddenFiles]
+            )
+        else {
+            Issue.record("Failed to enumerate Sources/GotooCore")
+            return
+        }
+
+        var violations: [String] = []
+        let repoPrefix = repoRoot.path.hasSuffix("/") ? repoRoot.path : repoRoot.path + "/"
+
+        for case let fileURL as URL in enumerator {
+            guard fileURL.pathExtension == "swift" else { continue }
+            let relativePath =
+                fileURL.path.hasPrefix(repoPrefix)
+                ? String(fileURL.path.dropFirst(repoPrefix.count))
+                : fileURL.path
+            let source = try String(contentsOf: fileURL, encoding: .utf8)
+            let isCoordinator = (relativePath == coordinatorRelativePath)
+
+            for (index, line) in source.split(separator: "\n", omittingEmptySubsequences: false).enumerated() {
+                let trimmed = line.trimmingCharacters(in: .whitespaces)
+                if trimmed.hasPrefix("//") {
+                    continue
+                }
+                let lineNumber = index + 1
+                if line.contains(".runModal(") {
+                    violations.append("\(relativePath):\(lineNumber): forbidden .runModal(")
+                }
+                if !isCoordinator && line.contains("beginSheetModal(") {
+                    violations.append("\(relativePath):\(lineNumber): direct beginSheetModal( outside WindowSheetCoordinator.swift")
+                }
+                if !isCoordinator && line.contains("beginSheet(") {
+                    violations.append("\(relativePath):\(lineNumber): direct beginSheet( outside WindowSheetCoordinator.swift")
+                }
+            }
+        }
+
+        #expect(violations.isEmpty, "Found forbidden modal/sheet calls:\n\(violations.joined(separator: "\n"))")
+    }
 }

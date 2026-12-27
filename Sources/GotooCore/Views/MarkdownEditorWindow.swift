@@ -65,6 +65,9 @@ public final class MarkdownEditorWindowController:
     private var lastKnownModificationDate: Date?
     private var liveRenderTask: Task<Void, Never>?
     private var suppressTextChangeHandling = false
+    private var allowCloseWithoutPrompt = false
+    private var isConfirmingClose = false
+    internal var pendingCloseConfirmationTaskForTesting: Task<Void, Never>?
 
     private let mainCard = GotooCardView(frame: .zero)
     private let headerBar = NSView(frame: .zero)
@@ -155,32 +158,73 @@ public final class MarkdownEditorWindowController:
     required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
 
     public override func close() {
+        pendingCloseConfirmationTaskForTesting?.cancel()
+        pendingCloseConfirmationTaskForTesting = nil
+        isConfirmingClose = false
         liveRenderTask?.cancel()
         liveRenderTask = nil
         super.close()
     }
 
     public func windowWillClose(_ notification: Notification) {
+        pendingCloseConfirmationTaskForTesting?.cancel()
+        pendingCloseConfirmationTaskForTesting = nil
+        isConfirmingClose = false
         liveRenderTask?.cancel()
         liveRenderTask = nil
     }
 
     public func windowShouldClose(_ sender: NSWindow) -> Bool {
-        guard isDirty && !isReadOnly else {
+        if allowCloseWithoutPrompt || !isDirty || isReadOnly {
             return true
         }
-        let decision = resolveUnsavedChangesDecision()
-        switch decision {
-        case .save:
-            return saveChanges()
-        case .discard:
-            isDirty = false
-            window?.isDocumentEdited = false
-            updateHeaderState()
-            return true
-        case .cancel:
-            return false
+        if let hook = unsavedChangesDecisionForTesting {
+            switch hook() {
+            case .save:
+                return saveChangesSynchronouslyForTesting()
+            case .discard:
+                isDirty = false
+                window?.isDocumentEdited = false
+                updateHeaderState()
+                return true
+            case .cancel:
+                return false
+            }
         }
+        requestConfirmedClose()
+        return false
+    }
+
+    private func requestConfirmedClose() {
+        guard !isConfirmingClose else { return }
+        isConfirmingClose = true
+        pendingCloseConfirmationTaskForTesting = Task { @MainActor [weak self] in
+            guard let self else { return }
+            defer {
+                self.isConfirmingClose = false
+                self.pendingCloseConfirmationTaskForTesting = nil
+            }
+            let decision = await self.resolveUnsavedChangesDecision()
+            guard !Task.isCancelled else { return }
+            switch decision {
+            case .save:
+                let saved = await self.saveChanges()
+                guard !Task.isCancelled && saved else { return }
+                self.performConfirmedClose()
+            case .discard:
+                self.isDirty = false
+                self.window?.isDocumentEdited = false
+                self.updateHeaderState()
+                self.performConfirmedClose()
+            case .cancel:
+                return
+            }
+        }
+    }
+
+    private func performConfirmedClose() {
+        allowCloseWithoutPrompt = true
+        window?.close()
     }
 
     // MARK: - UI Construction
@@ -448,11 +492,13 @@ public final class MarkdownEditorWindowController:
 
     @objc
     public func saveDocument(_ sender: Any?) {
-        _ = saveChanges()
+        Task { @MainActor [weak self] in
+            _ = await self?.saveChanges()
+        }
     }
 
     @discardableResult
-    public func saveChanges(forceOverwrite: Bool = false) -> Bool {
+    public func saveChanges(forceOverwrite: Bool = false) async -> Bool {
         guard !isReadOnly else {
             statusLabel.stringValue = MarkdownDocumentError.readOnlyDocument.localizedDescription
             return false
@@ -465,19 +511,13 @@ public final class MarkdownEditorWindowController:
                 expectedModificationDate: lastKnownModificationDate,
                 forceOverwrite: forceOverwrite
             )
-            savedText = textToSave
-            lastKnownModificationDate = updatedDate ?? MarkdownDocumentService.modificationDate(for: fileURL)
-            isDirty = false
-            window?.isDocumentEdited = false
-            statusLabel.stringValue = GotooL10n.text("markdown.editor.status.saved", defaultValue: "Saved")
-            updateHeaderState()
-            onDidSave?(fileURL)
+            completeSuccessfulSave(textToSave: textToSave, updatedDate: updatedDate)
             return true
         } catch MarkdownDocumentError.externalModificationDetected {
-            let decision = resolveExternalConflictDecision()
+            let decision = await resolveExternalConflictDecision()
             switch decision {
             case .overwrite:
-                return saveChanges(forceOverwrite: true)
+                return await saveChanges(forceOverwrite: true)
             case .reloadFromDisk:
                 loadDocumentFromDisk()
                 return false
@@ -488,6 +528,57 @@ public final class MarkdownEditorWindowController:
             statusLabel.stringValue = error.localizedDescription
             return false
         }
+    }
+
+    private func saveChangesSynchronouslyForTesting(forceOverwrite: Bool = false) -> Bool {
+        guard !isReadOnly else {
+            statusLabel.stringValue = MarkdownDocumentError.readOnlyDocument.localizedDescription
+            return false
+        }
+        let textToSave = editorTextView.string
+        do {
+            let updatedDate = try MarkdownDocumentService.saveDocument(
+                textToSave,
+                to: fileURL,
+                expectedModificationDate: lastKnownModificationDate,
+                forceOverwrite: forceOverwrite
+            )
+            completeSuccessfulSave(textToSave: textToSave, updatedDate: updatedDate)
+            return true
+        } catch MarkdownDocumentError.externalModificationDetected {
+            guard let hook = externalConflictDecisionForTesting else {
+                Task { @MainActor [weak self] in
+                    guard let self else { return }
+                    let saved = await self.saveChanges()
+                    if saved {
+                        self.performConfirmedClose()
+                    }
+                }
+                return false
+            }
+            switch hook() {
+            case .overwrite:
+                return saveChangesSynchronouslyForTesting(forceOverwrite: true)
+            case .reloadFromDisk:
+                loadDocumentFromDisk()
+                return false
+            case .cancel:
+                return false
+            }
+        } catch {
+            statusLabel.stringValue = error.localizedDescription
+            return false
+        }
+    }
+
+    private func completeSuccessfulSave(textToSave: String, updatedDate: Date?) {
+        savedText = textToSave
+        lastKnownModificationDate = updatedDate ?? MarkdownDocumentService.modificationDate(for: fileURL)
+        isDirty = false
+        window?.isDocumentEdited = false
+        statusLabel.stringValue = GotooL10n.text("markdown.editor.status.saved", defaultValue: "Saved")
+        updateHeaderState()
+        onDidSave?(fileURL)
     }
 
     // MARK: - Mode, Outline & Live Preview
@@ -632,54 +723,68 @@ public final class MarkdownEditorWindowController:
 
     // MARK: - Alerts
 
-    private func resolveUnsavedChangesDecision() -> UnsavedChangesDecision {
+    private func resolveUnsavedChangesDecision() async -> UnsavedChangesDecision {
         if let hook = unsavedChangesDecisionForTesting {
             return hook()
         }
-        let alert = NSAlert()
-        alert.alertStyle = .warning
-        alert.messageText = String(
+        let title = String(
             format: GotooL10n.text(
                 "markdown.editor.alert.unsavedTitle",
                 defaultValue: "Do you want to save the changes made to \"%@\"?"
             ),
             fileURL.lastPathComponent
         )
-        alert.informativeText = GotooL10n.text(
+        let message = GotooL10n.text(
             "markdown.editor.alert.unsavedMessage",
             defaultValue: "Your changes will be lost if you don't save them."
         )
-        alert.addButton(withTitle: GotooL10n.text("markdown.editor.action.save", defaultValue: "Save"))
-        alert.addButton(withTitle: GotooL10n.text("markdown.editor.action.discard", defaultValue: "Discard"))
-        alert.addButton(withTitle: GotooL10n.text("markdown.editor.action.cancel", defaultValue: "Cancel"))
-        switch alert.runModal() {
+        let buttons = [
+            GotooL10n.text("markdown.editor.action.save", defaultValue: "Save"),
+            GotooL10n.text("markdown.editor.action.discard", defaultValue: "Discard"),
+            GotooL10n.text("markdown.editor.action.cancel", defaultValue: "Cancel"),
+        ]
+        let response = await WindowSheetCoordinator.presentAlert(
+            in: window,
+            title: title,
+            message: message,
+            buttons: buttons,
+            style: .warning
+        )
+        switch response {
         case .alertFirstButtonReturn: return .save
         case .alertSecondButtonReturn: return .discard
         default: return .cancel
         }
     }
 
-    private func resolveExternalConflictDecision() -> ExternalConflictDecision {
+    private func resolveExternalConflictDecision() async -> ExternalConflictDecision {
         if let hook = externalConflictDecisionForTesting {
             return hook()
         }
-        let alert = NSAlert()
-        alert.alertStyle = .warning
-        alert.messageText = String(
+        let title = String(
             format: GotooL10n.text(
                 "markdown.editor.alert.conflictTitle",
                 defaultValue: "\"%@\" was modified on disk."
             ),
             fileURL.lastPathComponent
         )
-        alert.informativeText = GotooL10n.text(
+        let message = GotooL10n.text(
             "markdown.editor.alert.conflictMessage",
             defaultValue: "Another app updated this file after you opened it. Choose whether to overwrite it or reload the latest version from disk."
         )
-        alert.addButton(withTitle: GotooL10n.text("markdown.editor.action.overwrite", defaultValue: "Overwrite"))
-        alert.addButton(withTitle: GotooL10n.text("markdown.editor.action.reload", defaultValue: "Reload from Disk"))
-        alert.addButton(withTitle: GotooL10n.text("markdown.editor.action.cancel", defaultValue: "Cancel"))
-        switch alert.runModal() {
+        let buttons = [
+            GotooL10n.text("markdown.editor.action.overwrite", defaultValue: "Overwrite"),
+            GotooL10n.text("markdown.editor.action.reload", defaultValue: "Reload from Disk"),
+            GotooL10n.text("markdown.editor.action.cancel", defaultValue: "Cancel"),
+        ]
+        let response = await WindowSheetCoordinator.presentAlert(
+            in: window,
+            title: title,
+            message: message,
+            buttons: buttons,
+            style: .warning
+        )
+        switch response {
         case .alertFirstButtonReturn: return .overwrite
         case .alertSecondButtonReturn: return .reloadFromDisk
         default: return .cancel

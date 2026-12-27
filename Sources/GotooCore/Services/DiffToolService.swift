@@ -462,39 +462,52 @@ public enum DiffToolService {
         window: NSWindow?,
         onOpenSettings: @escaping @MainActor () -> Void
     ) {
-        let alert = NSAlert()
-        alert.alertStyle = .informational
-        alert.messageText = GotooL10n.text(
+        let title = GotooL10n.text(
             "diffTool.alert.missingTitle",
             defaultValue: "No External Diff Tool Configured"
         )
-        alert.informativeText = GotooL10n.text(
+        let message = GotooL10n.text(
             "diffTool.alert.missingMessage",
             defaultValue: """
                 Install a supported diff tool (such as Kaleidoscope, Beyond Compare, FileMerge, Araxis Merge, VS Code, or Cursor) \
                 or configure a custom diff command in General Settings.
                 """
         )
-        alert.addButton(
-            withTitle: GotooL10n.text(
-                "diffTool.alert.openSettings",
-                defaultValue: "Open General Settings…"
-            )
+        let openSettingsTitle = GotooL10n.text(
+            "diffTool.alert.openSettings",
+            defaultValue: "Open General Settings…"
         )
-        alert.addButton(
-            withTitle: GotooL10n.text("common.cancel", defaultValue: "Cancel")
-        )
+        let cancelTitle = GotooL10n.text("common.cancel", defaultValue: "Cancel")
 
-        if let window {
-            alert.beginSheetModal(for: window) { response in
-                if response == .alertFirstButtonReturn {
-                    Task { @MainActor in
-                        onOpenSettings()
-                    }
+        let setFallbackStatus: @MainActor () -> Void = {
+            AppState.shared.setStatus(
+                title,
+                severity: .info,
+                action: StatusAction(title: openSettingsTitle) {
+                    onOpenSettings()
                 }
+            )
+        }
+
+        if WindowSheetCoordinator.alertHandlerForTesting == nil,
+            !WindowSheetCoordinator.hasVisibleHostWindow(preferred: window)
+        {
+            setFallbackStatus()
+            return
+        }
+
+        Task { @MainActor in
+            let response = await WindowSheetCoordinator.presentAlert(
+                in: window,
+                title: title,
+                message: message,
+                buttons: [openSettingsTitle, cancelTitle],
+                style: .informational
+            )
+            guard let response else {
+                setFallbackStatus()
+                return
             }
-        } else {
-            let response = alert.runModal()
             if response == .alertFirstButtonReturn {
                 onOpenSettings()
             }

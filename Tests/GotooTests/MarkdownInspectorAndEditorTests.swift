@@ -594,4 +594,74 @@ struct MarkdownInspectorAndEditorTests {
             linkDelegate: panel.markdownLinkDelegateForTesting
         )
     }
+
+    @MainActor
+    @Test("MarkdownEditorWindowController uses deferred async sheet close without duplicate prompts and handles external conflicts")
+    func editorWindowDeferredCloseAndExternalConflictSheets() async throws {
+        _ = NSApplication.shared
+        defer {
+            WindowSheetCoordinator.alertHandlerForTesting = nil
+        }
+
+        let dir = try makeTempDir(prefix: "gotoo-md-sheet")
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        let mdURL = dir.appendingPathComponent("notes.md")
+        try "# Initial\n".write(to: mdURL, atomically: true, encoding: .utf8)
+
+        let editor = MarkdownEditorWindowController(fileURL: mdURL, initialMode: .split)
+        let window = try #require(editor.window)
+        defer { editor.close() }
+
+        // 1. Deferred close with Cancel keeps document dirty and prevents duplicate prompts on repeated close clicks.
+        editor.setEditorTextForTesting("# Unsaved Draft\n")
+        #expect(editor.isDirty == true)
+
+        var promptCount = 0
+        WindowSheetCoordinator.alertHandlerForTesting = { _, _, buttons, style in
+            promptCount += 1
+            #expect(buttons.count == 3)
+            #expect(style == .warning)
+            return .alertThirdButtonReturn
+        }
+
+        #expect(editor.windowShouldClose(window) == false)
+        // Second click while confirmation task is active must not queue a duplicate prompt.
+        #expect(editor.windowShouldClose(window) == false)
+        await editor.pendingCloseConfirmationTaskForTesting?.value
+        #expect(promptCount == 1)
+        #expect(editor.isDirty == true)
+
+        // 2. External conflict during async saveChanges: reload from disk clears dirty state.
+        let initialModDate = try #require(MarkdownDocumentService.modificationDate(for: mdURL))
+        try "# External Update\n".write(to: mdURL, atomically: true, encoding: .utf8)
+        try FileManager.default.setAttributes(
+            [.modificationDate: initialModDate.addingTimeInterval(10)],
+            ofItemAtPath: mdURL.path
+        )
+
+        var conflictPromptCount = 0
+        WindowSheetCoordinator.alertHandlerForTesting = { _, _, buttons, _ in
+            conflictPromptCount += 1
+            #expect(buttons.count == 3)
+            return .alertSecondButtonReturn
+        }
+        let reloadedResult = await editor.saveChanges()
+        #expect(reloadedResult == false)
+        #expect(conflictPromptCount == 1)
+        #expect(editor.isDirty == false)
+        #expect(editor.currentEditorText == "# External Update\n")
+
+        // 3. Deferred close with Save persists edits and clears dirty state.
+        editor.setEditorTextForTesting("# Final Saved Content\n")
+        #expect(editor.isDirty == true)
+        WindowSheetCoordinator.alertHandlerForTesting = { _, _, _, _ in
+            .alertFirstButtonReturn
+        }
+        #expect(editor.windowShouldClose(window) == false)
+        await editor.pendingCloseConfirmationTaskForTesting?.value
+        #expect(editor.isDirty == false)
+        let savedText = try String(contentsOf: mdURL, encoding: .utf8)
+        #expect(savedText == "# Final Saved Content\n")
+    }
 }
