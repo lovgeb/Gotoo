@@ -20,26 +20,49 @@ public final class AutoInboxRulesWindowController: NSWindowController, NSWindowD
     public var onRequestClose: (() -> Void)?
     public var announcementService: AccessibilityAnnouncementService = .shared
     var confirmAutoTrashMode: ((WatchRule) -> Bool)?
+    private enum Copy {
+        static let pendingTab = "待审"
+        static let rulesTab = "规则"
+        static let reviewChanges = "审阅变更"
+        static let cancel = "取消"
+        static let addShort = "添加"
+        static let addRule = "添加规则"
+        static let emptyRuleHint = "输入一句自然语言即可生成本地自动整理规则"
+        static let addRuleTooltip = "将自然语言保存为本地监控规则 (↵)"
+        static let executionModeLabel = "规则命中后的处理方式"
+        static let enableAutoTitle = "开启自动执行"
+        static let keepReviewTitle = "保持先审后行"
+    }
+
+    private enum AutoExecuteConfirmContext {
+        case createNew
+        case enableExisting
+    }
+
     private var pendingItems: [PendingInboxItem] = []
     private var rules: [WatchRule] = []
     private var editingRule: WatchRule?
     private var activeTabIndex: Int = 0
     private var hasCompiledMessage = false
+    private var hasPreviewError = false
+    private var inlineStatusIsError = false
+    private var lastScanErrors: [String] = []
 
     private var announcementElement: Any { window ?? rootView.window ?? rootView }
 
     public var isEdgeToEdgeEmbedded: Bool { isEmbedded }
 
-    private let tabSeg = GotooSegmentedPill(titles: ["待审", "规则"])
-    private let scanNowIconBtn = IconToolButton(symbol: "arrow.clockwise", tooltip: "立即按已启用的 AST 规则扫描监听目录")
+    private let tabSeg = GotooSegmentedPill(titles: [Copy.pendingTab, Copy.rulesTab])
+    private let scanNowIconBtn = IconToolButton(symbol: "arrow.clockwise", tooltip: "立即按已启用的规则扫描监听目录")
     private let dismissAllIconBtn = IconToolButton(symbol: "trash", tooltip: "清空待审建议（不会删除原文件）")
     private let inlineStatusLabel = NSTextField.gotooOpticallyCenteredLabel("", font: DesignTokens.fontSmall(10.5), alignment: .right)
+    private let scanErrorsBtn = GotooPillButton(title: "查看错误", style: .destructive)
 
     // Tab 0: Pending Inbox
     private let pendingContainer = NSView(frame: .zero)
     private let pendingTable = NSTableView(frame: .zero)
     private let emptyPendingBox: PanelEmptyOverlayView
-    private let approveAllBtn = GotooPillButton(title: "审阅 Diff", style: .accent)
+    private let approveAllBtn = GotooPillButton(title: Copy.reviewChanges, style: .accent)
 
     // Tab 1: Natural Language Rules
     private let rulesContainer = NSView(frame: .zero)
@@ -49,10 +72,10 @@ public final class AutoInboxRulesWindowController: NSWindowController, NSWindowD
     private let astPreviewHairline = HairlineView(frame: .zero)
     private let promptField = GotooCapsuleTextField(frame: .zero)
     private let execModePop = GotooPopUpButton(frame: .zero)
-    private let cancelEditBtn = GotooPillButton(title: "取消", style: .ghost)
-    private let addRuleBtn = GotooPillButton(title: "编译并添加", style: .accent)
+    private let cancelEditBtn = GotooPillButton(title: Copy.cancel, style: .ghost)
+    private let addRuleBtn = GotooPillButton(title: Copy.addRule, style: .accent)
     private let ruleActionStack = NSStackView(frame: .zero)
-    private let astPreviewLbl = NSTextField(labelWithString: "输入一句自然语言即可编译为低功耗确定性过滤规则")
+    private let astPreviewLbl = NSTextField(labelWithString: Copy.emptyRuleHint)
     private let rulesTable = NSTableView(frame: .zero)
     private let emptyRulesBox = NSView(frame: .zero)
     private let emptyRulesIcon = NSImageView()
@@ -112,8 +135,8 @@ public final class AutoInboxRulesWindowController: NSWindowController, NSWindowD
     private func buildEmbeddedUI(theme: ResolvedTheme) {
         // 1. Unified single-header accessory bar
         tabSeg.configure(items: [
-            GotooSegmentedPill.Item(title: "待审", tooltip: "查看自动匹配待审建议"),
-            GotooSegmentedPill.Item(title: "规则", tooltip: "管理自然语言自动监控规则"),
+            GotooSegmentedPill.Item(title: Copy.pendingTab, tooltip: "查看自动匹配待审建议"),
+            GotooSegmentedPill.Item(title: Copy.rulesTab, tooltip: "管理自然语言自动监控规则"),
         ])
         tabSeg.setContentHuggingPriority(.required, for: .horizontal)
         tabSeg.setContentCompressionResistancePriority(.required, for: .horizontal)
@@ -126,6 +149,17 @@ public final class AutoInboxRulesWindowController: NSWindowController, NSWindowD
         inlineStatusLabel.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
         inlineStatusLabel.translatesAutoresizingMaskIntoConstraints = false
         inlineStatusLabel.heightAnchor.constraint(equalToConstant: 22).isActive = true
+
+        scanErrorsBtn.font = DesignTokens.fontMicro(10.5)
+        scanErrorsBtn.cornerRadius = DesignTokens.radiusControl
+        scanErrorsBtn.horizontalPadding = 7
+        scanErrorsBtn.verticalPadding = 2
+        scanErrorsBtn.toolTip = "查看最近一次扫描的失败原因详情"
+        scanErrorsBtn.isHidden = true
+        scanErrorsBtn.target = self
+        scanErrorsBtn.action = #selector(showScanErrorDetails)
+        scanErrorsBtn.translatesAutoresizingMaskIntoConstraints = false
+        scanErrorsBtn.heightAnchor.constraint(equalToConstant: 22).isActive = true
 
         scanNowIconBtn.symbolPointSize = 11
         scanNowIconBtn.onClick = { [weak self] in
@@ -148,7 +182,7 @@ public final class AutoInboxRulesWindowController: NSWindowController, NSWindowD
             dismissAllIconBtn.heightAnchor.constraint(equalToConstant: 22),
         ])
 
-        approveAllBtn.title = "审阅 Diff"
+        approveAllBtn.title = Copy.reviewChanges
         approveAllBtn.symbolName = "checkmark.circle"
         approveAllBtn.font = DesignTokens.fontMicro(10.5)
         approveAllBtn.cornerRadius = DesignTokens.radiusControl
@@ -162,7 +196,7 @@ public final class AutoInboxRulesWindowController: NSWindowController, NSWindowD
         approveAllBtn.translatesAutoresizingMaskIntoConstraints = false
         approveAllBtn.heightAnchor.constraint(equalToConstant: 22).isActive = true
 
-        let rightStack = NSStackView(views: [inlineStatusLabel, scanNowIconBtn, dismissAllIconBtn, approveAllBtn])
+        let rightStack = NSStackView(views: [inlineStatusLabel, scanErrorsBtn, scanNowIconBtn, dismissAllIconBtn, approveAllBtn])
         rightStack.orientation = .horizontal
         rightStack.alignment = .centerY
         rightStack.spacing = 4
@@ -231,8 +265,8 @@ public final class AutoInboxRulesWindowController: NSWindowController, NSWindowD
         promptField.onSubmit = { [weak self] _ in self?.addRuleClicked() }
 
         execModePop.setCases(RuleExecutionMode.allCases, selected: .reviewFirst, title: \.localizedTitle)
-        execModePop.setAccessibilityLabel("规则命中后的处理方式")
-        execModePop.toolTip = "规则命中后的处理方式"
+        execModePop.setAccessibilityLabel(Copy.executionModeLabel)
+        execModePop.toolTip = Copy.executionModeLabel
 
         cancelEditBtn.font = DesignTokens.fontMicro(10.5)
         cancelEditBtn.cornerRadius = 5
@@ -244,14 +278,14 @@ public final class AutoInboxRulesWindowController: NSWindowController, NSWindowD
         cancelEditBtn.isHidden = true
         cancelEditBtn.translatesAutoresizingMaskIntoConstraints = false
 
-        addRuleBtn.title = "添加"
+        addRuleBtn.title = Copy.addShort
         addRuleBtn.symbolName = "plus"
         addRuleBtn.font = DesignTokens.fontMicro(10.5)
         addRuleBtn.cornerRadius = DesignTokens.radiusControl
         addRuleBtn.horizontalPadding = 7
         addRuleBtn.verticalPadding = 2
         addRuleBtn.symbolPointSize = 9.5
-        addRuleBtn.toolTip = "将自然语言编译为本地监控规则 (↵)"
+        addRuleBtn.toolTip = Copy.addRuleTooltip
         addRuleBtn.target = self
         addRuleBtn.action = #selector(addRuleClicked)
         addRuleBtn.translatesAutoresizingMaskIntoConstraints = false
@@ -419,15 +453,20 @@ public final class AutoInboxRulesWindowController: NSWindowController, NSWindowD
             isEmbedded: isEmbedded,
             theme: theme
         )
-        inlineStatusLabel.textColor = theme.inkTertiary
-        astPreviewLbl.textColor =
-            promptField.stringValue.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && !hasCompiledMessage
-            ? theme.inkTertiary
-            : theme.accent
+        inlineStatusLabel.textColor = inlineStatusIsError ? theme.danger : theme.inkTertiary
+        if hasPreviewError {
+            astPreviewLbl.textColor = theme.danger
+        } else {
+            astPreviewLbl.textColor =
+                promptField.stringValue.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && !hasCompiledMessage
+                ? theme.inkTertiary
+                : theme.accent
+        }
         rulesInputStrip.backgroundColor = theme.surfaceBackground
         rulesInputHairline.lineColor = theme.hairline
         astPreviewStrip.backgroundColor = theme.surfaceBackground
         astPreviewHairline.lineColor = theme.hairline
+        scanErrorsBtn.needsDisplay = true
         scanNowIconBtn.needsDisplay = true
         dismissAllIconBtn.needsDisplay = true
         emptyPendingBox.applyTheme(theme)
@@ -480,16 +519,53 @@ public final class AutoInboxRulesWindowController: NSWindowController, NSWindowD
     }
 
     public func reloadData() {
-        pendingItems = (try? engine.listPendingItems()) ?? []
-        rules = (try? engine.listRules()) ?? []
+        reloadData(reportErrors: true)
+    }
+
+    private func reloadData(reportErrors: Bool) {
+        var loadErrors: [String] = []
+        do {
+            pendingItems = try engine.listPendingItems()
+        } catch {
+            loadErrors.append(error.localizedDescription)
+        }
+        do {
+            rules = try engine.listRules()
+        } catch {
+            loadErrors.append(error.localizedDescription)
+        }
         pendingTable.reloadData()
         rulesTable.reloadData()
         emptyPendingBox.isHidden = !pendingItems.isEmpty
         emptyRulesBox.isHidden = !rules.isEmpty
-        tabSeg.setTitle(pendingItems.isEmpty ? "待审" : "待审 \(pendingItems.count)", at: 0)
-        tabSeg.setTitle(rules.isEmpty ? "规则" : "规则 \(rules.count)", at: 1)
+        tabSeg.setTitle(pendingItems.isEmpty ? Copy.pendingTab : "\(Copy.pendingTab) \(pendingItems.count)", at: 0)
+        tabSeg.setTitle(rules.isEmpty ? Copy.rulesTab : "\(Copy.rulesTab) \(rules.count)", at: 1)
         syncEmbeddedHeaderActions()
+        if reportErrors, !loadErrors.isEmpty {
+            showInlineError("加载收件箱数据失败：\(loadErrors.joined(separator: "；"))")
+        }
         rebuildKeyViewLoop()
+    }
+
+    private func showInlineError(_ message: String) {
+        inlineStatusIsError = true
+        inlineStatusLabel.textColor = AppState.shared.resolvedTheme.danger
+        inlineStatusLabel.setAccessibleStatus(
+            message,
+            priority: .high,
+            channel: .autoInbox,
+            service: announcementService,
+            element: announcementElement
+        )
+        inlineStatusLabel.isHidden = false
+    }
+
+    private func clearInlineErrorIfNeeded() {
+        guard inlineStatusIsError && lastScanErrors.isEmpty else { return }
+        inlineStatusIsError = false
+        inlineStatusLabel.textColor = AppState.shared.resolvedTheme.inkTertiary
+        inlineStatusLabel.stringValue = ""
+        inlineStatusLabel.isHidden = true
     }
 
     public override func cancelOperation(_ sender: Any?) {
@@ -505,13 +581,13 @@ public final class AutoInboxRulesWindowController: NSWindowController, NSWindowD
         let isEditing = editingRule != nil
         cancelEditBtn.isHidden = !isEditing
         if isEmbedded {
-            addRuleBtn.title = isEditing ? "保存" : "添加"
+            addRuleBtn.title = isEditing ? "保存" : Copy.addShort
             addRuleBtn.symbolName = isEditing ? "checkmark" : "plus"
         } else {
-            addRuleBtn.title = isEditing ? "保存修改" : "编译并添加"
+            addRuleBtn.title = isEditing ? "保存修改" : Copy.addRule
             addRuleBtn.symbolName = nil
         }
-        addRuleBtn.toolTip = isEditing ? "保存对当前监控规则的修改 (↵)" : "将自然语言编译为本地监控规则 (↵)"
+        addRuleBtn.toolTip = isEditing ? "保存对当前监控规则的修改 (↵)" : Copy.addRuleTooltip
         addRuleBtn.needsDisplay = true
         cancelEditBtn.needsDisplay = true
     }
@@ -552,7 +628,24 @@ public final class AutoInboxRulesWindowController: NSWindowController, NSWindowD
         return false
     }
 
-    private func confirmAutoExecuteViaSheet(for rule: WatchRule) async -> Bool {
+    private func requestAutoExecutionConfirmation(
+        for rule: WatchRule,
+        context: AutoExecuteConfirmContext,
+        onConfirmed: @escaping @MainActor () -> Void
+    ) {
+        if hasSynchronousConfirmHook(for: rule) {
+            guard confirmAutoExecute(for: rule) else { return }
+            onConfirmed()
+            return
+        }
+        Task { @MainActor [weak self] in
+            guard let self else { return }
+            guard await self.confirmAutoExecuteViaSheet(for: rule, context: context) else { return }
+            onConfirmed()
+        }
+    }
+
+    private func confirmAutoExecuteViaSheet(for rule: WatchRule, context: AutoExecuteConfirmContext) async -> Bool {
         let title: String
         let message: String
         let confirmTitle: String
@@ -560,17 +653,17 @@ public final class AutoInboxRulesWindowController: NSWindowController, NSWindowD
         if rule.ast.actionKind == .moveToTrash {
             title = "确认开启废纸篓规则自动执行？"
             message = "规则「\(rule.name)」匹配的文件将自动移入废纸篓并记入事务时间轴（可随时在时间轴中回滚）。"
-            confirmTitle = "开启自动执行"
-            cancelTitle = "保持先审后行"
+            confirmTitle = Copy.enableAutoTitle
+            cancelTitle = Copy.keepReviewTitle
         } else {
-            title = "确认启用自动执行规则？"
+            title = context == .createNew ? "确认添加自动执行规则？" : "确认开启自动执行？"
             message =
-                "命中该规则的文件将跳过 Ghost-Diff 审阅并自动执行（\(WatchRuleCompiler.describeAST(rule.ast))）。所有已执行变更均会记录在操作时间轴中，随时可一键撤销。"
-            confirmTitle = "确认添加"
-            cancelTitle = "取消"
+                "命中该规则的文件将跳过变更预览并自动执行（\(WatchRuleCompiler.describeAST(rule.ast))）。所有已执行变更均会记录在操作时间轴中，随时可一键撤销。"
+            confirmTitle = context == .createNew ? "确认添加" : Copy.enableAutoTitle
+            cancelTitle = context == .createNew ? Copy.cancel : Copy.keepReviewTitle
         }
         return await WindowSheetCoordinator.confirm(
-            in: self.promptField.window ?? self.window,
+            in: self.rootView.window ?? self.promptField.window ?? self.window,
             title: title,
             message: message,
             confirmTitle: confirmTitle,
@@ -616,15 +709,16 @@ public final class AutoInboxRulesWindowController: NSWindowController, NSWindowD
         let theme = AppState.shared.resolvedTheme
         let p = promptField.stringValue
         hasCompiledMessage = false
+        hasPreviewError = false
         guard !p.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
             astPreviewLbl.textColor = theme.inkTertiary
-            astPreviewLbl.stringValue = "输入一句自然语言即可编译为低功耗确定性过滤规则"
+            astPreviewLbl.stringValue = Copy.emptyRuleHint
             announcementService.cancelPending(for: .autoInbox)
             updateAstPreviewVisibility()
             return
         }
         let compiled = WatchRuleCompiler.compile(prompt: p)
-        let prefix = editingRule != nil ? "编辑预览：" : "AST 预览："
+        let prefix = editingRule != nil ? "编辑预览：" : "规则预览："
         astPreviewLbl.textColor = theme.accent
         astPreviewLbl.setAccessibleStatus(
             prefix + WatchRuleCompiler.describeAST(compiled.ast),
@@ -663,15 +757,9 @@ public final class AutoInboxRulesWindowController: NSWindowController, NSWindowD
             ruleToSave = compiled
         }
         if mode == .autoWithJournal && editingRule?.executionMode != .autoWithJournal {
-            if hasSynchronousConfirmHook(for: ruleToSave) {
-                guard confirmAutoExecute(for: ruleToSave) else { return }
-                commitSavedRule(ruleToSave, wasEditing: wasEditing)
-            } else {
-                Task { @MainActor [weak self] in
-                    guard let self else { return }
-                    guard await self.confirmAutoExecuteViaSheet(for: ruleToSave) else { return }
-                    self.commitSavedRule(ruleToSave, wasEditing: wasEditing)
-                }
+            let context: AutoExecuteConfirmContext = wasEditing ? .enableExisting : .createNew
+            requestAutoExecutionConfirmation(for: ruleToSave, context: context) { [weak self] in
+                self?.commitSavedRule(ruleToSave, wasEditing: wasEditing)
             }
             return
         }
@@ -679,20 +767,37 @@ public final class AutoInboxRulesWindowController: NSWindowController, NSWindowD
     }
 
     private func commitSavedRule(_ ruleToSave: WatchRule, wasEditing: Bool) {
-        _ = try? engine.saveRule(ruleToSave)
+        do {
+            try engine.saveRule(ruleToSave)
+        } catch {
+            hasPreviewError = true
+            hasCompiledMessage = true
+            astPreviewLbl.textColor = AppState.shared.resolvedTheme.danger
+            astPreviewLbl.setAccessibleStatus(
+                "保存规则失败：\(error.localizedDescription)",
+                priority: .high,
+                channel: .autoInbox,
+                service: announcementService,
+                element: announcementElement
+            )
+            updateAstPreviewVisibility()
+            return
+        }
+        hasPreviewError = false
         editingRule = nil
         promptField.stringValue = ""
         updateEditingButtonState()
         hasCompiledMessage = true
         astPreviewLbl.textColor = AppState.shared.resolvedTheme.accent
         astPreviewLbl.setAccessibleStatus(
-            "\(wasEditing ? "已更新规则" : "已编译规则")：\(WatchRuleCompiler.describeAST(ruleToSave.ast))",
+            "\(wasEditing ? "已更新规则" : "已添加规则")：\(WatchRuleCompiler.describeAST(ruleToSave.ast))",
             priority: .medium,
             channel: .autoInbox,
             service: announcementService,
             element: announcementElement
         )
         updateAstPreviewVisibility()
+        clearInlineErrorIfNeeded()
         reloadData()
         onRulesChanged?()
     }
@@ -708,6 +813,10 @@ public final class AutoInboxRulesWindowController: NSWindowController, NSWindowD
 
     @objc private func scanAllNow() {
         scanNowIconBtn.isEnabled = false
+        lastScanErrors = []
+        scanErrorsBtn.isHidden = true
+        inlineStatusIsError = false
+        inlineStatusLabel.textColor = AppState.shared.resolvedTheme.inkTertiary
         inlineStatusLabel.setAccessibleStatus(
             "扫描中…",
             priority: .low,
@@ -740,21 +849,12 @@ public final class AutoInboxRulesWindowController: NSWindowController, NSWindowD
             await MainActor.run {
                 self.scanNowIconBtn.isEnabled = true
                 self.reloadData()
-                let summaryText = Self.formatScanSummary(
+                self.applyScanCompletion(
                     pendingCount: self.pendingItems.count,
                     succeededCount: totalSucceeded,
                     skippedCount: totalSkipped,
-                    errorCount: totalErrors.count
+                    errors: totalErrors
                 )
-                let completionPriority: NSAccessibilityPriorityLevel = totalErrors.isEmpty ? .medium : .high
-                self.inlineStatusLabel.setAccessibleStatus(
-                    summaryText,
-                    priority: completionPriority,
-                    channel: .autoInbox,
-                    service: self.announcementService,
-                    element: self.announcementElement
-                )
-                self.inlineStatusLabel.isHidden = false
                 self.onPendingChanged?()
                 let execSummary = AIWorkspaceCoordinator.AutoExecutionSummary(
                     succeededCount: totalSucceeded,
@@ -767,6 +867,49 @@ public final class AutoInboxRulesWindowController: NSWindowController, NSWindowD
                 }
             }
         }
+    }
+
+    private func applyScanCompletion(
+        pendingCount: Int,
+        succeededCount: Int,
+        skippedCount: Int,
+        errors: [String]
+    ) {
+        lastScanErrors = errors
+        scanErrorsBtn.isHidden = errors.isEmpty
+        inlineStatusIsError = !errors.isEmpty
+        inlineStatusLabel.textColor =
+            errors.isEmpty
+            ? AppState.shared.resolvedTheme.inkTertiary
+            : AppState.shared.resolvedTheme.danger
+        let summaryText = Self.formatScanSummary(
+            pendingCount: pendingCount,
+            succeededCount: succeededCount,
+            skippedCount: skippedCount,
+            errorCount: errors.count
+        )
+        let completionPriority: NSAccessibilityPriorityLevel = errors.isEmpty ? .medium : .high
+        inlineStatusLabel.setAccessibleStatus(
+            summaryText,
+            priority: completionPriority,
+            channel: .autoInbox,
+            service: announcementService,
+            element: announcementElement
+        )
+        inlineStatusLabel.isHidden = false
+        rebuildKeyViewLoop()
+    }
+
+    @objc private func showScanErrorDetails() {
+        guard !lastScanErrors.isEmpty else { return }
+        let numbered = lastScanErrors.enumerated().map { "\($0.offset + 1). \($0.element)" }.joined(separator: "\n")
+        WindowSheetCoordinator.inform(
+            in: self.rootView.window ?? self.window,
+            title: "自动扫描失败详情（\(lastScanErrors.count) 项）",
+            message: numbered,
+            okTitle: "知道了",
+            style: .warning
+        )
     }
 
     @objc private func approveAllPending() {
@@ -790,7 +933,14 @@ public final class AutoInboxRulesWindowController: NSWindowController, NSWindowD
     }
 
     @objc private func clearAllPending() {
-        try? engine.dismissAllPending()
+        do {
+            try engine.dismissAllPending()
+        } catch {
+            reloadData(reportErrors: false)
+            showInlineError("清空待审建议失败：\(error.localizedDescription)")
+            return
+        }
+        clearInlineErrorIfNeeded()
         reloadData()
         onPendingChanged?()
     }
@@ -806,7 +956,14 @@ public final class AutoInboxRulesWindowController: NSWindowController, NSWindowD
 
     @objc private func skipSinglePending(_ sender: NSButton) {
         guard let item = pendingItems[safe: sender.tag] else { return }
-        try? engine.dismissPendingItem(id: item.id)
+        do {
+            try engine.dismissPendingItem(id: item.id)
+        } catch {
+            reloadData(reportErrors: false)
+            showInlineError("跳过待审建议失败：\(error.localizedDescription)")
+            return
+        }
+        clearInlineErrorIfNeeded()
         reloadData()
         onPendingChanged?()
     }
@@ -819,18 +976,11 @@ public final class AutoInboxRulesWindowController: NSWindowController, NSWindowD
     @objc private func switchRuleModeRow(_ sender: NSButton) {
         guard let rule = rules[safe: sender.tag] else { return }
         let nextMode: RuleExecutionMode = (rule.executionMode == .reviewFirst) ? .autoWithJournal : .reviewFirst
-        if nextMode == .autoWithJournal && (rule.ast.actionKind == .moveToTrash || confirmAutoExecution != nil) {
+        if nextMode == .autoWithJournal {
             var previewRule = rule
             previewRule.executionMode = nextMode
-            if hasSynchronousConfirmHook(for: previewRule) {
-                guard confirmAutoExecute(for: previewRule) else { return }
-                applySwitchedRuleMode(rule: rule, nextMode: nextMode)
-            } else {
-                Task { @MainActor [weak self] in
-                    guard let self else { return }
-                    guard await self.confirmAutoExecuteViaSheet(for: previewRule) else { return }
-                    self.applySwitchedRuleMode(rule: rule, nextMode: nextMode)
-                }
+            requestAutoExecutionConfirmation(for: previewRule, context: .enableExisting) { [weak self] in
+                self?.applySwitchedRuleMode(rule: rule, nextMode: nextMode)
             }
             return
         }
@@ -840,21 +990,35 @@ public final class AutoInboxRulesWindowController: NSWindowController, NSWindowD
     private func applySwitchedRuleMode(rule: WatchRule, nextMode: RuleExecutionMode) {
         var updatedRule = rule
         updatedRule.executionMode = nextMode
-        try? engine.saveRule(updatedRule)
+        do {
+            try engine.saveRule(updatedRule)
+        } catch {
+            reloadData(reportErrors: false)
+            showInlineError("切换执行模式失败：\(error.localizedDescription)")
+            return
+        }
         if editingRule?.id == updatedRule.id {
             editingRule = updatedRule
             execModePop.selectCase(nextMode, in: RuleExecutionMode.allCases)
         }
+        clearInlineErrorIfNeeded()
         reloadData()
         onRulesChanged?()
     }
 
     @objc private func deleteRuleRow(_ sender: NSButton) {
         guard let rule = rules[safe: sender.tag] else { return }
+        do {
+            try engine.deleteRule(id: rule.id)
+        } catch {
+            reloadData(reportErrors: false)
+            showInlineError("删除规则失败：\(error.localizedDescription)")
+            return
+        }
         if editingRule?.id == rule.id {
             cancelEditingRule()
         }
-        try? engine.deleteRule(id: rule.id)
+        clearInlineErrorIfNeeded()
         reloadData()
         onPendingChanged?()
         onRulesChanged?()
@@ -862,11 +1026,18 @@ public final class AutoInboxRulesWindowController: NSWindowController, NSWindowD
 
     @objc private func toggleRuleRow(_ sender: GotooToggleSwitch) {
         guard let rule = rules[safe: sender.tag] else { return }
-        try? engine.toggleRule(id: rule.id, enabled: sender.isOn)
+        do {
+            try engine.toggleRule(id: rule.id, enabled: sender.isOn)
+        } catch {
+            reloadData(reportErrors: false)
+            showInlineError("更新规则状态失败：\(error.localizedDescription)")
+            return
+        }
         if var existing = editingRule, existing.id == rule.id {
             existing.isEnabled = sender.isOn
             editingRule = existing
         }
+        clearInlineErrorIfNeeded()
         reloadData()
         onRulesChanged?()
     }
@@ -950,6 +1121,22 @@ public final class AutoInboxRulesWindowController: NSWindowController, NSWindowD
     internal func triggerScanAllNowForTesting() {
         scanAllNow()
     }
+
+    internal var isEditingRuleForTesting: Bool { editingRule != nil }
+    internal var lastScanErrorsForTesting: [String] { lastScanErrors }
+    internal var scanErrorDetailsButtonHiddenForTesting: Bool { scanErrorsBtn.isHidden }
+
+    internal func clearAllPendingForTesting() {
+        clearAllPending()
+    }
+
+    internal func applyScanErrorsForTesting(_ errors: [String], pending: Int = 0, succeeded: Int = 0, skipped: Int = 0) {
+        applyScanCompletion(pendingCount: pending, succeededCount: succeeded, skippedCount: skipped, errors: errors)
+    }
+
+    internal func triggerShowScanErrorDetailsForTesting() {
+        showScanErrorDetails()
+    }
 }
 
 extension AutoInboxRulesWindowController: NSTableViewDataSource, NSTableViewDelegate {
@@ -996,7 +1183,7 @@ private final class InboxPendingCell: NSTableCellView {
     private let titleLbl = NSTextField(labelWithString: "")
     private let subLbl = NSTextField(labelWithString: "")
     private let skipBtn = GotooPillButton(title: "跳过", style: .ghost, tooltip: "跳过此条建议（不改动原文件）")
-    private let reviewBtn = GotooPillButton(title: "审阅 Diff", style: .accent)
+    private let reviewBtn = GotooPillButton(title: "审阅变更", style: .accent)
     private let divider = HairlineView(frame: .zero)
 
     override init(frame frameRect: NSRect) {

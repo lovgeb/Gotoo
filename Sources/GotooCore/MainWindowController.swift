@@ -2708,8 +2708,7 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
             if summary.succeededCount > 0 {
                 self.state.recordAIAutoExecution(succeededCount: summary.succeededCount)
             }
-            let message =
-                "自动收件箱已执行：成功 \(summary.succeededCount) 项 · 跳过 \(summary.skippedCount) 项 · 失败 \(summary.errors.count) 项"
+            let message = Self.formatAutoExecutionStatusMessage(summary)
             let severity: StatusSeverity = summary.errors.isEmpty ? (summary.succeededCount > 0 ? .success : .info) : .error
             self.state.setStatus(message, severity: severity, category: .aiAutomation)
             self.timelineWindow?.reload()
@@ -18576,8 +18575,7 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
                 if summary.succeededCount > 0 {
                     self.state.recordAIAutoExecution(succeededCount: summary.succeededCount)
                 }
-                let message =
-                    "自动收件箱已执行：成功 \(summary.succeededCount) 项 · 跳过 \(summary.skippedCount) 项 · 失败 \(summary.errors.count) 项"
+                let message = Self.formatAutoExecutionStatusMessage(summary)
                 let severity: StatusSeverity = summary.errors.isEmpty ? (summary.succeededCount > 0 ? .success : .info) : .error
                 self.state.setStatus(message, severity: severity, category: .aiAutomation)
                 self.timelineWindow?.reload()
@@ -18590,6 +18588,18 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
             bottomAIPanel.mountHeaderAccessory(ctrl.embeddedHeaderAccessoryView, for: .inbox)
         }
         presentBottomAIPanel(mode: .inbox)
+    }
+
+    internal static func formatAutoExecutionStatusMessage(
+        _ summary: AIWorkspaceCoordinator.AutoExecutionSummary
+    ) -> String {
+        let base =
+            "自动收件箱已执行：成功 \(summary.succeededCount) 项 · 跳过 \(summary.skippedCount) 项 · 失败 \(summary.errors.count) 项"
+        guard let firstError = summary.errors.first else { return base }
+        if summary.errors.count > 1 {
+            return "\(base)（首个错误：\(firstError)，另 \(summary.errors.count - 1) 项）"
+        }
+        return "\(base)（\(firstError)）"
     }
 
     public func findSimilarForSelection() {
