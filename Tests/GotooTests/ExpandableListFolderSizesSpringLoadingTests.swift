@@ -955,6 +955,273 @@ struct ExpandableListAndSpringLoadingTests {
         #expect(listView.rebuildDisplayRowsCountForTesting == rebuildsAfterSwitch)
     }
 
+    @Test("DirectorySizeCache.isEligibleInMemory skips disk access and filters ineligible FileEntry states")
+    func directorySizeCacheIsEligibleInMemorySkipsDiskAccess() throws {
+        let root = try makeTempDir(prefix: "gotoo-eligible-mem")
+        defer { try? FileManager.default.removeItem(at: root) }
+
+        let realDir = root.appendingPathComponent("RealDir", isDirectory: true)
+        try FileManager.default.createDirectory(at: realDir, withIntermediateDirectories: true)
+        let symlinkDir = root.appendingPathComponent("SymlinkDir", isDirectory: true)
+        try FileManager.default.createSymbolicLink(at: symlinkDir, withDestinationURL: realDir)
+
+        // Non-existent local directory passes pure in-memory check (proving zero disk I/O),
+        // while full isEligible(entry:) rejects it via disk resourceValues lookup.
+        let nonexistentDir = root.appendingPathComponent("DoesNotExistOnDisk", isDirectory: true)
+        let nonexistentEntry = FileEntry(url: nonexistentDir, isDirectory: true)
+        #expect(DirectorySizeCache.isEligibleInMemory(entry: nonexistentEntry) == true)
+        #expect(DirectorySizeCache.isEligible(entry: nonexistentEntry) == false)
+
+        // Real directory passes both in-memory and disk checks.
+        let realEntry = FileEntry(url: realDir, isDirectory: true)
+        #expect(DirectorySizeCache.isEligibleInMemory(entry: realEntry) == true)
+        #expect(DirectorySizeCache.isEligible(entry: realEntry) == true)
+
+        // Symlink with stale isSymlink == false passes in-memory check but is rejected on disk by isEligible(entry:).
+        let staleSymlinkEntry = FileEntry(url: symlinkDir, isDirectory: true, isSymlink: false)
+        #expect(DirectorySizeCache.isEligibleInMemory(entry: staleSymlinkEntry) == true)
+        #expect(DirectorySizeCache.isEligible(entry: staleSymlinkEntry) == false)
+
+        // In-memory rejections for non-directory, package, symlink, remote, cloud-only, and non-file URLs.
+        #expect(DirectorySizeCache.isEligibleInMemory(entry: FileEntry(url: realDir, isDirectory: false)) == false)
+        #expect(DirectorySizeCache.isEligibleInMemory(entry: FileEntry(url: realDir, isDirectory: true, isPackage: true)) == false)
+        #expect(DirectorySizeCache.isEligibleInMemory(entry: FileEntry(url: realDir, isDirectory: true, isSymlink: true)) == false)
+        #expect(DirectorySizeCache.isEligibleInMemory(entry: FileEntry(url: realDir, isDirectory: true, isRemote: true)) == false)
+        #expect(DirectorySizeCache.isEligibleInMemory(entry: FileEntry(url: realDir, isDirectory: true, cloudSyncState: .cloudOnly)) == false)
+        let remoteURL = try #require(URL(string: "sftp://example.com/folder"))
+        #expect(DirectorySizeCache.isEligibleInMemory(entry: FileEntry(url: remoteURL, isDirectory: true)) == false)
+    }
+
+    @MainActor
+    @Test("FileListView.scheduleFolderSizeCalculations skips already cached folders and rejects symlinks off MainActor")
+    func fileListScheduleFolderSizesSkipsCachedFoldersAndRejectsSymlinksOffMainActor() async throws {
+        _ = NSApplication.shared
+        let previousSetting = AppState.shared.settings.calculateAllFolderSizes
+        AppState.shared.updateSettings { $0.calculateAllFolderSizes = true }
+        defer {
+            AppState.shared.updateSettings { $0.calculateAllFolderSizes = previousSetting }
+        }
+
+        let root = try makeTempDir(prefix: "gotoo-skip-cached-folders")
+        defer { try? FileManager.default.removeItem(at: root) }
+
+        let dirA = root.appendingPathComponent("Alpha", isDirectory: true)
+        let dirB = root.appendingPathComponent("Beta", isDirectory: true)
+        try FileManager.default.createDirectory(at: dirA, withIntermediateDirectories: true)
+        try FileManager.default.createDirectory(at: dirB, withIntermediateDirectories: true)
+        try Data(repeating: 0x41, count: 1024).write(to: dirA.appendingPathComponent("a.bin"))
+        try Data(repeating: 0x42, count: 2048).write(to: dirB.appendingPathComponent("b.bin"))
+
+        let symlinkDir = root.appendingPathComponent("SymLink", isDirectory: true)
+        try FileManager.default.createSymbolicLink(at: symlinkDir, withDestinationURL: dirA)
+
+        let tracker = ConcurrencyTracker()
+        let cache = DirectorySizeCache(maxConcurrentScans: 2, maxCachedEntries: 32) { url, isCancelled in
+            tracker.enter()
+            defer { tracker.exit() }
+            return FileService.calculateDirectorySize(at: url, isCancelled: isCancelled)
+        }
+
+        let listView = FileListView(frame: NSRect(x: 0, y: 0, width: 720, height: 420))
+        listView.folderSizeCacheForTesting = cache
+        listView.currentDirectory = root
+
+        // Pass symlink with isSymlink == false to confirm off-MainActor DirectorySizeCache.size(for:) rejects it.
+        let entries = [
+            FileEntry(url: dirA, isDirectory: true),
+            FileEntry(url: dirB, isDirectory: true),
+            FileEntry(url: symlinkDir, isDirectory: true, isSymlink: false),
+        ]
+        listView.setEntries(entries, sortKey: .name, ascending: true, groupBy: .none, folderPlacement: .top)
+        listView.layoutSubtreeIfNeeded()
+        await listView.waitForPendingFolderSizesForTesting()
+
+        #expect(tracker.callCount == 2)
+        #expect(listView.formattedSizeTextForTesting(at: 0) != "—")
+        #expect(listView.formattedSizeTextForTesting(at: 1) != "—")
+        #expect(listView.formattedSizeTextForTesting(at: 2) == "—")
+
+        // Re-scheduling with only already-cached entries must skip all cached folders with zero new cache work or size reloads.
+        let cachedOnlyEntries = [
+            FileEntry(url: dirA, isDirectory: true),
+            FileEntry(url: dirB, isDirectory: true),
+        ]
+        listView.setEntries(cachedOnlyEntries, sortKey: .name, ascending: true, groupBy: .none, folderPlacement: .top)
+        await listView.waitForPendingFolderSizesForTesting()
+
+        listView.resetFolderSizeMetricsForTesting()
+        let callsBeforeThemeRefresh = tracker.callCount
+        listView.applyTheme()
+        await listView.waitForPendingFolderSizesForTesting()
+
+        #expect(tracker.callCount == callsBeforeThemeRefresh)
+        #expect(listView.sizeColumnReloadCountForTesting == 0)
+    }
+
+    @MainActor
+    @Test("FileListView loads Finder comments asynchronously off MainActor and ignores stale loads after setEntries or directory changes")
+    func fileListAsyncFinderCommentsIgnoreStaleLoads() async throws {
+        _ = NSApplication.shared
+        let prevCols = AppState.shared.settings.visibleListColumns
+        let prevAutoClose = AppState.shared.settings.autoCloseListColumns
+        defer {
+            AppState.shared.updateSettings { s in
+                s.visibleListColumns = prevCols
+                s.autoCloseListColumns = prevAutoClose
+            }
+        }
+        AppState.shared.updateSettings { s in
+            s.visibleListColumns = ["name", "size", "kind", "date", "comments"]
+            s.autoCloseListColumns = false
+        }
+
+        let dirA = try makeTempDir(prefix: "gotoo-comments-a")
+        let dirB = try makeTempDir(prefix: "gotoo-comments-b")
+        defer {
+            try? FileManager.default.removeItem(at: dirA)
+            try? FileManager.default.removeItem(at: dirB)
+        }
+
+        let fileA = dirA.appendingPathComponent("alpha.txt")
+        let fileB = dirA.appendingPathComponent("beta.txt")
+        let fileC = dirB.appendingPathComponent("gamma.txt")
+        try Data("a".utf8).write(to: fileA)
+        try Data("b".utf8).write(to: fileB)
+        try Data("c".utf8).write(to: fileC)
+
+        final class CommentReadGate: @unchecked Sendable {
+            private let release = DispatchSemaphore(value: 0)
+            private let lock = NSLock()
+            private var started = false
+            private var startedContinuation: CheckedContinuation<Void, Never>?
+            private var sawBackgroundThread = false
+            private var released = false
+
+            func beginRead() {
+                let isBackground = !Thread.isMainThread
+                let continuationToResume: CheckedContinuation<Void, Never>?
+                lock.lock()
+                started = true
+                sawBackgroundThread = sawBackgroundThread || isBackground
+                continuationToResume = startedContinuation
+                startedContinuation = nil
+                lock.unlock()
+                continuationToResume?.resume()
+                _ = release.wait(timeout: .now() + 2.0)
+            }
+
+            func waitUntilStarted() async {
+                await withCheckedContinuation { continuation in
+                    lock.lock()
+                    if started {
+                        lock.unlock()
+                        continuation.resume()
+                    } else {
+                        startedContinuation = continuation
+                        lock.unlock()
+                    }
+                }
+            }
+
+            func unblock() {
+                lock.lock()
+                let shouldSignal = !released
+                released = true
+                lock.unlock()
+                if shouldSignal {
+                    release.signal()
+                }
+            }
+
+            var ranOffMainThread: Bool {
+                lock.lock()
+                let value = sawBackgroundThread
+                lock.unlock()
+                return value
+            }
+        }
+
+        func findTableView(in root: NSView) -> NSTableView? {
+            if let table = root as? NSTableView { return table }
+            for sub in root.subviews {
+                if let found = findTableView(in: sub) { return found }
+            }
+            return nil
+        }
+
+        let listView = FileListView(frame: NSRect(x: 0, y: 0, width: 1080, height: 320))
+        listView.syncColumnsFromSettings()
+        let table = try #require(findTableView(in: listView))
+        let commentsCol = try #require(table.tableColumns.first { $0.identifier.rawValue == "comments" })
+        #expect(commentsCol.isHidden == false)
+
+        // 1. Stale load after setEntries must be ignored.
+        let setEntriesGate = CommentReadGate()
+        defer { setEntriesGate.unblock() }
+        listView.finderCommentReaderForTesting = { _ in
+            setEntriesGate.beginRead()
+            return "Stale after setEntries"
+        }
+
+        listView.currentDirectory = dirA
+        let entryA = FileService.makeEntry(for: fileA)
+        let entryB = FileService.makeEntry(for: fileB)
+        listView.setEntries([entryA], sortKey: .name, ascending: true)
+        listView.layoutSubtreeIfNeeded()
+
+        _ = listView.tableView(table, viewFor: commentsCol, row: 0)
+        #expect(listView.cachedFinderCommentCountForTesting == 0)
+        await setEntriesGate.waitUntilStarted()
+
+        // Replace entries while background read is in-flight.
+        listView.setEntries([], sortKey: .name, ascending: true)
+        setEntriesGate.unblock()
+        await listView.waitForPendingFinderCommentsForTesting()
+        try await Task.sleep(for: .milliseconds(30))
+
+        #expect(setEntriesGate.ranOffMainThread == true)
+        #expect(listView.cachedFinderCommentCountForTesting == 0)
+        #expect(listView.commentsColumnReloadCountForTesting == 0)
+
+        // 2. Stale load after currentDirectory change must be ignored.
+        let dirChangeGate = CommentReadGate()
+        defer { dirChangeGate.unblock() }
+        listView.finderCommentReaderForTesting = { _ in
+            dirChangeGate.beginRead()
+            return "Stale after directory change"
+        }
+
+        listView.setEntries([entryB], sortKey: .name, ascending: true)
+        _ = listView.tableView(table, viewFor: commentsCol, row: 0)
+        await dirChangeGate.waitUntilStarted()
+
+        listView.currentDirectory = dirB
+        dirChangeGate.unblock()
+        await listView.waitForPendingFinderCommentsForTesting()
+        try await Task.sleep(for: .milliseconds(30))
+
+        #expect(dirChangeGate.ranOffMainThread == true)
+        #expect(listView.cachedFinderCommentCountForTesting == 0)
+        #expect(listView.commentsColumnReloadCountForTesting == 0)
+
+        // 3. Empty comments populate cache without triggering redundant comments column reloads,
+        // while non-empty comments trigger a targeted comments column reload.
+        let entryC = FileService.makeEntry(for: fileC)
+        listView.finderCommentReaderForTesting = { _ in "" }
+        listView.setEntries([entryC], sortKey: .name, ascending: true)
+        _ = listView.tableView(table, viewFor: commentsCol, row: 0)
+        await listView.waitForPendingFinderCommentsForTesting()
+        #expect(listView.cachedFinderCommentCountForTesting == 1)
+        #expect(listView.commentsColumnReloadCountForTesting == 0)
+
+        listView.finderCommentReaderForTesting = { _ in "Fresh comment" }
+        listView.setEntries([entryA], sortKey: .name, ascending: true)
+        _ = listView.tableView(table, viewFor: commentsCol, row: 0)
+        await listView.waitForPendingFinderCommentsForTesting()
+        #expect(listView.cachedFinderCommentCountForTesting == 1)
+        #expect(listView.commentsColumnReloadCountForTesting == 1)
+    }
+
     // MARK: - 3. System-Native Spring-Loading
 
     @Test("SpringLoadingState transitions cleanly across enter, update, highlight, activate, and exit")

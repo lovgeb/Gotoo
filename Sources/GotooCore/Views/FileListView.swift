@@ -44,6 +44,7 @@ public final class FileListView: NSView {
                 resetExpansionState()
                 cancelFolderSizeCalculations()
                 cachedFolderSizes.removeAll()
+                resetFinderCommentState()
             }
         }
     }
@@ -140,7 +141,11 @@ public final class FileListView: NSView {
     private var contentSnippetsByPath: [String: SearchContentSnippet] = [:]
     private var hasLoadedOnce: Bool = false
     private var finderCommentCache: [String: String] = [:]
+    nonisolated(unsafe) private var finderCommentTasks: [String: Task<Void, Never>] = [:]
+    private var finderCommentGeneration: UInt64 = 0
     internal var cachedFinderCommentCountForTesting: Int { finderCommentCache.count }
+    internal private(set) var commentsColumnReloadCountForTesting: Int = 0
+    internal var finderCommentReaderForTesting: (@Sendable (URL) -> String)?
     private var dropHighlightRow: Int?
     private var dropHighlightAll: Bool = false
     private let typeAheadMatcher = TypeAheadMatcher()
@@ -164,16 +169,45 @@ public final class FileListView: NSView {
         }
     }
 
+    private func resetFinderCommentState() {
+        finderCommentGeneration &+= 1
+        for task in finderCommentTasks.values {
+            task.cancel()
+        }
+        finderCommentTasks.removeAll()
+        finderCommentCache.removeAll()
+    }
+
     private func cachedFinderComment(for entry: FileEntry) -> String {
         guard !entry.isRemote && !entry.isArchiveMember && entry.url.isFileURL else {
             return ""
         }
-        if let cached = finderCommentCache[entry.id] {
+        let entryID = entry.id
+        if let cached = finderCommentCache[entryID] {
             return cached
         }
-        let comment = FileService.readFinderComment(for: entry.url)
-        finderCommentCache[entry.id] = comment
-        return comment
+        if finderCommentTasks[entryID] == nil {
+            let url = entry.url
+            let generation = finderCommentGeneration
+            let reader = finderCommentReaderForTesting
+            finderCommentTasks[entryID] = Task { @MainActor [weak self] in
+                let comment = await BlockingIOExecutor.run(qos: .utility) {
+                    if let reader {
+                        return reader(url)
+                    }
+                    return FileService.readFinderComment(for: url)
+                }
+                guard let self, !Task.isCancelled, self.finderCommentGeneration == generation else {
+                    return
+                }
+                self.finderCommentTasks.removeValue(forKey: entryID)
+                self.finderCommentCache[entryID] = comment
+                if !comment.isEmpty {
+                    self.reloadCommentsColumn(forPath: entryID)
+                }
+            }
+        }
+        return ""
     }
 
     private func entryAtRow(_ row: Int) -> FileEntry? {
@@ -205,6 +239,9 @@ public final class FileListView: NSView {
         expandedReloadTask?.cancel()
         folderSizeTask?.cancel()
         folderSizeFlushTask?.cancel()
+        for task in finderCommentTasks.values {
+            task.cancel()
+        }
     }
 
     private func setup() {
@@ -522,7 +559,7 @@ public final class FileListView: NSView {
         lastEmptyMessage = emptyMessage
         lastEmptyState = emptyState
         contentSnippetsByPath = normalizedSnippets
-        finderCommentCache.removeAll()
+        resetFinderCommentState()
         pruneUnreachableExpansionState()
 
         let prevSelectedIDs = Set(selectedEntries.map(\.id))
@@ -1208,7 +1245,7 @@ public final class FileListView: NSView {
         var seenPaths: Set<String> = []
         for row in displayRows {
             guard case .entry(let entry, _, _, _, _) = row,
-                DirectorySizeCache.isEligible(entry: entry)
+                DirectorySizeCache.isEligibleInMemory(entry: entry)
             else {
                 continue
             }
@@ -1339,6 +1376,21 @@ public final class FileListView: NSView {
         table.reloadData(forRowIndexes: rows, columnIndexes: cols)
     }
 
+    private func commentsColumnIndexSet() -> IndexSet {
+        var cols = IndexSet()
+        for (idx, col) in table.tableColumns.enumerated() where col.identifier.rawValue == "comments" && !col.isHidden {
+            cols.insert(idx)
+        }
+        return cols
+    }
+
+    private func reloadCommentsColumn(forPath path: String) {
+        let cols = commentsColumnIndexSet()
+        guard !cols.isEmpty, let rows = rowIndicesByPath[path], !rows.isEmpty else { return }
+        commentsColumnReloadCountForTesting += 1
+        table.reloadData(forRowIndexes: rows, columnIndexes: cols)
+    }
+
     internal func toggleFolderExpansionForTesting(at row: Int, recursive: Bool = false) {
         guard case .entry(let entry, let depth, _, _, _) = displayRows[safe: row] else { return }
         toggleFolderExpansion(for: entry, depth: depth, recursive: recursive)
@@ -1363,6 +1415,15 @@ public final class FileListView: NSView {
         }
         if let flushTask = folderSizeFlushTask {
             await flushTask.value
+        }
+    }
+
+    internal func waitForPendingFinderCommentsForTesting() async {
+        while !finderCommentTasks.isEmpty {
+            let tasks = Array(finderCommentTasks.values)
+            for task in tasks {
+                await task.value
+            }
         }
     }
 
@@ -1822,7 +1883,7 @@ extension FileListView: NSMenuDelegate {
             }
         }
         if colID == "comments" {
-            finderCommentCache.removeAll()
+            resetFinderCommentState()
         }
         syncColumnsAndLayout()
         table.reloadData()
