@@ -240,8 +240,22 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
     private var lastPullAccessibilityPercent: Int?
     private var lastAnnouncedPullMilestoneBucket: Int?
     private var lastAnnouncedPullPhase: String?
+    private struct PendingPulledModelActivation {
+        let entryID: String
+        let modelTag: String
+        let baseURL: String
+    }
+
+    private enum EndpointResolution {
+        case keepCurrent(String)
+        case useTargetWithoutConfirmation(String)
+        case confirmOverwrite(current: String, target: String)
+    }
+
     private var localRuntimeActionMessage: String?
     private var localRuntimeActionIsError = false
+    private var pendingPulledModelToActivate: PendingPulledModelActivation?
+    private var hasDeferredAIPageRefresh = false
     private var isLaunchingLocalRuntime = false
     private var indexStatusLabel: NSTextField?
     private var serviceHubIndexStatusLabel: NSTextField?
@@ -852,6 +866,8 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
             }
         }
 
+        hasDeferredAIPageRefresh = false
+        flushPendingFieldDebounces()
         clearTransientRefs()
         sectionYOffsets.removeAll()
         sectionGroupBoxes.removeAll()
@@ -1015,6 +1031,111 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
         }
         highlightClearWorkItem = work
         DispatchQueue.main.asyncAfter(deadline: .now() + 1.25, execute: work)
+    }
+
+    private func flushPendingFieldDebounces() {
+        if let work = hiddenPatternsDebounce {
+            work.cancel()
+            hiddenPatternsDebounce = nil
+            commitHiddenPatterns()
+        }
+        if let work = customTerminalCommandDebounce {
+            work.cancel()
+            customTerminalCommandDebounce = nil
+            commitCustomTerminalCommand()
+        }
+        if let work = customDiffCommandDebounce {
+            work.cancel()
+            customDiffCommandDebounce = nil
+            commitCustomDiffCommand()
+        }
+        if let work = uploadBandwidthLimitDebounce {
+            work.cancel()
+            uploadBandwidthLimitDebounce = nil
+            commitUploadBandwidthLimit()
+        }
+        if let work = downloadBandwidthLimitDebounce {
+            work.cancel()
+            downloadBandwidthLimitDebounce = nil
+            commitDownloadBandwidthLimit()
+        }
+        if let work = sshDefaultUsernameDebounce {
+            work.cancel()
+            sshDefaultUsernameDebounce = nil
+            commitSSHDefaultUsername()
+        }
+        if let work = aiIgnoreDebounce {
+            work.cancel()
+            aiIgnoreDebounce = nil
+            commitAIIgnorePatterns()
+        }
+        if let work = tsControlURLDebounce {
+            work.cancel()
+            tsControlURLDebounce = nil
+            commitEmbeddedControlURL()
+        }
+        if let work = tsTagsDebounce {
+            work.cancel()
+            tsTagsDebounce = nil
+            commitEmbeddedTags()
+        }
+        if let work = tsCustomCLIDebounce {
+            work.cancel()
+            tsCustomCLIDebounce = nil
+            commitCustomTailscaleCLI()
+        }
+    }
+
+    private func hasActiveTextEditInBody(ignoring ignoredField: GotooCapsuleTextField? = nil) -> Bool {
+        let ignoredTextField = ignoredField?.textField
+        if let responder = window?.firstResponder {
+            if let textView = responder as? NSTextView {
+                if let owningTextField = textView.delegate as? NSTextField,
+                    owningTextField !== ignoredTextField,
+                    owningTextField.isDescendant(of: bodyDoc)
+                {
+                    return true
+                }
+                if textView.delegate == nil, textView.isDescendant(of: bodyDoc) {
+                    return true
+                }
+            } else if let textField = responder as? NSTextField,
+                textField !== ignoredTextField,
+                textField.isEditable,
+                textField.isDescendant(of: bodyDoc)
+            {
+                return true
+            }
+        }
+        let trackedFields: [GotooCapsuleTextField?] = [
+            ollamaURLField,
+            ollamaModelField,
+            cloudURLField,
+            cloudModelField,
+            cloudKeyField,
+            customIgnoreField,
+        ]
+        return trackedFields.contains { field in
+            guard let field, field.textField !== ignoredTextField else { return false }
+            return field.textField.currentEditor() != nil
+        }
+    }
+
+    private func refreshAIPageOrDeferIfEditing() {
+        guard selectedPage == .ai else { return }
+        if hasActiveTextEditInBody() {
+            hasDeferredAIPageRefresh = true
+            return
+        }
+        hasDeferredAIPageRefresh = false
+        showPage(.ai, preserveScroll: true)
+    }
+
+    private func flushDeferredAIPageRefreshIfNeeded(endingField: GotooCapsuleTextField?) {
+        guard hasDeferredAIPageRefresh, selectedPage == .ai else { return }
+        guard !hasActiveTextEditInBody(ignoring: endingField) else { return }
+        hasDeferredAIPageRefresh = false
+        showPage(.ai, preserveScroll: true)
     }
 
     private func clearTransientRefs() {
@@ -3834,7 +3955,10 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
             cURLField.stringValue = settings.ai.cloudBaseURL
             cURLField.placeholderString = "https://api.openai.com/v1"
             cURLField.onTextChanged = { [weak self] _ in self?.commitAIServerFields() }
-            cURLField.onEndEditing = { [weak self] _ in self?.commitAIServerFields() }
+            cURLField.onEndEditing = { [weak self, weak cURLField] _ in
+                self?.commitAIServerFields()
+                self?.flushDeferredAIPageRefreshIfNeeded(endingField: cURLField)
+            }
             self.cloudURLField = cURLField
 
             let cModelField = GotooCapsuleTextField()
@@ -3842,7 +3966,10 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
             cModelField.stringValue = settings.ai.cloudModel
             cModelField.placeholderString = "gpt-4o-mini"
             cModelField.onTextChanged = { [weak self] _ in self?.commitAIServerFields() }
-            cModelField.onEndEditing = { [weak self] _ in self?.commitAIServerFields() }
+            cModelField.onEndEditing = { [weak self, weak cModelField] _ in
+                self?.commitAIServerFields()
+                self?.flushDeferredAIPageRefreshIfNeeded(endingField: cModelField)
+            }
             self.cloudModelField = cModelField
 
             let cKeyField = GotooCapsuleTextField(secure: true)
@@ -3850,7 +3977,10 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
             cKeyField.stringValue = KeychainHelper.loadPassword(account: "gotoo-ai-cloud-key") ?? ""
             cKeyField.placeholderString = GotooL10n.text("prefs.ai.cloudKeyPlaceholder", defaultValue: "Stored in macOS Keychain only")
             cKeyField.onTextChanged = { [weak self] _ in self?.saveCloudAPIKey() }
-            cKeyField.onEndEditing = { [weak self] _ in self?.saveCloudAPIKey() }
+            cKeyField.onEndEditing = { [weak self, weak cKeyField] _ in
+                self?.saveCloudAPIKey()
+                self?.flushDeferredAIPageRefreshIfNeeded(endingField: cKeyField)
+            }
             self.cloudKeyField = cKeyField
 
             let discoverCloudBtn = GotooPillButton(
@@ -3932,9 +4062,11 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
         ignoreField.placeholderString = GotooL10n.text("prefs.ai.ignorePlaceholder", defaultValue: "e.g. *.secret, private/, secrets.json")
         ignoreField.stringValue = settings.ai.customIgnorePatterns.joined(separator: ", ")
         ignoreField.onTextChanged = { [weak self] _ in self?.scheduleCommitAIIgnorePatterns() }
-        ignoreField.onEndEditing = { [weak self] _ in
+        ignoreField.onEndEditing = { [weak self, weak ignoreField] _ in
             self?.aiIgnoreDebounce?.cancel()
+            self?.aiIgnoreDebounce = nil
             self?.commitAIIgnorePatterns()
+            self?.flushDeferredAIPageRefreshIfNeeded(endingField: ignoreField)
         }
         self.customIgnoreField = ignoreField
 
@@ -6348,6 +6480,7 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
     private func scheduleCommitHiddenPatterns() {
         hiddenPatternsDebounce?.cancel()
         let item = DispatchWorkItem { [weak self] in
+            self?.hiddenPatternsDebounce = nil
             self?.commitHiddenPatterns()
         }
         hiddenPatternsDebounce = item
@@ -6357,6 +6490,7 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
     private func scheduleCommitSSHDefaultUsername() {
         sshDefaultUsernameDebounce?.cancel()
         let item = DispatchWorkItem { [weak self] in
+            self?.sshDefaultUsernameDebounce = nil
             self?.commitSSHDefaultUsername()
         }
         sshDefaultUsernameDebounce = item
@@ -6364,6 +6498,7 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
     }
 
     private func commitSSHDefaultUsername() {
+        sshDefaultUsernameDebounce = nil
         guard let sshDefaultUsernameField else { return }
         let clean = sshDefaultUsernameField.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
         AppState.shared.updateSettings { $0.sshDefaultUsername = clean }
@@ -6970,6 +7105,7 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
     private func scheduleCommitEmbeddedControlURL() {
         tsControlURLDebounce?.cancel()
         let item = DispatchWorkItem { [weak self] in
+            self?.tsControlURLDebounce = nil
             self?.commitEmbeddedControlURL()
         }
         tsControlURLDebounce = item
@@ -6977,6 +7113,7 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
     }
 
     private func commitEmbeddedControlURL() {
+        tsControlURLDebounce = nil
         guard let tsControlURLField else { return }
         let clean = tsControlURLField.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
         AppState.shared.updateSettings { $0.tailscaleEmbeddedControlURL = clean }
@@ -6985,6 +7122,7 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
     private func scheduleCommitEmbeddedTags() {
         tsTagsDebounce?.cancel()
         let item = DispatchWorkItem { [weak self] in
+            self?.tsTagsDebounce = nil
             self?.commitEmbeddedTags()
         }
         tsTagsDebounce = item
@@ -6992,6 +7130,7 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
     }
 
     private func commitEmbeddedTags() {
+        tsTagsDebounce = nil
         guard let tsTagsField else { return }
         let clean = tsTagsField.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
         AppState.shared.updateSettings { $0.tailscaleEmbeddedTags = clean }
@@ -7000,6 +7139,7 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
     private func scheduleCommitCustomTailscaleCLI() {
         tsCustomCLIDebounce?.cancel()
         let item = DispatchWorkItem { [weak self] in
+            self?.tsCustomCLIDebounce = nil
             self?.commitCustomTailscaleCLI()
         }
         tsCustomCLIDebounce = item
@@ -7007,6 +7147,7 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
     }
 
     private func commitCustomTailscaleCLI() {
+        tsCustomCLIDebounce = nil
         guard let tsCustomCLIField else { return }
         let clean = tsCustomCLIField.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
         AppState.shared.updateSettings { $0.customTailscaleCLIPath = clean }
@@ -7037,6 +7178,7 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
     }
 
     private func commitHiddenPatterns() {
+        hiddenPatternsDebounce = nil
         guard let hiddenPatternsField else { return }
         let parsed = hiddenPatternsField.stringValue
             .split(separator: ",")
@@ -7049,6 +7191,7 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
     private func scheduleCommitCustomTerminalCommand() {
         customTerminalCommandDebounce?.cancel()
         let item = DispatchWorkItem { [weak self] in
+            self?.customTerminalCommandDebounce = nil
             self?.commitCustomTerminalCommand()
         }
         customTerminalCommandDebounce = item
@@ -7056,6 +7199,7 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
     }
 
     private func commitCustomTerminalCommand() {
+        customTerminalCommandDebounce = nil
         guard let customTerminalCommandField else { return }
         let cmd = customTerminalCommandField.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
         AppState.shared.updateSettings { $0.customTerminalCommand = cmd }
@@ -7065,6 +7209,7 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
     private func scheduleCommitCustomDiffCommand() {
         customDiffCommandDebounce?.cancel()
         let item = DispatchWorkItem { [weak self] in
+            self?.customDiffCommandDebounce = nil
             self?.commitCustomDiffCommand()
         }
         customDiffCommandDebounce = item
@@ -7072,6 +7217,7 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
     }
 
     private func commitCustomDiffCommand() {
+        customDiffCommandDebounce = nil
         guard let customDiffCommandField else { return }
         let cmd = customDiffCommandField.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
         AppState.shared.updateSettings {
@@ -7091,6 +7237,7 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
     private func scheduleCommitUploadBandwidthLimit() {
         uploadBandwidthLimitDebounce?.cancel()
         let item = DispatchWorkItem { [weak self] in
+            self?.uploadBandwidthLimitDebounce = nil
             self?.commitUploadBandwidthLimit()
         }
         uploadBandwidthLimitDebounce = item
@@ -7098,6 +7245,7 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
     }
 
     private func commitUploadBandwidthLimit() {
+        uploadBandwidthLimitDebounce = nil
         guard let uploadBandwidthLimitField else { return }
         let limit = Self.parsedBandwidthLimitKBps(from: uploadBandwidthLimitField.stringValue)
         AppState.shared.updateSettings { $0.uploadBandwidthLimitKBps = limit }
@@ -7107,6 +7255,7 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
     private func scheduleCommitDownloadBandwidthLimit() {
         downloadBandwidthLimitDebounce?.cancel()
         let item = DispatchWorkItem { [weak self] in
+            self?.downloadBandwidthLimitDebounce = nil
             self?.commitDownloadBandwidthLimit()
         }
         downloadBandwidthLimitDebounce = item
@@ -7114,6 +7263,7 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
     }
 
     private func commitDownloadBandwidthLimit() {
+        downloadBandwidthLimitDebounce = nil
         guard let downloadBandwidthLimitField else { return }
         let limit = Self.parsedBandwidthLimitKBps(from: downloadBandwidthLimitField.stringValue)
         AppState.shared.updateSettings { $0.downloadBandwidthLimitKBps = limit }
@@ -7324,6 +7474,7 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
     private func scheduleCommitAIIgnorePatterns() {
         aiIgnoreDebounce?.cancel()
         let item = DispatchWorkItem { [weak self] in
+            self?.aiIgnoreDebounce = nil
             self?.commitAIIgnorePatterns()
         }
         aiIgnoreDebounce = item
@@ -7331,6 +7482,7 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
     }
 
     private func commitAIIgnorePatterns() {
+        aiIgnoreDebounce = nil
         guard let customIgnoreField else { return }
         let parsed = customIgnoreField.stringValue
             .split(separator: ",")
@@ -7939,7 +8091,10 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
         urlField.stringValue = settings.ai.ollamaBaseURL
         urlField.placeholderString = "http://127.0.0.1:11434/v1"
         urlField.onTextChanged = { [weak self] _ in self?.commitAIServerFields(validateOnEndEditing: false) }
-        urlField.onEndEditing = { [weak self] _ in self?.commitAIServerFields(validateOnEndEditing: true) }
+        urlField.onEndEditing = { [weak self, weak urlField] _ in
+            self?.commitAIServerFields(validateOnEndEditing: true)
+            self?.flushDeferredAIPageRefreshIfNeeded(endingField: urlField)
+        }
         self.ollamaURLField = urlField
 
         let discoverLocalBtn = GotooPillButton(
@@ -7972,7 +8127,10 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
         modelField.stringValue = settings.ai.ollamaModel
         modelField.placeholderString = "qwen2.5:7b"
         modelField.onTextChanged = { [weak self] _ in self?.commitAIServerFields() }
-        modelField.onEndEditing = { [weak self] _ in self?.commitAIServerFields() }
+        modelField.onEndEditing = { [weak self, weak modelField] _ in
+            self?.commitAIServerFields()
+            self?.flushDeferredAIPageRefreshIfNeeded(endingField: modelField)
+        }
         self.ollamaModelField = modelField
 
         y = addSettingGroup(
@@ -8190,6 +8348,23 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
             }
         }
 
+        if Self.normalizedEndpointURL(AppState.shared.settings.ai.ollamaBaseURL) != Self.normalizedEndpointURL(runtime.defaultBaseURL) {
+            let useDefaultBtn = GotooPillButton(
+                title: GotooL10n.text("prefs.ai.runtime.useDefaultEndpointBtn", defaultValue: "Use Default Endpoint"),
+                symbol: "link",
+                style: .neutral,
+                tooltip: String(
+                    format: GotooL10n.text("prefs.ai.runtime.useDefaultEndpointTooltip", defaultValue: "Set Local Server URL to %@"),
+                    runtime.defaultBaseURL
+                )
+            )
+            useDefaultBtn.controlSize = .small
+            useDefaultBtn.identifier = NSUserInterfaceItemIdentifier("localruntime.useDefaultEndpoint")
+            useDefaultBtn.target = self
+            useDefaultBtn.action = #selector(useSelectedRuntimeDefaultEndpointClicked)
+            actionButtons.append(useDefaultBtn)
+        }
+
         let recheckBtn = GotooPillButton(
             title: status.installState == .running
                 ? GotooL10n.text("prefs.ai.runtime.refreshBtn", defaultValue: "Refresh")
@@ -8299,9 +8474,47 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
         if showInstallCmd {
             curY = cmdBoxY + cmdBoxH
         }
+        let pendingActivation: PendingPulledModelActivation?
+        if runtime == .ollama,
+            let pending = pendingPulledModelToActivate,
+            !OpenAICompatibleProvider.isModelInstalled(AppState.shared.settings.ai.ollamaModel, in: [pending.modelTag])
+        {
+            pendingActivation = pending
+        } else {
+            pendingActivation = nil
+        }
+        var activatePulledBtn: GotooPillButton?
+        if let pending = pendingActivation {
+            let btn = GotooPillButton(
+                title: String(
+                    format: GotooL10n.text("prefs.ai.models.activatePulledBtn", defaultValue: "Activate %@"),
+                    pending.modelTag
+                ),
+                symbol: "checkmark.circle",
+                style: .accent,
+                tooltip: pending.modelTag
+            )
+            btn.controlSize = .small
+            btn.identifier = NSUserInterfaceItemIdentifier("localruntime.activatePulledModel")
+            btn.target = self
+            btn.action = #selector(activatePendingPulledModelClicked)
+            activatePulledBtn = btn
+        }
+
         let actionMsgY = curY + 6
         if !actionMsg.isEmpty {
             curY = actionMsgY + actionMsgMeasured.height
+        }
+        let activatePulledBtnY = curY + 8
+        let activatePulledBtnW: CGFloat
+        let activatePulledBtnH: CGFloat
+        if let btn = activatePulledBtn {
+            activatePulledBtnW = min(fullTextW, max(92, ceil(btn.intrinsicContentSize.width) + 6))
+            activatePulledBtnH = max(DesignTokens.scaledDimension(26), ceil(btn.intrinsicContentSize.height))
+            curY = activatePulledBtnY + activatePulledBtnH
+        } else {
+            activatePulledBtnW = 0
+            activatePulledBtnH = 0
         }
         let rowH = max(DesignTokens.scaledDimension(72), curY + 12)
 
@@ -8430,6 +8643,12 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
                 }
                 msgLbl.frame = NSRect(x: msgX, y: actionMsgY, width: msgW, height: actionMsgMeasured.height)
                 rowView.addSubview(msgLbl)
+            }
+
+            if let btn = activatePulledBtn {
+                let maxBtnW = max(140, rowW - padX * 2)
+                btn.frame = NSRect(x: padX, y: activatePulledBtnY, width: min(maxBtnW, activatePulledBtnW), height: activatePulledBtnH)
+                rowView.addSubview(btn)
             }
         }
     }
@@ -8800,13 +9019,118 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
         }
     }
 
+    private static func normalizedEndpointURL(_ raw: String) -> String {
+        raw.trimmingCharacters(in: .whitespacesAndNewlines)
+            .trimmingCharacters(in: CharacterSet(charactersIn: "/"))
+            .lowercased()
+    }
+
+    private func resolveEndpointForRuntimeAction(
+        runtime: LocalModelRuntimeKind,
+        targetEndpoint: String
+    ) -> EndpointResolution {
+        let currentURL = AppState.shared.settings.ai.ollamaBaseURL.trimmingCharacters(in: .whitespacesAndNewlines)
+        let targetURL = targetEndpoint.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !currentURL.isEmpty else {
+            return .useTargetWithoutConfirmation(targetURL)
+        }
+        if Self.normalizedEndpointURL(currentURL) == Self.normalizedEndpointURL(targetURL) {
+            return .keepCurrent(currentURL)
+        }
+        let isCustom = !LocalModelRuntimeKind.allCases.contains {
+            Self.normalizedEndpointURL($0.defaultBaseURL) == Self.normalizedEndpointURL(currentURL)
+        }
+        let isLoopback = PrivacyGuard.isLoopbackEndpoint(currentURL)
+        let configuredRuntime = LocalRuntimeDetector.inferRuntime(fromBaseURL: currentURL)
+        if isCustom && isLoopback && configuredRuntime == runtime {
+            return .keepCurrent(currentURL)
+        }
+        if isCustom {
+            return .confirmOverwrite(current: currentURL, target: targetURL)
+        }
+        return .useTargetWithoutConfirmation(targetURL)
+    }
+
+    private func confirmEndpointOverwrite(
+        runtime: LocalModelRuntimeKind,
+        current: String,
+        target: String
+    ) async -> Bool {
+        await WindowSheetCoordinator.confirm(
+            in: window,
+            title: String(
+                format: GotooL10n.text("prefs.ai.runtime.confirmEndpointTitle", defaultValue: "Replace Custom Local Server URL for %@?"),
+                runtime.displayName
+            ),
+            message: String(
+                format: GotooL10n.text(
+                    "prefs.ai.runtime.confirmEndpointMessage",
+                    defaultValue: "Your Local Server URL is currently set to %@. Replace it with %@ to use this %@ model?"
+                ),
+                current,
+                target,
+                runtime.displayName
+            ),
+            confirmTitle: GotooL10n.text("prefs.ai.runtime.confirmEndpointBtn", defaultValue: "Replace Endpoint"),
+            cancelTitle: GotooL10n.text("prefs.common.cancel", defaultValue: "Cancel"),
+            style: .warning
+        )
+    }
+
     private func switchSelectedLocalRuntime(to runtime: LocalModelRuntimeKind) {
         selectedLocalRuntime = runtime
         localRuntimeActionMessage = nil
         localRuntimeActionIsError = false
-        AppState.shared.updateSettings { $0.ai.ollamaBaseURL = runtime.defaultBaseURL }
-        ollamaURLField?.stringValue = runtime.defaultBaseURL
         discoveredLocalModels = localRuntimeStatuses[runtime]?.discoveredModels ?? []
+        showPage(.ai, preserveScroll: true)
+    }
+
+    @objc private func useSelectedRuntimeDefaultEndpointClicked() {
+        let runtime = activeLocalRuntime
+        let defaultURL = runtime.defaultBaseURL
+        AppState.shared.updateSettings { $0.ai.ollamaBaseURL = defaultURL }
+        ollamaURLField?.stringValue = defaultURL
+        localRuntimeActionIsError = false
+        let message = String(
+            format: GotooL10n.text("prefs.ai.runtime.defaultEndpointApplied", defaultValue: "Local Server URL set to %@"),
+            defaultURL
+        )
+        localRuntimeActionMessage = message
+        announcementService.announce(message, priority: .medium, channel: .aiActivity, element: window)
+        probeEnginesAsync()
+        showPage(.ai, preserveScroll: true)
+    }
+
+    @objc private func activatePendingPulledModelClicked() {
+        guard let pending = pendingPulledModelToActivate else { return }
+        switch resolveEndpointForRuntimeAction(runtime: .ollama, targetEndpoint: pending.baseURL) {
+        case .keepCurrent(let endpoint), .useTargetWithoutConfirmation(let endpoint):
+            pendingPulledModelToActivate = nil
+            applySelectedLocalModel(modelID: pending.modelTag, endpoint: endpoint)
+        case .confirmOverwrite(let current, let target):
+            Task { @MainActor [weak self] in
+                guard let self else { return }
+                let confirmed = await self.confirmEndpointOverwrite(runtime: .ollama, current: current, target: target)
+                guard confirmed else { return }
+                self.pendingPulledModelToActivate = nil
+                self.applySelectedLocalModel(modelID: pending.modelTag, endpoint: target)
+            }
+        }
+    }
+
+    private func applySelectedLocalModel(modelID: String, endpoint: String) {
+        AppState.shared.updateSettings { s in
+            s.ai.ollamaBaseURL = endpoint
+            s.ai.ollamaModel = modelID
+        }
+        localRuntimeActionIsError = false
+        let selectedMessage = String(
+            format: GotooL10n.text("prefs.ai.models.selectedMsg", defaultValue: "Active local model set to %@"),
+            modelID
+        )
+        localRuntimeActionMessage = selectedMessage
+        announcementService.announce(selectedMessage, priority: .medium, channel: .aiActivity, element: window)
+        probeEnginesAsync()
         showPage(.ai, preserveScroll: true)
     }
 
@@ -8850,7 +9174,7 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
                 self.discoveredLocalModels = activeStatus.discoveredModels
             }
             if self.selectedPage == .ai && (force || wasInitial || changed) {
-                self.showPage(.ai, preserveScroll: true)
+                self.refreshAIPageOrDeferIfEditing()
             }
             let activeStatusChanged = (activeStatus != previousActiveStatus)
             if self.selectedPage == .ai, let activeStatus, force || (!wasInitial && activeStatusChanged) {
@@ -8917,7 +9241,7 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
         localRuntimeActionMessage = nil
         localRuntimeActionIsError = false
         let launcherOverride = localRuntimeLauncherForTesting
-        showPage(.ai, preserveScroll: true)
+        refreshAIPageOrDeferIfEditing()
 
         Task { @MainActor [weak self] in
             let result: Result<String, Error>
@@ -8977,33 +9301,62 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
 
         let isInstalled = OpenAICompatibleProvider.isModelInstalled(modelID, in: discoveredLocalModels)
         if isInstalled {
-            AppState.shared.updateSettings { s in
-                s.ai.ollamaBaseURL = status.endpointURL
-                s.ai.ollamaModel = modelID
+            switch resolveEndpointForRuntimeAction(runtime: runtime, targetEndpoint: status.endpointURL) {
+            case .keepCurrent(let endpoint), .useTargetWithoutConfirmation(let endpoint):
+                if pendingPulledModelToActivate?.entryID == entry.id {
+                    pendingPulledModelToActivate = nil
+                }
+                applySelectedLocalModel(modelID: modelID, endpoint: endpoint)
+            case .confirmOverwrite(let current, let target):
+                Task { @MainActor [weak self] in
+                    guard let self else { return }
+                    let confirmed = await self.confirmEndpointOverwrite(runtime: runtime, current: current, target: target)
+                    guard confirmed else { return }
+                    if self.pendingPulledModelToActivate?.entryID == entry.id {
+                        self.pendingPulledModelToActivate = nil
+                    }
+                    self.applySelectedLocalModel(modelID: modelID, endpoint: target)
+                }
             }
-            localRuntimeActionIsError = false
-            let selectedMessage = String(
-                format: GotooL10n.text("prefs.ai.models.selectedMsg", defaultValue: "Active local model set to %@"),
-                modelID
-            )
-            localRuntimeActionMessage = selectedMessage
-            announcementService.announce(selectedMessage, priority: .medium, channel: .aiActivity, element: window)
-            probeEnginesAsync()
-            showPage(.ai, preserveScroll: true)
             return
         }
 
         if runtime == .ollama && status.installState == .running {
-            startOllamaPull(entry: entry, baseURL: status.endpointURL)
+            switch resolveEndpointForRuntimeAction(runtime: runtime, targetEndpoint: status.endpointURL) {
+            case .keepCurrent(let endpoint), .useTargetWithoutConfirmation(let endpoint):
+                startOllamaPull(entry: entry, baseURL: endpoint)
+            case .confirmOverwrite(let current, let target):
+                Task { @MainActor [weak self] in
+                    guard let self else { return }
+                    let confirmed = await self.confirmEndpointOverwrite(runtime: runtime, current: current, target: target)
+                    guard confirmed else { return }
+                    AppState.shared.updateSettings { $0.ai.ollamaBaseURL = target }
+                    self.startOllamaPull(entry: entry, baseURL: target)
+                }
+            }
             return
         }
 
         if runtime == .mlx && status.installState != .notInstalled {
-            AppState.shared.updateSettings { s in
-                s.ai.ollamaBaseURL = status.endpointURL
-                s.ai.ollamaModel = modelID
+            switch resolveEndpointForRuntimeAction(runtime: runtime, targetEndpoint: status.endpointURL) {
+            case .keepCurrent(let endpoint), .useTargetWithoutConfirmation(let endpoint):
+                AppState.shared.updateSettings { s in
+                    s.ai.ollamaBaseURL = endpoint
+                    s.ai.ollamaModel = modelID
+                }
+                launchLocalRuntime(status, preferredModel: modelID)
+            case .confirmOverwrite(let current, let target):
+                Task { @MainActor [weak self] in
+                    guard let self else { return }
+                    let confirmed = await self.confirmEndpointOverwrite(runtime: runtime, current: current, target: target)
+                    guard confirmed else { return }
+                    AppState.shared.updateSettings { s in
+                        s.ai.ollamaBaseURL = target
+                        s.ai.ollamaModel = modelID
+                    }
+                    self.launchLocalRuntime(status, preferredModel: modelID)
+                }
             }
-            launchLocalRuntime(status, preferredModel: modelID)
             return
         }
 
@@ -9022,6 +9375,7 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
     private func startOllamaPull(entry: LocalModelCatalogEntry, baseURL: String) {
         ollamaPullTask?.cancel()
         let startStatus = GotooL10n.text("prefs.ai.models.pulling", defaultValue: "Downloading…")
+        let modelAtPullStart = AppState.shared.settings.ai.ollamaModel.trimmingCharacters(in: .whitespacesAndNewlines)
         pullingModelID = entry.id
         pullProgressText = startStatus
         pullProgressFraction = nil
@@ -9030,6 +9384,7 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
         lastAnnouncedPullPhase = startStatus
         localRuntimeActionMessage = nil
         localRuntimeActionIsError = false
+        pendingPulledModelToActivate = nil
         announcementService.announce(
             "\(entry.displayName) · \(startStatus)",
             priority: .medium,
@@ -9071,21 +9426,59 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
                 if !OpenAICompatibleProvider.isModelInstalled(tag, in: self.discoveredLocalModels) {
                     self.discoveredLocalModels.append(tag)
                 }
-                AppState.shared.updateSettings { s in
-                    s.ai.ollamaBaseURL = baseURL
-                    s.ai.ollamaModel = tag
+                let currentModel = AppState.shared.settings.ai.ollamaModel.trimmingCharacters(in: .whitespacesAndNewlines)
+                let userChangedModelDuringPull = !currentModel.isEmpty && currentModel != modelAtPullStart
+                let endpointResolution = self.resolveEndpointForRuntimeAction(runtime: .ollama, targetEndpoint: baseURL)
+
+                switch endpointResolution {
+                case .keepCurrent(let effectiveEndpoint), .useTargetWithoutConfirmation(let effectiveEndpoint):
+                    if userChangedModelDuringPull {
+                        self.pendingPulledModelToActivate = PendingPulledModelActivation(
+                            entryID: entry.id,
+                            modelTag: tag,
+                            baseURL: effectiveEndpoint
+                        )
+                        self.localRuntimeActionIsError = false
+                        self.localRuntimeActionMessage = String(
+                            format: GotooL10n.text(
+                                "prefs.ai.models.pullReadyToActivate",
+                                defaultValue: "Downloaded %@. Your active model was kept."
+                            ),
+                            tag
+                        )
+                        AppState.shared.setStatus(self.localRuntimeActionMessage ?? "", severity: .success)
+                    } else {
+                        self.pendingPulledModelToActivate = nil
+                        AppState.shared.updateSettings { s in
+                            s.ai.ollamaBaseURL = effectiveEndpoint
+                            s.ai.ollamaModel = tag
+                        }
+                        self.localRuntimeActionIsError = false
+                        self.localRuntimeActionMessage = String(
+                            format: GotooL10n.text("prefs.ai.models.pullSucceeded", defaultValue: "Downloaded and activated %@"),
+                            tag
+                        )
+                        AppState.shared.setStatus(self.localRuntimeActionMessage ?? "", severity: .success)
+                    }
+                case .confirmOverwrite:
+                    self.pendingPulledModelToActivate = PendingPulledModelActivation(
+                        entryID: entry.id,
+                        modelTag: tag,
+                        baseURL: baseURL
+                    )
+                    self.localRuntimeActionIsError = false
+                    self.localRuntimeActionMessage = String(
+                        format: GotooL10n.text(
+                            "prefs.ai.models.pullReadyToActivate",
+                            defaultValue: "Downloaded %@. Your active model was kept."
+                        ),
+                        tag
+                    )
+                    AppState.shared.setStatus(self.localRuntimeActionMessage ?? "", severity: .success)
                 }
-                self.localRuntimeActionIsError = false
-                self.localRuntimeActionMessage = String(
-                    format: GotooL10n.text("prefs.ai.models.pullSucceeded", defaultValue: "Downloaded and activated %@"),
-                    tag
-                )
-                AppState.shared.setStatus(self.localRuntimeActionMessage ?? "", severity: .success)
                 self.probeEnginesAsync()
                 self.detectLocalRuntimesAsync(force: true)
-                if self.selectedPage == .ai {
-                    self.showPage(.ai, preserveScroll: true)
-                }
+                self.refreshAIPageOrDeferIfEditing()
             } catch {
                 guard let self, self.pullingModelID == entry.id else { return }
                 self.ollamaPullTask = nil
@@ -9109,9 +9502,7 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
                     self.localRuntimeActionMessage = error.localizedDescription
                     AppState.shared.setStatus(error.localizedDescription, severity: .error)
                 }
-                if self.selectedPage == .ai {
-                    self.showPage(.ai, preserveScroll: true)
-                }
+                self.refreshAIPageOrDeferIfEditing()
             }
         }
     }
@@ -9283,11 +9674,11 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
                 if result.isSuccess {
                     self.discoveredCloudModels = result.models
                     if let first = result.models.first,
-                        aiSettings.cloudModel.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+                        AppState.shared.settings.ai.cloudModel.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
                     {
                         AppState.shared.updateSettings { $0.ai.cloudModel = first }
                     }
-                    self.showPage(.ai, preserveScroll: true)
+                    self.refreshAIPageOrDeferIfEditing()
                 } else {
                     self.cloudDiscoveryStatusLabel?.stringValue = result.errorMessage ?? ""
                     self.cloudDiscoveryStatusLabel?.textColor = AppState.shared.resolvedTheme.danger
@@ -9331,11 +9722,11 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
                 if result.isSuccess {
                     self.discoveredLocalModels = result.models
                     if let first = result.models.first,
-                        aiSettings.ollamaModel.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+                        AppState.shared.settings.ai.ollamaModel.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
                     {
                         AppState.shared.updateSettings { $0.ai.ollamaModel = first }
                     }
-                    self.showPage(.ai, preserveScroll: true)
+                    self.refreshAIPageOrDeferIfEditing()
                 } else {
                     self.localDiscoveryStatusLabel?.stringValue = result.errorMessage ?? ""
                     self.localDiscoveryStatusLabel?.textColor = AppState.shared.resolvedTheme.danger
