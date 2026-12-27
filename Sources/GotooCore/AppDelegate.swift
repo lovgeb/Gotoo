@@ -558,8 +558,12 @@ public final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate,
                 actionID: .openSelected))
         fileMenu.addItem(
             makeItem(
-                GotooL10n.text("menu.file.quickLook", defaultValue: "Quick Look", comment: "Quick Look menu item"), #selector(quickLook), key: " ", mods: [],
+                GotooL10n.text("menu.file.peek", defaultValue: "Peek", comment: "In-window Peek menu item"), #selector(quickLook), key: " ", mods: [],
                 actionID: .quickLook))
+        fileMenu.addItem(
+            makeItem(
+                GotooL10n.text("menu.file.systemQuickLook", defaultValue: "System Quick Look", comment: "System Quick Look menu item"),
+                #selector(systemQuickLook), key: "y", mods: [.command], actionID: .systemQuickLook))
         fileMenu.addItem(
             makeItem(
                 GotooL10n.text("menu.file.getInfo", defaultValue: "Get Info", comment: "Get info menu item"), #selector(showInfo), key: "i", mods: [.command],
@@ -1621,6 +1625,9 @@ public final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate,
         }
 
         if action == #selector(quickLook) || action == #selector(openQuickFilter) {
+            if action == #selector(quickLook), activeController?.isInWindowPeekVisible == true {
+                return true
+            }
             if editing { return false }
             if let keyWin = NSApp.keyWindow {
                 let isManagedMainWin = GotooWindowManager.shared.controller(for: keyWin) != nil || keyWin === mainController?.window
@@ -1635,6 +1642,11 @@ public final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate,
             }
             if action == #selector(quickLook) { return hasSel }
             return pane != nil
+        }
+
+        if action == #selector(systemQuickLook) {
+            if editing { return false }
+            return hasSel
         }
 
         switch action {
@@ -1861,6 +1873,7 @@ public final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate,
     @objc private func newFolderWithSelection() { activeController?.newFolderWithSelection() }
     @objc private func openSelected() { activeController?.openSelectedEntries() }
     @objc private func quickLook() { activeController?.toggleQuickLookPanel() }
+    @objc private func systemQuickLook() { activeController?.toggleSystemQuickLookPanel() }
     @objc private func showInfo() { activeController?.showInfoDialog() }
     @objc private func showOriginal() { activeController?.showOriginal() }
     @objc private func shareSelected() { activeController?.shareSelected() }

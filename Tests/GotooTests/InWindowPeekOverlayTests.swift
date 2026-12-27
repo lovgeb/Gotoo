@@ -1,0 +1,401 @@
+import AppKit
+import Foundation
+import Testing
+
+@testable import GotooCore
+
+@Suite("In-Window Peek Overlay & Cmd+Y System Quick Look", .serialized)
+@MainActor
+struct InWindowPeekOverlayTests {
+
+    // MARK: - 1. Shortcut Routing (Space vs Cmd+Y)
+
+    @Test("ShortcutRegistry binds Space to Peek and Cmd+Y to System Quick Look")
+    func shortcutBindingsSpaceAndCmdY() {
+        #expect(ShortcutRegistry.allDescriptors.count == ShortcutActionID.allCases.count)
+
+        let peekBinding = ShortcutRegistry.defaultBinding(for: .quickLook)
+        #expect(peekBinding.key == " ")
+        #expect(peekBinding.modifiers.isEmpty)
+
+        let systemQLBinding = ShortcutRegistry.defaultBinding(for: .systemQuickLook)
+        #expect(systemQLBinding.key == "y")
+        #expect(systemQLBinding.modifiers == [.command])
+    }
+
+    @Test("Space opens in-window Peek overlay and Cmd+Y routes to native QLPreviewPanel")
+    func spaceOpensPeekAndCmdYRoutesToSystemQuickLook() throws {
+        _ = NSApplication.shared
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent("gotoo-peek-routing-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        let txtURL = dir.appendingPathComponent("notes.txt")
+        try "Hello in-window Peek".write(to: txtURL, atomically: true, encoding: .utf8)
+
+        let state = AppState.shared
+        let origSettings = state.settings
+        let origTabs = state.currentWorkspaceTabsSnapshot()
+        let origActiveIdx = state.activeTabIndex ?? 0
+
+        let controller = MainWindowController()
+        controller.previewPanel.disableLiveQuickLookView = true
+        defer {
+            controller.onQuickLookPanelEventForTesting = nil
+            controller.inWindowPeekOverlayControllerForTesting.dismiss()
+            controller.terminalPanel.terminateSession()
+            controller.window?.orderOut(nil)
+            state.updateSettings { $0 = origSettings }
+            if !origTabs.isEmpty {
+                state.revertToWorkspaceSnapshot(tabs: origTabs, activeTabIndex: origActiveIdx)
+            }
+        }
+
+        controller.bootstrap()
+        let paneID = try #require(state.activePane?.id)
+        let entry = FileEntry(url: txtURL, isDirectory: false, fileSize: 20)
+        state.updatePane(id: paneID) { pane in
+            pane.currentURL = dir
+            pane.entries = [entry]
+            pane.selection = [entry.url]
+            pane.resolvedSelectedEntries = [entry]
+        }
+
+        var systemQLEvents: [MainWindowController.QuickLookPanelActionForTesting] = []
+        controller.onQuickLookPanelEventForTesting = { systemQLEvents.append($0) }
+
+        // Space -> opens in-window Peek overlay, does NOT fire QLPreviewPanel
+        controller.toggleQuickLookPanel()
+        #expect(controller.isInWindowPeekVisible == true)
+        #expect(systemQLEvents.isEmpty)
+        let overlay = try #require(controller.inWindowPeekOverlayViewForTesting)
+        #expect(overlay.inlineQuickLookSurfaceForTesting.hasInstantiatedQuickLookViewForTesting == false)
+
+        // Cmd+Y -> dismisses Peek overlay and opens native QLPreviewPanel
+        controller.toggleSystemQuickLookPanel()
+        #expect(controller.isInWindowPeekVisible == false)
+        #expect(systemQLEvents == [.open(itemCount: 1)])
+    }
+
+    // MARK: - 2. N of M Stepping & Browser Selection Sync
+
+    @Test("Stepping navigates across active folder for single selection and across multi-selection")
+    func steppingAndCounterSync() throws {
+        _ = NSApplication.shared
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent("gotoo-peek-step-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        let urls = try (1...3).map { idx -> URL in
+            let u = dir.appendingPathComponent("item-\(idx).txt")
+            try "content \(idx)".write(to: u, atomically: true, encoding: .utf8)
+            return u
+        }
+        let entries = urls.map { FileEntry(url: $0, isDirectory: false, fileSize: 10) }
+
+        // Policy check: single selection steps across folder
+        let singlePlan = InWindowPeekPolicy.steppingList(selection: [entries[1]], folderEntries: entries)
+        #expect(singlePlan.entries.count == 3)
+        #expect(singlePlan.initialIndex == 1)
+
+        // Policy check: multi-selection steps across selection only
+        let multiPlan = InWindowPeekPolicy.steppingList(selection: [entries[0], entries[2]], folderEntries: entries)
+        #expect(multiPlan.entries.count == 2)
+        #expect(multiPlan.initialIndex == 0)
+
+        let state = AppState.shared
+        let origSettings = state.settings
+        let origTabs = state.currentWorkspaceTabsSnapshot()
+        let origActiveIdx = state.activeTabIndex ?? 0
+
+        let controller = MainWindowController()
+        controller.previewPanel.disableLiveQuickLookView = true
+        defer {
+            controller.inWindowPeekOverlayControllerForTesting.dismiss()
+            controller.terminalPanel.terminateSession()
+            controller.window?.orderOut(nil)
+            state.updateSettings { $0 = origSettings }
+            if !origTabs.isEmpty {
+                state.revertToWorkspaceSnapshot(tabs: origTabs, activeTabIndex: origActiveIdx)
+            }
+        }
+
+        controller.bootstrap()
+        let paneID = try #require(state.activePane?.id)
+        state.updatePane(id: paneID) { pane in
+            pane.currentURL = dir
+            pane.entries = entries
+            pane.selection = [entries[0].url]
+            pane.resolvedSelectedEntries = [entries[0]]
+        }
+
+        controller.toggleQuickLookPanel()
+        let peekCtrl = controller.inWindowPeekOverlayControllerForTesting
+        let overlay = try #require(controller.inWindowPeekOverlayViewForTesting)
+        #expect(overlay.counterTextForTesting == InWindowPeekPolicy.formatCounter(index: 0, total: 3))
+        #expect(peekCtrl.stepPrevious() == false)
+
+        #expect(peekCtrl.stepNext() == true)
+        #expect(overlay.currentIndex == 1)
+        #expect(overlay.counterTextForTesting == InWindowPeekPolicy.formatCounter(index: 1, total: 3))
+        #expect(state.activePane?.selection == [entries[1].url])
+
+        #expect(peekCtrl.stepNext() == true)
+        #expect(overlay.currentIndex == 2)
+        #expect(state.activePane?.selection == [entries[2].url])
+        #expect(peekCtrl.stepNext() == false)
+
+        #expect(peekCtrl.stepPrevious() == true)
+        #expect(overlay.currentIndex == 1)
+        #expect(state.activePane?.selection == [entries[1].url])
+    }
+
+    // MARK: - 3. Non-Downloading Placeholders
+
+    @Test("Active downloads, cloud-only, remote, and archive items show non-downloading placeholders")
+    func nonDownloadingPlaceholderDetection() throws {
+        _ = NSApplication.shared
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent("gotoo-peek-placeholder-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        for ext in ["crdownload", "download", "part"] {
+            let url = dir.appendingPathComponent("file.\(ext)")
+            try "partial".write(to: url, atomically: true, encoding: .utf8)
+            let entry = FileEntry(url: url, isDirectory: false, fileSize: 7)
+            let kind = InWindowPeekPolicy.resolveContentKind(for: entry, ubiquitousStateProvider: { _ in nil })
+            #expect(kind == .activeDownload)
+        }
+
+        let icloudDownloadingURL = dir.appendingPathComponent("movie.mov")
+        let icloudDownloading = FileEntry(url: icloudDownloadingURL, isDirectory: false, cloudSyncState: .downloading(0.4))
+        #expect(InWindowPeekPolicy.resolveContentKind(for: icloudDownloading, ubiquitousStateProvider: { _ in nil }) == .activeDownload)
+
+        let icloudStubURL = dir.appendingPathComponent("deck.key")
+        let icloudStub = FileEntry(url: icloudStubURL, isDirectory: false, cloudSyncState: .cloudOnly)
+        #expect(InWindowPeekPolicy.resolveContentKind(for: icloudStub, ubiquitousStateProvider: { _ in nil }) == .cloudOnly)
+
+        // Probed via ubiquitousStateProvider even when entry.cloudSyncState is nil
+        let probedStub = FileEntry(url: icloudStubURL, isDirectory: false, cloudSyncState: nil)
+        #expect(InWindowPeekPolicy.resolveContentKind(for: probedStub, ubiquitousStateProvider: { _ in .cloudOnly }) == .cloudOnly)
+        #expect(InWindowPeekPolicy.resolveContentKind(for: probedStub, ubiquitousStateProvider: { _ in .downloading(nil) }) == .activeDownload)
+
+        // Unmaterialized remote item
+        let remoteURL = try #require(URL(string: "sftp://example.com/data/report.pdf"))
+        let remoteEntry = FileEntry(url: remoteURL, name: "report.pdf", isDirectory: false, fileSize: 2048, isRemote: true)
+        #expect(InWindowPeekPolicy.resolveContentKind(for: remoteEntry, ubiquitousStateProvider: { _ in nil }) == .unmaterializedRemote)
+
+        // Unmaterialized archive entry
+        let archiveURL = dir.appendingPathComponent("bundle.zip")
+        let memberURL = ArchiveLocationURL.make(archiveURL: archiveURL, internalPath: "docs/readme.txt")
+        let archiveEntry = FileEntry(url: memberURL, name: "readme.txt", isDirectory: false, fileSize: 128)
+        #expect(InWindowPeekPolicy.resolveContentKind(for: archiveEntry, ubiquitousStateProvider: { _ in nil }) == .unmaterializedArchive)
+
+        // Verify overlay renders non-downloading placeholders and never instantiates live Quick Look
+        let overlay = InWindowPeekOverlayView(frame: NSRect(x: 0, y: 0, width: 900, height: 620))
+        overlay.disableLiveQuickLookView = true
+        overlay.ubiquitousStateProviderForTesting = { _ in nil }
+
+        overlay.display(entry: icloudDownloading, index: 0, total: 2)
+        #expect(overlay.currentContentKind == .activeDownload)
+        #expect(overlay.placeholderTitleForTesting == GotooL10n.text("peek.placeholder.downloading.title", defaultValue: "Still downloading"))
+        #expect(overlay.inlineQuickLookSurfaceForTesting.hasInstantiatedQuickLookViewForTesting == false)
+
+        overlay.display(entry: icloudStub, index: 1, total: 2)
+        #expect(overlay.currentContentKind == .cloudOnly)
+        #expect(
+            overlay.placeholderTitleForTesting
+                == GotooL10n.text("peek.placeholder.cloudOnly.title", defaultValue: "In iCloud only. Open it to download it.")
+        )
+        #expect(overlay.inlineQuickLookSurfaceForTesting.hasInstantiatedQuickLookViewForTesting == false)
+    }
+
+    // MARK: - 4. Narrow Icon-Only Collapse, Tooltips, Info Drawer, Folder Summary
+
+    @Test("Top action bar collapses to icon-only on narrow windows while preserving shortcut tooltips")
+    func narrowCollapseAndInfoDrawer() throws {
+        _ = NSApplication.shared
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent("gotoo-peek-layout-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        let fileURL = dir.appendingPathComponent("sample.txt")
+        try "hello".write(to: fileURL, atomically: true, encoding: .utf8)
+        let entry = FileEntry(
+            url: fileURL,
+            isDirectory: false,
+            fileSize: 5,
+            modificationDate: Date(),
+            creationDate: Date(),
+            tagNames: ["Work"],
+            posixPermissions: 0o644
+        )
+
+        let overlay = InWindowPeekOverlayView(frame: NSRect(x: 0, y: 0, width: 1080, height: 700))
+        overlay.disableLiveQuickLookView = true
+        overlay.display(entry: entry, index: 0, total: 1)
+        overlay.layoutSubtreeIfNeeded()
+
+        #expect(overlay.isActionBarCompactIconOnly == false)
+        for btn in overlay.topBarActionButtonsForTesting {
+            #expect(btn.compactIconOnly == false)
+            #expect((btn.toolTip ?? "").isEmpty == false)
+        }
+
+        // Verify shortcut-aware tooltips on Open and Info buttons
+        let openShortcut = AppState.shared.binding(for: .openSelected).displayString
+        let infoShortcut = AppState.shared.binding(for: .showInfo).displayString
+        let openTip = overlay.topBarActionButtonsForTesting[0].toolTip ?? ""
+        let infoTip = overlay.topBarActionButtonsForTesting[5].toolTip ?? ""
+        if !openShortcut.isEmpty {
+            #expect(openTip.contains(openShortcut))
+        }
+        if !infoShortcut.isEmpty {
+            #expect(infoTip.contains(infoShortcut))
+        }
+
+        // Narrow window triggers icon-only collapse while retaining tooltips
+        overlay.frame = NSRect(x: 0, y: 0, width: 640, height: 480)
+        overlay.layoutSubtreeIfNeeded()
+        #expect(overlay.isActionBarCompactIconOnly == true)
+        for btn in overlay.topBarActionButtonsForTesting {
+            #expect(btn.compactIconOnly == true)
+            #expect((btn.toolTip ?? "").isEmpty == false)
+        }
+
+        // Toggle Info drawer and verify metadata values
+        #expect(overlay.isInfoDrawerVisible == false)
+        overlay.toggleInfoDrawer()
+        #expect(overlay.isInfoDrawerVisible == true)
+        let info = overlay.infoValuesForTesting
+        #expect(info["tags"] == "Work")
+        #expect(info["permissions"] == "rw-r--r-- (644)")
+        #expect(info["availability"] == GotooL10n.text("peek.availability.local", defaultValue: "On this Mac"))
+    }
+
+    @Test("Folder summary card displays folder metadata and asynchronous item count")
+    func folderSummaryCardAsyncCount() async throws {
+        _ = NSApplication.shared
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent("gotoo-peek-folder-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        try "a".write(to: dir.appendingPathComponent("a.txt"), atomically: true, encoding: .utf8)
+        try "b".write(to: dir.appendingPathComponent("b.txt"), atomically: true, encoding: .utf8)
+
+        let folderEntry = FileEntry(url: dir, isDirectory: true)
+        let overlay = InWindowPeekOverlayView(frame: NSRect(x: 0, y: 0, width: 960, height: 640))
+        overlay.disableLiveQuickLookView = true
+        overlay.display(entry: folderEntry, index: 0, total: 1)
+        overlay.layoutSubtreeIfNeeded()
+
+        #expect(overlay.currentContentKind == .folder)
+        let expected = String(
+            format: GotooL10n.text("peek.folder.itemCount.plural", defaultValue: "%lld items"),
+            Int64(2)
+        )
+        for _ in 0..<40 where overlay.folderItemCountTextForTesting != expected {
+            try await Task.sleep(for: .milliseconds(25))
+            await Task.yield()
+        }
+        #expect(overlay.folderItemCountTextForTesting == expected)
+    }
+
+    // MARK: - 5. Retina @2x Optical Centering Regression
+
+    @Test("InWindowPeekOverlayView action buttons maintain Retina 2x icon-text optical alignment within 0.5px")
+    func retina2xOpticalCentering() throws {
+        _ = NSApplication.shared
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent("gotoo-peek-2x-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        let fileURL = dir.appendingPathComponent("doc.txt")
+        try "align".write(to: fileURL, atomically: true, encoding: .utf8)
+        let entry = FileEntry(url: fileURL, isDirectory: false, fileSize: 5)
+
+        let overlay = InWindowPeekOverlayView(frame: NSRect(x: 0, y: 0, width: 1120, height: 700))
+        overlay.disableLiveQuickLookView = true
+        overlay.display(entry: entry, index: 0, total: 3)
+        overlay.layoutSubtreeIfNeeded()
+
+        for btn in overlay.topBarActionButtonsForTesting {
+            let w = Int(ceil(btn.bounds.width))
+            let h = Int(ceil(btn.bounds.height))
+            guard w > 4, h > 4 else { continue }
+            let pw = w * 2
+            let ph = h * 2
+            let rep = try #require(
+                NSBitmapImageRep(
+                    bitmapDataPlanes: nil,
+                    pixelsWide: pw,
+                    pixelsHigh: ph,
+                    bitsPerSample: 8,
+                    samplesPerPixel: 4,
+                    hasAlpha: true,
+                    isPlanar: false,
+                    colorSpaceName: .deviceRGB,
+                    bytesPerRow: 0,
+                    bitsPerPixel: 0
+                )
+            )
+            rep.size = NSSize(width: w, height: h)
+            NSGraphicsContext.saveGraphicsState()
+            let ctx = try #require(NSGraphicsContext(bitmapImageRep: rep))
+            NSGraphicsContext.current = ctx
+            btn.displayIgnoringOpacity(btn.bounds, in: ctx)
+            NSGraphicsContext.restoreGraphicsState()
+
+            guard let bg = rep.colorAt(x: 2, y: 2)?.usingColorSpace(.deviceRGB) else { continue }
+            var colYs: [[Int]] = Array(repeating: [], count: pw)
+            for x in 0..<pw {
+                for y in 0..<ph {
+                    guard let c = rep.colorAt(x: x, y: y)?.usingColorSpace(.deviceRGB) else { continue }
+                    let diff = abs(c.redComponent - bg.redComponent) + abs(c.greenComponent - bg.greenComponent) + abs(c.blueComponent - bg.blueComponent)
+                    if diff > 0.12 {
+                        colYs[x].append(y)
+                    }
+                }
+            }
+
+            var clusters: [(minX: Int, maxX: Int, minY: Int, maxY: Int)] = []
+            var inCluster = false
+            var startIdx = 0
+            var gap = 0
+            for idx in 0..<pw {
+                if !colYs[idx].isEmpty {
+                    if !inCluster {
+                        inCluster = true
+                        startIdx = idx
+                    }
+                    gap = 0
+                } else if inCluster {
+                    gap += 1
+                    if gap >= 4 {
+                        let endIdx = idx - gap
+                        let allY = colYs[startIdx...endIdx].flatMap { $0 }
+                        if let loY = allY.min(), let hiY = allY.max() {
+                            clusters.append((startIdx, endIdx, loY, hiY))
+                        }
+                        inCluster = false
+                    }
+                }
+            }
+            if inCluster {
+                let allY = colYs[startIdx..<(pw)].flatMap { $0 }
+                if let loY = allY.min(), let hiY = allY.max() {
+                    clusters.append((startIdx, pw - 1, loY, hiY))
+                }
+            }
+
+            if clusters.count >= 2, let icon = clusters.first {
+                let textCluster = clusters.dropFirst().reduce(clusters[1]) { acc, cur in
+                    (min(acc.minX, cur.minX), max(acc.maxX, cur.maxX), min(acc.minY, cur.minY), max(acc.maxY, cur.maxY))
+                }
+                let iconMidY = Double(icon.minY + icon.maxY) / 2.0
+                let textMidY = Double(textCluster.minY + textCluster.maxY) / 2.0
+                #expect(abs(iconMidY - textMidY) <= 0.5)
+            }
+        }
+    }
+}

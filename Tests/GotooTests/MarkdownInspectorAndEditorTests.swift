@@ -381,28 +381,29 @@ struct MarkdownInspectorAndEditorTests {
         }
 
         controller.toggleQuickLookPanel()
-        let peek = try #require(controller.currentMarkdownPeekPanel)
-        #expect(peek.fileURL == mdURL.standardizedFileURL)
-        #expect(peek.isShowingSource == false)
-        #expect(peek.displayedStringForTesting.contains("☑ Formatted item"))
+        #expect(controller.isInWindowPeekVisible == true)
+        let peekOverlay = try #require(controller.inWindowPeekOverlayViewForTesting)
+        #expect(peekOverlay.currentEntry?.url == mdURL)
+        #expect(peekOverlay.isShowingMarkdownSource == false)
+        #expect(peekOverlay.markdownDisplayedStringForTesting.contains("☑ Formatted item"))
 
-        peek.toggleSourceMode()
-        #expect(peek.isShowingSource == true)
-        #expect(peek.displayedStringForTesting.contains("# Quick Peek"))
+        peekOverlay.toggleMarkdownSource()
+        #expect(peekOverlay.isShowingMarkdownSource == true)
+        #expect(peekOverlay.markdownDisplayedStringForTesting.contains("# Quick Peek"))
 
-        // Pressing Spacebar again closes the Markdown Peek panel
+        // Pressing Spacebar again closes the in-window Peek overlay
         controller.toggleQuickLookPanel()
-        #expect(controller.currentMarkdownPeekPanel == nil)
+        #expect(controller.isInWindowPeekVisible == false)
 
-        // Selecting .calc.md must not open MarkdownPeekPanelController; it falls through to standard Quick Look.
+        // System Quick Look (Cmd+Y) on .calc.md routes directly to QLPreviewPanel
         var quickLookEvents: [MainWindowController.QuickLookPanelActionForTesting] = []
         controller.onQuickLookPanelEventForTesting = { quickLookEvents.append($0) }
         state.updatePane(id: paneID) { pane in
             pane.selection = [calcEntry.url]
             pane.resolvedSelectedEntries = [calcEntry]
         }
-        controller.toggleQuickLookPanel()
-        #expect(controller.currentMarkdownPeekPanel == nil)
+        controller.toggleSystemQuickLookPanel()
+        #expect(controller.isInWindowPeekVisible == false)
         #expect(quickLookEvents == [.open(itemCount: 1)])
     }
 
