@@ -57,7 +57,7 @@ public final class ProjectHubView: NSView, NSTextFieldDelegate, GotooThemeable {
 
     private let activityScanner = ProjectHubActivityScanner()
     private var folderWatchers: [String: DirectoryWatcher] = [:]
-    private var activityScanTask: Task<Void, Never>?
+    nonisolated(unsafe) private var activityScanTask: Task<Void, Never>?
 
     private let headerContainer = BackgroundView(frame: .zero)
     private let hubIconView = GotooCenteredSymbolView(symbol: ProjectHub.defaultIconName, pointSize: 16, weight: .semibold)
@@ -953,6 +953,7 @@ internal final class ProjectHubPinnedChipView: GotooFocusableView, GotooThemeabl
         toolTip = "\(item.displayTitle) (\(shortcutText))\n\(item.displaySubtitle)"
 
         titleLabel.stringValue = item.displayTitle
+        (titleLabel.cell as? OpticallyCenteredTextFieldCell)?.centerByInkContent = true
         shortcutBadgeLabel.stringValue = shortcutText
         shortcutBadgeBg.cornerRadius = DesignTokens.radiusPill
         shortcutBadgeBg.addSubview(shortcutBadgeLabel)

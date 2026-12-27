@@ -352,7 +352,7 @@ struct RemoteDirectoryLoadLifecycleTests {
                     source: descriptor.source,
                     title: "WebDAV 连接失败",
                     message: "503 Service Unavailable",
-                    actions: [.retry, .editServer(serverID: webdavConfig.id)]
+                    actions: [.retry, .viewProtocolTranscript, .editServer(serverID: webdavConfig.id)]
                 )
         )
 
@@ -379,7 +379,7 @@ struct RemoteDirectoryLoadLifecycleTests {
                     source: sftpDescriptor.source,
                     title: "SFTP 读取失败",
                     message: "Authentication failed",
-                    actions: [.retry, .editServer(serverID: sftpConfig.id), .goBack]
+                    actions: [.retry, .viewProtocolTranscript, .editServer(serverID: sftpConfig.id), .goBack]
                 )
         )
     }

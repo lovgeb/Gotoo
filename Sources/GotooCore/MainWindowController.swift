@@ -4381,7 +4381,7 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
 
     public func showAboutThisMac() {
         guard let paneID = state.activePane?.id else { return }
-        navigate(to: AboutMacLocationURL.overviewURL, inPane: paneID)
+        navigatePane(paneID, to: AboutMacLocationURL.overviewURL)
     }
 
     public func refreshSidebarMacSummary() {

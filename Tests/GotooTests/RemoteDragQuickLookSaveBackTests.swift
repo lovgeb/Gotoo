@@ -439,7 +439,7 @@ struct RemoteDragQuickLookSaveBackTests {
         if QLPreviewPanel.sharedPreviewPanelExists() {
             QLPreviewPanel.shared()?.orderOut(nil)
         }
-        controller.toggleQuickLookPanel()
+        controller.toggleSystemQuickLookPanel()
         let panelOpened = QLPreviewPanel.sharedPreviewPanelExists() && (QLPreviewPanel.shared()?.isVisible == true)
         #expect(panelOpened == false)
         #expect(state.statusMessage.contains("25 MB"))
@@ -739,7 +739,7 @@ struct RemoteDragQuickLookSaveBackTests {
             pane.resolvedSelectedEntries = [cachedEntry, pendingEntry]
         }
 
-        controller.toggleQuickLookPanel()
+        controller.toggleSystemQuickLookPanel()
         let secondBatchTask = try #require(controller.remoteQuickLookTaskForTesting)
         for _ in 0..<60 where panelEvents.isEmpty {
             try await Task.sleep(for: .milliseconds(20))

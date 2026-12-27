@@ -271,9 +271,10 @@ public struct ToolbarActionLayoutPlan: Equatable, Sendable {
             )
         }
 
-        // Spill excess items into overflowBtn; fit as many leading actions as available space allows.
+        // Spill excess items into overflowBtn; reserve minimal breathing room beside navGroupBg in Tier 3.
         let fixedOverhead = rightClusterReservedWidth + separatorWidth + groupACompactWidth
-        let groupBBudget = availableWidth - fixedOverhead
+        let tier3BreathingGap: CGFloat = 12
+        let groupBBudget = availableWidth - fixedOverhead - tier3BreathingGap
         let maxVisibleBeforeOverflow = max(0, eligibleActionIDs.count - 1)
         let step = buttonWidth + buttonSpacing
         let fittingVisibleCount: Int

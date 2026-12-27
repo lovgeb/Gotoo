@@ -15,12 +15,12 @@ struct InWindowPeekOverlayTests {
         #expect(ShortcutRegistry.allDescriptors.count == ShortcutActionID.allCases.count)
 
         let peekBinding = ShortcutRegistry.defaultBinding(for: .quickLook)
-        #expect(peekBinding.key == " ")
-        #expect(peekBinding.modifiers.isEmpty)
+        #expect(peekBinding.keyEquivalent == " ")
+        #expect(peekBinding.modifierFlags.isEmpty)
 
         let systemQLBinding = ShortcutRegistry.defaultBinding(for: .systemQuickLook)
-        #expect(systemQLBinding.key == "y")
-        #expect(systemQLBinding.modifiers == [.command])
+        #expect(systemQLBinding.keyEquivalent == "y")
+        #expect(systemQLBinding.modifierFlags == [.command])
     }
 
     @Test("Space opens in-window Peek overlay and Cmd+Y routes to native QLPreviewPanel")

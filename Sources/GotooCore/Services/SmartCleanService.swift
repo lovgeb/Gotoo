@@ -1669,7 +1669,7 @@ public enum SmartCleanService {
         var lastUsedDate: Date?
 
         if let mdItem = MDItemCreateWithURL(kCFAllocatorDefault, url as CFURL) {
-            if let usedDates = MDItemCopyAttribute(mdItem, kMDItemUsedDates) as? [Date], !usedDates.isEmpty {
+            if let usedDates = MDItemCopyAttribute(mdItem, "kMDItemUsedDates" as CFString) as? [Date], !usedDates.isEmpty {
                 firstOpenDate = usedDates.min()
                 lastUsedDate = usedDates.max()
             }
@@ -1743,8 +1743,8 @@ public enum SmartCleanService {
                 let sizeNum = item.value(forAttribute: kMDItemFSSize as String) as? NSNumber
                 let lastUsed = item.value(forAttribute: kMDItemLastUsedDate as String) as? Date
                 let modDate = item.value(forAttribute: kMDItemFSContentChangeDate as String) as? Date
-                let usedDates = (item.value(forAttribute: kMDItemUsedDates as String) as? [Date]) ?? []
-                let isScreenCap = (item.value(forAttribute: kMDItemIsScreenCapture as String) as? NSNumber)?.boolValue ?? false
+                let usedDates = (item.value(forAttribute: "kMDItemUsedDates") as? [Date]) ?? []
+                let isScreenCap = (item.value(forAttribute: "kMDItemIsScreenCapture") as? NSNumber)?.boolValue ?? false
                 records.append(
                     SmartCleanSpotlightRecord(
                         url: URL(fileURLWithPath: path),

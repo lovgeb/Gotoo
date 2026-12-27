@@ -438,6 +438,8 @@ public final class PaneLoadStateOverlayView: NSView {
             switch error {
             case .permissionDenied, .volumeUnavailable:
                 return theme.warning
+            case .sshHostKeyMismatch(_, let info):
+                return info.isUnknownHostKey ? theme.warning : theme.danger
             case .notFound, .notADirectory, .readFailed:
                 return theme.danger
             }

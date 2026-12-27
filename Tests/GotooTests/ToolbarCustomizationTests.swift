@@ -32,7 +32,7 @@ struct ToolbarCustomizationTests {
 
         let forbiddenRawIDs: Set<String> = ["plugin", "terminal", "preview", "search", "find", "inspector"]
         for action in all {
-            #expect(action.rawValue.allSatisfy(\.isASCII))
+            #expect(action.rawValue.allSatisfy { $0.isASCII })
             #expect(!forbiddenRawIDs.contains(action.rawValue.lowercased()))
             #expect(!action.localizedTitle.isEmpty)
             #expect(!action.symbolName.isEmpty)

@@ -2446,13 +2446,13 @@ struct GotooTests {
         }
         let controller = MainWindowController()
         controller.bootstrap()
+        while state.tabs.count > 1, let lastID = state.tabs.last?.id {
+            state.closeTab(id: lastID, force: true)
+        }
         controller.setPaneLayout(.vertical)
         if let panes = state.activeTab?.panes, panes.count >= 2 {
             controller.navigatePane(panes[0].id, to: dir1)
             controller.navigatePane(panes[1].id, to: dir2)
-        }
-        while state.tabs.count > 1, let lastID = state.tabs.last?.id {
-            state.closeTab(id: lastID, force: true)
         }
 
         let saved = try #require(controller.saveCurrentWorkspace(name: "研发空间", iconName: "hammer.fill"))

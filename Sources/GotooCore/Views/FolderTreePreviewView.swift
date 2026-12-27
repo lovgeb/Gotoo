@@ -242,7 +242,8 @@ public final class FolderTreePreviewView: NSView {
         clearBreadcrumbViews()
         guard !activeBreadcrumbs.isEmpty else { return }
 
-        let availW = max(0, breadcrumbBar.bounds.width)
+        let fallbackW = cardView.bounds.width > 12 ? cardView.bounds.width - 12 : bounds.width - 12
+        let availW = max(0, breadcrumbBar.bounds.width > 12 ? breadcrumbBar.bounds.width : fallbackW)
         let barH = breadcrumbBar.bounds.height > 0 ? breadcrumbBar.bounds.height : 24
         guard availW > 12 else { return }
 

@@ -1277,7 +1277,6 @@ struct SmartCleanTests {
         }
     }
 
-
     private func setModificationDate(_ date: Date, for url: URL) throws {
         try FileManager.default.setAttributes([.modificationDate: date], ofItemAtPath: url.path)
     }
