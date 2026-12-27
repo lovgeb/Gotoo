@@ -1544,10 +1544,15 @@ public final class ConflictResolutionWindowController: GotooAccessibleWindowCont
 // MARK: - 3. 图像格式转换与缩放窗口
 
 @MainActor
-public final class ConvertImageWindowController: GotooAccessibleWindowController, NSWindowDelegate, GotooThemeable {
+public final class ConvertImageWindowController: GotooAccessibleWindowController, NSWindowDelegate, GotooThemeable, TextScaleResponsive {
 
     private let entries: [FileEntry]
     public var onFinished: ((Int, [String]) -> Void)?
+    public var announcementService: AccessibilityAnnouncementService = .shared {
+        didSet {
+            operationBar.announcementService = announcementService
+        }
+    }
 
     private let formCard = GotooCardView(frame: .zero)
     private let summaryLabel = NSTextField(labelWithString: "")
@@ -1570,6 +1575,7 @@ public final class ConvertImageWindowController: GotooAccessibleWindowController
     private var convertCancelToken: ToolOperationCancelToken?
     private var convertGeneration: UInt64 = 0
     private var isConverting = false
+    private var appliedExtraFooterHeight: CGFloat = 0
 
     public init(entries: [FileEntry]) {
         self.entries = entries.filter { $0.isImage && !$0.isRemote }
@@ -1616,6 +1622,59 @@ public final class ConvertImageWindowController: GotooAccessibleWindowController
         cancelBtn.needsDisplay = true
         convertBtn.needsDisplay = true
         operationBar.applyTheme()
+        applyTextScale()
+    }
+
+    public func applyTextScale() {
+        operationBar.applyTextScale()
+        progressText.font = DesignTokens.fontSmall(11.5)
+        guard let win = window, let content = win.contentView else { return }
+
+        let width = content.bounds.width
+        let footerBottom: CGFloat = 14
+        let footerTop: CGFloat = 8
+        let baseFooterHeight: CGFloat = 50
+        let barHeight = operationBar.preferredHeight()
+        let footerHeight = footerBottom + barHeight + footerTop
+        let extraFooter = max(0, footerHeight - baseFooterHeight)
+
+        if abs(extraFooter - appliedExtraFooterHeight) > 0.5 {
+            let delta = extraFooter - appliedExtraFooterHeight
+            let footerViews: Set<ObjectIdentifier> = [
+                ObjectIdentifier(footerDivider),
+                ObjectIdentifier(progressText),
+                ObjectIdentifier(operationBar),
+                ObjectIdentifier(cancelBtn),
+                ObjectIdentifier(convertBtn),
+            ]
+            for subview in content.subviews where !footerViews.contains(ObjectIdentifier(subview)) {
+                subview.frame.origin.y += delta
+            }
+            win.setContentSize(NSSize(width: width, height: 300 + extraFooter))
+            appliedExtraFooterHeight = extraFooter
+        }
+
+        footerDivider.frame = NSRect(x: 0, y: footerHeight, width: width, height: DesignTokens.strokeHairline)
+        let convertWidth = max(86, ceil(convertBtn.intrinsicContentSize.width))
+        let cancelWidth = max(80, ceil(cancelBtn.intrinsicContentSize.width))
+        convertBtn.frame = NSRect(x: width - 16 - convertWidth, y: footerBottom, width: convertWidth, height: barHeight)
+        cancelBtn.frame = NSRect(x: convertBtn.frame.minX - 8 - cancelWidth, y: footerBottom, width: cancelWidth, height: barHeight)
+        operationBar.frame = NSRect(
+            x: 16,
+            y: footerBottom,
+            width: max(120, convertBtn.frame.minX - 10 - 16),
+            height: barHeight
+        )
+        let progressHeight = DesignTokens.scaledDimension(16)
+        progressText.frame = NSRect(
+            x: 18,
+            y: footerBottom + floor((barHeight - progressHeight) / 2),
+            width: max(80, cancelBtn.frame.minX - 10 - 18),
+            height: progressHeight
+        )
+        operationBar.needsLayout = true
+        content.needsLayout = true
+        content.needsDisplay = true
     }
 
     private func buildUI() {
@@ -1722,6 +1781,9 @@ public final class ConvertImageWindowController: GotooAccessibleWindowController
         progressText.frame = NSRect(x: 18, y: 20, width: W - 210, height: 16)
         content.addSubview(progressText)
 
+        operationBar.announcementService = announcementService
+        operationBar.announcementChannel = .fileTools
+        operationBar.announcementElementProvider = { [weak self] in self?.window }
         operationBar.frame = NSRect(x: 16, y: 14, width: W - 128, height: 28)
         operationBar.onCancel = { [weak self] in
             self?.cancelActiveConversion()
@@ -1784,6 +1846,7 @@ public final class ConvertImageWindowController: GotooAccessibleWindowController
     }
 
     private func stopConversionTask() {
+        guard isConverting || convertTask != nil || operationBar.isRunning else { return }
         convertCancelToken?.cancel()
         convertCancelToken = nil
         convertTask?.cancel()
@@ -1860,14 +1923,39 @@ public final class ConvertImageWindowController: GotooAccessibleWindowController
             self.convertTask = nil
             self.convertCancelToken = nil
             self.isConverting = false
-            self.operationBar.stop(hide: true)
             self.cancelBtn.isHidden = false
             self.convertBtn.isEnabled = true
             self.progressText.isHidden = false
             if outcome.cancelled {
-                self.progressText.stringValue = "已取消（已完成 \(outcome.okCount) / \(total) 张）"
+                let cancelMsg = "已取消（已完成 \(outcome.okCount) / \(total) 张）"
+                self.progressText.stringValue = cancelMsg
+                self.operationBar.stop(hide: true, finalStatus: cancelMsg, priority: .medium)
                 return
             }
+            let doneMsg: String
+            let donePriority: NSAccessibilityPriorityLevel
+            if outcome.failures.isEmpty {
+                doneMsg = String(
+                    format: GotooL10n.text(
+                        "convertImage.status.completed",
+                        defaultValue: "Converted %d of %d images"
+                    ),
+                    outcome.okCount,
+                    total
+                )
+                donePriority = .medium
+            } else {
+                doneMsg = String(
+                    format: GotooL10n.text(
+                        "convertImage.status.completedWithFailures",
+                        defaultValue: "Converted %d images (%d failed)"
+                    ),
+                    outcome.okCount,
+                    outcome.failures.count
+                )
+                donePriority = .high
+            }
+            self.operationBar.stop(hide: true, finalStatus: doneMsg, priority: donePriority)
             self.onFinished?(outcome.okCount, outcome.failures)
             self.window?.close()
         }

@@ -4,9 +4,13 @@ import GotooAI
 // MARK: - 1. 哈希计算与对比窗口 (⌥⌘H)
 
 @MainActor
-public final class FileHashWindowController: GotooAccessibleWindowController, NSWindowDelegate, GotooThemeable {
+public final class FileHashWindowController: GotooAccessibleWindowController, NSWindowDelegate, GotooThemeable, TextScaleResponsive {
 
-    public var announcementService: AccessibilityAnnouncementService = .shared
+    public var announcementService: AccessibilityAnnouncementService = .shared {
+        didSet {
+            operationBar.announcementService = announcementService
+        }
+    }
     private let fileURL: URL
     private var result: FileHashResult?
 
@@ -26,6 +30,9 @@ public final class FileHashWindowController: GotooAccessibleWindowController, NS
     private let compareField = GotooCapsuleTextField(frame: .zero)
     private let matchBadge = GotooStatusBadge(frame: .zero)
     private let operationBar = ToolOperationBar(frame: .zero)
+    private let closeBtn = GotooPillButton(title: "关闭", style: .neutral)
+    private let copyAllBtn = GotooPillButton(title: "复制全部报告", symbol: "doc.on.doc", style: .accent)
+    private var appliedExtraFooterHeight: CGFloat = 0
     private var hashTask: Task<Void, Never>?
     private var hashCancelToken: ToolOperationCancelToken?
     private var hashGeneration: UInt64 = 0
@@ -71,7 +78,51 @@ public final class FileHashWindowController: GotooAccessibleWindowController, NS
         operationBar.applyTheme()
         resultCard.needsDisplay = true
         evaluateComparison(announce: false)
+        applyTextScale()
         window?.contentView?.subviews.forEach { $0.needsDisplay = true }
+    }
+
+    public func applyTextScale() {
+        operationBar.applyTextScale()
+        guard let win = window, let content = win.contentView else { return }
+
+        let width = content.bounds.width
+        let footerBottom: CGFloat = 14
+        let footerTop: CGFloat = 8
+        let baseFooterHeight: CGFloat = 50
+        let barHeight = operationBar.preferredHeight()
+        let footerHeight = footerBottom + barHeight + footerTop
+        let extraFooter = max(0, footerHeight - baseFooterHeight)
+
+        if abs(extraFooter - appliedExtraFooterHeight) > 0.5 {
+            let delta = extraFooter - appliedExtraFooterHeight
+            let footerViews: Set<ObjectIdentifier> = [
+                ObjectIdentifier(footerDivider),
+                ObjectIdentifier(operationBar),
+                ObjectIdentifier(closeBtn),
+                ObjectIdentifier(copyAllBtn),
+            ]
+            for subview in content.subviews where !footerViews.contains(ObjectIdentifier(subview)) {
+                subview.frame.origin.y += delta
+            }
+            win.setContentSize(NSSize(width: width, height: 422 + extraFooter))
+            appliedExtraFooterHeight = extraFooter
+        }
+
+        footerDivider.frame = NSRect(x: 0, y: footerHeight, width: width, height: DesignTokens.strokeHairline)
+        let copyAllWidth = max(114, ceil(copyAllBtn.intrinsicContentSize.width))
+        let closeWidth = max(72, ceil(closeBtn.intrinsicContentSize.width))
+        copyAllBtn.frame = NSRect(x: width - 16 - copyAllWidth, y: footerBottom, width: copyAllWidth, height: barHeight)
+        closeBtn.frame = NSRect(x: copyAllBtn.frame.minX - 8 - closeWidth, y: footerBottom, width: closeWidth, height: barHeight)
+        operationBar.frame = NSRect(
+            x: 16,
+            y: footerBottom,
+            width: max(120, closeBtn.frame.minX - 10 - 16),
+            height: barHeight
+        )
+        operationBar.needsLayout = true
+        content.needsLayout = true
+        content.needsDisplay = true
     }
 
     private func buildUI() {
@@ -164,19 +215,20 @@ public final class FileHashWindowController: GotooAccessibleWindowController, NS
         footerDivider.lineColor = theme.hairline.scalingAlpha(by: theme.isDark ? 1.05 : 0.75)
         content.addSubview(footerDivider)
 
+        operationBar.announcementService = announcementService
+        operationBar.announcementChannel = .fileTools
+        operationBar.announcementElementProvider = { [weak self] in self?.window }
         operationBar.frame = NSRect(x: 16, y: 14, width: W - 236, height: 28)
         operationBar.onCancel = { [weak self] in
             self?.cancelHashing()
         }
         content.addSubview(operationBar)
 
-        let closeBtn = GotooPillButton(title: "关闭", style: .neutral)
         closeBtn.target = self
         closeBtn.action = #selector(closeWin)
         closeBtn.frame = NSRect(x: W - 210, y: 14, width: 72, height: 28)
         content.addSubview(closeBtn)
 
-        let copyAllBtn = GotooPillButton(title: "复制全部报告", symbol: "doc.on.doc", style: .accent)
         copyAllBtn.target = self
         copyAllBtn.action = #selector(copyAllHashes)
         copyAllBtn.frame = NSRect(x: W - 130, y: 14, width: 114, height: 28)

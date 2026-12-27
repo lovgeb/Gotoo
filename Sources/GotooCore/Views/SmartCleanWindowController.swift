@@ -179,7 +179,11 @@ public final class SmartCleanWindowController: NSWindowController, GotooThemeabl
     public var onEmptyTrash: (() -> Void)?
     public var onCleanCompleted: ((SmartCleanCleanupResult) -> Void)?
     public var onRequestClose: (() -> Void)?
-    public var announcementService: AccessibilityAnnouncementService = .shared
+    public var announcementService: AccessibilityAnnouncementService = .shared {
+        didSet {
+            operationBar.announcementService = announcementService
+        }
+    }
 
     public let rootView = NSView(frame: .zero)
     private let undoService: UndoService?
@@ -218,6 +222,7 @@ public final class SmartCleanWindowController: NSWindowController, GotooThemeabl
     private let storageCard = NSView(frame: .zero)
     private let storageBar = SmartCleanStorageBarView(frame: .zero)
     private let operationBar = ToolOperationBar(frame: .zero, compact: false)
+    private var operationBarMinHeightConstraint: NSLayoutConstraint?
 
     private let table = NSTableView(frame: .zero)
     private lazy var scrollView = DualHostWindowChrome.makeBorderlessScrollView(documentView: table)
@@ -318,6 +323,9 @@ public final class SmartCleanWindowController: NSWindowController, GotooThemeabl
         storageCard.addSubview(storageBar)
 
         operationBar.translatesAutoresizingMaskIntoConstraints = false
+        operationBar.announcementService = announcementService
+        operationBar.announcementChannel = .smartClean
+        operationBar.announcementElementProvider = { [weak self] in self?.announcementElement }
         operationBar.onCancel = { [weak self] in
             self?.cancelActiveScan()
         }
@@ -387,6 +395,8 @@ public final class SmartCleanWindowController: NSWindowController, GotooThemeabl
         }
 
         let buttonH = max(DesignTokens.minPointerTarget, 28)
+        let operationBarMinH = operationBar.heightAnchor.constraint(greaterThanOrEqualToConstant: operationBar.preferredHeight())
+        operationBarMinHeightConstraint = operationBarMinH
         NSLayoutConstraint.activate([
             headerIcon.topAnchor.constraint(equalTo: rootView.topAnchor, constant: 14),
             headerIcon.leadingAnchor.constraint(equalTo: rootView.leadingAnchor, constant: 18),
@@ -418,7 +428,7 @@ public final class SmartCleanWindowController: NSWindowController, GotooThemeabl
             operationBar.topAnchor.constraint(equalTo: storageCard.bottomAnchor, constant: 8),
             operationBar.leadingAnchor.constraint(equalTo: rootView.leadingAnchor, constant: 18),
             operationBar.trailingAnchor.constraint(equalTo: rootView.trailingAnchor, constant: -18),
-            operationBar.heightAnchor.constraint(equalToConstant: buttonH),
+            operationBarMinH,
 
             listCard.topAnchor.constraint(equalTo: operationBar.bottomAnchor, constant: 8),
             listCard.leadingAnchor.constraint(equalTo: rootView.leadingAnchor, constant: 18),
@@ -497,6 +507,9 @@ public final class SmartCleanWindowController: NSWindowController, GotooThemeabl
         titleLabel.font = DesignTokens.fontTitle(14)
         volumeSummaryLabel.font = DesignTokens.fontMonoDigits(11)
         statusLabel.font = DesignTokens.fontMonoDigits(11)
+        operationBar.applyTextScale()
+        operationBarMinHeightConstraint?.constant = operationBar.preferredHeight()
+        rootView.needsLayout = true
         table.reloadData()
     }
 
@@ -542,12 +555,6 @@ public final class SmartCleanWindowController: NSWindowController, GotooThemeabl
         emptyStateBox.isHidden = true
         let scanningMsg = GotooL10n.text("smartClean.status.scanning", defaultValue: "Scanning storage…")
         operationBar.startIndeterminate(status: scanningMsg)
-        announcementService.announce(
-            scanningMsg,
-            priority: .low,
-            channel: .smartClean,
-            element: announcementElement
-        )
 
         scanTask = Task { @MainActor [weak self] in
             let result = await SmartCleanService.scan(
