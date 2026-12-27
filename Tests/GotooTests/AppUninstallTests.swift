@@ -1971,4 +1971,268 @@ struct AppUninstallTests {
         #expect(systemBackend.environment.userHomeDirectory == env.userHomeDirectory)
         #expect(systemBackend.environment.managedApplicationsDirectories == env.managedApplicationsDirectories)
     }
+
+    // MARK: - Batch Scan Caching & App-Only Trace Skipping
+
+    @Test("Multi-app scanPlans matches single-app scanPlan results and enumerates Library directories once")
+    func batchScanPlansMatchesSingleAppScanPlan() throws {
+        let root = try makeTempRoot()
+        defer { try? FileManager.default.removeItem(at: root) }
+
+        let (env, appsDir, homeDir, userLib, sysLib, _) = try makeEnvironment(root: root)
+        let userAppsDir = homeDir.appendingPathComponent("Applications", isDirectory: true)
+
+        let alphaURL = try createSyntheticApp(
+            in: appsDir,
+            fileName: "BatchAlpha.app",
+            bundleID: "com.example.batchalpha",
+            displayName: "BatchAlpha",
+            embeddedHelperBundleID: "com.example.batchalpha.helper"
+        )
+        let betaURL = try createSyntheticApp(
+            in: appsDir,
+            fileName: "BatchBeta.app",
+            bundleID: "com.example.batchbeta",
+            displayName: "BatchBeta"
+        )
+        let gammaURL = try createSyntheticApp(
+            in: userAppsDir,
+            fileName: "BatchGamma.app",
+            bundleID: "com.example.batchgamma",
+            displayName: "BatchGamma"
+        )
+
+        try writePayload(at: userLib.appendingPathComponent("Application Support/BatchAlpha/state.db"), bytes: 512)
+        try writePayload(at: userLib.appendingPathComponent("Caches/com.example.batchalpha/cache.bin"), bytes: 256)
+        try writePayload(at: userLib.appendingPathComponent("Preferences/com.example.batchalpha.plist"), bytes: 64)
+        try writePayload(at: userLib.appendingPathComponent("Preferences/ByHost/com.example.batchalpha.1234.plist"), bytes: 64)
+        try writePayload(at: userLib.appendingPathComponent("LaunchAgents/com.example.batchalpha.helper.plist"), bytes: 96)
+        try writePayload(at: sysLib.appendingPathComponent("Application Support/BatchAlpha/sys.dat"), bytes: 128)
+        try writePayload(at: sysLib.appendingPathComponent("PrivilegedHelperTools/com.example.batchalpha.helper"), bytes: 128)
+
+        try writePayload(at: userLib.appendingPathComponent("Containers/com.example.batchbeta/data.bin"), bytes: 320)
+        try writePayload(at: userLib.appendingPathComponent("Saved Application State/com.example.batchbeta.savedState/window.dat"), bytes: 128)
+        try writePayload(at: userLib.appendingPathComponent("HTTPStorages/com.example.batchbeta.binarycookies"), bytes: 96)
+        try writePayload(at: userLib.appendingPathComponent("WebKit/com.example.batchbeta/storage.db"), bytes: 192)
+
+        try writePayload(at: userLib.appendingPathComponent("Logs/BatchGamma/app.log"), bytes: 144)
+        try writePayload(at: userLib.appendingPathComponent("Cookies/com.example.batchgamma.binarycookies"), bytes: 48)
+        try writePayload(at: userLib.appendingPathComponent("SyncedPreferences/com.example.batchgamma.plist"), bytes: 64)
+        try writePayload(at: sysLib.appendingPathComponent("LaunchDaemons/com.example.batchgamma.daemon.plist"), bytes: 80)
+
+        let service = AppUninstallService(backend: MockAppUninstallBackend(), environment: env)
+        let appURLs = [alphaURL, betaURL, gammaURL]
+
+        let singlePlans = appURLs.map { service.scanPlan(for: $0) }
+        let (batchPlans, metrics) = service.scanPlansWithMetrics(for: appURLs)
+
+        #expect(batchPlans == singlePlans)
+        #expect(batchPlans[0].traces.count == 7)
+        #expect(batchPlans[1].traces.count == 4)
+        #expect(batchPlans[2].traces.count == 4)
+        #expect(metrics.directoryEnumerationCount == 21)
+        #expect(metrics.ownershipCatalogBuildCount == 1)
+        #expect(metrics.validationPolicyBuildCount == 1)
+    }
+
+    @Test("Batch scan of two apps sharing a Group Container reports each other while excluding self")
+    func batchScanSharedGroupContainerExcludesSelf() throws {
+        let root = try makeTempRoot()
+        defer { try? FileManager.default.removeItem(at: root) }
+
+        let (env, appsDir, homeDir, userLib, _, _) = try makeEnvironment(root: root)
+        let userAppsDir = homeDir.appendingPathComponent("Applications", isDirectory: true)
+
+        let alphaURL = try createSyntheticApp(
+            in: appsDir,
+            fileName: "SuiteAlpha.app",
+            bundleID: "com.example.sharedsuite",
+            displayName: "SuiteAlpha"
+        )
+        let betaURL = try createSyntheticApp(
+            in: userAppsDir,
+            fileName: "SuiteBeta.app",
+            bundleID: "com.example.sharedsuite",
+            displayName: "SuiteBeta"
+        )
+
+        let groupURL = userLib.appendingPathComponent("Group Containers/TEAMID.com.example.sharedsuite")
+        try writePayload(at: groupURL.appendingPathComponent("shared.sqlite"), bytes: 256)
+
+        let service = AppUninstallService(backend: MockAppUninstallBackend(), environment: env)
+        let plans = service.scanPlans(for: [alphaURL, betaURL])
+
+        #expect(plans.count == 2)
+        let alphaGroupTrace = try #require(plans[0].traces.first { $0.category == .groupContainers })
+        let betaGroupTrace = try #require(plans[1].traces.first { $0.category == .groupContainers })
+
+        #expect(alphaGroupTrace.isSharedWithOtherApps)
+        #expect(!alphaGroupTrace.isSelectedByDefault)
+        #expect(alphaGroupTrace.sharedAppNames == ["SuiteBeta"])
+
+        #expect(betaGroupTrace.isSharedWithOtherApps)
+        #expect(!betaGroupTrace.isSelectedByDefault)
+        #expect(betaGroupTrace.sharedAppNames == ["SuiteAlpha"])
+
+        #expect(plans == [service.scanPlan(for: alphaURL), service.scanPlan(for: betaURL)])
+    }
+
+    @Test("Batch scan skips Library directory cache and ownership catalog when all apps are protected")
+    func batchScanSkipsCachesWhenAllAppsProtected() throws {
+        let root = try makeTempRoot()
+        defer { try? FileManager.default.removeItem(at: root) }
+
+        let selfAppDir = root.appendingPathComponent("SelfContainer", isDirectory: true)
+        let selfAppURL = try createSyntheticApp(
+            in: selfAppDir,
+            fileName: "Gotoo.app",
+            bundleID: "com.gotoo.app",
+            displayName: "Gotoo"
+        )
+        let (env, _, _, userLib, _, _) = try makeEnvironment(
+            root: root,
+            selfBundleURL: selfAppURL,
+            selfBundleIdentifier: "com.gotoo.app"
+        )
+        try writePayload(at: userLib.appendingPathComponent("Caches/com.gotoo.app/cache.bin"), bytes: 128)
+
+        let sipURL = URL(fileURLWithPath: "/System/Applications/Calculator.app", isDirectory: true)
+        let service = AppUninstallService(backend: MockAppUninstallBackend(), environment: env)
+        let (plans, metrics) = service.scanPlansWithMetrics(for: [selfAppURL, sipURL])
+
+        #expect(plans.count == 2)
+        #expect(plans[0].app.protection == .runningSelf)
+        #expect(plans[1].app.protection == .systemIntegrityProtected)
+        #expect(plans.allSatisfy { $0.traces.isEmpty })
+        #expect(metrics.directoryEnumerationCount == 0)
+        #expect(metrics.ownershipCatalogBuildCount == 0)
+        #expect(metrics.validationPolicyBuildCount == 0)
+    }
+
+    @Test("scanPlans with includeTraces false returns empty traces and skips Library walks")
+    func scanPlansSkipsTracesWhenIncludeTracesIsFalse() throws {
+        let root = try makeTempRoot()
+        defer { try? FileManager.default.removeItem(at: root) }
+
+        let (env, appsDir, _, userLib, sysLib, _) = try makeEnvironment(root: root)
+        let appA = try createSyntheticApp(
+            in: appsDir,
+            fileName: "AppOnlyA.app",
+            bundleID: "com.example.apponlya",
+            displayName: "AppOnlyA"
+        )
+        let appB = try createSyntheticApp(
+            in: appsDir,
+            fileName: "AppOnlyB.app",
+            bundleID: "com.example.apponlyb",
+            displayName: "AppOnlyB"
+        )
+
+        try writePayload(at: userLib.appendingPathComponent("Application Support/AppOnlyA/data.bin"), bytes: 256)
+        try writePayload(at: userLib.appendingPathComponent("Caches/com.example.apponlyb/cache.bin"), bytes: 256)
+        try writePayload(at: sysLib.appendingPathComponent("Preferences/com.example.apponlya.plist"), bytes: 64)
+
+        let service = AppUninstallService(backend: MockAppUninstallBackend(), environment: env)
+        let (appOnlyPlans, appOnlyMetrics) = service.scanPlansWithMetrics(for: [appA, appB], includeTraces: false)
+        let fullPlans = service.scanPlans(for: [appA, appB], includeTraces: true)
+
+        #expect(appOnlyPlans.count == 2)
+        #expect(appOnlyPlans.allSatisfy { $0.traces.isEmpty })
+        #expect(appOnlyMetrics.directoryEnumerationCount == 0)
+        #expect(appOnlyMetrics.validationPolicyBuildCount == 0)
+        #expect(appOnlyPlans.map(\.app) == fullPlans.map(\.app))
+        #expect(!fullPlans[0].traces.isEmpty)
+        #expect(!fullPlans[1].traces.isEmpty)
+    }
+
+    @Test("Precomputed validation policy preserves leaf symlink allowance and symlinked parent escape blocking")
+    func validationPolicyPreservesSymlinkEdgeCases() throws {
+        let root = try makeTempRoot()
+        defer { try? FileManager.default.removeItem(at: root) }
+
+        let (env, appsDir, _, userLib, _, _) = try makeEnvironment(root: root)
+        let appURL = try createSyntheticApp(
+            in: appsDir,
+            fileName: "SymlinkCheck.app",
+            bundleID: "com.example.symlinkcheck",
+            displayName: "SymlinkCheck"
+        )
+
+        let externalDir = root.appendingPathComponent("ExternalTarget", isDirectory: true)
+        try FileManager.default.createDirectory(at: externalDir, withIntermediateDirectories: true)
+        let cachesDir = userLib.appendingPathComponent("Caches", isDirectory: true)
+        try FileManager.default.createDirectory(at: cachesDir, withIntermediateDirectories: true)
+
+        // Leaf symlink directly inside ~/Library/Caches must remain removable
+        let leafSymlink = cachesDir.appendingPathComponent("com.example.symlinkcheck")
+        try FileManager.default.createSymbolicLink(at: leafSymlink, withDestinationURL: externalDir)
+        #expect(AppUninstallService.validateSafeRemovalTarget(leafSymlink, isPrimaryApp: false, environment: env))
+
+        let service = AppUninstallService(backend: MockAppUninstallBackend(), environment: env)
+        let plans = service.scanPlans(for: [appURL])
+        #expect(plans.count == 1)
+        #expect(plans[0].traces.contains { $0.url.lastPathComponent == "com.example.symlinkcheck" && $0.category == .caches })
+
+        // Symlinked parent directory escaping outside Library must remain blocked
+        let escapedParent = cachesDir.appendingPathComponent("EscapedParent", isDirectory: true)
+        try FileManager.default.createSymbolicLink(at: escapedParent, withDestinationURL: externalDir)
+        let escapedChild = escapedParent.appendingPathComponent("com.example.symlinkcheck.plist")
+        #expect(!AppUninstallService.validateSafeRemovalTarget(escapedChild, isPrimaryApp: false, environment: env))
+    }
+
+    @Test("Multi-app synthetic fixture benchmark verifies batch scan reuses shared directory and ownership state")
+    func multiAppBatchScanBenchmark() throws {
+        let root = try makeTempRoot()
+        defer { try? FileManager.default.removeItem(at: root) }
+
+        let (env, appsDir, homeDir, userLib, sysLib, _) = try makeEnvironment(root: root)
+        let userAppsDir = homeDir.appendingPathComponent("Applications", isDirectory: true)
+        let appCount = 12
+        var appURLs: [URL] = []
+
+        for index in 0..<appCount {
+            let targetDir = index.isMultiple(of: 2) ? appsDir : userAppsDir
+            let bundleID = "com.example.benchapp\(index)"
+            let name = "BenchApp\(index)"
+            let appURL = try createSyntheticApp(
+                in: targetDir,
+                fileName: "\(name).app",
+                bundleID: bundleID,
+                displayName: name
+            )
+            appURLs.append(appURL)
+
+            try writePayload(at: userLib.appendingPathComponent("Application Support/\(name)/state.db"), bytes: 64)
+            try writePayload(at: userLib.appendingPathComponent("Caches/\(bundleID)/cache.bin"), bytes: 64)
+            try writePayload(at: userLib.appendingPathComponent("Preferences/\(bundleID).plist"), bytes: 64)
+            try writePayload(at: sysLib.appendingPathComponent("Preferences/\(bundleID).plist"), bytes: 64)
+        }
+
+        let service = AppUninstallService(backend: MockAppUninstallBackend(), environment: env)
+        let clock = ContinuousClock()
+
+        var singlePlans: [AppUninstallPlan] = []
+        let singleDuration = clock.measure {
+            singlePlans = appURLs.map { service.scanPlan(for: $0) }
+        }
+
+        var batchPlans: [AppUninstallPlan] = []
+        var batchMetrics = AppUninstallService.BatchScanMetrics(
+            directoryEnumerationCount: 0,
+            ownershipCatalogBuildCount: 0,
+            validationPolicyBuildCount: 0
+        )
+        let batchDuration = clock.measure {
+            let result = service.scanPlansWithMetrics(for: appURLs)
+            batchPlans = result.plans
+            batchMetrics = result.metrics
+        }
+
+        #expect(batchPlans == singlePlans)
+        #expect(batchDuration >= .zero)
+        #expect(singleDuration >= .zero)
+        #expect(batchMetrics.directoryEnumerationCount == 21)
+        #expect(batchMetrics.ownershipCatalogBuildCount == 1)
+        #expect(batchMetrics.validationPolicyBuildCount == 1)
+    }
 }
