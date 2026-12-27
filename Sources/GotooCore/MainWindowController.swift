@@ -19832,13 +19832,14 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
         accompanyingNonAppEntries: [FileEntry],
         mode: AppUninstallMode,
         targetPaneID: UUID?,
-        onRemovablePlans: @escaping @MainActor (
-            MainWindowController,
-            [AppUninstallPlan],
-            [AppUninstallPlan],
-            UUID?,
-            StatusAction
-        ) async -> Void
+        onRemovablePlans:
+            @escaping @MainActor (
+                MainWindowController,
+                [AppUninstallPlan],
+                [AppUninstallPlan],
+                UUID?,
+                StatusAction
+            ) async -> Void
     ) -> Task<Void, Never> {
         let resolvedPaneID = targetPaneID ?? state.activePane?.id
         let service = appUninstallService
