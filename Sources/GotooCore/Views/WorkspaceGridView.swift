@@ -395,6 +395,7 @@ public final class PaneView: GotooFocusableView {
     public var onOpenSmartClean: (() -> Void)?
     public var onAboutMacRefreshRequested: ((UUID) -> Void)?
     public var onAboutMacCopiedText: ((String) -> Void)?
+    public var onHomeCustomizationChanged: ((UUID, HomeCustomizationSettings) -> Void)?
     public var onEmptyStateAction: ((UUID, PaneEmptyAction) -> Void)?
     public var onBeginPaneDrag: ((UUID, NSPoint, NSPoint) -> Void)?
     public var onUpdatePaneDrag: ((NSPoint) -> Void)?
@@ -759,6 +760,10 @@ public final class PaneView: GotooFocusableView {
         }
         browserView.onAboutMacCopiedText = { [weak self] text in
             self?.onAboutMacCopiedText?(text)
+        }
+        browserView.onHomeCustomizationChanged = { [weak self] settings in
+            guard let self else { return }
+            self.onHomeCustomizationChanged?(self.paneID, settings)
         }
 
         watcher.onChange = { [weak self] in
@@ -3494,6 +3499,9 @@ public final class WorkspaceGridView: NSView, NSSplitViewDelegate {
         pv.onOpenSmartClean = { [weak self] in self?.paneActionProxy?.onOpenSmartClean?() }
         pv.onAboutMacRefreshRequested = { [weak self] pid in self?.paneActionProxy?.onAboutMacRefreshRequested?(pid) }
         pv.onAboutMacCopiedText = { [weak self] text in self?.paneActionProxy?.onAboutMacCopiedText?(text) }
+        pv.onHomeCustomizationChanged = { [weak self] pid, settings in
+            self?.paneActionProxy?.onHomeCustomizationChanged?(pid, settings)
+        }
         pv.onEmptyStateAction = { [weak self] pid, action in self?.paneActionProxy?.onEmptyStateAction?(pid, action) }
         pv.onBeginPaneDrag = { [weak self] pid, winPt, screenPt in
             self?.paneActionProxy?.onBeginPaneDrag?(pid, winPt, screenPt)
@@ -3606,6 +3614,7 @@ public final class PaneViewActionProxy {
     public var onOpenSmartClean: (() -> Void)?
     public var onAboutMacRefreshRequested: ((UUID) -> Void)?
     public var onAboutMacCopiedText: ((String) -> Void)?
+    public var onHomeCustomizationChanged: ((UUID, HomeCustomizationSettings) -> Void)?
     public var onEmptyStateAction: ((UUID, PaneEmptyAction) -> Void)?
     public var onBeginPaneDrag: ((UUID, NSPoint, NSPoint) -> Void)?
     public var onUpdatePaneDrag: ((NSPoint) -> Void)?

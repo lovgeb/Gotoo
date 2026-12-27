@@ -182,10 +182,15 @@ struct HomeStartViewTests {
     }
 
     @MainActor
-    @Test("HomeStartView filter chip click hands off SearchQuery syntax")
+    @Test("HomeStartView filter chip click triggers inline search and View All Results hands off SearchQuery syntax")
     func homeStartViewFilterChipSearchHandoff() {
         let view = HomeStartView(frame: NSRect(x: 0, y: 0, width: 680, height: 600))
+        var inlineQueries: [String] = []
         var capturedQueries: [String] = []
+        view.inlineSearchHandlerForTesting = { query, _, completion in
+            inlineQueries.append(query)
+            completion([])
+        }
         view.onPerformSearch = { query in
             capturedQueries.append(query)
         }
@@ -195,6 +200,12 @@ struct HomeStartViewTests {
             return
         }
         firstChip.performClick(nil)
+        #expect(inlineQueries == ["kind:image"])
+        #expect(view.isInlineSearchActive == true)
+        #expect(view.searchFieldForTesting.stringValue == "kind:image")
+        #expect(capturedQueries.isEmpty)
+
+        view.viewAllResultsButtonForTesting.performClick(nil)
         #expect(capturedQueries == ["kind:image"])
     }
 
@@ -222,5 +233,301 @@ struct HomeStartViewTests {
         #expect(browser.isShowingHomeStartView == false)
         #expect(browser.homeStartView.isHidden == true)
         #expect(browser.listView.isHidden == false)
+    }
+
+    @Test("UserSettings persists Home widget visibility, pinnedFolderPath, and HomeBackgroundConfig with backward-compatible defaults")
+    func userSettingsHomeCustomizationCodableAndBackwardCompatibility() throws {
+        let minimal = try JSONDecoder().decode(UserSettings.self, from: Data("{}".utf8))
+        #expect(minimal.openHomeOnNewWindow == false)
+        #expect(minimal.openHomeOnNewTab == false)
+        #expect(minimal.homeShowSmartRecents == true)
+        #expect(minimal.homeShowDownloadsInbox == true)
+        #expect(minimal.homeShowDiskSpace == true)
+        #expect(minimal.homeShowPinnedFolder == true)
+        #expect(minimal.homePinnedFolderPath.isEmpty)
+        #expect(minimal.homeBackground.mode == .none)
+        #expect(minimal.homeBackground.preset == .aurora)
+
+        var custom = UserSettings()
+        custom.homeCustomization = HomeCustomizationSettings(
+            showSmartRecents: false,
+            showDownloadsInbox: true,
+            showDiskSpace: false,
+            showPinnedFolder: true,
+            pinnedFolderPath: "/tmp/projects",
+            background: HomeBackgroundConfig(
+                mode: .customImage,
+                preset: .duskHorizon,
+                customImagePath: "/tmp/wallpaper.png",
+                blurRadius: 99,
+                tintOpacity: 5.0
+            )
+        )
+        let encoded = try JSONEncoder().encode(custom)
+        let decoded = try JSONDecoder().decode(UserSettings.self, from: encoded)
+        #expect(decoded.homeShowSmartRecents == false)
+        #expect(decoded.homeShowDownloadsInbox == true)
+        #expect(decoded.homeShowDiskSpace == false)
+        #expect(decoded.homeShowPinnedFolder == true)
+        #expect(decoded.homePinnedFolderPath == "/tmp/projects")
+        #expect(decoded.homeBackground.mode == .customImage)
+        #expect(decoded.homeBackground.preset == .duskHorizon)
+        #expect(decoded.homeBackground.customImagePath == "/tmp/wallpaper.png")
+        #expect(decoded.homeBackground.blurRadius == 24)
+        #expect(decoded.homeBackground.tintOpacity == 0.65)
+    }
+
+    @MainActor
+    @Test("HomeStartView and HomeCustomizePopoverController toggle widgets, reflow cleanly at 320pt and 980pt, and reset defaults")
+    func homeStartViewWidgetVisibilityReflowAndPopover() {
+        let view = HomeStartView(frame: NSRect(x: 0, y: 0, width: 980, height: 700))
+        var persistedChanges: [HomeCustomizationSettings] = []
+        view.onCustomizationChanged = { persistedChanges.append($0) }
+
+        view.customizeButtonForTesting.performClick(nil)
+        guard let controller = view.customizePopoverPresenterForTesting.activeController else {
+            Issue.record("Expected HomeCustomizePopoverController to be created")
+            return
+        }
+
+        // Toggle Disk Space and Smart Recents off via popover switches
+        _ = controller.diskSwitchForTesting.accessibilityPerformPress()
+        _ = controller.recentsSwitchForTesting.accessibilityPerformPress()
+        #expect(view.customization.showDiskSpace == false)
+        #expect(view.customization.showSmartRecents == false)
+        #expect(persistedChanges.count == 2)
+
+        for width: CGFloat in [320, 980] {
+            view.frame = NSRect(x: 0, y: 0, width: width, height: 700)
+            view.layoutSubtreeIfNeeded()
+
+            #expect(view.diskCardForTesting.isHidden == true)
+            #expect(view.recentsCardForTesting.isHidden == true)
+            #expect(view.downloadsCardForTesting.isHidden == false)
+            #expect(view.pinnedFolderCardForTesting.isHidden == false)
+
+            let visibleCards = view.cardsForTesting
+            #expect(visibleCards.count == 3)
+            for idx in 0..<visibleCards.count {
+                let card = visibleCards[idx]
+                #expect(card.frame.width > 0)
+                #expect(card.frame.height > 0)
+                #expect(card.frame.minX >= 0)
+                #expect(card.frame.maxX <= width + 0.5)
+                for otherIdx in (idx + 1)..<visibleCards.count {
+                    #expect(!card.frame.intersects(visibleCards[otherIdx].frame))
+                }
+            }
+        }
+
+        // Reset restores all widgets and None background
+        controller.resetButtonForTesting.performClick(nil)
+        #expect(view.customization == .defaults)
+        view.layoutSubtreeIfNeeded()
+        #expect(view.diskCardForTesting.isHidden == false)
+        #expect(view.recentsCardForTesting.isHidden == false)
+    }
+
+    @MainActor
+    @Test("HomeStartDataService loads Pinned Folder off main thread and handles missing folders cleanly")
+    func homeStartDataServicePinnedFolderLoadingAndFallback() async throws {
+        let tempDir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("gotoo-pinned-test-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: tempDir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: tempDir) }
+
+        let subDir = tempDir.appendingPathComponent("DesignSpecs", isDirectory: true)
+        try FileManager.default.createDirectory(at: subDir, withIntermediateDirectories: true)
+        let docFile = tempDir.appendingPathComponent("roadmap.md")
+        try Data("# Roadmap".utf8).write(to: docFile)
+        let ignoredTemp = tempDir.appendingPathComponent("archive.crdownload")
+        try Data("partial".utf8).write(to: ignoredTemp)
+
+        let snapshot = await HomeStartDataService.loadLocalModules(
+            recentLocationPaths: [],
+            downloadsDirectory: tempDir,
+            pinnedFolderPath: tempDir.path,
+            maxPinnedItems: 8
+        )
+        #expect(snapshot.pinnedFolderStatus == .ready)
+        #expect(snapshot.pinnedFolderURL?.standardizedFileURL == tempDir.standardizedFileURL)
+        #expect(snapshot.pinnedFolderItems.count == 2)
+        #expect(snapshot.pinnedFolderItems.first?.name == "DesignSpecs")
+        let hasIgnored = snapshot.pinnedFolderItems.contains { $0.name == "archive.crdownload" }
+        #expect(hasIgnored == false)
+
+        let view = HomeStartView(frame: NSRect(x: 0, y: 0, width: 720, height: 640))
+        view.applySnapshot(snapshot)
+        view.layoutSubtreeIfNeeded()
+        #expect(view.pinnedRowsForTesting.count == 2)
+        #expect(view.pinnedOpenFolderButtonForTesting.isHidden == false)
+
+        let missingPath = tempDir.appendingPathComponent("does-not-exist").path
+        let missingResult = await HomeStartDataService.loadPinnedFolder(path: missingPath)
+        #expect(missingResult.status == .missing)
+        #expect(missingResult.items.isEmpty)
+
+        let missingSnapshot = HomeStartSnapshot(
+            pinnedFolderURL: missingResult.url,
+            pinnedFolderItems: missingResult.items,
+            pinnedFolderStatus: missingResult.status
+        )
+        view.applySnapshot(missingSnapshot)
+        view.layoutSubtreeIfNeeded()
+        #expect(view.pinnedRowsForTesting.isEmpty)
+        #expect(view.pinnedChooseFolderButtonForTesting.isHidden == false)
+    }
+
+    @MainActor
+    @Test("HomeStartView live inline search bounds results, preserves Home visibility, supports keyboard navigation, and hands off full search")
+    func homeStartViewLiveInlineSearchKeyboardAndHandoff() {
+        let browser = FileBrowserView(frame: NSRect(x: 0, y: 0, width: 800, height: 640))
+        let homePane = PaneState(currentURL: HomeLocationURL.startURL)
+        browser.update(pane: homePane)
+        let view = browser.homeStartView
+
+        let sampleEntries: [FileEntry] = (0..<20).map { idx in
+            FileEntry(
+                url: URL(fileURLWithPath: "/tmp/report-\(idx).pdf"),
+                name: "report-\(idx).pdf",
+                isDirectory: false,
+                fileSize: Int64(1024 * (idx + 1)),
+                modificationDate: Date()
+            )
+        }
+
+        var receivedLimit: Int?
+        var openedEntries: [FileEntry] = []
+        var quickLookEntries: [FileEntry] = []
+        var fullSearchQueries: [String] = []
+
+        view.inlineSearchHandlerForTesting = { _, limit, completion in
+            receivedLimit = limit
+            completion(sampleEntries)
+        }
+        view.onOpenEntry = { openedEntries.append($0) }
+        view.onQuickLookEntry = { quickLookEntries.append($0) }
+        view.onPerformSearch = { fullSearchQueries.append($0) }
+
+        view.searchFieldForTesting.stringValue = "report"
+        view.searchFieldForTesting.onTextChanged?("report")
+        view.layoutSubtreeIfNeeded()
+
+        #expect(receivedLimit == HomeStartView.maxInlineSearchResults)
+        #expect(view.isInlineSearchActive == true)
+        #expect(view.inlineSearchResults.count == HomeStartView.maxInlineSearchResults)
+        #expect(view.inlineSearchRowsForTesting.count == HomeStartView.maxInlineSearchResults)
+        #expect(browser.isShowingHomeStartView == true)
+        #expect(view.recentsCardForTesting.isHidden == true)
+
+        // Up/Down selection
+        #expect(view.selectedInlineResultIndex == 0)
+        #expect(view.searchFieldForTesting.onCommandSelector?(#selector(NSResponder.moveDown(_:))) == true)
+        #expect(view.selectedInlineResultIndex == 1)
+        #expect(view.searchFieldForTesting.onCommandSelector?(#selector(NSResponder.moveUp(_:))) == true)
+        #expect(view.selectedInlineResultIndex == 0)
+
+        // Quick Look selected entry
+        #expect(view.quickLookSelectedInlineResult() == true)
+        #expect(quickLookEntries.map(\.name) == ["report-0.pdf"])
+
+        // Return opens selected entry without leaving Home
+        #expect(view.searchFieldForTesting.onCommandSelector?(#selector(NSResponder.insertNewline(_:))) == true)
+        #expect(openedEntries.map(\.name) == ["report-0.pdf"])
+        #expect(fullSearchQueries.isEmpty)
+
+        // View All Results hands off to full search
+        view.viewAllResultsButtonForTesting.performClick(nil)
+        #expect(fullSearchQueries == ["report"])
+
+        // Escape clears inline search and restores Home cards
+        #expect(view.searchFieldForTesting.onCommandSelector?(#selector(NSResponder.cancelOperation(_:))) == true)
+        view.layoutSubtreeIfNeeded()
+        #expect(view.isInlineSearchActive == false)
+        #expect(view.searchFieldForTesting.stringValue.isEmpty)
+        #expect(view.recentsCardForTesting.isHidden == false)
+    }
+
+    @MainActor
+    @Test("HomeStartView background presets and custom images pass WCAG text contrast, preserve 0.5pt hairline borders, and fall back when missing")
+    func homeStartViewBackgroundThemesContrastAndCustomImageFallback() throws {
+        let view = HomeStartView(frame: NSRect(x: 0, y: 0, width: 840, height: 640))
+        let themes: [ResolvedTheme] = [
+            ResolvedTheme.resolve(preset: .nordic, isDark: false, increasedContrast: false),
+            ResolvedTheme.resolve(preset: .nordic, isDark: true, increasedContrast: false),
+            ResolvedTheme.resolve(preset: .nordic, isDark: false, increasedContrast: true),
+            ResolvedTheme.resolve(preset: .nordic, isDark: true, increasedContrast: true),
+        ]
+
+        // Verify all 6 procedural gradient presets across Light, Dark, and Increased Contrast modes
+        for preset in HomeBackgroundPreset.allCases {
+            var settings = HomeCustomizationSettings.defaults
+            settings.background = HomeBackgroundConfig(mode: .gradient, preset: preset)
+            view.applyCustomization(settings)
+
+            for theme in themes {
+                view.applyTheme(theme)
+                let style = view.surfaceStyle
+                #expect(style.usesFrostedCards == true)
+                let expectedBorder = theme.isIncreasedContrast ? DesignTokens.strokeRegular : DesignTokens.strokeHairline
+                #expect(style.cardBorderWidth == expectedBorder)
+                for card in view.cardsForTesting {
+                    #expect(card.borderWidth == expectedBorder)
+                }
+                #expect(style.inkPrimary.wcagContrastRatio(over: style.cardEffectiveSurfaceColor) >= 4.5)
+                #expect(style.inkSecondary.wcagContrastRatio(over: style.cardEffectiveSurfaceColor) >= 4.5)
+                #expect(style.inkTertiary.wcagContrastRatio(over: style.cardEffectiveSurfaceColor) >= 4.5)
+            }
+        }
+
+        // Verify custom image loading, contrast safety, and graceful fallback when deleted
+        let tempDir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("gotoo-bg-test-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: tempDir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: tempDir) }
+
+        let imageURL = tempDir.appendingPathComponent("wallpaper.png")
+        let rep = try #require(
+            NSBitmapImageRep(
+                bitmapDataPlanes: nil,
+                pixelsWide: 32,
+                pixelsHigh: 32,
+                bitsPerSample: 8,
+                samplesPerPixel: 4,
+                hasAlpha: true,
+                isPlanar: false,
+                colorSpaceName: .calibratedRGB,
+                bytesPerRow: 0,
+                bitsPerPixel: 0
+            )
+        )
+        NSGraphicsContext.saveGraphicsState()
+        NSGraphicsContext.current = NSGraphicsContext(bitmapImageRep: rep)
+        NSColor(srgbRed: 0.12, green: 0.18, blue: 0.28, alpha: 1.0).setFill()
+        NSRect(x: 0, y: 0, width: 32, height: 32).fill()
+        NSGraphicsContext.restoreGraphicsState()
+        let pngData = try #require(rep.representation(using: .png, properties: [:]))
+        try pngData.write(to: imageURL)
+
+        var customSettings = HomeCustomizationSettings.defaults
+        customSettings.background = HomeBackgroundConfig(
+            mode: .customImage,
+            customImagePath: imageURL.path,
+            blurRadius: 6,
+            tintOpacity: 0.25
+        )
+        view.applyCustomization(customSettings)
+        view.reloadCustomBackgroundSynchronouslyForTesting()
+        #expect(view.isCustomBackgroundLoadedForTesting == true)
+        #expect(view.surfaceStyle.usesFrostedCards == true)
+        #expect(
+            view.surfaceStyle.inkPrimary.wcagContrastRatio(over: view.surfaceStyle.cardEffectiveSurfaceColor) >= 4.5
+        )
+
+        // Delete image and verify graceful fallback to None
+        try FileManager.default.removeItem(at: imageURL)
+        view.reloadCustomBackgroundSynchronouslyForTesting()
+        #expect(view.isCustomBackgroundLoadedForTesting == false)
+        #expect(view.surfaceStyle.usesFrostedCards == false)
     }
 }

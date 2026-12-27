@@ -2,9 +2,12 @@ import AppKit
 import Foundation
 
 /// Pure AppKit Home start view hosted inside `FileBrowserView` for the virtual `gotoo-home://start` location.
-/// Renders four responsive modules: Quick Launch Search & Filter Chips, Smart Recents, Downloads Inbox, and Disk Space.
+/// Renders customizable responsive modules (Quick Launch & Live Inline Search, Smart Recents, Downloads Inbox,
+/// Pinned Folder, and Disk Space) with optional procedural/custom backgrounds and automatic WCAG text contrast.
 @MainActor
 public final class HomeStartView: NSView {
+
+    public static let maxInlineSearchResults: Int = 15
 
     public struct FilterChipSpec: Equatable, Sendable {
         public let title: String
@@ -24,19 +27,52 @@ public final class HomeStartView: NSView {
     public var onStashEntry: ((FileEntry) -> Void)?
     public var onTrashEntry: ((FileEntry) -> Void)?
     public var onPerformSearch: ((String) -> Void)?
+    public var onCustomizationChanged: ((HomeCustomizationSettings) -> Void)?
     public var onFocused: (() -> Void)?
     public var onKeyViewLoopNeedsRebuild: (() -> Void)?
 
     public private(set) var snapshot = HomeStartSnapshot()
+    public private(set) var customization = HomeCustomizationSettings()
     public private(set) var typographyTier: TypographyTier = .standard
+    public private(set) var isInlineSearchActive: Bool = false
+    public private(set) var isInlineSearchLoading: Bool = false
+    public private(set) var inlineSearchResults: [FileEntry] = []
+    public private(set) var selectedInlineResultIndex: Int?
+    public private(set) var surfaceStyle: HomeSurfaceStyle = HomeBackgroundRenderer.resolveSurfaceStyle(
+        baseTheme: AppState.shared.resolvedTheme,
+        config: HomeBackgroundConfig(),
+        customImageLoaded: false,
+        customAverageRGB: nil
+    )
 
+    private let backdropView = HomeBackdropView(frame: .zero)
     private let scrollView = GotooScrollView(frame: .zero)
     private let documentView = FlippedView(frame: .zero)
 
     private let searchCard = HomeCardView(frame: .zero)
     private let recentsCard = HomeCardView(frame: .zero)
     private let downloadsCard = HomeCardView(frame: .zero)
+    private let pinnedFolderCard = HomeCardView(frame: .zero)
     private let diskCard = HomeCardView(frame: .zero)
+
+    private let customizeButton = GotooPillButton(
+        title: "",
+        symbol: "slider.horizontal.3",
+        style: .neutral
+    )
+    private let customizePopoverPresenter = HomeCustomizePopoverPresenter()
+
+    private let inlineSearchService = SearchService()
+    private let inlineSearchDebouncer = SearchQueryDebouncer()
+    private var inlineSearchGeneration: Int = 0
+    private var activeInlineQuery: String = ""
+    internal var inlineSearchHandlerForTesting: ((String, Int, @escaping @MainActor ([FileEntry]) -> Void) -> Void)?
+
+    private var customBackgroundLoadTask: Task<Void, Never>?
+    private var pinnedFolderLoadTask: Task<Void, Never>?
+    private var loadedCustomBackgroundImage: CGImage?
+    private var loadedCustomBackgroundAverageRGB: HomeBackgroundRGB?
+    private var loadedCustomBackgroundCacheKey: String = ""
 
     private let heroIcon = GotooCenteredSymbolView(
         symbol: "sparkles.rectangle.stack",
@@ -48,6 +84,17 @@ public final class HomeStartView: NSView {
     private let searchField = GotooCapsuleSearchField(frame: .zero)
     private var filterChipButtons: [GotooPillButton] = []
     private var filterChipSpecs: [FilterChipSpec] = []
+
+    private let inlineSearchDivider = BackgroundView(frame: .zero)
+    private let inlineSearchStatusLabel = NSTextField.gotooOpticallyCenteredLabel("")
+    private let viewAllResultsButton = GotooPillButton(
+        title: "",
+        symbol: "arrow.up.right.square",
+        style: .neutral
+    )
+    private let inlineSearchEmptyLabel = NSTextField.gotooOpticallyCenteredLabel("")
+    private let inlineSearchHintLabel = NSTextField.gotooOpticallyCenteredLabel("")
+    private var inlineSearchRows: [HomeActionRowView] = []
 
     private let recentsIcon = GotooCenteredSymbolView(symbol: "clock.arrow.circlepath", pointSize: 13, weight: .medium)
     private let recentsTitleLabel = NSTextField.gotooOpticallyCenteredLabel("")
@@ -67,6 +114,21 @@ public final class HomeStartView: NSView {
     private let downloadsEmptyLabel = NSTextField.gotooOpticallyCenteredLabel("")
     private var downloadRows: [HomeDownloadRowView] = []
 
+    private let pinnedIcon = GotooCenteredSymbolView(symbol: "pin", pointSize: 13, weight: .medium)
+    private let pinnedTitleLabel = NSTextField.gotooOpticallyCenteredLabel("", lineBreakMode: .byTruncatingMiddle)
+    private let pinnedOpenFolderButton = GotooPillButton(
+        title: "",
+        symbol: "folder",
+        style: .ghost
+    )
+    private let pinnedChooseFolderButton = GotooPillButton(
+        title: "",
+        symbol: "folder.badge.plus",
+        style: .neutral
+    )
+    private let pinnedEmptyLabel = NSTextField.gotooOpticallyCenteredLabel("", lineBreakMode: .byWordWrapping)
+    private var pinnedRows: [HomeActionRowView] = []
+
     private let diskIcon = GotooCenteredSymbolView(symbol: "internaldrive", pointSize: 13, weight: .medium)
     private let diskTitleLabel = NSTextField.gotooOpticallyCenteredLabel("")
     private let diskEmptyLabel = NSTextField.gotooOpticallyCenteredLabel("")
@@ -76,8 +138,33 @@ public final class HomeStartView: NSView {
     private var isTwoColumnLayout = false
 
     internal var cardsForTesting: [HomeCardView] {
-        [searchCard, recentsCard, downloadsCard, diskCard]
+        var visible: [HomeCardView] = [searchCard]
+        if !isInlineSearchActive {
+            if customization.showSmartRecents { visible.append(recentsCard) }
+            if customization.showDownloadsInbox { visible.append(downloadsCard) }
+            if customization.showPinnedFolder { visible.append(pinnedFolderCard) }
+            if customization.showDiskSpace { visible.append(diskCard) }
+        }
+        return visible
     }
+
+    internal var allCardsForTesting: [HomeCardView] {
+        [searchCard, recentsCard, downloadsCard, pinnedFolderCard, diskCard]
+    }
+
+    internal var searchCardForTesting: HomeCardView { searchCard }
+    internal var recentsCardForTesting: HomeCardView { recentsCard }
+    internal var downloadsCardForTesting: HomeCardView { downloadsCard }
+    internal var pinnedFolderCardForTesting: HomeCardView { pinnedFolderCard }
+    internal var diskCardForTesting: HomeCardView { diskCard }
+    internal var customizeButtonForTesting: GotooPillButton { customizeButton }
+    internal var customizePopoverPresenterForTesting: HomeCustomizePopoverPresenter { customizePopoverPresenter }
+    internal var viewAllResultsButtonForTesting: GotooPillButton { viewAllResultsButton }
+    internal var inlineSearchRowsForTesting: [HomeActionRowView] { inlineSearchRows }
+    internal var pinnedRowsForTesting: [HomeActionRowView] { pinnedRows }
+    internal var pinnedChooseFolderButtonForTesting: GotooPillButton { pinnedChooseFolderButton }
+    internal var pinnedOpenFolderButtonForTesting: GotooPillButton { pinnedOpenFolderButton }
+    internal var isCustomBackgroundLoadedForTesting: Bool { loadedCustomBackgroundImage != nil }
 
     internal var searchFieldForTesting: GotooCapsuleSearchField {
         searchField
@@ -120,6 +207,8 @@ public final class HomeStartView: NSView {
         wantsLayer = true
         clipsToBounds = true
 
+        addSubview(backdropView)
+
         scrollView.hasVerticalScroller = true
         scrollView.hasHorizontalScroller = false
         scrollView.autohidesScrollers = true
@@ -128,14 +217,33 @@ public final class HomeStartView: NSView {
         scrollView.documentView = documentView
         addSubview(scrollView)
 
-        for card in [searchCard, recentsCard, downloadsCard, diskCard] {
+        for card in [searchCard, recentsCard, downloadsCard, pinnedFolderCard, diskCard] {
             card.cornerRadius = DesignTokens.radiusCard
             documentView.addSubview(card)
+        }
+
+        customizeButton.title = GotooL10n.text("home.customize.button", defaultValue: "Customize")
+        customizeButton.toolTip = GotooL10n.text(
+            "home.customize.buttonTooltip",
+            defaultValue: "Customize Home widgets and background"
+        )
+        customizeButton.cornerRadius = DesignTokens.radiusPill
+        customizeButton.horizontalPadding = 12
+        customizeButton.verticalPadding = 4
+        customizeButton.symbolPointSize = 11
+        customizeButton.target = self
+        customizeButton.action = #selector(customizeButtonClicked)
+        customizeButton.setAccessibilityLabel(customizeButton.title)
+        addSubview(customizeButton)
+
+        inlineSearchDebouncer.onFire = { [weak self] query, _ in
+            self?.executeDebouncedInlineSearch(rawQuery: query)
         }
 
         setupSearchCard()
         setupRecentsCard()
         setupDownloadsCard()
+        setupPinnedFolderCard()
         setupDiskCard()
 
         applyTheme()
@@ -157,13 +265,42 @@ public final class HomeStartView: NSView {
         searchField.textField.setAccessibilityLabel(
             GotooL10n.text("home.search.a11y", defaultValue: "Quick Launch Search")
         )
+        searchField.onTextChanged = { [weak self] text in
+            guard let self else { return }
+            self.onFocused?()
+            self.inlineSearchDebouncer.schedule(query: text, scope: .spotlight)
+        }
         searchField.onCommandSelector = { [weak self] selector in
             guard let self else { return false }
+            if selector == #selector(NSResponder.moveDown(_:)) {
+                return self.moveInlineSearchSelection(delta: 1)
+            }
+            if selector == #selector(NSResponder.moveUp(_:)) {
+                return self.moveInlineSearchSelection(delta: -1)
+            }
+            if selector == #selector(NSResponder.cancelOperation(_:)) {
+                if self.isInlineSearchActive || !self.searchField.stringValue.isEmpty {
+                    self.clearInlineSearch(clearFieldText: true)
+                    return true
+                }
+                return false
+            }
             if selector == #selector(NSResponder.insertNewline(_:)) {
                 let query = self.searchField.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
                 guard !query.isEmpty else { return true }
                 self.onFocused?()
-                self.onPerformSearch?(query)
+                if NSApp.currentEvent?.modifierFlags.contains(.command) == true {
+                    self.handOffToFullSearch()
+                    return true
+                }
+                if self.isInlineSearchActive,
+                    let idx = self.selectedInlineResultIndex ?? (self.inlineSearchResults.isEmpty ? nil : 0),
+                    let entry = self.inlineSearchResults[safe: idx]
+                {
+                    self.openInlineSearchEntry(entry)
+                    return true
+                }
+                self.handOffToFullSearch()
                 return true
             }
             return false
@@ -225,6 +362,38 @@ public final class HomeStartView: NSView {
             searchCard.addSubview(chip)
             filterChipButtons.append(chip)
         }
+
+        viewAllResultsButton.title = GotooL10n.text("home.search.viewAll", defaultValue: "View All Results")
+        viewAllResultsButton.toolTip = GotooL10n.text(
+            "home.search.viewAllTooltip",
+            defaultValue: "Open full search results (⌘↵)"
+        )
+        viewAllResultsButton.horizontalPadding = 9
+        viewAllResultsButton.verticalPadding = 3
+        viewAllResultsButton.symbolPointSize = 10.5
+        viewAllResultsButton.target = self
+        viewAllResultsButton.action = #selector(viewAllResultsClicked)
+        viewAllResultsButton.setAccessibilityLabel(viewAllResultsButton.title)
+
+        inlineSearchEmptyLabel.stringValue = GotooL10n.text(
+            "home.search.inlineEmpty",
+            defaultValue: "No matching files found."
+        )
+        inlineSearchHintLabel.stringValue = GotooL10n.text(
+            "home.search.inlineHint",
+            defaultValue: "↑↓ Navigate · ↵ Open · Space Quick Look · ⌘↵ View All · Esc Clear"
+        )
+
+        for subview: NSView in [
+            inlineSearchDivider,
+            inlineSearchStatusLabel,
+            viewAllResultsButton,
+            inlineSearchEmptyLabel,
+            inlineSearchHintLabel,
+        ] {
+            subview.isHidden = true
+            searchCard.addSubview(subview)
+        }
     }
 
     private func setupRecentsCard() {
@@ -270,6 +439,45 @@ public final class HomeStartView: NSView {
         downloadsCard.addSubview(downloadsEmptyLabel)
     }
 
+    private func setupPinnedFolderCard() {
+        pinnedTitleLabel.stringValue = GotooL10n.text("home.section.pinnedFolder", defaultValue: "Pinned Folder")
+        pinnedOpenFolderButton.title = GotooL10n.text("home.pinnedFolder.open", defaultValue: "Open")
+        pinnedOpenFolderButton.toolTip = GotooL10n.text(
+            "home.pinnedFolder.openTooltip",
+            defaultValue: "Open pinned folder"
+        )
+        pinnedOpenFolderButton.horizontalPadding = 8
+        pinnedOpenFolderButton.verticalPadding = 2
+        pinnedOpenFolderButton.symbolPointSize = 10.5
+        pinnedOpenFolderButton.target = self
+        pinnedOpenFolderButton.action = #selector(openPinnedFolderClicked)
+        pinnedOpenFolderButton.setAccessibilityLabel(pinnedOpenFolderButton.title)
+
+        pinnedChooseFolderButton.title = GotooL10n.text("home.pinnedFolder.chooseFolder", defaultValue: "Choose Folder…")
+        pinnedChooseFolderButton.toolTip = GotooL10n.text(
+            "home.pinnedFolder.chooseTooltip",
+            defaultValue: "Choose a local folder to pin on Home"
+        )
+        pinnedChooseFolderButton.horizontalPadding = 9
+        pinnedChooseFolderButton.verticalPadding = 3
+        pinnedChooseFolderButton.symbolPointSize = 10.5
+        pinnedChooseFolderButton.target = self
+        pinnedChooseFolderButton.action = #selector(choosePinnedFolderClicked)
+        pinnedChooseFolderButton.setAccessibilityLabel(pinnedChooseFolderButton.title)
+
+        pinnedEmptyLabel.stringValue = GotooL10n.text(
+            "home.pinnedFolder.emptyUnconfigured",
+            defaultValue: "Pin a local folder for one-click access to its top files."
+        )
+        pinnedIcon.setAccessibilityLabel(pinnedTitleLabel.stringValue)
+
+        pinnedFolderCard.addSubview(pinnedIcon)
+        pinnedFolderCard.addSubview(pinnedTitleLabel)
+        pinnedFolderCard.addSubview(pinnedOpenFolderButton)
+        pinnedFolderCard.addSubview(pinnedChooseFolderButton)
+        pinnedFolderCard.addSubview(pinnedEmptyLabel)
+    }
+
     private func setupDiskCard() {
         diskTitleLabel.stringValue = GotooL10n.text("home.section.diskSpace", defaultValue: "Disk Space")
         diskEmptyLabel.stringValue = GotooL10n.text(
@@ -299,6 +507,121 @@ public final class HomeStartView: NSView {
         onKeyViewLoopNeedsRebuild?()
     }
 
+    public func applyCustomization(_ newCustomization: HomeCustomizationSettings) {
+        let previousBackground = customization.background
+        let previousPinnedPath = customization.pinnedFolderPath
+        customization = newCustomization
+        customizePopoverPresenter.activeController?.updateCustomization(newCustomization)
+
+        if previousBackground != newCustomization.background {
+            syncCustomBackgroundIfNeeded()
+        }
+        if previousPinnedPath != newCustomization.pinnedFolderPath {
+            reloadPinnedFolderAsync(path: newCustomization.pinnedFolderPath)
+        }
+
+        applyTheme(activeThemeOverride)
+        needsLayout = true
+        onKeyViewLoopNeedsRebuild?()
+    }
+
+    public func reloadPinnedFolderAsync(path: String) {
+        pinnedFolderLoadTask?.cancel()
+        let trimmed = path.trimmingCharacters(in: .whitespacesAndNewlines)
+        if trimmed.isEmpty {
+            snapshot.pinnedFolderURL = nil
+            snapshot.pinnedFolderItems = []
+            snapshot.pinnedFolderStatus = .unconfigured
+            rebuildPinnedFolderRows()
+            applyTheme(activeThemeOverride)
+            needsLayout = true
+            onKeyViewLoopNeedsRebuild?()
+            return
+        }
+        pinnedFolderLoadTask = Task { @MainActor [weak self] in
+            let result = await HomeStartDataService.loadPinnedFolder(path: trimmed)
+            guard !Task.isCancelled, let self else { return }
+            self.snapshot.pinnedFolderURL = result.url
+            self.snapshot.pinnedFolderItems = result.items
+            self.snapshot.pinnedFolderStatus = result.status
+            self.rebuildPinnedFolderRows()
+            self.applyTheme(self.activeThemeOverride)
+            self.needsLayout = true
+            self.onKeyViewLoopNeedsRebuild?()
+        }
+    }
+
+    /// Synchronously reloads custom image background (used for immediate deterministic testing and fallback verification).
+    internal func reloadCustomBackgroundSynchronouslyForTesting() {
+        customBackgroundLoadTask?.cancel()
+        let bg = customization.background
+        guard bg.mode == .customImage, !bg.customImagePath.isEmpty else {
+            loadedCustomBackgroundImage = nil
+            loadedCustomBackgroundAverageRGB = nil
+            loadedCustomBackgroundCacheKey = ""
+            backdropView.customImage = nil
+            backdropView.config = bg
+            applyTheme(activeThemeOverride)
+            return
+        }
+        let cacheKey = "\(bg.customImagePath)|\(Int(bg.blurRadius.rounded()))"
+        if let result = HomeBackgroundRenderer.loadCustomImageSync(path: bg.customImagePath, blurRadius: bg.blurRadius) {
+            loadedCustomBackgroundImage = result.cgImage
+            loadedCustomBackgroundAverageRGB = result.averageRGB
+            loadedCustomBackgroundCacheKey = cacheKey
+            backdropView.customImage = result.cgImage
+            backdropView.customImageIsDark = HomeBackgroundRenderer.relativeLuminance(of: result.averageRGB) < 0.45
+        } else {
+            loadedCustomBackgroundImage = nil
+            loadedCustomBackgroundAverageRGB = nil
+            loadedCustomBackgroundCacheKey = ""
+            backdropView.customImage = nil
+        }
+        backdropView.config = bg
+        applyTheme(activeThemeOverride)
+    }
+
+    private func syncCustomBackgroundIfNeeded() {
+        customBackgroundLoadTask?.cancel()
+        let bg = customization.background
+        backdropView.config = bg
+        guard bg.mode == .customImage, !bg.customImagePath.isEmpty else {
+            loadedCustomBackgroundImage = nil
+            loadedCustomBackgroundAverageRGB = nil
+            loadedCustomBackgroundCacheKey = ""
+            backdropView.customImage = nil
+            return
+        }
+        let cacheKey = "\(bg.customImagePath)|\(Int(bg.blurRadius.rounded()))"
+        if cacheKey == loadedCustomBackgroundCacheKey, loadedCustomBackgroundImage != nil {
+            return
+        }
+        let path = bg.customImagePath
+        let blur = bg.blurRadius
+        customBackgroundLoadTask = Task { @MainActor [weak self] in
+            let loaded = await HomeBackgroundRenderer.loadCustomImage(path: path, blurRadius: blur)
+            guard !Task.isCancelled, let self else { return }
+            guard self.customization.background.mode == .customImage,
+                self.customization.background.customImagePath == path
+            else { return }
+            if let loaded {
+                self.loadedCustomBackgroundImage = loaded.cgImage
+                self.loadedCustomBackgroundAverageRGB = loaded.averageRGB
+                self.loadedCustomBackgroundCacheKey = cacheKey
+                self.backdropView.customImage = loaded.cgImage
+                self.backdropView.customImageIsDark = HomeBackgroundRenderer.relativeLuminance(of: loaded.averageRGB) < 0.45
+            } else {
+                // Graceful fallback to None when custom image moved, was deleted, or failed to decode.
+                self.loadedCustomBackgroundImage = nil
+                self.loadedCustomBackgroundAverageRGB = nil
+                self.loadedCustomBackgroundCacheKey = ""
+                self.backdropView.customImage = nil
+            }
+            self.backdropView.config = self.customization.background
+            self.applyTheme(self.activeThemeOverride)
+        }
+    }
+
     public func setTypographyTier(_ tier: TypographyTier) {
         guard typographyTier != tier else { return }
         typographyTier = tier
@@ -315,67 +638,103 @@ public final class HomeStartView: NSView {
         activeThemeOverride = overrideTheme
         let theme = overrideTheme ?? AppState.shared.resolvedTheme
         let scale = DesignTokens.typography(for: typographyTier)
-        let cardBorderWidth = theme.isIncreasedContrast ? DesignTokens.strokeRegular : DesignTokens.strokeHairline
-        let cardBorderColor = theme.isIncreasedContrast ? theme.strokeStrong : theme.hairline
+        let style = HomeBackgroundRenderer.resolveSurfaceStyle(
+            baseTheme: theme,
+            config: customization.background,
+            customImageLoaded: loadedCustomBackgroundImage != nil,
+            customAverageRGB: loadedCustomBackgroundAverageRGB
+        )
+        surfaceStyle = style
 
         layer?.backgroundColor = theme.canvasBackground.cgColor
+        backdropView.config = customization.background
 
-        for card in [searchCard, recentsCard, downloadsCard, diskCard] {
-            card.backgroundColor = theme.surfaceBackground
-            card.borderColor = cardBorderColor
-            card.borderWidth = cardBorderWidth
+        for card in [searchCard, recentsCard, downloadsCard, pinnedFolderCard, diskCard] {
+            card.usesFrostedMaterial = style.usesFrostedCards
+            card.visualEffectMaterial = style.visualEffectMaterial
+            card.visualEffectAppearance = NSAppearance(named: style.visualEffectAppearanceName)
+            card.backgroundColor = style.cardTintColor
+            card.borderColor = style.cardBorderColor
+            card.borderWidth = style.cardBorderWidth
         }
 
-        heroIcon.tintColor = theme.accent
+        customizeButton.applyTheme()
+        customizePopoverPresenter.activeController?.applyTheme(theme)
+
+        heroIcon.tintColor = style.accent
         heroTitleLabel.font = DesignTokens.fontTitle(16)
-        heroTitleLabel.textColor = theme.inkPrimary
+        heroTitleLabel.textColor = style.inkPrimary
         heroSubtitleLabel.font = scale.controlFont
-        heroSubtitleLabel.textColor = theme.inkSecondary
+        heroSubtitleLabel.textColor = style.inkSecondary
         searchField.applyTheme()
         for chip in filterChipButtons {
             chip.applyTheme()
         }
 
-        recentsIcon.tintColor = theme.accent
-        recentsTitleLabel.font = DesignTokens.fontMedium(13)
-        recentsTitleLabel.textColor = theme.inkPrimary
-        recentFoldersHeaderLabel.font = DesignTokens.fontSection(10.5)
-        recentFoldersHeaderLabel.textColor = theme.inkTertiary
-        recentFilesHeaderLabel.font = DesignTokens.fontSection(10.5)
-        recentFilesHeaderLabel.textColor = theme.inkTertiary
-        recentsEmptyLabel.font = scale.controlFont
-        recentsEmptyLabel.textColor = theme.inkTertiary
+        inlineSearchDivider.backgroundColor = style.cardBorderColor
+        inlineSearchStatusLabel.font = DesignTokens.fontSection(10.5)
+        inlineSearchStatusLabel.textColor = style.inkSecondary
+        viewAllResultsButton.applyTheme()
+        inlineSearchEmptyLabel.font = scale.controlFont
+        inlineSearchEmptyLabel.textColor = style.inkTertiary
+        inlineSearchHintLabel.font = DesignTokens.fontSmall(10.5)
+        inlineSearchHintLabel.textColor = style.inkTertiary
+        for row in inlineSearchRows {
+            row.applyTheme(theme, surfaceStyle: style)
+        }
 
-        downloadsIcon.tintColor = theme.accent
+        recentsIcon.tintColor = style.accent
+        recentsTitleLabel.font = DesignTokens.fontMedium(13)
+        recentsTitleLabel.textColor = style.inkPrimary
+        recentFoldersHeaderLabel.font = DesignTokens.fontSection(10.5)
+        recentFoldersHeaderLabel.textColor = style.inkTertiary
+        recentFilesHeaderLabel.font = DesignTokens.fontSection(10.5)
+        recentFilesHeaderLabel.textColor = style.inkTertiary
+        recentsEmptyLabel.font = scale.controlFont
+        recentsEmptyLabel.textColor = style.inkTertiary
+
+        downloadsIcon.tintColor = style.accent
         downloadsTitleLabel.font = DesignTokens.fontMedium(13)
-        downloadsTitleLabel.textColor = theme.inkPrimary
+        downloadsTitleLabel.textColor = style.inkPrimary
         downloadsOpenFolderButton.applyTheme()
         downloadsEmptyLabel.font = scale.controlFont
-        downloadsEmptyLabel.textColor = theme.inkTertiary
+        downloadsEmptyLabel.textColor = style.inkTertiary
 
-        diskIcon.tintColor = theme.accent
+        pinnedIcon.tintColor = style.accent
+        pinnedTitleLabel.font = DesignTokens.fontMedium(13)
+        pinnedTitleLabel.textColor = style.inkPrimary
+        pinnedOpenFolderButton.applyTheme()
+        pinnedChooseFolderButton.applyTheme()
+        pinnedEmptyLabel.font = scale.controlFont
+        pinnedEmptyLabel.textColor = style.inkTertiary
+
+        diskIcon.tintColor = style.accent
         diskTitleLabel.font = DesignTokens.fontMedium(13)
-        diskTitleLabel.textColor = theme.inkPrimary
+        diskTitleLabel.textColor = style.inkPrimary
         diskEmptyLabel.font = scale.controlFont
-        diskEmptyLabel.textColor = theme.inkTertiary
+        diskEmptyLabel.textColor = style.inkTertiary
 
         for row in recentFolderRows {
-            row.applyTheme(theme)
+            row.applyTheme(theme, surfaceStyle: style)
         }
         for row in recentFileRows {
-            row.applyTheme(theme)
+            row.applyTheme(theme, surfaceStyle: style)
         }
         for row in downloadRows {
-            row.applyTheme(theme)
+            row.applyTheme(theme, surfaceStyle: style)
+        }
+        for row in pinnedRows {
+            row.applyTheme(theme, surfaceStyle: style)
         }
         for row in volumeRows {
-            row.applyTheme(theme)
+            row.applyTheme(theme, surfaceStyle: style)
         }
     }
 
     private func rebuildDynamicRows() {
         rebuildRecentsRows()
         rebuildDownloadsRows()
+        rebuildPinnedFolderRows()
         rebuildVolumeRows()
     }
 
@@ -464,6 +823,111 @@ public final class HomeStartView: NSView {
         }
     }
 
+    private func rebuildPinnedFolderRows() {
+        for row in pinnedRows {
+            row.removeFromSuperview()
+        }
+        pinnedRows.removeAll()
+
+        if let pinnedURL = snapshot.pinnedFolderURL {
+            let folderName = pinnedURL.lastPathComponent.isEmpty ? pinnedURL.path : pinnedURL.lastPathComponent
+            pinnedTitleLabel.stringValue = folderName
+            pinnedTitleLabel.toolTip = pinnedURL.path
+        } else {
+            pinnedTitleLabel.stringValue = GotooL10n.text("home.section.pinnedFolder", defaultValue: "Pinned Folder")
+            pinnedTitleLabel.toolTip = nil
+        }
+
+        switch snapshot.pinnedFolderStatus {
+        case .unconfigured:
+            pinnedEmptyLabel.stringValue = GotooL10n.text(
+                "home.pinnedFolder.emptyUnconfigured",
+                defaultValue: "Pin a local folder for one-click access to its top files."
+            )
+        case .missing:
+            pinnedEmptyLabel.stringValue = GotooL10n.text(
+                "home.pinnedFolder.emptyMissing",
+                defaultValue: "Pinned folder is missing or moved. Choose another folder."
+            )
+        case .unreadable:
+            pinnedEmptyLabel.stringValue = GotooL10n.text(
+                "home.pinnedFolder.emptyUnreadable",
+                defaultValue: "Unable to read the pinned folder."
+            )
+        case .ready:
+            pinnedEmptyLabel.stringValue = GotooL10n.text(
+                "home.pinnedFolder.emptyFolder",
+                defaultValue: "This folder is empty."
+            )
+        }
+
+        for entry in snapshot.pinnedFolderItems {
+            let icon = entry.isDirectory ? nil : NSWorkspace.shared.icon(forFile: entry.url.path)
+            let symbol = entry.isDirectory ? "folder" : nil
+            let subtitle = entry.isDirectory ? "" : entry.formattedSize
+            let row = HomeActionRowView(
+                title: entry.name,
+                subtitle: subtitle,
+                symbol: symbol,
+                iconImage: icon,
+                tooltip: entry.url.path
+            )
+            row.onClick = { [weak self] in
+                self?.onFocused?()
+                if entry.isDirectory {
+                    self?.onNavigateURL?(entry.url)
+                } else {
+                    self?.onOpenEntry?(entry)
+                }
+            }
+            pinnedFolderCard.addSubview(row)
+            pinnedRows.append(row)
+        }
+    }
+
+    private func rebuildInlineSearchRows() {
+        for row in inlineSearchRows {
+            row.removeFromSuperview()
+        }
+        inlineSearchRows.removeAll()
+
+        let homePath = FileManager.default.homeDirectoryForCurrentUser.standardizedFileURL.path
+        for (idx, entry) in inlineSearchResults.enumerated() {
+            let parentPath = entry.url.deletingLastPathComponent().standardizedFileURL.path
+            let subtitle: String
+            if parentPath == homePath {
+                subtitle = "~"
+            } else if parentPath.hasPrefix(homePath + "/") {
+                subtitle = "~" + String(parentPath.dropFirst(homePath.count))
+            } else {
+                subtitle = parentPath
+            }
+            let icon = entry.isDirectory ? nil : NSWorkspace.shared.icon(forFile: entry.url.path)
+            let symbol = entry.isDirectory ? "folder" : nil
+            let row = HomeActionRowView(
+                title: entry.name,
+                subtitle: subtitle,
+                symbol: symbol,
+                iconImage: icon,
+                tooltip: entry.url.path
+            )
+            row.isSelected = (selectedInlineResultIndex == idx)
+            row.onClick = { [weak self] in
+                self?.selectedInlineResultIndex = idx
+                self?.syncInlineSelectionVisuals()
+                self?.openInlineSearchEntry(entry)
+            }
+            row.onQuickLook = { [weak self] in
+                self?.selectedInlineResultIndex = idx
+                self?.syncInlineSelectionVisuals()
+                self?.onFocused?()
+                self?.onQuickLookEntry?(entry)
+            }
+            searchCard.addSubview(row)
+            inlineSearchRows.append(row)
+        }
+    }
+
     private func rebuildVolumeRows() {
         for row in volumeRows {
             row.removeFromSuperview()
@@ -483,11 +947,22 @@ public final class HomeStartView: NSView {
 
     public override func layout() {
         super.layout()
+        backdropView.frame = bounds
         scrollView.frame = bounds
+
+        let customizeH = max(28, DesignTokens.minPointerTargetSize)
+        let customizeW = min(max(96, ceil(customizeButton.intrinsicContentSize.width)), max(96, bounds.width - 24))
+        customizeButton.frame = NSRect(
+            x: max(12, bounds.width - customizeW - 16),
+            y: 14,
+            width: customizeW,
+            height: customizeH
+        )
 
         let viewportWidth = max(1, scrollView.contentSize.width > 0 ? scrollView.contentSize.width : bounds.width)
         let outerInsetX: CGFloat = viewportWidth < 420 ? 12 : 20
         let outerInsetY: CGFloat = 16
+        let bottomClearance: CGFloat = outerInsetY + customizeH + 16
         let cardGap: CGFloat = 12
         let availableWidth = max(0, viewportWidth - outerInsetX * 2)
         let contentWidth = min(availableWidth, 980)
@@ -497,39 +972,79 @@ public final class HomeStartView: NSView {
 
         var cursorY = outerInsetY
 
+        searchCard.isHidden = false
         let searchHeight = layoutSearchCard(width: contentWidth)
         searchCard.frame = NSRect(x: originX, y: cursorY, width: contentWidth, height: searchHeight)
         cursorY += searchHeight + cardGap
 
-        if isTwoColumnLayout {
-            let columnWidth = floor((contentWidth - cardGap) / 2)
-            let rightColumnWidth = contentWidth - columnWidth - cardGap
-            let recentsHeight = layoutRecentsCard(width: columnWidth)
-            let downloadsHeight = layoutDownloadsCard(width: rightColumnWidth)
-            let pairedHeight = max(recentsHeight, downloadsHeight)
-            recentsCard.frame = NSRect(x: originX, y: cursorY, width: columnWidth, height: pairedHeight)
-            downloadsCard.frame = NSRect(
-                x: originX + columnWidth + cardGap,
-                y: cursorY,
-                width: rightColumnWidth,
-                height: pairedHeight
-            )
-            cursorY += pairedHeight + cardGap
+        let allModuleCards: [HomeCardView] = [recentsCard, downloadsCard, pinnedFolderCard, diskCard]
+        if isInlineSearchActive {
+            for card in allModuleCards {
+                card.isHidden = true
+                card.frame = .zero
+            }
         } else {
-            let recentsHeight = layoutRecentsCard(width: contentWidth)
-            recentsCard.frame = NSRect(x: originX, y: cursorY, width: contentWidth, height: recentsHeight)
-            cursorY += recentsHeight + cardGap
+            var visibleModules: [(card: HomeCardView, layoutHeight: (CGFloat) -> CGFloat)] = []
+            if customization.showSmartRecents {
+                visibleModules.append((recentsCard, { self.layoutRecentsCard(width: $0) }))
+            }
+            if customization.showDownloadsInbox {
+                visibleModules.append((downloadsCard, { self.layoutDownloadsCard(width: $0) }))
+            }
+            if customization.showPinnedFolder {
+                visibleModules.append((pinnedFolderCard, { self.layoutPinnedFolderCard(width: $0) }))
+            }
+            if customization.showDiskSpace {
+                visibleModules.append((diskCard, { self.layoutDiskCard(width: $0) }))
+            }
 
-            let downloadsHeight = layoutDownloadsCard(width: contentWidth)
-            downloadsCard.frame = NSRect(x: originX, y: cursorY, width: contentWidth, height: downloadsHeight)
-            cursorY += downloadsHeight + cardGap
+            let visibleSet = Set(visibleModules.map { ObjectIdentifier($0.card) })
+            for card in allModuleCards {
+                let isVisible = visibleSet.contains(ObjectIdentifier(card))
+                card.isHidden = !isVisible
+                if !isVisible {
+                    card.frame = .zero
+                }
+            }
+
+            if isTwoColumnLayout {
+                let columnWidth = floor((contentWidth - cardGap) / 2)
+                let rightColumnWidth = contentWidth - columnWidth - cardGap
+                var index = 0
+                while index < visibleModules.count {
+                    if index + 1 < visibleModules.count {
+                        let left = visibleModules[index]
+                        let right = visibleModules[index + 1]
+                        let leftH = left.layoutHeight(columnWidth)
+                        let rightH = right.layoutHeight(rightColumnWidth)
+                        let pairedH = max(leftH, rightH)
+                        left.card.frame = NSRect(x: originX, y: cursorY, width: columnWidth, height: pairedH)
+                        right.card.frame = NSRect(
+                            x: originX + columnWidth + cardGap,
+                            y: cursorY,
+                            width: rightColumnWidth,
+                            height: pairedH
+                        )
+                        cursorY += pairedH + cardGap
+                        index += 2
+                    } else {
+                        let single = visibleModules[index]
+                        let singleH = single.layoutHeight(contentWidth)
+                        single.card.frame = NSRect(x: originX, y: cursorY, width: contentWidth, height: singleH)
+                        cursorY += singleH + cardGap
+                        index += 1
+                    }
+                }
+            } else {
+                for module in visibleModules {
+                    let moduleH = module.layoutHeight(contentWidth)
+                    module.card.frame = NSRect(x: originX, y: cursorY, width: contentWidth, height: moduleH)
+                    cursorY += moduleH + cardGap
+                }
+            }
         }
 
-        let diskHeight = layoutDiskCard(width: contentWidth)
-        diskCard.frame = NSRect(x: originX, y: cursorY, width: contentWidth, height: diskHeight)
-        cursorY += diskHeight + outerInsetY
-
-        let docHeight = max(bounds.height, cursorY)
+        let docHeight = max(bounds.height, cursorY + bottomClearance)
         documentView.frame = NSRect(x: 0, y: 0, width: viewportWidth, height: docHeight)
     }
 
@@ -571,6 +1086,49 @@ public final class HomeStartView: NSView {
 
         if !filterChipButtons.isEmpty {
             y = chipY + chipH
+        }
+
+        let showInline = isInlineSearchActive
+        inlineSearchDivider.isHidden = !showInline
+        inlineSearchStatusLabel.isHidden = !showInline
+        viewAllResultsButton.isHidden = !showInline
+        inlineSearchHintLabel.isHidden = !showInline
+
+        if showInline {
+            y += 12
+            inlineSearchDivider.frame = NSRect(x: pad, y: y, width: innerW, height: DesignTokens.strokeHairline)
+            y += 10
+
+            let barH: CGFloat = DesignTokens.minPointerTargetSize
+            let viewAllW = min(max(112, ceil(viewAllResultsButton.intrinsicContentSize.width)), max(112, floor(innerW * 0.55)))
+            viewAllResultsButton.frame = NSRect(x: pad + innerW - viewAllW, y: y, width: viewAllW, height: barH)
+            let statusW = max(0, viewAllResultsButton.frame.minX - pad - 8)
+            inlineSearchStatusLabel.frame = NSRect(x: pad, y: y, width: statusW, height: barH)
+            y += barH + 8
+
+            let showEmpty = !isInlineSearchLoading && inlineSearchRows.isEmpty
+            inlineSearchEmptyLabel.isHidden = !showEmpty
+            if showEmpty {
+                inlineSearchEmptyLabel.frame = NSRect(x: pad, y: y, width: innerW, height: 22)
+                y += 26
+            } else {
+                let rowH: CGFloat = 30
+                for row in inlineSearchRows {
+                    row.isHidden = false
+                    row.frame = NSRect(x: pad, y: y, width: innerW, height: rowH)
+                    y += rowH + 4
+                }
+            }
+
+            y += 4
+            inlineSearchHintLabel.frame = NSRect(x: pad, y: y, width: innerW, height: 16)
+            y += 16
+        } else {
+            inlineSearchEmptyLabel.isHidden = true
+            for row in inlineSearchRows {
+                row.isHidden = true
+                row.frame = .zero
+            }
         }
 
         return y + pad
@@ -656,6 +1214,53 @@ public final class HomeStartView: NSView {
         return y + pad
     }
 
+    private func layoutPinnedFolderCard(width: CGFloat) -> CGFloat {
+        let pad: CGFloat = width < 360 ? 12 : 14
+        let innerW = max(0, width - pad * 2)
+        var y = pad
+
+        let headerH: CGFloat = 24
+        pinnedIcon.frame = NSRect(x: pad, y: y, width: 16, height: headerH)
+        let hasValidFolder = snapshot.pinnedFolderStatus == .ready && snapshot.pinnedFolderURL != nil
+        pinnedOpenFolderButton.isHidden = !hasValidFolder
+        if hasValidFolder {
+            let openBtnW = min(max(58, ceil(pinnedOpenFolderButton.intrinsicContentSize.width)), max(58, floor(innerW * 0.40)))
+            pinnedOpenFolderButton.frame = NSRect(x: pad + innerW - openBtnW, y: y, width: openBtnW, height: headerH)
+            let titleW = max(0, pinnedOpenFolderButton.frame.minX - (pad + 22) - 6)
+            pinnedTitleLabel.frame = NSRect(x: pad + 22, y: y, width: titleW, height: headerH)
+        } else {
+            pinnedOpenFolderButton.frame = .zero
+            pinnedTitleLabel.frame = NSRect(x: pad + 22, y: y, width: max(0, innerW - 22), height: headerH)
+        }
+        y += headerH + 8
+
+        let needsPickerCTA = snapshot.pinnedFolderStatus != .ready
+        let showEmpty = needsPickerCTA || pinnedRows.isEmpty
+        pinnedEmptyLabel.isHidden = !showEmpty
+        pinnedChooseFolderButton.isHidden = !needsPickerCTA
+
+        if showEmpty {
+            pinnedEmptyLabel.frame = NSRect(x: pad, y: y, width: innerW, height: 22)
+            y += 26
+            if needsPickerCTA {
+                let chooseW = min(innerW, max(110, ceil(pinnedChooseFolderButton.intrinsicContentSize.width)))
+                pinnedChooseFolderButton.frame = NSRect(x: pad, y: y, width: chooseW, height: DesignTokens.minPointerTargetSize)
+                y += DesignTokens.minPointerTargetSize
+            } else {
+                pinnedChooseFolderButton.frame = .zero
+            }
+            return y + pad
+        }
+
+        pinnedChooseFolderButton.frame = .zero
+        let rowH: CGFloat = 30
+        for row in pinnedRows {
+            row.frame = NSRect(x: pad, y: y, width: innerW, height: rowH)
+            y += rowH + 4
+        }
+        return y + pad
+    }
+
     private func layoutDiskCard(width: CGFloat) -> CGFloat {
         let pad: CGFloat = width < 360 ? 12 : 14
         let innerW = max(0, width - pad * 2)
@@ -699,15 +1304,210 @@ public final class HomeStartView: NSView {
         return y + pad
     }
 
+    public override func performKeyEquivalent(with event: NSEvent) -> Bool {
+        guard isInlineSearchActive else { return super.performKeyEquivalent(with: event) }
+        let flags = event.modifierFlags.intersection(.deviceIndependentFlagsMask)
+        if flags == .command && (event.keyCode == 36 || event.keyCode == 76) {
+            handOffToFullSearch()
+            return true
+        }
+        if flags == .command && event.charactersIgnoringModifiers?.lowercased() == "y" {
+            return quickLookSelectedInlineResult()
+        }
+        if flags.isEmpty && event.keyCode == 53 {
+            clearInlineSearch(clearFieldText: true)
+            return true
+        }
+        return super.performKeyEquivalent(with: event)
+    }
+
+    public override func keyDown(with event: NSEvent) {
+        if isInlineSearchActive,
+            event.keyCode == 49,
+            !(window?.firstResponder is NSTextView),
+            quickLookSelectedInlineResult()
+        {
+            return
+        }
+        super.keyDown(with: event)
+    }
+
+    private func executeDebouncedInlineSearch(rawQuery: String) {
+        let trimmed = rawQuery.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else {
+            clearInlineSearch(clearFieldText: false)
+            return
+        }
+        startInlineSearch(query: trimmed)
+    }
+
+    private func startInlineSearch(query: String) {
+        inlineSearchService.stop()
+        inlineSearchGeneration += 1
+        let generation = inlineSearchGeneration
+        activeInlineQuery = query
+        isInlineSearchActive = true
+        isInlineSearchLoading = true
+        selectedInlineResultIndex = nil
+        inlineSearchStatusLabel.stringValue = GotooL10n.text(
+            "home.search.inlineSearching",
+            defaultValue: "Searching…"
+        )
+        needsLayout = true
+
+        let completion: @MainActor ([FileEntry]) -> Void = { [weak self] entries in
+            guard let self, self.inlineSearchGeneration == generation, self.isInlineSearchActive else { return }
+            let bounded = Array(entries.prefix(Self.maxInlineSearchResults))
+            self.isInlineSearchLoading = false
+            self.inlineSearchResults = bounded
+            self.selectedInlineResultIndex = bounded.isEmpty ? nil : 0
+            if bounded.isEmpty {
+                self.inlineSearchStatusLabel.stringValue = GotooL10n.text(
+                    "home.search.inlineNoResults",
+                    defaultValue: "No results"
+                )
+            } else {
+                self.inlineSearchStatusLabel.stringValue = String(
+                    format: GotooL10n.text("home.search.inlineCount", defaultValue: "%d results"),
+                    bounded.count
+                )
+            }
+            self.rebuildInlineSearchRows()
+            self.applyTheme(self.activeThemeOverride)
+            self.needsLayout = true
+            self.onKeyViewLoopNeedsRebuild?()
+        }
+
+        if let handler = inlineSearchHandlerForTesting {
+            handler(query, Self.maxInlineSearchResults, completion)
+        } else {
+            inlineSearchService.search(
+                queryText: query,
+                scopeURL: nil,
+                limit: Self.maxInlineSearchResults,
+                onComplete: completion
+            )
+        }
+    }
+
+    public func clearInlineSearch(clearFieldText: Bool = true) {
+        inlineSearchDebouncer.cancel()
+        inlineSearchService.stop()
+        inlineSearchGeneration += 1
+        activeInlineQuery = ""
+        isInlineSearchActive = false
+        isInlineSearchLoading = false
+        inlineSearchResults = []
+        selectedInlineResultIndex = nil
+        if clearFieldText && !searchField.stringValue.isEmpty {
+            searchField.stringValue = ""
+        }
+        rebuildInlineSearchRows()
+        needsLayout = true
+        onKeyViewLoopNeedsRebuild?()
+    }
+
+    @discardableResult
+    internal func moveInlineSearchSelection(delta: Int) -> Bool {
+        guard isInlineSearchActive, !inlineSearchResults.isEmpty else { return false }
+        let count = inlineSearchResults.count
+        let current = selectedInlineResultIndex ?? (delta > 0 ? -1 : count)
+        let next = max(0, min(count - 1, current + delta))
+        selectedInlineResultIndex = next
+        syncInlineSelectionVisuals()
+        return true
+    }
+
+    private func syncInlineSelectionVisuals() {
+        for (idx, row) in inlineSearchRows.enumerated() {
+            row.isSelected = (selectedInlineResultIndex == idx)
+        }
+    }
+
+    @discardableResult
+    internal func quickLookSelectedInlineResult() -> Bool {
+        guard isInlineSearchActive,
+            let idx = selectedInlineResultIndex ?? (inlineSearchResults.isEmpty ? nil : 0),
+            let entry = inlineSearchResults[safe: idx]
+        else { return false }
+        onFocused?()
+        onQuickLookEntry?(entry)
+        return true
+    }
+
+    private func openInlineSearchEntry(_ entry: FileEntry) {
+        onFocused?()
+        if entry.isDirectory {
+            onNavigateURL?(entry.url)
+        } else {
+            onOpenEntry?(entry)
+        }
+    }
+
+    internal func handOffToFullSearch() {
+        let query = searchField.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !query.isEmpty else { return }
+        onFocused?()
+        onPerformSearch?(query)
+    }
+
     @objc private func filterChipClicked(_ sender: NSButton) {
         guard let spec = filterChipSpecs[safe: sender.tag] else { return }
         onFocused?()
-        onPerformSearch?(spec.query)
+        searchField.stringValue = spec.query
+        inlineSearchDebouncer.schedule(query: spec.query, scope: .spotlight)
+    }
+
+    @objc private func viewAllResultsClicked() {
+        handOffToFullSearch()
     }
 
     @objc private func openDownloadsFolderClicked() {
         onFocused?()
         onNavigateURL?(AutoStashService.defaultWatchDirectory)
+    }
+
+    @objc private func openPinnedFolderClicked() {
+        guard let url = snapshot.pinnedFolderURL else { return }
+        onFocused?()
+        onNavigateURL?(url)
+    }
+
+    @objc private func choosePinnedFolderClicked() {
+        onFocused?()
+        let panel = NSOpenPanel()
+        panel.canChooseDirectories = true
+        panel.canChooseFiles = false
+        panel.allowsMultipleSelection = false
+        panel.prompt = GotooL10n.text("home.pinnedFolder.panelPrompt", defaultValue: "Pin Folder")
+        panel.message = GotooL10n.text(
+            "home.pinnedFolder.panelMessage",
+            defaultValue: "Choose a local folder to display on Home"
+        )
+        let hostWindow = window
+        Task { @MainActor [weak self] in
+            guard let self,
+                let selectedURL = await WindowSheetCoordinator.presentSingleOpenPanel(panel, in: hostWindow)
+            else { return }
+            var updated = self.customization
+            updated.pinnedFolderPath = selectedURL.standardizedFileURL.path
+            updated.showPinnedFolder = true
+            self.applyCustomization(updated)
+            self.onCustomizationChanged?(updated)
+        }
+    }
+
+    @objc private func customizeButtonClicked() {
+        onFocused?()
+        customizePopoverPresenter.toggle(
+            customization: customization,
+            relativeTo: customizeButton,
+            preferredEdge: .maxY
+        ) { [weak self] updated in
+            guard let self else { return }
+            self.applyCustomization(updated)
+            self.onCustomizationChanged?(updated)
+        }
     }
 }
 
@@ -718,17 +1518,47 @@ internal final class HomeCardView: NSView {
     override var isFlipped: Bool { true }
 
     var backgroundColor: NSColor = .clear { didSet { needsDisplay = true } }
-    var cornerRadius: CGFloat = 0 { didSet { needsDisplay = true } }
+    var cornerRadius: CGFloat = 0 {
+        didSet {
+            visualEffectView.layer?.cornerRadius = cornerRadius
+            needsDisplay = true
+        }
+    }
     var borderColor: NSColor = .clear { didSet { needsDisplay = true } }
     var borderWidth: CGFloat = 0 { didSet { needsDisplay = true } }
+    var usesFrostedMaterial: Bool = false {
+        didSet {
+            visualEffectView.isHidden = !usesFrostedMaterial
+            needsDisplay = true
+        }
+    }
+    var visualEffectMaterial: NSVisualEffectView.Material = .popover {
+        didSet { visualEffectView.material = visualEffectMaterial }
+    }
+    var visualEffectAppearance: NSAppearance? {
+        didSet { visualEffectView.appearance = visualEffectAppearance }
+    }
+
+    private let visualEffectView = NSVisualEffectView(frame: .zero)
 
     override init(frame frameRect: NSRect) {
         super.init(frame: frameRect)
         clipsToBounds = true
+        visualEffectView.blendingMode = .withinWindow
+        visualEffectView.state = .active
+        visualEffectView.wantsLayer = true
+        visualEffectView.layer?.masksToBounds = true
+        visualEffectView.isHidden = true
+        addSubview(visualEffectView)
     }
 
     required init?(coder: NSCoder) {
         fatalError("init(coder:) has not been implemented")
+    }
+
+    override func layout() {
+        super.layout()
+        visualEffectView.frame = bounds
     }
 
     override func draw(_ dirtyRect: NSRect) {
@@ -760,6 +1590,14 @@ internal final class HomeActionRowView: GotooFocusableView {
     override var isFlipped: Bool { true }
     override var focusRingCornerRadius: CGFloat { DesignTokens.radiusRow }
     var onClick: (() -> Void)?
+    var onQuickLook: (() -> Void)?
+    var isSelected: Bool = false {
+        didSet {
+            if isSelected != oldValue {
+                needsDisplay = true
+            }
+        }
+    }
 
     private let symbolView: GotooCenteredSymbolView?
     private let iconImageView: NSImageView?
@@ -803,13 +1641,13 @@ internal final class HomeActionRowView: GotooFocusableView {
         fatalError("init(coder:) has not been implemented")
     }
 
-    func applyTheme(_ theme: ResolvedTheme) {
+    func applyTheme(_ theme: ResolvedTheme, surfaceStyle: HomeSurfaceStyle? = nil) {
         currentTheme = theme
-        symbolView?.tintColor = theme.accent
+        symbolView?.tintColor = surfaceStyle?.accent ?? theme.accent
         titleLabel.font = DesignTokens.fontBody(12)
-        titleLabel.textColor = theme.inkPrimary
+        titleLabel.textColor = surfaceStyle?.inkPrimary ?? theme.inkPrimary
         subtitleLabel.font = DesignTokens.fontSmall(10.5)
-        subtitleLabel.textColor = theme.inkTertiary
+        subtitleLabel.textColor = surfaceStyle?.inkTertiary ?? theme.inkTertiary
         updateBackground()
     }
 
@@ -818,11 +1656,22 @@ internal final class HomeActionRowView: GotooFocusableView {
     }
 
     override func draw(_ dirtyRect: NSRect) {
-        if isHovered {
+        if isSelected {
+            currentTheme.rowSelected.setFill()
+            NSBezierPath(roundedRect: bounds, xRadius: DesignTokens.radiusRow, yRadius: DesignTokens.radiusRow).fill()
+        } else if isHovered {
             currentTheme.rowHover.setFill()
             NSBezierPath(roundedRect: bounds, xRadius: DesignTokens.radiusRow, yRadius: DesignTokens.radiusRow).fill()
         }
         drawKeyboardFocusRingIfNeeded()
+    }
+
+    override func keyDown(with event: NSEvent) {
+        if event.keyCode == 49, let onQuickLook {
+            onQuickLook()
+            return
+        }
+        super.keyDown(with: event)
     }
 
     override func handleKeyboardPrimaryAction() -> Bool {
@@ -985,12 +1834,12 @@ internal final class HomeDownloadRowView: NSView {
         fatalError("init(coder:) has not been implemented")
     }
 
-    func applyTheme(_ theme: ResolvedTheme) {
+    func applyTheme(_ theme: ResolvedTheme, surfaceStyle: HomeSurfaceStyle? = nil) {
         currentTheme = theme
         titleLabel.font = DesignTokens.fontBody(12)
-        titleLabel.textColor = theme.inkPrimary
+        titleLabel.textColor = surfaceStyle?.inkPrimary ?? theme.inkPrimary
         sizeLabel.font = DesignTokens.fontMonoDigits(10.5)
-        sizeLabel.textColor = theme.inkTertiary
+        sizeLabel.textColor = surfaceStyle?.inkTertiary ?? theme.inkTertiary
         for btn in [openBtn, quickLookBtn, stashBtn, trashBtn] {
             btn.applyTheme()
         }
@@ -1162,13 +2011,13 @@ internal final class HomeVolumeRowView: GotooFocusableView {
         }
     }
 
-    func applyTheme(_ theme: ResolvedTheme) {
+    func applyTheme(_ theme: ResolvedTheme, surfaceStyle: HomeSurfaceStyle? = nil) {
         currentTheme = theme
-        iconView.tintColor = theme.accent
+        iconView.tintColor = surfaceStyle?.accent ?? theme.accent
         nameLabel.font = DesignTokens.fontMedium(12)
-        nameLabel.textColor = theme.inkPrimary
+        nameLabel.textColor = surfaceStyle?.inkPrimary ?? theme.inkPrimary
         capacityLabel.font = DesignTokens.fontMonoDigits(10.5)
-        capacityLabel.textColor = theme.inkSecondary
+        capacityLabel.textColor = surfaceStyle?.inkSecondary ?? theme.inkSecondary
         barTrack.backgroundColor = theme.controlBg
         let fraction = volume.usageFraction ?? 0
         if fraction >= 0.92 {
@@ -1176,7 +2025,7 @@ internal final class HomeVolumeRowView: GotooFocusableView {
         } else if fraction >= 0.80 {
             barFill.backgroundColor = theme.warning
         } else {
-            barFill.backgroundColor = theme.accent
+            barFill.backgroundColor = surfaceStyle?.accent ?? theme.accent
         }
         updateBackground()
     }
