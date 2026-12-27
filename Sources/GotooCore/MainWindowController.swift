@@ -13846,85 +13846,19 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
             title: title,
             destination: destinationDir
         ) { [weak self] taskItem, report in
-            let fm = FileManager.default
-            do {
-                try fm.createDirectory(at: destinationDir, withIntermediateDirectories: true)
-            } catch {
-                return .failure(
-                    UserFacingErrorMapper.fileOpError(
-                        from: error,
-                        action: GotooL10n.text("transfer.action.createDownloadDir", defaultValue: "Create download folder")
-                    )
-                )
-            }
-            var visitedPaths: Set<String> = []
-            func walk(remoteDir: String, relativeSegments: [String]) async -> FileOpError? {
-                if Task.isCancelled || taskItem.isCancelled {
-                    return FileOpError(message: "远程目录下载已取消")
+            let res = await NetworkService.downloadWebDAVDirectory(
+                config: config,
+                remotePath: remotePath,
+                password: password,
+                to: destinationDir,
+                tailscaleRoute: tailscaleRoute,
+                isCancelled: { taskItem.isCancelled },
+                onProgress: report,
+                onTaskCreated: { urlTask in
+                    taskItem.bindURLSessionTask(urlTask)
                 }
-                let normalized = remoteDir.hasSuffix("/") && remoteDir != "/" ? String(remoteDir.dropLast()) : remoteDir
-                guard visitedPaths.insert(normalized).inserted else { return nil }
-                let listRes = await NetworkService.listWebDAV(
-                    config: config,
-                    remotePath: normalized,
-                    password: password,
-                    tailscaleRoute: tailscaleRoute
-                )
-                guard case .success(let items) = listRes else {
-                    if case .failure(let err) = listRes { return err }
-                    return FileOpError(message: "无法读取远程目录：\(normalized)")
-                }
-                for item in items {
-                    if Task.isCancelled || taskItem.isCancelled {
-                        return FileOpError(message: "远程目录下载已取消")
-                    }
-                    let nextSegments = relativeSegments + [item.name]
-                    guard
-                        let localTarget = CloudDriveService.sanitizedRelativeURL(
-                            under: destinationDir,
-                            relativeSegments: nextSegments
-                        )
-                    else {
-                        return FileOpError(message: "检测到不安全的远程路径：\(item.name)")
-                    }
-                    let childRemotePath = item.url.path.isEmpty ? "\(normalized)/\(item.name)" : item.url.path
-                    if item.isDirectory {
-                        do {
-                            try fm.createDirectory(at: localTarget, withIntermediateDirectories: true)
-                        } catch {
-                            return UserFacingErrorMapper.fileOpError(
-                                from: error,
-                                action: GotooL10n.text("transfer.action.createLocalDir", defaultValue: "Create local folder")
-                            )
-                        }
-                        if let err = await walk(remoteDir: childRemotePath, relativeSegments: nextSegments) {
-                            return err
-                        }
-                    } else {
-                        let res = NetworkService.downloadWebDAVStreaming(
-                            config: config,
-                            remotePath: childRemotePath,
-                            password: password,
-                            to: localTarget,
-                            tailscaleRoute: tailscaleRoute,
-                            onProgress: report,
-                            onTaskCreated: { urlTask in
-                                let prev = taskItem.cancelHook
-                                taskItem.cancelHook = {
-                                    urlTask.cancel()
-                                    prev?()
-                                }
-                                if taskItem.isCancelled { urlTask.cancel() }
-                            }
-                        )
-                        if case .failure(let err) = res {
-                            return err
-                        }
-                    }
-                }
-                return nil
-            }
-            if let err = await walk(remoteDir: remotePath, relativeSegments: []) {
+            )
+            if case .failure(let err) = res {
                 await MainActor.run { [weak self] in
                     self?.state.setStatus("下载远程目录失败：\(err.message)", severity: .error)
                 }
