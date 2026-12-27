@@ -24,6 +24,7 @@ public final class TransactionTimelineWindowController: NSWindowController, Goto
     public var onRequestClose: (() -> Void)?
     public var announcementService: AccessibilityAnnouncementService = .shared
     private var records: [TransactionRecord] = []
+    private var loadError: UserFacingError?
     private var hasInitializedSplitPosition = false
     private var announcementElement: Any { window ?? rootView.window ?? rootView }
     private var selectedRecord: TransactionRecord? {
@@ -35,6 +36,27 @@ public final class TransactionTimelineWindowController: NSWindowController, Goto
     internal var splitViewForTesting: GotooCanvasSplitView { splitView }
     internal var splitLayoutButtonForTesting: IconToolButton { splitLayoutBtn }
     public func splitLayoutMenuForTesting() -> NSMenu { splitView.dividerActionMenu(forDividerAt: 0) }
+    internal var isRollbackErrorBannerVisibleForTesting: Bool { !rollbackErrorBanner.isHidden }
+    internal var rollbackErrorBannerTextForTesting: String { rollbackErrorBanner.errorText }
+    internal var rollbackErrorCopyButtonForTesting: IconToolButton { rollbackErrorBanner.copyButton }
+    internal var rollbackErrorDismissButtonForTesting: IconToolButton { rollbackErrorBanner.dismissButton }
+    internal var isLoadErrorVisibleForTesting: Bool { !loadErrorView.isHidden }
+    internal var loadErrorMessageForTesting: String { loadErrorView.detailText }
+    internal var loadErrorRetryButtonForTesting: GotooPillButton { loadErrorView.retryButton }
+    internal var opsHeaderMetaTextForTesting: String { opsHeaderMeta.stringValue }
+    internal var inlineStatusTextForTesting: String { inlineStatusLabel.stringValue }
+    internal var opsTableForTesting: NSTableView { opsTable }
+
+    internal func opRowStateForTesting(at row: Int) -> (badgeText: String, badgeHidden: Bool, titleColor: NSColor?)? {
+        guard let cell = opsTable.view(atColumn: 0, row: row, makeIfNecessary: true) as? TimelineOpCell else {
+            return nil
+        }
+        return (
+            badgeText: cell.stateBadgeTextForTesting,
+            badgeHidden: cell.isStateBadgeHiddenForTesting,
+            titleColor: cell.titleColorForTesting
+        )
+    }
 
     private let splitView: GotooCanvasSplitView
     private let txPane = NSView(frame: .zero)
@@ -43,13 +65,22 @@ public final class TransactionTimelineWindowController: NSWindowController, Goto
     private let txTable = NSTableView(frame: .zero)
     private let opsTable = NSTableView(frame: .zero)
     private let emptyTxBox: PanelEmptyOverlayView
-    private let opsHeaderTitle = NSTextField(labelWithString: "选择一个事务批次")
+    private let loadErrorView = TimelineLoadErrorView(frame: .zero)
+    private let rollbackErrorBanner = TimelineErrorBannerView(frame: .zero)
+    private var rightScrollTopToDividerConstraint: NSLayoutConstraint?
+    private var rightScrollTopToBannerConstraint: NSLayoutConstraint?
+    private let opsHeaderTitle = NSTextField(
+        labelWithString: GotooL10n.text("timeline.selectBatch", defaultValue: "Select a history batch")
+    )
     private let opsHeaderMeta = NSTextField(labelWithString: "")
     private let opsHeaderDivider = HairlineView(frame: .zero)
     private let summaryCountLabel = NSTextField.gotooOpticallyCenteredLabel("")
     private let inlineStatusLabel = NSTextField.gotooOpticallyCenteredLabel("", alignment: .right)
     private let splitLayoutBtn = IconToolButton(symbol: "rectangle.split.2x1", tooltip: "调整分栏比例")
-    private let refreshIconBtn = IconToolButton(symbol: "arrow.clockwise", tooltip: "重新加载持久化事务日志")
+    private let refreshIconBtn = IconToolButton(
+        symbol: "arrow.clockwise",
+        tooltip: GotooL10n.text("timeline.refresh.tooltip", defaultValue: "Reload operation history")
+    )
     private let rollbackBtn = GotooPillButton(title: "回滚", symbol: "arrow.uturn.backward", style: .destructive)
 
     private let dateFormatter: DateFormatter = {
@@ -65,7 +96,7 @@ public final class TransactionTimelineWindowController: NSWindowController, Goto
         self.splitView = GotooCanvasSplitView(frame: .zero, dividerThickness: 1)
         self.emptyTxBox = PanelEmptyOverlayView(
             symbolName: "clock.arrow.2.circlepath",
-            title: "暂无事务记录",
+            title: GotooL10n.text("timeline.empty.title", defaultValue: "No history yet"),
             subtitle: "AI 整理或批量文件操作将自动记录于此",
             symbolPointSize: 18,
             iconBoxSize: 20,
@@ -194,6 +225,9 @@ public final class TransactionTimelineWindowController: NSWindowController, Goto
         ])
 
         refreshIconBtn.symbolPointSize = 11
+        refreshIconBtn.setAccessibilityLabel(
+            GotooL10n.text("timeline.refresh.tooltip", defaultValue: "Reload operation history")
+        )
         refreshIconBtn.onClick = { [weak self] in
             self?.reload()
         }
@@ -234,8 +268,14 @@ public final class TransactionTimelineWindowController: NSWindowController, Goto
         // 2. Edge-to-edge split panes
         txPane.translatesAutoresizingMaskIntoConstraints = false
         txPane.widthAnchor.constraint(greaterThanOrEqualToConstant: 144).isActive = true
+        loadErrorView.translatesAutoresizingMaskIntoConstraints = false
+        loadErrorView.isHidden = true
+        loadErrorView.onRetry = { [weak self] in
+            self?.reload()
+        }
         txPane.addSubview(leftScroll)
         txPane.addSubview(emptyTxBox)
+        txPane.addSubview(loadErrorView)
         NSLayoutConstraint.activate([
             leftScroll.topAnchor.constraint(equalTo: txPane.topAnchor),
             leftScroll.leadingAnchor.constraint(equalTo: txPane.leadingAnchor),
@@ -246,15 +286,33 @@ public final class TransactionTimelineWindowController: NSWindowController, Goto
             emptyTxBox.centerYAnchor.constraint(equalTo: txPane.centerYAnchor),
             emptyTxBox.leadingAnchor.constraint(greaterThanOrEqualTo: txPane.leadingAnchor, constant: 10),
             emptyTxBox.trailingAnchor.constraint(lessThanOrEqualTo: txPane.trailingAnchor, constant: -10),
+
+            loadErrorView.centerXAnchor.constraint(equalTo: txPane.centerXAnchor),
+            loadErrorView.centerYAnchor.constraint(equalTo: txPane.centerYAnchor),
+            loadErrorView.leadingAnchor.constraint(greaterThanOrEqualTo: txPane.leadingAnchor, constant: 8),
+            loadErrorView.trailingAnchor.constraint(lessThanOrEqualTo: txPane.trailingAnchor, constant: -8),
         ])
 
         opsPane.translatesAutoresizingMaskIntoConstraints = false
         opsPane.widthAnchor.constraint(greaterThanOrEqualToConstant: 172).isActive = true
         splitHairline.translatesAutoresizingMaskIntoConstraints = false
         opsHeaderMeta.alignment = .right
-        for v: NSView in [splitHairline, opsHeaderTitle, opsHeaderMeta, opsHeaderDivider, rightScroll] {
+        rollbackErrorBanner.translatesAutoresizingMaskIntoConstraints = false
+        rollbackErrorBanner.isHidden = true
+        rollbackErrorBanner.onCopy = { [weak self] text in
+            self?.copyRollbackError(text)
+        }
+        rollbackErrorBanner.onDismiss = { [weak self] in
+            self?.dismissRollbackErrorBanner(clearInlineStatus: true)
+        }
+        for v: NSView in [splitHairline, opsHeaderTitle, opsHeaderMeta, opsHeaderDivider, rollbackErrorBanner, rightScroll] {
             opsPane.addSubview(v)
         }
+        let topToDivider = rightScroll.topAnchor.constraint(equalTo: opsHeaderDivider.bottomAnchor)
+        let topToBanner = rightScroll.topAnchor.constraint(equalTo: rollbackErrorBanner.bottomAnchor, constant: 6)
+        rightScrollTopToDividerConstraint = topToDivider
+        rightScrollTopToBannerConstraint = topToBanner
+
         NSLayoutConstraint.activate([
             splitHairline.topAnchor.constraint(equalTo: opsPane.topAnchor),
             splitHairline.bottomAnchor.constraint(equalTo: opsPane.bottomAnchor),
@@ -274,7 +332,11 @@ public final class TransactionTimelineWindowController: NSWindowController, Goto
             opsHeaderDivider.trailingAnchor.constraint(equalTo: opsPane.trailingAnchor),
             opsHeaderDivider.heightAnchor.constraint(equalToConstant: DesignTokens.strokeHairline),
 
-            rightScroll.topAnchor.constraint(equalTo: opsHeaderDivider.bottomAnchor),
+            rollbackErrorBanner.topAnchor.constraint(equalTo: opsHeaderDivider.bottomAnchor, constant: 6),
+            rollbackErrorBanner.leadingAnchor.constraint(equalTo: splitHairline.trailingAnchor, constant: 8),
+            rollbackErrorBanner.trailingAnchor.constraint(equalTo: opsPane.trailingAnchor, constant: -8),
+
+            topToDivider,
             rightScroll.leadingAnchor.constraint(equalTo: splitHairline.trailingAnchor),
             rightScroll.trailingAnchor.constraint(equalTo: opsPane.trailingAnchor),
             rightScroll.bottomAnchor.constraint(equalTo: opsPane.bottomAnchor),
@@ -328,6 +390,8 @@ public final class TransactionTimelineWindowController: NSWindowController, Goto
         summaryCountLabel.textColor = theme.inkSecondary
         inlineStatusLabel.textColor = theme.inkSecondary
         emptyTxBox.applyTheme(theme)
+        loadErrorView.applyTheme(theme)
+        rollbackErrorBanner.applyTheme(theme)
         splitHairline.lineColor = theme.hairline
         splitLayoutBtn.needsDisplay = true
         refreshIconBtn.needsDisplay = true
@@ -353,14 +417,36 @@ public final class TransactionTimelineWindowController: NSWindowController, Goto
     @objc public func reload() {
         inlineStatusLabel.stringValue = ""
         inlineStatusLabel.isHidden = true
+        dismissRollbackErrorBanner(clearInlineStatus: false)
         reloadSelecting(id: nil)
     }
 
     private func reloadSelecting(id: UUID?) {
-        records = (try? journal.listTransactions(limit: 80)) ?? []
-        emptyTxBox.isHidden = !records.isEmpty
-        summaryCountLabel.stringValue = records.isEmpty ? "暂无记录" : "\(records.count) 批次"
-        rollbackBtn.isHidden = records.isEmpty
+        let theme = AppState.shared.resolvedTheme
+        do {
+            records = try journal.listTransactions(limit: 80)
+            loadError = nil
+        } catch {
+            records = []
+            loadError = UserFacingErrorCore.map(
+                error,
+                action: GotooL10n.text("timeline.loadError.action", defaultValue: "load operation history")
+            )
+        }
+
+        if let loadError {
+            emptyTxBox.isHidden = true
+            loadErrorView.configure(error: loadError, theme: theme)
+            loadErrorView.isHidden = false
+            summaryCountLabel.stringValue = GotooL10n.text("timeline.loadError.summary", defaultValue: "Load failed")
+            rollbackBtn.isHidden = true
+        } else {
+            loadErrorView.isHidden = true
+            emptyTxBox.isHidden = !records.isEmpty
+            summaryCountLabel.stringValue = records.isEmpty ? "暂无记录" : "\(records.count) 批次"
+            rollbackBtn.isHidden = records.isEmpty
+        }
+
         txTable.reloadData()
         if !records.isEmpty {
             let targetIdx = id.flatMap { tid in records.firstIndex(where: { $0.id == tid }) } ?? 0
@@ -373,10 +459,28 @@ public final class TransactionTimelineWindowController: NSWindowController, Goto
     private func updateDetail() {
         if let sel = selectedRecord {
             opsHeaderTitle.stringValue = sel.title
-            opsHeaderMeta.stringValue = "\(sel.origin) · \(dateFormatter.string(from: sel.createdAt)) · \(sel.operations.count) 项"
+            let countText: String
+            if sel.status == .partial {
+                let rolledBackCount = sel.operations.filter(\.rolledBack).count
+                countText = String(
+                    format: GotooL10n.text("timeline.ops.partialMeta", defaultValue: "Rolled back %d/%d items"),
+                    rolledBackCount,
+                    sel.operations.count
+                )
+            } else {
+                countText = "\(sel.operations.count) 项"
+            }
+            opsHeaderMeta.stringValue = "\(sel.origin) · \(dateFormatter.string(from: sel.createdAt)) · \(countText)"
             rollbackBtn.isEnabled = (sel.status == .committed || sel.status == .partial) && !sel.operations.isEmpty
+        } else if let loadError {
+            opsHeaderTitle.stringValue = GotooL10n.text("timeline.loadError.title", defaultValue: "Unable to load history")
+            opsHeaderMeta.stringValue = loadError.message
+            rollbackBtn.isEnabled = false
         } else {
-            opsHeaderTitle.stringValue = records.isEmpty ? "暂无已持久化事务记录" : "选择一个事务批次"
+            opsHeaderTitle.stringValue =
+                records.isEmpty
+                ? GotooL10n.text("timeline.empty.detailTitle", defaultValue: "No operation history yet")
+                : GotooL10n.text("timeline.selectBatch", defaultValue: "Select a history batch")
             opsHeaderMeta.stringValue = records.isEmpty ? "操作后自动记录" : "点击左侧查看明细"
             rollbackBtn.isEnabled = false
         }
@@ -414,6 +518,7 @@ public final class TransactionTimelineWindowController: NSWindowController, Goto
     }
 
     private func applyRollbackSuccess(_ message: String) {
+        dismissRollbackErrorBanner(clearInlineStatus: false)
         inlineStatusLabel.setAccessibleStatus(
             message,
             priority: .medium,
@@ -426,14 +531,65 @@ public final class TransactionTimelineWindowController: NSWindowController, Goto
     }
 
     private func applyRollbackFailure(_ errorMessage: String) {
+        let lines =
+            errorMessage
+            .components(separatedBy: .newlines)
+            .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
+            .filter { !$0.isEmpty }
+        let conciseStatus: String
+        if lines.count > 1 {
+            conciseStatus = String(
+                format: GotooL10n.text("timeline.rollback.failedCount", defaultValue: "Rollback failed (%d items)"),
+                lines.count
+            )
+        } else {
+            conciseStatus = String(
+                format: GotooL10n.text("timeline.rollback.failedSingle", defaultValue: "Rollback failed: %@"),
+                lines.first ?? errorMessage
+            )
+        }
+        showRollbackErrorBanner(errorMessage: errorMessage, errorCount: max(1, lines.count))
         inlineStatusLabel.setAccessibleStatus(
-            "回滚异常：\(errorMessage)",
+            conciseStatus,
             priority: .high,
             channel: .transactionTimeline,
             service: announcementService,
-            element: announcementElement
+            element: announcementElement,
+            announcementMessage: "回滚异常：\(errorMessage)"
         )
         inlineStatusLabel.isHidden = false
+    }
+
+    private func showRollbackErrorBanner(errorMessage: String, errorCount: Int) {
+        let theme = AppState.shared.resolvedTheme
+        rollbackErrorBanner.configure(errorMessage: errorMessage, errorCount: errorCount, theme: theme)
+        rollbackErrorBanner.isHidden = false
+        rightScrollTopToDividerConstraint?.isActive = false
+        rightScrollTopToBannerConstraint?.isActive = true
+        opsPane.needsLayout = true
+        rebuildKeyViewLoop()
+    }
+
+    private func dismissRollbackErrorBanner(clearInlineStatus: Bool) {
+        if !rollbackErrorBanner.isHidden {
+            rollbackErrorBanner.clear()
+            rollbackErrorBanner.isHidden = true
+            rightScrollTopToBannerConstraint?.isActive = false
+            rightScrollTopToDividerConstraint?.isActive = true
+            opsPane.needsLayout = true
+            rebuildKeyViewLoop()
+        }
+        if clearInlineStatus {
+            inlineStatusLabel.stringValue = ""
+            inlineStatusLabel.isHidden = true
+        }
+    }
+
+    private func copyRollbackError(_ text: String) {
+        guard !text.isEmpty else { return }
+        let pb = NSPasteboard.general
+        pb.clearContents()
+        pb.setString(text, forType: .string)
     }
 
     internal func applyRollbackSuccessForTesting(_ message: String) {
@@ -468,9 +624,14 @@ extension TransactionTimelineWindowController: NSTableViewDataSource, NSTableVie
             )
             return cell
         }
-        guard let ops = selectedRecord?.operations, let op = ops[safe: row] else { return nil }
+        guard let sel = selectedRecord, let op = sel.operations[safe: row] else { return nil }
         let cell = Reuse.cell(tableView, TimelineOpCell.self)
-        cell.configure(op: op, isLastRow: row == ops.count - 1, theme: theme)
+        cell.configure(
+            op: op,
+            transactionStatus: sel.status,
+            isLastRow: row == sel.operations.count - 1,
+            theme: theme
+        )
         return cell
     }
 
@@ -553,9 +714,14 @@ private final class TimelineTxCell: NSTableCellView {
 @MainActor
 private final class TimelineOpCell: NSTableCellView {
     private let kindBadge = GotooStatusBadge(frame: .zero)
+    private let stateBadge = GotooStatusBadge(frame: .zero)
     private let titleLbl = NSTextField(labelWithString: "")
     private let pathLbl = NSTextField(labelWithString: "")
     private let divider = HairlineView(frame: .zero)
+
+    var stateBadgeTextForTesting: String { stateBadge.text }
+    var isStateBadgeHiddenForTesting: Bool { stateBadge.isHidden }
+    var titleColorForTesting: NSColor? { titleLbl.textColor }
 
     override init(frame frameRect: NSRect) {
         super.init(frame: frameRect)
@@ -563,7 +729,8 @@ private final class TimelineOpCell: NSTableCellView {
         titleLbl.lineBreakMode = .byTruncatingMiddle
         pathLbl.font = DesignTokens.fontSmall(10)
         pathLbl.lineBreakMode = .byTruncatingMiddle
-        for v: NSView in [kindBadge, titleLbl, pathLbl, divider] { addSubview(v) }
+        stateBadge.isHidden = true
+        for v: NSView in [kindBadge, titleLbl, pathLbl, stateBadge, divider] { addSubview(v) }
     }
 
     required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
@@ -577,7 +744,17 @@ private final class TimelineOpCell: NSTableCellView {
         let badgeH = max(17, ceil(badgeSize.height))
         kindBadge.frame = NSRect(x: 10, y: floor((h - badgeH) / 2), width: badgeW, height: badgeH)
         let textX = kindBadge.frame.maxX + 8
-        let textW = max(72, w - textX - 10)
+        let textW: CGFloat
+        if !stateBadge.isHidden {
+            let stateSize = stateBadge.intrinsicContentSize
+            let stateW = max(44, ceil(stateSize.width))
+            let stateH = max(17, ceil(stateSize.height))
+            stateBadge.frame = NSRect(x: w - 10 - stateW, y: floor((h - stateH) / 2), width: stateW, height: stateH)
+            textW = max(56, stateBadge.frame.minX - textX - 8)
+        } else {
+            stateBadge.frame = .zero
+            textW = max(72, w - textX - 10)
+        }
         let titleH = max(15, ceil(titleLbl.intrinsicContentSize.height))
         let pathH = max(13, ceil(pathLbl.intrinsicContentSize.height))
         let gap: CGFloat = 2
@@ -593,7 +770,7 @@ private final class TimelineOpCell: NSTableCellView {
         return path.hasPrefix(home) ? ("~" + String(path.dropFirst(home.count))) : path
     }
 
-    func configure(op: TransactionOpRecord, isLastRow: Bool, theme: ResolvedTheme) {
+    func configure(op: TransactionOpRecord, transactionStatus: TransactionStatus, isLastRow: Bool, theme: ResolvedTheme) {
         let srcURL = op.srcPath.map { URL(fileURLWithPath: $0) }
         let dstURL = op.dstPath.map { URL(fileURLWithPath: $0) }
         let src = srcURL?.lastPathComponent ?? ""
@@ -618,11 +795,305 @@ private final class TimelineOpCell: NSTableCellView {
             pathLbl.stringValue = op.srcPath.map(Self.shortenPath) ?? ""
         }
         kindBadge.configure(text: op.kind.displayName, tint: tint)
-        titleLbl.textColor = theme.inkPrimary
-        pathLbl.textColor = theme.inkTertiary
+
+        if op.rolledBack {
+            stateBadge.configure(
+                text: GotooL10n.text("timeline.op.rolledBack", defaultValue: "Rolled Back"),
+                tint: theme.inkSecondary
+            )
+            titleLbl.textColor = theme.inkTertiary
+            pathLbl.textColor = theme.inkTertiary.scalingAlpha(by: 0.85)
+        } else if transactionStatus == .partial {
+            stateBadge.configure(
+                text: GotooL10n.text("timeline.op.pendingRollback", defaultValue: "Pending"),
+                tint: theme.warning
+            )
+            titleLbl.textColor = theme.inkPrimary
+            pathLbl.textColor = theme.inkTertiary
+        } else {
+            stateBadge.configure(text: "", tint: theme.inkSecondary)
+            titleLbl.textColor = theme.inkPrimary
+            pathLbl.textColor = theme.inkTertiary
+        }
+
         divider.isHidden = isLastRow
         divider.lineColor = theme.hairline.scalingAlpha(by: 0.55)
         needsLayout = true
+    }
+}
+
+@MainActor
+private final class TimelineErrorBannerView: NSView {
+    var onCopy: ((String) -> Void)?
+    var onDismiss: (() -> Void)?
+    private(set) var errorText: String = ""
+
+    private let iconView = NSImageView()
+    private let titleLabel = NSTextField(labelWithString: "")
+    let copyButton: IconToolButton
+    let dismissButton: IconToolButton
+    private let headerDivider = HairlineView(frame: .zero)
+    private let errorTextView = NSTextView(frame: .zero)
+    private let textScrollView: GotooScrollView
+    private var scrollHeightConstraint: NSLayoutConstraint?
+
+    override init(frame frameRect: NSRect) {
+        self.copyButton = IconToolButton(
+            symbol: "doc.on.doc",
+            tooltip: GotooL10n.text("timeline.rollback.copyTooltip", defaultValue: "Copy rollback error details")
+        )
+        self.dismissButton = IconToolButton(
+            symbol: "xmark",
+            tooltip: GotooL10n.text("timeline.rollback.dismissTooltip", defaultValue: "Dismiss rollback error banner")
+        )
+        self.textScrollView = DualHostWindowChrome.makeBorderlessScrollView(documentView: errorTextView)
+        super.init(frame: frameRect)
+        setup()
+    }
+
+    required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
+
+    private func setup() {
+        wantsLayer = true
+        layer?.cornerRadius = DesignTokens.radiusControl
+        layer?.borderWidth = DesignTokens.strokeRegular
+
+        if let img = NSImage(systemSymbolName: "exclamationmark.triangle.fill", accessibilityDescription: nil) {
+            let cfg = NSImage.SymbolConfiguration(pointSize: 11.5, weight: .semibold)
+            let styled = img.withSymbolConfiguration(cfg) ?? img
+            styled.isTemplate = true
+            iconView.image = styled
+        }
+        iconView.imageScaling = .scaleProportionallyUpOrDown
+        iconView.translatesAutoresizingMaskIntoConstraints = false
+
+        titleLabel.font = DesignTokens.fontMedium(11)
+        titleLabel.lineBreakMode = .byTruncatingTail
+        titleLabel.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+        titleLabel.translatesAutoresizingMaskIntoConstraints = false
+
+        let btnSize = DesignTokens.minPointerTargetSize
+        copyButton.acceptsKeyboardFocus = true
+        copyButton.symbolPointSize = 10.5
+        copyButton.setAccessibilityLabel(
+            GotooL10n.text("timeline.rollback.copyAccessibility", defaultValue: "Copy rollback errors")
+        )
+        copyButton.onClick = { [weak self] in
+            guard let self else { return }
+            self.onCopy?(self.errorText)
+        }
+        copyButton.translatesAutoresizingMaskIntoConstraints = false
+
+        dismissButton.acceptsKeyboardFocus = true
+        dismissButton.symbolPointSize = 10.5
+        dismissButton.setAccessibilityLabel(
+            GotooL10n.text("timeline.rollback.dismissAccessibility", defaultValue: "Dismiss rollback errors")
+        )
+        dismissButton.onClick = { [weak self] in
+            self?.onDismiss?()
+        }
+        dismissButton.translatesAutoresizingMaskIntoConstraints = false
+
+        headerDivider.translatesAutoresizingMaskIntoConstraints = false
+
+        errorTextView.isEditable = false
+        errorTextView.isSelectable = true
+        errorTextView.drawsBackground = false
+        errorTextView.font = DesignTokens.fontMonoDigits(10.5)
+        errorTextView.textContainerInset = NSSize(width: 4, height: 4)
+        errorTextView.isHorizontallyResizable = false
+        errorTextView.isVerticallyResizable = true
+        errorTextView.autoresizingMask = [.width]
+        errorTextView.textContainer?.widthTracksTextView = true
+        errorTextView.textContainer?.containerSize = NSSize(width: 0, height: CGFloat.greatestFiniteMagnitude)
+        errorTextView.setAccessibilityLabel(
+            GotooL10n.text("timeline.rollback.errorDetailAccessibility", defaultValue: "Rollback error details")
+        )
+
+        for v: NSView in [iconView, titleLabel, copyButton, dismissButton, headerDivider, textScrollView] {
+            addSubview(v)
+        }
+
+        let heightConstraint = textScrollView.heightAnchor.constraint(equalToConstant: 28)
+        scrollHeightConstraint = heightConstraint
+
+        NSLayoutConstraint.activate([
+            iconView.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 8),
+            iconView.centerYAnchor.constraint(equalTo: copyButton.centerYAnchor),
+            iconView.widthAnchor.constraint(equalToConstant: 14),
+            iconView.heightAnchor.constraint(equalToConstant: 14),
+
+            titleLabel.leadingAnchor.constraint(equalTo: iconView.trailingAnchor, constant: 6),
+            titleLabel.centerYAnchor.constraint(equalTo: copyButton.centerYAnchor),
+            titleLabel.trailingAnchor.constraint(lessThanOrEqualTo: copyButton.leadingAnchor, constant: -6),
+
+            copyButton.topAnchor.constraint(equalTo: topAnchor, constant: 2),
+            copyButton.trailingAnchor.constraint(equalTo: dismissButton.leadingAnchor, constant: -2),
+            copyButton.widthAnchor.constraint(equalToConstant: btnSize),
+            copyButton.heightAnchor.constraint(equalToConstant: btnSize),
+
+            dismissButton.topAnchor.constraint(equalTo: topAnchor, constant: 2),
+            dismissButton.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -4),
+            dismissButton.widthAnchor.constraint(equalToConstant: btnSize),
+            dismissButton.heightAnchor.constraint(equalToConstant: btnSize),
+
+            headerDivider.topAnchor.constraint(equalTo: dismissButton.bottomAnchor, constant: 2),
+            headerDivider.leadingAnchor.constraint(equalTo: leadingAnchor),
+            headerDivider.trailingAnchor.constraint(equalTo: trailingAnchor),
+            headerDivider.heightAnchor.constraint(equalToConstant: DesignTokens.strokeHairline),
+
+            textScrollView.topAnchor.constraint(equalTo: headerDivider.bottomAnchor, constant: 2),
+            textScrollView.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 4),
+            textScrollView.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -4),
+            textScrollView.bottomAnchor.constraint(equalTo: bottomAnchor, constant: -4),
+            heightConstraint,
+        ])
+    }
+
+    func configure(errorMessage: String, errorCount: Int, theme: ResolvedTheme) {
+        errorText = errorMessage
+        if errorCount > 1 {
+            titleLabel.stringValue = String(
+                format: GotooL10n.text("timeline.rollback.bannerTitleCount", defaultValue: "Rollback failed (%d items)"),
+                errorCount
+            )
+        } else {
+            titleLabel.stringValue = GotooL10n.text("timeline.rollback.bannerTitle", defaultValue: "Rollback failed")
+        }
+        errorTextView.string = errorMessage
+        let lineCount = max(1, errorMessage.components(separatedBy: .newlines).count)
+        let targetHeight = min(68, max(24, CGFloat(lineCount) * 16 + 8))
+        scrollHeightConstraint?.constant = targetHeight
+        applyTheme(theme)
+        needsLayout = true
+    }
+
+    func clear() {
+        errorText = ""
+        errorTextView.string = ""
+        titleLabel.stringValue = ""
+    }
+
+    func applyTheme(_ theme: ResolvedTheme) {
+        let tintBg = theme.danger.scalingAlpha(by: theme.isDark ? 0.18 : 0.10)
+        let titleInk = theme.danger.blendedToEnsureContrast(
+            over: tintBg.composited(over: theme.surfaceRaised),
+            minimumRatio: 4.5,
+            target: theme.inkPrimary
+        )
+        layer?.backgroundColor = tintBg.cgColor
+        layer?.borderColor = theme.danger.scalingAlpha(by: theme.isIncreasedContrast ? 0.65 : 0.35).cgColor
+        iconView.contentTintColor = theme.danger
+        titleLabel.textColor = titleInk
+        headerDivider.lineColor = theme.danger.scalingAlpha(by: 0.22)
+        errorTextView.textColor = theme.inkPrimary
+        copyButton.needsDisplay = true
+        dismissButton.needsDisplay = true
+    }
+}
+
+@MainActor
+private final class TimelineLoadErrorView: NSView {
+    var onRetry: (() -> Void)?
+    private(set) var detailText: String = ""
+
+    private let iconView = NSImageView()
+    private let titleLabel = NSTextField(wrappingLabelWithString: "")
+    private let detailLabel = NSTextField(wrappingLabelWithString: "")
+    let retryButton: GotooPillButton
+
+    override init(frame frameRect: NSRect) {
+        self.retryButton = GotooPillButton(
+            title: GotooL10n.text("timeline.loadError.retry", defaultValue: "Retry"),
+            symbol: "arrow.clockwise",
+            style: .neutral,
+            tooltip: GotooL10n.text("timeline.loadError.retryTooltip", defaultValue: "Reload operation history")
+        )
+        super.init(frame: frameRect)
+        setup()
+    }
+
+    required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
+
+    private func setup() {
+        if let img = NSImage(systemSymbolName: "exclamationmark.triangle", accessibilityDescription: nil) {
+            let cfg = NSImage.SymbolConfiguration(pointSize: 18, weight: .light)
+            let styled = img.withSymbolConfiguration(cfg) ?? img
+            styled.isTemplate = true
+            iconView.image = styled
+        }
+        iconView.imageScaling = .scaleProportionallyUpOrDown
+        iconView.translatesAutoresizingMaskIntoConstraints = false
+
+        titleLabel.font = DesignTokens.fontMedium(11.5)
+        titleLabel.alignment = .center
+        titleLabel.lineBreakMode = .byWordWrapping
+        titleLabel.maximumNumberOfLines = 0
+        titleLabel.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+        titleLabel.translatesAutoresizingMaskIntoConstraints = false
+
+        detailLabel.font = DesignTokens.fontSmall(10.5)
+        detailLabel.alignment = .center
+        detailLabel.lineBreakMode = .byWordWrapping
+        detailLabel.maximumNumberOfLines = 0
+        detailLabel.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+        detailLabel.translatesAutoresizingMaskIntoConstraints = false
+
+        retryButton.font = DesignTokens.fontMicro(10.5)
+        retryButton.cornerRadius = DesignTokens.radiusControl
+        retryButton.horizontalPadding = 8
+        retryButton.verticalPadding = 3
+        retryButton.symbolPointSize = 9.5
+        retryButton.target = self
+        retryButton.action = #selector(handleRetry)
+        retryButton.setAccessibilityRole(.button)
+        retryButton.setAccessibilityLabel(
+            GotooL10n.text("timeline.loadError.retryAccessibility", defaultValue: "Retry loading operation history")
+        )
+        retryButton.translatesAutoresizingMaskIntoConstraints = false
+
+        for v: NSView in [iconView, titleLabel, detailLabel, retryButton] {
+            addSubview(v)
+        }
+
+        NSLayoutConstraint.activate([
+            iconView.topAnchor.constraint(equalTo: topAnchor),
+            iconView.centerXAnchor.constraint(equalTo: centerXAnchor),
+            iconView.widthAnchor.constraint(equalToConstant: 20),
+            iconView.heightAnchor.constraint(equalToConstant: 20),
+
+            titleLabel.topAnchor.constraint(equalTo: iconView.bottomAnchor, constant: 4),
+            titleLabel.leadingAnchor.constraint(equalTo: leadingAnchor),
+            titleLabel.trailingAnchor.constraint(equalTo: trailingAnchor),
+
+            detailLabel.topAnchor.constraint(equalTo: titleLabel.bottomAnchor, constant: 2),
+            detailLabel.leadingAnchor.constraint(equalTo: leadingAnchor),
+            detailLabel.trailingAnchor.constraint(equalTo: trailingAnchor),
+
+            retryButton.topAnchor.constraint(equalTo: detailLabel.bottomAnchor, constant: 8),
+            retryButton.centerXAnchor.constraint(equalTo: centerXAnchor),
+            retryButton.heightAnchor.constraint(greaterThanOrEqualToConstant: DesignTokens.minPointerTargetSize),
+            retryButton.bottomAnchor.constraint(equalTo: bottomAnchor),
+        ])
+    }
+
+    func configure(error: UserFacingError, theme: ResolvedTheme) {
+        titleLabel.stringValue = GotooL10n.text("timeline.loadError.title", defaultValue: "Unable to load history")
+        detailText = error.message
+        detailLabel.stringValue = error.message
+        applyTheme(theme)
+        needsLayout = true
+    }
+
+    func applyTheme(_ theme: ResolvedTheme) {
+        iconView.contentTintColor = theme.danger
+        titleLabel.textColor = theme.inkPrimary
+        detailLabel.textColor = theme.inkSecondary
+        retryButton.needsDisplay = true
+    }
+
+    @objc private func handleRetry() {
+        onRetry?()
     }
 }
 
