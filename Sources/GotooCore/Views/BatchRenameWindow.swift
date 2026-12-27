@@ -10,9 +10,10 @@ public final class BatchRenameWindowController: GotooAccessibleWindowController,
     private var steps: [BatchRenameStep] = [BatchRenameStep()]
     private var selectedStepIndex: Int = 0
     private var previews: [(old: String, new: String)] = []
-    private var duplicateNames: Set<String> = []
-    private var collisionNames: Set<String> = []
-    private var invalidNames: Set<String> = []
+    private var localSiblingNamesByParent: [String: Set<String>] = [:]
+    private var duplicateRows: Set<Int> = []
+    private var collisionRows: Set<Int> = []
+    private var invalidRows: Set<Int> = []
     private var aiSuggestedByPath: [String: String] = [:]
     private var exifMetadataByPath: [String: BatchRenameFileMetadata] = [:]
     private var hasLoadedExifMetadata = false
@@ -73,6 +74,22 @@ public final class BatchRenameWindowController: GotooAccessibleWindowController,
     internal var formCheckboxesForTesting: [GotooCheckBox] { [extCheck, regexCheck, rangeFromEndCheck] }
     internal var formLabelsForTesting: [NSTextField] { formLabels + [findLbl] }
     internal var previewTableForTesting: NSTableView { previewTable }
+    internal var applyButtonForTesting: GotooPillButton { applyButton }
+    internal var progressSpinnerForTesting: NSProgressIndicator { progressSpinner }
+    internal var summaryLabelForTesting: NSTextField { summaryLabel }
+    internal var suppressErrorAlertsForTesting = false
+
+    internal func triggerPerformRenameForTesting() {
+        performRename()
+    }
+
+    internal func triggerCancelForTesting() {
+        cancel()
+    }
+
+    internal func waitForExecutionForTesting() async {
+        await activeExecutionTask?.value
+    }
 
     internal func stepRowControlsForTesting(
         at index: Int
@@ -253,6 +270,7 @@ public final class BatchRenameWindowController: GotooAccessibleWindowController,
         applyTheme()
         reloadPresets()
         applyModeVisibility()
+        reloadLocalSiblingSnapshotIfNeeded()
         refreshPreview(announce: false)
     }
 
@@ -1499,40 +1517,81 @@ public final class BatchRenameWindowController: GotooAccessibleWindowController,
         }
     }
 
+    private func reloadLocalSiblingSnapshotIfNeeded() {
+        guard case .local(let existingNames) = targetContext else {
+            localSiblingNamesByParent = [:]
+            return
+        }
+        localSiblingNamesByParent = BatchRenameService.loadLocalSiblingNamesByParent(
+            for: entries,
+            existingNames: existingNames
+        )
+    }
+
     private func refreshPreview(announce: Bool = true, announceErrors: Bool? = nil) {
         let shouldAnnounceErrors = announceErrors ?? announce
         let theme = AppState.shared.resolvedTheme
         let targets = computeTargetNames()
         previews = zip(entries, targets).map { ($0.name, $1) }
 
-        let changedItems = previews.filter { $0.old != $0.new }
-        let changed = changedItems.count
-        let caseInsensitive = !targetContext.isRemoteOrCloud
-        func norm(_ name: String) -> String { caseInsensitive ? name.lowercased() : name }
+        let changed = previews.reduce(into: 0) { count, item in
+            if item.old != item.new {
+                count += 1
+            }
+        }
+        let isLocal = !targetContext.isRemoteOrCloud
+        func norm(_ name: String) -> String { isLocal ? name.lowercased() : name }
 
-        var seen = Set<String>()
+        var movingOriginalsByScope: [String: Set<String>] = [:]
+        for (entry, preview) in zip(entries, previews) where preview.old != preview.new {
+            let scopeKey = isLocal ? BatchRenameService.localParentDirectoryKey(for: entry.url) : ""
+            movingOriginalsByScope[scopeKey, default: []].insert(norm(preview.old))
+        }
+
+        let existingNormalizedByScope: [String: Set<String>]
+        if isLocal {
+            existingNormalizedByScope = localSiblingNamesByParent.mapValues { names in
+                Set(names.map { norm($0) })
+            }
+        } else {
+            existingNormalizedByScope = [
+                "": Set(targetContext.existingSiblingNames.map { norm($0) })
+            ]
+        }
+
+        var seenFirstRowByScope: [String: [String: Int]] = [:]
         var dups = Set<String>()
         var invalids = Set<String>()
         var collisions = Set<String>()
-        let movingOriginals = Set(changedItems.map { norm($0.old) })
-        let existingNormalized = Set(targetContext.existingSiblingNames.map { norm($0) })
+        var dupRowIndices = Set<Int>()
+        var invalidRowIndices = Set<Int>()
+        var collisionRowIndices = Set<Int>()
 
-        for p in previews {
-            let trimmed = p.new.trimmingCharacters(in: .whitespacesAndNewlines)
-            if p.old != p.new && !FileService.isValidItemName(trimmed) {
-                invalids.insert(p.new)
+        for (row, (entry, preview)) in zip(entries, previews).enumerated() {
+            let trimmed = preview.new.trimmingCharacters(in: .whitespacesAndNewlines)
+            if preview.old != preview.new && !FileService.isValidItemName(trimmed) {
+                invalids.insert(preview.new)
+                invalidRowIndices.insert(row)
             }
+            let scopeKey = isLocal ? BatchRenameService.localParentDirectoryKey(for: entry.url) : ""
             let key = norm(trimmed)
-            if !seen.insert(key).inserted {
-                dups.insert(p.new)
+            if let firstRow = seenFirstRowByScope[scopeKey, default: [:]][key] {
+                dups.insert(preview.new)
+                dupRowIndices.insert(firstRow)
+                dupRowIndices.insert(row)
+            } else {
+                seenFirstRowByScope[scopeKey, default: [:]][key] = row
             }
-            if p.old != p.new && existingNormalized.contains(key) && !movingOriginals.contains(key) {
-                collisions.insert(p.new)
+            let existingForScope = existingNormalizedByScope[scopeKey] ?? []
+            let movingForScope = movingOriginalsByScope[scopeKey] ?? []
+            if preview.old != preview.new && existingForScope.contains(key) && !movingForScope.contains(key) {
+                collisions.insert(preview.new)
+                collisionRowIndices.insert(row)
             }
         }
-        duplicateNames = dups
-        invalidNames = invalids
-        collisionNames = collisions
+        duplicateRows = dupRowIndices
+        invalidRows = invalidRowIndices
+        collisionRows = collisionRowIndices
         previewTable.reloadData()
 
         let remoteNoticeSuffix =
@@ -1668,6 +1727,9 @@ public final class BatchRenameWindowController: GotooAccessibleWindowController,
         for row in pipelineRowViews {
             row.setControlsEnabled(enabled)
         }
+        if enabled {
+            updatePipelineRowTitles()
+        }
     }
 
     @objc private func cancel() {
@@ -1753,6 +1815,7 @@ public final class BatchRenameWindowController: GotooAccessibleWindowController,
                 self.onComplete?(executionResult.urlPairs)
                 self.window?.close()
             case .failure(let err):
+                self.reloadLocalSiblingSnapshotIfNeeded()
                 self.refreshPreview(announce: false)
                 let failTitle = GotooL10n.text("batchRename.alert.failed", defaultValue: "Batch Rename Failed")
                 let failStatus = String(
@@ -1767,7 +1830,7 @@ public final class BatchRenameWindowController: GotooAccessibleWindowController,
                     element: self.window
                 )
                 self.summaryLabel.textColor = AppState.shared.resolvedTheme.danger
-                if !wasCancelled {
+                if !wasCancelled && !self.suppressErrorAlertsForTesting {
                     UserFacingErrorMapper.presentAlert(title: failTitle, error: err, for: self.window)
                 }
             }
@@ -1778,14 +1841,14 @@ public final class BatchRenameWindowController: GotooAccessibleWindowController,
 extension BatchRenameWindowController: NSTableViewDataSource, NSTableViewDelegate {
     public func numberOfRows(in tableView: NSTableView) -> Int { previews.count }
 
-    private func previewErrorKind(for name: String) -> PreviewErrorKind? {
-        if invalidNames.contains(name) {
+    private func previewErrorKind(forRow row: Int) -> PreviewErrorKind? {
+        if invalidRows.contains(row) {
             return .invalid
         }
-        if duplicateNames.contains(name) {
+        if duplicateRows.contains(row) {
             return .duplicate
         }
-        if collisionNames.contains(name) {
+        if collisionRows.contains(row) {
             return .collision
         }
         return nil
@@ -1810,7 +1873,7 @@ extension BatchRenameWindowController: NSTableViewDataSource, NSTableViewDelegat
         cell.setLeftInset(isNew ? 10 : 4)
         let theme = AppState.shared.resolvedTheme
         let changed = (item.old != item.new)
-        let errorKind = isNew ? previewErrorKind(for: item.new) : nil
+        let errorKind = isNew ? previewErrorKind(forRow: row) : nil
         if let errorKind {
             let prefix = localizedPrefix(for: errorKind)
             let displayTarget = changed ? "→ \(item.new)" : item.new
@@ -1853,7 +1916,10 @@ private final class BatchRenameStepRowView: GotooFocusableView {
     private var stepIndex = 0
     private var stepModeTitle = ""
     private var isSelected = false
-    private var isRowInteractive = true
+    private var canMoveUp = false
+    private var canMoveDown = false
+    private var canRemove = false
+    private var isEditingEnabled = true
 
     var enableCheckControl: GotooCheckBox { enableCheck }
     var upButtonControl: GotooPillButton { upBtn }
@@ -1868,7 +1934,7 @@ private final class BatchRenameStepRowView: GotooFocusableView {
     var onRemove: (() -> Void)?
 
     override var requiresFullKeyboardAccess: Bool { false }
-    override var isKeyboardFocusable: Bool { isRowInteractive }
+    override var isKeyboardFocusable: Bool { isEditingEnabled }
     override var focusRingCornerRadius: CGFloat { DesignTokens.radiusControl }
 
     init(index: Int, totalCount: Int, step: BatchRenameStep, isSelected: Bool, canRemove: Bool) {
@@ -1937,20 +2003,23 @@ private final class BatchRenameStepRowView: GotooFocusableView {
             )
         )
         titleLabel.stringValue = "\(index + 1). \(stepModeTitle)"
-        upBtn.isEnabled = index > 0
-        downBtn.isEnabled = index + 1 < totalCount
-        removeBtn.isEnabled = canRemove
+        self.canMoveUp = index > 0
+        self.canMoveDown = index + 1 < totalCount
+        self.canRemove = canRemove
+        applyControlStates()
         applyTheme()
     }
 
     func setControlsEnabled(_ enabled: Bool) {
-        isRowInteractive = enabled
-        enableCheck.isEnabled = enabled
-        if !enabled {
-            upBtn.isEnabled = false
-            downBtn.isEnabled = false
-            removeBtn.isEnabled = false
-        }
+        isEditingEnabled = enabled
+        applyControlStates()
+    }
+
+    private func applyControlStates() {
+        enableCheck.isEnabled = isEditingEnabled
+        upBtn.isEnabled = isEditingEnabled && canMoveUp
+        downBtn.isEnabled = isEditingEnabled && canMoveDown
+        removeBtn.isEnabled = isEditingEnabled && canRemove
     }
 
     func applyTextScale() {
@@ -1984,7 +2053,7 @@ private final class BatchRenameStepRowView: GotooFocusableView {
     }
 
     override func handleKeyboardPrimaryAction() -> Bool {
-        guard isRowInteractive else { return false }
+        guard isEditingEnabled else { return false }
         onSelect?(true)
         return true
     }
@@ -2004,6 +2073,7 @@ private final class BatchRenameStepRowView: GotooFocusableView {
 
     override func mouseDown(with event: NSEvent) {
         super.mouseDown(with: event)
+        guard isEditingEnabled else { return }
         onSelect?(false)
     }
 

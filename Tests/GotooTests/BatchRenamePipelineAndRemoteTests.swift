@@ -735,6 +735,335 @@ struct BatchRenamePipelineAndRemoteTests {
             }
         }
     }
+
+    @Test("loadLocalSiblingNamesByParent reads visible and hidden siblings once per unique parent directory")
+    func loadLocalSiblingNamesByParentIsolationAndHiddenFiles() throws {
+        let dirA = try makeTempDir()
+        let dirB = try makeTempDir()
+        defer {
+            try? FileManager.default.removeItem(at: dirA)
+            try? FileManager.default.removeItem(at: dirB)
+        }
+
+        let fileA = dirA.appendingPathComponent("a.txt")
+        let siblingA = dirA.appendingPathComponent("onlyA.txt")
+        let hiddenA = dirA.appendingPathComponent(".hiddenA")
+        let fileB = dirB.appendingPathComponent("b.txt")
+        let siblingB = dirB.appendingPathComponent("onlyB.txt")
+        let hiddenB = dirB.appendingPathComponent(".hiddenB")
+
+        for url in [fileA, siblingA, hiddenA, fileB, siblingB, hiddenB] {
+            try Data("x".utf8).write(to: url)
+        }
+
+        let entryA = FileService.makeEntry(for: fileA)
+        let entryB = FileService.makeEntry(for: fileB)
+        let keyA = BatchRenameService.localParentDirectoryKey(for: fileA)
+        let keyB = BatchRenameService.localParentDirectoryKey(for: fileB)
+
+        // Single directory merges caller-provided existingNames with on-disk visible and hidden siblings
+        let singleSnapshot = BatchRenameService.loadLocalSiblingNamesByParent(
+            for: [entryA],
+            existingNames: ["virtual.txt"]
+        )
+        let namesA = try #require(singleSnapshot[keyA])
+        #expect(namesA.contains("a.txt"))
+        #expect(namesA.contains("onlyA.txt"))
+        #expect(namesA.contains(".hiddenA"))
+        #expect(namesA.contains("virtual.txt"))
+
+        // Multi-directory selection isolates each parent directory's on-disk siblings
+        let multiSnapshot = BatchRenameService.loadLocalSiblingNamesByParent(
+            for: [entryA, entryB],
+            existingNames: ["onlyA.txt", "onlyB.txt"]
+        )
+        let multiA = try #require(multiSnapshot[keyA])
+        let multiB = try #require(multiSnapshot[keyB])
+        #expect(multiA.contains("onlyA.txt"))
+        #expect(multiA.contains(".hiddenA"))
+        #expect(!multiA.contains("onlyB.txt"))
+        #expect(multiB.contains("onlyB.txt"))
+        #expect(multiB.contains(".hiddenB"))
+        #expect(!multiB.contains("onlyA.txt"))
+
+        // BatchRenameTargetContext.local carries existingNames and keeps bare .local source-compatible
+        let defaultLocal: BatchRenameTargetContext = .local
+        #expect(defaultLocal.existingSiblingNames.isEmpty)
+        let populatedLocal: BatchRenameTargetContext = .local(existingNames: ["onlyA.txt"])
+        #expect(populatedLocal.existingSiblingNames == ["onlyA.txt"])
+    }
+
+    @MainActor
+    @Test("Local preview detects visible, hidden, case-insensitive, and per-directory sibling collisions")
+    func localSiblingCollisionsVisibleHiddenCaseInsensitiveAndMultiDirectory() throws {
+        let dirA = try makeTempDir()
+        let dirB = try makeTempDir()
+        defer {
+            try? FileManager.default.removeItem(at: dirA)
+            try? FileManager.default.removeItem(at: dirB)
+        }
+
+        let alphaURL = dirA.appendingPathComponent("alpha.txt")
+        let takenURL = dirA.appendingPathComponent("taken.txt")
+        let hiddenURL = dirA.appendingPathComponent(".secret.txt")
+        try Data("a".utf8).write(to: alphaURL)
+        try Data("t".utf8).write(to: takenURL)
+        try Data("h".utf8).write(to: hiddenURL)
+
+        let conflictPrefix = GotooL10n.text("batchRename.preview.error.collision", defaultValue: "Conflict")
+
+        let wc = BatchRenameWindowController(entries: [FileService.makeEntry(for: alphaURL)])
+        defer { wc.close() }
+        let table = wc.previewTableForTesting
+        let newCol = try #require(table.tableColumns.first(where: { $0.identifier.rawValue == "new" }))
+
+        // 1. Visible unselected sibling collision
+        wc.setFindReplaceForTesting(find: "alpha", replace: "taken")
+        #expect(wc.applyButtonForTesting.isEnabled == false)
+        #expect(wc.summaryLabelForTesting.stringValue.contains("taken.txt"))
+        let visibleCell = try #require(wc.tableView(table, viewFor: newCol, row: 0) as? NSTableCellView)
+        let visibleIcon = try #require(visibleCell.subviews.first(where: { $0 is GotooCenteredSymbolView }))
+        #expect(!visibleIcon.isHidden)
+        #expect(visibleCell.textField?.stringValue.contains(conflictPrefix) == true)
+
+        // 2. Editing the rule to resolve clears the conflict and re-enables Apply
+        wc.setFindReplaceForTesting(find: "alpha", replace: "resolved")
+        #expect(wc.applyButtonForTesting.isEnabled == true)
+        let resolvedCell = try #require(wc.tableView(table, viewFor: newCol, row: 0) as? NSTableCellView)
+        let resolvedIcon = try #require(resolvedCell.subviews.first(where: { $0 is GotooCenteredSymbolView }))
+        #expect(resolvedIcon.isHidden)
+
+        // 3. Case-insensitive collision matches APFS local rename semantics
+        wc.setFindReplaceForTesting(find: "alpha", replace: "TAKEN")
+        #expect(wc.applyButtonForTesting.isEnabled == false)
+        let caseCell = try #require(wc.tableView(table, viewFor: newCol, row: 0) as? NSTableCellView)
+        let caseIcon = try #require(caseCell.subviews.first(where: { $0 is GotooCenteredSymbolView }))
+        #expect(!caseIcon.isHidden)
+        #expect(caseCell.textField?.stringValue.contains(conflictPrefix) == true)
+
+        // 4. Hidden unselected sibling collision
+        wc.setFindReplaceForTesting(find: "alpha", replace: ".secret")
+        #expect(wc.applyButtonForTesting.isEnabled == false)
+        let hiddenCell = try #require(wc.tableView(table, viewFor: newCol, row: 0) as? NSTableCellView)
+        let hiddenIcon = try #require(hiddenCell.subviews.first(where: { $0 is GotooCenteredSymbolView }))
+        #expect(!hiddenIcon.isHidden)
+        #expect(hiddenCell.textField?.stringValue.contains(conflictPrefix) == true)
+
+        // 5. Multi-directory selection allows identical names across different folders and blocks only true same-folder collisions
+        let photoA = dirA.appendingPathComponent("photo.txt")
+        let photoB = dirB.appendingPathComponent("photo.txt")
+        try Data("1".utf8).write(to: photoA)
+        try Data("2".utf8).write(to: photoB)
+
+        let multiWC = BatchRenameWindowController(
+            entries: [FileService.makeEntry(for: photoA), FileService.makeEntry(for: photoB)],
+            context: .local(existingNames: ["photo.txt", "taken.txt"])
+        )
+        defer { multiWC.close() }
+        let multiTable = multiWC.previewTableForTesting
+        let multiNewCol = try #require(multiTable.tableColumns.first(where: { $0.identifier.rawValue == "new" }))
+
+        multiWC.setFindReplaceForTesting(find: "photo", replace: "clean")
+        #expect(multiWC.applyButtonForTesting.isEnabled == true)
+        let cleanCellA = try #require(multiWC.tableView(multiTable, viewFor: multiNewCol, row: 0) as? NSTableCellView)
+        let cleanCellB = try #require(multiWC.tableView(multiTable, viewFor: multiNewCol, row: 1) as? NSTableCellView)
+        let cleanIconA = try #require(cleanCellA.subviews.first(where: { $0 is GotooCenteredSymbolView }))
+        let cleanIconB = try #require(cleanCellB.subviews.first(where: { $0 is GotooCenteredSymbolView }))
+        #expect(cleanIconA.isHidden)
+        #expect(cleanIconB.isHidden)
+
+        // Only dirA contains taken.txt; row 0 collides while row 1 in dirB remains clean
+        multiWC.setFindReplaceForTesting(find: "photo", replace: "taken")
+        #expect(multiWC.applyButtonForTesting.isEnabled == false)
+        let conflictCellA = try #require(multiWC.tableView(multiTable, viewFor: multiNewCol, row: 0) as? NSTableCellView)
+        let cleanTargetCellB = try #require(multiWC.tableView(multiTable, viewFor: multiNewCol, row: 1) as? NSTableCellView)
+        let conflictIconA = try #require(conflictCellA.subviews.first(where: { $0 is GotooCenteredSymbolView }))
+        let cleanTargetIconB = try #require(cleanTargetCellB.subviews.first(where: { $0 is GotooCenteredSymbolView }))
+        #expect(!conflictIconA.isHidden)
+        #expect(conflictCellA.textField?.stringValue.contains(conflictPrefix) == true)
+        #expect(cleanTargetIconB.isHidden)
+    }
+
+    @MainActor
+    @Test("Execution failure restores pipeline step row controls immediately and refreshes local sibling snapshot")
+    func executionFailureRestoresRowControlsAndRefreshesLocalSiblings() async throws {
+        let dir = try makeTempDir()
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        let fileA = dir.appendingPathComponent("alpha.txt")
+        let fileB = dir.appendingPathComponent("beta.txt")
+        try Data("a".utf8).write(to: fileA)
+        try Data("b".utf8).write(to: fileB)
+        let entries = [FileService.makeEntry(for: fileA), FileService.makeEntry(for: fileB)]
+
+        // 3-step pipeline failure + external file creation during execution
+        let wc = BatchRenameWindowController(entries: entries)
+        defer { wc.close() }
+        wc.suppressErrorAlertsForTesting = true
+
+        var step2 = BatchRenameRule()
+        step2.mode = .caseChange
+        step2.caseStyle = .lower
+        wc.addStepForTesting(step2)
+
+        var step3 = BatchRenameRule()
+        step3.mode = .addReplace
+        wc.addStepForTesting(step3)
+
+        wc.selectStepForTesting(at: 0)
+        wc.setFindReplaceForTesting(find: "alpha", replace: "external")
+        #expect(wc.applyButtonForTesting.isEnabled == true)
+
+        let externalURL = dir.appendingPathComponent("external.txt")
+        wc.executorHooks = BatchRenameExecutorHooks(
+            renameLocalBatch: { _ in
+                try? Data("new".utf8).write(to: externalURL)
+                return .failure(FileOpError(message: "Simulated failure"))
+            }
+        )
+
+        wc.triggerPerformRenameForTesting()
+        #expect(wc.progressSpinnerForTesting.isHidden == false)
+        for index in 0..<3 {
+            let controls = try #require(wc.stepRowControlsForTesting(at: index))
+            #expect(controls.enableCheck.isEnabled == false)
+            #expect(controls.upBtn.isEnabled == false)
+            #expect(controls.downBtn.isEnabled == false)
+            #expect(controls.removeBtn.isEnabled == false)
+        }
+
+        await wc.waitForExecutionForTesting()
+
+        #expect(wc.progressSpinnerForTesting.isHidden == true)
+
+        let row0 = try #require(wc.stepRowControlsForTesting(at: 0))
+        let row1 = try #require(wc.stepRowControlsForTesting(at: 1))
+        let row2 = try #require(wc.stepRowControlsForTesting(at: 2))
+
+        #expect(row0.enableCheck.isEnabled == true)
+        #expect(row0.upBtn.isEnabled == false)
+        #expect(row0.downBtn.isEnabled == true)
+        #expect(row0.removeBtn.isEnabled == true)
+
+        #expect(row1.enableCheck.isEnabled == true)
+        #expect(row1.upBtn.isEnabled == true)
+        #expect(row1.downBtn.isEnabled == true)
+        #expect(row1.removeBtn.isEnabled == true)
+
+        #expect(row2.enableCheck.isEnabled == true)
+        #expect(row2.upBtn.isEnabled == true)
+        #expect(row2.downBtn.isEnabled == false)
+        #expect(row2.removeBtn.isEnabled == true)
+
+        // Refreshed local sibling snapshot detects newly created external.txt as a live conflict
+        #expect(wc.applyButtonForTesting.isEnabled == false)
+        let table = wc.previewTableForTesting
+        let newCol = try #require(table.tableColumns.first(where: { $0.identifier.rawValue == "new" }))
+        let cell = try #require(wc.tableView(table, viewFor: newCol, row: 0) as? NSTableCellView)
+        let icon = try #require(cell.subviews.first(where: { $0 is GotooCenteredSymbolView }))
+        let conflictPrefix = GotooL10n.text("batchRename.preview.error.collision", defaultValue: "Conflict")
+        #expect(!icon.isHidden)
+        #expect(cell.textField?.stringValue.contains(conflictPrefix) == true)
+
+        // Single-step pipeline preserves disabled up/down/remove buttons after failure
+        let singleWC = BatchRenameWindowController(entries: entries)
+        defer { singleWC.close() }
+        singleWC.suppressErrorAlertsForTesting = true
+        singleWC.setFindReplaceForTesting(find: "beta", replace: "gamma")
+        singleWC.executorHooks = BatchRenameExecutorHooks(
+            renameLocalBatch: { _ in .failure(FileOpError(message: "Single step failure")) }
+        )
+        singleWC.triggerPerformRenameForTesting()
+        await singleWC.waitForExecutionForTesting()
+
+        let onlyRow = try #require(singleWC.stepRowControlsForTesting(at: 0))
+        #expect(singleWC.progressSpinnerForTesting.isHidden == true)
+        #expect(onlyRow.enableCheck.isEnabled == true)
+        #expect(onlyRow.upBtn.isEnabled == false)
+        #expect(onlyRow.downBtn.isEnabled == false)
+        #expect(onlyRow.removeBtn.isEnabled == false)
+    }
+
+    @MainActor
+    @Test("Execution cancellation hides spinner and immediately restores pipeline step row controls")
+    func executionCancellationRestoresRowControls() async throws {
+        let cloudAccount = CloudDriveAccount(provider: .cloud123, displayName: "123 Pan")
+        let cloudService = CloudDriveService()
+        let cloudA = FileEntry(
+            url: CloudLocationURL.make(provider: .cloud123, accountID: cloudAccount.id, remoteID: "f1"),
+            name: "alpha.txt",
+            isDirectory: false,
+            isRemote: true,
+            remoteID: "f1"
+        )
+        let cloudB = FileEntry(
+            url: CloudLocationURL.make(provider: .cloud123, accountID: cloudAccount.id, remoteID: "f2"),
+            name: "beta.txt",
+            isDirectory: false,
+            isRemote: true,
+            remoteID: "f2"
+        )
+
+        let wc = BatchRenameWindowController(
+            entries: [cloudA, cloudB],
+            context: .cloud(account: cloudAccount, existingNames: ["alpha.txt", "beta.txt"], service: cloudService)
+        )
+        defer { wc.close() }
+        wc.suppressErrorAlertsForTesting = true
+
+        var step2 = BatchRenameRule()
+        step2.mode = .caseChange
+        step2.caseStyle = .lower
+        wc.addStepForTesting(step2)
+
+        var step3 = BatchRenameRule()
+        step3.mode = .addReplace
+        wc.addStepForTesting(step3)
+
+        wc.selectStepForTesting(at: 0)
+        wc.setFindReplaceForTesting(find: "alpha", replace: "renamed")
+
+        wc.executorHooks = BatchRenameExecutorHooks(
+            renameCloud: { _, _, _ in
+                try? await Task.sleep(for: .seconds(5))
+                return .failure(FileOpError(message: "Cancelled"))
+            }
+        )
+
+        wc.triggerPerformRenameForTesting()
+        #expect(wc.progressSpinnerForTesting.isHidden == false)
+        for index in 0..<3 {
+            let controls = try #require(wc.stepRowControlsForTesting(at: index))
+            #expect(controls.enableCheck.isEnabled == false)
+            #expect(controls.upBtn.isEnabled == false)
+            #expect(controls.downBtn.isEnabled == false)
+            #expect(controls.removeBtn.isEnabled == false)
+        }
+
+        wc.triggerCancelForTesting()
+        await wc.waitForExecutionForTesting()
+
+        #expect(wc.progressSpinnerForTesting.isHidden == true)
+
+        let row0 = try #require(wc.stepRowControlsForTesting(at: 0))
+        let row1 = try #require(wc.stepRowControlsForTesting(at: 1))
+        let row2 = try #require(wc.stepRowControlsForTesting(at: 2))
+
+        #expect(row0.enableCheck.isEnabled == true)
+        #expect(row0.upBtn.isEnabled == false)
+        #expect(row0.downBtn.isEnabled == true)
+        #expect(row0.removeBtn.isEnabled == true)
+
+        #expect(row1.enableCheck.isEnabled == true)
+        #expect(row1.upBtn.isEnabled == true)
+        #expect(row1.downBtn.isEnabled == true)
+        #expect(row1.removeBtn.isEnabled == true)
+
+        #expect(row2.enableCheck.isEnabled == true)
+        #expect(row2.upBtn.isEnabled == true)
+        #expect(row2.downBtn.isEnabled == false)
+        #expect(row2.removeBtn.isEnabled == true)
+    }
 }
 
 @Suite("BatchRename Pipeline Accessibility Tests", .serialized)
