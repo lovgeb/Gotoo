@@ -326,4 +326,113 @@ struct TextScaleResponsiveTests {
         content.layoutSubtreeIfNeeded()
         #expect(content.bounds.width == 540)
     }
+
+    @MainActor
+    @Test("GhostDiffWindowController and AIExecutionErrorSheetController scale cleanly at 200% without clipping")
+    func ghostDiffAndErrorSheet200PercentScaling() throws {
+        _ = NSApplication.shared
+        let prevScale = AppState.shared.settings.textScale
+        defer { AppState.shared.applyTextScale(prevScale) }
+
+        AppState.shared.applyTextScale(1.0)
+        let op = AIFileOperation(
+            kind: .move,
+            sourceURL: URL(fileURLWithPath: "/tmp/quarterly-summary-report.pdf"),
+            destinationURL: URL(fileURLWithPath: "/tmp/Archive/quarterly-summary-report.pdf"),
+            rationale: "归档季度财务报告",
+            hasConflict: true,
+            isApproved: true
+        )
+        let plan = AIActionPlan(
+            origin: .intentOmnibar,
+            title: "整理季度文档",
+            summary: "移动 1 个文件",
+            providerName: "Ollama",
+            isCloudSuggestion: false,
+            operations: [op],
+            fallbackReason: "云端模型超时，已自动回退至本地规则引擎"
+        )
+        let diffWC = GhostDiffWindowController(plan: plan)
+        defer { diffWC.close() }
+
+        let report = AIPlanExecutor.ExecutionReport(
+            transactionID: UUID(),
+            succeededCount: 1,
+            skippedCount: 0,
+            errors: ["Permission denied"],
+            failedOperations: [
+                AIPlanExecutor.FailedOperation(
+                    operation: op,
+                    fileName: "quarterly-summary-report.pdf",
+                    reason: "Permission denied while moving into protected folder"
+                ),
+                AIPlanExecutor.FailedOperation(
+                    operation: op,
+                    fileName: "budget-2026.xlsx",
+                    reason: "目标文件已存在"
+                ),
+            ]
+        )
+        let errorSheet = AIExecutionErrorSheetController(report: report, originalPlan: plan)
+        defer { errorSheet.close() }
+
+        #expect(errorSheet is any GotooThemeable)
+        #expect(errorSheet is any TextScaleResponsive)
+        let registeredInThemeRegistry = GotooThemeRegistry.shared.activeTargets.contains { $0 === errorSheet }
+        #expect(registeredInThemeRegistry)
+
+        let diffContent = try #require(diffWC.window?.contentView)
+        let sheetContent = try #require(errorSheet.window?.contentView)
+        diffContent.layoutSubtreeIfNeeded()
+        sheetContent.layoutSubtreeIfNeeded()
+
+        let pillHeight100 = diffWC.provenancePillForTesting.frame.height
+        let bannerHeight100 = diffWC.fallbackBannerForTesting.frame.height
+        let headerHeight100 = errorSheet.headerBackgroundForTesting.frame.height
+        let footerHeight100 = errorSheet.footerBackgroundForTesting.frame.height
+        let firstRow100 = try #require(errorSheet.rowLabelsForTesting.first?.superview)
+        let rowHeight100 = firstRow100.frame.height
+
+        // Switch live to 200% text scale
+        AppState.shared.applyTextScale(2.0)
+        diffContent.layoutSubtreeIfNeeded()
+        sheetContent.layoutSubtreeIfNeeded()
+
+        // GhostDiffWindowController provenancePill & fallbackBanner expand beyond 100% fixed heights without clipping text
+        #expect(diffWC.provenancePillForTesting.frame.height > pillHeight100)
+        #expect(diffWC.provenancePillForTesting.frame.height >= ceil(diffWC.provenanceLabelForTesting.intrinsicContentSize.height))
+        #expect(diffWC.fallbackBannerForTesting.frame.height > bannerHeight100)
+        #expect(diffWC.fallbackBannerForTesting.frame.height >= ceil(diffWC.fallbackLabelForTesting.intrinsicContentSize.height))
+
+        let diffTable = try #require(findTables(in: diffContent).first)
+        #expect(diffTable.rowHeight == DesignTokens.scaledRowHeight(54))
+        let rowCell = try #require(diffTable.view(atColumn: 0, row: 0, makeIfNecessary: true) as? GhostDiffRowCell)
+        rowCell.layoutSubtreeIfNeeded()
+        let cellLabels = rowCell.subviews.compactMap { $0 as? NSTextField }
+        #expect(!cellLabels.isEmpty)
+        for label in cellLabels {
+            #expect(label.frame.height >= ceil(label.intrinsicContentSize.height) - 1)
+        }
+
+        // AIExecutionErrorSheetController header, rows, and footer scale cleanly while preserving scrollability and tooltips
+        #expect(errorSheet.headerBackgroundForTesting.frame.height >= headerHeight100)
+        #expect(errorSheet.headerBackgroundForTesting.frame.height >= ceil(errorSheet.headerLabelForTesting.intrinsicContentSize.height))
+        #expect(errorSheet.footerBackgroundForTesting.frame.height >= footerHeight100)
+        #expect(firstRow100.frame.height >= DesignTokens.scaledRowHeight(36))
+        #expect(firstRow100.frame.height > rowHeight100)
+        for label in errorSheet.rowLabelsForTesting {
+            #expect(label.toolTip == label.stringValue)
+            if let row = label.superview {
+                #expect(row.frame.height >= ceil(label.intrinsicContentSize.height))
+            }
+        }
+        #expect(errorSheet.scrollViewForTesting.hasVerticalScroller)
+
+        // Restore to 100%
+        AppState.shared.applyTextScale(1.0)
+        diffContent.layoutSubtreeIfNeeded()
+        sheetContent.layoutSubtreeIfNeeded()
+        #expect(diffTable.rowHeight == 54)
+        #expect(firstRow100.frame.height == 36)
+    }
 }

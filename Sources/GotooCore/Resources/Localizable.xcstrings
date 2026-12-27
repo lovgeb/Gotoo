@@ -14915,6 +14915,22 @@
         }
       }
     },
+    "ghostDiff.row.conflictStatus": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Conflict"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "同名冲突"
+          }
+        }
+      }
+    },
     "git.popover.copiedBranchStatus": {
       "localizations": {
         "en": {

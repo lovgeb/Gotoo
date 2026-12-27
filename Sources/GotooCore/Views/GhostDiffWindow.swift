@@ -413,6 +413,10 @@ public final class GhostDiffWindowController: GotooAccessibleWindowController, G
     public var isFallbackBannerHiddenForTesting: Bool { fallbackBanner.isHidden }
     public var fallbackReasonTextForTesting: String { fallbackLabel.stringValue }
     public var fallbackBannerTextForTesting: String { fallbackLabel.stringValue }
+    internal var provenancePillForTesting: NSView { provenancePill }
+    internal var provenanceLabelForTesting: NSTextField { provenanceLabel }
+    internal var fallbackBannerForTesting: NSView { fallbackBanner }
+    internal var fallbackLabelForTesting: NSTextField { fallbackLabel }
 
     private var hasFallbackBanner: Bool {
         !(plan.fallbackReason?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ?? true)
@@ -488,6 +492,11 @@ public final class GhostDiffWindowController: GotooAccessibleWindowController, G
         titleLabel.stringValue = plan.title
         titleLabel.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
 
+        summaryLabel.font = DesignTokens.fontSmall(12)
+        summaryLabel.textColor = theme.inkSecondary
+        summaryLabel.lineBreakMode = .byTruncatingTail
+        summaryLabel.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+
         let enginePrefix = plan.isCloudSuggestion ? "云端引擎" : "本地引擎"
         provenancePill.cornerRadius = 11
         provenancePill.borderWidth = 0.6
@@ -506,15 +515,15 @@ public final class GhostDiffWindowController: GotooAccessibleWindowController, G
         provenancePill.setContentCompressionResistancePriority(.required, for: .horizontal)
         provenanceLabel.setContentCompressionResistancePriority(.required, for: .horizontal)
         NSLayoutConstraint.activate([
-            provenancePill.heightAnchor.constraint(equalToConstant: 22),
+            provenancePill.heightAnchor.constraint(greaterThanOrEqualToConstant: 22),
             provenanceIcon.leadingAnchor.constraint(equalTo: provenancePill.leadingAnchor, constant: 8),
-            provenanceIcon.topAnchor.constraint(equalTo: provenancePill.topAnchor),
-            provenanceIcon.bottomAnchor.constraint(equalTo: provenancePill.bottomAnchor),
+            provenanceIcon.topAnchor.constraint(equalTo: provenancePill.topAnchor, constant: 3),
+            provenanceIcon.bottomAnchor.constraint(equalTo: provenancePill.bottomAnchor, constant: -3),
             provenanceIcon.widthAnchor.constraint(equalToConstant: 13),
             provenanceLabel.leadingAnchor.constraint(equalTo: provenanceIcon.trailingAnchor, constant: 4),
             provenanceLabel.trailingAnchor.constraint(equalTo: provenancePill.trailingAnchor, constant: -9),
-            provenanceLabel.topAnchor.constraint(equalTo: provenancePill.topAnchor),
-            provenanceLabel.bottomAnchor.constraint(equalTo: provenancePill.bottomAnchor),
+            provenanceLabel.topAnchor.constraint(equalTo: provenancePill.topAnchor, constant: 3),
+            provenanceLabel.bottomAnchor.constraint(equalTo: provenancePill.bottomAnchor, constant: -3),
         ])
 
         let bannerBg = theme.warning.scalingAlpha(by: theme.isDark ? 0.18 : 0.12)
@@ -543,17 +552,19 @@ public final class GhostDiffWindowController: GotooAccessibleWindowController, G
             fallbackBanner.addSubview(sub)
         }
         NSLayoutConstraint.activate([
-            fallbackBanner.heightAnchor.constraint(equalToConstant: 36),
+            fallbackBanner.heightAnchor.constraint(greaterThanOrEqualToConstant: 36),
             fallbackIcon.leadingAnchor.constraint(equalTo: fallbackBanner.leadingAnchor, constant: 10),
-            fallbackIcon.topAnchor.constraint(equalTo: fallbackBanner.topAnchor),
-            fallbackIcon.bottomAnchor.constraint(equalTo: fallbackBanner.bottomAnchor),
+            fallbackIcon.topAnchor.constraint(equalTo: fallbackBanner.topAnchor, constant: 6),
+            fallbackIcon.bottomAnchor.constraint(equalTo: fallbackBanner.bottomAnchor, constant: -6),
             fallbackIcon.widthAnchor.constraint(equalToConstant: 16),
             aiPrefsBtn.trailingAnchor.constraint(equalTo: fallbackBanner.trailingAnchor, constant: -8),
             aiPrefsBtn.centerYAnchor.constraint(equalTo: fallbackBanner.centerYAnchor),
+            aiPrefsBtn.topAnchor.constraint(greaterThanOrEqualTo: fallbackBanner.topAnchor, constant: 4),
+            aiPrefsBtn.bottomAnchor.constraint(lessThanOrEqualTo: fallbackBanner.bottomAnchor, constant: -4),
             fallbackLabel.leadingAnchor.constraint(equalTo: fallbackIcon.trailingAnchor, constant: 6),
             fallbackLabel.trailingAnchor.constraint(lessThanOrEqualTo: aiPrefsBtn.leadingAnchor, constant: -10),
-            fallbackLabel.topAnchor.constraint(equalTo: fallbackBanner.topAnchor),
-            fallbackLabel.bottomAnchor.constraint(equalTo: fallbackBanner.bottomAnchor),
+            fallbackLabel.topAnchor.constraint(equalTo: fallbackBanner.topAnchor, constant: 6),
+            fallbackLabel.bottomAnchor.constraint(equalTo: fallbackBanner.bottomAnchor, constant: -6),
         ])
 
         statsLabel.font = DesignTokens.fontMonoDigits(12, weight: .medium)
@@ -637,6 +648,11 @@ public final class GhostDiffWindowController: GotooAccessibleWindowController, G
             root.addSubview(v)
         }
 
+        let fallbackPreferredTop = fallbackBanner.topAnchor.constraint(equalTo: originIconBg.bottomAnchor, constant: 12)
+        fallbackPreferredTop.priority = .defaultLow
+        let tablePreferredTop = tableContainer.topAnchor.constraint(equalTo: statsLabel.bottomAnchor, constant: 10)
+        tablePreferredTop.priority = .defaultLow
+
         var constraints: [NSLayoutConstraint] = [
             originIconBg.topAnchor.constraint(equalTo: root.topAnchor, constant: 34),
             originIconBg.leadingAnchor.constraint(equalTo: root.leadingAnchor, constant: 20),
@@ -654,7 +670,10 @@ public final class GhostDiffWindowController: GotooAccessibleWindowController, G
             summaryLabel.leadingAnchor.constraint(equalTo: titleLabel.leadingAnchor),
             summaryLabel.trailingAnchor.constraint(lessThanOrEqualTo: provenancePill.leadingAnchor, constant: -12),
 
-            fallbackBanner.topAnchor.constraint(equalTo: originIconBg.bottomAnchor, constant: 12),
+            fallbackBanner.topAnchor.constraint(greaterThanOrEqualTo: originIconBg.bottomAnchor, constant: 12),
+            fallbackBanner.topAnchor.constraint(greaterThanOrEqualTo: summaryLabel.bottomAnchor, constant: 8),
+            fallbackBanner.topAnchor.constraint(greaterThanOrEqualTo: provenancePill.bottomAnchor, constant: 8),
+            fallbackPreferredTop,
             fallbackBanner.leadingAnchor.constraint(equalTo: root.leadingAnchor, constant: 20),
             fallbackBanner.trailingAnchor.constraint(equalTo: root.trailingAnchor, constant: -20),
 
@@ -667,7 +686,10 @@ public final class GhostDiffWindowController: GotooAccessibleWindowController, G
             batchStack.trailingAnchor.constraint(equalTo: root.trailingAnchor, constant: -20),
             batchStack.leadingAnchor.constraint(greaterThanOrEqualTo: conflictBadge.trailingAnchor, constant: 12),
 
-            tableContainer.topAnchor.constraint(equalTo: statsLabel.bottomAnchor, constant: 10),
+            tableContainer.topAnchor.constraint(greaterThanOrEqualTo: statsLabel.bottomAnchor, constant: 10),
+            tableContainer.topAnchor.constraint(greaterThanOrEqualTo: conflictBadge.bottomAnchor, constant: 10),
+            tableContainer.topAnchor.constraint(greaterThanOrEqualTo: batchStack.bottomAnchor, constant: 10),
+            tablePreferredTop,
             tableContainer.leadingAnchor.constraint(equalTo: root.leadingAnchor, constant: 20),
             tableContainer.trailingAnchor.constraint(equalTo: root.trailingAnchor, constant: -20),
             tableContainer.bottomAnchor.constraint(equalTo: footerDivider.topAnchor, constant: -12),
@@ -680,6 +702,7 @@ public final class GhostDiffWindowController: GotooAccessibleWindowController, G
             footerDivider.leadingAnchor.constraint(equalTo: root.leadingAnchor),
             footerDivider.trailingAnchor.constraint(equalTo: root.trailingAnchor),
             footerDivider.bottomAnchor.constraint(equalTo: applyBtn.topAnchor, constant: -12),
+            footerDivider.bottomAnchor.constraint(lessThanOrEqualTo: footerHint.topAnchor, constant: -8),
             footerDivider.heightAnchor.constraint(equalToConstant: 0.5),
 
             footerHint.centerYAnchor.constraint(equalTo: applyBtn.centerYAnchor),
@@ -694,7 +717,14 @@ public final class GhostDiffWindowController: GotooAccessibleWindowController, G
         if hasFallbackBanner {
             constraints.append(statsLabel.topAnchor.constraint(equalTo: fallbackBanner.bottomAnchor, constant: 12))
         } else {
-            constraints.append(statsLabel.topAnchor.constraint(equalTo: originIconBg.bottomAnchor, constant: 14))
+            let statsPreferredTop = statsLabel.topAnchor.constraint(equalTo: originIconBg.bottomAnchor, constant: 14)
+            statsPreferredTop.priority = .defaultLow
+            constraints.append(contentsOf: [
+                statsLabel.topAnchor.constraint(greaterThanOrEqualTo: originIconBg.bottomAnchor, constant: 14),
+                statsLabel.topAnchor.constraint(greaterThanOrEqualTo: summaryLabel.bottomAnchor, constant: 10),
+                statsLabel.topAnchor.constraint(greaterThanOrEqualTo: provenancePill.bottomAnchor, constant: 10),
+                statsPreferredTop,
+            ])
         }
         NSLayoutConstraint.activate(constraints)
     }
@@ -733,12 +763,27 @@ public final class GhostDiffWindowController: GotooAccessibleWindowController, G
     }
 
     public func applyTextScale() {
+        titleLabel.font = DesignTokens.fontTitle(16)
+        summaryLabel.font = DesignTokens.fontSmall(12)
+        provenanceLabel.font = DesignTokens.fontMicro(11)
+        fallbackLabel.font = DesignTokens.fontSmall(11.5)
+        statsLabel.font = DesignTokens.fontMonoDigits(12, weight: .medium)
+        footerHint.font = DesignTokens.fontSmall(11)
+        for btn in [aiPrefsBtn, selectAllBtn, safeOnlyBtn, clearAllBtn] {
+            btn.font = DesignTokens.fontMicro(11)
+            btn.invalidateIntrinsicContentSize()
+        }
+        for btn in [cancelBtn, applyBtn] {
+            btn.font = DesignTokens.fontMedium(11)
+            btn.invalidateIntrinsicContentSize()
+        }
         table.rowHeight = DesignTokens.scaledRowHeight(54)
         if table.numberOfRows > 0 {
             table.noteHeightOfRows(withIndexesChanged: IndexSet(integersIn: 0..<table.numberOfRows))
         }
         conflictBadge.applyTextScale()
         table.reloadData()
+        window?.contentView?.needsLayout = true
     }
 
     public func applyTheme() {
@@ -835,15 +880,88 @@ public final class GhostDiffWindowController: GotooAccessibleWindowController, G
     }
 }
 
-private final class GhostDiffTableView: NSTableView {
+@MainActor
+internal final class GhostDiffTableView: NSTableView {
     var onSpacePressed: ((Int) -> Void)?
+    private(set) var showsKeyboardFocusRing: Bool = false
+
+    var isKeyboardFocused: Bool {
+        showsKeyboardFocusRing && window?.isKeyWindow == true && window?.firstResponder === self
+    }
+
+    deinit {
+        NotificationCenter.default.removeObserver(self)
+    }
+
+    override func viewDidMoveToWindow() {
+        super.viewDidMoveToWindow()
+        NotificationCenter.default.removeObserver(self, name: NSWindow.didBecomeKeyNotification, object: nil)
+        NotificationCenter.default.removeObserver(self, name: NSWindow.didResignKeyNotification, object: nil)
+        if let win = window {
+            NotificationCenter.default.addObserver(
+                self,
+                selector: #selector(handleWindowKeyStateChanged),
+                name: NSWindow.didBecomeKeyNotification,
+                object: win
+            )
+            NotificationCenter.default.addObserver(
+                self,
+                selector: #selector(handleWindowKeyStateChanged),
+                name: NSWindow.didResignKeyNotification,
+                object: win
+            )
+        } else {
+            showsKeyboardFocusRing = false
+        }
+        invalidateVisibleRowFocusRings()
+    }
+
+    @objc private func handleWindowKeyStateChanged() {
+        invalidateVisibleRowFocusRings()
+    }
+
+    override func becomeFirstResponder() -> Bool {
+        let accepted = super.becomeFirstResponder()
+        if accepted {
+            showsKeyboardFocusRing = !isCurrentEventMouseClick()
+            invalidateVisibleRowFocusRings()
+        }
+        return accepted
+    }
+
+    override func resignFirstResponder() -> Bool {
+        let resigned = super.resignFirstResponder()
+        if resigned {
+            showsKeyboardFocusRing = false
+            invalidateVisibleRowFocusRings()
+        }
+        return resigned
+    }
+
+    override func mouseDown(with event: NSEvent) {
+        if showsKeyboardFocusRing {
+            showsKeyboardFocusRing = false
+            invalidateVisibleRowFocusRings()
+        }
+        super.mouseDown(with: event)
+    }
 
     override func keyDown(with event: NSEvent) {
+        if !showsKeyboardFocusRing && window?.firstResponder === self {
+            showsKeyboardFocusRing = true
+            invalidateVisibleRowFocusRings()
+        }
         if event.keyCode == 49 && selectedRow >= 0 {
             onSpacePressed?(selectedRow)
             return
         }
         super.keyDown(with: event)
+    }
+
+    func invalidateVisibleRowFocusRings() {
+        enumerateAvailableRowViews { rowView, _ in
+            rowView.needsDisplay = true
+        }
     }
 }
 
@@ -871,10 +989,15 @@ extension GhostDiffWindowController: NSTableViewDataSource, NSTableViewDelegate 
 }
 
 @MainActor
-private final class GhostDiffRowView: NSTableRowView {
+internal final class GhostDiffRowView: NSTableRowView {
     private var hovered = false
 
     override var isSelected: Bool { didSet { needsDisplay = true } }
+
+    var shouldDrawKeyboardFocusRing: Bool {
+        guard isSelected, let tableView = superview as? GhostDiffTableView else { return false }
+        return tableView.isKeyboardFocused
+    }
 
     override func updateTrackingAreas() {
         super.updateTrackingAreas()
@@ -909,13 +1032,16 @@ private final class GhostDiffRowView: NSTableRowView {
             theme.rowHover.setFill()
             path.fill()
         }
+        if shouldDrawKeyboardFocusRing {
+            GotooFocusableView.drawFocusRing(in: rect, cornerRadius: DesignTokens.radiusRow, lineWidth: 1.5)
+        }
     }
 
     override func drawSelection(in dirtyRect: NSRect) {}
 }
 
 @MainActor
-private final class GhostDiffRowCell: NSTableCellView {
+internal final class GhostDiffRowCell: NSTableCellView {
     private let check = GotooCheckBox(title: "", isChecked: false)
     private let iconView = NSImageView()
     private let kindBadge = GotooStatusBadge(frame: .zero)
@@ -979,8 +1105,18 @@ private final class GhostDiffRowCell: NSTableCellView {
         return path
     }
 
+    func applyTextScale() {
+        pathLabel.font = DesignTokens.fontMedium(13)
+        rationaleLabel.font = DesignTokens.fontSmall(11.5)
+        confLabel.font = DesignTokens.fontMonoDigits(11)
+        kindBadge.applyTextScale()
+        check.applyTextScale()
+        needsLayout = true
+    }
+
     func configure(op: AIFileOperation, rowIndex: Int, isLastRow: Bool, target: AnyObject?, action: Selector) {
         let theme = AppState.shared.resolvedTheme
+        applyTextScale()
         check.isChecked = op.isApproved
         check.tag = rowIndex
         check.target = target
@@ -1044,6 +1180,30 @@ private final class GhostDiffRowCell: NSTableCellView {
         let shortParent = op.destinationURL.map { Self.shortenPath($0.deletingLastPathComponent().path) } ?? ""
         let conflictPrefix = op.hasConflict ? "⚠ 同名冲突 · " : ""
 
+        let targetName: String
+        switch op.kind {
+        case .createDirectory:
+            targetName = dstName.isEmpty ? srcName : dstName
+        case .rename:
+            if !srcName.isEmpty && !dstName.isEmpty {
+                targetName = "\(srcName) → \(dstName)"
+            } else {
+                targetName = srcName.isEmpty ? dstName : srcName
+            }
+        case .move, .moveToTrash, .updateFinderTags, .updateFinderComment:
+            targetName = srcName.isEmpty ? dstName : srcName
+        }
+        var checkboxLabelParts: [String] = [op.kind.displayName]
+        if !targetName.isEmpty {
+            checkboxLabelParts.append(targetName)
+        }
+        if op.hasConflict {
+            checkboxLabelParts.append(
+                GotooL10n.text("ghostDiff.row.conflictStatus", defaultValue: "Conflict")
+            )
+        }
+        check.setAccessibilityLabel(checkboxLabelParts.joined(separator: ", "))
+
         switch op.kind {
         case .createDirectory:
             pathLabel.stringValue = "新建文件夹「\(dstName)」"
@@ -1097,12 +1257,13 @@ private final class GhostDiffRowCell: NSTableCellView {
 
 /// 精简执行错误恢复浮层：列出每项失败的文件名与原因，提供「复制错误」与「重试失败项」动作。
 @MainActor
-public final class AIExecutionErrorSheetController: GotooAccessibleWindowController {
+public final class AIExecutionErrorSheetController: GotooAccessibleWindowController, GotooThemeable, TextScaleResponsive {
 
     private let report: AIPlanExecutor.ExecutionReport
     private let originalPlan: AIActionPlan
     public var onRetryFailed: ((AIActionPlan) -> Void)?
     public var onClose: (() -> Void)?
+    public var announcementService: AccessibilityAnnouncementService = .shared
 
     private let headerBg = BackgroundView(frame: .zero)
     private let headerIcon = GotooCenteredSymbolView(symbol: "exclamationmark.circle.fill", pointSize: 13.5, weight: .semibold, accessibilityLabel: "执行部分失败")
@@ -1120,13 +1281,34 @@ public final class AIExecutionErrorSheetController: GotooAccessibleWindowControl
     private var rowLabels: [NSTextField] = []
     private var rowIcons: [GotooCenteredSymbolView] = []
     private var rowDividers: [HairlineView] = []
+    private var rowMinHeightConstraints: [NSLayoutConstraint] = []
     private var copyResetWork: DispatchWorkItem?
+
+    internal var headerBackgroundForTesting: NSView { headerBg }
+    internal var footerBackgroundForTesting: NSView { footerBg }
+    internal var headerLabelForTesting: NSTextField { headerLabel }
+    internal var rowLabelsForTesting: [NSTextField] { rowLabels }
+    internal var scrollViewForTesting: NSScrollView { scrollView }
+
+    private func preferredContentHeight() -> CGFloat {
+        let rowCount = max(1, min(report.failedOperations.count, 6))
+        let scale = DesignTokens.clampedTextScale(DesignTokens.activeTextScale)
+        if scale <= 1.0 {
+            return min(360, CGFloat(92 + rowCount * 36))
+        }
+        let scaledRowH = DesignTokens.scaledRowHeight(36)
+        return min(560, DesignTokens.scaledDimension(92) + CGFloat(rowCount) * scaledRowH)
+    }
 
     public init(report: AIPlanExecutor.ExecutionReport, originalPlan: AIActionPlan) {
         self.report = report
         self.originalPlan = originalPlan
         let rowCount = max(1, min(report.failedOperations.count, 6))
-        let initialH = min(360, CGFloat(92 + rowCount * 36))
+        let scale = DesignTokens.clampedTextScale(DesignTokens.activeTextScale)
+        let initialH: CGFloat =
+            scale <= 1.0
+            ? min(360, CGFloat(92 + rowCount * 36))
+            : min(560, DesignTokens.scaledDimension(92) + CGFloat(rowCount) * DesignTokens.scaledRowHeight(36))
         let window = NSWindow(
             contentRect: NSRect(x: 0, y: 0, width: 420, height: initialH),
             styleMask: [.titled, .closable, .fullSizeContentView],
@@ -1143,6 +1325,7 @@ public final class AIExecutionErrorSheetController: GotooAccessibleWindowControl
         window.standardWindowButton(.closeButton)?.isHidden = true
         super.init(window: window)
         buildUI()
+        registerForThemeUpdates()
         applyTheme()
         rebuildKeyViewLoop()
     }
@@ -1166,19 +1349,21 @@ public final class AIExecutionErrorSheetController: GotooAccessibleWindowControl
             headerBg.addSubview(v)
         }
         NSLayoutConstraint.activate([
-            headerBg.heightAnchor.constraint(equalToConstant: 38),
+            headerBg.heightAnchor.constraint(greaterThanOrEqualToConstant: 38),
             headerIcon.leadingAnchor.constraint(equalTo: headerBg.leadingAnchor, constant: 12),
-            headerIcon.topAnchor.constraint(equalTo: headerBg.topAnchor),
-            headerIcon.bottomAnchor.constraint(equalTo: headerBg.bottomAnchor),
+            headerIcon.topAnchor.constraint(equalTo: headerBg.topAnchor, constant: 6),
+            headerIcon.bottomAnchor.constraint(equalTo: headerBg.bottomAnchor, constant: -6),
             headerIcon.widthAnchor.constraint(equalToConstant: 18),
             closeBtn.trailingAnchor.constraint(equalTo: headerBg.trailingAnchor, constant: -8),
             closeBtn.centerYAnchor.constraint(equalTo: headerBg.centerYAnchor),
+            closeBtn.topAnchor.constraint(greaterThanOrEqualTo: headerBg.topAnchor, constant: 6),
+            closeBtn.bottomAnchor.constraint(lessThanOrEqualTo: headerBg.bottomAnchor, constant: -6),
             closeBtn.widthAnchor.constraint(equalToConstant: 24),
             closeBtn.heightAnchor.constraint(equalToConstant: 24),
             headerLabel.leadingAnchor.constraint(equalTo: headerIcon.trailingAnchor, constant: 6),
             headerLabel.trailingAnchor.constraint(lessThanOrEqualTo: closeBtn.leadingAnchor, constant: -8),
-            headerLabel.topAnchor.constraint(equalTo: headerBg.topAnchor),
-            headerLabel.bottomAnchor.constraint(equalTo: headerBg.bottomAnchor),
+            headerLabel.topAnchor.constraint(equalTo: headerBg.topAnchor, constant: 6),
+            headerLabel.bottomAnchor.constraint(equalTo: headerBg.bottomAnchor, constant: -6),
         ])
 
         rowsStack.orientation = .vertical
@@ -1207,16 +1392,18 @@ public final class AIExecutionErrorSheetController: GotooAccessibleWindowControl
             rowLabels.append(label)
             rowIcons.append(icon)
 
+            let rowMinH = row.heightAnchor.constraint(greaterThanOrEqualToConstant: DesignTokens.scaledRowHeight(36))
+            rowMinHeightConstraints.append(rowMinH)
             NSLayoutConstraint.activate([
-                row.heightAnchor.constraint(equalToConstant: 36),
+                rowMinH,
                 icon.trailingAnchor.constraint(equalTo: row.trailingAnchor, constant: -14),
-                icon.topAnchor.constraint(equalTo: row.topAnchor),
-                icon.bottomAnchor.constraint(equalTo: row.bottomAnchor),
+                icon.topAnchor.constraint(equalTo: row.topAnchor, constant: 6),
+                icon.bottomAnchor.constraint(equalTo: row.bottomAnchor, constant: -6),
                 icon.widthAnchor.constraint(equalToConstant: 16),
                 label.leadingAnchor.constraint(equalTo: row.leadingAnchor, constant: 14),
                 label.trailingAnchor.constraint(lessThanOrEqualTo: icon.leadingAnchor, constant: -10),
-                label.topAnchor.constraint(equalTo: row.topAnchor),
-                label.bottomAnchor.constraint(equalTo: row.bottomAnchor),
+                label.topAnchor.constraint(equalTo: row.topAnchor, constant: 6),
+                label.bottomAnchor.constraint(equalTo: row.bottomAnchor, constant: -6),
             ])
 
             if idx < items.count - 1 {
@@ -1276,11 +1463,15 @@ public final class AIExecutionErrorSheetController: GotooAccessibleWindowControl
             footerBg.addSubview(btn)
         }
         NSLayoutConstraint.activate([
-            footerBg.heightAnchor.constraint(equalToConstant: 44),
+            footerBg.heightAnchor.constraint(greaterThanOrEqualToConstant: 44),
             retryBtn.trailingAnchor.constraint(equalTo: footerBg.trailingAnchor, constant: -12),
             retryBtn.centerYAnchor.constraint(equalTo: footerBg.centerYAnchor),
+            retryBtn.topAnchor.constraint(greaterThanOrEqualTo: footerBg.topAnchor, constant: 6),
+            retryBtn.bottomAnchor.constraint(lessThanOrEqualTo: footerBg.bottomAnchor, constant: -6),
             copyBtn.trailingAnchor.constraint(equalTo: retryBtn.leadingAnchor, constant: -8),
             copyBtn.centerYAnchor.constraint(equalTo: footerBg.centerYAnchor),
+            copyBtn.topAnchor.constraint(greaterThanOrEqualTo: footerBg.topAnchor, constant: 6),
+            copyBtn.bottomAnchor.constraint(lessThanOrEqualTo: footerBg.bottomAnchor, constant: -6),
         ])
 
         for v: NSView in [headerBg, headerDivider, scrollView, footerDivider, footerBg] {
@@ -1312,6 +1503,36 @@ public final class AIExecutionErrorSheetController: GotooAccessibleWindowControl
             footerBg.trailingAnchor.constraint(equalTo: root.trailingAnchor),
             footerBg.bottomAnchor.constraint(equalTo: root.bottomAnchor),
         ])
+    }
+
+    public override func showWindow(_ sender: Any?) {
+        super.showWindow(sender)
+        announcementService.announce(
+            headerLabel.stringValue,
+            priority: .high,
+            channel: .ghostDiff,
+            element: window
+        )
+    }
+
+    public func applyTextScale() {
+        headerLabel.font = DesignTokens.fontMedium(12.5)
+        let scaledRowH = DesignTokens.scaledRowHeight(36)
+        for label in rowLabels {
+            label.font = DesignTokens.fontSmall(12)
+        }
+        for constraint in rowMinHeightConstraints {
+            constraint.constant = scaledRowH
+        }
+        for btn in [copyBtn, retryBtn] {
+            btn.font = DesignTokens.fontSmall(11.5)
+            btn.invalidateIntrinsicContentSize()
+        }
+        if let window {
+            let currentWidth = window.contentRect(forFrameRect: window.frame).width
+            window.setContentSize(NSSize(width: max(420, currentWidth), height: preferredContentHeight()))
+            window.contentView?.needsLayout = true
+        }
     }
 
     public func applyTheme() {
@@ -1346,6 +1567,7 @@ public final class AIExecutionErrorSheetController: GotooAccessibleWindowControl
         footerBg.backgroundColor = theme.windowBackground
         copyBtn.applyTheme()
         retryBtn.applyTheme()
+        applyTextScale()
     }
 
     public func formattedErrorSummary() -> String {
@@ -1356,11 +1578,17 @@ public final class AIExecutionErrorSheetController: GotooAccessibleWindowControl
         dismissSheet()
     }
 
-    @objc private func copyErrors() {
+    @objc internal func copyErrors() {
         let pb = NSPasteboard.general
         pb.clearContents()
         pb.setString(formattedErrorSummary(), forType: .string)
         copyBtn.title = "已复制"
+        announcementService.announce(
+            GotooL10n.text("prefs.status.copiedError", defaultValue: "Copied error message"),
+            priority: .medium,
+            channel: .ghostDiff,
+            element: window
+        )
         copyResetWork?.cancel()
         let work = DispatchWorkItem { [weak self] in
             self?.copyBtn.title = "复制错误"
@@ -1378,7 +1606,8 @@ public final class AIExecutionErrorSheetController: GotooAccessibleWindowControl
         onRetryFailed?(retryPlan)
     }
 
-    private func dismissSheet() {
+    internal func dismissSheet() {
+        announcementService.cancelPending(for: .ghostDiff)
         copyResetWork?.cancel()
         copyResetWork = nil
         close()
