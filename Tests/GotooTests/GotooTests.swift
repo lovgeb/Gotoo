@@ -12697,4 +12697,221 @@ struct GotooTests {
         #expect(controller.handleWindowKeyDownIntercept(f5Event) == false)
         #expect(controller.handleWindowKeyDownIntercept(f6Event) == false)
     }
+
+    @Test("Batch FileService writers apply comments, hidden extension, and POSIX permissions across [URL] with partial failure aggregation")
+    func batchFileServiceMetadataWritersAndPartialFailures() throws {
+        let dir = try makeTempDir()
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        let fileA = dir.appendingPathComponent("alpha.txt")
+        let fileB = dir.appendingPathComponent("beta.txt")
+        let missing = dir.appendingPathComponent("missing.txt")
+        try Data("alpha".utf8).write(to: fileA)
+        try Data("beta".utf8).write(to: fileB)
+
+        // 1. Batch Finder comments (success + partial failure aggregation)
+        let commentRes = FileService.writeFinderComment("Batch Note", for: [fileA, fileB])
+        if case .failure(let err) = commentRes {
+            Issue.record("Batch writeFinderComment failed: \(err.message)")
+        }
+        #expect(FileService.readFinderComment(for: fileA) == "Batch Note")
+        #expect(FileService.readFinderComment(for: fileB) == "Batch Note")
+
+        let partialCommentRes = FileService.writeFinderComment("Updated Note", for: [fileA, missing, fileB])
+        switch partialCommentRes {
+        case .success:
+            Issue.record("Expected partial failure when missing file is included in batch writeFinderComment")
+        case .failure(let err):
+            #expect(err.message.contains("missing.txt"))
+        }
+        #expect(FileService.readFinderComment(for: fileA) == "Updated Note")
+        #expect(FileService.readFinderComment(for: fileB) == "Updated Note")
+
+        // 2. Batch Hide Extension (success + partial failure aggregation)
+        let hideRes = FileService.setHiddenExtension(true, for: [fileA, fileB])
+        if case .failure(let err) = hideRes {
+            Issue.record("Batch setHiddenExtension failed: \(err.message)")
+        }
+        #expect(FileService.makeEntry(for: fileA).hasHiddenExtension == true)
+        #expect(FileService.makeEntry(for: fileB).hasHiddenExtension == true)
+
+        let partialHideRes = FileService.setHiddenExtension(false, for: [fileA, missing, fileB])
+        switch partialHideRes {
+        case .success:
+            Issue.record("Expected partial failure when missing file is included in batch setHiddenExtension")
+        case .failure(let err):
+            #expect(err.message.contains("missing.txt"))
+        }
+        #expect(FileService.makeEntry(for: fileA).hasHiddenExtension == false)
+        #expect(FileService.makeEntry(for: fileB).hasHiddenExtension == false)
+
+        // 3. Batch POSIX permissions (non-recursive + partial failure aggregation + recursive)
+        let chmodRes = FileService.setPOSIXPermissions(0o750, for: [fileA, fileB])
+        if case .failure(let err) = chmodRes {
+            Issue.record("Batch setPOSIXPermissions failed: \(err.message)")
+        }
+        #expect(FileService.readPOSIXPermissions(for: fileA) == 0o750)
+        #expect(FileService.readPOSIXPermissions(for: fileB) == 0o750)
+
+        let partialChmodRes = FileService.setPOSIXPermissions(0o640, for: [fileA, missing, fileB])
+        switch partialChmodRes {
+        case .success:
+            Issue.record("Expected partial failure when missing file is included in batch setPOSIXPermissions")
+        case .failure(let err):
+            #expect(err.message.contains("missing.txt"))
+        }
+        #expect(FileService.readPOSIXPermissions(for: fileA) == 0o640)
+        #expect(FileService.readPOSIXPermissions(for: fileB) == 0o640)
+
+        let folderA = dir.appendingPathComponent("folderA", isDirectory: true)
+        let folderB = dir.appendingPathComponent("folderB", isDirectory: true)
+        try FileManager.default.createDirectory(at: folderA, withIntermediateDirectories: true)
+        try FileManager.default.createDirectory(at: folderB, withIntermediateDirectories: true)
+        let nestedA = folderA.appendingPathComponent("a.sh")
+        let nestedB = folderB.appendingPathComponent("b.sh")
+        try Data("#!/bin/sh\n".utf8).write(to: nestedA)
+        try Data("#!/bin/sh\n".utf8).write(to: nestedB)
+
+        let recursiveRes = FileService.setPOSIXPermissions(0o755, for: [folderA, folderB], recursive: true)
+        if case .failure(let err) = recursiveRes {
+            Issue.record("Batch recursive setPOSIXPermissions failed: \(err.message)")
+        }
+        #expect(FileService.readPOSIXPermissions(for: nestedA) == 0o755)
+        #expect(FileService.readPOSIXPermissions(for: nestedB) == 0o755)
+    }
+
+    @MainActor
+    @Test("Multi-item FileInfoWindowController supports batch comments, Hide Extension, Open With mixed-state, and local batch chmod")
+    func multiItemInfoWindowBatchMetadataAndMixedStates() throws {
+        _ = NSApplication.shared
+        let dir = try makeTempDir()
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        let txtA = dir.appendingPathComponent("a.txt")
+        let txtB = dir.appendingPathComponent("b.txt")
+        let pdfFile = dir.appendingPathComponent("doc.pdf")
+        let subFolder = dir.appendingPathComponent("sub", isDirectory: true)
+        try Data("a".utf8).write(to: txtA)
+        try Data("b".utf8).write(to: txtB)
+        try Data("%PDF-1.4".utf8).write(to: pdfFile)
+        try FileManager.default.createDirectory(at: subFolder, withIntermediateDirectories: true)
+
+        _ = FileService.writeFinderComment("Comment A", for: txtA)
+        _ = FileService.writeFinderComment("Comment B", for: txtB)
+        _ = FileService.setPOSIXPermissions(0o644, for: txtA)
+        _ = FileService.setPOSIXPermissions(0o755, for: txtB)
+
+        let entryA = FileService.makeEntry(for: txtA)
+        let entryB = FileService.makeEntry(for: txtB)
+        let entryPDF = FileService.makeEntry(for: pdfFile)
+        let entryFolder = FileService.makeEntry(for: subFolder)
+
+        // 1. Same UTType (.txt) multi-selection with mixed comments & mixed permissions
+        let sameTypeInfo = FileInfoWindowController(entries: [entryA, entryB])
+        defer { sameTypeInfo.close() }
+        #expect(sameTypeInfo.isMultiSelectionMode == true)
+        #expect(sameTypeInfo.isCommentEditable == true)
+        #expect(sameTypeInfo.displayedCommentText.isEmpty)
+        #expect(!sameTypeInfo.commentPlaceholderText.isEmpty)
+        #expect(sameTypeInfo.isPermissionsEditable == true)
+        #expect(sameTypeInfo.displayedOctalText.isEmpty)
+        #expect(sameTypeInfo.isHideExtensionEnabled == true)
+        #expect(sameTypeInfo.isOpenWithEnabled == true)
+        #expect(sameTypeInfo.isChangeAllEnabled == true)
+
+        // Batch save comment applies to all selected local files
+        sameTypeInfo.setCommentForTesting("Shared Batch Comment")
+        sameTypeInfo.triggerSaveCommentForTesting()
+        #expect(FileService.readFinderComment(for: txtA) == "Shared Batch Comment")
+        #expect(FileService.readFinderComment(for: txtB) == "Shared Batch Comment")
+
+        // Batch Hide Extension toggles all eligible files
+        sameTypeInfo.triggerHideExtensionForTesting(true)
+        #expect(FileService.makeEntry(for: txtA).hasHiddenExtension == true)
+        #expect(FileService.makeEntry(for: txtB).hasHiddenExtension == true)
+
+        // Batch local POSIX chmod updates all selected files
+        sameTypeInfo.setOctalPermissionsForTesting("0640")
+        sameTypeInfo.triggerApplyPermissionsForTesting()
+        #expect(FileService.readPOSIXPermissions(for: txtA) == 0o640)
+        #expect(FileService.readPOSIXPermissions(for: txtB) == 0o640)
+
+        // 2. Different UTTypes (.txt + .pdf) disables Open With Change All
+        let mixedTypeInfo = FileInfoWindowController(entries: [entryA, entryPDF])
+        defer { mixedTypeInfo.close() }
+        #expect(mixedTypeInfo.isChangeAllEnabled == false)
+
+        // 3. Including a folder disables Open With Change All and enables Apply to Enclosed
+        let withFolderInfo = FileInfoWindowController(entries: [entryA, entryFolder])
+        defer { withFolderInfo.close() }
+        #expect(withFolderInfo.isChangeAllEnabled == false)
+        #expect(withFolderInfo.isApplyEnclosedEnabled == true)
+    }
+
+    @MainActor
+    @Test("Live Inspector uses floating NSPanel, tracks selection updates live, and binds Option-Command-I with zero conflicts")
+    func liveInspectorTracksSelectionAndShortcutHasZeroConflicts() throws {
+        _ = NSApplication.shared
+        let dir = try makeTempDir()
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        let fileA = dir.appendingPathComponent("alpha.txt")
+        let fileB = dir.appendingPathComponent("beta.txt")
+        try Data("alpha".utf8).write(to: fileA)
+        try Data("beta".utf8).write(to: fileB)
+        let entryA = FileService.makeEntry(for: fileA)
+        let entryB = FileService.makeEntry(for: fileB)
+
+        // 1. ShortcutRegistry binds .showInspector to Option-Command-I with zero conflicts across presets
+        let inspectorBinding = ShortcutRegistry.defaultBinding(for: .showInspector)
+        #expect(inspectorBinding == KeyBinding(key: "i", modifiers: [.command, .option]))
+        for preset in ShortcutPreset.allCases {
+            let conflict = ShortcutRegistry.findConflict(for: inspectorBinding, excluding: .showInspector, preset: preset, custom: [:])
+            #expect(conflict == nil)
+        }
+
+        // 2. Standalone Inspector mode supports NSPanel floating behavior and empty -> single -> multi -> empty transitions
+        let inspector = FileInfoWindowController(entries: [], isInspectorMode: true)
+        defer { inspector.close() }
+        #expect(inspector.isInspectorMode == true)
+        #expect(inspector.window is NSPanel)
+        #expect(inspector.isEmptySelectionState == true)
+        #expect(inspector.isCommentEditable == false)
+        #expect(inspector.isPermissionsEditable == false)
+
+        inspector.updateSelection(entries: [entryA])
+        #expect(inspector.isEmptySelectionState == false)
+        #expect(inspector.isMultiSelectionMode == false)
+        #expect(inspector.entryCount == 1)
+        #expect(inspector.window?.title.contains("alpha.txt") == true)
+
+        inspector.updateSelection(entries: [entryA, entryB])
+        #expect(inspector.isMultiSelectionMode == true)
+        #expect(inspector.entryCount == 2)
+
+        inspector.updateSelection(entries: [])
+        #expect(inspector.isEmptySelectionState == true)
+        #expect(inspector.entryCount == 0)
+
+        // 3. MainWindowController toggleInspectorWindow tracks active pane selection live
+        let controller = MainWindowController()
+        defer {
+            controller.currentInspectorWindow?.close()
+            controller.window?.close()
+        }
+        let paneID = try #require(controller.state.activePane?.id)
+        controller.handleSelectionChangedForTesting(paneID: paneID, entries: [entryA])
+
+        controller.toggleInspectorWindow()
+        let liveInspector = try #require(controller.currentInspectorWindow)
+        #expect(liveInspector.isInspectorMode == true)
+        #expect(liveInspector.entryCount == 1)
+
+        controller.handleSelectionChangedForTesting(paneID: paneID, entries: [entryA, entryB])
+        #expect(liveInspector.entryCount == 2)
+        #expect(liveInspector.isMultiSelectionMode == true)
+
+        controller.toggleInspectorWindow()
+        #expect(controller.currentInspectorWindow == nil)
+    }
 }

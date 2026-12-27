@@ -386,4 +386,80 @@ struct RemoteMetadataChmodSymlinkArchiveTests {
         #expect(!ftpTitles.contains(GotooL10n.text("contextMenu.remoteCreateSymlink", defaultValue: "Create Symlink…")))
         #expect(!ftpTitles.contains(GotooL10n.text("contextMenu.remoteArchive", defaultValue: "Remote Archive")))
     }
+
+    @MainActor
+    @Test("Multi-item FileInfoWindowController supports remote batch chmod with mixed permissions and disables when context is nil")
+    func remoteBatchPermissionsInMultiSelectionInfoWindow() async throws {
+        _ = NSApplication.shared
+        let sftpFileA = FileEntry(
+            url: URL(string: "sftp://prod.example.com:22/srv/a.sh")!,
+            name: "a.sh",
+            isDirectory: false,
+            fileSize: 128,
+            isRemote: true,
+            posixPermissions: 0o644
+        )
+        let sftpFileB = FileEntry(
+            url: URL(string: "sftp://prod.example.com:22/srv/b.sh")!,
+            name: "b.sh",
+            isDirectory: false,
+            fileSize: 256,
+            isRemote: true,
+            posixPermissions: 0o755
+        )
+        let sftpDir = FileEntry(
+            url: URL(string: "sftp://prod.example.com:22/srv/releases")!,
+            name: "releases",
+            isDirectory: true,
+            isRemote: true,
+            posixPermissions: 0o750
+        )
+
+        final class Box: @unchecked Sendable {
+            var appliedMode: Int?
+            var appliedRecursive: Bool?
+        }
+        let box = Box()
+
+        let sftpCtx = FileInfoWindowController.RemotePermissionContext(
+            serverKind: .sftp,
+            supportsRecursiveChmod: true,
+            onApplyPermissions: { mode, recursive in
+                box.appliedMode = mode
+                box.appliedRecursive = recursive
+                return .success(())
+            }
+        )
+
+        // 1. Multi-selection remote files with mixed permissions invoke batch remote chmod callback
+        let multiRemoteInfo = FileInfoWindowController(entries: [sftpFileA, sftpFileB], remotePermissionContext: sftpCtx)
+        defer { multiRemoteInfo.close() }
+        #expect(multiRemoteInfo.isMultiSelectionMode == true)
+        #expect(multiRemoteInfo.isPermissionsEditable == true)
+        #expect(multiRemoteInfo.isApplyEnclosedEnabled == false)
+        #expect(multiRemoteInfo.isCommentEditable == false)
+        #expect(multiRemoteInfo.isOpenWithEnabled == false)
+        #expect(multiRemoteInfo.isHideExtensionEnabled == false)
+        #expect(multiRemoteInfo.displayedOctalText.isEmpty)
+
+        multiRemoteInfo.setOctalPermissionsForTesting("0750")
+        #expect(multiRemoteInfo.displayedPermissionsText == "rwxr-x--- (750)")
+        multiRemoteInfo.triggerApplyPermissionsForTesting()
+        for _ in 0..<40 where box.appliedMode == nil {
+            try await Task.sleep(for: .milliseconds(25))
+        }
+        #expect(box.appliedMode == 0o750)
+        #expect(box.appliedRecursive == false)
+
+        // 2. Including an SFTP non-symlink folder enables Apply to Enclosed
+        let multiWithDirInfo = FileInfoWindowController(entries: [sftpFileA, sftpDir], remotePermissionContext: sftpCtx)
+        defer { multiWithDirInfo.close() }
+        #expect(multiWithDirInfo.isApplyEnclosedEnabled == true)
+
+        // 3. When remotePermissionContext is nil (e.g. spanning servers or unsupported protocol), batch remote chmod is disabled
+        let unsupportedMultiInfo = FileInfoWindowController(entries: [sftpFileA, sftpFileB], remotePermissionContext: nil)
+        defer { unsupportedMultiInfo.close() }
+        #expect(unsupportedMultiInfo.isPermissionsEditable == false)
+        #expect(unsupportedMultiInfo.isApplyEnclosedEnabled == false)
+    }
 }

@@ -140,6 +140,8 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
 
     private var fileInfoWindows: [String: FileInfoWindowController] = [:]
     private var fileInfoWindowOrder: [String] = []
+    private var inspectorWindow: FileInfoWindowController?
+    private var lastInspectorSelectionKey: String?
     private var convertImageWindow: ConvertImageWindowController?
     private var ghostDiffWindow: GhostDiffWindowController?
     private var quickLookOverrideURLs: [URL]?
@@ -2898,6 +2900,9 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
                 } else if let closedKey = self.fileInfoWindows.first(where: { $0.value.window.map(ObjectIdentifier.init) == closedObjectID })?.key {
                     self.fileInfoWindows.removeValue(forKey: closedKey)
                     self.fileInfoWindowOrder.removeAll { $0 == closedKey }
+                } else if self.inspectorWindow?.window.map(ObjectIdentifier.init) == closedObjectID {
+                    self.inspectorWindow = nil
+                    self.lastInspectorSelectionKey = nil
                 } else if self.convertImageWindow?.window.map(ObjectIdentifier.init) == closedObjectID {
                     self.convertImageWindow = nil
                 } else if self.ghostDiffWindow?.window.map(ObjectIdentifier.init) == closedObjectID {
@@ -3136,6 +3141,7 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
             previewPanel.setPanelActive(false)
             previewPanel.setEntries(resolvedEntries, force: force)
         }
+        syncInspectorWindowIfVisible(entries: resolvedEntries, force: force)
     }
 
     private func syncWorkspace() {
@@ -15003,7 +15009,8 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
         case .remoteRename: renameRemoteEntry()
         case .remoteDelete: deleteRemoteEntry(entries: sel)
         case .remoteChangePermissions:
-            showInfoDialog(for: sel.first, focusPermissions: true)
+            guard !sel.isEmpty else { return }
+            showInfoDialog(forEntries: sel, focusPermissions: true)
         case .remoteCreateSymlink:
             createRemoteSymlink(entries: sel, paneID: pid)
         case .remoteCompress(let format):
@@ -15737,9 +15744,13 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
     }
 
     public func showInfoDialog(for overrideEntry: FileEntry? = nil, focusPermissions: Bool = false) {
+        showInfoDialog(forEntries: overrideEntry.map { [$0] }, focusPermissions: focusPermissions)
+    }
+
+    public func showInfoDialog(forEntries overrideEntries: [FileEntry]?, focusPermissions: Bool = false) {
         let targetEntries: [FileEntry]
-        if let overrideEntry {
-            targetEntries = [overrideEntry]
+        if let overrideEntries, !overrideEntries.isEmpty {
+            targetEntries = overrideEntries
         } else if !activeSelection.isEmpty {
             targetEntries = activeSelection
         } else if let pane = state.activePane, pane.activeCloudAccountID == nil, pane.activeServerID == nil, pane.currentURL.isFileURL {
@@ -15761,12 +15772,12 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
             return
         }
 
+        let remotePermContext = makeRemotePermissionContext(for: targetEntries)
         let ctrl: FileInfoWindowController
         if targetEntries.count == 1, let single = targetEntries.first {
-            let remotePermContext = makeRemotePermissionContext(for: single)
             ctrl = FileInfoWindowController(entry: single, remotePermissionContext: remotePermContext)
         } else {
-            ctrl = FileInfoWindowController(entries: targetEntries)
+            ctrl = FileInfoWindowController(entries: targetEntries, remotePermissionContext: remotePermContext)
         }
         ctrl.onRenamed = { [weak self] target, newName in
             self?.commitInlineRename(entry: target, to: newName, paneID: self?.state.activePane?.id)
@@ -15810,40 +15821,171 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
         }
     }
 
-    private func makeRemotePermissionContext(for entry: FileEntry) -> FileInfoWindowController.RemotePermissionContext? {
-        guard entry.isRemote,
-            let pane = state.activePane,
-            let cfg = resolveRemoteServerConfig(for: entry, pane: pane),
-            cfg.kind == .sftp || cfg.kind == .ftp
+    public func toggleInspectorWindow() {
+        if let existing = inspectorWindow, existing.window?.isVisible == true {
+            existing.close()
+            inspectorWindow = nil
+            lastInspectorSelectionKey = nil
+            return
+        }
+        showInspectorWindow()
+    }
+
+    public func showInspectorWindow() {
+        let targetEntries = resolvedInspectorEntries(from: activeSelection)
+        let remotePermContext = makeRemotePermissionContext(for: targetEntries)
+        let selectionKey = inspectorSelectionKey(for: targetEntries)
+
+        if let existing = inspectorWindow {
+            existing.updateSelection(entries: targetEntries, remotePermissionContext: remotePermContext)
+            lastInspectorSelectionKey = selectionKey
+            existing.showWindow(nil)
+            existing.window?.orderFront(nil)
+            return
+        }
+
+        let ctrl = FileInfoWindowController(
+            entries: targetEntries,
+            remotePermissionContext: remotePermContext,
+            isInspectorMode: true
+        )
+        ctrl.onRenamed = { [weak self] target, newName in
+            self?.commitInlineRename(entry: target, to: newName, paneID: self?.state.activePane?.id)
+        }
+        ctrl.onMetadataChanged = { [weak self] in
+            self?.refresh()
+        }
+        ctrl.onCalculateHash = { [weak self] target in
+            self?.showHashWindow(for: target)
+        }
+
+        if let panel = ctrl.window, let hostFrame = window?.frame {
+            var origin = NSPoint(
+                x: hostFrame.maxX - panel.frame.width - 24,
+                y: hostFrame.maxY - panel.frame.height - 56
+            )
+            if let visible = (window?.screen ?? NSScreen.main)?.visibleFrame {
+                origin.x = min(max(origin.x, visible.minX + 16), visible.maxX - panel.frame.width - 16)
+                origin.y = min(max(origin.y, visible.minY + 16), visible.maxY - panel.frame.height - 16)
+            }
+            panel.setFrameOrigin(origin)
+        }
+
+        inspectorWindow = ctrl
+        lastInspectorSelectionKey = selectionKey
+        ctrl.showWindow(nil)
+        ctrl.window?.orderFront(nil)
+    }
+
+    private func resolvedInspectorEntries(from selectedEntries: [FileEntry]) -> [FileEntry] {
+        if !selectedEntries.isEmpty {
+            return selectedEntries
+        }
+        if let pane = state.activePane,
+            pane.activeCloudAccountID == nil,
+            pane.activeServerID == nil,
+            pane.currentURL.isFileURL
+        {
+            return [FileService.makeEntry(for: activeTargetDirectory(for: pane))]
+        }
+        return []
+    }
+
+    private func inspectorSelectionKey(for entries: [FileEntry]) -> String {
+        if entries.isEmpty {
+            return "empty"
+        }
+        return fileInfoWindowKey(for: entries)
+    }
+
+    private func syncInspectorWindowIfVisible(entries selectedEntries: [FileEntry], force: Bool = false) {
+        guard let inspector = inspectorWindow, inspector.window?.isVisible == true else { return }
+        let targetEntries = resolvedInspectorEntries(from: selectedEntries)
+        let newKey = inspectorSelectionKey(for: targetEntries)
+        if !force && newKey == lastInspectorSelectionKey {
+            return
+        }
+        lastInspectorSelectionKey = newKey
+        let remotePermContext = makeRemotePermissionContext(for: targetEntries)
+        inspector.updateSelection(entries: targetEntries, remotePermissionContext: remotePermContext)
+    }
+
+    private func makeRemotePermissionContext(for entries: [FileEntry]) -> FileInfoWindowController.RemotePermissionContext? {
+        guard !entries.isEmpty,
+            entries.allSatisfy({ $0.isRemote && !$0.isArchiveMember }),
+            let pane = state.activePane
         else {
             return nil
         }
+
+        var resolvedConfig: ServerConnectionConfig?
+        var resolvedHostKey: String?
         let parentPath = pane.remotePath ?? "/"
-        let remotePath = entry.url.path.isEmpty ? joinedRemotePath(parent: parentPath, child: entry.name) : entry.url.path
+        var targets: [(remotePath: String, name: String, isEffectiveFolder: Bool, isSymlink: Bool)] = []
+
+        for entry in entries {
+            guard let cfg = resolveRemoteServerConfig(for: entry, pane: pane),
+                cfg.kind == .sftp || cfg.kind == .ftp
+            else {
+                return nil
+            }
+            if let existing = resolvedConfig, existing.id != cfg.id {
+                return nil
+            }
+            let entryHostKey = "\(entry.url.scheme?.lowercased() ?? "")://\(entry.url.host?.lowercased() ?? ""):\(entry.url.port ?? cfg.port)"
+            if let existingHost = resolvedHostKey, existingHost != entryHostKey {
+                return nil
+            }
+            resolvedConfig = cfg
+            resolvedHostKey = entryHostKey
+
+            let remotePath = entry.url.path.isEmpty ? joinedRemotePath(parent: parentPath, child: entry.name) : entry.url.path
+            targets.append((remotePath, entry.name, entry.isEffectiveFolder, entry.isSymlink))
+        }
+
+        guard let cfg = resolvedConfig else { return nil }
         let pwd = KeychainHelper.loadPassword(account: cfg.id.uuidString)
         let tailscaleRoute = TailscaleService.resolveDialRoute(forHost: cfg.host, snapshot: state.tailscaleStatus)
+        let immutableTargets = targets
+
         return FileInfoWindowController.RemotePermissionContext(
             serverKind: cfg.kind,
             supportsRecursiveChmod: cfg.kind == .sftp,
             onApplyPermissions: { mode, recursive in
                 await BlockingIOExecutor.run(qos: .userInitiated) {
-                    if cfg.kind == .sftp {
-                        return NetworkService.chmodSFTP(
-                            config: cfg,
-                            remotePath: remotePath,
-                            mode: mode,
-                            recursive: recursive,
-                            password: pwd,
-                            tailscaleRoute: tailscaleRoute
-                        )
+                    let effectiveTargets =
+                        recursive && immutableTargets.count > 1
+                        ? immutableTargets.filter { $0.isEffectiveFolder && !$0.isSymlink }
+                        : immutableTargets
+                    var failures: [String] = []
+                    for target in effectiveTargets {
+                        let res: OpResult
+                        if cfg.kind == .sftp {
+                            res = NetworkService.chmodSFTP(
+                                config: cfg,
+                                remotePath: target.remotePath,
+                                mode: mode,
+                                recursive: recursive,
+                                password: pwd,
+                                tailscaleRoute: tailscaleRoute
+                            )
+                        } else {
+                            res = NetworkService.chmodFTP(
+                                config: cfg,
+                                remotePath: target.remotePath,
+                                mode: mode,
+                                password: pwd,
+                                tailscaleRoute: tailscaleRoute
+                            )
+                        }
+                        if case .failure(let err) = res {
+                            if effectiveTargets.count == 1 {
+                                return .failure(err)
+                            }
+                            failures.append("\(target.name): \(err.message)")
+                        }
                     }
-                    return NetworkService.chmodFTP(
-                        config: cfg,
-                        remotePath: remotePath,
-                        mode: mode,
-                        password: pwd,
-                        tailscaleRoute: tailscaleRoute
-                    )
+                    return failures.isEmpty ? .success(()) : .failure(FileOpError(message: failures.joined(separator: "\n")))
                 }
             }
         )
@@ -16203,6 +16345,7 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
             case "selectSameType": selectSameType()
             case "quickFilter": openQuickFilter()
             case "showInfo": showInfoDialog()
+            case "showInspector": toggleInspectorWindow()
             case "convertImages": showConvertImages()
             case "rotateLeft": transformSelectedImages(.rotateLeft90)
             case "rotateRight": transformSelectedImages(.rotateRight90)
@@ -18112,6 +18255,7 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
         return fileInfoWindows.values.first
     }
     public var openFileInfoWindowCount: Int { fileInfoWindows.count }
+    public var currentInspectorWindow: FileInfoWindowController? { inspectorWindow }
     public var currentHashWindow: FileHashWindowController? { hashWindow }
     public var currentConvertImageWindow: ConvertImageWindowController? { convertImageWindow }
     public var currentTaskListWindow: TaskListWindowController? { taskListWindow }

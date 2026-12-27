@@ -2599,6 +2599,16 @@ public enum FileService {
         }
     }
 
+    public static func writeFinderComment(_ comment: String, for urls: [URL]) -> OpResult {
+        var failures: [String] = []
+        for url in urls where url.isFileURL && !ArchiveLocationURL.isArchiveURL(url) {
+            if case .failure(let err) = writeFinderComment(comment, for: url) {
+                failures.append(formatItemFailure(name: url.lastPathComponent, reason: err.message))
+            }
+        }
+        return failures.isEmpty ? .success(()) : .failure(FileOpError(message: failures.joined(separator: "\n")))
+    }
+
     public static let folderNoteAttr = "com.gotoo.folderNote.v1"
 
     private struct FolderNoteMetadata: Codable, Sendable {
@@ -2693,6 +2703,16 @@ public enum FileService {
         }
     }
 
+    public static func setHiddenExtension(_ hidden: Bool, for urls: [URL]) -> OpResult {
+        var failures: [String] = []
+        for url in urls where url.isFileURL && !ArchiveLocationURL.isArchiveURL(url) {
+            if case .failure(let err) = setHiddenExtension(hidden, for: url) {
+                failures.append(formatItemFailure(name: url.lastPathComponent, reason: err.message))
+            }
+        }
+        return failures.isEmpty ? .success(()) : .failure(FileOpError(message: failures.joined(separator: "\n")))
+    }
+
     public static func readPOSIXPermissions(for url: URL) -> Int? {
         let attrs = try? FileManager.default.attributesOfItem(atPath: url.path)
         return (attrs?[.posixPermissions] as? NSNumber)?.intValue
@@ -2768,6 +2788,16 @@ public enum FileService {
                 )
             )
         )
+    }
+
+    public static func setPOSIXPermissions(_ mode: Int, for urls: [URL], recursive: Bool = false) -> OpResult {
+        var failures: [String] = []
+        for url in urls where url.isFileURL && !ArchiveLocationURL.isArchiveURL(url) {
+            if case .failure(let err) = setPOSIXPermissions(mode, for: url, recursive: recursive) {
+                failures.append(formatItemFailure(name: url.lastPathComponent, reason: err.message))
+            }
+        }
+        return failures.isEmpty ? .success(()) : .failure(FileOpError(message: failures.joined(separator: "\n")))
     }
 
     public static func formatPOSIXPermissions(_ mode: Int) -> String {
