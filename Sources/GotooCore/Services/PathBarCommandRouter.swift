@@ -73,6 +73,9 @@ public enum PathBarCommandRouter {
         if raw.hasPrefix("\(HomeLocationURL.scheme)://"), let homeURL = URL(string: raw) {
             return .navigate(homeURL)
         }
+        if raw.hasPrefix("\(AboutMacLocationURL.scheme)://"), let aboutURL = URL(string: raw) {
+            return .navigate(aboutURL)
+        }
         if let serverID = activeServerID, raw.hasPrefix("/") {
             return .navigate(RemoteLocationURL.make(serverID: serverID, remotePath: raw))
         }

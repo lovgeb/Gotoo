@@ -1069,6 +1069,40 @@ public enum HomeLocationURL {
     }
 }
 
+public enum AboutMacLocationURL {
+    public static let scheme = "gotoo-about-mac"
+    public static let overviewHost = "overview"
+
+    public static let overviewURL: URL = make()
+
+    public static func make(section: String = overviewHost) -> URL {
+        let cleaned = section.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        let host = cleaned.isEmpty ? overviewHost : cleaned
+        var comps = URLComponents()
+        comps.scheme = scheme
+        comps.host = host
+        if let url = comps.url {
+            return url
+        }
+        return URL(string: "\(scheme)://\(host)") ?? URL(fileURLWithPath: "/")
+    }
+
+    public static func parse(_ url: URL) -> String? {
+        guard url.scheme?.lowercased() == scheme else { return nil }
+        let host = url.host?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() ?? ""
+        guard !host.isEmpty else { return nil }
+        return host
+    }
+
+    public static func isAboutMacURL(_ url: URL) -> Bool {
+        parse(url) != nil
+    }
+
+    public static var localizedTitle: String {
+        GotooL10n.text("aboutMac.title", defaultValue: "About This Mac")
+    }
+}
+
 public enum VolumeSpaceDisplayMode: String, CaseIterable, LegacyRawValueDecodable {
     case inline
     case usageBar
@@ -3077,6 +3111,9 @@ public struct PaneTabItem: Identifiable, Hashable, Sendable {
         if HomeLocationURL.isHomeURL(currentURL) {
             return HomeLocationURL.localizedTitle
         }
+        if AboutMacLocationURL.isAboutMacURL(currentURL) {
+            return AboutMacLocationURL.localizedTitle
+        }
         if activeCloudAccountID != nil {
             return cloudBreadcrumbs.last?.name ?? currentURL.lastPathComponent
         }
@@ -3537,6 +3574,10 @@ public struct PaneState: Identifiable, Sendable {
         HomeLocationURL.isHomeURL(currentURL)
     }
 
+    public var isShowingAboutMac: Bool {
+        AboutMacLocationURL.isAboutMacURL(currentURL)
+    }
+
     public var searchBackend: PaneSearchBackend {
         if activeCloudAccountID != nil {
             return .cloud
@@ -3978,6 +4019,9 @@ public struct WindowTab: Identifiable, Sendable {
         }
         if HomeLocationURL.isHomeURL(active.currentURL) {
             return HomeLocationURL.localizedTitle
+        }
+        if AboutMacLocationURL.isAboutMacURL(active.currentURL) {
+            return AboutMacLocationURL.localizedTitle
         }
         if active.activeCloudAccountID != nil {
             return active.cloudBreadcrumbs.last?.name ?? active.currentURL.lastPathComponent

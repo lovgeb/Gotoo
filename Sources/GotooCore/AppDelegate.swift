@@ -475,6 +475,10 @@ public final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate,
         let appMenuItem = NSMenuItem()
         let appMenu = NSMenu(title: "Gotoo")
         appMenu.addItem(makeItem(GotooL10n.text("menu.app.about", defaultValue: "About Gotoo", comment: "About Gotoo menu item"), #selector(showAbout)))
+        appMenu.addItem(
+            makeItem(
+                GotooL10n.text("menu.app.aboutThisMac", defaultValue: "About This Mac", comment: "About This Mac menu item"),
+                #selector(showAboutThisMac)))
         appMenu.addItem(.separator())
         appMenu.addItem(
             makeItem(
@@ -2078,6 +2082,7 @@ public final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate,
     @objc private func aiAutoInbox() { activeController?.toggleBottomAIPanel(.inbox) }
     @objc private func aiTimeline() { activeController?.toggleBottomAIPanel(.timeline) }
     @objc private func showSmartClean() { activeController?.showSmartClean() }
+    @objc private func showAboutThisMac() { activeController?.showAboutThisMac() }
     @objc private func saveWorkspace() { activeController?.promptSaveWorkspace() }
     @objc private func saveTabGroup() { activeController?.promptSaveTabGroup() }
 

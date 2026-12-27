@@ -391,6 +391,9 @@ public final class PaneView: GotooFocusableView {
     public var onHomeQuickLookEntry: ((UUID, FileEntry) -> Void)?
     public var onHomeTrashEntry: ((UUID, FileEntry) -> Void)?
     public var onHomePerformSearch: ((UUID, String) -> Void)?
+    public var onOpenSmartClean: (() -> Void)?
+    public var onAboutMacRefreshRequested: ((UUID) -> Void)?
+    public var onAboutMacCopiedText: ((String) -> Void)?
     public var onEmptyStateAction: ((UUID, PaneEmptyAction) -> Void)?
     public var onBeginPaneDrag: ((UUID, NSPoint, NSPoint) -> Void)?
     public var onUpdatePaneDrag: ((NSPoint) -> Void)?
@@ -725,6 +728,16 @@ public final class PaneView: GotooFocusableView {
         browserView.onHomePerformSearch = { [weak self] query in
             guard let self else { return }
             self.onHomePerformSearch?(self.paneID, query)
+        }
+        browserView.onOpenSmartClean = { [weak self] in
+            self?.onOpenSmartClean?()
+        }
+        browserView.onAboutMacRefreshRequested = { [weak self] in
+            guard let self else { return }
+            self.onAboutMacRefreshRequested?(self.paneID)
+        }
+        browserView.onAboutMacCopiedText = { [weak self] text in
+            self?.onAboutMacCopiedText?(text)
         }
 
         watcher.onChange = { [weak self] in
@@ -3451,6 +3464,9 @@ public final class WorkspaceGridView: NSView, NSSplitViewDelegate {
         pv.onHomeQuickLookEntry = { [weak self] pid, entry in self?.paneActionProxy?.onHomeQuickLookEntry?(pid, entry) }
         pv.onHomeTrashEntry = { [weak self] pid, entry in self?.paneActionProxy?.onHomeTrashEntry?(pid, entry) }
         pv.onHomePerformSearch = { [weak self] pid, query in self?.paneActionProxy?.onHomePerformSearch?(pid, query) }
+        pv.onOpenSmartClean = { [weak self] in self?.paneActionProxy?.onOpenSmartClean?() }
+        pv.onAboutMacRefreshRequested = { [weak self] pid in self?.paneActionProxy?.onAboutMacRefreshRequested?(pid) }
+        pv.onAboutMacCopiedText = { [weak self] text in self?.paneActionProxy?.onAboutMacCopiedText?(text) }
         pv.onEmptyStateAction = { [weak self] pid, action in self?.paneActionProxy?.onEmptyStateAction?(pid, action) }
         pv.onBeginPaneDrag = { [weak self] pid, winPt, screenPt in
             self?.paneActionProxy?.onBeginPaneDrag?(pid, winPt, screenPt)
@@ -3559,6 +3575,9 @@ public final class PaneViewActionProxy {
     public var onHomeQuickLookEntry: ((UUID, FileEntry) -> Void)?
     public var onHomeTrashEntry: ((UUID, FileEntry) -> Void)?
     public var onHomePerformSearch: ((UUID, String) -> Void)?
+    public var onOpenSmartClean: (() -> Void)?
+    public var onAboutMacRefreshRequested: ((UUID) -> Void)?
+    public var onAboutMacCopiedText: ((String) -> Void)?
     public var onEmptyStateAction: ((UUID, PaneEmptyAction) -> Void)?
     public var onBeginPaneDrag: ((UUID, NSPoint, NSPoint) -> Void)?
     public var onUpdatePaneDrag: ((NSPoint) -> Void)?

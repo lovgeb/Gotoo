@@ -440,6 +440,16 @@ public final class CommandPaletteView: AccessibleFloatingPanel, NSTextFieldDeleg
                 sc(.smartClean),
                 "smartClean"
             ),
+            (
+                GotooL10n.text("commandPalette.aboutThisMac.title", defaultValue: "About This Mac"),
+                GotooL10n.text(
+                    "commandPalette.aboutThisMac.subtitle",
+                    defaultValue: "Inspect startup disk, battery health, memory pressure, chip thermals, displays, and security"
+                ),
+                "desktopcomputer",
+                "",
+                "aboutThisMac"
+            ),
             ("切换多窗格布局", "在单窗格/双栏/三分屏/四分屏间循环切换", PaneLayout.quartered.symbol, sc(.cycleLayout), "cycleLayout"),
             (
                 GotooL10n.text("commandPalette.action.newPaneTab.title", defaultValue: "New Tab in Active Pane"),

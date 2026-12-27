@@ -50,6 +50,8 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
     private let spotlightSession = SpotlightSearchSession()
     private let homeStartDataService = HomeStartDataService()
     private var homeLoadTaskByPane: [UUID: Task<Void, Never>] = [:]
+    private var aboutMacLoadTaskByPane: [UUID: Task<Void, Never>] = [:]
+    private var sidebarMacRefreshTask: Task<Void, Never>?
     private var directorySearchToken = UUID()
     private var directorySearchCancellation: CancellationToken?
     private var pendingCompositeSearchFocusCheck = false
@@ -1920,6 +1922,7 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
         }
 
         sidebarView.onSelectNode = { [weak self] node in self?.handleSidebarNode(node) }
+        sidebarView.onOpenAboutThisMac = { [weak self] in self?.showAboutThisMac() }
         sidebarView.onSaveWorkspace = { [weak self] in self?.promptSaveWorkspace() }
         sidebarView.onDeleteWorkspace = { [weak self] id in self?.deleteWorkspace(id: id) }
         sidebarView.onRunSynclet = { [weak self] id in self?.runSynclet(id: id, trigger: .manual) }
@@ -2404,6 +2407,18 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
             self.state.setActivePane(id: pid)
             self.syncSearchUI(query: query, scope: .spotlight)
             self.performSearch(query: query, scope: .spotlight, paneID: pid)
+        }
+        paneProxy.onOpenSmartClean = { [weak self] in
+            self?.showSmartClean()
+        }
+        paneProxy.onAboutMacRefreshRequested = { [weak self] pid in
+            self?.refreshAboutThisMacView(for: pid)
+        }
+        paneProxy.onAboutMacCopiedText = { [weak self] _ in
+            self?.state.setStatus(
+                GotooL10n.text("aboutMac.status.copied", defaultValue: "Copied hardware summary to clipboard"),
+                severity: .success
+            )
         }
         paneProxy.onEmptyStateAction = { [weak self] pid, action in self?.handlePaneEmptyAction(action, inPane: pid) }
         paneProxy.onKeyViewLoopNeedsRebuild = { [weak self] in self?.rebuildKeyViewLoop() }
@@ -3025,6 +3040,7 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
         syncWorkspace()
         syncToolbarAndStatus()
         syncWorkspaceSwitcher()
+        refreshSidebarMacSummary()
         if let activeURL = state.activePane?.currentURL {
             sidebarView.highlightMatching(path: activeURL.isFileURL ? activeURL.path : activeURL.absoluteString)
             if activeURL.isFileURL {
@@ -3488,6 +3504,7 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
             )
             let highlightKey = pane.currentURL.isFileURL ? pane.currentURL.path : pane.currentURL.absoluteString
             sidebarView.highlightMatching(path: highlightKey)
+            sidebarView.setAboutMacSelected(pane.isShowingAboutMac)
             window?.title = resolvedWindowTitle(for: pane)
         } else {
             sidebarView.syncSearchState(
@@ -3519,6 +3536,9 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
         }
         if pane.isShowingHome {
             return HomeLocationURL.localizedTitle
+        }
+        if pane.isShowingAboutMac {
+            return AboutMacLocationURL.localizedTitle
         }
         if pane.activeCloudAccountID != nil {
             if let lastCrumb = pane.cloudBreadcrumbs.last?.name, !lastCrumb.isEmpty {
@@ -3608,6 +3628,8 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
         syncBrowseTaskByPane.removeValue(forKey: paneID)
         homeLoadTaskByPane[paneID]?.cancel()
         homeLoadTaskByPane.removeValue(forKey: paneID)
+        aboutMacLoadTaskByPane[paneID]?.cancel()
+        aboutMacLoadTaskByPane.removeValue(forKey: paneID)
         if !preservePendingSelection {
             pendingSelectionByPane.removeValue(forKey: paneID)
         }
@@ -4002,6 +4024,35 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
             return
         }
 
+        if AboutMacLocationURL.isAboutMacURL(url) {
+            let targetURL = AboutMacLocationURL.overviewURL
+            state.updatePane(id: paneID) { pane in
+                if recordHistory && pane.currentURL.absoluteString != targetURL.absoluteString {
+                    pane.backStack.append(pane.currentURL)
+                    pane.forwardStack.removeAll()
+                }
+                pane.currentURL = targetURL
+                pane.activeCloudAccountID = nil
+                pane.cloudFolderID = nil
+                pane.cloudBreadcrumbs = []
+                pane.activeServerID = nil
+                pane.remotePath = nil
+                pane.activeArchiveURL = nil
+                pane.archiveInternalPath = ""
+                pane.archiveAllEntries = []
+                pane.resetSearchState()
+                pane.entries = []
+                pane.selection = []
+                pane.resolvedSelectedEntries = []
+                pane.loadState = .idle
+            }
+            syncTabBar()
+            syncWorkspace()
+            syncToolbarAndStatus()
+            refreshAboutThisMacView(for: paneID)
+            return
+        }
+
         let std = url.isFileURL ? url.standardizedFileURL : url
         if std.isFileURL {
             var isDir: ObjCBool = false
@@ -4244,6 +4295,10 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
             refreshHomeStartView(for: paneID, onLoaded: onLoaded)
             return
         }
+        if pane.isShowingAboutMac {
+            refreshAboutThisMacView(for: paneID, onLoaded: onLoaded)
+            return
+        }
         let settings = state.settings
         scheduleLocalDirectoryLoad(
             for: paneID,
@@ -4281,6 +4336,69 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
             onLoaded?()
         }
         homeLoadTaskByPane[paneID] = task
+    }
+
+    public func showAboutThisMac() {
+        guard let paneID = state.activePane?.id else { return }
+        navigate(to: AboutMacLocationURL.overviewURL, inPane: paneID)
+    }
+
+    public func refreshSidebarMacSummary() {
+        sidebarMacRefreshTask?.cancel()
+        sidebarMacRefreshTask = Task { @MainActor [weak self] in
+            let summary = await Task.detached(priority: .utility) {
+                SystemDiagnosticsService.readSidebarSummary()
+            }.value
+            guard !Task.isCancelled, let self else { return }
+            self.sidebarView.updateMacSummary(summary)
+        }
+    }
+
+    private func refreshAboutThisMacView(for paneID: UUID, onLoaded: (@MainActor () -> Void)? = nil) {
+        aboutMacLoadTaskByPane[paneID]?.cancel()
+        let displays = SystemDiagnosticsService.captureDisplays()
+        let task = Task { @MainActor [weak self] in
+            guard let self else { return }
+            let fastSnapshot = await Task.detached(priority: .userInitiated) {
+                await SystemDiagnosticsService.loadFastDiagnostics(
+                    displays: displays,
+                    includeLoadingPackagesFlag: true
+                )
+            }.value
+            guard !Task.isCancelled else { return }
+            guard let pane = self.state.activeTab?.panes.first(where: { $0.id == paneID }),
+                pane.isShowingAboutMac
+            else { return }
+
+            self.workspaceGrid.paneView(for: paneID)?.browserView.aboutThisMacView.applySnapshot(fastSnapshot)
+            self.sidebarView.updateMacSummary(
+                SidebarMacSummary(
+                    hostName: fastSnapshot.hostName,
+                    hasBattery: fastSnapshot.battery.hasBattery,
+                    disk: fastSnapshot.disk,
+                    memoryPressure: fastSnapshot.memory.pressureLevel,
+                    battery: fastSnapshot.battery,
+                    thermalState: fastSnapshot.chipThermal.thermalState
+                )
+            )
+            onLoaded?()
+
+            let packageReport = await Task.detached(priority: .utility) {
+                await SystemDiagnosticsService.loadPackageReport()
+            }.value
+            guard !Task.isCancelled else { return }
+            guard let activePane = self.state.activeTab?.panes.first(where: { $0.id == paneID }),
+                activePane.isShowingAboutMac
+            else { return }
+            let updatedSoftware = SoftwareSnapshot(
+                osVersionString: fastSnapshot.software.osVersionString,
+                kernelVersion: fastSnapshot.software.kernelVersion,
+                packageReport: packageReport,
+                isLoadingPackages: false
+            )
+            self.workspaceGrid.paneView(for: paneID)?.browserView.aboutThisMacView.updateSoftware(updatedSoftware)
+        }
+        aboutMacLoadTaskByPane[paneID] = task
     }
 
     internal func resyncVisibleLocalPanes() {
@@ -16936,6 +17054,7 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
             case "aiInbox": showAutoInbox()
             case "aiTimeline": showTransactionTimeline()
             case "smartClean": showSmartClean()
+            case "aboutThisMac": showAboutThisMac()
             case "cycleLayout": cyclePaneLayout()
             case "newPaneTab": newPaneTabInActivePane()
             case "nextPaneTab": selectNextPaneTab()
