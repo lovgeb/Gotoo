@@ -26,3 +26,8 @@ Sources/GotooCore/Plugins/PluginWebViewHost.swift
 Sources/GotooCore/Plugins/PluginHostStateOverlayView.swift
 Sources/GotooCore/Views/PaneTabStripView.swift
 Sources/GotooCore/Views/WelcomeWindowController.swift
+
+# Wave 4A migrated files: primary window chrome (toolbar, status bar, directory error overlay).
+Sources/GotooCore/Views/ToolbarView.swift
+Sources/GotooCore/Views/StatusBarView.swift
+Sources/GotooCore/Views/DirectoryErrorOverlayView.swift

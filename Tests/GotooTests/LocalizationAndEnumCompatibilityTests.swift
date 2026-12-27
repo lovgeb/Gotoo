@@ -323,6 +323,42 @@ struct LocalizationAndEnumCompatibilityTests {
         }
     }
 
+    @Test("GotooL10n resolves Wave 4A primary chrome strings in en and zh-Hans")
+    func wave4APrimaryChromeLocalization() {
+        let pairs: [(key: String, en: String, zhHans: String)] = [
+            ("dirErrorOverlay.openSettings", "System Settings", "系统设置"),
+            ("dirErrorOverlay.retry", "Retry", "重试"),
+            ("toolbar.backInitialTooltip", "Back (⌘[)", "后退 (⌘[)"),
+            ("toolbar.view", "View", "视图"),
+            ("toolbar.layout", "Pane Layout", "窗格布局"),
+            ("statusBar.path.iconA11y", "Current Path", "当前路径"),
+            ("statusBar.path.clickToEdit", "Click to edit path", "点击编辑路径"),
+            ("statusBar.a11y.allTasksFinished", "All background tasks completed", "所有后台任务已完成"),
+        ]
+
+        for pair in pairs {
+            #expect(GotooL10n.text(pair.key, localeIdentifier: "en") == pair.en)
+            #expect(GotooL10n.text(pair.key, localeIdentifier: "zh-Hans") == pair.zhHans)
+        }
+
+        #expect(
+            String(format: GotooL10n.text("toolbar.viewFormat", localeIdentifier: "en"), "List")
+                == "View: List"
+        )
+        #expect(
+            String(format: GotooL10n.text("toolbar.viewFormat", localeIdentifier: "zh-Hans"), "列表")
+                == "视图：列表"
+        )
+        #expect(
+            String(format: GotooL10n.text("statusBar.brief.recent7Days", localeIdentifier: "en"), 12, 4)
+                == "12 items · 4 in last 7 days"
+        )
+        #expect(
+            String(format: GotooL10n.text("statusBar.brief.recent7Days", localeIdentifier: "zh-Hans"), 12, 4)
+                == "12 项 · 近 7 天 4 项"
+        )
+    }
+
     @MainActor
     @Test("FileContextMenu renders localized titles for image transforms, group-by, and folder placement while dispatching rawValue")
     func fileContextMenuLocalizedEnumTitlesAndDispatch() throws {

@@ -267,10 +267,10 @@ struct AccessibilityAnnouncementTests {
         bar.announcementService = h.service
 
         let labels = bar.accessibilityLabelsForTesting
-        #expect(labels.summary == "目录项目统计")
-        #expect(labels.message == "状态消息")
-        #expect(labels.freeSpace == "磁盘可用空间")
-        #expect(labels.taskProgress == "后台任务进度")
+        #expect(labels.summary == GotooL10n.text("statusBar.a11y.summary", defaultValue: "Directory Item Summary"))
+        #expect(labels.message == GotooL10n.text("statusBar.a11y.statusMessage", defaultValue: "Status Message"))
+        #expect(labels.freeSpace == GotooL10n.text("statusBar.a11y.freeSpace", defaultValue: "Available Disk Space"))
+        #expect(labels.taskProgress == GotooL10n.text("statusBar.a11y.taskProgress", defaultValue: "Background Task Progress"))
 
         // Task started (0 -> 1)
         bar.simulateTaskLifecycleTickForTesting(activeTasks: 1, firstActiveTitle: "复制 20 个文件", averageProgress: 0.05)
@@ -298,7 +298,7 @@ struct AccessibilityAnnouncementTests {
         h.clock.advance(by: 2.0)
         bar.simulateTaskLifecycleTickForTesting(activeTasks: 0, firstActiveTitle: nil, averageProgress: 0)
         #expect(h.poster.posted.count == 3)
-        #expect(h.poster.posted[2].message == "所有后台任务已完成")
+        #expect(h.poster.posted[2].message == GotooL10n.text("statusBar.a11y.allTasksFinished", defaultValue: "All background tasks completed"))
         #expect(h.poster.posted[2].priority == .medium)
     }
 

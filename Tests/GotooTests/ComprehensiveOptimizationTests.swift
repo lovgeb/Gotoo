@@ -812,8 +812,11 @@ struct ComprehensiveOptimizationTests {
         #expect(bar.searchTriggerButtonForTesting.isHidden == true)
         #expect(!pillBtns.contains { ($0.toolTip ?? "").contains("隐藏文件") })
         let iconOnlyBtns = pillBtns
-        let inboxBtn = try #require(iconOnlyBtns.first { ($0.toolTip ?? "").contains("AI 智能收件箱") })
-        #expect((inboxBtn.toolTip ?? "").contains("3 待审"))
+        let expectedInboxPending = String(
+            format: GotooL10n.text("statusBar.aiInbox.pendingTooltip", defaultValue: "AI Smart Inbox (%d pending)"),
+            3
+        )
+        let inboxBtn = try #require(iconOnlyBtns.first { ($0.toolTip ?? "").contains(expectedInboxPending) })
         #expect((inboxBtn.toolTip ?? "").contains("⌥⌘J"))
         #expect(iconOnlyBtns.allSatisfy { $0.compactIconOnly == true && $0.title.isEmpty })
         #expect(bar.visiblePathBarFrame.width > 0)
@@ -851,7 +854,14 @@ struct ComprehensiveOptimizationTests {
         )
         paneHeader.updateFolderBrief(sampleBrief)
         paneHeader.layoutSubtreeIfNeeded()
-        #expect(paneHeader.visibleStatsTextForTesting == "12 项 · 近 7 天 4 项")
+        #expect(
+            paneHeader.visibleStatsTextForTesting
+                == String(
+                    format: GotooL10n.text("statusBar.brief.recent7Days", defaultValue: "%d items · %d in last 7 days"),
+                    12,
+                    4
+                )
+        )
         #expect(paneHeader.visibleAIOrganizeButtonFrame.width >= 60)
         #expect(paneHeader.visibleStatsLabelFrame.maxX < paneHeader.visibleAIOrganizeButtonFrame.minX)
 
@@ -4426,7 +4436,14 @@ struct ComprehensiveOptimizationTests {
         #expect(pv.header.frame.minY == 0)
         #expect(pv.browserView.frame.minY == pv.header.frame.maxY)
         #expect(pv.browserView.frame.maxY == pv.bounds.height)
-        #expect(pv.header.visibleStatsTextForTesting == "2 项 · 近 7 天 2 项")
+        #expect(
+            pv.header.visibleStatsTextForTesting
+                == String(
+                    format: GotooL10n.text("statusBar.brief.recent7Days", defaultValue: "%d items · %d in last 7 days"),
+                    2,
+                    2
+                )
+        )
         #expect(abs(pv.header.visibleStatsLabelFrame.minX - (DesignTokens.listPillInset + DesignTokens.listInnerPadding)) <= 1.0)
         #expect(abs(pv.header.visibleAIOrganizeButtonFrame.maxX - (pv.header.bounds.width - 10)) <= 1.0)
         #expect(pv.header.visibleStatsLabelFrame.maxX < pv.header.visibleAIOrganizeButtonFrame.minX)

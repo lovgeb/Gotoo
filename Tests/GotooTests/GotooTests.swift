@@ -2193,9 +2193,11 @@ struct GotooTests {
         let forwardBtn = try #require(buttons.first { $0.symbolName == "chevron.right" })
         let upBtn = try #require(buttons.first { $0.symbolName == "arrow.up" })
         let viewModeSeg = try #require(toolbar.subviews.compactMap { $0 as? GotooSegmentedPill }.first)
-        let viewCompactBtn = try #require(buttons.first { $0.toolTip?.hasPrefix("视图：") == true })
+        let viewPrefix = String(format: GotooL10n.text("toolbar.viewFormat", defaultValue: "View: %@"), "")
+        let viewCompactBtn = try #require(buttons.first { $0.toolTip?.hasPrefix(viewPrefix) == true })
         let sortBtn = try #require(buttons.first { $0.symbolName == "arrow.up.arrow.down" })
-        let layoutBtn = try #require(buttons.first { $0.toolTip?.contains("窗格布局") == true })
+        let layoutLabel = GotooL10n.text("toolbar.layout", defaultValue: "Pane Layout")
+        let layoutBtn = try #require(buttons.first { $0.toolTip?.contains(layoutLabel) == true })
         let syncBtn = try #require(buttons.first { $0.symbolName == "arrow.left.arrow.right" })
         let stashBtn = try #require(buttons.first { $0.symbolName == "tray.and.arrow.down" })
         let appearanceBtn = try #require(buttons.first { $0.symbolName == "moon" || $0.symbolName == "sun.max" })
@@ -2265,7 +2267,8 @@ struct GotooTests {
 
         let buttons2 = toolbar2.subviews.compactMap { $0 as? IconToolButton }
         let seg2 = try #require(toolbar2.subviews.compactMap { $0 as? GotooSegmentedPill }.first)
-        let compact2 = try #require(buttons2.first { $0.toolTip?.hasPrefix("视图：") == true })
+        let viewPrefix = String(format: GotooL10n.text("toolbar.viewFormat", defaultValue: "View: %@"), "")
+        let compact2 = try #require(buttons2.first { $0.toolTip?.hasPrefix(viewPrefix) == true })
         let overflow2 = try #require(buttons2.first { $0.symbolName == "ellipsis" })
         let sync2 = try #require(buttons2.first { $0.symbolName == "arrow.left.arrow.right" })
         #expect(seg2.isHidden == true)
@@ -2285,7 +2288,7 @@ struct GotooTests {
 
         let buttons3 = toolbar3.subviews.compactMap { $0 as? IconToolButton }
         let seg3 = try #require(toolbar3.subviews.compactMap { $0 as? GotooSegmentedPill }.first)
-        let compact3 = try #require(buttons3.first { $0.toolTip?.hasPrefix("视图：") == true })
+        let compact3 = try #require(buttons3.first { $0.toolTip?.hasPrefix(viewPrefix) == true })
         let overflow3 = try #require(buttons3.first { $0.symbolName == "ellipsis" })
         let stash3 = try #require(buttons3.first { $0.symbolName == "tray.and.arrow.down" })
         let sync3 = try #require(buttons3.first { $0.symbolName == "arrow.left.arrow.right" })
@@ -3672,7 +3675,13 @@ struct GotooTests {
             .compactMap { $0 as? IconToolButton }
             .first { $0.symbolName == "moon" }
         #expect(lightAppearanceBtn != nil)
-        #expect(lightAppearanceBtn?.toolTip == "切换为深色模式 (⇧⌘D)")
+        #expect(
+            lightAppearanceBtn?.toolTip
+                == GotooTooltipController.tooltipText(
+                    GotooL10n.text("toolbar.appearance.switchToDark", defaultValue: "Switch to Dark Mode"),
+                    action: .toggleDarkMode
+                )
+        )
         lightAppearanceBtn?.onClick?()
         #expect(toggled == true)
 
@@ -3682,7 +3691,13 @@ struct GotooTests {
             .compactMap { $0 as? IconToolButton }
             .first { $0.symbolName == "sun.max" }
         #expect(darkAppearanceBtn != nil)
-        #expect(darkAppearanceBtn?.toolTip == "切换为浅色模式 (⇧⌘D)")
+        #expect(
+            darkAppearanceBtn?.toolTip
+                == GotooTooltipController.tooltipText(
+                    GotooL10n.text("toolbar.appearance.switchToLight", defaultValue: "Switch to Light Mode"),
+                    action: .toggleDarkMode
+                )
+        )
 
         let previewBtn = toolbar.subviews
             .compactMap { $0 as? IconToolButton }
@@ -4358,7 +4373,9 @@ struct GotooTests {
         )
         toolbar.layoutSubtreeIfNeeded()
         let toolButtons = toolbar.subviews.compactMap { $0 as? IconToolButton }
-        let layoutBtn = try #require(toolButtons.first { $0.toolTip?.contains("窗格布局") == true })
+        let layoutBtn = try #require(
+            toolButtons.first { $0.toolTip?.contains(GotooL10n.text("toolbar.layout", defaultValue: "Pane Layout")) == true }
+        )
         let syncBtn = try #require(toolButtons.first { $0.symbolName == "arrow.left.arrow.right" })
         #expect(layoutBtn.symbolName == PaneLayout.topTwoBottomOne.symbol)
         #expect(syncBtn.isEnabled == true)
@@ -4535,7 +4552,14 @@ struct GotooTests {
                 topCategories: [("文档", 5)]
             ))
         paneHeader.layoutSubtreeIfNeeded()
-        #expect(paneHeader.visibleStatsTextForTesting == "5 项 · 近 7 天 2 项")
+        #expect(
+            paneHeader.visibleStatsTextForTesting
+                == String(
+                    format: GotooL10n.text("statusBar.brief.recent7Days", defaultValue: "%d items · %d in last 7 days"),
+                    5,
+                    2
+                )
+        )
         #expect(paneHeader.visibleStatsLabelFrame.maxX < paneHeader.visibleAIOrganizeButtonFrame.minX)
     }
 
