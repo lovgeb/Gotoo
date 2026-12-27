@@ -14,6 +14,7 @@ public final class PreviewPanelView: NSView {
     public var onOpenMarkdownEditor: ((URL) -> Void)?
     public var onShare: (([FileEntry], NSView) -> Void)?
     public var onQuickActions: (([FileEntry], NSView) -> Void)?
+    public var onNavigateToURL: ((URL) -> Void)?
 
     private struct LoadedPreviewState: Equatable {
         let entries: [FileEntry]
@@ -41,6 +42,7 @@ public final class PreviewPanelView: NSView {
     private let subtitleLabel = NSTextField(labelWithString: "未选择项目")
     private let quickLookContainer = BackgroundView(frame: .zero)
     private let previewSurface = InlineQuickLookSurface(frame: .zero)
+    private let folderTreeView = FolderTreePreviewView(frame: .zero)
     private let emptyPreviewBox = NSView(frame: .zero)
     private let emptyPreviewIcon = NSImageView()
     private let emptyPreviewLabel = NSTextField(labelWithString: "选择项目以预览")
@@ -98,6 +100,20 @@ public final class PreviewPanelView: NSView {
     private let availabilityRow = MetaRowView(key: "可用性")
     private let sizeOnDiskRow = MetaRowView(key: "占用空间")
     private let dimsRow = MetaRowView(key: "尺寸")
+    private let cameraRow = MetaRowView(key: GotooL10n.text("preview.meta.camera", defaultValue: "Camera"))
+    private let lensRow = MetaRowView(key: GotooL10n.text("preview.meta.lens", defaultValue: "Lens"))
+    private let colorProfileRow = MetaRowView(key: GotooL10n.text("preview.meta.colorProfile", defaultValue: "Color Profile"))
+    private let capturedRow = MetaRowView(key: GotooL10n.text("preview.meta.captured", defaultValue: "Taken"))
+    private let pdfPagesRow = MetaRowView(key: GotooL10n.text("preview.meta.pdfPages", defaultValue: "Pages"))
+    private let pdfTitleRow = MetaRowView(key: GotooL10n.text("preview.meta.pdfTitle", defaultValue: "Title"))
+    private let pdfAuthorRow = MetaRowView(key: GotooL10n.text("preview.meta.pdfAuthor", defaultValue: "Author"))
+    private let pdfCreatorRow = MetaRowView(key: GotooL10n.text("preview.meta.pdfCreator", defaultValue: "Creator"))
+    private let videoDurationRow = MetaRowView(key: GotooL10n.text("preview.meta.videoDuration", defaultValue: "Duration"))
+    private let videoResolutionRow = MetaRowView(key: GotooL10n.text("preview.meta.videoResolution", defaultValue: "Resolution"))
+    private let videoFrameRateRow = MetaRowView(key: GotooL10n.text("preview.meta.videoFrameRate", defaultValue: "Frame Rate"))
+    private let textStatsRow = MetaRowView(key: GotooL10n.text("preview.meta.textStatsLabel", defaultValue: "Content"))
+    private let appVersionRow = MetaRowView(key: GotooL10n.text("preview.meta.appVersion", defaultValue: "Version"))
+    private let whereFromRow = MetaRowView(key: GotooL10n.text("preview.meta.whereFrom", defaultValue: "Where from"))
     private let permRow = MetaRowView(key: "权限")
     private let modifiedRow = MetaRowView(key: "修改时间")
     private let createdRow = MetaRowView(key: "创建时间")
@@ -257,8 +273,80 @@ public final class PreviewPanelView: NSView {
         setEntriesLoadCountForTesting = 0
     }
 
+    private var richMetaRows: [MetaRowView] {
+        [
+            cameraRow,
+            lensRow,
+            colorProfileRow,
+            capturedRow,
+            pdfPagesRow,
+            pdfTitleRow,
+            pdfAuthorRow,
+            pdfCreatorRow,
+            videoDurationRow,
+            videoResolutionRow,
+            videoFrameRateRow,
+            textStatsRow,
+            appVersionRow,
+            whereFromRow,
+        ]
+    }
+
     private var prioritizedMetaRows: [MetaRowView] {
-        [kindRow, sizeRow, modifiedRow, availabilityRow, dimsRow, pathRow, tagsRow, createdRow, sizeOnDiskRow, permRow]
+        [
+            kindRow,
+            sizeRow,
+            modifiedRow,
+            availabilityRow,
+            dimsRow,
+            cameraRow,
+            lensRow,
+            colorProfileRow,
+            capturedRow,
+            pdfPagesRow,
+            pdfTitleRow,
+            pdfAuthorRow,
+            pdfCreatorRow,
+            videoDurationRow,
+            videoResolutionRow,
+            videoFrameRateRow,
+            textStatsRow,
+            appVersionRow,
+            whereFromRow,
+            pathRow,
+            tagsRow,
+            createdRow,
+            sizeOnDiskRow,
+            permRow,
+        ]
+    }
+
+    internal var folderTreeViewForTesting: FolderTreePreviewView { folderTreeView }
+    internal var isFolderTreeVisibleForTesting: Bool { !folderTreeView.isHidden }
+    internal var isLazyPreviewVisibleForTesting: Bool { !lazyPreviewBox.isHidden }
+    internal var richMetaValuesForTesting: [String: String] {
+        let pairs: [(String, MetaRowView)] = [
+            ("dims", dimsRow),
+            ("camera", cameraRow),
+            ("lens", lensRow),
+            ("colorProfile", colorProfileRow),
+            ("captured", capturedRow),
+            ("pdfPages", pdfPagesRow),
+            ("pdfTitle", pdfTitleRow),
+            ("pdfAuthor", pdfAuthorRow),
+            ("pdfCreator", pdfCreatorRow),
+            ("videoDuration", videoDurationRow),
+            ("videoResolution", videoResolutionRow),
+            ("videoFrameRate", videoFrameRateRow),
+            ("textStats", textStatsRow),
+            ("appVersion", appVersionRow),
+            ("whereFrom", whereFromRow),
+        ]
+        var out: [String: String] = [:]
+        for (key, row) in pairs where dataVisibleMetaRowIDs.contains(ObjectIdentifier(row)) {
+            out[key] = row.valueText
+        }
+        return out
     }
 
     /// 无头截图模式禁用 QLPreviewView 渲染避免系统沙盒/WindowServer 挂起，改用高分缩略图与文本代码预览。
@@ -308,6 +396,13 @@ public final class PreviewPanelView: NSView {
         previewSurface.codeHeaderFont = DesignTokens.fontMicro(10)
         previewSurface.translatesAutoresizingMaskIntoConstraints = false
         quickLookContainer.addSubview(previewSurface)
+
+        folderTreeView.isHidden = true
+        folderTreeView.translatesAutoresizingMaskIntoConstraints = false
+        folderTreeView.onSelectURL = { [weak self] url in
+            self?.onNavigateToURL?(url)
+        }
+        quickLookContainer.addSubview(folderTreeView)
 
         emptyPreviewBox.translatesAutoresizingMaskIntoConstraints = false
         emptyPreviewIcon.image = NSImage(systemSymbolName: "doc.text.magnifyingglass", accessibilityDescription: "未选择项目")
@@ -454,6 +549,11 @@ public final class PreviewPanelView: NSView {
             previewSurface.trailingAnchor.constraint(equalTo: quickLookContainer.trailingAnchor),
             previewSurface.bottomAnchor.constraint(equalTo: quickLookContainer.bottomAnchor),
 
+            folderTreeView.topAnchor.constraint(equalTo: quickLookContainer.topAnchor),
+            folderTreeView.leadingAnchor.constraint(equalTo: quickLookContainer.leadingAnchor),
+            folderTreeView.trailingAnchor.constraint(equalTo: quickLookContainer.trailingAnchor),
+            folderTreeView.bottomAnchor.constraint(equalTo: quickLookContainer.bottomAnchor),
+
             emptyPreviewBox.topAnchor.constraint(equalTo: quickLookContainer.topAnchor),
             emptyPreviewBox.leadingAnchor.constraint(equalTo: quickLookContainer.leadingAnchor),
             emptyPreviewBox.trailingAnchor.constraint(equalTo: quickLookContainer.trailingAnchor),
@@ -532,7 +632,14 @@ public final class PreviewPanelView: NSView {
         metaCard.setContentHuggingPriority(.required, for: .vertical)
         metaCard.setContentCompressionResistancePriority(.required, for: .vertical)
 
-        for row in [kindRow, tagsRow, sizeRow, availabilityRow, sizeOnDiskRow, dimsRow, permRow, modifiedRow, createdRow, pathRow] {
+        for row in [
+            kindRow, tagsRow, sizeRow, availabilityRow, sizeOnDiskRow, dimsRow,
+            cameraRow, lensRow, colorProfileRow, capturedRow,
+            pdfPagesRow, pdfTitleRow, pdfAuthorRow, pdfCreatorRow,
+            videoDurationRow, videoResolutionRow, videoFrameRateRow,
+            textStatsRow, appVersionRow, whereFromRow,
+            permRow, modifiedRow, createdRow, pathRow,
+        ] {
             metaStack.addArrangedSubview(row)
         }
         setMetaRow(kindRow, dataVisible: true)
@@ -541,6 +648,7 @@ public final class PreviewPanelView: NSView {
         setMetaRow(availabilityRow, dataVisible: false)
         setMetaRow(sizeOnDiskRow, dataVisible: false)
         setMetaRow(dimsRow, dataVisible: false)
+        hideAllRichMetaRows()
         setMetaRow(permRow, dataVisible: false)
         setMetaRow(modifiedRow, dataVisible: true)
         setMetaRow(createdRow, dataVisible: true)
@@ -712,6 +820,12 @@ public final class PreviewPanelView: NSView {
         }
     }
 
+    private func hideAllRichMetaRows() {
+        for row in richMetaRows {
+            setMetaRow(row, dataVisible: false)
+        }
+    }
+
     private func currentCardWidth() -> CGFloat {
         if bounds.width > 20 {
             return max(0, bounds.width - DesignTokens.windowEdgeMargin)
@@ -802,6 +916,7 @@ public final class PreviewPanelView: NSView {
         for row in prioritizedMetaRows {
             row.applyTypography(scale)
         }
+        folderTreeView.applyTypography(scale)
         if !codeCard.isHidden {
             if activeMarkdownDocument != nil {
                 renderActiveMarkdown()
@@ -1309,13 +1424,14 @@ public final class PreviewPanelView: NSView {
             renderActiveMarkdown()
         }
         previewSurface.applyTheme()
+        folderTreeView.applyTheme()
         lazyCloudIcon.contentTintColor = theme.inkSecondary
         lazyStatusLabel.textColor = theme.inkSecondary
         metaCard.backgroundColor = .clear
         metaCard.borderColor = .clear
         metaDivider.lineColor = theme.hairline.scalingAlpha(by: 0.75)
         actionDivider.lineColor = theme.hairline.scalingAlpha(by: 0.75)
-        for row in [kindRow, tagsRow, sizeRow, availabilityRow, sizeOnDiskRow, dimsRow, permRow, modifiedRow, createdRow, pathRow] {
+        for row in prioritizedMetaRows {
             row.applyTheme()
         }
         refreshTagButtonsAppearance(compact: isCompactInspector)
@@ -1391,6 +1507,8 @@ public final class PreviewPanelView: NSView {
             headerIcon.image = NSImage(systemSymbolName: "doc.text.magnifyingglass", accessibilityDescription: nil)
             previewSurface.clear()
             previewSurface.isHidden = true
+            folderTreeView.clear()
+            folderTreeView.isHidden = true
             emptyPreviewBox.isHidden = false
             lazyPreviewBox.isHidden = true
             for row in prioritizedMetaRows {
@@ -1422,6 +1540,8 @@ public final class PreviewPanelView: NSView {
             headerIcon.image = NSImage(systemSymbolName: "square.stack.fill", accessibilityDescription: nil)
             previewSurface.isHidden = false
             previewSurface.showFallbackImage(NSImage(systemSymbolName: "square.stack.3d.up", accessibilityDescription: nil))
+            folderTreeView.clear()
+            folderTreeView.isHidden = true
             lazyPreviewBox.isHidden = true
             let knownBytes = entries.compactMap(\.fileSize).reduce(0, +)
             kindRow.setValue("多项选择")
@@ -1432,6 +1552,7 @@ public final class PreviewPanelView: NSView {
             setMetaRow(availabilityRow, dataVisible: false)
             setMetaRow(sizeOnDiskRow, dataVisible: false)
             setMetaRow(dimsRow, dataVisible: false)
+            hideAllRichMetaRows()
             setMetaRow(permRow, dataVisible: false)
             modifiedRow.setValue("—")
             setMetaRow(modifiedRow, dataVisible: true)
@@ -1463,6 +1584,7 @@ public final class PreviewPanelView: NSView {
             setMetaRow(sizeOnDiskRow, dataVisible: false)
             setMetaRow(permRow, dataVisible: false)
             setMetaRow(dimsRow, dataVisible: false)
+            hideAllRichMetaRows()
             modifiedRow.setValue(entry.formattedDate)
             setMetaRow(modifiedRow, dataVisible: true)
             createdRow.setValue(entry.formattedCreatedDate)
@@ -1473,6 +1595,8 @@ public final class PreviewPanelView: NSView {
             hashBtn.isEnabled = false
             similarBtn.isEnabled = false
             codeCard.isHidden = true
+            folderTreeView.clear()
+            folderTreeView.isHidden = true
 
             let cachedPreviewPath = cachedWebPreviewImagePath(for: entry.url)
             if let imgPath = cachedPreviewPath, let img = NSImage(contentsOfFile: imgPath) {
@@ -1527,6 +1651,7 @@ public final class PreviewPanelView: NSView {
 
         setMetaRow(permRow, dataVisible: false)
         setMetaRow(dimsRow, dataVisible: false)
+        hideAllRichMetaRows()
 
         let isUncachedCloudOrRemote = (localMaterializedURL == nil)
 
@@ -1548,6 +1673,8 @@ public final class PreviewPanelView: NSView {
         if isUncachedCloudOrRemote {
             previewSurface.clear()
             previewSurface.isHidden = true
+            folderTreeView.clear()
+            folderTreeView.isHidden = true
             lazyPreviewBox.isHidden = false
             let maxPreviewBytes: Int64 = 8 * 1024 * 1024
             if entry.isDirectory {
@@ -1568,24 +1695,42 @@ public final class PreviewPanelView: NSView {
         }
 
         lazyPreviewBox.isHidden = true
-        previewSurface.isHidden = false
-        refreshAdaptiveVerticalLayout()
         let previewURL = localMaterializedURL ?? entry.url
+        let showFolderTree =
+            entry.isEffectiveFolder
+            && !entry.isRemote
+            && !entry.isArchiveMember
+            && !entry.isSymlink
+            && FolderPreviewTreeService.isEligibleFolder(at: previewURL)
+
         let isMarkdown = !entry.isDirectory && MarkdownDocumentService.isMarkdownFile(for: previewURL)
         let likelyText = !entry.isDirectory && !isMarkdown && FileService.isLikelyTextPreview(for: previewURL)
         previewSurface.disableLiveQuickLookView = disableLiveQuickLookView
-        if isMarkdown {
-            previewSurface.showFallbackImage(ThumbnailService.shared.immediateIcon(for: entry, size: 128))
+        if showFolderTree {
+            previewSurface.clear()
+            previewSurface.isHidden = true
+            folderTreeView.isHidden = false
+            folderTreeView.showLoading(for: previewURL)
         } else {
-            previewSurface.display(entry: entry)
+            folderTreeView.clear()
+            folderTreeView.isHidden = true
+            previewSurface.isHidden = false
+            if isMarkdown {
+                previewSurface.showFallbackImage(ThumbnailService.shared.immediateIcon(for: entry, size: 128))
+            } else {
+                previewSurface.display(entry: entry)
+            }
         }
+        refreshAdaptiveVerticalLayout()
 
         let cancelToken = CancellationToken()
         sizeCancellationToken = cancelToken
         let entryID = entry.id
         let isRemote = entry.isRemote
         let isDirectory = entry.isDirectory
+        let isPackage = entry.isPackage
         let isImage = entry.isImage
+        let showHidden = AppState.shared.settings.showHiddenFiles
         backgroundTaskSpawnCountForTesting += 1
         if isDirectory && !isRemote {
             directoryScanCountForTesting += 1
@@ -1594,28 +1739,44 @@ public final class PreviewPanelView: NSView {
             async let metaTask:
                 (
                     posix: Int?,
-                    imgMeta: ImageMetadata?,
                     snippet: (text: String, lineCount: Int, truncated: Bool)?,
                     markdownDoc: MarkdownLoadedDocument?
                 ) = Task.detached(priority: .userInitiated) {
                     if cancelToken.isCancelled || Task.isCancelled {
-                        return (nil, nil, nil, nil)
+                        return (nil, nil, nil)
                     }
                     let posix = !isRemote ? FileService.readPOSIXPermissions(for: previewURL) : nil
-                    let imgMeta = isImage ? ImageToolsService.metadata(for: previewURL) : nil
                     if isMarkdown {
                         let mdDoc = try? MarkdownDocumentService.loadDocument(from: previewURL)
-                        return (posix, imgMeta, nil, mdDoc)
+                        return (posix, nil, mdDoc)
                     }
                     let snippet = !isDirectory ? FileService.readTextSnippet(for: previewURL) : nil
-                    return (posix, imgMeta, snippet, nil)
+                    return (posix, snippet, nil)
                 }.value
+
+            async let richMetaTask: RichFileMetadata = Task.detached(priority: .userInitiated) {
+                guard !isRemote else { return .empty }
+                return await RichMetadataService.extract(
+                    for: previewURL,
+                    isDirectory: isDirectory,
+                    isPackage: isPackage,
+                    isImage: isImage,
+                    isCancelled: { cancelToken.isCancelled }
+                )
+            }.value
+
+            async let folderTreeTask: FolderPreviewTreeSnapshot? =
+                showFolderTree
+                ? FolderPreviewTreeService.shared.tree(for: previewURL, showHidden: showHidden)
+                : nil
 
             let dirStats: DirectorySizeResult? =
                 (isDirectory && !isRemote)
                 ? await DirectorySizeCache.shared.size(for: previewURL)
                 : nil
             let meta = await metaTask
+            let richMeta = await richMetaTask
+            let folderTree = await folderTreeTask
 
             guard let self, !cancelToken.isCancelled, !Task.isCancelled, self.sizeToken == token, self.currentEntries.first?.id == entryID else {
                 return
@@ -1624,15 +1785,16 @@ public final class PreviewPanelView: NSView {
                 self.sizeCancellationToken = nil
             }
             self.sizeTask = nil
+            var metaVisibilityChanged = false
             if let posix = meta.posix {
                 self.permRow.setValue(FileService.formatPOSIXPermissions(posix))
                 self.setMetaRow(self.permRow, dataVisible: true)
+                metaVisibilityChanged = true
             }
-            if let imgMeta = meta.imgMeta {
-                self.dimsRow.setValue(imgMeta.formattedSummary)
-                self.setMetaRow(self.dimsRow, dataVisible: true)
+            if self.applyRichMetadata(richMeta) {
+                metaVisibilityChanged = true
             }
-            if meta.posix != nil || meta.imgMeta != nil {
+            if metaVisibilityChanged {
                 self.refreshAdaptiveVerticalLayout()
             }
             if let dirStats {
@@ -1641,7 +1803,16 @@ public final class PreviewPanelView: NSView {
             } else if isDirectory && !isRemote {
                 self.sizeRow.setValue("—")
             }
-            if let markdownDoc = meta.markdownDoc {
+            if showFolderTree {
+                if let folderTree {
+                    self.folderTreeView.display(snapshot: folderTree)
+                } else {
+                    self.folderTreeView.clear()
+                    self.folderTreeView.isHidden = true
+                    self.previewSurface.isHidden = false
+                    self.previewSurface.display(entry: entry)
+                }
+            } else if let markdownDoc = meta.markdownDoc {
                 self.presentMarkdownDocument(markdownDoc)
             } else {
                 self.clearMarkdownPreviewState()
@@ -1650,6 +1821,41 @@ public final class PreviewPanelView: NSView {
                 self.previewSurface.applyTextSnippet(meta.snippet, fallbackURL: previewURL, likelyText: (likelyText || isMarkdown) && !isDirectory)
             }
         }
+    }
+
+    private func applyRichMetadata(_ meta: RichFileMetadata) -> Bool {
+        var changed = false
+
+        func apply(_ row: MetaRowView, value: String?) {
+            if let value, !value.isEmpty {
+                row.setValue(value)
+                setMetaRow(row, dataVisible: true)
+                changed = true
+            }
+        }
+
+        apply(dimsRow, value: meta.imageSummary ?? meta.imageDimensions)
+        apply(cameraRow, value: meta.cameraModel)
+        apply(lensRow, value: meta.lensModel)
+        apply(colorProfileRow, value: meta.colorProfile)
+        apply(capturedRow, value: meta.formattedCaptureDate)
+
+        if let pages = meta.pdfPageCount {
+            apply(pdfPagesRow, value: "\(pages)")
+        }
+        apply(pdfTitleRow, value: meta.pdfTitle)
+        apply(pdfAuthorRow, value: meta.pdfAuthor)
+        apply(pdfCreatorRow, value: meta.pdfCreator)
+
+        apply(videoDurationRow, value: meta.formattedVideoDuration)
+        apply(videoResolutionRow, value: meta.formattedVideoResolution)
+        apply(videoFrameRateRow, value: meta.formattedVideoFrameRate)
+
+        apply(textStatsRow, value: meta.formattedTextStats)
+        apply(appVersionRow, value: meta.formattedAppVersion)
+        apply(whereFromRow, value: meta.whereFrom)
+
+        return changed
     }
 
     private func clearMarkdownPreviewState() {

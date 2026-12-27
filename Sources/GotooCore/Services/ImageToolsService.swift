@@ -59,6 +59,8 @@ public struct ImageMetadata: Sendable, Equatable {
     public let hasAlpha: Bool
     public let captureDate: Date?
     public let cameraModel: String?
+    public let lensModel: String?
+    public let colorProfile: String?
 
     public init(
         width: Int,
@@ -67,7 +69,9 @@ public struct ImageMetadata: Sendable, Equatable {
         dpi: Int?,
         hasAlpha: Bool,
         captureDate: Date? = nil,
-        cameraModel: String? = nil
+        cameraModel: String? = nil,
+        lensModel: String? = nil,
+        colorProfile: String? = nil
     ) {
         self.width = width
         self.height = height
@@ -76,10 +80,16 @@ public struct ImageMetadata: Sendable, Equatable {
         self.hasAlpha = hasAlpha
         self.captureDate = captureDate
         self.cameraModel = cameraModel
+        self.lensModel = lensModel
+        self.colorProfile = colorProfile
+    }
+
+    public var dimensionsText: String {
+        "\(width) × \(height) px"
     }
 
     public var formattedSummary: String {
-        var parts = ["\(width) × \(height) px"]
+        var parts = [dimensionsText]
         if let colorModel, !colorModel.isEmpty {
             parts.append(colorModel)
         }
@@ -164,6 +174,12 @@ public enum ImageToolsService {
             cameraModel = nil
         }
 
+        let rawLens = (exifDict?[kCGImagePropertyExifLensModel] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines)
+        let lensModel = (rawLens?.isEmpty == false) ? rawLens : nil
+
+        let rawProfile = (props[kCGImagePropertyProfileName] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines)
+        let colorProfile = (rawProfile?.isEmpty == false) ? rawProfile : nil
+
         return ImageMetadata(
             width: w,
             height: h,
@@ -171,7 +187,9 @@ public enum ImageToolsService {
             dpi: dpi,
             hasAlpha: alpha,
             captureDate: captureDate,
-            cameraModel: cameraModel
+            cameraModel: cameraModel,
+            lensModel: lensModel,
+            colorProfile: colorProfile
         )
     }
 

@@ -2423,6 +2423,7 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
         workspaceGrid.disableLiveQuickLookView = previewPanel.disableLiveQuickLookView
         previewPanel.onShare = { [weak self] entries, anchor in self?.shareEntries(entries, from: anchor) }
         previewPanel.onQuickActions = { [weak self] entries, anchor in self?.presentQuickActionsMenu(for: entries, from: anchor) }
+        previewPanel.onNavigateToURL = { [weak self] url in self?.navigate(to: url) }
 
         rightPanelContainer.pluginHostContext = self
         rightPanelContainer.onModeChanged = { [weak self] mode in
