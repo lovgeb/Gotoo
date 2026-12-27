@@ -27,11 +27,14 @@ public final class DirectoryErrorOverlayView: NSView {
     public init(frame frameRect: NSRect = .zero, compact: Bool = true) {
         _ = compact
         self.openSettingsButton = GotooPillButton(
-            title: "系统设置",
+            title: GotooL10n.text("dirErrorOverlay.openSettings", defaultValue: "System Settings"),
             symbol: "gearshape.fill",
             style: .accent,
             compactIconOnly: false,
-            tooltip: "打开 macOS 隐私与安全性中的完全磁盘访问权限"
+            tooltip: GotooL10n.text(
+                "dirErrorOverlay.openSettingsTooltip",
+                defaultValue: "Open Full Disk Access in macOS Privacy & Security"
+            )
         )
         self.recoverHostKeyButton = GotooPillButton(
             title: GotooL10n.text("dirError.button.inspectHostKey", defaultValue: "Inspect Host Key…"),
@@ -49,11 +52,14 @@ public final class DirectoryErrorOverlayView: NSView {
             tooltip: GotooL10n.text("dirError.button.viewTranscriptTooltip", defaultValue: "Open the live Protocol Transcript window")
         )
         self.retryButton = GotooPillButton(
-            title: "重试",
+            title: GotooL10n.text("dirErrorOverlay.retry", defaultValue: "Retry"),
             symbol: "arrow.clockwise",
             style: .neutral,
             compactIconOnly: false,
-            tooltip: "重新读取此文件夹 (⌘R)"
+            tooltip: GotooL10n.text(
+                "dirErrorOverlay.retryTooltip",
+                defaultValue: "Reload this folder (⌘R)"
+            )
         )
         super.init(frame: frameRect)
         setup()
@@ -83,7 +89,12 @@ public final class DirectoryErrorOverlayView: NSView {
         openSettingsButton.horizontalPadding = 10
         openSettingsButton.verticalPadding = 4
         openSettingsButton.setAccessibilityRole(.button)
-        openSettingsButton.setAccessibilityLabel("打开系统设置中的隐私与安全性")
+        openSettingsButton.setAccessibilityLabel(
+            GotooL10n.text(
+                "dirErrorOverlay.openSettingsAccessibility",
+                defaultValue: "Open Privacy & Security in System Settings"
+            )
+        )
 
         recoverHostKeyButton.target = self
         recoverHostKeyButton.action = #selector(handleRecoverHostKey)
@@ -110,7 +121,12 @@ public final class DirectoryErrorOverlayView: NSView {
         retryButton.horizontalPadding = 10
         retryButton.verticalPadding = 4
         retryButton.setAccessibilityRole(.button)
-        retryButton.setAccessibilityLabel("重试读取此文件夹")
+        retryButton.setAccessibilityLabel(
+            GotooL10n.text(
+                "dirErrorOverlay.retryAccessibility",
+                defaultValue: "Retry reading this folder"
+            )
+        )
 
         buttonStack.orientation = .vertical
         buttonStack.alignment = .centerX
@@ -181,7 +197,13 @@ public final class DirectoryErrorOverlayView: NSView {
         titleLabel.stringValue = error.title
         detailLabel.stringValue =
             error.isPermissionDenied
-            ? "无权读取「\(error.displayName)」，请在系统设置中授予完全磁盘访问权限。"
+            ? String(
+                format: GotooL10n.text(
+                    "dirErrorOverlay.permissionDeniedDetail",
+                    defaultValue: "No permission to read \"%@\". Grant Full Disk Access in System Settings."
+                ),
+                error.displayName
+            )
             : error.shortReason
         openSettingsButton.isHidden = !error.showsPrivacySettingsAction
         recoverHostKeyButton.isHidden = !error.showsHostKeyRecoveryAction

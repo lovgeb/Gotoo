@@ -4929,7 +4929,12 @@ internal final class WebDAVSessionDelegate: NSObject, URLSessionDelegate, URLSes
         if let error {
             opError = FileOpError.from(error, action: "传输文件")
         } else {
-            opError = FileOpError(message: "传输会话已关闭")
+            opError = FileOpError(
+                message: GotooL10n.text(
+                    "network.transfer.sessionClosed",
+                    defaultValue: "Transfer session closed"
+                )
+            )
         }
         for handler in remaining {
             handler.onComplete(.failure(opError))
@@ -5069,7 +5074,14 @@ private final class LockedOneShotFlag: Sendable {
 private final class LockedOpResultBox: Sendable {
     private struct State: Sendable {
         var completed = false
-        var result: OpResult = .failure(FileOpError(message: "传输未完成"))
+        var result: OpResult = .failure(
+            FileOpError(
+                message: GotooL10n.text(
+                    "network.transfer.incomplete",
+                    defaultValue: "Transfer did not complete"
+                )
+            )
+        )
     }
 
     private let semaphore = DispatchSemaphore(value: 0)

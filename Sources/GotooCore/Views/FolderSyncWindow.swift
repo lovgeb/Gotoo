@@ -87,22 +87,45 @@ public final class FolderSyncWindowController: GotooAccessibleWindowController, 
     private let headerCard = GotooCardView(frame: .zero)
     private let listCard = GotooCardView(frame: .zero)
 
-    private let presetLabel = NSTextField(labelWithString: "预设:")
+    private let presetLabel = NSTextField(labelWithString: GotooL10n.text("folderSync.preset.label", defaultValue: "Preset:"))
     private let presetPopUp = GotooPopUpButton(frame: .zero)
-    private let savePresetBtn = GotooPillButton(title: "保存预设", symbol: "square.and.arrow.down", style: .neutral)
-    private let deletePresetBtn = GotooPillButton(title: "删除预设", symbol: "trash", style: .neutral)
+    private let savePresetBtn = GotooPillButton(
+        title: GotooL10n.text("folderSync.preset.save", defaultValue: "Save Preset"),
+        symbol: "square.and.arrow.down",
+        style: .neutral
+    )
+    private let deletePresetBtn = GotooPillButton(
+        title: GotooL10n.text("folderSync.preset.delete", defaultValue: "Delete Preset"),
+        symbol: "trash",
+        style: .neutral
+    )
 
     private let leftPathLabel = NSTextField(labelWithString: "")
-    private let chooseLeftBtn = GotooPillButton(title: "选择左侧 ▾", symbol: "folder", style: .neutral)
-    private let swapBtn = GotooPillButton(title: "⇄ 互换", style: .neutral)
+    private let chooseLeftBtn = GotooPillButton(
+        title: GotooL10n.text("folderSync.endpoint.chooseLeft", defaultValue: "Choose Left ▾"),
+        symbol: "folder",
+        style: .neutral
+    )
+    private let swapBtn = GotooPillButton(
+        title: GotooL10n.text("folderSync.endpoint.swap", defaultValue: "⇄ Swap"),
+        style: .neutral
+    )
     private let rightPathLabel = NSTextField(labelWithString: "")
-    private let chooseRightBtn = GotooPillButton(title: "选择右侧 ▾", symbol: "folder", style: .neutral)
+    private let chooseRightBtn = GotooPillButton(
+        title: GotooL10n.text("folderSync.endpoint.chooseRight", defaultValue: "Choose Right ▾"),
+        symbol: "folder",
+        style: .neutral
+    )
 
     private let modeSeg = GotooSegmentedPill(titles: FolderSyncMode.allCases.map(\.localizedTitle))
     private let hiddenSwitch = GotooToggleSwitch(isOn: false)
-    private let hiddenLabel = NSTextField(labelWithString: "包含隐藏文件")
+    private let hiddenLabel = NSTextField(
+        labelWithString: GotooL10n.text("folderSync.option.includeHidden", defaultValue: "Include Hidden Files")
+    )
     private let deleteSwitch = GotooToggleSwitch(isOn: false)
-    private let deleteLabel = NSTextField(labelWithString: "清理多余项")
+    private let deleteLabel = NSTextField(
+        labelWithString: GotooL10n.text("folderSync.option.deleteExtraneous", defaultValue: "Delete Extraneous")
+    )
     private let compareContentSwitch = GotooToggleSwitch(isOn: false)
     private let compareContentLabel = NSTextField(
         labelWithString: GotooL10n.text("folderSync.option.compareContent", defaultValue: "Compare Content (SHA-256)")
@@ -111,29 +134,56 @@ public final class FolderSyncWindowController: GotooAccessibleWindowController, 
     private let globalSkipLabel = NSTextField(
         labelWithString: GotooL10n.text("folderSync.option.useGlobalSkipRules", defaultValue: "Global Skip Rules")
     )
-    private let excludeLabel = NSTextField(labelWithString: "忽略:")
+    private let excludeLabel = NSTextField(labelWithString: GotooL10n.text("folderSync.option.exclude", defaultValue: "Ignore:"))
     private let excludeField = GotooCapsuleTextField(frame: .zero)
-    private let rescanBtn = GotooPillButton(title: "重新扫描", symbol: "arrow.clockwise", style: .neutral)
+    private let rescanBtn = GotooPillButton(
+        title: GotooL10n.text("folderSync.action.rescan", defaultValue: "Rescan"),
+        symbol: "arrow.clockwise",
+        style: .neutral
+    )
 
     private let tableView = NSTableView(frame: .zero)
     private let errorDrawerToggleBtn = GotooPillButton(
-        title: "错误详情 (0)",
+        title: String(format: GotooL10n.text("folderSync.errors.toggleTitleFormat", defaultValue: "Error Details (%d)"), 0),
         symbol: "exclamationmark.triangle.fill",
         style: .ghost,
         isToggleable: true
     )
     private let errorDrawerCard = GotooCardView(frame: .zero)
     private let errorTextView = NSTextView(frame: .zero)
-    private let copyErrorLogBtn = GotooPillButton(title: "复制日志", symbol: "doc.on.doc", style: .neutral)
-    private let retryFailedBtn = GotooPillButton(title: "重试失败项", symbol: "arrow.clockwise", style: .accent)
+    private let copyErrorLogBtn = GotooPillButton(
+        title: GotooL10n.text("folderSync.errors.copyLog", defaultValue: "Copy Log"),
+        symbol: "doc.on.doc",
+        style: .neutral
+    )
+    private let retryFailedBtn = GotooPillButton(
+        title: GotooL10n.text("folderSync.errors.retryFailed", defaultValue: "Retry Failed"),
+        symbol: "arrow.clockwise",
+        style: .accent
+    )
     private var errorDrawerHeightConstraint: NSLayoutConstraint?
     private let footerDivider = HairlineView(frame: .zero)
     private let operationBar = ToolOperationBar(frame: .zero)
-    private let summaryLabel = NSTextField(labelWithString: "选择左右目录并扫描差异")
-    private let selectAllBtn = GotooPillButton(title: "全选", style: .neutral)
-    private let deselectAllBtn = GotooPillButton(title: "全不选", style: .neutral)
-    private let closeBtn = GotooPillButton(title: "关闭", style: .neutral)
-    private let executeBtn = GotooPillButton(title: "执行同步", symbol: "arrow.triangle.2.circlepath", style: .accent)
+    private let summaryLabel = NSTextField(
+        labelWithString: GotooL10n.text("folderSync.status.initial", defaultValue: "Select left and right folders to scan differences")
+    )
+    private let selectAllBtn = GotooPillButton(
+        title: GotooL10n.text("folderSync.action.selectAll", defaultValue: "Select All"),
+        style: .neutral
+    )
+    private let deselectAllBtn = GotooPillButton(
+        title: GotooL10n.text("folderSync.action.deselectAll", defaultValue: "Deselect All"),
+        style: .neutral
+    )
+    private let closeBtn = GotooPillButton(
+        title: GotooL10n.text("folderSync.action.close", defaultValue: "Close"),
+        style: .neutral
+    )
+    private let executeBtn = GotooPillButton(
+        title: GotooL10n.text("folderSync.action.execute", defaultValue: "Sync Now"),
+        symbol: "arrow.triangle.2.circlepath",
+        style: .accent
+    )
 
     public convenience init(leftURL: URL, rightURL: URL) {
         self.init(
@@ -151,7 +201,7 @@ public final class FolderSyncWindowController: GotooAccessibleWindowController, 
             backing: .buffered,
             defer: false
         )
-        window.title = "文件夹同步工作室"
+        window.title = GotooL10n.text("folderSync.windowTitle", defaultValue: "Folder Sync Studio")
         window.isReleasedWhenClosed = false
         window.minSize = NSSize(width: 760, height: 460)
         super.init(window: window)
@@ -190,14 +240,21 @@ public final class FolderSyncWindowController: GotooAccessibleWindowController, 
         )
         let left = leftEndpoint
         let right = rightEndpoint
+        let scanningText = GotooL10n.text("folderSync.status.scanning", defaultValue: "Scanning folder differences…")
         if let preservingSummary {
             summaryLabel.stringValue = preservingSummary
         } else {
-            summaryLabel.stringValue = "正在扫描目录差异…"
+            summaryLabel.setAccessibleStatus(
+                scanningText,
+                priority: .low,
+                channel: .folderSync,
+                service: announcementService,
+                element: window
+            )
         }
         setProgressUI(active: true, lockEndpoints: false)
         executeBtn.isEnabled = false
-        operationBar.startIndeterminate(status: "正在扫描目录差异…", announce: preservingSummary == nil)
+        operationBar.startIndeterminate(status: scanningText, announce: preservingSummary == nil)
 
         activeScanTask = Task { @MainActor [weak self] in
             do {
@@ -221,7 +278,10 @@ public final class FolderSyncWindowController: GotooAccessibleWindowController, 
                 self.activeScanToken = nil
                 self.lastPlan = nil
                 self.setProgressUI(active: false)
-                let msg = UserFacingErrorMapper.map(error, action: "扫描目录").inlineSummary
+                let msg = UserFacingErrorMapper.map(
+                    error,
+                    action: GotooL10n.text("folderSync.error.scanAction", defaultValue: "Scan folders")
+                ).inlineSummary
                 self.items = []
                 self.tableView.reloadData()
                 self.summaryLabel.setAccessibleStatus(
@@ -242,7 +302,7 @@ public final class FolderSyncWindowController: GotooAccessibleWindowController, 
             activeExecuteToken?.cancel()
             activeExecuteTask?.cancel()
             summaryLabel.setAccessibleStatus(
-                "正在取消同步…",
+                GotooL10n.text("folderSync.status.cancelling", defaultValue: "Cancelling sync…"),
                 priority: .medium,
                 channel: .folderSync,
                 service: announcementService,
@@ -260,7 +320,7 @@ public final class FolderSyncWindowController: GotooAccessibleWindowController, 
             let activeCount = items.filter { $0.isIncluded && $0.action != .skip }.count
             executeBtn.isEnabled = activeCount > 0
             summaryLabel.setAccessibleStatus(
-                "扫描已取消",
+                GotooL10n.text("folderSync.status.scanCancelled", defaultValue: "Scan cancelled"),
                 priority: .medium,
                 channel: .folderSync,
                 service: announcementService,
@@ -467,7 +527,7 @@ public final class FolderSyncWindowController: GotooAccessibleWindowController, 
         presetLabel.textColor = theme.inkSecondary
         presetLabel.setContentHuggingPriority(.required, for: .horizontal)
 
-        presetPopUp.setAccessibilityLabel("同步预设")
+        presetPopUp.setAccessibilityLabel(GotooL10n.text("folderSync.preset.a11y", defaultValue: "Sync Presets"))
         presetPopUp.onSelect = { [weak self] idx, _ in
             guard let self, let preset = self.presets[safe: idx] else { return }
             _ = self.applyPreset(preset)
@@ -476,13 +536,13 @@ public final class FolderSyncWindowController: GotooAccessibleWindowController, 
 
         savePresetBtn.controlSize = .small
         savePresetBtn.setContentHuggingPriority(.required, for: .horizontal)
-        savePresetBtn.setAccessibilityLabel("保存当前同步预设")
+        savePresetBtn.setAccessibilityLabel(GotooL10n.text("folderSync.preset.saveA11y", defaultValue: "Save current sync preset"))
         savePresetBtn.target = self
         savePresetBtn.action = #selector(savePresetClicked)
 
         deletePresetBtn.controlSize = .small
         deletePresetBtn.setContentHuggingPriority(.required, for: .horizontal)
-        deletePresetBtn.setAccessibilityLabel("删除当前选中同步预设")
+        deletePresetBtn.setAccessibilityLabel(GotooL10n.text("folderSync.preset.deleteA11y", defaultValue: "Delete selected sync preset"))
         deletePresetBtn.target = self
         deletePresetBtn.action = #selector(deletePresetClicked)
 
@@ -709,7 +769,10 @@ public final class FolderSyncWindowController: GotooAccessibleWindowController, 
         tableView.selectionHighlightStyle = .none
         tableView.dataSource = self
         tableView.delegate = self
-        GotooAccessibilityHelpers.labelTable(tableView, label: "文件夹同步计划列表")
+        GotooAccessibilityHelpers.labelTable(
+            tableView,
+            label: GotooL10n.text("folderSync.table.a11y", defaultValue: "Folder Sync Plan List")
+        )
 
         let scroll = GotooScrollView(frame: .zero)
         scroll.documentView = tableView
@@ -732,7 +795,9 @@ public final class FolderSyncWindowController: GotooAccessibleWindowController, 
         errorDrawerToggleBtn.isHidden = true
         errorDrawerToggleBtn.target = self
         errorDrawerToggleBtn.action = #selector(toggleErrorDrawer)
-        errorDrawerToggleBtn.setAccessibilityLabel("展开或折叠同步错误详情")
+        errorDrawerToggleBtn.setAccessibilityLabel(
+            GotooL10n.text("folderSync.errors.toggleA11y", defaultValue: "Expand or collapse sync error details")
+        )
 
         errorDrawerCard.showsShadow = false
         errorDrawerCard.isHidden = true
@@ -753,12 +818,12 @@ public final class FolderSyncWindowController: GotooAccessibleWindowController, 
         copyErrorLogBtn.controlSize = .small
         copyErrorLogBtn.target = self
         copyErrorLogBtn.action = #selector(copyErrorLogClicked)
-        copyErrorLogBtn.setAccessibilityLabel("复制错误日志")
+        copyErrorLogBtn.setAccessibilityLabel(GotooL10n.text("folderSync.errors.copyLogA11y", defaultValue: "Copy error log"))
 
         retryFailedBtn.controlSize = .small
         retryFailedBtn.target = self
         retryFailedBtn.action = #selector(retryFailedClicked)
-        retryFailedBtn.setAccessibilityLabel("重试失败项")
+        retryFailedBtn.setAccessibilityLabel(GotooL10n.text("folderSync.errors.retryFailed", defaultValue: "Retry Failed"))
 
         let ec = errorDrawerCard.contentContainer
         for v: NSView in [errScroll, retryFailedBtn, copyErrorLogBtn] {
@@ -911,8 +976,8 @@ public final class FolderSyncWindowController: GotooAccessibleWindowController, 
                 : ""
             let summaryText =
                 items.isEmpty
-                ? "两侧文件夹内容一致，无需同步\(skippedSuffix)"
-                : "共发现 \(items.count) 项差异 · 将执行 \(activeCount) 项 · 跳过 \(skipCount) 项\(skippedSuffix)"
+                ? "\(GotooL10n.text("folderSync.status.inSync", defaultValue: "Both folders are identical; no sync needed"))\(skippedSuffix)"
+                : "\(String(format: GotooL10n.text("folderSync.status.diffSummaryFormat", defaultValue: "Found %d differences · %d to sync · %d skipped"), items.count, activeCount, skipCount))\(skippedSuffix)"
             summaryLabel.setAccessibleStatus(
                 summaryText,
                 priority: .medium,
@@ -930,7 +995,10 @@ public final class FolderSyncWindowController: GotooAccessibleWindowController, 
         failedItemsForRetry = failedItems
         let hasErrors = !errors.isEmpty
         errorDrawerToggleBtn.isHidden = !hasErrors
-        errorDrawerToggleBtn.title = "错误详情 (\(errors.count))"
+        errorDrawerToggleBtn.title = String(
+            format: GotooL10n.text("folderSync.errors.toggleTitleFormat", defaultValue: "Error Details (%d)"),
+            errors.count
+        )
         errorTextView.string = errors.joined(separator: "\n")
         retryFailedBtn.isEnabled = !failedItems.isEmpty
         if !hasErrors {
@@ -959,7 +1027,13 @@ public final class FolderSyncWindowController: GotooAccessibleWindowController, 
         pb.clearContents()
         pb.setString(lastErrors.joined(separator: "\n"), forType: .string)
         summaryLabel.setAccessibleStatus(
-            "已复制 \(lastErrors.count) 条错误日志到剪贴板",
+            String(
+                format: GotooL10n.text(
+                    "folderSync.errors.copiedFormat",
+                    defaultValue: "Copied %d error log entries to clipboard"
+                ),
+                lastErrors.count
+            ),
             priority: .medium,
             channel: .folderSync,
             service: announcementService,
@@ -1007,7 +1081,10 @@ public final class FolderSyncWindowController: GotooAccessibleWindowController, 
     public func reloadPresets() {
         presets = SyncPresetStore.loadAll(from: presetFileURL)
         if presets.isEmpty {
-            presetPopUp.setItems(["无已保存预设"], selectedIndex: 0)
+            presetPopUp.setItems(
+                [GotooL10n.text("folderSync.preset.empty", defaultValue: "No saved presets")],
+                selectedIndex: 0
+            )
             deletePresetBtn.isEnabled = false
         } else {
             presetPopUp.setItems(presets.map(\.name), selectedIndex: 0)
@@ -1031,7 +1108,13 @@ public final class FolderSyncWindowController: GotooAccessibleWindowController, 
             let resolvedRight = preset.rightEndpoint.resolveEndpoint(using: appState, transientServerResolver: transientServerResolver)
         else {
             summaryLabel.setAccessibleStatus(
-                "无法加载预设「\(preset.name)」：关联的服务器或云盘账号不可用",
+                String(
+                    format: GotooL10n.text(
+                        "folderSync.preset.loadFailed",
+                        defaultValue: "Unable to load preset \"%@\": linked server or cloud account is unavailable"
+                    ),
+                    preset.name
+                ),
                 priority: .high,
                 channel: .folderSync,
                 service: announcementService,
@@ -1067,7 +1150,7 @@ public final class FolderSyncWindowController: GotooAccessibleWindowController, 
             let rightRef = SyncEndpointReference.from(endpoint: rightEndpoint)
         else {
             summaryLabel.setAccessibleStatus(
-                "当前端点不支持保存为预设",
+                GotooL10n.text("folderSync.preset.unsupportedEndpoint", defaultValue: "Current endpoints cannot be saved as a preset"),
                 priority: .medium,
                 channel: .folderSync,
                 service: announcementService,
@@ -1151,7 +1234,10 @@ public final class FolderSyncWindowController: GotooAccessibleWindowController, 
         reloadPresets()
         onPresetsChanged?()
         summaryLabel.setAccessibleStatus(
-            "已删除同步预设「\(preset.name)」",
+            String(
+                format: GotooL10n.text("folderSync.preset.deleted", defaultValue: "Deleted sync preset \"%@\""),
+                preset.name
+            ),
             priority: .medium,
             channel: .folderSync,
             service: announcementService,
@@ -1196,10 +1282,18 @@ public final class FolderSyncWindowController: GotooAccessibleWindowController, 
     }
 
     public func buildEndpointMenu(forSide isLeft: Bool) -> NSMenu {
-        let menu = NSMenu(title: isLeft ? "选择左侧端点" : "选择右侧端点")
+        let menuTitle =
+            isLeft
+            ? GotooL10n.text("folderSync.endpoint.menuTitleLeft", defaultValue: "Choose Left Endpoint")
+            : GotooL10n.text("folderSync.endpoint.menuTitleRight", defaultValue: "Choose Right Endpoint")
+        let menu = NSMenu(title: menuTitle)
         menu.autoenablesItems = false
 
-        let localItem = NSMenuItem(title: "选择本地文件夹…", action: #selector(handleEndpointMenuPick(_:)), keyEquivalent: "")
+        let localItem = NSMenuItem(
+            title: GotooL10n.text("folderSync.endpoint.chooseLocalFolder", defaultValue: "Choose Local Folder…"),
+            action: #selector(handleEndpointMenuPick(_:)),
+            keyEquivalent: ""
+        )
         localItem.target = self
         localItem.image = NSImage(systemSymbolName: "folder", accessibilityDescription: nil)
         localItem.representedObject = EndpointPickBox { [weak self] in
@@ -1207,7 +1301,11 @@ public final class FolderSyncWindowController: GotooAccessibleWindowController, 
             let initial = (isLeft ? self.leftEndpoint.localRootURL : self.rightEndpoint.localRootURL) ?? FileManager.default.homeDirectoryForCurrentUser
             Task { @MainActor [weak self] in
                 guard let self else { return }
-                if let picked = await self.pickDirectory(title: isLeft ? "选择左侧同步目录" : "选择右侧同步目录", initial: initial) {
+                let pickTitle =
+                    isLeft
+                    ? GotooL10n.text("folderSync.endpoint.pickLeftDirectory", defaultValue: "Choose Left Sync Folder")
+                    : GotooL10n.text("folderSync.endpoint.pickRightDirectory", defaultValue: "Choose Right Sync Folder")
+                if let picked = await self.pickDirectory(title: pickTitle, initial: initial) {
                     self.setEndpoint(LocalSyncEndpoint(rootURL: picked), isLeft: isLeft)
                 }
             }
@@ -1220,11 +1318,20 @@ public final class FolderSyncWindowController: GotooAccessibleWindowController, 
         }
         if !paneEndpoints.isEmpty {
             menu.addItem(.separator())
-            let header = NSMenuItem(title: "当前窗口窗格", action: nil, keyEquivalent: "")
+            let header = NSMenuItem(
+                title: GotooL10n.text("folderSync.endpoint.currentWindowPanes", defaultValue: "Current Window Panes"),
+                action: nil,
+                keyEquivalent: ""
+            )
             header.isEnabled = false
             menu.addItem(header)
+            let paneItemFmt = GotooL10n.text("folderSync.endpoint.paneItemFormat", defaultValue: "Pane %d: %@")
             for (idx, endpoint) in paneEndpoints {
-                let item = NSMenuItem(title: "窗格 \(idx + 1)：\(endpoint.displayName)", action: #selector(handleEndpointMenuPick(_:)), keyEquivalent: "")
+                let item = NSMenuItem(
+                    title: String(format: paneItemFmt, idx + 1, endpoint.displayName),
+                    action: #selector(handleEndpointMenuPick(_:)),
+                    keyEquivalent: ""
+                )
                 item.target = self
                 item.toolTip = endpoint.displayPath
                 item.image = NSImage(systemSymbolName: "rectangle.split.2x1", accessibilityDescription: nil)
@@ -1285,7 +1392,11 @@ public final class FolderSyncWindowController: GotooAccessibleWindowController, 
         let cloudAccounts = appState.settings.cloudAccounts.filter(\.isEnabled)
         if !cloudAccounts.isEmpty {
             menu.addItem(.separator())
-            let header = NSMenuItem(title: "云端网盘", action: nil, keyEquivalent: "")
+            let header = NSMenuItem(
+                title: GotooL10n.text("folderSync.endpoint.cloudDrivesHeader", defaultValue: "Cloud Drives"),
+                action: nil,
+                keyEquivalent: ""
+            )
             header.isEnabled = false
             menu.addItem(header)
             for account in cloudAccounts {
@@ -1343,7 +1454,7 @@ public final class FolderSyncWindowController: GotooAccessibleWindowController, 
         panel.canChooseFiles = false
         panel.canChooseDirectories = true
         panel.directoryURL = initial
-        panel.prompt = "选择"
+        panel.prompt = GotooL10n.text("folderSync.endpoint.choosePrompt", defaultValue: "Choose")
         panel.message = title
         guard let url = await WindowSheetCoordinator.presentSingleOpenPanel(panel, in: window) else { return nil }
         return url.standardizedFileURL
@@ -1523,10 +1634,17 @@ public final class FolderSyncWindowController: GotooAccessibleWindowController, 
         executeBtn.isEnabled = false
         retryFailedBtn.isEnabled = false
         setProgressUI(active: true, lockEndpoints: true)
-        summaryLabel.stringValue = "正在同步文件…"
+        let syncingText = GotooL10n.text("folderSync.status.syncing", defaultValue: "Syncing files…")
         operationBar.startDeterminate(
-            status: totalActive > 0 ? "0 / \(totalActive)" : "正在同步文件…",
+            status: totalActive > 0 ? "0 / \(totalActive)" : syncingText,
             fraction: 0.0
+        )
+        summaryLabel.setAccessibleStatus(
+            syncingText,
+            priority: .low,
+            channel: .folderSync,
+            service: announcementService,
+            element: window
         )
 
         activeExecuteTask = Task { @MainActor [weak self] in
@@ -1552,7 +1670,15 @@ public final class FolderSyncWindowController: GotooAccessibleWindowController, 
                     throttler.emit(snapshot) { opProgress in
                         guard let self, !token.isCancelled, self.executeGeneration == generation else { return }
                         self.operationBar.update(progress: opProgress)
-                        self.summaryLabel.stringValue = "正在同步：\(progress.completedCount)/\(progress.totalCount) 项（已传输 \(bytesText)）"
+                        self.summaryLabel.stringValue = String(
+                            format: GotooL10n.text(
+                                "folderSync.status.progressFormat",
+                                defaultValue: "Syncing: %d/%d items (%@ transferred)"
+                            ),
+                            progress.completedCount,
+                            progress.totalCount,
+                            bytesText
+                        )
                     }
                 }
             )
@@ -1571,7 +1697,10 @@ public final class FolderSyncWindowController: GotooAccessibleWindowController, 
     ) {
         operationBar.stop(hide: true)
         if result.cancelled {
-            let cancelSummary = "同步已取消（已完成 \(result.succeeded) 项）"
+            let cancelSummary = String(
+                format: GotooL10n.text("folderSync.status.cancelledSummaryFormat", defaultValue: "Sync cancelled (%d completed)"),
+                result.succeeded
+            )
             applyErrorDrawer(errors: [], failedItems: [], autoExpand: false)
             summaryLabel.setAccessibleStatus(
                 cancelSummary,
@@ -1590,9 +1719,19 @@ public final class FolderSyncWindowController: GotooAccessibleWindowController, 
         }
         let summaryText: String
         if result.failed == 0 {
-            summaryText = "同步完成：成功 \(result.succeeded) 项"
+            summaryText = String(
+                format: GotooL10n.text("folderSync.status.completedSuccessFormat", defaultValue: "Sync complete: %d succeeded"),
+                result.succeeded
+            )
         } else {
-            summaryText = "同步完成：成功 \(result.succeeded) 项，失败 \(result.failed) 项"
+            summaryText = String(
+                format: GotooL10n.text(
+                    "folderSync.status.completedWithFailuresFormat",
+                    defaultValue: "Sync complete: %d succeeded, %d failed"
+                ),
+                result.succeeded,
+                result.failed
+            )
         }
         let failedSet = Set(result.failedPaths)
         let retryItems = executedItems.filter { item in
@@ -1881,7 +2020,7 @@ private final class FolderSyncRowCell: NSTableCellView, TextScaleResponsive {
             addSubview(v)
         }
         toggle.onToggle = { [weak self] on in self?.onToggleChanged?(on) }
-        actionPop.setAccessibilityLabel("同步操作")
+        actionPop.setAccessibilityLabel(GotooL10n.text("folderSync.row.actionA11y", defaultValue: "Sync Action"))
         actionPop.onSelect = { [weak self] idx, _ in
             if let act = FolderSyncAction.allCases[safe: idx] {
                 self?.onActionChanged?(act)
@@ -1975,7 +2114,11 @@ private final class FolderSyncRowCell: NSTableCellView, TextScaleResponsive {
 
         let lTxt = FileSizeFormatter.formatCompact(item.leftSize)
         let rTxt = FileSizeFormatter.formatCompact(item.rightSize)
-        metaLabel.stringValue = "左：\(lTxt)  ·  右：\(rTxt)"
+        metaLabel.stringValue = String(
+            format: GotooL10n.text("folderSync.row.sizeMetaFormat", defaultValue: "Left: %@  ·  Right: %@"),
+            lTxt,
+            rTxt
+        )
         metaLabel.textColor = theme.inkTertiary
 
         let hasBothSides = item.leftSize != nil && item.rightSize != nil
@@ -2003,7 +2146,14 @@ private final class FolderSyncRowCell: NSTableCellView, TextScaleResponsive {
                 rightDeletionBehavior: rightDeletionBehavior
             )
         }
-        GotooAccessibilityHelpers.associateLabel(pathLabel, with: actionPop, fallbackLabel: "\(item.relativePath) 同步操作")
+        GotooAccessibilityHelpers.associateLabel(
+            pathLabel,
+            with: actionPop,
+            fallbackLabel: String(
+                format: GotooL10n.text("folderSync.row.actionFallbackA11yFormat", defaultValue: "%@ sync action"),
+                item.relativePath
+            )
+        )
         applyTextScale()
     }
 }
