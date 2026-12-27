@@ -563,7 +563,7 @@ public enum SmartCleanService {
         )
     }
 
-    internal static func scan(
+    internal static func scanForTesting(
         environment: SmartCleanEnvironment = .live,
         cancelToken: ToolOperationCancelToken = ToolOperationCancelToken(),
         onProgress: (@Sendable (ToolOperationProgress) -> Void)? = nil,

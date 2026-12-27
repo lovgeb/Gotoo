@@ -823,7 +823,7 @@ struct SmartCleanTests {
             directorySizeCache: sizeCache
         )
 
-        let result = await SmartCleanService.scan(
+        let result = await SmartCleanService.scanForTesting(
             environment: env,
             onStageEvent: { stage, isStarting in
                 let shouldSignal = state.modify { current -> Bool in

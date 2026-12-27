@@ -45,7 +45,7 @@ public final class ToolOperationCancelToken: @unchecked Sendable {
     /// Removes a previously registered cancel handler if cancellation has not yet occurred.
     public func unregisterCancelHandler(_ id: UUID) {
         lock.withLock {
-            _ = cancelHandlers.removeValue(forKey: id)
+            cancelHandlers[id] = nil
         }
     }
 
