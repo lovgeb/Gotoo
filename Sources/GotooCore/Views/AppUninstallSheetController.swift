@@ -87,7 +87,6 @@ public final class AppUninstallSheetController: GotooAccessibleWindowController,
     private let listContainer = NSView(frame: .zero)
     private let scrollView = NSScrollView(frame: .zero)
     private let documentView = FlippedDocumentView(frame: .zero)
-    private let emptyStateLabel = NSTextField.gotooOpticallyCenteredLabel(alignment: .center)
     private var rowViews: [TraceRowView] = []
 
     internal let cancelButton: GotooPillButton
@@ -510,7 +509,6 @@ public final class AppUninstallSheetController: GotooAccessibleWindowController,
             content.addSubview(summaryLabel)
             selectUserButton.isHidden = true
             deselectAllButton.isHidden = true
-            emptyStateLabel.isHidden = true
             listContainer.isHidden = true
             return
         }
@@ -881,7 +879,6 @@ public final class AppUninstallSheetController: GotooAccessibleWindowController,
         subtitleLabel.textColor = theme.inkSecondary
         nonAppSummaryLabel.textColor = theme.inkPrimary
         summaryLabel.textColor = theme.inkPrimary
-        emptyStateLabel.textColor = theme.inkSecondary
 
         let containerBorderWidth = theme.isIncreasedContrast ? DesignTokens.strokeRegular : DesignTokens.strokeHairline
         let containerBorderColor =

@@ -205,7 +205,6 @@ public struct AppUninstallItemOutcome: Equatable, Sendable {
     public let errorMessage: String?
     public let needsAppManagementPermission: Bool
     public let needsAutomationPermission: Bool
-    public let userCancelledAuth: Bool
 
     public init(
         url: URL,
@@ -214,8 +213,7 @@ public struct AppUninstallItemOutcome: Equatable, Sendable {
         method: AppUninstallRemovalMethod? = nil,
         errorMessage: String? = nil,
         needsAppManagementPermission: Bool = false,
-        needsAutomationPermission: Bool = false,
-        userCancelledAuth: Bool = false
+        needsAutomationPermission: Bool = false
     ) {
         self.url = url
         self.succeeded = succeeded
@@ -224,7 +222,6 @@ public struct AppUninstallItemOutcome: Equatable, Sendable {
         self.errorMessage = errorMessage
         self.needsAppManagementPermission = needsAppManagementPermission
         self.needsAutomationPermission = needsAutomationPermission
-        self.userCancelledAuth = userCancelledAuth
     }
 }
 
@@ -233,7 +230,6 @@ public struct AppUninstallResult: Equatable, Sendable {
     public let appURL: URL
     public let appDisplayName: String
     public let appRemoved: Bool
-    public let appTrashedURL: URL?
     public let appRemovalMethod: AppUninstallRemovalMethod?
     public let removedTraceURLs: [URL]
     public let trashedPairs: [AppUninstallTrashedPair]
@@ -250,7 +246,6 @@ public struct AppUninstallResult: Equatable, Sendable {
         appURL: URL,
         appDisplayName: String,
         appRemoved: Bool,
-        appTrashedURL: URL? = nil,
         appRemovalMethod: AppUninstallRemovalMethod? = nil,
         removedTraceURLs: [URL] = [],
         trashedPairs: [AppUninstallTrashedPair] = [],
@@ -262,7 +257,6 @@ public struct AppUninstallResult: Equatable, Sendable {
         self.appURL = appURL
         self.appDisplayName = appDisplayName
         self.appRemoved = appRemoved
-        self.appTrashedURL = appTrashedURL
         self.appRemovalMethod = appRemovalMethod
         self.removedTraceURLs = removedTraceURLs
         self.trashedPairs = trashedPairs
@@ -1644,7 +1638,6 @@ public final class AppUninstallService: Sendable {
             appURL: appURL,
             appDisplayName: appName,
             appRemoved: appRemoved,
-            appTrashedURL: appOutcome?.trashedURL,
             appRemovalMethod: appOutcome?.method,
             removedTraceURLs: removedTraces,
             trashedPairs: trashedPairs,

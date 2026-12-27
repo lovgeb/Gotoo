@@ -201,7 +201,6 @@ public final class EmptyFolderView: NSView {
     private let actionsStack = NSStackView()
     private var actionButtons: [GotooPillButton] = []
     private var currentActions: [PaneEmptyAction] = []
-    private var currentSymbolName: String = "folder"
 
     public var onAction: ((PaneEmptyAction) -> Void)?
     public private(set) var currentState: PaneEmptyState?
@@ -318,7 +317,6 @@ public final class EmptyFolderView: NSView {
     }
 
     private func updateSymbolImage(_ symbolName: String) {
-        currentSymbolName = symbolName
         if let img = NSImage(systemSymbolName: symbolName, accessibilityDescription: nil) {
             let cfg = NSImage.SymbolConfiguration(pointSize: 36, weight: .light)
             let styled = img.withSymbolConfiguration(cfg) ?? img
