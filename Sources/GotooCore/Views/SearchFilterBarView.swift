@@ -10,6 +10,7 @@ public final class SearchFilterBarView: NSView {
     public var onQueryChanged: ((String) -> Void)?
     public var onMatchContentChanged: ((Bool) -> Void)?
     public var onSaveSmartFolder: (() -> Void)?
+    public var onEditCriteria: (() -> Void)?
     public var onExitSearch: (() -> Void)?
     public var onKeyViewLoopNeedsRebuild: (() -> Void)?
     public var onAddFilterMenuDidClose: (() -> Void)?
@@ -123,11 +124,16 @@ public final class SearchFilterBarView: NSView {
         scope: SearchScope,
         matchContent: Bool,
         searchBackend: PaneSearchBackend,
-        isReadOnlySmartFolder: Bool = false
+        isReadOnlySmartFolder: Bool = false,
+        ruleGroup: SearchRuleGroup? = nil
     ) {
         let backendChanged = (self.searchBackend != searchBackend)
         let normalizedScope = searchBackend.normalizedScope(scope)
-        self.currentQuery = SearchQuery(rawQuery: queryText)
+        if let ruleGroup {
+            self.currentQuery = SearchQuery(ruleGroup: ruleGroup, rawQuery: queryText)
+        } else {
+            self.currentQuery = SearchQuery(rawQuery: queryText)
+        }
         self.currentScope = normalizedScope
         self.matchContent = matchContent
         self.searchBackend = searchBackend
@@ -150,14 +156,16 @@ public final class SearchFilterBarView: NSView {
         scope: SearchScope,
         matchContent: Bool,
         isRemotePane: Bool,
-        isReadOnlySmartFolder: Bool = false
+        isReadOnlySmartFolder: Bool = false,
+        ruleGroup: SearchRuleGroup? = nil
     ) {
         update(
             queryText: queryText,
             scope: scope,
             matchContent: matchContent,
             searchBackend: isRemotePane ? .remote : .local,
-            isReadOnlySmartFolder: isReadOnlySmartFolder
+            isReadOnlySmartFolder: isReadOnlySmartFolder,
+            ruleGroup: ruleGroup
         )
     }
 
@@ -300,20 +308,33 @@ public final class SearchFilterBarView: NSView {
         chipButtons.removeAll()
 
         let font = DesignTokens.typography(for: typographyTier).chromeTabMediumFont
-        let chips = currentQuery.filterChips
-        for chip in chips {
-            let btn = SearchFilterChipButton(label: chip.label, font: font)
-            btn.toolTip = "移除筛选条件：\(chip.label)"
-            btn.onRemove = { [weak self] in
-                guard let self else { return }
-                let updated = self.currentQuery.removingTerm(groupIndex: chip.groupIndex, termIndex: chip.termIndex)
-                self.currentQuery = updated
-                self.rebuildChipViews()
-                self.needsLayout = true
-                self.onQueryChanged?(updated.serializedQueryString())
+        if let compoundSummary = currentQuery.compoundSummaryLabel {
+            let summaryBtn = SearchFilterChipButton(label: compoundSummary, font: font, showsCloseGlyph: false)
+            summaryBtn.toolTip = GotooL10n.text(
+                "search.filterBar.editCompoundTooltip",
+                defaultValue: "Edit compound search criteria"
+            )
+            summaryBtn.onRemove = { [weak self] in
+                self?.onEditCriteria?()
             }
-            chipsDocumentView.addSubview(btn, positioned: .below, relativeTo: addChipButton)
-            chipButtons.append(btn)
+            chipsDocumentView.addSubview(summaryBtn, positioned: .below, relativeTo: addChipButton)
+            chipButtons.append(summaryBtn)
+        } else {
+            let chips = currentQuery.filterChips
+            for chip in chips {
+                let btn = SearchFilterChipButton(label: chip.label, font: font)
+                btn.toolTip = "移除筛选条件：\(chip.label)"
+                btn.onRemove = { [weak self] in
+                    guard let self else { return }
+                    let updated = self.currentQuery.removingTerm(groupIndex: chip.groupIndex, termIndex: chip.termIndex)
+                    self.currentQuery = updated
+                    self.rebuildChipViews()
+                    self.needsLayout = true
+                    self.onQueryChanged?(updated.serializedQueryString())
+                }
+                chipsDocumentView.addSubview(btn, positioned: .below, relativeTo: addChipButton)
+                chipButtons.append(btn)
+            }
         }
 
         if matchContent {
@@ -394,6 +415,14 @@ public final class SearchFilterBarView: NSView {
             item.representedObject = preset.raw
             sizeMenu.addItem(item)
         }
+        sizeMenu.addItem(.separator())
+        let customSizeItem = NSMenuItem(
+            title: GotooL10n.text("search.filterBar.customSize", defaultValue: "Custom Size…"),
+            action: #selector(promptCustomSizeTerm),
+            keyEquivalent: ""
+        )
+        customSizeItem.target = self
+        sizeMenu.addItem(customSizeItem)
         sizeItem.submenu = sizeMenu
         menu.addItem(sizeItem)
 
@@ -412,16 +441,58 @@ public final class SearchFilterBarView: NSView {
             item.representedObject = NSNumber(value: preset.days)
             modMenu.addItem(item)
         }
+        modMenu.addItem(.separator())
+        let customModDateItem = NSMenuItem(
+            title: GotooL10n.text("search.filterBar.customDateRange", defaultValue: "Custom Date / Range…"),
+            action: #selector(promptCustomModifiedDateTerm),
+            keyEquivalent: ""
+        )
+        customModDateItem.target = self
+        modMenu.addItem(customModDateItem)
         modItem.submenu = modMenu
         menu.addItem(modItem)
 
-        // Tag submenu
-        let tagItem = NSMenuItem(title: "标签 (Tag)", action: nil, keyEquivalent: "")
-        let tagMenu = NSMenu()
-        for pair in FileService.standardTagPalette {
-            let item = NSMenuItem(title: "\(pair.name) (tag:\(pair.name))", action: #selector(addTagTerm(_:)), keyEquivalent: "")
+        // Created Date submenu
+        let createdItem = NSMenuItem(
+            title: GotooL10n.text("search.filterBar.createdDateMenu", defaultValue: "Created Date"),
+            action: nil,
+            keyEquivalent: ""
+        )
+        let createdMenu = NSMenu()
+        let createdPresets: [(title: String, days: Int)] = [
+            (GotooL10n.text("search.filterBar.createdToday", defaultValue: "Today (created:today)"), 1),
+            (GotooL10n.text("search.filterBar.created7d", defaultValue: "Last 7 Days (created:7d)"), 7),
+            (GotooL10n.text("search.filterBar.created30d", defaultValue: "Last 30 Days (created:30d)"), 30),
+            (GotooL10n.text("search.filterBar.created90d", defaultValue: "Last 90 Days (created:90d)"), 90),
+        ]
+        for preset in createdPresets {
+            let item = NSMenuItem(title: preset.title, action: #selector(addCreatedTerm(_:)), keyEquivalent: "")
             item.target = self
-            item.representedObject = pair.name
+            item.representedObject = NSNumber(value: preset.days)
+            createdMenu.addItem(item)
+        }
+        createdMenu.addItem(.separator())
+        let customCreatedDateItem = NSMenuItem(
+            title: GotooL10n.text("search.filterBar.customDateRange", defaultValue: "Custom Date / Range…"),
+            action: #selector(promptCustomCreatedDateTerm),
+            keyEquivalent: ""
+        )
+        customCreatedDateItem.target = self
+        createdMenu.addItem(customCreatedDateItem)
+        createdItem.submenu = createdMenu
+        menu.addItem(createdItem)
+
+        // Tag submenu (populated from AppState.shared.tagCatalog; disabled on non-local panes)
+        let isLocalBackend = (searchBackend == .local)
+        let tagItem = NSMenuItem(title: "标签 (Tag)", action: nil, keyEquivalent: "")
+        tagItem.isEnabled = isLocalBackend
+        let tagMenu = NSMenu()
+        tagMenu.autoenablesItems = false
+        for entry in AppState.shared.tagCatalog {
+            let item = NSMenuItem(title: "\(entry.name) (tag:\(entry.name))", action: #selector(addTagTerm(_:)), keyEquivalent: "")
+            item.target = self
+            item.representedObject = entry.name
+            item.isEnabled = isLocalBackend
             tagMenu.addItem(item)
         }
         tagItem.submenu = tagMenu
@@ -429,10 +500,22 @@ public final class SearchFilterBarView: NSView {
 
         menu.addItem(.separator())
 
-        // Match content toggle
+        // Open Visual Criteria Builder Sheet
+        let editCriteriaItem = NSMenuItem(
+            title: GotooL10n.text("search.filterBar.editCriteria", defaultValue: "Edit Criteria…"),
+            action: #selector(handleEditCriteriaClicked),
+            keyEquivalent: ""
+        )
+        editCriteriaItem.target = self
+        menu.addItem(editCriteriaItem)
+
+        menu.addItem(.separator())
+
+        // Match content toggle (Spotlight-only; disabled on non-local panes; kept last for keyboard test parity)
         let contentItem = NSMenuItem(title: "同时匹配文件内容 (Name & Content)", action: #selector(toggleMatchContent), keyEquivalent: "")
         contentItem.target = self
         contentItem.state = matchContent ? .on : .off
+        contentItem.isEnabled = isLocalBackend
         menu.addItem(contentItem)
 
         let anchor = NSPoint(x: 0, y: addChipButton.bounds.minY - 2)
@@ -446,6 +529,10 @@ public final class SearchFilterBarView: NSView {
         } else {
             menu.popUp(positioning: nil, at: anchor, in: addChipButton)
         }
+    }
+
+    internal func triggerAddFilterMenuForTesting() {
+        showAddFilterMenu()
     }
 
     public override func keyDown(with event: NSEvent) {
@@ -500,16 +587,85 @@ public final class SearchFilterBarView: NSView {
         appendTerm(.modifiedWithinDays(days, negated: false))
     }
 
+    @objc private func addCreatedTerm(_ sender: NSMenuItem) {
+        guard let days = (sender.representedObject as? NSNumber)?.intValue else { return }
+        appendTerm(.createdDate(.withinDays(days), negated: false))
+    }
+
+    @objc private func promptCustomSizeTerm() {
+        Task { @MainActor [weak self] in
+            guard let self else { return }
+            guard
+                let raw = await WindowSheetCoordinator.promptText(
+                    in: self.window,
+                    title: GotooL10n.text("search.filterBar.customSizeTitle", defaultValue: "Custom Size Filter"),
+                    message: GotooL10n.text(
+                        "search.filterBar.customSizeMessage",
+                        defaultValue: "Enter a size condition such as >10MB, <500KB, or >1.5GB:"
+                    ),
+                    initialValue: ">10MB",
+                    placeholder: ">10MB"
+                ),
+                let parsed = SearchQuery.parseSizeFilter(raw)
+            else { return }
+            self.appendTerm(.size(op: parsed.0, bytes: parsed.1, negated: false))
+        }
+    }
+
+    @objc private func promptCustomModifiedDateTerm() {
+        promptCustomDateTerm(isCreated: false)
+    }
+
+    @objc private func promptCustomCreatedDateTerm() {
+        promptCustomDateTerm(isCreated: true)
+    }
+
+    private func promptCustomDateTerm(isCreated: Bool) {
+        Task { @MainActor [weak self] in
+            guard let self else { return }
+            let title =
+                isCreated
+                ? GotooL10n.text("search.filterBar.customCreatedDateTitle", defaultValue: "Custom Created Date Filter")
+                : GotooL10n.text("search.filterBar.customModifiedDateTitle", defaultValue: "Custom Modified Date Filter")
+            guard
+                let raw = await WindowSheetCoordinator.promptText(
+                    in: self.window,
+                    title: title,
+                    message: GotooL10n.text(
+                        "search.filterBar.customDateMessage",
+                        defaultValue: "Enter >YYYY-MM-DD, <YYYY-MM-DD, YYYY-MM-DD..YYYY-MM-DD, or relative days (e.g. 14d):"
+                    ),
+                    initialValue: ">\(SearchQuery.formatISODate(Date()))",
+                    placeholder: ">2026-01-01"
+                ),
+                let comparison = SearchQuery.parseDateComparison(raw)
+            else { return }
+            if isCreated {
+                self.appendTerm(.createdDate(comparison, negated: false))
+            } else if case .withinDays(let days) = comparison {
+                self.appendTerm(.modifiedWithinDays(days, negated: false))
+            } else {
+                self.appendTerm(.modifiedDate(comparison, negated: false))
+            }
+        }
+    }
+
     @objc private func addTagTerm(_ sender: NSMenuItem) {
+        guard !isRemotePane else { return }
         guard let tag = sender.representedObject as? String else { return }
         appendTerm(.tag(tag, negated: false))
     }
 
     @objc private func toggleMatchContent() {
+        guard !isRemotePane else { return }
         matchContent.toggle()
         rebuildChipViews()
         needsLayout = true
         onMatchContentChanged?(matchContent)
+    }
+
+    @objc private func handleEditCriteriaClicked() {
+        onEditCriteria?()
     }
 
     @objc private func handleSaveClicked() {
@@ -529,6 +685,7 @@ public final class SearchFilterBarView: NSView {
 @MainActor
 internal final class SearchFilterChipButton: GotooFocusableView {
     let label: String
+    let showsCloseGlyph: Bool
     var font: NSFont {
         didSet { needsDisplay = true }
     }
@@ -537,14 +694,15 @@ internal final class SearchFilterChipButton: GotooFocusableView {
     private var isHovered = false
     private var trackingArea: NSTrackingArea?
 
-    init(label: String, font: NSFont) {
+    init(label: String, font: NSFont, showsCloseGlyph: Bool = true) {
         self.label = label
+        self.showsCloseGlyph = showsCloseGlyph
         self.font = font
         super.init(frame: .zero)
         wantsLayer = true
         setAccessibilityElement(true)
         setAccessibilityRole(.button)
-        setAccessibilityLabel("移除筛选条件 \(label)")
+        setAccessibilityLabel(showsCloseGlyph ? "移除筛选条件 \(label)" : label)
     }
 
     required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
@@ -552,7 +710,7 @@ internal final class SearchFilterChipButton: GotooFocusableView {
     var preferredWidth: CGFloat {
         let attrs: [NSAttributedString.Key: Any] = [.font: font]
         let textW = ceil((label as NSString).size(withAttributes: attrs).width)
-        return max(52, 8 + textW + 6 + 12 + 6)
+        return showsCloseGlyph ? max(52, 8 + textW + 6 + 12 + 6) : max(52, 8 + textW + 10)
     }
 
     func applyTheme() {
@@ -621,7 +779,7 @@ internal final class SearchFilterChipButton: GotooFocusableView {
             .font: font,
             .foregroundColor: theme.inkPrimary,
         ]
-        let closeAreaW: CGFloat = 16
+        let closeAreaW: CGFloat = showsCloseGlyph ? 16 : 4
         let textRect = NSRect(x: 8, y: 0, width: max(8, bounds.width - 8 - closeAreaW - 4), height: bounds.height)
         let textMidY = GotooTextMetrics.drawOpticallyCenteredText(
             label,
@@ -632,18 +790,20 @@ internal final class SearchFilterChipButton: GotooFocusableView {
             backingScale: scale
         )
 
-        let closeCenterX = bounds.width - 11
-        let closeRect = NSRect(x: closeCenterX - 6, y: textMidY - 6, width: 12, height: 12)
-        GotooSymbolMetrics.drawCenteredSymbol(
-            "xmark",
-            pointSize: 8.5,
-            weight: .semibold,
-            tint: isHovered ? theme.inkPrimary : theme.inkSecondary,
-            in: closeRect,
-            accessibilityDescription: "移除",
-            backingScale: scale,
-            isFlipped: isFlipped
-        )
+        if showsCloseGlyph {
+            let closeCenterX = bounds.width - 11
+            let closeRect = NSRect(x: closeCenterX - 6, y: textMidY - 6, width: 12, height: 12)
+            GotooSymbolMetrics.drawCenteredSymbol(
+                "xmark",
+                pointSize: 8.5,
+                weight: .semibold,
+                tint: isHovered ? theme.inkPrimary : theme.inkSecondary,
+                in: closeRect,
+                accessibilityDescription: "移除",
+                backingScale: scale,
+                isFlipped: isFlipped
+            )
+        }
 
         drawKeyboardFocusRingIfNeeded(in: pillRect, cornerRadius: pillRect.height / 2)
     }

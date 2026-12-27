@@ -1,10 +1,108 @@
 import Foundation
 
+/// Logical combinator for a compound search rule group (matching macOS Finder All / Any / None groups).
+public enum SearchCompoundOperator: String, CaseIterable, Codable, Equatable, Hashable, Sendable {
+    case all
+    case any
+    case none
+
+    public var localizedTitle: String {
+        switch self {
+        case .all:
+            return GotooL10n.text("smartFolder.operator.all", defaultValue: "All")
+        case .any:
+            return GotooL10n.text("smartFolder.operator.any", defaultValue: "Any")
+        case .none:
+            return GotooL10n.text("smartFolder.operator.none", defaultValue: "None")
+        }
+    }
+}
+
+/// A single node in a structured search rule tree: either a leaf `SearchQuery.Term` or a nested `SearchRuleGroup`.
+public indirect enum SearchRuleNode: Codable, Equatable, Hashable, Sendable {
+    case term(SearchQuery.Term)
+    case group(SearchRuleGroup)
+
+    public var isEmpty: Bool {
+        switch self {
+        case .term:
+            return false
+        case .group(let group):
+            return group.isEmpty
+        }
+    }
+
+    public var leafTermCount: Int {
+        switch self {
+        case .term:
+            return 1
+        case .group(let group):
+            return group.leafTermCount
+        }
+    }
+}
+
+/// A structured compound search rule group supporting nested `All`, `Any`, and `None` predicates.
+public struct SearchRuleGroup: Codable, Equatable, Hashable, Sendable {
+    public var match: SearchCompoundOperator
+    public var nodes: [SearchRuleNode]
+
+    public init(match: SearchCompoundOperator = .all, nodes: [SearchRuleNode] = []) {
+        self.match = match
+        self.nodes = nodes
+    }
+
+    public var isEmpty: Bool {
+        nodes.allSatisfy(\.isEmpty)
+    }
+
+    public var leafTermCount: Int {
+        nodes.reduce(0) { $0 + $1.leafTermCount }
+    }
+
+    public var hasCompoundSemantics: Bool {
+        if match != .all {
+            return true
+        }
+        return nodes.contains { node in
+            if case .group = node { return true }
+            return false
+        }
+    }
+
+    public func allTerms() -> [SearchQuery.Term] {
+        var result: [SearchQuery.Term] = []
+        for node in nodes {
+            switch node {
+            case .term(let term):
+                result.append(term)
+            case .group(let sub):
+                result.append(contentsOf: sub.allTerms())
+            }
+        }
+        return result
+    }
+}
+
 /// 语义与结构化搜索语法解析与匹配器。
-/// 支持：空格(AND)、OR / |、-排除、"短语"、/正则/、ext:、kind:、size:>5MB/<10KB、modified:today|7d|30d、tag:名称。
+/// 支持：空格(AND)、OR / |、-排除、"短语"、/正则/、ext:、kind:、name:、size:>5MB/<10KB、modified:、created:、tag:名称，以及嵌套 All/Any/None 规则组。
 public struct SearchQuery: Sendable {
 
-    public enum Term: Equatable, Hashable, Sendable {
+    public enum NameMatchOp: String, CaseIterable, Codable, Equatable, Hashable, Sendable {
+        case contains
+        case beginsWith
+        case endsWith
+        case exact
+    }
+
+    public enum DateComparison: Codable, Equatable, Hashable, Sendable {
+        case withinDays(Int)
+        case before(Date)
+        case after(Date)
+        case between(start: Date, end: Date)
+    }
+
+    public enum Term: Codable, Equatable, Hashable, Sendable {
         case text(String, negated: Bool)
         case regex(String, negated: Bool)
         case ext(String, negated: Bool)
@@ -12,9 +110,12 @@ public struct SearchQuery: Sendable {
         case size(op: SizeOp, bytes: Int64, negated: Bool)
         case modifiedWithinDays(Int, negated: Bool)
         case tag(String, negated: Bool)
+        case name(op: NameMatchOp, value: String, negated: Bool)
+        case modifiedDate(DateComparison, negated: Bool)
+        case createdDate(DateComparison, negated: Bool)
     }
 
-    public enum KindFilter: String, CaseIterable, Equatable, Hashable, Sendable {
+    public enum KindFilter: String, CaseIterable, Codable, Equatable, Hashable, Sendable {
         case folder
         case image
         case video
@@ -49,7 +150,7 @@ public struct SearchQuery: Sendable {
         }
     }
 
-    public enum SizeOp: Equatable, Hashable, Sendable {
+    public enum SizeOp: String, CaseIterable, Codable, Equatable, Hashable, Sendable {
         case greaterThan
         case lessThan
     }
@@ -70,12 +171,14 @@ public struct SearchQuery: Sendable {
         }
     }
 
+    /// Structured compound rule tree backing both flat text queries and nested Smart Folder criteria.
+    public let rootGroup: SearchRuleGroup
     /// 顶层是 OR 组，每组内部是 AND 条件。
     public let orGroups: [[Term]]
     public let rawQuery: String
     /// Minimal `URLResourceKey` set required for directory traversal and matching this query.
     public let requiredResourceKeys: [URLResourceKey]
-    private let evaluationGroups: [[Term]]
+    private let evaluationRootGroup: SearchRuleGroup
     private let compiledRegexes: [String: NSRegularExpression]
 
     private static let imageExtensions: Set<String> = [
@@ -161,6 +264,15 @@ public struct SearchQuery: Sendable {
             }
         }
 
+        var creationDate: Date? {
+            switch source {
+            case .fileSystem(let resourceValues):
+                return resourceValues?.creationDate
+            case .archive:
+                return nil
+            }
+        }
+
         var localizedKind: String {
             switch source {
             case .fileSystem(let resourceValues):
@@ -184,31 +296,113 @@ public struct SearchQuery: Sendable {
     public init(rawQuery: String) {
         self.rawQuery = rawQuery
         let parsed = Self.parse(rawQuery)
+        let builtRoot = Self.ruleGroup(fromOrGroups: parsed)
         self.orGroups = parsed
-        self.evaluationGroups = parsed.map { group in
-            group.sorted { Self.evaluationCost(of: $0) < Self.evaluationCost(of: $1) }
+        self.rootGroup = builtRoot
+        self.evaluationRootGroup = Self.sortedForEvaluation(builtRoot)
+        self.requiredResourceKeys = Self.computeRequiredResourceKeys(for: builtRoot)
+        self.compiledRegexes = Self.compileRegexes(in: builtRoot)
+    }
+
+    public init(ruleGroup: SearchRuleGroup, rawQuery: String? = nil) {
+        self.rootGroup = ruleGroup
+        self.rawQuery = rawQuery ?? Self.serializeGroup(ruleGroup)
+        self.orGroups = Self.extractOrGroups(from: ruleGroup)
+        self.evaluationRootGroup = Self.sortedForEvaluation(ruleGroup)
+        self.requiredResourceKeys = Self.computeRequiredResourceKeys(for: ruleGroup)
+        self.compiledRegexes = Self.compileRegexes(in: ruleGroup)
+    }
+
+    private static func ruleGroup(fromOrGroups groups: [[Term]]) -> SearchRuleGroup {
+        let nonEmpty = groups.filter { !$0.isEmpty }
+        if nonEmpty.isEmpty {
+            return SearchRuleGroup(match: .all, nodes: [])
         }
-        self.requiredResourceKeys = Self.computeRequiredResourceKeys(for: parsed)
-        var regexMap: [String: NSRegularExpression] = [:]
-        for group in parsed {
-            for term in group {
-                if case .regex(let pattern, _) = term, regexMap[pattern] == nil,
-                    let re = try? NSRegularExpression(pattern: pattern, options: [.caseInsensitive])
-                {
-                    regexMap[pattern] = re
+        if nonEmpty.count == 1 {
+            return SearchRuleGroup(match: .all, nodes: nonEmpty[0].map { .term($0) })
+        }
+        let children: [SearchRuleNode] = nonEmpty.map { andGroup in
+            if andGroup.count == 1 {
+                return .term(andGroup[0])
+            }
+            return .group(SearchRuleGroup(match: .all, nodes: andGroup.map { .term($0) }))
+        }
+        return SearchRuleGroup(match: .any, nodes: children)
+    }
+
+    private static func extractOrGroups(from group: SearchRuleGroup) -> [[Term]] {
+        guard !group.isEmpty else { return [] }
+        switch group.match {
+        case .all:
+            let flatTerms = group.nodes.compactMap { node -> Term? in
+                if case .term(let term) = node { return term }
+                return nil
+            }
+            if flatTerms.count == group.nodes.count {
+                return flatTerms.isEmpty ? [] : [flatTerms]
+            }
+            let all = group.allTerms()
+            return all.isEmpty ? [] : [all]
+        case .any:
+            var groups: [[Term]] = []
+            for node in group.nodes {
+                switch node {
+                case .term(let term):
+                    groups.append([term])
+                case .group(let sub):
+                    let terms = sub.allTerms()
+                    if !terms.isEmpty {
+                        groups.append(terms)
+                    }
                 }
             }
+            return groups
+        case .none:
+            let all = group.allTerms()
+            return all.isEmpty ? [] : [all]
         }
-        self.compiledRegexes = regexMap
+    }
+
+    private static func sortedForEvaluation(_ group: SearchRuleGroup) -> SearchRuleGroup {
+        let sortedNodes = group.nodes.map { node -> SearchRuleNode in
+            switch node {
+            case .term:
+                return node
+            case .group(let sub):
+                return .group(sortedForEvaluation(sub))
+            }
+        }.sorted { evaluationCost(of: $0) < evaluationCost(of: $1) }
+        return SearchRuleGroup(match: group.match, nodes: sortedNodes)
+    }
+
+    private static func evaluationCost(of node: SearchRuleNode) -> Int {
+        switch node {
+        case .term(let term):
+            return evaluationCost(of: term)
+        case .group(let sub):
+            return 5 + sub.leafTermCount
+        }
+    }
+
+    private static func compileRegexes(in group: SearchRuleGroup) -> [String: NSRegularExpression] {
+        var regexMap: [String: NSRegularExpression] = [:]
+        for term in group.allTerms() {
+            if case .regex(let pattern, _) = term, regexMap[pattern] == nil,
+                let re = try? NSRegularExpression(pattern: pattern, options: [.caseInsensitive])
+            {
+                regexMap[pattern] = re
+            }
+        }
+        return regexMap
     }
 
     private static func evaluationCost(of term: Term) -> Int {
         switch term {
         case .ext, .kind:
             return 0
-        case .regex:
+        case .name, .regex:
             return 1
-        case .size, .modifiedWithinDays:
+        case .size, .modifiedWithinDays, .modifiedDate, .createdDate:
             return 2
         case .text:
             return 3
@@ -217,8 +411,9 @@ public struct SearchQuery: Sendable {
         }
     }
 
-    private static func computeRequiredResourceKeys(for groups: [[Term]]) -> [URLResourceKey] {
-        guard !groups.isEmpty && !groups.allSatisfy(\.isEmpty) else {
+    private static func computeRequiredResourceKeys(for group: SearchRuleGroup) -> [URLResourceKey] {
+        let terms = group.allTerms()
+        guard !terms.isEmpty else {
             return FileService.standardResourceKeys
         }
 
@@ -226,22 +421,23 @@ public struct SearchQuery: Sendable {
         var needsLocalizedKind = false
         var needsSize = false
         var needsModificationDate = false
+        var needsCreationDate = false
         var needsTags = false
 
-        for group in groups {
-            for term in group {
-                switch term {
-                case .text:
-                    needsLocalizedKind = true
-                case .size:
-                    needsSize = true
-                case .modifiedWithinDays:
-                    needsModificationDate = true
-                case .tag:
-                    needsTags = true
-                case .regex, .ext, .kind:
-                    break
-                }
+        for term in terms {
+            switch term {
+            case .text:
+                needsLocalizedKind = true
+            case .size:
+                needsSize = true
+            case .modifiedWithinDays, .modifiedDate:
+                needsModificationDate = true
+            case .createdDate:
+                needsCreationDate = true
+            case .tag:
+                needsTags = true
+            case .regex, .ext, .kind, .name:
+                break
             }
         }
 
@@ -255,6 +451,9 @@ public struct SearchQuery: Sendable {
         if needsModificationDate {
             keys.append(.contentModificationDateKey)
         }
+        if needsCreationDate {
+            keys.append(.creationDateKey)
+        }
         if needsTags {
             keys.append(.tagNamesKey)
         }
@@ -262,7 +461,34 @@ public struct SearchQuery: Sendable {
     }
 
     public var isEmpty: Bool {
-        orGroups.isEmpty || orGroups.allSatisfy(\.isEmpty)
+        rootGroup.isEmpty
+    }
+
+    public var hasCompoundGroups: Bool {
+        rootGroup.hasCompoundSemantics
+    }
+
+    /// Concise summary label for `SearchFilterBarView` when the query uses `Any`, `None`, or nested compound groups.
+    public var compoundSummaryLabel: String? {
+        guard hasCompoundGroups, !isEmpty else { return nil }
+        let count = rootGroup.leafTermCount
+        switch rootGroup.match {
+        case .any:
+            return String(
+                format: GotooL10n.text("search.compoundSummary.anyFormat", defaultValue: "Any (%lld rules)"),
+                Int64(count)
+            )
+        case .none:
+            return String(
+                format: GotooL10n.text("search.compoundSummary.noneFormat", defaultValue: "None (%lld rules)"),
+                Int64(count)
+            )
+        case .all:
+            return String(
+                format: GotooL10n.text("search.compoundSummary.compoundFormat", defaultValue: "Compound (%lld rules)"),
+                Int64(count)
+            )
+        }
     }
 
     public func matches(_ entry: FileEntry, now: Date = Date()) -> Bool {
@@ -271,15 +497,55 @@ public struct SearchQuery: Sendable {
 
     public func matches(_ entry: FileEntry, supplementaryText: String?, now: Date = Date()) -> Bool {
         guard !isEmpty else { return true }
-        return evaluationGroups.contains { andTerms in
-            !andTerms.isEmpty && andTerms.allSatisfy { matchesTerm($0, entry: entry, supplementaryText: supplementaryText, now: now) }
-        }
+        return matchesGroup(evaluationRootGroup, entry: entry, supplementaryText: supplementaryText, now: now)
     }
 
     internal func matches(_ candidate: Candidate, supplementaryText: String? = nil, now: Date = Date()) -> Bool {
         guard !isEmpty else { return true }
-        return evaluationGroups.contains { andTerms in
-            !andTerms.isEmpty && andTerms.allSatisfy { matchesTerm($0, candidate: candidate, supplementaryText: supplementaryText, now: now) }
+        return matchesGroup(evaluationRootGroup, candidate: candidate, supplementaryText: supplementaryText, now: now)
+    }
+
+    private func matchesGroup(_ group: SearchRuleGroup, entry: FileEntry, supplementaryText: String?, now: Date) -> Bool {
+        let activeNodes = group.nodes.filter { !$0.isEmpty }
+        guard !activeNodes.isEmpty else { return true }
+        switch group.match {
+        case .all:
+            return activeNodes.allSatisfy { matchesNode($0, entry: entry, supplementaryText: supplementaryText, now: now) }
+        case .any:
+            return activeNodes.contains { matchesNode($0, entry: entry, supplementaryText: supplementaryText, now: now) }
+        case .none:
+            return !activeNodes.contains { matchesNode($0, entry: entry, supplementaryText: supplementaryText, now: now) }
+        }
+    }
+
+    private func matchesNode(_ node: SearchRuleNode, entry: FileEntry, supplementaryText: String?, now: Date) -> Bool {
+        switch node {
+        case .term(let term):
+            return matchesTerm(term, entry: entry, supplementaryText: supplementaryText, now: now)
+        case .group(let sub):
+            return matchesGroup(sub, entry: entry, supplementaryText: supplementaryText, now: now)
+        }
+    }
+
+    private func matchesGroup(_ group: SearchRuleGroup, candidate: Candidate, supplementaryText: String?, now: Date) -> Bool {
+        let activeNodes = group.nodes.filter { !$0.isEmpty }
+        guard !activeNodes.isEmpty else { return true }
+        switch group.match {
+        case .all:
+            return activeNodes.allSatisfy { matchesNode($0, candidate: candidate, supplementaryText: supplementaryText, now: now) }
+        case .any:
+            return activeNodes.contains { matchesNode($0, candidate: candidate, supplementaryText: supplementaryText, now: now) }
+        case .none:
+            return !activeNodes.contains { matchesNode($0, candidate: candidate, supplementaryText: supplementaryText, now: now) }
+        }
+    }
+
+    private func matchesNode(_ node: SearchRuleNode, candidate: Candidate, supplementaryText: String?, now: Date) -> Bool {
+        switch node {
+        case .term(let term):
+            return matchesTerm(term, candidate: candidate, supplementaryText: supplementaryText, now: now)
+        case .group(let sub):
+            return matchesGroup(sub, candidate: candidate, supplementaryText: supplementaryText, now: now)
         }
     }
 
@@ -319,8 +585,21 @@ public struct SearchQuery: Sendable {
 
         case .modifiedWithinDays(let days, let neg):
             guard let mod = entry.modificationDate else { return false }
-            let cutoff = Calendar.current.date(byAdding: .day, value: -days, to: now) ?? now.addingTimeInterval(-Double(days) * 86400)
-            let hit = mod >= cutoff
+            let hit = Self.matchesDate(mod, comparison: .withinDays(days), now: now)
+            return neg ? !hit : hit
+
+        case .modifiedDate(let comparison, let neg):
+            guard let mod = entry.modificationDate else { return false }
+            let hit = Self.matchesDate(mod, comparison: comparison, now: now)
+            return neg ? !hit : hit
+
+        case .createdDate(let comparison, let neg):
+            guard let created = entry.creationDate else { return false }
+            let hit = Self.matchesDate(created, comparison: comparison, now: now)
+            return neg ? !hit : hit
+
+        case .name(let op, let value, let neg):
+            let hit = Self.matchesName(entry.name, op: op, value: value)
             return neg ? !hit : hit
 
         case .tag(let t, let neg):
@@ -366,13 +645,57 @@ public struct SearchQuery: Sendable {
 
         case .modifiedWithinDays(let days, let neg):
             guard let mod = candidate.modificationDate else { return false }
-            let cutoff = Calendar.current.date(byAdding: .day, value: -days, to: now) ?? now.addingTimeInterval(-Double(days) * 86400)
-            let hit = mod >= cutoff
+            let hit = Self.matchesDate(mod, comparison: .withinDays(days), now: now)
+            return neg ? !hit : hit
+
+        case .modifiedDate(let comparison, let neg):
+            guard let mod = candidate.modificationDate else { return false }
+            let hit = Self.matchesDate(mod, comparison: comparison, now: now)
+            return neg ? !hit : hit
+
+        case .createdDate(let comparison, let neg):
+            guard let created = candidate.creationDate else { return false }
+            let hit = Self.matchesDate(created, comparison: comparison, now: now)
+            return neg ? !hit : hit
+
+        case .name(let op, let value, let neg):
+            let hit = Self.matchesName(candidate.name, op: op, value: value)
             return neg ? !hit : hit
 
         case .tag(let t, let neg):
             let hit = Self.matchesTagQuery(candidate.tagNames, needle: t)
             return neg ? !hit : hit
+        }
+    }
+
+    private static func matchesName(_ name: String, op: NameMatchOp, value: String) -> Bool {
+        guard !value.isEmpty else { return false }
+        switch op {
+        case .contains:
+            return name.localizedCaseInsensitiveContains(value)
+        case .beginsWith:
+            return name.range(of: value, options: [.caseInsensitive, .anchored]) != nil
+        case .endsWith:
+            return name.range(of: value, options: [.caseInsensitive, .anchored, .backwards]) != nil
+        case .exact:
+            return name.caseInsensitiveCompare(value) == .orderedSame
+        }
+    }
+
+    private static func matchesDate(_ date: Date, comparison: DateComparison, now: Date) -> Bool {
+        switch comparison {
+        case .withinDays(let days):
+            let clamped = max(1, days)
+            let cutoff = Calendar.current.date(byAdding: .day, value: -clamped, to: now) ?? now.addingTimeInterval(-Double(clamped) * 86400)
+            return date >= cutoff
+        case .before(let bound):
+            return date < bound
+        case .after(let bound):
+            return date > bound
+        case .between(let start, let end):
+            let lo = min(start, end)
+            let hi = max(start, end)
+            return date >= lo && date <= hi
         }
     }
 
@@ -486,6 +809,10 @@ public struct SearchQuery: Sendable {
                 }
             case "tag":
                 return .tag(val, negated: negated)
+            case "name":
+                if let parsedName = parseNameFilter(val) {
+                    return .name(op: parsedName.0, value: parsedName.1, negated: negated)
+                }
             case "size":
                 if let parsed = parseSizeFilter(val) {
                     return .size(op: parsed.0, bytes: parsed.1, negated: negated)
@@ -497,6 +824,13 @@ public struct SearchQuery: Sendable {
                 if val.lowercased().hasSuffix("d"), let days = Int(val.dropLast()) {
                     return .modifiedWithinDays(max(1, days), negated: negated)
                 }
+                if let comparison = parseDateComparison(val) {
+                    return .modifiedDate(comparison, negated: negated)
+                }
+            case "created":
+                if let comparison = parseDateComparison(val) {
+                    return .createdDate(comparison, negated: negated)
+                }
             default:
                 break
             }
@@ -505,7 +839,94 @@ public struct SearchQuery: Sendable {
         return .text(tok, negated: negated)
     }
 
-    private static func parseSizeFilter(_ raw: String) -> (SizeOp, Int64)? {
+    private static func parseNameFilter(_ raw: String) -> (NameMatchOp, String)? {
+        if raw.hasPrefix("^"), raw.count > 1 {
+            return (.beginsWith, String(raw.dropFirst()))
+        }
+        if raw.hasPrefix("$"), raw.count > 1 {
+            return (.endsWith, String(raw.dropFirst()))
+        }
+        if raw.hasPrefix("="), raw.count > 1 {
+            return (.exact, String(raw.dropFirst()))
+        }
+        guard !raw.isEmpty else { return nil }
+        return (.contains, raw)
+    }
+
+    public static func parseISODate(_ raw: String, endOfDay: Bool = false) -> Date? {
+        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        let parts = trimmed.split(separator: "-")
+        guard parts.count == 3,
+            parts[0].count == 4,
+            let year = Int(parts[0]),
+            let month = Int(parts[1]),
+            let day = Int(parts[2]),
+            (1...12).contains(month),
+            (1...31).contains(day)
+        else {
+            return nil
+        }
+        var comps = DateComponents()
+        comps.calendar = Calendar(identifier: .gregorian)
+        comps.timeZone = Calendar.current.timeZone
+        comps.year = year
+        comps.month = month
+        comps.day = day
+        comps.hour = endOfDay ? 23 : 0
+        comps.minute = endOfDay ? 59 : 0
+        comps.second = endOfDay ? 59 : 0
+        guard let date = comps.date else { return nil }
+        let check = Calendar(identifier: .gregorian).dateComponents(in: Calendar.current.timeZone, from: date)
+        guard check.year == year, check.month == month, check.day == day else { return nil }
+        return date
+    }
+
+    public static func formatISODate(_ date: Date) -> String {
+        let comps = Calendar(identifier: .gregorian).dateComponents(in: Calendar.current.timeZone, from: date)
+        let year = comps.year ?? 1970
+        let month = comps.month ?? 1
+        let day = comps.day ?? 1
+        return String(format: "%04d-%02d-%02d", year, month, day)
+    }
+
+    public static func parseDateComparison(_ raw: String) -> DateComparison? {
+        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        let lower = trimmed.lowercased()
+        if lower == "today" || lower == "1d" || lower == "<=1d" {
+            return .withinDays(1)
+        }
+        let relativeDays = lower.hasPrefix("<=") ? String(lower.dropFirst(2)) : lower
+        if relativeDays.hasSuffix("d"), let days = Int(relativeDays.dropLast()) {
+            return .withinDays(max(1, days))
+        }
+        if let range = trimmed.range(of: "..") {
+            let lhs = String(trimmed[..<range.lowerBound])
+            let rhs = String(trimmed[range.upperBound...])
+            if let start = parseISODate(lhs, endOfDay: false),
+                let end = parseISODate(rhs, endOfDay: true)
+            {
+                return start <= end ? .between(start: start, end: end) : .between(start: end, end: start)
+            }
+            return nil
+        }
+        if trimmed.hasPrefix(">") {
+            let datePart = String(trimmed.dropFirst())
+            if let date = parseISODate(datePart, endOfDay: false) {
+                return .after(date)
+            }
+            return nil
+        }
+        if trimmed.hasPrefix("<") {
+            let datePart = String(trimmed.dropFirst())
+            if let date = parseISODate(datePart, endOfDay: false) {
+                return .before(date)
+            }
+            return nil
+        }
+        return nil
+    }
+
+    public static func parseSizeFilter(_ raw: String) -> (SizeOp, Int64)? {
         var s = raw.trimmingCharacters(in: .whitespacesAndNewlines).uppercased()
         let op: SizeOp
         if s.hasPrefix(">") {
@@ -577,9 +998,53 @@ public struct SearchQuery: Sendable {
             let val = days == 1 ? "今天" : "\(days)天内"
             let prefix = negated ? "排除修改" : "修改"
             return "\(prefix): \(val)"
+        case .modifiedDate(let comparison, let negated):
+            let prefix =
+                negated
+                ? GotooL10n.text("search.chip.excludeModified", defaultValue: "Not Modified")
+                : GotooL10n.text("search.chip.modified", defaultValue: "Modified")
+            return "\(prefix): \(formatDateComparisonLabel(comparison))"
+        case .createdDate(let comparison, let negated):
+            let prefix =
+                negated
+                ? GotooL10n.text("search.chip.excludeCreated", defaultValue: "Not Created")
+                : GotooL10n.text("search.chip.created", defaultValue: "Created")
+            return "\(prefix): \(formatDateComparisonLabel(comparison))"
+        case .name(let op, let value, let negated):
+            let prefix =
+                negated
+                ? GotooL10n.text("search.chip.excludeName", defaultValue: "Not Name")
+                : GotooL10n.text("search.chip.name", defaultValue: "Name")
+            let opSymbol: String
+            switch op {
+            case .contains: opSymbol = ""
+            case .beginsWith: opSymbol = "^"
+            case .endsWith: opSymbol = "$"
+            case .exact: opSymbol = "="
+            }
+            return "\(prefix): \(opSymbol)\(value)"
         case .tag(let tag, let negated):
             let prefix = negated ? "排除标签" : "标签"
             return "\(prefix): \(tag)"
+        }
+    }
+
+    private static func formatDateComparisonLabel(_ comparison: DateComparison) -> String {
+        switch comparison {
+        case .withinDays(let days):
+            if days == 1 {
+                return GotooL10n.text("search.date.today", defaultValue: "Today")
+            }
+            return String(
+                format: GotooL10n.text("search.date.withinDaysFormat", defaultValue: "Last %lldd"),
+                Int64(days)
+            )
+        case .before(let date):
+            return "< \(formatISODate(date))"
+        case .after(let date):
+            return "> \(formatISODate(date))"
+        case .between(let start, let end):
+            return "\(formatISODate(start))..\(formatISODate(end))"
         }
     }
 
@@ -596,6 +1061,19 @@ public struct SearchQuery: Sendable {
         if bytes >= mb { return String(format: "%.1fMB", Double(bytes) / Double(mb)) }
         if bytes >= kb { return String(format: "%.1fKB", Double(bytes) / Double(kb)) }
         return "\(bytes)B"
+    }
+
+    public static func serializeDateComparison(_ comparison: DateComparison) -> String {
+        switch comparison {
+        case .withinDays(let days):
+            return days == 1 ? "today" : "\(max(1, days))d"
+        case .before(let date):
+            return "<\(formatISODate(date))"
+        case .after(let date):
+            return ">\(formatISODate(date))"
+        case .between(let start, let end):
+            return "\(formatISODate(start))..\(formatISODate(end))"
+        }
     }
 
     public static func serializeTerm(_ term: Term) -> String {
@@ -615,18 +1093,52 @@ public struct SearchQuery: Sendable {
         case .modifiedWithinDays(let days, let negated):
             let val = days == 1 ? "today" : "\(days)d"
             return "\(negated ? "-" : "")modified:\(val)"
+        case .modifiedDate(let comparison, let negated):
+            return "\(negated ? "-" : "")modified:\(serializeDateComparison(comparison))"
+        case .createdDate(let comparison, let negated):
+            return "\(negated ? "-" : "")created:\(serializeDateComparison(comparison))"
+        case .name(let op, let value, let negated):
+            let opPrefix: String
+            switch op {
+            case .contains: opPrefix = ""
+            case .beginsWith: opPrefix = "^"
+            case .endsWith: opPrefix = "$"
+            case .exact: opPrefix = "="
+            }
+            let escaped = value.contains(where: \.isWhitespace) ? "\"\(value)\"" : value
+            return "\(negated ? "-" : "")name:\(opPrefix)\(escaped)"
         case .tag(let tag, let negated):
             let escaped = tag.contains(where: \.isWhitespace) ? "\"\(tag)\"" : tag
             return "\(negated ? "-" : "")tag:\(escaped)"
         }
     }
 
-    public func serializedQueryString() -> String {
-        let groupStrings = orGroups.compactMap { group -> String? in
-            let parts = group.map(Self.serializeTerm)
-            return parts.isEmpty ? nil : parts.joined(separator: " ")
+    public static func serializeGroup(_ group: SearchRuleGroup, isRoot: Bool = true) -> String {
+        let parts = group.nodes.compactMap { node -> String? in
+            switch node {
+            case .term(let term):
+                return serializeTerm(term)
+            case .group(let sub):
+                let inner = serializeGroup(sub, isRoot: false)
+                return inner.isEmpty ? nil : inner
+            }
         }
-        return groupStrings.joined(separator: " OR ")
+        guard !parts.isEmpty else { return "" }
+        switch group.match {
+        case .all:
+            let joined = parts.joined(separator: " ")
+            return isRoot || parts.count == 1 ? joined : "(\(joined))"
+        case .any:
+            let joined = parts.joined(separator: " OR ")
+            return isRoot || parts.count == 1 ? joined : "(\(joined))"
+        case .none:
+            let joined = parts.joined(separator: " OR ")
+            return "NONE(\(joined))"
+        }
+    }
+
+    public func serializedQueryString() -> String {
+        Self.serializeGroup(rootGroup, isRoot: true)
     }
 
     /// Extracts the plain query string to send to cloud drive search APIs (Google Drive / 123Pan).
@@ -635,22 +1147,20 @@ public struct SearchQuery: Sendable {
     public var cloudSearchQuery: String {
         var positiveTexts: [String] = []
         var positiveExtensions: [String] = []
-        for group in orGroups {
-            for term in group {
-                switch term {
-                case .text(let value, negated: false):
-                    let trimmed = value.trimmingCharacters(in: .whitespacesAndNewlines)
-                    if !trimmed.isEmpty && !positiveTexts.contains(trimmed) {
-                        positiveTexts.append(trimmed)
-                    }
-                case .ext(let ext, negated: false):
-                    let normalized = ext.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
-                    if !normalized.isEmpty && !positiveExtensions.contains(normalized) {
-                        positiveExtensions.append(normalized)
-                    }
-                default:
-                    break
+        for term in rootGroup.allTerms() {
+            switch term {
+            case .text(let value, negated: false), .name(_, let value, negated: false):
+                let trimmed = value.trimmingCharacters(in: .whitespacesAndNewlines)
+                if !trimmed.isEmpty && !positiveTexts.contains(trimmed) {
+                    positiveTexts.append(trimmed)
                 }
+            case .ext(let ext, negated: false):
+                let normalized = ext.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+                if !normalized.isEmpty && !positiveExtensions.contains(normalized) {
+                    positiveExtensions.append(normalized)
+                }
+            default:
+                break
             }
         }
         if !positiveTexts.isEmpty {
@@ -663,6 +1173,17 @@ public struct SearchQuery: Sendable {
     }
 
     public func addingTerm(_ term: Term) -> SearchQuery {
+        if hasCompoundGroups {
+            var updatedRoot = rootGroup
+            if updatedRoot.match == .all {
+                if !updatedRoot.nodes.contains(.term(term)) {
+                    updatedRoot.nodes.append(.term(term))
+                }
+                return SearchQuery(ruleGroup: updatedRoot)
+            }
+            let wrapped = SearchRuleGroup(match: .all, nodes: [.group(updatedRoot), .term(term)])
+            return SearchQuery(ruleGroup: wrapped)
+        }
         var groups = orGroups
         if groups.isEmpty {
             groups = [[term]]
@@ -691,23 +1212,40 @@ public struct SearchQuery: Sendable {
     /// 将解析后的 `SearchQuery` 编译为 Spotlight (`NSMetadataQuery`) 可执行的复合 `NSPredicate`。
     public func spotlightPredicate(matchContent: Bool = false, now: Date = Date()) -> NSPredicate? {
         guard !isEmpty else { return nil }
-        var orSubpredicates: [NSPredicate] = []
-        for group in orGroups {
-            var andSubpredicates: [NSPredicate] = []
-            for term in group {
-                if let pred = Self.spotlightPredicate(for: term, matchContent: matchContent, now: now) {
-                    andSubpredicates.append(pred)
+        return Self.spotlightPredicate(for: rootGroup, matchContent: matchContent, now: now)
+    }
+
+    private static func spotlightPredicate(for group: SearchRuleGroup, matchContent: Bool, now: Date) -> NSPredicate? {
+        var subpredicates: [NSPredicate] = []
+        for node in group.nodes {
+            switch node {
+            case .term(let term):
+                if let pred = spotlightPredicate(for: term, matchContent: matchContent, now: now) {
+                    subpredicates.append(pred)
+                }
+            case .group(let sub):
+                if let pred = spotlightPredicate(for: sub, matchContent: matchContent, now: now) {
+                    subpredicates.append(pred)
                 }
             }
-            if andSubpredicates.count == 1 {
-                orSubpredicates.append(andSubpredicates[0])
-            } else if andSubpredicates.count > 1 {
-                orSubpredicates.append(NSCompoundPredicate(andPredicateWithSubpredicates: andSubpredicates))
-            }
         }
-        if orSubpredicates.isEmpty { return nil }
-        if orSubpredicates.count == 1 { return orSubpredicates[0] }
-        return NSCompoundPredicate(orPredicateWithSubpredicates: orSubpredicates)
+        guard !subpredicates.isEmpty else { return nil }
+        switch group.match {
+        case .all:
+            return subpredicates.count == 1
+                ? subpredicates[0]
+                : NSCompoundPredicate(andPredicateWithSubpredicates: subpredicates)
+        case .any:
+            return subpredicates.count == 1
+                ? subpredicates[0]
+                : NSCompoundPredicate(orPredicateWithSubpredicates: subpredicates)
+        case .none:
+            let combined =
+                subpredicates.count == 1
+                ? subpredicates[0]
+                : NSCompoundPredicate(orPredicateWithSubpredicates: subpredicates)
+            return NSCompoundPredicate(notPredicateWithSubpredicate: combined)
+        }
     }
 
     private static func spotlightPredicate(for term: Term, matchContent: Bool, now: Date) -> NSPredicate? {
@@ -748,8 +1286,28 @@ public struct SearchQuery: Sendable {
 
         case .modifiedWithinDays(let days, let neg):
             negated = neg
-            let cutoff = Calendar.current.date(byAdding: .day, value: -days, to: now) ?? now.addingTimeInterval(-Double(days) * 86400)
-            base = NSPredicate(format: "%K >= %@", kMDItemFSContentChangeDate as String, cutoff as NSDate)
+            base = spotlightDatePredicate(key: kMDItemFSContentChangeDate as String, comparison: .withinDays(days), now: now)
+
+        case .modifiedDate(let comparison, let neg):
+            negated = neg
+            base = spotlightDatePredicate(key: kMDItemFSContentChangeDate as String, comparison: comparison, now: now)
+
+        case .createdDate(let comparison, let neg):
+            negated = neg
+            base = spotlightDatePredicate(key: kMDItemFSCreationDate as String, comparison: comparison, now: now)
+
+        case .name(let op, let value, let neg):
+            negated = neg
+            switch op {
+            case .contains:
+                base = NSPredicate(format: "%K CONTAINS[cd] %@", kMDItemFSName as String, value)
+            case .beginsWith:
+                base = NSPredicate(format: "%K BEGINSWITH[cd] %@", kMDItemFSName as String, value)
+            case .endsWith:
+                base = NSPredicate(format: "%K ENDSWITH[cd] %@", kMDItemFSName as String, value)
+            case .exact:
+                base = NSPredicate(format: "%K ==[cd] %@", kMDItemFSName as String, value)
+            }
 
         case .tag(let tag, let neg):
             negated = neg
@@ -757,6 +1315,25 @@ public struct SearchQuery: Sendable {
         }
 
         return negated ? NSCompoundPredicate(notPredicateWithSubpredicate: base) : base
+    }
+
+    private static func spotlightDatePredicate(key: String, comparison: DateComparison, now: Date) -> NSPredicate {
+        switch comparison {
+        case .withinDays(let days):
+            let clamped = max(1, days)
+            let cutoff = Calendar.current.date(byAdding: .day, value: -clamped, to: now) ?? now.addingTimeInterval(-Double(clamped) * 86400)
+            return NSPredicate(format: "%K >= %@", key, cutoff as NSDate)
+        case .before(let bound):
+            return NSPredicate(format: "%K < %@", key, bound as NSDate)
+        case .after(let bound):
+            return NSPredicate(format: "%K > %@", key, bound as NSDate)
+        case .between(let start, let end):
+            let lo = min(start, end)
+            let hi = max(start, end)
+            let lowerPred = NSPredicate(format: "%K >= %@", key, lo as NSDate)
+            let upperPred = NSPredicate(format: "%K <= %@", key, hi as NSDate)
+            return NSCompoundPredicate(andPredicateWithSubpredicates: [lowerPred, upperPred])
+        }
     }
 
     private static func spotlightKindPredicate(for kind: KindFilter) -> NSPredicate {

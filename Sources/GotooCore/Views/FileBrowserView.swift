@@ -33,6 +33,7 @@ public final class FileBrowserView: NSView, NSTextFieldDelegate {
     public var onSearchFilterMatchContentChanged: ((Bool) -> Void)?
     public var onSearchFilterMenuDidClose: (() -> Void)?
     public var onSaveSmartFolderRequested: (() -> Void)?
+    public var onEditSearchCriteriaRequested: (() -> Void)?
     public var onRetryRemoteLoad: (() -> Void)?
     public var onReconnectRemote: (() -> Void)?
     public var onLoadStateAction: ((PaneLoadAction) -> Void)?
@@ -213,6 +214,9 @@ public final class FileBrowserView: NSView, NSTextFieldDelegate {
         }
         searchFilterBar.onSaveSmartFolder = { [weak self] in
             self?.onSaveSmartFolderRequested?()
+        }
+        searchFilterBar.onEditCriteria = { [weak self] in
+            self?.onEditSearchCriteriaRequested?()
         }
         searchFilterBar.onKeyViewLoopNeedsRebuild = { [weak self] in
             guard let self, !self.searchFilterBar.isHidden else { return }
@@ -583,7 +587,8 @@ public final class FileBrowserView: NSView, NSTextFieldDelegate {
             scope: searchBackend.normalizedScope(pane.searchScope),
             matchContent: pane.searchMatchContent,
             searchBackend: searchBackend,
-            isReadOnlySmartFolder: isReadOnlySF
+            isReadOnlySmartFolder: isReadOnlySF,
+            ruleGroup: pane.activeSearchRuleGroup
         )
         updateDownloadsTidyBar(for: pane)
         columnsView.currentArchiveAllEntries = pane.archiveAllEntries
