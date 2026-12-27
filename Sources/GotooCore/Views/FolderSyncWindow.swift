@@ -87,7 +87,12 @@ public final class FolderSyncWindowController: GotooAccessibleWindowController, 
     private let rescanBtn = GotooPillButton(title: "重新扫描", symbol: "arrow.clockwise", style: .neutral)
 
     private let tableView = NSTableView(frame: .zero)
-    private let errorDrawerToggleBtn = GotooPillButton(title: "错误详情 (0)", symbol: "exclamationmark.triangle.fill", style: .ghost)
+    private let errorDrawerToggleBtn = GotooPillButton(
+        title: "错误详情 (0)",
+        symbol: "exclamationmark.triangle.fill",
+        style: .ghost,
+        isToggleable: true
+    )
     private let errorDrawerCard = GotooCardView(frame: .zero)
     private let errorTextView = NSTextView(frame: .zero)
     private let copyErrorLogBtn = GotooPillButton(title: "复制日志", symbol: "doc.on.doc", style: .neutral)
@@ -247,9 +252,84 @@ public final class FolderSyncWindowController: GotooAccessibleWindowController, 
         }
     }
 
+    internal struct FolderSyncRowInspectionForTesting {
+        let cell: NSView
+        let conformsToTextScaleResponsive: Bool
+        let toggle: GotooCheckBox
+        let pathLabel: NSTextField
+        let metaLabel: NSTextField
+        let compareButton: GotooPillButton
+        let actionPopUp: GotooPopUpButton
+    }
+
     internal var operationBarForTesting: ToolOperationBar { operationBar }
     internal var hasActiveScanForTesting: Bool { activeScanTask != nil }
     internal var hasActiveExecuteForTesting: Bool { activeExecuteTask != nil }
+    internal var hiddenSwitchForTesting: GotooToggleSwitch { hiddenSwitch }
+    internal var hiddenLabelForTesting: NSTextField { hiddenLabel }
+    internal var deleteSwitchForTesting: GotooToggleSwitch { deleteSwitch }
+    internal var deleteLabelForTesting: NSTextField { deleteLabel }
+    internal var compareContentSwitchForTesting: GotooToggleSwitch { compareContentSwitch }
+    internal var compareContentLabelForTesting: NSTextField { compareContentLabel }
+    internal var excludeFieldForTesting: GotooCapsuleTextField { excludeField }
+    internal var rescanButtonForTesting: GotooPillButton { rescanBtn }
+    internal var errorDrawerToggleButtonForTesting: GotooPillButton { errorDrawerToggleBtn }
+    internal var retryFailedButtonForTesting: GotooPillButton { retryFailedBtn }
+    internal var copyErrorLogButtonForTesting: GotooPillButton { copyErrorLogBtn }
+    internal var selectAllButtonForTesting: GotooPillButton { selectAllBtn }
+    internal var deselectAllButtonForTesting: GotooPillButton { deselectAllBtn }
+    internal var closeButtonForTesting: GotooPillButton { closeBtn }
+    internal var executeButtonForTesting: GotooPillButton { executeBtn }
+    internal var tableViewForTesting: NSTableView { tableView }
+    internal var errorDrawerHeightForTesting: CGFloat { errorDrawerHeightConstraint?.constant ?? 0 }
+
+    internal func toggleErrorDrawerForTesting() {
+        toggleErrorDrawer()
+    }
+
+    internal func selectModeForTesting(_ newMode: FolderSyncMode) {
+        if let idx = FolderSyncMode.allCases.firstIndex(of: newMode) {
+            modeSeg.selectedIndex = idx
+            modeSeg.onSelect?(idx)
+        }
+    }
+
+    internal func inspectRowForTesting(
+        at row: Int,
+        width: CGFloat = 800,
+        height: CGFloat? = nil
+    ) -> FolderSyncRowInspectionForTesting? {
+        guard let cell = tableView(tableView, viewFor: nil, row: row) as? FolderSyncRowCell else {
+            return nil
+        }
+        cell.frame = NSRect(x: 0, y: 0, width: width, height: height ?? tableView.rowHeight)
+        cell.layoutSubtreeIfNeeded()
+        return FolderSyncRowInspectionForTesting(
+            cell: cell,
+            conformsToTextScaleResponsive: cell is any TextScaleResponsive,
+            toggle: cell.toggleForTesting,
+            pathLabel: cell.pathLabelForTesting,
+            metaLabel: cell.metaLabelForTesting,
+            compareButton: cell.compareButtonForTesting,
+            actionPopUp: cell.actionPopUpForTesting
+        )
+    }
+
+    public override func keyViewLoopRoots() -> [NSView] {
+        var roots: [NSView] = [headerCard]
+        if !errorDrawerToggleBtn.isHidden, errorDrawerToggleBtn.superview != nil {
+            roots.append(errorDrawerToggleBtn)
+        }
+        roots.append(contentsOf: [selectAllBtn, deselectAllBtn, listCard])
+        if !errorDrawerCard.isHidden, errorDrawerCard.superview != nil {
+            roots.append(errorDrawerCard)
+        }
+        if !operationBar.isHidden, operationBar.superview != nil {
+            roots.append(operationBar)
+        }
+        roots.append(contentsOf: [closeBtn, executeBtn])
+        return roots.filter { !$0.isHidden && $0.superview != nil }
+    }
 
     public func windowWillClose(_ notification: Notification) {
         announcementService.cancelPending(for: .folderSync)
@@ -284,9 +364,19 @@ public final class FolderSyncWindowController: GotooAccessibleWindowController, 
     private var swapHeightConstraint: NSLayoutConstraint?
     private var chooseRightHeightConstraint: NSLayoutConstraint?
     private var excludeFieldHeightConstraint: NSLayoutConstraint?
+    private var rescanHeightConstraint: NSLayoutConstraint?
+    private var errorDrawerToggleHeightConstraint: NSLayoutConstraint?
+    private var selectAllHeightConstraint: NSLayoutConstraint?
+    private var deselectAllHeightConstraint: NSLayoutConstraint?
+    private var retryFailedHeightConstraint: NSLayoutConstraint?
+    private var copyErrorLogHeightConstraint: NSLayoutConstraint?
+    private var closeHeightConstraint: NSLayoutConstraint?
+    private var executeHeightConstraint: NSLayoutConstraint?
+    private var operationBarHeightConstraint: NSLayoutConstraint?
 
     public func applyTextScale() {
         let controlH = DesignTokens.scaledDimension(26)
+        let footerControlH = DesignTokens.scaledDimension(28)
         presetPopHeightConstraint?.constant = controlH
         savePresetHeightConstraint?.constant = controlH
         deletePresetHeightConstraint?.constant = controlH
@@ -294,6 +384,21 @@ public final class FolderSyncWindowController: GotooAccessibleWindowController, 
         swapHeightConstraint?.constant = controlH
         chooseRightHeightConstraint?.constant = controlH
         excludeFieldHeightConstraint?.constant = controlH
+        rescanHeightConstraint?.constant = controlH
+        errorDrawerToggleHeightConstraint?.constant = controlH
+        selectAllHeightConstraint?.constant = controlH
+        deselectAllHeightConstraint?.constant = controlH
+        retryFailedHeightConstraint?.constant = controlH
+        copyErrorLogHeightConstraint?.constant = controlH
+        closeHeightConstraint?.constant = footerControlH
+        executeHeightConstraint?.constant = footerControlH
+        operationBarHeightConstraint?.constant = footerControlH
+        if isErrorDrawerOpen {
+            errorDrawerHeightConstraint?.constant = DesignTokens.scaledDimension(124)
+        }
+        if let contentView = window?.contentView {
+            DesignTokens.refreshFonts(in: contentView)
+        }
         tableView.rowHeight = DesignTokens.scaledRowHeight(46)
         if tableView.numberOfRows > 0 {
             tableView.noteHeightOfRows(withIndexesChanged: IndexSet(integersIn: 0..<tableView.numberOfRows))
@@ -402,6 +507,7 @@ public final class FolderSyncWindowController: GotooAccessibleWindowController, 
             self.mode = picked
             self.deleteSwitch.isEnabled = (picked != .twoWay)
             self.deleteLabel.textColor = (picked == .twoWay) ? AppState.shared.resolvedTheme.inkTertiary : AppState.shared.resolvedTheme.inkSecondary
+            self.rebuildKeyViewLoop()
             self.rescan()
         }
 
@@ -412,6 +518,7 @@ public final class FolderSyncWindowController: GotooAccessibleWindowController, 
             self?.includeHidden = on
             self?.rescan()
         }
+        GotooAccessibilityHelpers.associateLabel(hiddenLabel, with: hiddenSwitch)
 
         deleteLabel.font = DesignTokens.fontSmall(11.5)
         deleteLabel.textColor = theme.inkSecondary
@@ -420,6 +527,7 @@ public final class FolderSyncWindowController: GotooAccessibleWindowController, 
             self?.deleteExtraneous = on
             self?.rescan()
         }
+        GotooAccessibilityHelpers.associateLabel(deleteLabel, with: deleteSwitch)
 
         compareContentLabel.font = DesignTokens.fontSmall(11.5)
         compareContentLabel.textColor = theme.inkSecondary
@@ -432,6 +540,7 @@ public final class FolderSyncWindowController: GotooAccessibleWindowController, 
             self?.compareContentByHash = on
             self?.rescan()
         }
+        GotooAccessibilityHelpers.associateLabel(compareContentLabel, with: compareContentSwitch)
 
         excludeLabel.font = DesignTokens.fontSmall(11.5)
         excludeLabel.textColor = theme.inkSecondary
@@ -456,14 +565,15 @@ public final class FolderSyncWindowController: GotooAccessibleWindowController, 
         for v: NSView in [
             presetLabel, presetPopUp, savePresetBtn, deletePresetBtn,
             chooseLeftBtn, leftPathLabel, swapBtn, chooseRightBtn, rightPathLabel,
-            modeSeg, hiddenSwitch, hiddenLabel, deleteSwitch, deleteLabel,
-            compareContentSwitch, compareContentLabel, excludeLabel, excludeField, rescanBtn,
+            modeSeg, hiddenSwitch, hiddenLabel, deleteSwitch, deleteLabel, rescanBtn,
+            compareContentSwitch, compareContentLabel, excludeLabel, excludeField,
         ] {
             v.translatesAutoresizingMaskIntoConstraints = false
             hc.addSubview(v)
         }
 
         let controlH = DesignTokens.scaledDimension(26)
+        let footerControlH = DesignTokens.scaledDimension(28)
         let presetPopH = presetPopUp.heightAnchor.constraint(equalToConstant: controlH)
         let savePresetH = savePresetBtn.heightAnchor.constraint(equalToConstant: controlH)
         let deletePresetH = deletePresetBtn.heightAnchor.constraint(equalToConstant: controlH)
@@ -471,6 +581,7 @@ public final class FolderSyncWindowController: GotooAccessibleWindowController, 
         let swapH = swapBtn.heightAnchor.constraint(equalToConstant: controlH)
         let rightH = chooseRightBtn.heightAnchor.constraint(equalToConstant: controlH)
         let exclH = excludeField.heightAnchor.constraint(equalToConstant: controlH)
+        let rescanH = rescanBtn.heightAnchor.constraint(equalToConstant: controlH)
         presetPopHeightConstraint = presetPopH
         savePresetHeightConstraint = savePresetH
         deletePresetHeightConstraint = deletePresetH
@@ -478,6 +589,7 @@ public final class FolderSyncWindowController: GotooAccessibleWindowController, 
         swapHeightConstraint = swapH
         chooseRightHeightConstraint = rightH
         excludeFieldHeightConstraint = exclH
+        rescanHeightConstraint = rescanH
 
         NSLayoutConstraint.activate([
             presetLabel.topAnchor.constraint(equalTo: hc.topAnchor, constant: 12),
@@ -532,6 +644,7 @@ public final class FolderSyncWindowController: GotooAccessibleWindowController, 
 
             rescanBtn.centerYAnchor.constraint(equalTo: modeSeg.centerYAnchor),
             rescanBtn.trailingAnchor.constraint(equalTo: hc.trailingAnchor, constant: -14),
+            rescanH,
 
             compareContentSwitch.topAnchor.constraint(equalTo: modeSeg.bottomAnchor, constant: 8),
             compareContentSwitch.leadingAnchor.constraint(equalTo: hc.leadingAnchor, constant: 14),
@@ -612,10 +725,14 @@ public final class FolderSyncWindowController: GotooAccessibleWindowController, 
         retryFailedBtn.setAccessibilityLabel("重试失败项")
 
         let ec = errorDrawerCard.contentContainer
-        for v: NSView in [errScroll, copyErrorLogBtn, retryFailedBtn] {
+        for v: NSView in [errScroll, retryFailedBtn, copyErrorLogBtn] {
             v.translatesAutoresizingMaskIntoConstraints = false
             ec.addSubview(v)
         }
+        let retryFailedH = retryFailedBtn.heightAnchor.constraint(equalToConstant: controlH)
+        let copyErrorLogH = copyErrorLogBtn.heightAnchor.constraint(equalToConstant: controlH)
+        retryFailedHeightConstraint = retryFailedH
+        copyErrorLogHeightConstraint = copyErrorLogH
         NSLayoutConstraint.activate([
             errScroll.topAnchor.constraint(equalTo: ec.topAnchor, constant: 6),
             errScroll.leadingAnchor.constraint(equalTo: ec.leadingAnchor, constant: 8),
@@ -624,9 +741,11 @@ public final class FolderSyncWindowController: GotooAccessibleWindowController, 
 
             retryFailedBtn.topAnchor.constraint(equalTo: ec.topAnchor, constant: 10),
             retryFailedBtn.trailingAnchor.constraint(equalTo: ec.trailingAnchor, constant: -10),
+            retryFailedH,
 
             copyErrorLogBtn.topAnchor.constraint(equalTo: retryFailedBtn.bottomAnchor, constant: 6),
             copyErrorLogBtn.trailingAnchor.constraint(equalTo: ec.trailingAnchor, constant: -10),
+            copyErrorLogH,
         ])
 
         footerDivider.lineColor = theme.hairline.scalingAlpha(by: theme.isDark ? 1.05 : 0.75)
@@ -660,6 +779,18 @@ public final class FolderSyncWindowController: GotooAccessibleWindowController, 
 
         let drawerHeight = errorDrawerCard.heightAnchor.constraint(equalToConstant: 0)
         errorDrawerHeightConstraint = drawerHeight
+        let errorDrawerToggleH = errorDrawerToggleBtn.heightAnchor.constraint(equalToConstant: controlH)
+        let selectAllH = selectAllBtn.heightAnchor.constraint(equalToConstant: controlH)
+        let deselectAllH = deselectAllBtn.heightAnchor.constraint(equalToConstant: controlH)
+        let operationBarH = operationBar.heightAnchor.constraint(equalToConstant: footerControlH)
+        let closeH = closeBtn.heightAnchor.constraint(equalToConstant: footerControlH)
+        let executeH = executeBtn.heightAnchor.constraint(equalToConstant: footerControlH)
+        errorDrawerToggleHeightConstraint = errorDrawerToggleH
+        selectAllHeightConstraint = selectAllH
+        deselectAllHeightConstraint = deselectAllH
+        operationBarHeightConstraint = operationBarH
+        closeHeightConstraint = closeH
+        executeHeightConstraint = executeH
 
         NSLayoutConstraint.activate([
             headerCard.topAnchor.constraint(equalTo: root.topAnchor, constant: 12),
@@ -672,12 +803,15 @@ public final class FolderSyncWindowController: GotooAccessibleWindowController, 
 
             deselectAllBtn.centerYAnchor.constraint(equalTo: summaryLabel.centerYAnchor),
             deselectAllBtn.trailingAnchor.constraint(equalTo: root.trailingAnchor, constant: -16),
+            deselectAllH,
 
             selectAllBtn.centerYAnchor.constraint(equalTo: summaryLabel.centerYAnchor),
             selectAllBtn.trailingAnchor.constraint(equalTo: deselectAllBtn.leadingAnchor, constant: -8),
+            selectAllH,
 
             errorDrawerToggleBtn.centerYAnchor.constraint(equalTo: summaryLabel.centerYAnchor),
             errorDrawerToggleBtn.trailingAnchor.constraint(equalTo: selectAllBtn.leadingAnchor, constant: -8),
+            errorDrawerToggleH,
 
             listCard.topAnchor.constraint(equalTo: deselectAllBtn.bottomAnchor, constant: 8),
             listCard.leadingAnchor.constraint(equalTo: root.leadingAnchor, constant: 16),
@@ -697,12 +831,14 @@ public final class FolderSyncWindowController: GotooAccessibleWindowController, 
             operationBar.centerYAnchor.constraint(equalTo: executeBtn.centerYAnchor),
             operationBar.leadingAnchor.constraint(equalTo: root.leadingAnchor, constant: 16),
             operationBar.trailingAnchor.constraint(lessThanOrEqualTo: closeBtn.leadingAnchor, constant: -12),
-            operationBar.heightAnchor.constraint(equalToConstant: 28),
+            operationBarH,
 
             executeBtn.bottomAnchor.constraint(equalTo: root.bottomAnchor, constant: -14),
             executeBtn.trailingAnchor.constraint(equalTo: root.trailingAnchor, constant: -16),
+            executeH,
             closeBtn.centerYAnchor.constraint(equalTo: executeBtn.centerYAnchor),
             closeBtn.trailingAnchor.constraint(equalTo: executeBtn.leadingAnchor, constant: -8),
+            closeH,
         ])
     }
 
@@ -758,16 +894,18 @@ public final class FolderSyncWindowController: GotooAccessibleWindowController, 
         } else if autoExpand {
             isErrorDrawerOpen = true
         }
+        errorDrawerToggleBtn.isToggledOn = isErrorDrawerOpen
         errorDrawerCard.isHidden = !isErrorDrawerOpen
-        errorDrawerHeightConstraint?.constant = isErrorDrawerOpen ? 124 : 0
+        errorDrawerHeightConstraint?.constant = isErrorDrawerOpen ? DesignTokens.scaledDimension(124) : 0
         rebuildKeyViewLoop()
     }
 
     @objc private func toggleErrorDrawer() {
         guard !lastErrors.isEmpty else { return }
         isErrorDrawerOpen.toggle()
+        errorDrawerToggleBtn.isToggledOn = isErrorDrawerOpen
         errorDrawerCard.isHidden = !isErrorDrawerOpen
-        errorDrawerHeightConstraint?.constant = isErrorDrawerOpen ? 124 : 0
+        errorDrawerHeightConstraint?.constant = isErrorDrawerOpen ? DesignTokens.scaledDimension(124) : 0
         rebuildKeyViewLoop()
     }
 
@@ -863,6 +1001,7 @@ public final class FolderSyncWindowController: GotooAccessibleWindowController, 
         compareContentSwitch.isOn = preset.compareContentByHash
         excludePatterns = preset.excludePatterns
         excludeField.stringValue = preset.excludePatterns.joined(separator: ", ")
+        rebuildKeyViewLoop()
         rescan()
         return true
     }
@@ -1628,7 +1767,7 @@ extension FolderSyncWindowController: NSTableViewDataSource, NSTableViewDelegate
 }
 
 @MainActor
-private final class FolderSyncRowCell: NSTableCellView {
+private final class FolderSyncRowCell: NSTableCellView, TextScaleResponsive {
     private let toggle = GotooCheckBox(title: "", isChecked: true)
     private let pathLabel = NSTextField(labelWithString: "")
     private let metaLabel = NSTextField(labelWithString: "")
@@ -1682,13 +1821,13 @@ private final class FolderSyncRowCell: NSTableCellView {
         super.layout()
         let w = bounds.width
         let h = bounds.height
-        let toggleSize: CGFloat = 18
-        toggle.frame = NSRect(x: 14, y: floor((h - toggleSize) / 2), width: toggleSize, height: toggleSize)
+        let toggleSize = DesignTokens.minPointerTarget
+        toggle.frame = NSRect(x: 12, y: floor((h - toggleSize) / 2), width: toggleSize, height: toggleSize)
         let popSize = actionPop.intrinsicContentSize
         let popW = max(142, ceil(popSize.width))
         let popH = min(h - 4, max(26, ceil(popSize.height)))
         actionPop.frame = NSRect(x: w - 12 - popW, y: floor((h - popH) / 2), width: popW, height: popH)
-        let compareSide: CGFloat = 26
+        let compareSide = max(DesignTokens.minPointerTarget, DesignTokens.scaledDimension(26))
         let badgeRightEdge: CGFloat
         if !compareBtn.isHidden {
             compareBtn.frame = NSRect(
@@ -1706,7 +1845,7 @@ private final class FolderSyncRowCell: NSTableCellView {
         let badgeW = max(60, ceil(badgeSize.width))
         let badgeH = max(18, ceil(badgeSize.height))
         statusBadge.frame = NSRect(x: badgeRightEdge - badgeW, y: floor((h - badgeH) / 2), width: badgeW, height: badgeH)
-        let textX: CGFloat = 42
+        let textX = toggle.frame.maxX + 8
         let textW = max(80, statusBadge.frame.minX - textX - 10)
         let pathH = max(16, ceil(pathLabel.intrinsicContentSize.height))
         let metaH = max(14, ceil(metaLabel.intrinsicContentSize.height))
@@ -1719,6 +1858,22 @@ private final class FolderSyncRowCell: NSTableCellView {
     }
 
     var actionTitlesForTesting: [String] { actionPop.items }
+    var toggleForTesting: GotooCheckBox { toggle }
+    var pathLabelForTesting: NSTextField { pathLabel }
+    var metaLabelForTesting: NSTextField { metaLabel }
+    var compareButtonForTesting: GotooPillButton { compareBtn }
+    var actionPopUpForTesting: GotooPopUpButton { actionPop }
+
+    func applyTextScale() {
+        pathLabel.font = DesignTokens.fontBody(12.5)
+        metaLabel.font = DesignTokens.fontSmall(10.5)
+        toggle.applyTextScale()
+        statusBadge.applyTextScale()
+        actionPop.applyTextScale()
+        compareBtn.invalidateIntrinsicContentSize()
+        needsLayout = true
+        needsDisplay = true
+    }
 
     func configure(
         item: FolderSyncItem,
@@ -1738,6 +1893,7 @@ private final class FolderSyncRowCell: NSTableCellView {
         toggle.isChecked = item.isIncluded
         pathLabel.stringValue = item.relativePath
         pathLabel.textColor = item.isIncluded ? theme.inkPrimary : theme.inkTertiary
+        GotooAccessibilityHelpers.associateLabel(pathLabel, with: toggle)
 
         let lTxt = FileSizeFormatter.formatCompact(item.leftSize)
         let rTxt = FileSizeFormatter.formatCompact(item.rightSize)
@@ -1746,6 +1902,11 @@ private final class FolderSyncRowCell: NSTableCellView {
 
         let hasBothSides = item.leftSize != nil && item.rightSize != nil
         compareBtn.isHidden = !hasBothSides
+        let compareBaseLabel = GotooL10n.text(
+            "folderSync.row.compareAccessibility",
+            defaultValue: "Compare files in external diff tool"
+        )
+        compareBtn.setAccessibilityLabel("\(compareBaseLabel): \(item.relativePath)")
         compareBtn.needsDisplay = true
 
         let badgeColor: NSColor
@@ -1765,6 +1926,6 @@ private final class FolderSyncRowCell: NSTableCellView {
             )
         }
         GotooAccessibilityHelpers.associateLabel(pathLabel, with: actionPop, fallbackLabel: "\(item.relativePath) 同步操作")
-        needsLayout = true
+        applyTextScale()
     }
 }
