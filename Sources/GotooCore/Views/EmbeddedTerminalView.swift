@@ -85,7 +85,6 @@ public final class TerminalCanvasView: NSView, @preconcurrency NSTextInputClient
     }
 
     public var currentRegularFont: NSFont { regularFont }
-    public var currentBoldFont: NSFont { boldFont }
 
     private var regularFont: NSFont = NSFont.monospacedSystemFont(ofSize: 12, weight: .regular)
     private var boldFont: NSFont = NSFont.monospacedSystemFont(ofSize: 12, weight: .semibold)

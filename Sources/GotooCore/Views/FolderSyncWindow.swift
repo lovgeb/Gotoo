@@ -55,8 +55,6 @@ public final class FolderSyncWindowController: GotooAccessibleWindowController, 
     public var isCancelSyncButtonHidden: Bool { operationBar.isHidden || operationBar.cancelButton.isHidden }
     public var isProgressBarHidden: Bool { operationBar.isHidden || operationBar.progressIndicator.isHidden }
     public var isSyncOperationActive: Bool { isBusy }
-    public var currentLeftEndpoint: any SyncEndpoint { leftEndpoint }
-    public var currentRightEndpoint: any SyncEndpoint { rightEndpoint }
     var retryFailedItemPathsForTesting: [String] { failedItemsForRetry.map(\.relativePath) }
 
     private let headerCard = GotooCardView(frame: .zero)
@@ -136,13 +134,6 @@ public final class FolderSyncWindowController: GotooAccessibleWindowController, 
     }
 
     required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
-
-    public func loadEndpoints(left: any SyncEndpoint, right: any SyncEndpoint) {
-        self.leftEndpoint = left
-        self.rightEndpoint = right
-        updatePathLabels()
-        rescan()
-    }
 
     public func rescan(preservingSummary: String? = nil) {
         activeScanToken?.cancel()

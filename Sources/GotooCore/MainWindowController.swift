@@ -18114,12 +18114,10 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
     public var openFileInfoWindowCount: Int { fileInfoWindows.count }
     public var currentHashWindow: FileHashWindowController? { hashWindow }
     public var currentConvertImageWindow: ConvertImageWindowController? { convertImageWindow }
-    public var currentTaskListWindow: TaskListWindowController? { taskListWindow }
     public var currentGhostDiffWindow: GhostDiffWindowController? { ghostDiffWindow }
     public var currentTimelineWindow: TransactionTimelineWindowController? { timelineWindow }
     public var currentDedupeWindow: DedupeStudioWindowController? { dedupeWindow }
     public var currentAutoInboxWindow: AutoInboxRulesWindowController? { autoInboxWindow }
-    public var currentSmartCleanWindow: SmartCleanWindowController? { smartCleanWindow }
     public var paletteForTesting: CommandPaletteView { palette }
     public var goToFolderPanelForTesting: GoToFolderPanel { goToFolderPanel }
     public var currentCloudDriveWindow: CloudDriveWindowController? { cloudDriveController }

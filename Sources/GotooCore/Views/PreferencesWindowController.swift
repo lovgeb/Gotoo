@@ -150,8 +150,6 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
     private static let lastPageDefaultsKey = "Gotoo.Preferences.LastSelectedPageID"
     private var selectedPage: PreferencesPageID = .general
     public var selectedPageID: PreferencesPageID { selectedPage }
-    public var allPageIDs: [PreferencesPageID] { PreferencesPageID.allCases }
-    public var selectedCategoryIndex: Int { PreferencesPageID.allCases.firstIndex(of: selectedPage) ?? 0 }
     private var sidebarRows: [SidebarRowItem] = []
     private var isSuppressingSidebarSelection = false
     private var sectionYOffsets: [String: CGFloat] = [:]

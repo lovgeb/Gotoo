@@ -9,7 +9,6 @@ public final class DirectoryErrorOverlayView: NSView {
 
     public private(set) var currentError: DirectoryLoadError?
     public let openSettingsButton: GotooPillButton
-    public var openPrivacySettingsButton: GotooPillButton { openSettingsButton }
     public let retryButton: GotooPillButton
 
     private let contentStack = NSStackView()

@@ -171,22 +171,6 @@ public final class FolderSymbolPickerSheetController: GotooAccessibleWindowContr
         updatePreviewTile()
     }
 
-    public func setCategory(_ category: FolderSymbolCategory) {
-        activeCategory = category
-        if let idx = FolderSymbolCategory.allCases.firstIndex(of: category) {
-            categoryPill.selectedIndex = idx
-        }
-        refreshFilteredGrid()
-    }
-
-    public func setSearchQuery(_ query: String) {
-        searchQuery = query
-        if searchField.stringValue != query {
-            searchField.stringValue = query
-        }
-        refreshFilteredGrid()
-    }
-
     // MARK: - Actions
 
     @objc public func applyAction() {

@@ -27,8 +27,6 @@ public enum AIPathPermissionFormatter: Sendable {
         public let permission: AIPathPermission
         public let abbreviatedParentPath: String?
 
-        public var isInherited: Bool { abbreviatedParentPath != nil }
-
         public init(permission: AIPathPermission, abbreviatedParentPath: String?) {
             self.permission = permission
             self.abbreviatedParentPath = abbreviatedParentPath

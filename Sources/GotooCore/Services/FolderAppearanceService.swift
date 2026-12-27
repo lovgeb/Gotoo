@@ -415,22 +415,6 @@ public actor FolderAppearanceService {
         return (values?.contentModificationDate, values?.attributeModificationDate)
     }
 
-    public func cachedAppearance(for url: URL, automaticEnabled: Bool = true) -> FolderResolvedAppearance? {
-        let key = CacheKey(path: url.standardizedFileURL.path, automaticEnabled: automaticEnabled)
-        guard var entry = cache[key] else { return nil }
-        let stamps = Self.currentTimestamps(for: url)
-        guard entry.result.modificationDate == stamps.mod,
-            entry.result.attributeModificationDate == stamps.attrMod
-        else {
-            cache.removeValue(forKey: key)
-            return nil
-        }
-        accessCounter &+= 1
-        entry.accessOrder = accessCounter
-        cache[key] = entry
-        return entry.result
-    }
-
     public func appearance(for entry: FileEntry, automaticEnabled: Bool = true) async -> FolderResolvedAppearance? {
         guard Self.isLocalFolderCandidate(entry) else { return nil }
         return await appearance(for: entry.url, automaticEnabled: automaticEnabled)

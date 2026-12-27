@@ -124,14 +124,6 @@ public final class ToolOperationBar: NSView, GotooThemeable {
         statusLabel.stringValue = progress.message
     }
 
-    public func updateDeterminate(fraction: Double, status: String) {
-        update(progress: ToolOperationProgress(fraction: fraction, message: status))
-    }
-
-    public func updateIndeterminate(status: String) {
-        update(progress: .indeterminate(status))
-    }
-
     public func stop(hide: Bool = true) {
         isRunning = false
         progressIndicator.stopAnimation(nil)
