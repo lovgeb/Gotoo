@@ -107,9 +107,162 @@ public enum AIProviderPreset: String, CaseIterable, Sendable, Equatable {
     }
 }
 
+public struct CustomAICommand: Identifiable, Codable, Sendable, Equatable {
+    public static let defaultIconName = "wand.and.stars"
+
+    public let id: UUID
+    public var title: String
+    public var promptTemplate: String
+    public var iconName: String
+    public var isEnabled: Bool
+    public var preferredProvider: AIProviderPreference?
+    public var preferredModel: String?
+    public var createdAt: Date
+    public var updatedAt: Date
+
+    public init(
+        id: UUID = UUID(),
+        title: String,
+        promptTemplate: String,
+        iconName: String = CustomAICommand.defaultIconName,
+        isEnabled: Bool = true,
+        preferredProvider: AIProviderPreference? = nil,
+        preferredModel: String? = nil,
+        createdAt: Date = Date(),
+        updatedAt: Date = Date()
+    ) {
+        self.id = id
+        self.title = title.trimmingCharacters(in: .whitespacesAndNewlines)
+        self.promptTemplate = promptTemplate.trimmingCharacters(in: .whitespacesAndNewlines)
+        let trimmedIcon = iconName.trimmingCharacters(in: .whitespacesAndNewlines)
+        self.iconName = trimmedIcon.isEmpty ? Self.defaultIconName : trimmedIcon
+        self.isEnabled = isEnabled
+        self.preferredProvider = preferredProvider
+        let trimmedModel = preferredModel?.trimmingCharacters(in: .whitespacesAndNewlines)
+        self.preferredModel = (trimmedModel?.isEmpty == false) ? trimmedModel : nil
+        self.createdAt = createdAt
+        self.updatedAt = updatedAt
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        id = try c.decodeIfPresent(UUID.self, forKey: .id) ?? UUID()
+        title = (try c.decodeIfPresent(String.self, forKey: .title) ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        promptTemplate = (try c.decodeIfPresent(String.self, forKey: .promptTemplate) ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        let decodedIcon = (try c.decodeIfPresent(String.self, forKey: .iconName) ?? Self.defaultIconName).trimmingCharacters(in: .whitespacesAndNewlines)
+        iconName = decodedIcon.isEmpty ? Self.defaultIconName : decodedIcon
+        isEnabled = try c.decodeIfPresent(Bool.self, forKey: .isEnabled) ?? true
+        preferredProvider = try c.decodeIfPresent(AIProviderPreference.self, forKey: .preferredProvider)
+        let decodedModel = try c.decodeIfPresent(String.self, forKey: .preferredModel)?.trimmingCharacters(in: .whitespacesAndNewlines)
+        preferredModel = (decodedModel?.isEmpty == false) ? decodedModel : nil
+        let now = Date()
+        createdAt = try c.decodeIfPresent(Date.self, forKey: .createdAt) ?? now
+        updatedAt = try c.decodeIfPresent(Date.self, forKey: .updatedAt) ?? createdAt
+    }
+
+    public func duplicated(titleSuffix: String = " Copy", now: Date = Date()) -> CustomAICommand {
+        CustomAICommand(
+            id: UUID(),
+            title: title + titleSuffix,
+            promptTemplate: promptTemplate,
+            iconName: iconName,
+            isEnabled: isEnabled,
+            preferredProvider: preferredProvider,
+            preferredModel: preferredModel,
+            createdAt: now,
+            updatedAt: now
+        )
+    }
+
+    /// Applies optional per-command provider/model overrides while strictly enforcing
+    /// `AIPrivacyMode.strictLocal` and `PrivacyGuard` path permissions.
+    public func effectiveAISettings(base: AISettings, targetURLs: [URL]) -> AISettings {
+        var effective = base
+        let cloudAllowed = !targetURLs.isEmpty && PrivacyGuard.canSendToCloud(urls: targetURLs, settings: base)
+
+        if let overrideProvider = preferredProvider {
+            if overrideProvider == .cloudBYOK && !cloudAllowed {
+                if effective.providerPreference == .cloudBYOK {
+                    effective.providerPreference = .auto
+                }
+            } else {
+                effective.providerPreference = overrideProvider
+            }
+        }
+
+        if let rawModel = preferredModel?.trimmingCharacters(in: .whitespacesAndNewlines), !rawModel.isEmpty {
+            switch effective.providerPreference {
+            case .cloudBYOK:
+                if cloudAllowed {
+                    effective.cloudModel = rawModel
+                } else {
+                    effective.ollamaModel = rawModel
+                }
+            case .localOpenAICompatible:
+                effective.ollamaModel = rawModel
+            case .auto:
+                if preferredProvider == .cloudBYOK && cloudAllowed {
+                    effective.cloudModel = rawModel
+                } else {
+                    effective.ollamaModel = rawModel
+                }
+            case .appleOnDevice:
+                break
+            }
+        }
+
+        return effective
+    }
+}
+
+public struct AIPromptHistoryEntry: Identifiable, Codable, Sendable, Equatable {
+    public let id: UUID
+    public var prompt: String
+    public var targetFolderPath: String?
+    public var targetFolderName: String?
+    public var createdAt: Date
+    public var lastUsedAt: Date
+    public var useCount: Int
+    public var isPinned: Bool
+
+    public init(
+        id: UUID = UUID(),
+        prompt: String,
+        targetFolderPath: String? = nil,
+        targetFolderName: String? = nil,
+        createdAt: Date = Date(),
+        lastUsedAt: Date = Date(),
+        useCount: Int = 1,
+        isPinned: Bool = false
+    ) {
+        self.id = id
+        self.prompt = prompt.trimmingCharacters(in: .whitespacesAndNewlines)
+        self.targetFolderPath = targetFolderPath
+        self.targetFolderName = targetFolderName
+        self.createdAt = createdAt
+        self.lastUsedAt = lastUsedAt
+        self.useCount = max(1, useCount)
+        self.isPinned = isPinned
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        id = try c.decodeIfPresent(UUID.self, forKey: .id) ?? UUID()
+        prompt = (try c.decodeIfPresent(String.self, forKey: .prompt) ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        targetFolderPath = try c.decodeIfPresent(String.self, forKey: .targetFolderPath)
+        targetFolderName = try c.decodeIfPresent(String.self, forKey: .targetFolderName)
+        let now = Date()
+        createdAt = try c.decodeIfPresent(Date.self, forKey: .createdAt) ?? now
+        lastUsedAt = try c.decodeIfPresent(Date.self, forKey: .lastUsedAt) ?? createdAt
+        useCount = max(1, try c.decodeIfPresent(Int.self, forKey: .useCount) ?? 1)
+        isPinned = try c.decodeIfPresent(Bool.self, forKey: .isPinned) ?? false
+    }
+}
+
 public struct AISettings: Codable, Sendable, Equatable {
     public static let defaultOllamaBaseURL = "http://127.0.0.1:11434/v1"
     public static let defaultCloudBaseURL = "https://api.openai.com/v1"
+    public static let defaultMaxPromptHistoryCount = 50
 
     public var privacyMode: AIPrivacyMode = .strictLocal
     public var providerPreference: AIProviderPreference = .auto
@@ -123,8 +276,102 @@ public struct AISettings: Codable, Sendable, Equatable {
     public var backgroundIndexingEnabled: Bool = true
     public var customIgnorePatterns: [String] = []
     public var pathPermissionRules: [AIPathPermissionRule] = []
+    public var customAICommands: [CustomAICommand] = []
+    public var promptHistory: [AIPromptHistoryEntry] = []
 
     public init() {}
+
+    public var orderedPromptHistory: [AIPromptHistoryEntry] {
+        promptHistory.sorted { lhs, rhs in
+            if lhs.isPinned != rhs.isPinned {
+                return lhs.isPinned && !rhs.isPinned
+            }
+            if lhs.lastUsedAt != rhs.lastUsedAt {
+                return lhs.lastUsedAt > rhs.lastUsedAt
+            }
+            return lhs.createdAt > rhs.createdAt
+        }
+    }
+
+    public mutating func recordPromptHistory(
+        _ rawPrompt: String,
+        targetFolder: URL? = nil,
+        maxCount: Int = AISettings.defaultMaxPromptHistoryCount,
+        now: Date = Date()
+    ) {
+        let trimmed = rawPrompt.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return }
+
+        let folderPath = targetFolder?.standardizedFileURL.path
+        let folderName: String? = {
+            guard let targetFolder else { return nil }
+            let name = targetFolder.lastPathComponent
+            return name.isEmpty ? targetFolder.path : name
+        }()
+
+        let normalizedKey = trimmed.lowercased()
+        if let existingIdx = promptHistory.firstIndex(where: { $0.prompt.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() == normalizedKey }) {
+            var entry = promptHistory.remove(at: existingIdx)
+            entry.prompt = trimmed
+            entry.lastUsedAt = now
+            entry.useCount += 1
+            if let folderPath {
+                entry.targetFolderPath = folderPath
+                entry.targetFolderName = folderName
+            }
+            promptHistory.insert(entry, at: 0)
+        } else {
+            let entry = AIPromptHistoryEntry(
+                prompt: trimmed,
+                targetFolderPath: folderPath,
+                targetFolderName: folderName,
+                createdAt: now,
+                lastUsedAt: now,
+                useCount: 1,
+                isPinned: false
+            )
+            promptHistory.insert(entry, at: 0)
+        }
+
+        let bound = max(1, maxCount)
+        if promptHistory.count > bound {
+            let pinned = promptHistory.filter(\.isPinned).sorted { $0.lastUsedAt > $1.lastUsedAt }
+            let unpinned = promptHistory.filter { !$0.isPinned }.sorted { $0.lastUsedAt > $1.lastUsedAt }
+            let keptPinned = Array(pinned.prefix(bound))
+            let remainingSlots = max(0, bound - keptPinned.count)
+            let keptUnpinned = Array(unpinned.prefix(remainingSlots))
+            promptHistory = (keptPinned + keptUnpinned).sorted { $0.lastUsedAt > $1.lastUsedAt }
+        }
+    }
+
+    public mutating func togglePinPromptHistory(id: UUID) {
+        guard let idx = promptHistory.firstIndex(where: { $0.id == id }) else { return }
+        promptHistory[idx].isPinned.toggle()
+    }
+
+    public mutating func removePromptHistory(id: UUID) {
+        promptHistory.removeAll { $0.id == id }
+    }
+
+    public mutating func upsertCustomAICommand(_ command: CustomAICommand) {
+        if let idx = customAICommands.firstIndex(where: { $0.id == command.id }) {
+            customAICommands[idx] = command
+        } else {
+            customAICommands.append(command)
+        }
+    }
+
+    public mutating func removeCustomAICommand(id: UUID) {
+        customAICommands.removeAll { $0.id == id }
+    }
+
+    @discardableResult
+    public mutating func duplicateCustomAICommand(id: UUID, titleSuffix: String = " Copy", now: Date = Date()) -> CustomAICommand? {
+        guard let idx = customAICommands.firstIndex(where: { $0.id == id }) else { return nil }
+        let copy = customAICommands[idx].duplicated(titleSuffix: titleSuffix, now: now)
+        customAICommands.insert(copy, at: idx + 1)
+        return copy
+    }
 
     public var hasAllowCloudPathRules: Bool {
         pathPermissionRules.contains { $0.permission == .allowCloud }
@@ -208,6 +455,8 @@ public struct AISettings: Codable, Sendable, Equatable {
         backgroundIndexingEnabled = try c.decodeIfPresent(Bool.self, forKey: .backgroundIndexingEnabled) ?? true
         customIgnorePatterns = try c.decodeIfPresent([String].self, forKey: .customIgnorePatterns) ?? []
         pathPermissionRules = try c.decodeIfPresent([AIPathPermissionRule].self, forKey: .pathPermissionRules) ?? []
+        customAICommands = try c.decodeIfPresent([CustomAICommand].self, forKey: .customAICommands) ?? []
+        promptHistory = try c.decodeIfPresent([AIPromptHistoryEntry].self, forKey: .promptHistory) ?? []
     }
 }
 

@@ -4031,6 +4031,15 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
                 ], to: doc, x: cardX, y: y, width: cardW, theme: theme)
         }
 
+        y = buildCustomAICommandsSection(
+            in: doc,
+            cardX: cardX,
+            startY: y,
+            cardW: cardW,
+            settings: settings,
+            theme: theme
+        )
+
         y = addSectionHeading(
             GotooL10n.text("prefs.section.ai.summaryAndIndex", defaultValue: "Folder Smart Summary & Semantic Index"), to: doc, x: cardX, y: y, width: cardW,
             theme: theme)
@@ -7892,6 +7901,332 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
                 )
             }
             showPage(.ai, preserveScroll: true)
+        } else if raw.hasPrefix("customaicmd:"), let id = UUID(uuidString: String(raw.dropFirst("customaicmd:".count))) {
+            AppState.shared.updateSettings { $0.ai.removeCustomAICommand(id: id) }
+            showPage(.ai, preserveScroll: true)
+        }
+    }
+
+    private func buildCustomAICommandsSection(
+        in doc: NSView,
+        cardX: CGFloat,
+        startY: CGFloat,
+        cardW: CGFloat,
+        settings: UserSettings,
+        theme: ResolvedTheme
+    ) -> CGFloat {
+        var y = addSectionHeading(
+            GotooL10n.text("prefs.section.ai.customCommands", defaultValue: "Custom AI Commands"),
+            to: doc,
+            x: cardX,
+            y: startY,
+            width: cardW,
+            theme: theme
+        )
+
+        let addCmdBtn = GotooPillButton(
+            title: GotooL10n.text("prefs.ai.customCommands.addBtn", defaultValue: "Add Command…"),
+            symbol: "plus",
+            style: .accent
+        )
+        addCmdBtn.controlSize = .small
+        addCmdBtn.target = self
+        addCmdBtn.action = #selector(addCustomAICommandClicked)
+        assignDeterministicIdentifier(to: addCmdBtn, kind: "button", key: "addCustomAICommand")
+
+        let importCmdsBtn = GotooPillButton(
+            title: GotooL10n.text("prefs.ai.customCommands.importBtn", defaultValue: "Import JSON…"),
+            symbol: "square.and.arrow.down",
+            style: .neutral
+        )
+        importCmdsBtn.controlSize = .small
+        importCmdsBtn.target = self
+        importCmdsBtn.action = #selector(importCustomAICommandsClicked)
+        assignDeterministicIdentifier(to: importCmdsBtn, kind: "button", key: "importCustomAICommands")
+
+        let exportCmdsBtn = GotooPillButton(
+            title: GotooL10n.text("prefs.ai.customCommands.exportBtn", defaultValue: "Export JSON…"),
+            symbol: "square.and.arrow.up",
+            style: .neutral
+        )
+        exportCmdsBtn.controlSize = .small
+        exportCmdsBtn.isEnabled = !settings.ai.customAICommands.isEmpty
+        exportCmdsBtn.target = self
+        exportCmdsBtn.action = #selector(exportCustomAICommandsClicked)
+        assignDeterministicIdentifier(to: exportCmdsBtn, kind: "button", key: "exportCustomAICommands")
+
+        let headerSub: String =
+            settings.ai.customAICommands.isEmpty
+            ? String(
+                format: GotooL10n.text(
+                    "prefs.ai.customCommands.emptySub",
+                    defaultValue: "Save reusable AI prompts for Root Search and > mode. Supports %@"
+                ),
+                AIPromptTemplateExpander.supportedVariablesSummary
+            )
+            : String(
+                format: GotooL10n.text(
+                    "prefs.ai.customCommands.countSub",
+                    defaultValue: "%lld saved commands · Variables: %@"
+                ),
+                Int64(settings.ai.customAICommands.count),
+                AIPromptTemplateExpander.supportedVariablesSummary
+            )
+
+        var cmdRows: [SettingRow] = [
+            .action(
+                title: GotooL10n.text("prefs.ai.customCommands.listTitle", defaultValue: "Saved AI Commands"),
+                subtitle: headerSub,
+                buttons: [exportCmdsBtn, importCmdsBtn, addCmdBtn]
+            )
+        ]
+
+        for command in settings.ai.customAICommands {
+            let cmdID = command.id
+            var metaParts: [String] = []
+            if let provider = command.preferredProvider {
+                metaParts.append(provider.localizedTitle)
+            }
+            if let model = command.preferredModel, !model.isEmpty {
+                metaParts.append(model)
+            }
+            let subtitle: String =
+                metaParts.isEmpty
+                ? command.promptTemplate
+                : "[\(metaParts.joined(separator: " · "))] \(command.promptTemplate)"
+
+            let btnSize = max(24, DesignTokens.scaledDimension(24))
+            let swW: CGFloat = 36
+            let swH: CGFloat = 20
+            let controlsW = btnSize * 3 + swW + 8 * 3
+            let textW = max(100, cardW - 28 - controlsW - 10)
+            let metrics = computeRowLayoutMetrics(
+                title: command.title,
+                subtitle: subtitle,
+                x: 14,
+                textW: textW,
+                baseMinRowH: 48,
+                minControlH: max(btnSize, swH)
+            )
+            let rowH = metrics.rowHeight
+            cmdRows.append(
+                .customView(height: rowH) { [weak self] rowView, rowW, t in
+                    let delBtn = GotooPillButton(
+                        title: "",
+                        symbol: "trash",
+                        style: .ghost,
+                        compactIconOnly: true,
+                        tooltip: GotooL10n.text("prefs.common.remove", defaultValue: "Remove")
+                    )
+                    delBtn.controlSize = .small
+                    delBtn.frame = NSRect(x: rowW - 14 - btnSize, y: metrics.centeredY(forControlHeight: btnSize), width: btnSize, height: btnSize)
+                    delBtn.identifier = NSUserInterfaceItemIdentifier("customaicmd:\(cmdID.uuidString)")
+                    delBtn.target = self
+                    delBtn.action = #selector(self?.deleteManageItemClicked(_:))
+                    rowView.addSubview(delBtn)
+
+                    let dupBtn = GotooPillButton(
+                        title: "",
+                        symbol: "doc.on.doc",
+                        style: .ghost,
+                        compactIconOnly: true,
+                        tooltip: GotooL10n.text("prefs.ai.customCommands.duplicateTooltip", defaultValue: "Duplicate Command")
+                    )
+                    dupBtn.controlSize = .small
+                    dupBtn.frame = NSRect(
+                        x: delBtn.frame.minX - 6 - btnSize,
+                        y: metrics.centeredY(forControlHeight: btnSize),
+                        width: btnSize,
+                        height: btnSize
+                    )
+                    dupBtn.identifier = NSUserInterfaceItemIdentifier("customaicmd.dup:\(cmdID.uuidString)")
+                    dupBtn.target = self
+                    dupBtn.action = #selector(self?.duplicateCustomAICommandClicked(_:))
+                    rowView.addSubview(dupBtn)
+
+                    let editBtn = GotooPillButton(
+                        title: "",
+                        symbol: "pencil",
+                        style: .ghost,
+                        compactIconOnly: true,
+                        tooltip: GotooL10n.text("prefs.ai.customCommands.editTooltip", defaultValue: "Edit Command")
+                    )
+                    editBtn.controlSize = .small
+                    editBtn.frame = NSRect(
+                        x: dupBtn.frame.minX - 6 - btnSize,
+                        y: metrics.centeredY(forControlHeight: btnSize),
+                        width: btnSize,
+                        height: btnSize
+                    )
+                    editBtn.identifier = NSUserInterfaceItemIdentifier("customaicmd.edit:\(cmdID.uuidString)")
+                    editBtn.target = self
+                    editBtn.action = #selector(self?.editCustomAICommandClicked(_:))
+                    rowView.addSubview(editBtn)
+
+                    let sw = GotooToggleSwitch(isOn: command.isEnabled) { on in
+                        AppState.shared.updateSettings { s in
+                            if let idx = s.ai.customAICommands.firstIndex(where: { $0.id == cmdID }) {
+                                s.ai.customAICommands[idx].isEnabled = on
+                                s.ai.customAICommands[idx].updatedAt = Date()
+                            }
+                        }
+                    }
+                    sw.setAccessibilityLabel(command.title)
+                    sw.identifier = NSUserInterfaceItemIdentifier("customaicmd.toggle:\(cmdID.uuidString)")
+                    sw.frame = NSRect(
+                        x: editBtn.frame.minX - 8 - swW,
+                        y: metrics.centeredY(forControlHeight: swH),
+                        width: swW,
+                        height: swH
+                    )
+                    rowView.addSubview(sw)
+
+                    let availableTextW = max(100, sw.frame.minX - 14 - 10)
+                    self?.addRowLabelsFlipped(
+                        title: command.title,
+                        subtitle: subtitle,
+                        in: rowView,
+                        x: 14,
+                        rowH: rowH,
+                        textW: availableTextW,
+                        wrapSubtitle: true,
+                        theme: t
+                    )
+                }
+            )
+        }
+
+        y = addSettingGroup(cmdRows, to: doc, x: cardX, y: y, width: cardW, theme: theme)
+        return y
+    }
+
+    @objc private func addCustomAICommandClicked() {
+        presentCustomAICommandEditor(existing: nil)
+    }
+
+    @objc private func editCustomAICommandClicked(_ sender: NSButton) {
+        guard let raw = sender.identifier?.rawValue,
+            raw.hasPrefix("customaicmd.edit:"),
+            let id = UUID(uuidString: String(raw.dropFirst("customaicmd.edit:".count))),
+            let existing = AppState.shared.settings.ai.customAICommands.first(where: { $0.id == id })
+        else { return }
+        presentCustomAICommandEditor(existing: existing)
+    }
+
+    @objc private func duplicateCustomAICommandClicked(_ sender: NSButton) {
+        guard let raw = sender.identifier?.rawValue,
+            raw.hasPrefix("customaicmd.dup:"),
+            let id = UUID(uuidString: String(raw.dropFirst("customaicmd.dup:".count)))
+        else { return }
+        let suffix = GotooL10n.text("prefs.ai.customCommands.copySuffix", defaultValue: " Copy")
+        AppState.shared.updateSettings { s in
+            _ = s.ai.duplicateCustomAICommand(id: id, titleSuffix: suffix)
+        }
+        showPage(.ai, preserveScroll: true)
+    }
+
+    private func presentCustomAICommandEditor(existing: CustomAICommand?) {
+        let hostWindow = window
+        Task { @MainActor [weak self] in
+            guard let self, let hostWindow else { return }
+            let controller = CustomAICommandEditorSheetController(existing: existing)
+            guard let sheetWindow = controller.window else { return }
+            let response = await WindowSheetCoordinator.presentCustomSheet(sheetWindow, in: hostWindow)
+            guard response == .OK, let command = controller.resultCommand else { return }
+            AppState.shared.updateSettings { s in
+                s.ai.upsertCustomAICommand(command)
+            }
+            self.showPage(.ai, preserveScroll: true)
+        }
+    }
+
+    @objc private func exportCustomAICommandsClicked() {
+        let commands = AppState.shared.settings.ai.customAICommands
+        guard !commands.isEmpty else { return }
+        let panel = NSSavePanel()
+        panel.nameFieldStringValue = "Gotoo-AI-Commands.json"
+        let hostWindow = window
+        Task { @MainActor in
+            guard let dest = await WindowSheetCoordinator.presentSavePanel(panel, in: hostWindow) else { return }
+            switch SettingsStore.exportCustomAICommandsJSON(commands, to: dest) {
+            case .success:
+                AppState.shared.setStatus(
+                    String(
+                        format: GotooL10n.text(
+                            "prefs.ai.customCommands.exportedStatus",
+                            defaultValue: "Exported %d custom AI commands to %@"
+                        ),
+                        commands.count,
+                        dest.lastPathComponent
+                    ),
+                    severity: .success
+                )
+            case .failure(let err):
+                AppState.shared.setStatus(err.message, severity: .error)
+            }
+        }
+    }
+
+    @objc private func importCustomAICommandsClicked() {
+        let panel = NSOpenPanel()
+        panel.canChooseFiles = true
+        panel.canChooseDirectories = false
+        let hostWindow = window
+        Task { @MainActor [weak self] in
+            guard let src = await WindowSheetCoordinator.presentSingleOpenPanel(panel, in: hostWindow) else { return }
+            guard let self else { return }
+            await self.handleImportedCustomAICommandsFile(at: src)
+        }
+    }
+
+    private func handleImportedCustomAICommandsFile(at src: URL) async {
+        switch SettingsStore.importCustomAICommandsJSON(from: src) {
+        case .success(let imported):
+            guard !imported.isEmpty else {
+                AppState.shared.setStatus(
+                    GotooL10n.text("prefs.ai.customCommands.importEmptyStatus", defaultValue: "No valid custom AI commands found in JSON file"),
+                    severity: .info
+                )
+                return
+            }
+            let reviewLines = SettingsStore.sensitiveImportDescriptions(for: imported)
+            let message =
+                GotooL10n.text(
+                    "prefs.ai.customCommands.importConfirmMessage",
+                    defaultValue:
+                        "Review the custom AI prompts below before importing. All commands still preview via Ghost-Diff and respect PrivacyGuard:\n\n• "
+                )
+                + reviewLines.joined(separator: "\n• ")
+            let confirmed = await WindowSheetCoordinator.confirm(
+                in: window,
+                title: GotooL10n.text("prefs.ai.customCommands.importConfirmTitle", defaultValue: "Import Custom AI Commands?"),
+                message: message,
+                confirmTitle: GotooL10n.text("prefs.backup.confirmBtn", defaultValue: "Import"),
+                cancelTitle: GotooL10n.text("prefs.common.cancel", defaultValue: "Cancel"),
+                style: .warning
+            )
+            guard confirmed else {
+                AppState.shared.setStatus(
+                    GotooL10n.text("prefs.ai.customCommands.importCancelledStatus", defaultValue: "Custom AI commands import cancelled"),
+                    severity: .info
+                )
+                return
+            }
+            AppState.shared.updateSettings { s in
+                for cmd in imported {
+                    s.ai.upsertCustomAICommand(cmd)
+                }
+            }
+            AppState.shared.setStatus(
+                String(
+                    format: GotooL10n.text("prefs.ai.customCommands.importedStatus", defaultValue: "Imported %d custom AI commands"),
+                    imported.count
+                ),
+                severity: .success
+            )
+            showPage(.ai, preserveScroll: true)
+        case .failure(let err):
+            AppState.shared.setStatus(err.message, severity: .error)
         }
     }
 

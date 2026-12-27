@@ -16652,6 +16652,10 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
         case .density(let d): state.applyDensity(d)
         case .layout(let l): setPaneLayout(l)
         case .aiIntent(let intent): runAIIntent(intent)
+        case .customAICommand(let commandID):
+            if let command = state.settings.ai.customAICommands.first(where: { $0.id == commandID && $0.isEnabled }) {
+                runAIIntent(command.promptTemplate, customCommand: command)
+            }
         case .action(let key):
             switch key {
             case "newFolder": newFolder()
@@ -17849,10 +17853,27 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
         state.setStatus("已取消 AI 规划", severity: .info)
     }
 
-    public func runAIIntent(_ intent: String) {
+    public func runAIIntent(_ intent: String, customCommand: CustomAICommand? = nil) {
         guard let pane = state.activePane else { return }
+        let rawIntent = intent.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !rawIntent.isEmpty else { return }
+
         let targetDir = pane.currentURL
-        let urls = activeSelection.isEmpty ? pane.entries.map(\.url) : activeSelection.map(\.url)
+        let selection = activeSelection
+        let urls = selection.isEmpty ? pane.entries.map(\.url) : selection.map(\.url)
+        let policyURLs = urls.isEmpty ? [targetDir] : urls
+
+        // Persist only the raw prompt template and target folder metadata (never file contents or clipboard snapshots).
+        state.updateSettings { settings in
+            settings.ai.recordPromptHistory(rawIntent, targetFolder: targetDir)
+        }
+
+        let expandedIntent = AIPromptTemplateExpander.expand(
+            rawIntent,
+            folder: targetDir,
+            selection: selection,
+            stash: state.stashEntries
+        )
 
         if activeAIIntentTask != nil {
             activeAIIntentTask?.cancel()
@@ -17860,26 +17881,28 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
         }
         aiIntentGeneration &+= 1
         let gen = aiIntentGeneration
-        let settings = state.settings.ai
+        let baseSettings = state.settings.ai
+        let effectiveSettings = customCommand?.effectiveAISettings(base: baseSettings, targetURLs: policyURLs) ?? baseSettings
         let plannerOverride = aiIntentPlannerOverrideForTesting
+        let statusTitle = customCommand?.title.isEmpty == false ? customCommand!.title : rawIntent
 
         toolbarView.setAIActivity(true)
         statusBar.setInlineAction(title: "取消", tooltip: "取消当前 AI 规划任务") { [weak self] in
             self?.cancelActiveAIIntent()
         }
-        state.setStatus("AI 正在生成 Ghost-Diff 规划：\(intent)…", severity: .info)
+        state.setStatus("AI 正在生成 Ghost-Diff 规划：\(statusTitle)…", severity: .info)
         activeAIIntentTask = Task { [weak self] in
             guard let self else { return }
             let plan: AIActionPlan
             if let plannerOverride {
-                plan = await plannerOverride(intent, targetDir, urls)
+                plan = await plannerOverride(expandedIntent, targetDir, urls)
             } else {
                 plan = await self.state.aiCoordinator.planOrganization(
-                    intent: intent,
+                    intent: expandedIntent,
                     targetDirectory: targetDir,
                     urls: urls,
                     origin: .intentOmnibar,
-                    settings: settings
+                    settings: effectiveSettings
                 )
             }
             await MainActor.run {
