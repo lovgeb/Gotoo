@@ -711,7 +711,7 @@ public final class QuickActionsService: @unchecked Sendable {
 
         if let stdinPipe, let stdinText {
             if let data = stdinText.data(using: .utf8) {
-                stdinPipe.fileHandleForWriting.write(data)
+                try? stdinPipe.fileHandleForWriting.write(contentsOf: data)
             }
             try? stdinPipe.fileHandleForWriting.close()
         }
@@ -725,13 +725,13 @@ public final class QuickActionsService: @unchecked Sendable {
 
         group.enter()
         DispatchQueue.global(qos: .userInitiated).async {
-            stdoutBox.data = stdoutPipe.fileHandleForReading.readDataToEndOfFile()
+            stdoutBox.data = (try? stdoutPipe.fileHandleForReading.readToEnd()) ?? Data()
             group.leave()
         }
 
         group.enter()
         DispatchQueue.global(qos: .userInitiated).async {
-            stderrBox.data = stderrPipe.fileHandleForReading.readDataToEndOfFile()
+            stderrBox.data = (try? stderrPipe.fileHandleForReading.readToEnd()) ?? Data()
             group.leave()
         }
 

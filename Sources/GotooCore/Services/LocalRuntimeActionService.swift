@@ -269,8 +269,8 @@ public final class LocalRuntimeActionService {
                     continuation.resume(returning: (false, "Timed out"))
                     return
                 }
-                let outText = String(data: outPipe.fileHandleForReading.readDataToEndOfFile(), encoding: .utf8) ?? ""
-                let errText = String(data: errPipe.fileHandleForReading.readDataToEndOfFile(), encoding: .utf8) ?? ""
+                let outText = String(data: (try? outPipe.fileHandleForReading.readToEnd()) ?? Data(), encoding: .utf8) ?? ""
+                let errText = String(data: (try? errPipe.fileHandleForReading.readToEnd()) ?? Data(), encoding: .utf8) ?? ""
                 let combined = (outText + "\n" + errText).trimmingCharacters(in: .whitespacesAndNewlines)
                 continuation.resume(returning: (proc.terminationStatus == 0, combined))
             }

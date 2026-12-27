@@ -303,8 +303,8 @@ public enum LocalRuntimeDetector {
                     return
                 }
 
-                let outData = stdout.fileHandleForReading.readDataToEndOfFile()
-                let errData = stderr.fileHandleForReading.readDataToEndOfFile()
+                let outData = (try? stdout.fileHandleForReading.readToEnd()) ?? Data()
+                let errData = (try? stderr.fileHandleForReading.readToEnd()) ?? Data()
                 let combined =
                     (String(data: outData, encoding: .utf8) ?? "")
                     + "\n"
