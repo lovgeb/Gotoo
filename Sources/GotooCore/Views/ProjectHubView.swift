@@ -219,6 +219,7 @@ public final class ProjectHubView: NSView, NSTextFieldDelegate, GotooThemeable {
         for card in itemCardViews {
             card.applyTheme()
         }
+        needsLayout = true
     }
 
     private func applyFilterContainerTheme() {
@@ -700,6 +701,7 @@ internal final class ProjectHubItemCardView: GotooFocusableView, GotooThemeable 
         }
         removeBtn.contentTintColor = theme.inkTertiary
         needsDisplay = true
+        needsLayout = true
     }
 
     override func draw(_ dirtyRect: NSRect) {

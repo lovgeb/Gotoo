@@ -442,6 +442,16 @@ public struct SystemAppUninstallBackend: AppUninstallBackend, Sendable {
                 bundleIdentifier: $0.bundleIdentifier
             )
         }
+        let pathMatches = AppUninstallService.matchingRunningProcessIDs(
+            in: snapshots,
+            targetAppURL: appURL,
+            bundleIdentifier: nil,
+            allowBundleIdentifierFallback: false
+        )
+        if !pathMatches.isEmpty {
+            return pathMatches
+        }
+        guard bundleID != nil else { return [] }
         let allowFallback = AppUninstallService.canFallbackToBundleIdentifierForProcessMatching(
             bundleIdentifier: bundleID,
             appURL: appURL,
@@ -464,19 +474,32 @@ public struct SystemAppUninstallBackend: AppUninstallBackend, Sendable {
                 bundleIdentifier: $0.bundleIdentifier
             )
         }
-        let allowFallback = AppUninstallService.canFallbackToBundleIdentifierForProcessMatching(
-            bundleIdentifier: bundleIdentifier,
-            appURL: appURL,
-            environment: environment
+        let pathMatches = AppUninstallService.matchingRunningProcessIDs(
+            in: snapshots,
+            targetAppURL: appURL,
+            bundleIdentifier: nil,
+            allowBundleIdentifierFallback: false
         )
-        let targetPIDs = Set(
-            AppUninstallService.matchingRunningProcessIDs(
-                in: snapshots,
-                targetAppURL: appURL,
+        let targetPIDs: Set<pid_t>
+        if !pathMatches.isEmpty {
+            targetPIDs = Set(pathMatches)
+        } else if bundleIdentifier != nil {
+            let allowFallback = AppUninstallService.canFallbackToBundleIdentifierForProcessMatching(
                 bundleIdentifier: bundleIdentifier,
-                allowBundleIdentifierFallback: allowFallback
+                appURL: appURL,
+                environment: environment
             )
-        )
+            targetPIDs = Set(
+                AppUninstallService.matchingRunningProcessIDs(
+                    in: snapshots,
+                    targetAppURL: appURL,
+                    bundleIdentifier: bundleIdentifier,
+                    allowBundleIdentifierFallback: allowFallback
+                )
+            )
+        } else {
+            targetPIDs = []
+        }
         guard !targetPIDs.isEmpty else { return true }
         var matchedApps: [NSRunningApplication] = []
         var seenPIDs: Set<pid_t> = []
@@ -640,10 +663,10 @@ public final class AppUninstallService: Sendable {
     public let environment: AppUninstallEnvironment
 
     public init(
-        backend: any AppUninstallBackend = SystemAppUninstallBackend(),
+        backend: (any AppUninstallBackend)? = nil,
         environment: AppUninstallEnvironment = .live
     ) {
-        self.backend = backend
+        self.backend = backend ?? SystemAppUninstallBackend(environment: environment)
         self.environment = environment
     }
 
@@ -1854,6 +1877,27 @@ public final class AppUninstallService: Sendable {
         return groups.map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }.filter { !$0.isEmpty }
     }
 
+    /// Reads declared `application-groups` from signing metadata without performing a full sealed-resource
+    /// validity check, so defensive cross-app ownership indexing stays fast and still protects ad-hoc apps.
+    private static func extractDeclaredApplicationGroupIDs(at appURL: URL) -> [String] {
+        var staticCode: SecStaticCode?
+        guard SecStaticCodeCreateWithPath(appURL as CFURL, [], &staticCode) == errSecSuccess,
+            let code = staticCode
+        else {
+            return []
+        }
+        var infoCF: CFDictionary?
+        let status = SecCodeCopySigningInformation(code, SecCSFlags(rawValue: kSecCSSigningInformation), &infoCF)
+        guard status == errSecSuccess,
+            let info = infoCF as? [String: Any],
+            let entitlements = info[kSecCodeInfoEntitlementsDict as String] as? [String: Any],
+            let groups = entitlements["com.apple.security.application-groups"] as? [String]
+        else {
+            return []
+        }
+        return groups.map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }.filter { !$0.isEmpty }
+    }
+
     private static func extractEmbeddedHelperBundleIDs(
         at appURL: URL,
         infoPlist: [String: Any]?,
@@ -1932,7 +1976,7 @@ public final class AppUninstallService: Sendable {
                 ?? (rawBundleName?.isEmpty == false ? rawBundleName! : nil)
                 ?? fallbackName
 
-            for groupID in extractApplicationGroupIDs(at: item) {
+            for groupID in extractDeclaredApplicationGroupIDs(at: item) {
                 groupIDsMap[groupID.lowercased(), default: []].insert(appLabel)
             }
             if let primaryID = validBundleIDAnchor(plist?["CFBundleIdentifier"] as? String) {

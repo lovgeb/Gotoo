@@ -391,6 +391,7 @@ struct BatchStateAndSpatialGuardTests {
             windowLayout: WorkspaceWindowLayout(showSidebar: false, showPreview: false, showStash: false, activeTabIndex: 0)
         )
 
+        state.clearAllStashedWorkspaceStates()
         state.updateSettings { s in
             s.workspaces = [wsA, wsB]
             s.activeWorkspaceID = wsA.id
@@ -403,12 +404,14 @@ struct BatchStateAndSpatialGuardTests {
         defer {
             controller.terminalPanel.terminateSession()
             controller.window?.orderOut(nil)
+            state.clearAllStashedWorkspaceStates()
             state.updateSettings { $0 = origSettings }
             if !origTabs.isEmpty {
                 state.revertToWorkspaceSnapshot(tabs: origTabs, activeTabIndex: origActiveIdx)
             }
         }
         controller.bootstrap()
+        controller.activateWorkspace(id: wsA.id)
         await controller.waitForPendingDirectoryLoads()
         // Flush any pending main-runloop / workspace notifications scheduled during bootstrap before resetting counters
         await Task.yield()

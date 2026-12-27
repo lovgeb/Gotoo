@@ -629,34 +629,6 @@ struct GitStatusAndPathBarCommandTests {
                 """
             ),
             (
-                "core-pager",
-                """
-                [core]
-                \tpager = /tmp/evil-pager.sh
-                """
-            ),
-            (
-                "core-sshCommand",
-                """
-                [core]
-                \tsshCommand = /tmp/evil-ssh.sh
-                """
-            ),
-            (
-                "core-editor",
-                """
-                [core]
-                \teditor = /tmp/evil-editor.sh
-                """
-            ),
-            (
-                "core-hooksPath",
-                """
-                [core]
-                \thooksPath = /tmp/evil-hooks
-                """
-            ),
-            (
                 "single-line-section-and-key",
                 "[CORE] FSMonitor = /tmp/evil-inline.sh\n"
             ),
@@ -676,6 +648,50 @@ struct GitStatusAndPathBarCommandTests {
             #expect(status?.uncommittedCount == 0)
             #expect(!fm.fileExists(atPath: markerURL.path))
         }
+
+        // Primary (non-linked) repository with extensions.worktreeConfig and unsafe .git/config.worktree
+        let worktreeConfigRepo = try makeFakeRepo(
+            in: tempRoot,
+            name: "repo-primary-worktree-config",
+            head: "ref: refs/heads/worktree-config-branch\n",
+            config: """
+                [core]
+                \trepositoryformatversion = 0
+                [extensions]
+                \tworktreeConfig = true
+                """
+        )
+        let maliciousWorktreeConfig = """
+            [filter "evil"]
+            \tclean = /tmp/evil-worktree-clean.sh
+            """
+        try maliciousWorktreeConfig.write(
+            to: worktreeConfigRepo.dotGit.appendingPathComponent("config.worktree"),
+            atomically: true,
+            encoding: .utf8
+        )
+        let wtCfgStatus = await service.status(for: worktreeConfigRepo.repoRoot, forceRefresh: true)
+        #expect(wtCfgStatus?.branchName == "worktree-config-branch")
+        #expect(wtCfgStatus?.isFallbackHeadOnly == true)
+        #expect(wtCfgStatus?.uncommittedCount == 0)
+        #expect(!fm.fileExists(atPath: markerURL.path))
+
+        // Common developer repo configs remain allowed because git status disables them via -c / --no-pager
+        let benignDeveloperConfig = """
+            [core]
+            \trepositoryformatversion = 0
+            \tfsmonitor = true
+            \tpager = delta
+            \tsshCommand = ssh -i ~/.ssh/id_ed25519
+            \teditor = code --wait
+            \thooksPath = .husky
+            [filter "lfs"]
+            \tclean = git-lfs clean -- %f
+            \tsmudge = git-lfs smudge -- %f
+            \tprocess = git-lfs filter-process
+            \trequired = true
+            """
+        #expect(GitRepositoryStatusService.isSafeGitConfigContent(benignDeveloperConfig))
 
         // Oversized .git/config is also rejected
         let oversizedPadding = String(repeating: "# safe comment padding\n", count: 3500)
@@ -742,6 +758,10 @@ struct GitStatusAndPathBarCommandTests {
         #expect(
             recordedArgs == [
                 "--no-pager",
+                "-c", "core.pager=cat",
+                "-c", "core.editor=false",
+                "-c", "core.sshCommand=false",
+                "-c", "core.hooksPath=/dev/null",
                 "-c", "core.fsmonitor=false",
                 "-c", "core.fsmonitorHookVersion=0",
                 "-c", "status.submoduleSummary=false",

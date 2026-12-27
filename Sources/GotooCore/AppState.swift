@@ -3895,6 +3895,11 @@ public final class AppState {
     private func recordReplacedTabsToClosedHistory(outgoingTabs: [WindowTab], incomingFingerprints: Set<String>) {
         guard !outgoingTabs.isEmpty else { return }
         var seenFingerprints = incomingFingerprints
+        for entry in closedTabHistory {
+            if case .windowTab(let existingTab) = entry {
+                seenFingerprints.insert(tabHistoryFingerprint(for: existingTab))
+            }
+        }
         for tab in outgoingTabs {
             let fingerprint = tabHistoryFingerprint(for: tab)
             guard seenFingerprints.insert(fingerprint).inserted else { continue }
@@ -3932,12 +3937,14 @@ public final class AppState {
             let outgoingTabs = tabs
             let isSwitchingToDifferentWorkspace = (previousWorkspaceID != ws.id)
             var didCaptureUndo = false
+            var didStashOutgoing = false
 
             if !outgoingTabs.isEmpty,
                 let previousSnapshot = captureLiveWorkspaceSnapshot(windowLayout: outgoingWindowLayout)
             {
                 if isSwitchingToDifferentWorkspace, let previousWorkspaceID {
                     storeStashedWorkspaceSnapshot(previousSnapshot, for: previousWorkspaceID)
+                    didStashOutgoing = true
                 } else if !isSwitchingToDifferentWorkspace {
                     removeStashedWorkspaceState(for: ws.id)
                 }
@@ -3958,14 +3965,18 @@ public final class AppState {
                 let stashed = stashedWorkspaceStates[ws.id],
                 !stashed.tabs.isEmpty
             {
-                let incomingFingerprints = Set(stashed.tabs.map { tabHistoryFingerprint(for: $0) })
-                recordReplacedTabsToClosedHistory(outgoingTabs: outgoingTabs, incomingFingerprints: incomingFingerprints)
+                if !didStashOutgoing {
+                    let incomingFingerprints = Set(stashed.tabs.map { tabHistoryFingerprint(for: $0) })
+                    recordReplacedTabsToClosedHistory(outgoingTabs: outgoingTabs, incomingFingerprints: incomingFingerprints)
+                }
                 restoreLiveTabs(from: stashed)
                 restoredFromStash = true
                 restoredWindowLayout = stashed.windowLayout ?? ws.windowLayout
             } else {
-                let incomingFingerprints = Set(ws.tabs.map { tabHistoryFingerprint(for: $0) })
-                recordReplacedTabsToClosedHistory(outgoingTabs: outgoingTabs, incomingFingerprints: incomingFingerprints)
+                if !didStashOutgoing {
+                    let incomingFingerprints = Set(ws.tabs.map { tabHistoryFingerprint(for: $0) })
+                    recordReplacedTabsToClosedHistory(outgoingTabs: outgoingTabs, incomingFingerprints: incomingFingerprints)
+                }
                 restoreTabs(from: ws.tabs, activeTabIndex: ws.windowLayout?.activeTabIndex ?? 0)
                 restoredFromStash = false
                 restoredWindowLayout = ws.windowLayout

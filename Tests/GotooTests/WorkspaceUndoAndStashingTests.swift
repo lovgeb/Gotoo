@@ -77,7 +77,7 @@ struct WorkspaceUndoAndStashingTests {
         #expect(state.settings.workspaces.map(\.id) == [wsA.id, wsB.id, wsC.id])
         #expect(state.settings.activeWorkspaceID == wsB.id)
         #expect(state.lastDeletedWorkspaceUndo == nil)
-        #expect(state.sidebarNodes.contains(where: { $0.workspaceID == wsB.id }))
+        #expect(state.sidebarNodes.flatMap(\.children).contains(where: { $0.workspaceID == wsB.id }))
     }
 
     @Test("Sidebar and workspace popover delete callbacks route through MainWindowController undo flow")
@@ -175,12 +175,8 @@ struct WorkspaceUndoAndStashingTests {
         #expect(state.activeTab?.visiblePanes.first?.currentURL.standardizedFileURL == dirB1.standardizedFileURL)
         #expect(state.stashedWorkspaceState(for: wsA.id)?.tabs.count == 2)
         #expect(state.stashedWorkspaceState(for: wsA.id)?.activeTabIndex == 1)
-        #expect(state.closedTabs.count >= 2)
-        #expect(
-            state.closedTabs.contains(where: {
-                $0.visiblePanes.first?.currentURL.standardizedFileURL == dirExtra.standardizedFileURL
-            })
-        )
+        // Outgoing tabs are preserved in the workspace stash instead of flooding closedTabHistory
+        #expect(state.closedTabs.isEmpty)
 
         // Click Undo from status bar -> restores workspace A with split panes and active tab index 1
         let undoAction = try #require(state.statusAction)
@@ -283,8 +279,14 @@ struct WorkspaceUndoAndStashingTests {
         }
         state.addTab(url: root, layout: .single, activate: true)
 
+        // Close a real tab first; repeated workspace switches must neither flood closedTabHistory nor evict it
+        let realClosedDir = root.appendingPathComponent("real-closed", isDirectory: true)
+        try FileManager.default.createDirectory(at: realClosedDir, withIntermediateDirectories: true)
+        let realClosedTab = state.addTab(url: realClosedDir, layout: .single, activate: true)
+        state.closeTab(id: realClosedTab.id)
+        #expect(state.closedTabHistory.count == 1)
+
         for idx in 1..<workspaces.count {
-            // Add 2 extra unique tabs before each switch to exceed closedTabHistory cap of 20
             let extraA = root.appendingPathComponent("extra-a-\(idx)", isDirectory: true)
             let extraB = root.appendingPathComponent("extra-b-\(idx)", isDirectory: true)
             try FileManager.default.createDirectory(at: extraA, withIntermediateDirectories: true)
@@ -296,7 +298,17 @@ struct WorkspaceUndoAndStashingTests {
 
         #expect(state.stashedWorkspaceStates.count <= AppState.maxStashedWorkspacesCount)
         #expect(state.closedTabHistory.count <= 20)
-        #expect(!state.closedTabHistory.isEmpty)
+        #expect(
+            state.closedTabs.contains(where: {
+                $0.visiblePanes.first?.currentURL.standardizedFileURL == realClosedDir.standardizedFileURL
+            })
+        )
+
+        // Switching back and forth repeatedly between two workspaces does not duplicate entries in closedTabHistory
+        _ = state.activateWorkspace(id: workspaces[0].id)
+        _ = state.activateWorkspace(id: workspaces[1].id)
+        _ = state.activateWorkspace(id: workspaces[0].id)
+        #expect(state.closedTabHistory.count == 1)
     }
 
     @Test("Restoring stashed or undone WorkspaceWindowLayout preserves persisted desktop column preferences")

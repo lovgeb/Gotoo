@@ -1959,4 +1959,16 @@ struct AppUninstallTests {
             )
         )
     }
+
+    @Test("Default SystemAppUninstallBackend receives custom environment passed to AppUninstallService")
+    func defaultBackendReceivesInjectedEnvironment() throws {
+        let root = try makeTempRoot()
+        defer { try? FileManager.default.removeItem(at: root) }
+
+        let (env, _, _, _, _, _) = try makeEnvironment(root: root)
+        let service = AppUninstallService(environment: env)
+        let systemBackend = try #require(service.backend as? SystemAppUninstallBackend)
+        #expect(systemBackend.environment.userHomeDirectory == env.userHomeDirectory)
+        #expect(systemBackend.environment.managedApplicationsDirectories == env.managedApplicationsDirectories)
+    }
 }

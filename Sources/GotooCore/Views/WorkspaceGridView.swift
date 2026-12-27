@@ -2012,7 +2012,7 @@ internal final class DualPaneFooterActionButton: GotooFocusableView {
 
     override var isKeyboardFocusable: Bool { isEnabled }
     override var focusRingCornerRadius: CGFloat { 4 }
-    override var focusRingRect: NSRect { bounds.insetBy(dx: 0.75, dy: 2) }
+    override var focusRingRect: NSRect { bounds.insetBy(dx: 1, dy: 2) }
 
     private var isHovered = false
     private var isPressed = false

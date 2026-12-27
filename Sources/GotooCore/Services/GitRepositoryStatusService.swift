@@ -117,6 +117,10 @@ public actor GitRepositoryStatusService {
     /// Hardened read-only arguments passed to `git` when querying repository status.
     internal nonisolated static let hardenedGitStatusArguments: [String] = [
         "--no-pager",
+        "-c", "core.pager=cat",
+        "-c", "core.editor=false",
+        "-c", "core.sshCommand=false",
+        "-c", "core.hooksPath=/dev/null",
         "-c", "core.fsmonitor=false",
         "-c", "core.fsmonitorHookVersion=0",
         "-c", "status.submoduleSummary=false",
@@ -136,11 +140,17 @@ public actor GitRepositoryStatusService {
     ]
 
     private nonisolated static let forbiddenCoreKeys: Set<String> = [
-        "fsmonitor",
-        "pager",
-        "sshcommand",
-        "editor",
-        "hookspath",
+        "fsmonitor"
+    ]
+
+    private nonisolated static let safeBooleanConfigValues: Set<String> = [
+        "", "true", "false", "1", "0", "yes", "no", "on", "off",
+    ]
+
+    private nonisolated static let allowedGitLFSFilterCommands: [String: Set<String>] = [
+        "clean": ["git-lfs clean -- %f"],
+        "smudge": ["git-lfs smudge -- %f"],
+        "process": ["git-lfs filter-process"],
     ]
 
     private nonisolated static let forbiddenFilterKeys: Set<String> = [
@@ -352,15 +362,15 @@ public actor GitRepositoryStatusService {
                 quarantinePaths.append(localConfigURL)
                 configFilesToValidate.append(localConfigURL)
             }
-
-            let worktreeConfigURL = location.gitDirectory.appendingPathComponent("config.worktree", isDirectory: false)
-            if fm.fileExists(atPath: worktreeConfigURL.path) {
-                quarantinePaths.append(worktreeConfigURL)
-                configFilesToValidate.append(worktreeConfigURL)
-            }
         } else {
             quarantinePaths.append(localConfigURL)
             configFilesToValidate.append(localConfigURL)
+        }
+
+        let worktreeConfigURL = location.gitDirectory.appendingPathComponent("config.worktree", isDirectory: false)
+        if fm.fileExists(atPath: worktreeConfigURL.path) {
+            quarantinePaths.append(worktreeConfigURL)
+            configFilesToValidate.append(worktreeConfigURL)
         }
 
         for pathURL in quarantinePaths where hasQuarantineAttributeIncludingResolvedTarget(at: pathURL) {
@@ -413,6 +423,7 @@ public actor GitRepositoryStatusService {
 
         let logicalLines = joinContinuedConfigLines(normalized)
         var currentSection: String?
+        var currentSubsection: String?
 
         for line in logicalLines {
             var remaining = line[...]
@@ -423,13 +434,14 @@ public actor GitRepositoryStatusService {
                 }
 
                 if first == "[" {
-                    guard let (sectionName, rest) = parseConfigSectionHeader(from: remaining) else {
+                    guard let (sectionName, subsectionName, rest) = parseConfigSectionHeader(from: remaining) else {
                         return false
                     }
                     if sectionName == "include" || sectionName == "includeif" {
                         return false
                     }
                     currentSection = sectionName
+                    currentSubsection = subsectionName
                     remaining = rest
                     continue
                 }
@@ -445,7 +457,19 @@ public actor GitRepositoryStatusService {
                 guard !key.isEmpty else {
                     return false
                 }
-                if isForbiddenGitConfigKey(section: section, key: key) {
+                let afterKey = remaining.dropFirst(keyToken.count).drop { $0 == " " || $0 == "\t" }
+                let rawValue: String?
+                if afterKey.first == "=" {
+                    rawValue = parseConfigValue(from: afterKey.dropFirst())
+                } else {
+                    rawValue = nil
+                }
+                if isForbiddenGitConfigKey(
+                    section: section,
+                    subsection: currentSubsection,
+                    key: key,
+                    value: rawValue
+                ) {
                     return false
                 }
                 break
@@ -764,7 +788,9 @@ public actor GitRepositoryStatusService {
         return count % 2 == 1
     }
 
-    private nonisolated static func parseConfigSectionHeader(from slice: Substring) -> (sectionName: String, rest: Substring)? {
+    private nonisolated static func parseConfigSectionHeader(
+        from slice: Substring
+    ) -> (sectionName: String, subsectionName: String?, rest: Substring)? {
         guard slice.first == "[" else { return nil }
         var index = slice.index(after: slice.startIndex)
         let bodyStart = index
@@ -787,8 +813,17 @@ public actor GitRepositoryStatusService {
                 }
                 let sectionName = sectionToken.lowercased()
                 guard !sectionName.isEmpty else { return nil }
+                let afterSection = trimmedBody.dropFirst(sectionToken.count).drop { $0 == " " || $0 == "\t" }
+                let subsectionName: String?
+                if afterSection.first == "\"", afterSection.last == "\"", afterSection.count >= 2 {
+                    subsectionName = String(afterSection.dropFirst().dropLast())
+                } else if afterSection.first == "." {
+                    subsectionName = String(afterSection.dropFirst()).trimmingCharacters(in: .whitespaces)
+                } else {
+                    subsectionName = nil
+                }
                 let rest = slice[slice.index(after: index)...]
-                return (sectionName, rest)
+                return (sectionName, subsectionName, rest)
             }
             index = slice.index(after: index)
         }
@@ -796,12 +831,55 @@ public actor GitRepositoryStatusService {
         return nil
     }
 
-    private nonisolated static func isForbiddenGitConfigKey(section: String, key: String) -> Bool {
+    private nonisolated static func parseConfigValue(from slice: Substring) -> String {
+        var result = ""
+        var inQuotes = false
+        var escaped = false
+        for ch in slice {
+            if escaped {
+                result.append(ch)
+                escaped = false
+                continue
+            }
+            if ch == "\\" {
+                escaped = true
+                continue
+            }
+            if ch == "\"" {
+                inQuotes.toggle()
+                continue
+            }
+            if !inQuotes && (ch == "#" || ch == ";") {
+                break
+            }
+            result.append(ch)
+        }
+        return result.trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+
+    private nonisolated static func isForbiddenGitConfigKey(
+        section: String,
+        subsection: String?,
+        key: String,
+        value: String?
+    ) -> Bool {
         switch section {
         case "core":
-            return forbiddenCoreKeys.contains(key)
+            guard forbiddenCoreKeys.contains(key) else { return false }
+            if key == "fsmonitor" {
+                let normalized = (value ?? "").trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+                return !safeBooleanConfigValues.contains(normalized)
+            }
+            return true
         case "filter":
-            return forbiddenFilterKeys.contains(key)
+            guard forbiddenFilterKeys.contains(key) else { return false }
+            if subsection == "lfs",
+                let allowed = allowedGitLFSFilterCommands[key],
+                let value
+            {
+                return !allowed.contains(value)
+            }
+            return true
         case "diff":
             return forbiddenDiffKeys.contains(key)
         default:
