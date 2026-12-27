@@ -111,6 +111,8 @@ public struct BatchRenameExecutorHooks: Sendable {
     public var runSFTPCommands: (@Sendable (ServerConnectionConfig, [String], String?, TailscaleDialRoute?, Bool) -> Result<String, FileOpError>)?
     public var moveWebDAV: (@Sendable (ServerConnectionConfig, String, String, String?, TailscaleDialRoute?) async -> OpResult)?
     public var renameFTP: (@Sendable (ServerConnectionConfig, String, String, String?, TailscaleDialRoute?) -> OpResult)?
+    public var renameFTPBatch:
+        (@Sendable (ServerConnectionConfig, [FTPService.FTPRenamePair], String?, TailscaleDialRoute?, Bool) -> FTPService.FTPBatchRenameResult)?
     public var renameCloud: (@Sendable (CloudDriveAccount, String, String) async -> OpResult)?
     public var writeLog: (@Sendable ([String]) -> URL?)?
 
@@ -119,6 +121,8 @@ public struct BatchRenameExecutorHooks: Sendable {
         runSFTPCommands: (@Sendable (ServerConnectionConfig, [String], String?, TailscaleDialRoute?, Bool) -> Result<String, FileOpError>)? = nil,
         moveWebDAV: (@Sendable (ServerConnectionConfig, String, String, String?, TailscaleDialRoute?) async -> OpResult)? = nil,
         renameFTP: (@Sendable (ServerConnectionConfig, String, String, String?, TailscaleDialRoute?) -> OpResult)? = nil,
+        renameFTPBatch:
+            (@Sendable (ServerConnectionConfig, [FTPService.FTPRenamePair], String?, TailscaleDialRoute?, Bool) -> FTPService.FTPBatchRenameResult)? = nil,
         renameCloud: (@Sendable (CloudDriveAccount, String, String) async -> OpResult)? = nil,
         writeLog: (@Sendable ([String]) -> URL?)? = nil
     ) {
@@ -126,6 +130,7 @@ public struct BatchRenameExecutorHooks: Sendable {
         self.runSFTPCommands = runSFTPCommands
         self.moveWebDAV = moveWebDAV
         self.renameFTP = renameFTP
+        self.renameFTPBatch = renameFTPBatch
         self.renameCloud = renameCloud
         self.writeLog = writeLog
     }
@@ -157,8 +162,50 @@ private final class SFTPProcessCancellationBox: @unchecked Sendable {
     }
 }
 
+private final class FTPBatchCancellationFlag: @unchecked Sendable {
+    private let lock = NSLock()
+    private var cancelled = false
+
+    var isCancelled: Bool {
+        lock.withLock { cancelled }
+    }
+
+    func cancel() {
+        lock.withLock { cancelled = true }
+    }
+}
+
 /// 协议感知批量重命名调度器（Local / SFTP / WebDAV / FTP / Google Drive / 123 Pan）。
 public enum BatchRenameService {
+
+    /// WebDAV 并发重命名请求上限。
+    public static let webDAVRenameConcurrency = 4
+    /// Google Drive 并发重命名请求上限。
+    public static let googleDriveRenameConcurrency = 4
+    /// 123 云盘并发重命名请求上限（规避限流）。
+    public static let cloud123RenameConcurrency = 2
+
+    /// 返回指定云盘提供商的并发重命名上限。
+    public static func concurrencyLimit(for provider: CloudProviderKind) -> Int {
+        switch provider {
+        case .googleDrive:
+            return googleDriveRenameConcurrency
+        case .cloud123:
+            return cloud123RenameConcurrency
+        }
+    }
+
+    /// 判断远程批量重命名（WebDAV / FTP）是否存在目标路径与源路径重叠，决定是否需要两阶段中转。
+    public static func needsTwoPhaseRemote(plan: [BatchRenamePlanItem]) -> Bool {
+        let sourcePaths = Set(plan.map(\.sourcePath))
+        return plan.contains { sourcePaths.contains($0.targetPath) }
+    }
+
+    /// 判断云盘批量重命名是否存在目标名与原名重叠，决定是否需要两阶段中转。
+    public static func needsTwoPhaseCloud(plan: [BatchRenamePlanItem]) -> Bool {
+        let originalNames = Set(plan.map(\.originalName))
+        return plan.contains { originalNames.contains($0.targetName) }
+    }
 
     /// 判断所选条目属于单一后端还是跨后端混合选择。
     public static func classifySelection(
@@ -515,10 +562,11 @@ public enum BatchRenameService {
                         onProgress: onProgress
                     )
                 case .webdav:
-                    return await executeTwoPhaseRemote(
+                    return await executeRemote(
                         plan: plan,
                         origin: origin,
                         protocolLabel: "WebDAV",
+                        maxConcurrency: webDAVRenameConcurrency,
                         makeTargetURL: { item in
                             NetworkService.buildWebDAVURL(config: config, remotePath: item.targetPath) ?? item.entry.url
                         },
@@ -538,10 +586,23 @@ public enum BatchRenameService {
                         onProgress: onProgress
                     )
                 case .ftp:
-                    return await executeTwoPhaseRemote(
+                    if hooks.renameFTPBatch != nil || hooks.renameFTP == nil {
+                        return await executeFTPBatch(
+                            plan: plan,
+                            origin: origin,
+                            config: config,
+                            password: password,
+                            tailscaleRoute: tailscaleRoute,
+                            hooks: hooks,
+                            onProgress: onProgress
+                        )
+                    }
+                    let customRenameFTP = hooks.renameFTP
+                    return await executeRemote(
                         plan: plan,
                         origin: origin,
                         protocolLabel: "FTP",
+                        maxConcurrency: 1,
                         makeTargetURL: { item in
                             NetworkService.buildFTPURL(
                                 config: config,
@@ -550,7 +611,7 @@ public enum BatchRenameService {
                             ) ?? item.entry.url
                         },
                         moveStep: { fromPath, toPath in
-                            if let custom = hooks.renameFTP {
+                            if let custom = customRenameFTP {
                                 return await Task.detached(priority: .userInitiated) {
                                     custom(config, fromPath, toPath, password, tailscaleRoute)
                                 }.value
@@ -735,27 +796,265 @@ public enum BatchRenameService {
         }
     }
 
-    private static func executeTwoPhaseRemote(
+    private struct PhaseStepOutcome: Sendable {
+        let index: Int
+        let result: OpResult
+    }
+
+    private struct PhaseExecutionSummary<Item: Sendable>: Sendable {
+        let completed: [Item]
+        let failureError: FileOpError?
+        let failedItem: Item?
+    }
+
+    private struct StagedRenameItem: Sendable {
+        let item: BatchRenamePlanItem
+        let tempTarget: String
+    }
+
+    private static func makeRemoteTempPath(for item: BatchRenamePlanItem, batchToken: String, index: Int) -> String {
+        let parent = (item.sourcePath as NSString).deletingLastPathComponent
+        return joinedRemotePath(parent: parent.isEmpty ? "/" : parent, child: ".gotoo-rename-\(batchToken)-\(index)")
+    }
+
+    private static func executeFTPBatch(
         plan: [BatchRenamePlanItem],
         origin: BatchRenameOrigin,
-        protocolLabel: String,
-        makeTargetURL: @Sendable (BatchRenamePlanItem) -> URL,
-        moveStep: @Sendable (String, String) async -> OpResult,
+        config: ServerConnectionConfig,
+        password: String?,
+        tailscaleRoute: TailscaleDialRoute?,
         hooks: BatchRenameExecutorHooks,
         onProgress: (@Sendable (BatchRenameProgress) -> Void)?
     ) async -> Result<BatchRenameExecutionResult, FileOpError> {
-        await executeTwoPhase(
+        let needsTwoPhase = needsTwoPhaseRemote(plan: plan)
+        let totalSteps = needsTwoPhase ? plan.count * 2 : plan.count
+        let makeTargetURL: @Sendable (BatchRenamePlanItem) -> URL = { item in
+            NetworkService.buildFTPURL(
+                config: config,
+                remotePath: item.targetPath,
+                ensureTrailingSlash: item.entry.isDirectory
+            ) ?? item.entry.url
+        }
+
+        if Task.isCancelled {
+            return .failure(cancelledError())
+        }
+
+        onProgress?(BatchRenameProgress(completed: 0, total: totalSteps, currentName: plan[0].originalName))
+
+        func runChunkedBatch(
+            pairs: [FTPService.FTPRenamePair],
+            ignoreErrors: Bool,
+            onChunkCompleted: (@Sendable (Int) -> Void)? = nil
+        ) async -> FTPService.FTPBatchRenameResult {
+            let cancelFlag = FTPBatchCancellationFlag()
+            return await withTaskCancellationHandler {
+                await Task.detached(priority: ignoreErrors ? .utility : .userInitiated) {
+                    if let custom = hooks.renameFTPBatch {
+                        let result = custom(config, pairs, password, tailscaleRoute, ignoreErrors)
+                        if result.completedPairCount > 0 {
+                            onChunkCompleted?(result.completedPairCount)
+                        }
+                        return result
+                    }
+                    return NetworkService.renameFTPBatch(
+                        config: config,
+                        pairs: pairs,
+                        password: password,
+                        tailscaleRoute: tailscaleRoute,
+                        ignoreErrors: ignoreErrors,
+                        isCancelled: { cancelFlag.isCancelled },
+                        onChunkCompleted: onChunkCompleted
+                    )
+                }.value
+            } onCancel: {
+                cancelFlag.cancel()
+            }
+        }
+
+        if !needsTwoPhase {
+            let forwardPairs = plan.map { FTPService.FTPRenamePair(fromPath: $0.sourcePath, toPath: $0.targetPath) }
+            let forwardResult = await runChunkedBatch(
+                pairs: forwardPairs,
+                ignoreErrors: false,
+                onChunkCompleted: { completedCount in
+                    let clamped = min(completedCount, plan.count)
+                    let name = clamped < plan.count ? plan[clamped].originalName : (plan.last?.originalName ?? "")
+                    onProgress?(BatchRenameProgress(completed: clamped, total: totalSteps, currentName: name))
+                }
+            )
+
+            let forwardFailure: FileOpError? =
+                (forwardResult.wasCancelled || Task.isCancelled) ? cancelledError() : forwardResult.error
+            if let effectiveError = forwardFailure {
+                let rollbackSliceCount = min(plan.count, forwardResult.attemptedPairCount)
+                var rolledBackCount = 0
+                if rollbackSliceCount > 0 {
+                    let rollbackPairs = plan.prefix(rollbackSliceCount).reversed().map {
+                        FTPService.FTPRenamePair(fromPath: $0.targetPath, toPath: $0.sourcePath)
+                    }
+                    let rollbackResult = await runChunkedBatch(pairs: rollbackPairs, ignoreErrors: true)
+                    rolledBackCount = rollbackResult.error == nil ? rollbackSliceCount : min(rollbackSliceCount, rollbackResult.completedPairCount)
+                }
+                let completedCount = min(plan.count, forwardResult.completedPairCount)
+                let failedItem = completedCount < plan.count ? plan[completedCount] : plan.last
+                return finishFailure(
+                    protocolLabel: "FTP",
+                    completedItems: Array(plan.prefix(completedCount)),
+                    failedItem: failedItem,
+                    error: effectiveError,
+                    rolledBackCount: rolledBackCount,
+                    rollbackTotalCount: rollbackSliceCount,
+                    hooks: hooks
+                )
+            }
+
+            return finishSuccess(
+                items: plan,
+                origin: origin,
+                protocolLabel: "FTP",
+                totalSteps: totalSteps,
+                makeTargetURL: makeTargetURL,
+                hooks: hooks,
+                onProgress: onProgress
+            )
+        }
+
+        // Two-phase batched FTP rename (overlapping/cyclic paths)
+        let batchToken = String(UUID().uuidString.prefix(8))
+        let tempPaths = plan.enumerated().map { index, item in
+            makeRemoteTempPath(for: item, batchToken: batchToken, index: index)
+        }
+        let phase1Pairs = zip(plan, tempPaths).map { item, tempPath in
+            FTPService.FTPRenamePair(fromPath: item.sourcePath, toPath: tempPath)
+        }
+
+        let phase1Result = await runChunkedBatch(
+            pairs: phase1Pairs,
+            ignoreErrors: false,
+            onChunkCompleted: { completedCount in
+                let clamped = min(completedCount, plan.count)
+                let name = clamped < plan.count ? plan[clamped].originalName : (plan.last?.originalName ?? "")
+                onProgress?(BatchRenameProgress(completed: clamped, total: totalSteps, currentName: name))
+            }
+        )
+
+        let phase1Failure: FileOpError? =
+            (phase1Result.wasCancelled || Task.isCancelled) ? cancelledError() : phase1Result.error
+        if let effectiveError = phase1Failure {
+            let rollbackSliceCount = min(plan.count, phase1Result.attemptedPairCount)
+            var rolledBackCount = 0
+            if rollbackSliceCount > 0 {
+                let rollbackPairs = zip(plan, tempPaths).prefix(rollbackSliceCount).reversed().map { item, tempPath in
+                    FTPService.FTPRenamePair(fromPath: tempPath, toPath: item.sourcePath)
+                }
+                let rollbackResult = await runChunkedBatch(pairs: rollbackPairs, ignoreErrors: true)
+                rolledBackCount = rollbackResult.error == nil ? rollbackSliceCount : min(rollbackSliceCount, rollbackResult.completedPairCount)
+            }
+            let failedIndex = min(plan.count - 1, phase1Result.completedPairCount)
+            return finishFailure(
+                protocolLabel: "FTP",
+                completedItems: [],
+                failedItem: plan[failedIndex],
+                error: effectiveError,
+                rolledBackCount: rolledBackCount,
+                rollbackTotalCount: rollbackSliceCount,
+                hooks: hooks
+            )
+        }
+
+        // Strict barrier: Phase 2 only runs after every Phase 1 staging pair succeeds.
+        let phase2Pairs = zip(plan, tempPaths).map { item, tempPath in
+            FTPService.FTPRenamePair(fromPath: tempPath, toPath: item.targetPath)
+        }
+        let phase2Result = await runChunkedBatch(
+            pairs: phase2Pairs,
+            ignoreErrors: false,
+            onChunkCompleted: { completedCount in
+                let clamped = min(completedCount, plan.count)
+                let name = clamped < plan.count ? plan[clamped].targetName : (plan.last?.targetName ?? "")
+                onProgress?(BatchRenameProgress(completed: plan.count + clamped, total: totalSteps, currentName: name))
+            }
+        )
+
+        let phase2Failure: FileOpError? =
+            (phase2Result.wasCancelled || Task.isCancelled) ? cancelledError() : phase2Result.error
+        if let effectiveError = phase2Failure {
+            let phase2RollbackSliceCount = min(plan.count, phase2Result.attemptedPairCount)
+            let rollbackPhase2Pairs = zip(plan, tempPaths).prefix(phase2RollbackSliceCount).reversed().map { item, tempPath in
+                FTPService.FTPRenamePair(fromPath: item.targetPath, toPath: tempPath)
+            }
+            let rollbackPhase1Pairs = zip(plan, tempPaths).reversed().map { item, tempPath in
+                FTPService.FTPRenamePair(fromPath: tempPath, toPath: item.sourcePath)
+            }
+            let combinedRollbackPairs = rollbackPhase2Pairs + rollbackPhase1Pairs
+            let rollbackResult = await runChunkedBatch(pairs: combinedRollbackPairs, ignoreErrors: true)
+            let rolledBackCount: Int
+            if rollbackResult.error == nil {
+                rolledBackCount = plan.count
+            } else {
+                rolledBackCount = max(0, min(plan.count, rollbackResult.completedPairCount - rollbackPhase2Pairs.count))
+            }
+            let completedPhase2Count = min(plan.count, phase2Result.completedPairCount)
+            let failedItem = completedPhase2Count < plan.count ? plan[completedPhase2Count] : plan.last
+            return finishFailure(
+                protocolLabel: "FTP",
+                completedItems: Array(plan.prefix(completedPhase2Count)),
+                failedItem: failedItem,
+                error: effectiveError,
+                rolledBackCount: rolledBackCount,
+                rollbackTotalCount: plan.count,
+                hooks: hooks
+            )
+        }
+
+        return finishSuccess(
+            items: plan,
+            origin: origin,
+            protocolLabel: "FTP",
+            totalSteps: totalSteps,
+            makeTargetURL: makeTargetURL,
+            hooks: hooks,
+            onProgress: onProgress
+        )
+    }
+
+    private static func executeRemote(
+        plan: [BatchRenamePlanItem],
+        origin: BatchRenameOrigin,
+        protocolLabel: String,
+        maxConcurrency: Int,
+        makeTargetURL: @Sendable (BatchRenamePlanItem) -> URL,
+        moveStep: @escaping @Sendable (String, String) async -> OpResult,
+        hooks: BatchRenameExecutorHooks,
+        onProgress: (@Sendable (BatchRenameProgress) -> Void)?
+    ) async -> Result<BatchRenameExecutionResult, FileOpError> {
+        if needsTwoPhaseRemote(plan: plan) {
+            return await executeTwoPhase(
+                plan: plan,
+                origin: origin,
+                protocolLabel: protocolLabel,
+                maxConcurrency: maxConcurrency,
+                makeTempTarget: { item, batchToken, index in
+                    makeRemoteTempPath(for: item, batchToken: batchToken, index: index)
+                },
+                stageStep: { await moveStep($0.sourcePath, $1) },
+                finalizeStep: { await moveStep($1, $0.targetPath) },
+                rollbackPhase2Step: { await moveStep($0.targetPath, $1) },
+                rollbackPhase1Step: { await moveStep($1, $0.sourcePath) },
+                makeTargetURL: makeTargetURL,
+                hooks: hooks,
+                onProgress: onProgress
+            )
+        }
+
+        return await executeSinglePhase(
             plan: plan,
             origin: origin,
             protocolLabel: protocolLabel,
-            makeTempTarget: { item, batchToken, index in
-                let parent = (item.sourcePath as NSString).deletingLastPathComponent
-                return joinedRemotePath(parent: parent.isEmpty ? "/" : parent, child: ".gotoo-rename-\(batchToken)-\(index)")
-            },
-            stageStep: { await moveStep($0.sourcePath, $1) },
-            finalizeStep: { await moveStep($1, $0.targetPath) },
-            rollbackPhase2Step: { await moveStep($0.targetPath, $1) },
-            rollbackPhase1Step: { await moveStep($1, $0.sourcePath) },
+            maxConcurrency: maxConcurrency,
+            renameStep: { await moveStep($0.sourcePath, $0.targetPath) },
+            rollbackStep: { await moveStep($0.targetPath, $0.sourcePath) },
             makeTargetURL: makeTargetURL,
             hooks: hooks,
             onProgress: onProgress
@@ -770,9 +1069,9 @@ public enum BatchRenameService {
         hooks: BatchRenameExecutorHooks,
         onProgress: (@Sendable (BatchRenameProgress) -> Void)?
     ) async -> Result<BatchRenameExecutionResult, FileOpError> {
-        let originalNames = Set(plan.map(\.originalName))
-        let needsTwoPhase = plan.contains { originalNames.contains($0.targetName) }
+        let needsTwoPhase = needsTwoPhaseCloud(plan: plan)
         let providerLabel = account.provider.localizedTitle
+        let maxConcurrency = concurrencyLimit(for: account.provider)
 
         let performRename: @Sendable (String, String) async -> OpResult = { fileID, newName in
             if let custom = hooks.renameCloud {
@@ -786,6 +1085,7 @@ public enum BatchRenameService {
                 plan: plan,
                 origin: origin,
                 protocolLabel: providerLabel,
+                maxConcurrency: maxConcurrency,
                 makeTempTarget: { _, batchToken, index in ".gotoo-rename-\(batchToken)-\(index)" },
                 stageStep: { await performRename($0.sourcePath, $1) },
                 finalizeStep: { item, _ in await performRename(item.sourcePath, item.targetName) },
@@ -797,51 +1097,157 @@ public enum BatchRenameService {
             )
         }
 
-        // Direct single-phase cloud rename (no overlapping names in batch)
-        var completedItems: [BatchRenamePlanItem] = []
-        var failureError: FileOpError?
-        var failedItem: BatchRenamePlanItem?
+        return await executeSinglePhase(
+            plan: plan,
+            origin: origin,
+            protocolLabel: providerLabel,
+            maxConcurrency: maxConcurrency,
+            renameStep: { await performRename($0.sourcePath, $0.targetName) },
+            rollbackStep: { await performRename($0.sourcePath, $0.originalName) },
+            makeTargetURL: { $0.entry.url },
+            hooks: hooks,
+            onProgress: onProgress
+        )
+    }
 
-        for (index, item) in plan.enumerated() {
-            if Task.isCancelled {
-                failureError = cancelledError()
-                failedItem = item
-                break
-            }
-            onProgress?(BatchRenameProgress(completed: index, total: plan.count, currentName: item.originalName))
-            let res = await performRename(item.sourcePath, item.targetName)
-            if case .failure(let err) = res {
-                failureError = err
-                failedItem = item
-                break
-            }
-            completedItems.append(item)
+    private static func runBoundedConcurrentPhase<Item: Sendable>(
+        items: [Item],
+        maxConcurrency: Int,
+        totalSteps: Int,
+        completedOffset: Int,
+        progressName: @Sendable (Item) -> String,
+        step: @escaping @Sendable (Item) async -> OpResult,
+        onProgress: (@Sendable (BatchRenameProgress) -> Void)?
+    ) async -> PhaseExecutionSummary<Item> {
+        guard !items.isEmpty else {
+            return PhaseExecutionSummary(completed: [], failureError: nil, failedItem: nil)
         }
 
-        if let failureError {
+        if completedOffset == 0 {
+            onProgress?(BatchRenameProgress(completed: 0, total: totalSteps, currentName: progressName(items[0])))
+        }
+
+        let limit = max(1, min(maxConcurrency, items.count))
+
+        return await withTaskGroup(of: PhaseStepOutcome.self) { group in
+            var nextIndex = 0
+            var inFlight = 0
+            var succeededMask = Array(repeating: false, count: items.count)
+            var completedCount = 0
+            var failureError: FileOpError?
+            var failedIndex: Int?
+            var stopped = false
+
+            func scheduleAvailable() {
+                while !stopped && inFlight < limit && nextIndex < items.count {
+                    if Task.isCancelled {
+                        if failureError == nil {
+                            failureError = cancelledError()
+                            failedIndex = nextIndex
+                        }
+                        stopped = true
+                        break
+                    }
+                    let idx = nextIndex
+                    let item = items[idx]
+                    nextIndex += 1
+                    inFlight += 1
+                    group.addTask {
+                        let res = await step(item)
+                        return PhaseStepOutcome(index: idx, result: res)
+                    }
+                }
+            }
+
+            scheduleAvailable()
+
+            while let outcome = await group.next() {
+                inFlight -= 1
+                switch outcome.result {
+                case .success:
+                    succeededMask[outcome.index] = true
+                    completedCount += 1
+                    onProgress?(
+                        BatchRenameProgress(
+                            completed: completedOffset + completedCount,
+                            total: totalSteps,
+                            currentName: progressName(items[outcome.index])
+                        )
+                    )
+                case .failure(let err):
+                    if failureError == nil {
+                        failureError = err
+                        failedIndex = outcome.index
+                    }
+                    stopped = true
+                }
+
+                if Task.isCancelled && !stopped {
+                    if failureError == nil {
+                        failureError = cancelledError()
+                        failedIndex = nextIndex < items.count ? nextIndex : outcome.index
+                    }
+                    stopped = true
+                }
+
+                if !stopped {
+                    scheduleAvailable()
+                }
+            }
+
+            let completed: [Item] = items.enumerated().compactMap { idx, item in
+                succeededMask[idx] ? item : nil
+            }
+            let failedItem = failedIndex.map { items[$0] }
+            return PhaseExecutionSummary(completed: completed, failureError: failureError, failedItem: failedItem)
+        }
+    }
+
+    private static func executeSinglePhase(
+        plan: [BatchRenamePlanItem],
+        origin: BatchRenameOrigin,
+        protocolLabel: String,
+        maxConcurrency: Int,
+        renameStep: @escaping @Sendable (BatchRenamePlanItem) async -> OpResult,
+        rollbackStep: @escaping @Sendable (BatchRenamePlanItem) async -> OpResult,
+        makeTargetURL: @Sendable (BatchRenamePlanItem) -> URL,
+        hooks: BatchRenameExecutorHooks,
+        onProgress: (@Sendable (BatchRenameProgress) -> Void)?
+    ) async -> Result<BatchRenameExecutionResult, FileOpError> {
+        let phaseSummary = await runBoundedConcurrentPhase(
+            items: plan,
+            maxConcurrency: maxConcurrency,
+            totalSteps: plan.count,
+            completedOffset: 0,
+            progressName: { $0.originalName },
+            step: renameStep,
+            onProgress: onProgress
+        )
+
+        if let failureError = phaseSummary.failureError {
             var rolledBackCount = 0
-            for item in completedItems.reversed() {
-                if case .success = await performRename(item.sourcePath, item.originalName) {
+            for item in phaseSummary.completed.reversed() {
+                if case .success = await rollbackStep(item) {
                     rolledBackCount += 1
                 }
             }
             return finishFailure(
-                protocolLabel: providerLabel,
-                completedItems: completedItems,
-                failedItem: failedItem,
+                protocolLabel: protocolLabel,
+                completedItems: phaseSummary.completed,
+                failedItem: phaseSummary.failedItem,
                 error: failureError,
                 rolledBackCount: rolledBackCount,
-                rollbackTotalCount: completedItems.count,
+                rollbackTotalCount: phaseSummary.completed.count,
                 hooks: hooks
             )
         }
 
         return finishSuccess(
-            items: completedItems,
+            items: phaseSummary.completed,
             origin: origin,
-            protocolLabel: providerLabel,
+            protocolLabel: protocolLabel,
             totalSteps: plan.count,
-            makeTargetURL: { $0.entry.url },
+            makeTargetURL: makeTargetURL,
             hooks: hooks,
             onProgress: onProgress
         )
@@ -851,58 +1257,50 @@ public enum BatchRenameService {
         plan: [BatchRenamePlanItem],
         origin: BatchRenameOrigin,
         protocolLabel: String,
+        maxConcurrency: Int,
         makeTempTarget: @Sendable (BatchRenamePlanItem, String, Int) -> String,
-        stageStep: @Sendable (BatchRenamePlanItem, String) async -> OpResult,
-        finalizeStep: @Sendable (BatchRenamePlanItem, String) async -> OpResult,
-        rollbackPhase2Step: @Sendable (BatchRenamePlanItem, String) async -> OpResult,
-        rollbackPhase1Step: @Sendable (BatchRenamePlanItem, String) async -> OpResult,
+        stageStep: @escaping @Sendable (BatchRenamePlanItem, String) async -> OpResult,
+        finalizeStep: @escaping @Sendable (BatchRenamePlanItem, String) async -> OpResult,
+        rollbackPhase2Step: @escaping @Sendable (BatchRenamePlanItem, String) async -> OpResult,
+        rollbackPhase1Step: @escaping @Sendable (BatchRenamePlanItem, String) async -> OpResult,
         makeTargetURL: @Sendable (BatchRenamePlanItem) -> URL,
         hooks: BatchRenameExecutorHooks,
         onProgress: (@Sendable (BatchRenameProgress) -> Void)?
     ) async -> Result<BatchRenameExecutionResult, FileOpError> {
         let batchToken = String(UUID().uuidString.prefix(8))
         let totalSteps = plan.count * 2
-        var completedStepCount = 0
-        var staged: [(item: BatchRenamePlanItem, tempTarget: String)] = []
-        var completedPhase2: [(item: BatchRenamePlanItem, tempTarget: String)] = []
-        var failureError: FileOpError?
-        var failedItem: BatchRenamePlanItem?
-
-        for (index, item) in plan.enumerated() {
-            if Task.isCancelled {
-                failureError = cancelledError()
-                failedItem = item
-                break
-            }
-            let tempTarget = makeTempTarget(item, batchToken, index)
-            onProgress?(BatchRenameProgress(completed: completedStepCount, total: totalSteps, currentName: item.originalName))
-            let res = await stageStep(item, tempTarget)
-            if case .failure(let err) = res {
-                failureError = err
-                failedItem = item
-                break
-            }
-            staged.append((item, tempTarget))
-            completedStepCount += 1
+        let stagedPlan: [StagedRenameItem] = plan.enumerated().map { index, item in
+            StagedRenameItem(item: item, tempTarget: makeTempTarget(item, batchToken, index))
         }
 
+        let phase1Summary = await runBoundedConcurrentPhase(
+            items: stagedPlan,
+            maxConcurrency: maxConcurrency,
+            totalSteps: totalSteps,
+            completedOffset: 0,
+            progressName: { $0.item.originalName },
+            step: { entry in await stageStep(entry.item, entry.tempTarget) },
+            onProgress: onProgress
+        )
+
+        var failureError = phase1Summary.failureError
+        var failedItem = phase1Summary.failedItem?.item
+        var completedPhase2: [StagedRenameItem] = []
+
+        // Strict barrier: Phase 2 begins only after every Phase 1 staging step succeeds.
         if failureError == nil {
-            for entry in staged {
-                if Task.isCancelled {
-                    failureError = cancelledError()
-                    failedItem = entry.item
-                    break
-                }
-                onProgress?(BatchRenameProgress(completed: completedStepCount, total: totalSteps, currentName: entry.item.targetName))
-                let res = await finalizeStep(entry.item, entry.tempTarget)
-                if case .failure(let err) = res {
-                    failureError = err
-                    failedItem = entry.item
-                    break
-                }
-                completedPhase2.append(entry)
-                completedStepCount += 1
-            }
+            let phase2Summary = await runBoundedConcurrentPhase(
+                items: phase1Summary.completed,
+                maxConcurrency: maxConcurrency,
+                totalSteps: totalSteps,
+                completedOffset: plan.count,
+                progressName: { $0.item.targetName },
+                step: { entry in await finalizeStep(entry.item, entry.tempTarget) },
+                onProgress: onProgress
+            )
+            completedPhase2 = phase2Summary.completed
+            failureError = phase2Summary.failureError
+            failedItem = phase2Summary.failedItem?.item
         }
 
         if let failureError {
@@ -910,7 +1308,7 @@ public enum BatchRenameService {
             for entry in completedPhase2.reversed() {
                 _ = await rollbackPhase2Step(entry.item, entry.tempTarget)
             }
-            for entry in staged.reversed() {
+            for entry in phase1Summary.completed.reversed() {
                 if case .success = await rollbackPhase1Step(entry.item, entry.tempTarget) {
                     rolledBackCount += 1
                 }
@@ -921,7 +1319,7 @@ public enum BatchRenameService {
                 failedItem: failedItem,
                 error: failureError,
                 rolledBackCount: rolledBackCount,
-                rollbackTotalCount: staged.count,
+                rollbackTotalCount: phase1Summary.completed.count,
                 hooks: hooks
             )
         }

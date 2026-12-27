@@ -2544,6 +2544,28 @@ public enum NetworkService {
         )
     }
 
+    public static func renameFTPBatch(
+        config: ServerConnectionConfig,
+        pairs: [FTPService.FTPRenamePair],
+        password: String? = nil,
+        tailscaleRoute: TailscaleDialRoute? = nil,
+        ignoreErrors: Bool = false,
+        chunkSize: Int = FTPService.defaultQuoteChunkSize,
+        isCancelled: @Sendable () -> Bool = { false },
+        onChunkCompleted: (@Sendable (Int) -> Void)? = nil
+    ) -> FTPService.FTPBatchRenameResult {
+        FTPService.renameFTPBatch(
+            config: config,
+            pairs: pairs,
+            password: password,
+            tailscaleRoute: tailscaleRoute,
+            ignoreErrors: ignoreErrors,
+            chunkSize: chunkSize,
+            isCancelled: isCancelled,
+            onChunkCompleted: onChunkCompleted
+        )
+    }
+
     public static func uploadFTPBatch(
         items: [FTPService.FTPUploadItem],
         config: ServerConnectionConfig,
