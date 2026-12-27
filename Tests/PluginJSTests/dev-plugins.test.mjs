@@ -89,3 +89,11 @@ for (const spec of PLUGINS) {
     assert.equal(api.getLocale(), "en");
   });
 }
+
+test("dev-packages ui/app.js guards overlapping refreshes and disables #refresh-btn until completion", () => {
+  const js = fs.readFileSync(path.join(BUILTIN_DIR, "dev-packages/ui/app.js"), "utf8");
+
+  assert.match(js, /async function refreshPackages\(\)\s*\{\s*if\s*\(\s*state\.loading\s*\)\s*\{\s*return;\s*\}/);
+  assert.match(js, /els\.refreshBtn\.disabled\s*=\s*true;/);
+  assert.match(js, /finally\s*\{[\s\S]*?state\.loading\s*=\s*false;[\s\S]*?els\.refreshBtn\.disabled\s*=\s*false;/);
+});

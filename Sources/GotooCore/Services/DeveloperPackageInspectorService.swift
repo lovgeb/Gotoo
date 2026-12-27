@@ -186,6 +186,12 @@ public struct PackageInspectionReport: Codable, Equatable, Sendable {
 public enum DeveloperPackageInspectorService {
     public nonisolated static let defaultCommandTimeoutSeconds: TimeInterval = 8.0
     public nonisolated static let maxStdoutBytes = 8 * 1024 * 1024
+    internal nonisolated static let maxConcurrentGoProbes = 8
+
+    internal struct GoBinaryEntry: Sendable {
+        let url: URL
+        let sizeBytes: Int64?
+    }
 
     private struct ManagerScanOutput: Sendable {
         let summary: PackageManagerSummary
@@ -282,7 +288,7 @@ public enum DeveloperPackageInspectorService {
         timeoutSeconds: TimeInterval
     ) async -> ManagerScanOutput {
         let cacheURL = homeDirectory.appendingPathComponent("Library/Caches/Homebrew", isDirectory: true)
-        guard let brewURL = resolveExecutable(named: "brew", homeDirectory: homeDirectory, environment: environment) else {
+        guard let brewURL = await resolveExecutable(named: "brew", homeDirectory: homeDirectory, environment: environment) else {
             return unavailableOutput(for: .homebrew, cacheURL: cacheURL)
         }
         let result = await AsyncProcessRunner.run(
@@ -294,12 +300,12 @@ public enum DeveloperPackageInspectorService {
             timeoutSeconds: timeoutSeconds
         )
         guard result.launchError == nil, !result.timedOut, !result.cancelled, result.terminationStatus == 0 else {
-            return availableEmptyOutput(for: .homebrew, cacheURL: cacheURL)
+            return await availableEmptyOutput(for: .homebrew, cacheURL: cacheURL)
         }
         let cellarPath = brewURL.deletingLastPathComponent().deletingLastPathComponent().appendingPathComponent("Cellar").path
         var items = parseHomebrewJSON(result.stdout, cellarBasePath: cellarPath)
-        items = enrichInstallSizes(items)
-        return buildOutput(for: .homebrew, items: items, cacheURL: cacheURL)
+        items = await enrichInstallSizes(items)
+        return await buildOutput(for: .homebrew, items: items, cacheURL: cacheURL)
     }
 
     private nonisolated static func inspectNPM(
@@ -308,7 +314,7 @@ public enum DeveloperPackageInspectorService {
         timeoutSeconds: TimeInterval
     ) async -> ManagerScanOutput {
         let cacheURL = homeDirectory.appendingPathComponent(".npm", isDirectory: true)
-        guard let npmURL = resolveExecutable(named: "npm", homeDirectory: homeDirectory, environment: environment) else {
+        guard let npmURL = await resolveExecutable(named: "npm", homeDirectory: homeDirectory, environment: environment) else {
             return unavailableOutput(for: .npm, cacheURL: cacheURL)
         }
         let rootResult = await AsyncProcessRunner.run(
@@ -332,11 +338,11 @@ public enum DeveloperPackageInspectorService {
             timeoutSeconds: timeoutSeconds
         )
         guard result.launchError == nil, !result.timedOut, !result.cancelled, !result.stdout.isEmpty else {
-            return availableEmptyOutput(for: .npm, cacheURL: cacheURL)
+            return await availableEmptyOutput(for: .npm, cacheURL: cacheURL)
         }
         var items = parseNPMJSON(result.stdout, globalRootPath: globalRoot?.isEmpty == true ? nil : globalRoot)
-        items = enrichInstallSizes(items)
-        return buildOutput(for: .npm, items: items, cacheURL: cacheURL)
+        items = await enrichInstallSizes(items)
+        return await buildOutput(for: .npm, items: items, cacheURL: cacheURL)
     }
 
     private nonisolated static func inspectPip(
@@ -345,9 +351,12 @@ public enum DeveloperPackageInspectorService {
         timeoutSeconds: TimeInterval
     ) async -> ManagerScanOutput {
         let cacheURL = homeDirectory.appendingPathComponent("Library/Caches/pip", isDirectory: true)
-        let pipURL =
-            resolveExecutable(named: "pip3", homeDirectory: homeDirectory, environment: environment)
-            ?? resolveExecutable(named: "pip", homeDirectory: homeDirectory, environment: environment)
+        let pipURL: URL?
+        if let pip3URL = await resolveExecutable(named: "pip3", homeDirectory: homeDirectory, environment: environment) {
+            pipURL = pip3URL
+        } else {
+            pipURL = await resolveExecutable(named: "pip", homeDirectory: homeDirectory, environment: environment)
+        }
         guard let executableURL = pipURL else {
             return unavailableOutput(for: .pip, cacheURL: cacheURL)
         }
@@ -360,10 +369,10 @@ public enum DeveloperPackageInspectorService {
             timeoutSeconds: timeoutSeconds
         )
         guard result.launchError == nil, !result.timedOut, !result.cancelled, result.terminationStatus == 0 else {
-            return availableEmptyOutput(for: .pip, cacheURL: cacheURL)
+            return await availableEmptyOutput(for: .pip, cacheURL: cacheURL)
         }
         let items = parsePipJSON(result.stdout)
-        return buildOutput(for: .pip, items: items, cacheURL: cacheURL)
+        return await buildOutput(for: .pip, items: items, cacheURL: cacheURL)
     }
 
     private nonisolated static func inspectPipx(
@@ -372,7 +381,7 @@ public enum DeveloperPackageInspectorService {
         timeoutSeconds: TimeInterval
     ) async -> ManagerScanOutput {
         let cacheURL = homeDirectory.appendingPathComponent(".local/pipx", isDirectory: true)
-        guard let pipxURL = resolveExecutable(named: "pipx", homeDirectory: homeDirectory, environment: environment) else {
+        guard let pipxURL = await resolveExecutable(named: "pipx", homeDirectory: homeDirectory, environment: environment) else {
             return unavailableOutput(for: .pipx, cacheURL: cacheURL)
         }
         let result = await AsyncProcessRunner.run(
@@ -384,11 +393,11 @@ public enum DeveloperPackageInspectorService {
             timeoutSeconds: timeoutSeconds
         )
         guard result.launchError == nil, !result.timedOut, !result.cancelled, result.terminationStatus == 0 else {
-            return availableEmptyOutput(for: .pipx, cacheURL: cacheURL)
+            return await availableEmptyOutput(for: .pipx, cacheURL: cacheURL)
         }
         var items = parsePipxJSON(result.stdout)
-        items = enrichInstallSizes(items)
-        return buildOutput(for: .pipx, items: items, cacheURL: cacheURL)
+        items = await enrichInstallSizes(items)
+        return await buildOutput(for: .pipx, items: items, cacheURL: cacheURL)
     }
 
     private nonisolated static func inspectCargo(
@@ -397,7 +406,7 @@ public enum DeveloperPackageInspectorService {
         timeoutSeconds: TimeInterval
     ) async -> ManagerScanOutput {
         let cacheURL = homeDirectory.appendingPathComponent(".cargo/registry/cache", isDirectory: true)
-        guard let cargoURL = resolveExecutable(named: "cargo", homeDirectory: homeDirectory, environment: environment) else {
+        guard let cargoURL = await resolveExecutable(named: "cargo", homeDirectory: homeDirectory, environment: environment) else {
             return unavailableOutput(for: .cargo, cacheURL: cacheURL)
         }
         let result = await AsyncProcessRunner.run(
@@ -409,13 +418,13 @@ public enum DeveloperPackageInspectorService {
             timeoutSeconds: timeoutSeconds
         )
         guard result.launchError == nil, !result.timedOut, !result.cancelled, result.terminationStatus == 0 else {
-            return availableEmptyOutput(for: .cargo, cacheURL: cacheURL)
+            return await availableEmptyOutput(for: .cargo, cacheURL: cacheURL)
         }
         let text = String(data: result.stdout, encoding: .utf8) ?? ""
         let cargoBinPath = homeDirectory.appendingPathComponent(".cargo/bin", isDirectory: true).path
         var items = parseCargoInstallList(text, cargoBinDirectory: cargoBinPath)
-        items = enrichInstallSizes(items)
-        return buildOutput(for: .cargo, items: items, cacheURL: cacheURL)
+        items = await enrichInstallSizes(items)
+        return await buildOutput(for: .cargo, items: items, cacheURL: cacheURL)
     }
 
     private nonisolated static func inspectRubyGems(
@@ -424,7 +433,7 @@ public enum DeveloperPackageInspectorService {
         timeoutSeconds: TimeInterval
     ) async -> ManagerScanOutput {
         let cacheURL = homeDirectory.appendingPathComponent(".gem", isDirectory: true)
-        guard let gemURL = resolveExecutable(named: "gem", homeDirectory: homeDirectory, environment: environment) else {
+        guard let gemURL = await resolveExecutable(named: "gem", homeDirectory: homeDirectory, environment: environment) else {
             return unavailableOutput(for: .rubygems, cacheURL: cacheURL)
         }
         let result = await AsyncProcessRunner.run(
@@ -436,11 +445,11 @@ public enum DeveloperPackageInspectorService {
             timeoutSeconds: timeoutSeconds
         )
         guard result.launchError == nil, !result.timedOut, !result.cancelled, result.terminationStatus == 0 else {
-            return availableEmptyOutput(for: .rubygems, cacheURL: cacheURL)
+            return await availableEmptyOutput(for: .rubygems, cacheURL: cacheURL)
         }
         let text = String(data: result.stdout, encoding: .utf8) ?? ""
         let items = parseRubyGemsList(text)
-        return buildOutput(for: .rubygems, items: items, cacheURL: cacheURL)
+        return await buildOutput(for: .rubygems, items: items, cacheURL: cacheURL)
     }
 
     private nonisolated static func inspectGo(
@@ -449,7 +458,7 @@ public enum DeveloperPackageInspectorService {
         timeoutSeconds: TimeInterval
     ) async -> ManagerScanOutput {
         let defaultCacheURL = homeDirectory.appendingPathComponent("go/pkg/mod/cache", isDirectory: true)
-        guard let goURL = resolveExecutable(named: "go", homeDirectory: homeDirectory, environment: environment) else {
+        guard let goURL = await resolveExecutable(named: "go", homeDirectory: homeDirectory, environment: environment) else {
             return unavailableOutput(for: .go, cacheURL: defaultCacheURL)
         }
 
@@ -474,41 +483,102 @@ public enum DeveloperPackageInspectorService {
         let cacheURL = URL(fileURLWithPath: modCachePath, isDirectory: true)
 
         let goBinURL = URL(fileURLWithPath: goPath, isDirectory: true).appendingPathComponent("bin", isDirectory: true)
-        let fm = FileManager()
-        guard
-            let binEntries = try? fm.contentsOfDirectory(
-                at: goBinURL,
-                includingPropertiesForKeys: [.isRegularFileKey, .fileSizeKey],
-                options: [.skipsHiddenFiles]
-            )
-        else {
-            return availableEmptyOutput(for: .go, cacheURL: cacheURL)
+        let discoveredBins: [GoBinaryEntry]? = await BlockingIOExecutor.run(qos: .userInitiated) {
+            let fm = FileManager()
+            guard
+                let binEntries = try? fm.contentsOfDirectory(
+                    at: goBinURL,
+                    includingPropertiesForKeys: [.isRegularFileKey, .fileSizeKey],
+                    options: [.skipsHiddenFiles]
+                )
+            else {
+                return nil
+            }
+            let sortedBins = binEntries.sorted { $0.lastPathComponent < $1.lastPathComponent }.prefix(64)
+            var entries: [GoBinaryEntry] = []
+            entries.reserveCapacity(sortedBins.count)
+            for binURL in sortedBins {
+                let values = try? binURL.resourceValues(forKeys: [.isRegularFileKey, .fileSizeKey])
+                guard values?.isRegularFile == true else { continue }
+                entries.append(
+                    GoBinaryEntry(
+                        url: binURL,
+                        sizeBytes: values?.fileSize.map { Int64($0) }
+                    )
+                )
+            }
+            return entries
+        }
+        guard let binaryEntries = discoveredBins else {
+            return await availableEmptyOutput(for: .go, cacheURL: cacheURL)
         }
 
-        var items: [DeveloperPackageItem] = []
-        let sortedBins = binEntries.sorted { $0.lastPathComponent < $1.lastPathComponent }.prefix(64)
-        for binURL in sortedBins {
-            let values = try? binURL.resourceValues(forKeys: [.isRegularFileKey, .fileSizeKey])
-            guard values?.isRegularFile == true else { continue }
-            let sizeBytes = values?.fileSize.map { Int64($0) }
+        let probeTimeout = min(timeoutSeconds, 2.0)
+        let items = await probeGoBinaries(
+            binaryEntries,
+            maxConcurrency: maxConcurrentGoProbes
+        ) { binURL in
             let versionResult = await AsyncProcessRunner.run(
                 executableURL: goURL,
                 arguments: ["version", "-m", binURL.path],
                 environment: environment,
                 useNullStdin: true,
                 maxStdoutBytes: 131_072,
-                timeoutSeconds: min(timeoutSeconds, 2.0)
+                timeoutSeconds: probeTimeout
             )
-            let versionText = String(data: versionResult.stdout, encoding: .utf8) ?? ""
-            let parsed = parseGoVersionMetadata(
-                versionText,
-                binaryName: binURL.lastPathComponent,
-                binaryPath: binURL.path,
-                sizeBytes: sizeBytes
-            )
-            items.append(parsed)
+            return String(data: versionResult.stdout, encoding: .utf8) ?? ""
         }
-        return buildOutput(for: .go, items: items, cacheURL: cacheURL)
+        return await buildOutput(for: .go, items: items, cacheURL: cacheURL)
+    }
+
+    internal nonisolated static func probeGoBinaries(
+        _ binaries: [GoBinaryEntry],
+        maxConcurrency: Int = maxConcurrentGoProbes,
+        runVersionMetadata: @escaping @Sendable (URL) async -> String
+    ) async -> [DeveloperPackageItem] {
+        guard !binaries.isEmpty else { return [] }
+        let concurrencyLimit = max(1, min(maxConcurrency, binaries.count))
+        var resultsByIndex = [DeveloperPackageItem?](repeating: nil, count: binaries.count)
+
+        await withTaskGroup(of: (Int, DeveloperPackageItem).self) { group in
+            var nextIndex = 0
+            for _ in 0..<concurrencyLimit {
+                let index = nextIndex
+                let entry = binaries[index]
+                nextIndex += 1
+                group.addTask {
+                    let versionText = await runVersionMetadata(entry.url)
+                    let parsed = parseGoVersionMetadata(
+                        versionText,
+                        binaryName: entry.url.lastPathComponent,
+                        binaryPath: entry.url.path,
+                        sizeBytes: entry.sizeBytes
+                    )
+                    return (index, parsed)
+                }
+            }
+
+            for await (index, item) in group {
+                resultsByIndex[index] = item
+                if nextIndex < binaries.count {
+                    let indexToRun = nextIndex
+                    let entry = binaries[indexToRun]
+                    nextIndex += 1
+                    group.addTask {
+                        let versionText = await runVersionMetadata(entry.url)
+                        let parsed = parseGoVersionMetadata(
+                            versionText,
+                            binaryName: entry.url.lastPathComponent,
+                            binaryPath: entry.url.path,
+                            sizeBytes: entry.sizeBytes
+                        )
+                        return (indexToRun, parsed)
+                    }
+                }
+            }
+        }
+
+        return resultsByIndex.compactMap { $0 }
     }
 
     // MARK: - Deterministic Parsers (Public for Unit Tests)
@@ -845,8 +915,10 @@ public enum DeveloperPackageInspectorService {
         )
     }
 
-    private nonisolated static func availableEmptyOutput(for manager: PackageManagerKind, cacheURL: URL) -> ManagerScanOutput {
-        let cacheSize = estimateSizeBytes(at: cacheURL, maxEntries: 5000)
+    private nonisolated static func availableEmptyOutput(for manager: PackageManagerKind, cacheURL: URL) async -> ManagerScanOutput {
+        let cacheSize = await BlockingIOExecutor.run(qos: .userInitiated) {
+            Self.estimateSizeBytes(at: cacheURL, maxEntries: 5000)
+        }
         return ManagerScanOutput(
             summary: PackageManagerSummary(
                 manager: manager,
@@ -864,11 +936,13 @@ public enum DeveloperPackageInspectorService {
         for manager: PackageManagerKind,
         items: [DeveloperPackageItem],
         cacheURL: URL
-    ) -> ManagerScanOutput {
+    ) async -> ManagerScanOutput {
         let totalSize = items.reduce(into: Int64(0)) { partial, item in
             partial += item.sizeBytes ?? 0
         }
-        let cacheSize = estimateSizeBytes(at: cacheURL, maxEntries: 5000)
+        let cacheSize = await BlockingIOExecutor.run(qos: .userInitiated) {
+            Self.estimateSizeBytes(at: cacheURL, maxEntries: 5000)
+        }
         return ManagerScanOutput(
             summary: PackageManagerSummary(
                 manager: manager,
@@ -882,23 +956,26 @@ public enum DeveloperPackageInspectorService {
         )
     }
 
-    private nonisolated static func enrichInstallSizes(_ items: [DeveloperPackageItem]) -> [DeveloperPackageItem] {
-        items.map { item in
-            guard item.sizeBytes == nil, let path = item.installPath, !path.isEmpty else {
-                return item
+    internal nonisolated static func enrichInstallSizes(_ items: [DeveloperPackageItem]) async -> [DeveloperPackageItem] {
+        guard !items.isEmpty else { return items }
+        return await BlockingIOExecutor.run(qos: .userInitiated) {
+            items.map { item in
+                guard item.sizeBytes == nil, let path = item.installPath, !path.isEmpty else {
+                    return item
+                }
+                let size = Self.estimateSizeBytes(at: URL(fileURLWithPath: path), maxEntries: 1500)
+                return DeveloperPackageItem(
+                    id: item.id,
+                    name: item.name,
+                    manager: item.manager,
+                    version: item.version,
+                    sizeBytes: size,
+                    installPath: item.installPath,
+                    installReason: item.installReason,
+                    uninstallCommand: item.uninstallCommand,
+                    description: item.description
+                )
             }
-            let size = estimateSizeBytes(at: URL(fileURLWithPath: path), maxEntries: 1500)
-            return DeveloperPackageItem(
-                id: item.id,
-                name: item.name,
-                manager: item.manager,
-                version: item.version,
-                sizeBytes: size,
-                installPath: item.installPath,
-                installReason: item.installReason,
-                uninstallCommand: item.uninstallCommand,
-                description: item.description
-            )
         }
     }
 
@@ -969,20 +1046,22 @@ public enum DeveloperPackageInspectorService {
         named name: String,
         homeDirectory: URL,
         environment: [String: String]
-    ) -> URL? {
-        let fm = FileManager()
-        let pathDirs = (environment["PATH"] ?? "").split(separator: ":").map(String.init)
-        for dir in pathDirs {
-            let candidate = URL(fileURLWithPath: dir, isDirectory: true).appendingPathComponent(name, isDirectory: false)
-            if fm.isExecutableFile(atPath: candidate.path) {
-                return candidate
+    ) async -> URL? {
+        await BlockingIOExecutor.run(qos: .userInitiated) {
+            let fm = FileManager()
+            let pathDirs = (environment["PATH"] ?? "").split(separator: ":").map(String.init)
+            for dir in pathDirs {
+                let candidate = URL(fileURLWithPath: dir, isDirectory: true).appendingPathComponent(name, isDirectory: false)
+                if fm.isExecutableFile(atPath: candidate.path) {
+                    return candidate
+                }
             }
+            let fallback = homeDirectory.appendingPathComponent(".local/bin/\(name)")
+            if fm.isExecutableFile(atPath: fallback.path) {
+                return fallback
+            }
+            return nil
         }
-        let fallback = homeDirectory.appendingPathComponent(".local/bin/\(name)")
-        if fm.isExecutableFile(atPath: fallback.path) {
-            return fallback
-        }
-        return nil
     }
 
     public nonisolated static func shellQuote(_ value: String) -> String {

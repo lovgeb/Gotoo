@@ -368,8 +368,14 @@
   }
 
   async function refreshPackages() {
+    if (state.loading) {
+      return;
+    }
     state.loading = true;
     state.error = null;
+    if (els.refreshBtn) {
+      els.refreshBtn.disabled = true;
+    }
     renderAll();
 
     const bridge = getBridge();
@@ -383,6 +389,9 @@
         totalSizeBytes: 0,
         totalCacheBytes: 0
       };
+      if (els.refreshBtn) {
+        els.refreshBtn.disabled = false;
+      }
       renderAll();
       return;
     }
@@ -390,11 +399,13 @@
     try {
       const report = await bridge.packages.inspect({});
       state.report = report || null;
-      state.loading = false;
-      renderAll();
     } catch (err) {
-      state.loading = false;
       state.error = err && err.message ? err.message : String(err);
+    } finally {
+      state.loading = false;
+      if (els.refreshBtn) {
+        els.refreshBtn.disabled = false;
+      }
       renderAll();
     }
   }
