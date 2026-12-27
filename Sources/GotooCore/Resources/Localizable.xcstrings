@@ -19207,6 +19207,57 @@
         }
       }
     },
+    "hub.action.locate": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Locate…"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "定位…"
+          }
+        }
+      }
+    },
+    "hub.action.locate.tooltip": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Locate moved or renamed file on disk"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "在磁盘上重新定位移动或重命名的文件"
+          }
+        }
+      }
+    },
+    "hub.action.locatePrompt": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Locate"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "定位"
+          }
+        }
+      }
+    },
     "hub.action.pasteLink": {
       "extractionState": "manual",
       "localizations": {
@@ -19237,6 +19288,108 @@
           "stringUnit": {
             "state": "translated",
             "value": "从剪贴板粘贴链接或项目 (⌘V)"
+          }
+        }
+      }
+    },
+    "hub.activity.empty": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "No recently modified files found."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "未发现最近修改的文件。"
+          }
+        }
+      }
+    },
+    "hub.activity.noLocalFolders": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Pin a local folder to track recent changes."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "固定本地文件夹即可追踪最近更改。"
+          }
+        }
+      }
+    },
+    "hub.activity.title": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Changed Lately"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "最近更改"
+          }
+        }
+      }
+    },
+    "hub.activity.toggleTooltip": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Show recently changed files across hub folders"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "显示项目文件夹中最近更改的文件"
+          }
+        }
+      }
+    },
+    "hub.badge.driveDisconnectedFormat": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%@ isn't connected"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%@ 未连接"
+          }
+        }
+      }
+    },
+    "hub.badge.missingMoved": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Can't find it"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "找不到文件"
           }
         }
       }
@@ -19479,6 +19632,40 @@
         }
       }
     },
+    "hub.item.pin.tooltip": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Pin to top bar (⌃⌥1–⌃⌥6)"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "置顶到顶部快捷栏 (⌃⌥1–⌃⌥6)"
+          }
+        }
+      }
+    },
+    "hub.item.pinnedSlot.tooltipFormat": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Pinned to slot %d (⌃⌥%d) — Click to unpin"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "已置顶到槽位 %d (⌃⌥%d) — 点击取消置顶"
+          }
+        }
+      }
+    },
     "hub.item.remove.tooltip": {
       "extractionState": "manual",
       "localizations": {
@@ -19560,6 +19747,108 @@
           "stringUnit": {
             "state": "translated",
             "value": "项目主页"
+          }
+        }
+      }
+    },
+    "hub.locate.messageFormat": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Locate “%@” on disk to update its project hub link."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "请在磁盘上定位“%@”以更新项目集线器链接。"
+          }
+        }
+      }
+    },
+    "hub.pinned.moveToSlot": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Move to Pinned Slot"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "移至置顶槽位"
+          }
+        }
+      }
+    },
+    "hub.pinned.pinToSlot": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Pin to Top Bar"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "置顶到顶部快捷栏"
+          }
+        }
+      }
+    },
+    "hub.pinned.sectionTitle": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Pinned"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "置顶"
+          }
+        }
+      }
+    },
+    "hub.pinned.slotFormat": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Slot %d (⌃⌥%d)"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "槽位 %d (⌃⌥%d)"
+          }
+        }
+      }
+    },
+    "hub.pinned.unpin": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Unpin from Top Bar"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "从顶部快捷栏取消置顶"
           }
         }
       }
@@ -19666,6 +19955,23 @@
         }
       }
     },
+    "hub.status.archivedFormat": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Archived project hub: %@"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "已归档项目集线器：%@"
+          }
+        }
+      }
+    },
     "hub.status.created": {
       "extractionState": "manual",
       "localizations": {
@@ -19717,6 +20023,23 @@
         }
       }
     },
+    "hub.status.pinSlotsFull": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "All 6 pinned slots are in use. Unpin an item first."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "6 个置顶槽位已满，请先取消置顶一项。"
+          }
+        }
+      }
+    },
     "hub.status.pinnedCount": {
       "extractionState": "manual",
       "localizations": {
@@ -19747,6 +20070,57 @@
           "stringUnit": {
             "state": "translated",
             "value": "已固定 %lld 个项目到项目主页"
+          }
+        }
+      }
+    },
+    "hub.status.relinkedFormat": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Relinked: %@"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "已重新链接：%@"
+          }
+        }
+      }
+    },
+    "hub.status.restoredFormat": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Restored project hub: %@"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "已恢复项目集线器：%@"
+          }
+        }
+      }
+    },
+    "hub.volume.externalFallback": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "External Drive"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "外接磁盘"
           }
         }
       }
@@ -48362,6 +48736,23 @@
         }
       }
     },
+    "sidebar.menu.archiveProjectHub": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Archive Project Hub"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "归档项目集线器"
+          }
+        }
+      }
+    },
     "sidebar.menu.browseSFTP": {
       "localizations": {
         "en": {
@@ -48957,6 +49348,23 @@
         }
       }
     },
+    "sidebar.menu.restoreProjectHub": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Restore Project Hub"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "恢复项目集线器"
+          }
+        }
+      }
+    },
     "sidebar.menu.resumeSyncletSchedule": {
       "localizations": {
         "en": {
@@ -49355,6 +49763,23 @@
           "stringUnit": {
             "state": "translated",
             "value": "搜索文件"
+          }
+        }
+      }
+    },
+    "sidebar.section.archivedHubs": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Archived Hubs"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "已归档项目"
           }
         }
       }

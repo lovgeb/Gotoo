@@ -1784,7 +1784,26 @@ public enum ProjectHubCategoryFilter: String, CaseIterable, Hashable, Sendable {
     }
 }
 
+public enum ProjectHubItemAvailability: Equatable, Hashable, Sendable {
+    case available
+    case driveDisconnected(volumeName: String)
+    case missingMoved
+}
+
+public struct ProjectHubMountedVolumeSnapshot: Equatable, Hashable, Sendable {
+    public let uuid: String?
+    public let name: String
+    public let path: String
+
+    public init(uuid: String?, name: String, path: String) {
+        self.uuid = uuid
+        self.name = name
+        self.path = path
+    }
+}
+
 public struct ProjectHubItem: Codable, Identifiable, Hashable, Sendable {
+    public static let maxPinnedSlots = 6
     public static let imageExtensions: Set<String> = [
         "png", "jpg", "jpeg", "gif", "webp", "heic", "heif", "tiff", "tif", "bmp", "svg", "ico", "psd", "raw", "dng",
     ]
@@ -1803,6 +1822,10 @@ public struct ProjectHubItem: Codable, Identifiable, Hashable, Sendable {
     public var linkMetadata: WebLinkMetadata?
     public var addedAt: Date
     public var note: String?
+    public var volumeUUID: String?
+    public var volumeName: String?
+    public var pinnedSlot: Int?
+    public var bookmarkData: Data?
 
     public init(
         id: UUID = UUID(),
@@ -1814,7 +1837,11 @@ public struct ProjectHubItem: Codable, Identifiable, Hashable, Sendable {
         tags: [String] = [],
         linkMetadata: WebLinkMetadata? = nil,
         addedAt: Date = Date(),
-        note: String? = nil
+        note: String? = nil,
+        volumeUUID: String? = nil,
+        volumeName: String? = nil,
+        pinnedSlot: Int? = nil,
+        bookmarkData: Data? = nil
     ) {
         self.id = id
         self.kind = kind
@@ -1826,10 +1853,15 @@ public struct ProjectHubItem: Codable, Identifiable, Hashable, Sendable {
         self.linkMetadata = linkMetadata
         self.addedAt = addedAt
         self.note = note
+        self.volumeUUID = volumeUUID
+        self.volumeName = volumeName
+        self.pinnedSlot = Self.sanitizedPinnedSlot(pinnedSlot)
+        self.bookmarkData = bookmarkData
     }
 
     private enum CodingKeys: String, CodingKey {
         case id, kind, title, target, isDirectory, isStarred, tags, linkMetadata, addedAt, note
+        case volumeUUID, volumeName, pinnedSlot, bookmarkData
     }
 
     public init(from decoder: Decoder) throws {
@@ -1844,6 +1876,15 @@ public struct ProjectHubItem: Codable, Identifiable, Hashable, Sendable {
         linkMetadata = try c.decodeIfPresent(WebLinkMetadata.self, forKey: .linkMetadata)
         addedAt = try c.decodeIfPresent(Date.self, forKey: .addedAt) ?? Date()
         note = try c.decodeIfPresent(String.self, forKey: .note)
+        volumeUUID = try c.decodeIfPresent(String.self, forKey: .volumeUUID)
+        volumeName = try c.decodeIfPresent(String.self, forKey: .volumeName)
+        pinnedSlot = Self.sanitizedPinnedSlot(try c.decodeIfPresent(Int.self, forKey: .pinnedSlot))
+        bookmarkData = try c.decodeIfPresent(Data.self, forKey: .bookmarkData)
+    }
+
+    public static func sanitizedPinnedSlot(_ slot: Int?) -> Int? {
+        guard let slot, (1...maxPinnedSlots).contains(slot) else { return nil }
+        return slot
     }
 
     public var resolvedURL: URL? {
@@ -1882,10 +1923,105 @@ public struct ProjectHubItem: Codable, Identifiable, Hashable, Sendable {
         }
     }
 
+    public static func currentMountedVolumeSnapshots() -> [ProjectHubMountedVolumeSnapshot] {
+        let keys: [URLResourceKey] = [.volumeUUIDStringKey, .volumeNameKey]
+        guard
+            let urls = FileManager.default.mountedVolumeURLs(
+                includingResourceValuesForKeys: keys,
+                options: [.skipHiddenVolumes]
+            )
+        else {
+            return []
+        }
+        let keySet = Set(keys)
+        return urls.map { url in
+            let vals = try? url.resourceValues(forKeys: keySet)
+            let stdPath = url.standardizedFileURL.path
+            let fallbackName = stdPath == "/" ? "Macintosh HD" : url.lastPathComponent
+            let name = vals?.volumeName ?? fallbackName
+            return ProjectHubMountedVolumeSnapshot(
+                uuid: vals?.volumeUUIDString,
+                name: name,
+                path: stdPath
+            )
+        }
+    }
+
+    public static func extractVolumeMetadata(for url: URL) -> (volumeUUID: String?, volumeName: String?, bookmarkData: Data?) {
+        let std = url.standardizedFileURL
+        let keys: Set<URLResourceKey> = [.volumeUUIDStringKey, .volumeNameKey]
+        var uuid: String?
+        var name: String?
+        if let vals = try? std.resourceValues(forKeys: keys) {
+            uuid = vals.volumeUUIDString
+            name = vals.volumeName
+        } else if let parentVals = try? std.deletingLastPathComponent().resourceValues(forKeys: keys) {
+            uuid = parentVals.volumeUUIDString
+            name = parentVals.volumeName
+        }
+        if name == nil, let inferred = inferredExternalVolumeName(forPath: std.path) {
+            name = inferred
+        }
+        let bookmark = try? std.bookmarkData(options: [], includingResourceValuesForKeys: nil, relativeTo: nil)
+        return (uuid, name, bookmark)
+    }
+
+    private static func inferredExternalVolumeName(forPath path: String) -> String? {
+        guard path.hasPrefix("/Volumes/") else { return nil }
+        let rest = path.dropFirst("/Volumes/".count)
+        guard let firstComponent = rest.split(separator: "/").first, !firstComponent.isEmpty else {
+            return nil
+        }
+        return String(firstComponent)
+    }
+
+    public func resolveAvailability(
+        mountedVolumes: [ProjectHubMountedVolumeSnapshot]? = nil,
+        fileExists: (String) -> Bool = { FileManager.default.fileExists(atPath: $0) }
+    ) -> ProjectHubItemAvailability {
+        guard isLocalDiskReference else { return .available }
+        guard !target.isEmpty else { return .missingMoved }
+        if fileExists(target) {
+            return .available
+        }
+
+        let volumes = mountedVolumes ?? Self.currentMountedVolumeSnapshots()
+        let fallbackVolumeName: String = {
+            if let recorded = volumeName?.trimmingCharacters(in: .whitespacesAndNewlines), !recorded.isEmpty {
+                return recorded
+            }
+            if let inferred = Self.inferredExternalVolumeName(forPath: target) {
+                return inferred
+            }
+            return GotooL10n.text("hub.volume.externalFallback", defaultValue: "External Drive")
+        }()
+
+        if let recordedUUID = volumeUUID?.trimmingCharacters(in: .whitespacesAndNewlines), !recordedUUID.isEmpty {
+            let isMounted = volumes.contains { vol in
+                guard let volUUID = vol.uuid, !volUUID.isEmpty else { return false }
+                return volUUID.caseInsensitiveCompare(recordedUUID) == .orderedSame
+            }
+            if !isMounted {
+                return .driveDisconnected(volumeName: fallbackVolumeName)
+            }
+            return .missingMoved
+        }
+
+        if let inferredName = Self.inferredExternalVolumeName(forPath: target) {
+            let expectedMountPath = "/Volumes/\(inferredName)"
+            let isMounted =
+                volumes.contains { $0.path == expectedMountPath || $0.name.caseInsensitiveCompare(inferredName) == .orderedSame }
+                || fileExists(expectedMountPath)
+            if !isMounted {
+                return .driveDisconnected(volumeName: fallbackVolumeName)
+            }
+        }
+
+        return .missingMoved
+    }
+
     public var isAvailableLocally: Bool {
-        guard isLocalDiskReference else { return true }
-        guard !target.isEmpty else { return false }
-        return FileManager.default.fileExists(atPath: target)
+        resolveAvailability() == .available
     }
 
     public var displayTitle: String {
@@ -1995,11 +2131,15 @@ public struct ProjectHubItem: Codable, Identifiable, Hashable, Sendable {
             }
             let name = titleOverride?.trimmingCharacters(in: .whitespacesAndNewlines)
             let resolvedTitle = (name?.isEmpty == false ? name : nil) ?? (std.lastPathComponent.isEmpty ? path : std.lastPathComponent)
+            let volumeMeta = extractVolumeMetadata(for: std)
             return ProjectHubItem(
                 kind: kind,
                 title: resolvedTitle,
                 target: path,
-                isDirectory: isDir
+                isDirectory: isDir,
+                volumeUUID: volumeMeta.volumeUUID,
+                volumeName: volumeMeta.volumeName,
+                bookmarkData: volumeMeta.bookmarkData
             )
         }
         return nil
@@ -2025,6 +2165,8 @@ public struct ProjectHub: Codable, Identifiable, Hashable, Sendable {
     public var items: [ProjectHubItem]
     public var createdAt: Date
     public var updatedAt: Date
+    public var isArchived: Bool
+    public var archivedAt: Date?
 
     public init(
         id: UUID = UUID(),
@@ -2032,7 +2174,9 @@ public struct ProjectHub: Codable, Identifiable, Hashable, Sendable {
         iconName: String = ProjectHub.defaultIconName,
         items: [ProjectHubItem] = [],
         createdAt: Date = Date(),
-        updatedAt: Date = Date()
+        updatedAt: Date = Date(),
+        isArchived: Bool = false,
+        archivedAt: Date? = nil
     ) {
         self.id = id
         self.name = name
@@ -2041,10 +2185,12 @@ public struct ProjectHub: Codable, Identifiable, Hashable, Sendable {
         self.items = items
         self.createdAt = createdAt
         self.updatedAt = updatedAt
+        self.isArchived = isArchived
+        self.archivedAt = archivedAt
     }
 
     private enum CodingKeys: String, CodingKey {
-        case id, name, iconName, items, createdAt, updatedAt
+        case id, name, iconName, items, createdAt, updatedAt, isArchived, archivedAt
     }
 
     public init(from decoder: Decoder) throws {
@@ -2056,10 +2202,27 @@ public struct ProjectHub: Codable, Identifiable, Hashable, Sendable {
         items = try c.decodeIfPresent([ProjectHubItem].self, forKey: .items) ?? []
         createdAt = try c.decodeIfPresent(Date.self, forKey: .createdAt) ?? Date()
         updatedAt = try c.decodeIfPresent(Date.self, forKey: .updatedAt) ?? Date()
+        isArchived = try c.decodeIfPresent(Bool.self, forKey: .isArchived) ?? false
+        archivedAt = try c.decodeIfPresent(Date.self, forKey: .archivedAt)
     }
 
     public var hubURL: URL {
         ProjectHubLocationURL.make(hubID: id)
+    }
+
+    public var pinnedItems: [ProjectHubItem] {
+        items
+            .compactMap { item -> (slot: Int, item: ProjectHubItem)? in
+                guard let slot = ProjectHubItem.sanitizedPinnedSlot(item.pinnedSlot) else { return nil }
+                return (slot, item)
+            }
+            .sorted { $0.slot < $1.slot }
+            .map(\.item)
+    }
+
+    public func pinnedItem(forSlot slot: Int) -> ProjectHubItem? {
+        guard (1...ProjectHubItem.maxPinnedSlots).contains(slot) else { return nil }
+        return items.first { $0.pinnedSlot == slot }
     }
 
     public func filteredItems(category: ProjectHubCategoryFilter, query: String) -> [ProjectHubItem] {

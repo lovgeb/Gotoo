@@ -424,6 +424,10 @@ public final class PaneView: GotooFocusableView {
     public var onDropURLsToHub: ((UUID, [URL]) -> Void)?
     public var onRemoveHubItem: ((UUID, UUID) -> Void)?
     public var onToggleHubItemStar: ((UUID, UUID) -> Void)?
+    public var onLocateHubItem: ((UUID, UUID) -> Void)?
+    public var onSetHubItemPinnedSlot: ((UUID, UUID, Int?) -> Void)?
+    public var onPinHubItemToNextSlot: ((UUID, UUID) -> Void)?
+    public var onRevealHubActivityItem: ((UUID, ProjectHubActivityItem) -> Void)?
     public var onPasteLinkToHub: ((UUID) -> Void)?
 
     public let paneTabStrip = PaneTabStripView(frame: .zero)
@@ -702,6 +706,19 @@ public final class PaneView: GotooFocusableView {
         }
         browserView.onToggleHubItemStar = { [weak self] hubID, itemID in
             self?.onToggleHubItemStar?(hubID, itemID)
+        }
+        browserView.onLocateHubItem = { [weak self] hubID, itemID in
+            self?.onLocateHubItem?(hubID, itemID)
+        }
+        browserView.onSetHubItemPinnedSlot = { [weak self] hubID, itemID, slot in
+            self?.onSetHubItemPinnedSlot?(hubID, itemID, slot)
+        }
+        browserView.onPinHubItemToNextSlot = { [weak self] hubID, itemID in
+            self?.onPinHubItemToNextSlot?(hubID, itemID)
+        }
+        browserView.onRevealHubActivityItem = { [weak self] item in
+            guard let self else { return }
+            self.onRevealHubActivityItem?(self.paneID, item)
         }
         browserView.onPasteLinkToHub = { [weak self] hubID in
             self?.onPasteLinkToHub?(hubID)
@@ -1067,6 +1084,7 @@ public final class PaneView: GotooFocusableView {
 
     public func stopWatching() {
         watcher.stop()
+        browserView.projectHubView.stopActivityMonitoring()
     }
 
     public func refreshWindowFocusState() {
@@ -3460,6 +3478,10 @@ public final class WorkspaceGridView: NSView, NSSplitViewDelegate {
         pv.onDropURLsToHub = { [weak self] hubID, urls in self?.paneActionProxy?.onDropURLsToHub?(hubID, urls) }
         pv.onRemoveHubItem = { [weak self] hubID, itemID in self?.paneActionProxy?.onRemoveHubItem?(hubID, itemID) }
         pv.onToggleHubItemStar = { [weak self] hubID, itemID in self?.paneActionProxy?.onToggleHubItemStar?(hubID, itemID) }
+        pv.onLocateHubItem = { [weak self] hubID, itemID in self?.paneActionProxy?.onLocateHubItem?(hubID, itemID) }
+        pv.onSetHubItemPinnedSlot = { [weak self] hubID, itemID, slot in self?.paneActionProxy?.onSetHubItemPinnedSlot?(hubID, itemID, slot) }
+        pv.onPinHubItemToNextSlot = { [weak self] hubID, itemID in self?.paneActionProxy?.onPinHubItemToNextSlot?(hubID, itemID) }
+        pv.onRevealHubActivityItem = { [weak self] pid, item in self?.paneActionProxy?.onRevealHubActivityItem?(pid, item) }
         pv.onPasteLinkToHub = { [weak self] hubID in self?.paneActionProxy?.onPasteLinkToHub?(hubID) }
         pv.onHomeQuickLookEntry = { [weak self] pid, entry in self?.paneActionProxy?.onHomeQuickLookEntry?(pid, entry) }
         pv.onHomeTrashEntry = { [weak self] pid, entry in self?.paneActionProxy?.onHomeTrashEntry?(pid, entry) }
@@ -3605,6 +3627,10 @@ public final class PaneViewActionProxy {
     public var onDropURLsToHub: ((UUID, [URL]) -> Void)?
     public var onRemoveHubItem: ((UUID, UUID) -> Void)?
     public var onToggleHubItemStar: ((UUID, UUID) -> Void)?
+    public var onLocateHubItem: ((UUID, UUID) -> Void)?
+    public var onSetHubItemPinnedSlot: ((UUID, UUID, Int?) -> Void)?
+    public var onPinHubItemToNextSlot: ((UUID, UUID) -> Void)?
+    public var onRevealHubActivityItem: ((UUID, ProjectHubActivityItem) -> Void)?
     public var onPasteLinkToHub: ((UUID) -> Void)?
 
     public init() {}

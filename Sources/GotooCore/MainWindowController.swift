@@ -1939,6 +1939,14 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
         sidebarView.onToggleBookmarkStar = { [weak self] id in self?.state.toggleBookmarkStar(id: id) }
         sidebarView.onCreateProjectHub = { [weak self] in self?.promptCreateProjectHub() }
         sidebarView.onRenameProjectHub = { [weak self] id in self?.promptRenameProjectHub(id: id) }
+        sidebarView.onArchiveProjectHub = { [weak self] id in
+            self?.state.archiveProjectHub(id: id)
+            self?.syncWorkspace()
+        }
+        sidebarView.onRestoreProjectHub = { [weak self] id in
+            self?.state.restoreProjectHub(id: id)
+            self?.syncWorkspace()
+        }
         sidebarView.onDeleteProjectHub = { [weak self] id in self?.deleteProjectHubAndHandleOpenPanes(id: id) }
         sidebarView.onDropToProjectHub = { [weak self] hubID, urls in self?.pinURLsToProjectHub(urls, hubID: hubID) }
         sidebarView.onAddServer = { [weak self] in self?.showConnectServer() }
@@ -2242,6 +2250,20 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
         paneProxy.onToggleHubItemStar = { [weak self] hubID, itemID in
             self?.state.toggleStar(itemID: itemID, inHub: hubID)
             self?.syncWorkspace()
+        }
+        paneProxy.onLocateHubItem = { [weak self] hubID, itemID in
+            self?.locateProjectHubItem(itemID: itemID, inHub: hubID)
+        }
+        paneProxy.onSetHubItemPinnedSlot = { [weak self] hubID, itemID, slot in
+            self?.state.setPinnedSlot(slot, forItemID: itemID, inHub: hubID)
+            self?.syncWorkspace()
+        }
+        paneProxy.onPinHubItemToNextSlot = { [weak self] hubID, itemID in
+            self?.state.pinItemToNextAvailableSlot(itemID: itemID, inHub: hubID)
+            self?.syncWorkspace()
+        }
+        paneProxy.onRevealHubActivityItem = { [weak self] pid, item in
+            self?.revealProjectHubActivityItem(item, inPane: pid)
         }
         paneProxy.onPasteLinkToHub = { [weak self] hubID in
             self?.pasteClipboardToProjectHub(hubID: hubID)
@@ -21864,10 +21886,22 @@ extension MainWindowController {
             var isDir: ObjCBool = false
             let exists = FileManager.default.fileExists(atPath: targetURL.path, isDirectory: &isDir)
             if !exists {
-                state.setStatus(
-                    GotooL10n.text("hub.status.itemOffline", defaultValue: "Item is currently offline or unavailable"),
-                    severity: .info
-                )
+                let availability = item.resolveAvailability()
+                switch availability {
+                case .driveDisconnected(let volumeName):
+                    state.setStatus(
+                        String(
+                            format: GotooL10n.text("hub.badge.driveDisconnectedFormat", defaultValue: "%@ isn't connected"),
+                            volumeName
+                        ),
+                        severity: .info
+                    )
+                case .missingMoved, .available:
+                    state.setStatus(
+                        GotooL10n.text("hub.status.itemOffline", defaultValue: "Item is currently offline or unavailable"),
+                        severity: .info
+                    )
+                }
                 return
             }
             if isDir.boolValue {
@@ -21878,6 +21912,63 @@ extension MainWindowController {
             return
         }
         navigatePane(paneID, to: targetURL)
+    }
+
+    public func locateProjectHubItem(itemID: UUID, inHub hubID: UUID) {
+        guard let hub = state.projectHub(id: hubID),
+            let item = hub.items.first(where: { $0.id == itemID })
+        else { return }
+        let panel = NSOpenPanel()
+        panel.canChooseFiles = !item.isDirectory
+        panel.canChooseDirectories = item.isDirectory
+        panel.allowsMultipleSelection = false
+        panel.prompt = GotooL10n.text("hub.action.locatePrompt", defaultValue: "Locate")
+        panel.message = String(
+            format: GotooL10n.text("hub.locate.messageFormat", defaultValue: "Locate “%@” on disk to update its project hub link."),
+            item.displayTitle
+        )
+        if let parentURL = item.resolvedURL?.deletingLastPathComponent(),
+            FileManager.default.fileExists(atPath: parentURL.path)
+        {
+            panel.directoryURL = parentURL
+        }
+        let applySelection: (NSApplication.ModalResponse) -> Void = { [weak self] response in
+            guard let self, response == .OK, let selectedURL = panel.url else { return }
+            self.state.relinkItem(itemID: itemID, inHub: hubID, to: selectedURL)
+            self.syncWorkspace()
+        }
+        if let window {
+            panel.beginSheetModal(for: window, completionHandler: applySelection)
+        } else {
+            applySelection(panel.runModal())
+        }
+    }
+
+    public func revealProjectHubActivityItem(_ item: ProjectHubActivityItem, inPane paneID: UUID) {
+        navigatePane(paneID, to: item.parentFolderURL, selecting: [item.fileURL])
+    }
+
+    public func canOpenActiveHubPinnedSlot(_ slot: Int) -> Bool {
+        guard let pane = state.activePane,
+            let hubID = ProjectHubLocationURL.parse(pane.currentURL),
+            let hub = state.projectHub(id: hubID)
+        else {
+            return false
+        }
+        return hub.pinnedItem(forSlot: slot) != nil
+    }
+
+    @discardableResult
+    public func openActiveHubPinnedSlot(_ slot: Int) -> Bool {
+        guard let pane = state.activePane,
+            let hubID = ProjectHubLocationURL.parse(pane.currentURL),
+            let hub = state.projectHub(id: hubID),
+            let item = hub.pinnedItem(forSlot: slot)
+        else {
+            return false
+        }
+        openProjectHubItem(item, inPane: pane.id)
+        return true
     }
 
     public func handleSelectProjectHubItem(_ item: ProjectHubItem?, inPane paneID: UUID) {
