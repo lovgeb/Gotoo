@@ -450,23 +450,136 @@ public enum SmartCleanService {
         return true
     }
 
+    internal enum ScanStage: CaseIterable, Sendable {
+        case developerCaches
+        case redundantInstallers
+        case duplicateFiles
+
+        var activeProgressMessage: String {
+            switch self {
+            case .developerCaches:
+                return GotooL10n.text("smartClean.progress.caches", defaultValue: "Scanning developer caches…")
+            case .redundantInstallers:
+                return GotooL10n.text("smartClean.progress.installers", defaultValue: "Checking redundant .dmg installers…")
+            case .duplicateFiles:
+                return GotooL10n.text("smartClean.progress.duplicates", defaultValue: "Scanning duplicate files…")
+            }
+        }
+    }
+
+    private final class ScanProgressAggregator: @unchecked Sendable {
+        private let lock = NSLock()
+        private let total: Int64
+        private let onProgress: (@Sendable (ToolOperationProgress) -> Void)?
+        private var completed: Int64 = 0
+        private var remainingStages: Set<ScanStage> = Set(ScanStage.allCases)
+        private var isFinished = false
+
+        init(total: Int64, onProgress: (@Sendable (ToolOperationProgress) -> Void)?) {
+            self.total = max(1, total)
+            self.onProgress = onProgress
+        }
+
+        func emitInitial(message: String) {
+            lock.withLock {
+                guard !isFinished else { return }
+                onProgress?(.determinate(completed: completed, total: total, message: message))
+            }
+        }
+
+        func completeVolumeCapacity() {
+            lock.withLock {
+                guard !isFinished else { return }
+                completed = max(completed, min(1, total))
+                onProgress?(.determinate(completed: completed, total: total, message: nextStageMessageLocked()))
+            }
+        }
+
+        func completeStage(_ stage: ScanStage) {
+            lock.withLock {
+                guard !isFinished else { return }
+                guard remainingStages.remove(stage) != nil else { return }
+                let maxStageCompleted = max(0, total - 1)
+                let nextCompleted = min(completed + 1, maxStageCompleted)
+                completed = max(completed, nextCompleted)
+                guard !remainingStages.isEmpty else { return }
+                onProgress?(.determinate(completed: completed, total: total, message: nextStageMessageLocked()))
+            }
+        }
+
+        func emitComplete(message: String) {
+            lock.withLock {
+                guard !isFinished else { return }
+                isFinished = true
+                completed = total
+                onProgress?(.determinate(completed: total, total: total, message: message))
+            }
+        }
+
+        private func nextStageMessageLocked() -> String {
+            for stage in ScanStage.allCases where remainingStages.contains(stage) {
+                return stage.activeProgressMessage
+            }
+            return ScanStage.developerCaches.activeProgressMessage
+        }
+    }
+
+    private struct CacheSizingTarget: Sendable {
+        let url: URL
+        let displayName: String
+        let categoryKind: SmartCleanCategoryKind
+        let allowPackageRoot: Bool
+    }
+
+    private struct ConcurrentStagesOutcome: Sendable {
+        let cacheCategories: [SmartCleanCategory]
+        let installerItems: [SmartCleanItem]
+        let duplicateItems: [SmartCleanItem]
+    }
+
     /// Computes volume capacity and scans all reclaimable Smart Clean categories asynchronously on `BlockingIOExecutor`.
     public static func scan(
         environment: SmartCleanEnvironment = .live,
         cancelToken: ToolOperationCancelToken = ToolOperationCancelToken(),
         onProgress: (@Sendable (ToolOperationProgress) -> Void)? = nil
     ) async -> SmartCleanScanResult {
-        let totalSteps: Int64 = 4
-        let isCancelled: @Sendable () -> Bool = {
-            cancelToken.isCancelled || Task.isCancelled
-        }
+        await performScan(
+            environment: environment,
+            cancelToken: cancelToken,
+            onProgress: onProgress,
+            onStageEvent: nil
+        )
+    }
 
-        onProgress?(
-            .determinate(
-                completed: 0,
-                total: totalSteps,
-                message: GotooL10n.text("smartClean.progress.volume", defaultValue: "Reading volume capacity…")
-            )
+    internal static func scanForTesting(
+        environment: SmartCleanEnvironment = .live,
+        cancelToken: ToolOperationCancelToken = ToolOperationCancelToken(),
+        onProgress: (@Sendable (ToolOperationProgress) -> Void)? = nil,
+        onStageEvent: @escaping @Sendable (ScanStage, Bool) -> Void
+    ) async -> SmartCleanScanResult {
+        await performScan(
+            environment: environment,
+            cancelToken: cancelToken,
+            onProgress: onProgress,
+            onStageEvent: onStageEvent
+        )
+    }
+
+    private static func performScan(
+        environment: SmartCleanEnvironment,
+        cancelToken: ToolOperationCancelToken,
+        onProgress: (@Sendable (ToolOperationProgress) -> Void)?,
+        onStageEvent: (@Sendable (ScanStage, Bool) -> Void)?
+    ) async -> SmartCleanScanResult {
+        let totalSteps: Int64 = 4
+        let internalCancelToken = ToolOperationCancelToken()
+        let isCancelled: @Sendable () -> Bool = {
+            cancelToken.isCancelled || internalCancelToken.isCancelled || Task.isCancelled
+        }
+        let progressAggregator = ScanProgressAggregator(total: totalSteps, onProgress: onProgress)
+
+        progressAggregator.emitInitial(
+            message: GotooL10n.text("smartClean.progress.volume", defaultValue: "Reading volume capacity…")
         )
 
         let cap = await BlockingIOExecutor.run(qos: .userInitiated) {
@@ -476,33 +589,6 @@ public enum SmartCleanService {
         let availableBytes = cap?.available ?? 0
 
         if isCancelled() {
-            return SmartCleanScanResult(
-                volume: SmartCleanVolumeBreakdown(
-                    volumeURL: environment.volumeTargetURL,
-                    totalBytes: totalBytes,
-                    availableBytes: availableBytes,
-                    safeReclaimableBytes: 0,
-                    yourCallReclaimableBytes: 0
-                ),
-                categories: [],
-                wasCancelled: true
-            )
-        }
-
-        // Step 1: Safe to clear developer caches
-        onProgress?(
-            .determinate(
-                completed: 1,
-                total: totalSteps,
-                message: GotooL10n.text("smartClean.progress.caches", defaultValue: "Scanning developer caches…")
-            )
-        )
-        let cacheCategories = await scanDeveloperCaches(
-            environment: environment,
-            isCancelled: isCancelled
-        )
-
-        if isCancelled() {
             return cancelledResult(
                 volumeURL: environment.volumeTargetURL,
                 totalBytes: totalBytes,
@@ -510,16 +596,28 @@ public enum SmartCleanService {
             )
         }
 
-        // Step 2: Redundant .dmg installers in Downloads
-        onProgress?(
-            .determinate(
-                completed: 2,
-                total: totalSteps,
-                message: GotooL10n.text("smartClean.progress.installers", defaultValue: "Checking redundant .dmg installers…")
+        progressAggregator.completeVolumeCapacity()
+
+        let stagesTask = Task {
+            await runConcurrentStages(
+                environment: environment,
+                isCancelled: isCancelled,
+                progressAggregator: progressAggregator,
+                onStageEvent: onStageEvent
             )
-        )
-        let installerItems = await BlockingIOExecutor.run(qos: .userInitiated) {
-            scanRedundantInstallers(environment: environment, isCancelled: isCancelled)
+        }
+        let cancelHandlerID = cancelToken.registerCancelHandler {
+            stagesTask.cancel()
+        }
+        defer {
+            cancelToken.unregisterCancelHandler(cancelHandlerID)
+        }
+
+        let stagesOutcome = await withTaskCancellationHandler {
+            await stagesTask.value
+        } onCancel: {
+            internalCancelToken.cancel()
+            stagesTask.cancel()
         }
 
         if isCancelled() {
@@ -530,43 +628,31 @@ public enum SmartCleanService {
             )
         }
 
-        // Step 3: Duplicate file groups via DedupeAnalyzer
-        onProgress?(
-            .determinate(
-                completed: 3,
-                total: totalSteps,
-                message: GotooL10n.text("smartClean.progress.duplicates", defaultValue: "Scanning duplicate files…")
-            )
-        )
-        let duplicateItems = await BlockingIOExecutor.run(qos: .userInitiated) {
-            scanDuplicateFiles(environment: environment, isCancelled: isCancelled)
-        }
-
-        if isCancelled() {
-            return cancelledResult(
-                volumeURL: environment.volumeTargetURL,
-                totalBytes: totalBytes,
-                availableBytes: availableBytes
+        var categories = stagesOutcome.cacheCategories
+        if !stagesOutcome.installerItems.isEmpty {
+            categories.append(
+                SmartCleanCategory(
+                    kind: .redundantInstallers,
+                    items: stagesOutcome.installerItems,
+                    isExpanded: false
+                )
             )
         }
-
-        var categories = cacheCategories
-        if !installerItems.isEmpty {
-            categories.append(SmartCleanCategory(kind: .redundantInstallers, items: installerItems, isExpanded: false))
-        }
-        if !duplicateItems.isEmpty {
-            categories.append(SmartCleanCategory(kind: .duplicateFiles, items: duplicateItems, isExpanded: false))
+        if !stagesOutcome.duplicateItems.isEmpty {
+            categories.append(
+                SmartCleanCategory(
+                    kind: .duplicateFiles,
+                    items: stagesOutcome.duplicateItems,
+                    isExpanded: false
+                )
+            )
         }
 
         let safeBytes = categories.filter { $0.tier == .safeToClear }.reduce(Int64(0)) { $0 + $1.totalBytes }
         let yourCallBytes = categories.filter { $0.tier == .yourCall }.reduce(Int64(0)) { $0 + $1.totalBytes }
 
-        onProgress?(
-            .determinate(
-                completed: totalSteps,
-                total: totalSteps,
-                message: GotooL10n.text("smartClean.progress.complete", defaultValue: "Scan complete")
-            )
+        progressAggregator.emitComplete(
+            message: GotooL10n.text("smartClean.progress.complete", defaultValue: "Scan complete")
         )
 
         return SmartCleanScanResult(
@@ -580,6 +666,89 @@ public enum SmartCleanService {
             categories: categories,
             wasCancelled: false
         )
+    }
+
+    private static func runConcurrentStages(
+        environment: SmartCleanEnvironment,
+        isCancelled: @escaping @Sendable () -> Bool,
+        progressAggregator: ScanProgressAggregator,
+        onStageEvent: (@Sendable (ScanStage, Bool) -> Void)?
+    ) async -> ConcurrentStagesOutcome {
+        async let cacheCategories = runDeveloperCachesStage(
+            environment: environment,
+            isCancelled: isCancelled,
+            progressAggregator: progressAggregator,
+            onStageEvent: onStageEvent
+        )
+        async let installerItems = runRedundantInstallersStage(
+            environment: environment,
+            isCancelled: isCancelled,
+            progressAggregator: progressAggregator,
+            onStageEvent: onStageEvent
+        )
+        async let duplicateItems = runDuplicateFilesStage(
+            environment: environment,
+            isCancelled: isCancelled,
+            progressAggregator: progressAggregator,
+            onStageEvent: onStageEvent
+        )
+        return await ConcurrentStagesOutcome(
+            cacheCategories: cacheCategories,
+            installerItems: installerItems,
+            duplicateItems: duplicateItems
+        )
+    }
+
+    private static func runDeveloperCachesStage(
+        environment: SmartCleanEnvironment,
+        isCancelled: @escaping @Sendable () -> Bool,
+        progressAggregator: ScanProgressAggregator,
+        onStageEvent: (@Sendable (ScanStage, Bool) -> Void)?
+    ) async -> [SmartCleanCategory] {
+        onStageEvent?(.developerCaches, true)
+        defer { onStageEvent?(.developerCaches, false) }
+        let categories = await scanDeveloperCaches(
+            environment: environment,
+            isCancelled: isCancelled
+        )
+        if !isCancelled() {
+            progressAggregator.completeStage(.developerCaches)
+        }
+        return categories
+    }
+
+    private static func runRedundantInstallersStage(
+        environment: SmartCleanEnvironment,
+        isCancelled: @escaping @Sendable () -> Bool,
+        progressAggregator: ScanProgressAggregator,
+        onStageEvent: (@Sendable (ScanStage, Bool) -> Void)?
+    ) async -> [SmartCleanItem] {
+        onStageEvent?(.redundantInstallers, true)
+        defer { onStageEvent?(.redundantInstallers, false) }
+        let items = await BlockingIOExecutor.run(qos: .userInitiated) {
+            scanRedundantInstallers(environment: environment, isCancelled: isCancelled)
+        }
+        if !isCancelled() {
+            progressAggregator.completeStage(.redundantInstallers)
+        }
+        return items
+    }
+
+    private static func runDuplicateFilesStage(
+        environment: SmartCleanEnvironment,
+        isCancelled: @escaping @Sendable () -> Bool,
+        progressAggregator: ScanProgressAggregator,
+        onStageEvent: (@Sendable (ScanStage, Bool) -> Void)?
+    ) async -> [SmartCleanItem] {
+        onStageEvent?(.duplicateFiles, true)
+        defer { onStageEvent?(.duplicateFiles, false) }
+        let items = await BlockingIOExecutor.run(qos: .userInitiated) {
+            scanDuplicateFiles(environment: environment, isCancelled: isCancelled)
+        }
+        if !isCancelled() {
+            progressAggregator.completeStage(.duplicateFiles)
+        }
+        return items
     }
 
     /// Moves all checked items to Trash using `FileService.trashURLsReturningPartialResult` and records
@@ -690,69 +859,130 @@ public enum SmartCleanService {
         )
     }
 
+    private static func sortItemsDeterministically(_ items: [SmartCleanItem]) -> [SmartCleanItem] {
+        items.sorted { lhs, rhs in
+            if lhs.sizeBytes != rhs.sizeBytes {
+                return lhs.sizeBytes > rhs.sizeBytes
+            }
+            return lhs.url.path < rhs.url.path
+        }
+    }
+
+    private static func addSizingTask(
+        for target: CacheSizingTarget,
+        environment: SmartCleanEnvironment,
+        isCancelled: @escaping @Sendable () -> Bool,
+        into group: inout TaskGroup<SmartCleanItem?>
+    ) {
+        group.addTask {
+            guard !isCancelled() else { return nil }
+            let sized = await environment.directorySizeCache.size(
+                for: target.url,
+                allowPackageRoot: target.allowPackageRoot
+            )
+            guard let sized, sized.bytes > 0 else { return nil }
+            guard !isCancelled() else { return nil }
+            return SmartCleanItem(
+                url: target.url,
+                displayName: target.displayName,
+                detail: abbreviatedPath(target.url, home: environment.homeDirectory),
+                sizeBytes: sized.bytes,
+                itemCount: max(1, sized.itemCount),
+                isDirectory: true,
+                allowPackageRoot: target.allowPackageRoot,
+                tier: target.categoryKind.tier,
+                categoryKind: target.categoryKind,
+                isSelected: target.categoryKind.tier.isSelectedByDefault
+            )
+        }
+    }
+
     private static func scanDeveloperCaches(
         environment: SmartCleanEnvironment,
         isCancelled: @escaping @Sendable () -> Bool
     ) async -> [SmartCleanCategory] {
-        var itemsByCategory: [SmartCleanCategoryKind: [SmartCleanItem]] = [:]
-
-        for spec in developerCacheSpecs {
-            if isCancelled() { return [] }
-            let rootURL = environment.homeDirectory.appendingPathComponent(spec.relativePath, isDirectory: true)
-            let allowPackageRoot = !spec.expandDirectChildren
-            let isEligibleRoot = await BlockingIOExecutor.run(qos: .userInitiated) {
-                DirectorySizeCache.isEligibleDirectory(at: rootURL, allowPackageRoot: allowPackageRoot)
-            }
-            guard isEligibleRoot else { continue }
-
-            if spec.expandDirectChildren {
-                let childURLs: [URL] = await BlockingIOExecutor.run(qos: .userInitiated) {
-                    let fm = FileManager.default
+        let targets: [CacheSizingTarget] = await BlockingIOExecutor.run(qos: .userInitiated) {
+            let fm = FileManager.default
+            var collected: [CacheSizingTarget] = []
+            for spec in developerCacheSpecs {
+                if isCancelled() { return [] }
+                let rootURL = environment.homeDirectory.appendingPathComponent(spec.relativePath, isDirectory: true)
+                let allowPackageRoot = !spec.expandDirectChildren
+                guard DirectorySizeCache.isEligibleDirectory(at: rootURL, allowPackageRoot: allowPackageRoot) else {
+                    continue
+                }
+                if spec.expandDirectChildren {
                     let raw =
                         (try? fm.contentsOfDirectory(
                             at: rootURL,
                             includingPropertiesForKeys: [.isDirectoryKey, .isSymbolicLinkKey, .isPackageKey],
                             options: [.skipsHiddenFiles]
                         )) ?? []
-                    return raw.filter { DirectorySizeCache.isEligibleDirectory(at: $0) }
-                }
-                for child in childURLs {
-                    if isCancelled() { return [] }
-                    guard let sized = await environment.directorySizeCache.size(for: child), sized.bytes > 0 else {
-                        continue
+                    for child in raw {
+                        if isCancelled() { return [] }
+                        guard DirectorySizeCache.isEligibleDirectory(at: child) else { continue }
+                        collected.append(
+                            CacheSizingTarget(
+                                url: child,
+                                displayName: child.lastPathComponent,
+                                categoryKind: spec.categoryKind,
+                                allowPackageRoot: false
+                            )
+                        )
                     }
-                    let item = SmartCleanItem(
-                        url: child,
-                        displayName: child.lastPathComponent,
-                        detail: abbreviatedPath(child, home: environment.homeDirectory),
-                        sizeBytes: sized.bytes,
-                        itemCount: max(1, sized.itemCount),
-                        isDirectory: true,
-                        tier: spec.categoryKind.tier,
-                        categoryKind: spec.categoryKind,
-                        isSelected: spec.categoryKind.tier.isSelectedByDefault
+                } else {
+                    collected.append(
+                        CacheSizingTarget(
+                            url: rootURL,
+                            displayName: spec.displayName,
+                            categoryKind: spec.categoryKind,
+                            allowPackageRoot: true
+                        )
                     )
-                    itemsByCategory[spec.categoryKind, default: []].append(item)
                 }
-            } else {
-                guard let sized = await environment.directorySizeCache.size(for: rootURL, allowPackageRoot: true), sized.bytes > 0 else {
-                    continue
-                }
-                let item = SmartCleanItem(
-                    url: rootURL,
-                    displayName: spec.displayName,
-                    detail: abbreviatedPath(rootURL, home: environment.homeDirectory),
-                    sizeBytes: sized.bytes,
-                    itemCount: max(1, sized.itemCount),
-                    isDirectory: true,
-                    allowPackageRoot: true,
-                    tier: spec.categoryKind.tier,
-                    categoryKind: spec.categoryKind,
-                    isSelected: spec.categoryKind.tier.isSelectedByDefault
+            }
+            return collected
+        }
+
+        guard !isCancelled(), !targets.isEmpty else { return [] }
+
+        let maxConcurrency = max(1, environment.directorySizeCache.maxConcurrentScans)
+        var itemsByCategory: [SmartCleanCategoryKind: [SmartCleanItem]] = [:]
+
+        await withTaskGroup(of: SmartCleanItem?.self) { group in
+            var nextIndex = 0
+            let initialBatch = min(maxConcurrency, targets.count)
+            while nextIndex < initialBatch && !isCancelled() {
+                addSizingTask(
+                    for: targets[nextIndex],
+                    environment: environment,
+                    isCancelled: isCancelled,
+                    into: &group
                 )
-                itemsByCategory[spec.categoryKind, default: []].append(item)
+                nextIndex += 1
+            }
+
+            while let maybeItem = await group.next() {
+                if isCancelled() {
+                    group.cancelAll()
+                    break
+                }
+                if let item = maybeItem {
+                    itemsByCategory[item.categoryKind, default: []].append(item)
+                }
+                if nextIndex < targets.count && !isCancelled() {
+                    addSizingTask(
+                        for: targets[nextIndex],
+                        environment: environment,
+                        isCancelled: isCancelled,
+                        into: &group
+                    )
+                    nextIndex += 1
+                }
             }
         }
+
+        guard !isCancelled() else { return [] }
 
         let orderedKinds: [SmartCleanCategoryKind] = [
             .xcodeDerivedData,
@@ -763,7 +993,7 @@ public enum SmartCleanService {
         var categories: [SmartCleanCategory] = []
         for kind in orderedKinds {
             if let items = itemsByCategory[kind], !items.isEmpty {
-                let sorted = items.sorted { $0.sizeBytes > $1.sizeBytes }
+                let sorted = sortItemsDeterministically(items)
                 categories.append(SmartCleanCategory(kind: kind, items: sorted, isExpanded: false))
             }
         }
@@ -837,7 +1067,7 @@ public enum SmartCleanService {
                 )
             )
         }
-        return results.sorted { $0.sizeBytes > $1.sizeBytes }
+        return sortItemsDeterministically(results)
     }
 
     private static func discoverInstalledAppNames(
@@ -952,7 +1182,7 @@ public enum SmartCleanService {
                 }
             }
         }
-        return results.sorted { $0.sizeBytes > $1.sizeBytes }
+        return sortItemsDeterministically(results)
     }
 
     private static func abbreviatedPath(_ url: URL, home: URL) -> String {

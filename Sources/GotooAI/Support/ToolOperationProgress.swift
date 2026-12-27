@@ -3,16 +3,54 @@ import os
 
 /// Thread-safe cooperative cancellation token shared across synchronous and async background tool work.
 public final class ToolOperationCancelToken: Sendable {
-    private let cancelled = OSAllocatedUnfairLock(initialState: false)
+    private struct CancelState: Sendable {
+        var cancelled = false
+        var cancelHandlers: [UUID: @Sendable () -> Void] = [:]
+    }
+
+    private let state = OSAllocatedUnfairLock(initialState: CancelState())
 
     public init() {}
 
     public var isCancelled: Bool {
-        cancelled.withLock { $0 }
+        state.withLock { $0.cancelled }
     }
 
     public func cancel() {
-        cancelled.withLock { $0 = true }
+        let handlers: [@Sendable () -> Void] = state.withLock { current in
+            guard !current.cancelled else { return [] }
+            current.cancelled = true
+            let pending = Array(current.cancelHandlers.values)
+            current.cancelHandlers.removeAll()
+            return pending
+        }
+        for handler in handlers {
+            handler()
+        }
+    }
+
+    /// Registers a callback invoked immediately if already cancelled, or once when `cancel()` is called.
+    @discardableResult
+    public func registerCancelHandler(_ handler: @escaping @Sendable () -> Void) -> UUID {
+        let id = UUID()
+        let shouldInvokeImmediately: Bool = state.withLock { current in
+            if current.cancelled {
+                return true
+            }
+            current.cancelHandlers[id] = handler
+            return false
+        }
+        if shouldInvokeImmediately {
+            handler()
+        }
+        return id
+    }
+
+    /// Removes a previously registered cancel handler if cancellation has not yet occurred.
+    public func unregisterCancelHandler(_ id: UUID) {
+        state.withLock { current in
+            current.cancelHandlers[id] = nil
+        }
     }
 
     public var isCancelledClosure: @Sendable () -> Bool {
