@@ -1,7 +1,16 @@
 import AppKit
 import Foundation
 import Testing
+@testable import GotooAI
 @testable import GotooCore
+
+private actor LinkMetadataRequestRecorder {
+    private(set) var urls: [URL] = []
+
+    func record(_ url: URL) {
+        urls.append(url)
+    }
+}
 
 @Suite("Project Hubs and Web Bookmarks Tests")
 struct ProjectHubAndWebBookmarksTests {
@@ -268,6 +277,342 @@ struct ProjectHubAndWebBookmarksTests {
         let offline = await metadataService.fetchMetadata(for: baseURL, allowNetwork: false)
         #expect(offline.displayDomain == "example.org")
         #expect(offline.displayTitle == "example.org")
+    }
+
+    private static func makeHTTPResponse(
+        url: URL,
+        statusCode: Int,
+        contentType: String? = nil
+    ) -> HTTPURLResponse {
+        var headers: [String: String] = [:]
+        if let contentType {
+            headers["Content-Type"] = contentType
+        }
+        return HTTPURLResponse(
+            url: url,
+            statusCode: statusCode,
+            httpVersion: "HTTP/1.1",
+            headerFields: headers.isEmpty ? nil : headers
+        )!
+    }
+
+    private func invokeRedirect(
+        delegate: any URLSessionTaskDelegate & Sendable,
+        originalRequest: URLRequest,
+        responseURL: URL? = nil,
+        statusCode: Int,
+        newRequest: URLRequest
+    ) async -> URLRequest? {
+        let session = URLSession(configuration: .ephemeral)
+        defer { session.invalidateAndCancel() }
+        let task = session.dataTask(with: originalRequest)
+        let response = Self.makeHTTPResponse(url: responseURL ?? originalRequest.url!, statusCode: statusCode)
+        return await withCheckedContinuation { continuation in
+            let invoked: Void? = delegate.urlSession?(
+                session,
+                task: task,
+                willPerformHTTPRedirection: response,
+                newRequest: newRequest
+            ) { redirected in
+                continuation.resume(returning: redirected)
+            }
+            if invoked == nil {
+                continuation.resume(returning: nil)
+            }
+        }
+    }
+
+    @Test("LinkMetadataService blocks loopback, link-local, RFC1918, CGNAT, private IPv6, and DNS-rebound hosts without network I/O")
+    func linkMetadataBlocksForbiddenHostsAndDNSRebinding() async throws {
+        let cacheDir = try makeTempDir()
+        defer { try? FileManager.default.removeItem(at: cacheDir) }
+
+        let recorder = LinkMetadataRequestRecorder()
+        let stubDNS: CloudURLValidator.DNSResolver = { host in
+            switch host {
+            case "rebind.example.org":
+                return ["127.0.0.1"]
+            case "mixed.example.org":
+                return ["93.184.216.34", "10.0.0.1"]
+            case "example.org":
+                return ["93.184.216.34"]
+            default:
+                return ["93.184.216.34"]
+            }
+        }
+
+        let service = LinkMetadataService(
+            cacheDirectory: cacheDir,
+            dnsResolver: stubDNS,
+            fetcher: { request in
+                if let url = request.url {
+                    await recorder.record(url)
+                }
+                let html = "<html><head><title>Secret Internal Page</title></head></html>"
+                let response = HTTPURLResponse(
+                    url: request.url!,
+                    statusCode: 200,
+                    httpVersion: "HTTP/1.1",
+                    headerFields: ["Content-Type": "text/html; charset=utf-8"]
+                )!
+                return (Data(html.utf8), response)
+            }
+        )
+
+        let forbiddenURLs = [
+            "http://127.0.0.1:8080/admin",
+            "http://localhost:3000/dashboard",
+            "http://[::1]:8080/status",
+            "http://169.254.169.254/latest/meta-data/",
+            "http://[fe80::1]/status",
+            "http://10.0.0.1/internal",
+            "http://172.16.0.1/internal",
+            "http://192.168.1.1/router",
+            "http://100.64.0.1/cgnat",
+            "http://[fd00::1]/private",
+            "https://rebind.example.org/secret",
+            "https://mixed.example.org/secret",
+        ]
+
+        for raw in forbiddenURLs {
+            let url = try #require(URL(string: raw))
+            #expect(LinkMetadataService.isSupportedWebURL(url) == true)
+            let metadata = await service.fetchMetadata(for: url)
+            #expect(metadata.fetchedAt == nil)
+            #expect(metadata.title == url.host)
+        }
+
+        let requestedURLs = await recorder.urls
+        #expect(requestedURLs.isEmpty)
+    }
+
+    @Test("LinkMetadataService default session attaches HTTPRedirectPolicyDelegate and blocks SSRF and downgrade redirects")
+    func linkMetadataSessionDelegateBlocksUnsafeRedirects() async throws {
+        let stubDNS: CloudURLValidator.DNSResolver = { host in
+            switch host {
+            case "rebind.example.org":
+                return ["127.0.0.1"]
+            case "mixed.example.org":
+                return ["93.184.216.34", "192.168.1.5"]
+            case "example.org", "cdn.example.org":
+                return ["93.184.216.34"]
+            default:
+                return ["93.184.216.34"]
+            }
+        }
+
+        let session = LinkMetadataService.makeSession(dnsResolver: stubDNS)
+        defer { session.finishTasksAndInvalidate() }
+        let delegate = try #require(session.delegate as? HTTPRedirectPolicyDelegate)
+
+        let httpsOriginal = URLRequest(url: URL(string: "https://example.org/start")!)
+
+        // Blocked: 3xx redirects to loopback, link-local, RFC1918, DNS-rebound, HTTPS->HTTP downgrade, non-HTTP(S)
+        let blockedTargets = [
+            "https://127.0.0.1/admin",
+            "https://169.254.169.254/latest/meta-data/",
+            "https://10.0.0.1/internal",
+            "https://rebind.example.org/secret",
+            "https://mixed.example.org/secret",
+            "http://example.org/downgraded",
+            "file:///etc/passwd",
+        ]
+        for target in blockedTargets {
+            let targetURL = try #require(URL(string: target))
+            let redirected = await invokeRedirect(
+                delegate: delegate,
+                originalRequest: httpsOriginal,
+                statusCode: 302,
+                newRequest: URLRequest(url: targetURL)
+            )
+            #expect(redirected == nil)
+        }
+
+        // Allowed: public HTTPS -> HTTPS redirect
+        let allowedHTTPS = URLRequest(url: URL(string: "https://cdn.example.org/final")!)
+        let allowedHTTPSResult = await invokeRedirect(
+            delegate: delegate,
+            originalRequest: httpsOriginal,
+            statusCode: 302,
+            newRequest: allowedHTTPS
+        )
+        #expect(allowedHTTPSResult?.url == allowedHTTPS.url)
+
+        // Allowed: public HTTP -> HTTPS upgrade redirect
+        let httpOriginal = URLRequest(url: URL(string: "http://example.org/start")!)
+        let upgradedHTTPS = URLRequest(url: URL(string: "https://example.org/final")!)
+        let upgradedResult = await invokeRedirect(
+            delegate: delegate,
+            originalRequest: httpOriginal,
+            statusCode: 301,
+            newRequest: upgradedHTTPS
+        )
+        #expect(upgradedResult?.url == upgradedHTTPS.url)
+    }
+
+    @Test("LinkMetadataService blocks internal og:image URLs, non-image Content-Types, and non-allowlisted extensions while caching public pages")
+    func linkMetadataPreviewImageValidationAndPublicCaching() async throws {
+        let cacheDir = try makeTempDir()
+        defer { try? FileManager.default.removeItem(at: cacheDir) }
+
+        let stubDNS: CloudURLValidator.DNSResolver = { host in
+            switch host {
+            case "rebind.example.org":
+                return ["10.0.0.5"]
+            case "example.org", "cdn.example.org":
+                return ["93.184.216.34"]
+            default:
+                return ["93.184.216.34"]
+            }
+        }
+
+        // 1. Internal & DNS-rebound og:image URLs are skipped without network I/O while page metadata caches
+        let internalImageRecorder = LinkMetadataRequestRecorder()
+        let articleURL = try #require(URL(string: "https://example.org/article-internal-image"))
+        let rebindImageArticleURL = try #require(URL(string: "https://example.org/article-rebind-image"))
+        let internalImageService = LinkMetadataService(
+            cacheDirectory: cacheDir,
+            dnsResolver: stubDNS,
+            fetcher: { request in
+                let url = request.url!
+                await internalImageRecorder.record(url)
+                let imageTarget =
+                    url == rebindImageArticleURL
+                    ? "https://rebind.example.org/pic.png"
+                    : "http://169.254.169.254/latest/meta-data/"
+                let html = """
+                    <html>
+                      <head>
+                        <meta property="og:title" content="Public Article" />
+                        <meta property="og:site_name" content="Example" />
+                        <meta property="og:image" content="\(imageTarget)" />
+                      </head>
+                    </html>
+                    """
+                let response = Self.makeHTTPResponse(url: url, statusCode: 200, contentType: "text/html; charset=utf-8")
+                return (Data(html.utf8), response)
+            }
+        )
+        let articleMeta = await internalImageService.fetchMetadata(for: articleURL)
+        #expect(articleMeta.title == "Public Article")
+        #expect(articleMeta.siteName == "Example")
+        #expect(articleMeta.previewImagePath == nil)
+        #expect(articleMeta.fetchedAt != nil)
+
+        let rebindImageMeta = await internalImageService.fetchMetadata(for: rebindImageArticleURL)
+        #expect(rebindImageMeta.title == "Public Article")
+        #expect(rebindImageMeta.previewImagePath == nil)
+        #expect(rebindImageMeta.fetchedAt != nil)
+
+        let internalImageRequested = await internalImageRecorder.urls
+        #expect(internalImageRequested == [articleURL, rebindImageArticleURL])
+
+        // 2. Non-image Content-Type preview response is rejected
+        let nonImageURL = try #require(URL(string: "https://example.org/article-non-image"))
+        let fakeImageURL = try #require(URL(string: "https://cdn.example.org/not-an-image.png"))
+        let nonImageService = LinkMetadataService(
+            cacheDirectory: cacheDir,
+            dnsResolver: stubDNS,
+            fetcher: { request in
+                let url = request.url!
+                if url == nonImageURL {
+                    let html = """
+                        <html><head>
+                          <meta property="og:title" content="Text Preview" />
+                          <meta property="og:image" content="\(fakeImageURL.absoluteString)" />
+                        </head></html>
+                        """
+                    return (Data(html.utf8), Self.makeHTTPResponse(url: url, statusCode: 200, contentType: "text/html"))
+                }
+                return (Data("<html>not an image</html>".utf8), Self.makeHTTPResponse(url: url, statusCode: 200, contentType: "text/html; charset=utf-8"))
+            }
+        )
+        let nonImageMeta = await nonImageService.fetchMetadata(for: nonImageURL)
+        #expect(nonImageMeta.title == "Text Preview")
+        #expect(nonImageMeta.previewImagePath == nil)
+
+        // 3. Valid public page + image/png with non-allowlisted extension (.php) defaults to .img
+        let phpExtPageURL = try #require(URL(string: "https://example.org/article-php-ext"))
+        let phpImageURL = try #require(URL(string: "https://cdn.example.org/render.php"))
+        let samplePNGBytes = Data([0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A])
+        let phpExtService = LinkMetadataService(
+            cacheDirectory: cacheDir,
+            dnsResolver: stubDNS,
+            fetcher: { request in
+                let url = request.url!
+                if url == phpExtPageURL {
+                    let html = """
+                        <html><head>
+                          <meta property="og:title" content="PHP Rendered Image" />
+                          <meta property="og:image" content="\(phpImageURL.absoluteString)" />
+                        </head></html>
+                        """
+                    return (Data(html.utf8), Self.makeHTTPResponse(url: url, statusCode: 200, contentType: "text/html"))
+                }
+                return (samplePNGBytes, Self.makeHTTPResponse(url: url, statusCode: 200, contentType: "image/png; charset=binary"))
+            }
+        )
+        let phpExtMeta = await phpExtService.fetchMetadata(for: phpExtPageURL)
+        let phpPreviewPath = try #require(phpExtMeta.previewImagePath)
+        #expect(phpPreviewPath.hasSuffix(".img"))
+        #expect(FileManager.default.fileExists(atPath: phpPreviewPath))
+
+        // 4. Valid public page + allowlisted .png extension caches metadata and .png preview
+        let publicPageURL = try #require(URL(string: "https://example.org/article-public"))
+        let publicImageURL = try #require(URL(string: "https://cdn.example.org/card.png"))
+        let publicService = LinkMetadataService(
+            cacheDirectory: cacheDir,
+            dnsResolver: stubDNS,
+            fetcher: { request in
+                let url = request.url!
+                if url == publicPageURL {
+                    let html = """
+                        <html><head>
+                          <meta property="og:title" content="Public Page" />
+                          <meta property="og:site_name" content="Example Site" />
+                          <meta property="og:image" content="\(publicImageURL.absoluteString)" />
+                        </head></html>
+                        """
+                    return (Data(html.utf8), Self.makeHTTPResponse(url: url, statusCode: 200, contentType: "text/html"))
+                }
+                return (samplePNGBytes, Self.makeHTTPResponse(url: url, statusCode: 200, contentType: "image/png"))
+            }
+        )
+        let publicMeta = await publicService.fetchMetadata(for: publicPageURL)
+        #expect(publicMeta.title == "Public Page")
+        #expect(publicMeta.siteName == "Example Site")
+        let publicPreviewPath = try #require(publicMeta.previewImagePath)
+        #expect(publicPreviewPath.hasSuffix(".png"))
+        #expect(FileManager.default.fileExists(atPath: publicPreviewPath))
+
+        // 5. Blocked 3xx response returned directly is not cached, and allowLoopbackForTesting enables loopback in tests
+        let redirectStatusURL = try #require(URL(string: "https://example.org/blocked-redirect"))
+        let redirectStatusService = LinkMetadataService(
+            cacheDirectory: cacheDir,
+            dnsResolver: stubDNS,
+            fetcher: { request in
+                let url = request.url!
+                return (Data("<html><head><title>Redirect Body</title></head></html>".utf8), Self.makeHTTPResponse(url: url, statusCode: 302))
+            }
+        )
+        let redirectMeta = await redirectStatusService.fetchMetadata(for: redirectStatusURL)
+        #expect(redirectMeta.fetchedAt == nil)
+        #expect(redirectMeta.title == "example.org")
+
+        let loopbackURL = try #require(URL(string: "http://127.0.0.1:8080/local-test"))
+        let loopbackService = LinkMetadataService(
+            cacheDirectory: cacheDir,
+            allowLoopbackForTesting: true,
+            dnsResolver: stubDNS,
+            fetcher: { request in
+                let url = request.url!
+                let html = "<html><head><title>Local Test Server</title></head></html>"
+                return (Data(html.utf8), Self.makeHTTPResponse(url: url, statusCode: 200, contentType: "text/html"))
+            }
+        )
+        let loopbackMeta = await loopbackService.fetchMetadata(for: loopbackURL)
+        #expect(loopbackMeta.title == "Local Test Server")
+        #expect(loopbackMeta.fetchedAt != nil)
     }
 
     // MARK: - 6. Non-Destructive Pinning, Offline Badges, and Opt-In Sidebar Section

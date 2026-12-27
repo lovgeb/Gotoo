@@ -1,5 +1,6 @@
 import CryptoKit
 import Foundation
+import GotooAI
 
 /// Native Swift 6 link metadata fetcher with disk caching, in-flight deduplication, and offline fallback.
 public actor LinkMetadataService {
@@ -7,9 +8,23 @@ public actor LinkMetadataService {
 
     public typealias DataFetcher = @Sendable (URLRequest) async throws -> (Data, URLResponse)
 
+    private static let allowedPreviewImageExtensions: Set<String> = [
+        "png",
+        "jpg",
+        "jpeg",
+        "webp",
+        "gif",
+        "ico",
+        "bmp",
+        "tiff",
+        "avif",
+    ]
+
     private let cacheDirectory: URL
     private let fetcher: DataFetcher
     private let cacheTTL: TimeInterval
+    private let allowLoopbackForTesting: Bool
+    private let dnsResolver: CloudURLValidator.DNSResolver
     private var memoryCache: [String: WebLinkMetadata] = [:]
     private var inFlightTasks: [String: Task<WebLinkMetadata, Never>] = [:]
 
@@ -26,22 +41,100 @@ public actor LinkMetadataService {
     public init(
         cacheDirectory: URL = LinkMetadataService.defaultCacheDirectory,
         cacheTTL: TimeInterval = 60 * 60 * 24 * 7,
+        allowLoopbackForTesting: Bool = false,
+        dnsResolver: @escaping CloudURLValidator.DNSResolver = CloudURLValidator.systemResolveHost,
         fetcher: DataFetcher? = nil
     ) {
         self.cacheDirectory = cacheDirectory
         self.cacheTTL = cacheTTL
+        self.allowLoopbackForTesting = allowLoopbackForTesting
+        self.dnsResolver = dnsResolver
         if let fetcher {
             self.fetcher = fetcher
         } else {
             self.fetcher = { request in
-                let config = URLSessionConfiguration.ephemeral
-                config.timeoutIntervalForRequest = 8
-                config.timeoutIntervalForResource = 12
-                let session = URLSession(configuration: config)
+                let session = Self.makeSession(
+                    allowLoopbackForTesting: allowLoopbackForTesting,
+                    dnsResolver: dnsResolver
+                )
                 defer { session.finishTasksAndInvalidate() }
                 return try await session.data(for: request)
             }
         }
+    }
+
+    /// Validates that a URL is an allowed public `http`/`https` outbound destination,
+    /// checking both the host literal and DNS-resolved IP addresses against `OutboundHostPolicy`.
+    internal static func isAllowedOutboundURL(
+        _ url: URL,
+        allowLoopbackForTesting: Bool = false,
+        dnsResolver: @escaping CloudURLValidator.DNSResolver = CloudURLValidator.systemResolveHost
+    ) async -> Bool {
+        guard isSupportedWebURL(url), let rawHost = url.host else {
+            return false
+        }
+        let normalizedHost = OutboundHostPolicy.normalizedHost(rawHost)
+        guard !normalizedHost.isEmpty else {
+            return false
+        }
+        if OutboundHostPolicy.isForbiddenHost(normalizedHost, allowLoopbackForTesting: allowLoopbackForTesting) {
+            return false
+        }
+        if OutboundHostPolicy.isIPLiteral(normalizedHost) {
+            return true
+        }
+        do {
+            let resolvedAddresses = try await dnsResolver(normalizedHost)
+            try CloudURLValidator.validateResolvedAddresses(
+                resolvedAddresses,
+                forHost: normalizedHost,
+                allowLoopbackForTesting: allowLoopbackForTesting
+            )
+            return true
+        } catch {
+            return false
+        }
+    }
+
+    /// Builds the redirect delegate that blocks HTTPS-to-HTTP downgrades, non-HTTP(S) schemes,
+    /// and redirects to forbidden hosts or DNS-resolved private/loopback IPs.
+    internal static func makeRedirectPolicyDelegate(
+        allowLoopbackForTesting: Bool = false,
+        dnsResolver: @escaping CloudURLValidator.DNSResolver = CloudURLValidator.systemResolveHost
+    ) -> HTTPRedirectPolicyDelegate {
+        HTTPRedirectPolicyDelegate.makeAsync { sourceURL, responseURL, redirectedRequest in
+            guard
+                let sanitized = HTTPRedirectPolicy.sanitizedRedirectRequest(
+                    originalRequest: sourceURL.map { URLRequest(url: $0) },
+                    responseURL: responseURL,
+                    newRequest: redirectedRequest
+                ),
+                let targetURL = sanitized.url,
+                await Self.isAllowedOutboundURL(
+                    targetURL,
+                    allowLoopbackForTesting: allowLoopbackForTesting,
+                    dnsResolver: dnsResolver
+                )
+            else {
+                return nil
+            }
+            return sanitized
+        }
+    }
+
+    internal static func makeSession(
+        configuration: URLSessionConfiguration? = nil,
+        allowLoopbackForTesting: Bool = false,
+        dnsResolver: @escaping CloudURLValidator.DNSResolver = CloudURLValidator.systemResolveHost
+    ) -> URLSession {
+        let config = (configuration?.copy() as? URLSessionConfiguration) ?? .ephemeral
+        config.timeoutIntervalForRequest = 8
+        config.timeoutIntervalForResource = 12
+        let redirectDelegate = makeRedirectPolicyDelegate(
+            allowLoopbackForTesting: allowLoopbackForTesting,
+            dnsResolver: dnsResolver
+        )
+        return URLSession(configuration: config, delegate: redirectDelegate, delegateQueue: nil)
     }
 
     /// Returns host-derived metadata immediately without touching the network.
@@ -120,6 +213,16 @@ public actor LinkMetadataService {
         fallback: WebLinkMetadata,
         fetcher: @escaping DataFetcher
     ) async -> WebLinkMetadata {
+        guard
+            await Self.isAllowedOutboundURL(
+                url,
+                allowLoopbackForTesting: allowLoopbackForTesting,
+                dnsResolver: dnsResolver
+            )
+        else {
+            return fallback
+        }
+
         var request = URLRequest(url: url)
         request.httpMethod = "GET"
         request.timeoutInterval = 8
@@ -128,7 +231,7 @@ public actor LinkMetadataService {
 
         do {
             let (data, response) = try await fetcher(request)
-            if let http = response as? HTTPURLResponse, !(200..<400).contains(http.statusCode) {
+            if let http = response as? HTTPURLResponse, !(200..<300).contains(http.statusCode) {
                 return fallback
             }
             let cappedData = data.prefix(512 * 1024)
@@ -163,20 +266,41 @@ public actor LinkMetadataService {
         key: String,
         fetcher: @escaping DataFetcher
     ) async -> String? {
+        guard
+            await Self.isAllowedOutboundURL(
+                imageURL,
+                allowLoopbackForTesting: allowLoopbackForTesting,
+                dnsResolver: dnsResolver
+            )
+        else {
+            return nil
+        }
+
         var req = URLRequest(url: imageURL)
         req.httpMethod = "GET"
         req.timeoutInterval = 8
         do {
             let (data, response) = try await fetcher(req)
-            if let http = response as? HTTPURLResponse, !(200..<400).contains(http.statusCode) {
+            guard let http = response as? HTTPURLResponse,
+                (200..<300).contains(http.statusCode)
+            else {
+                return nil
+            }
+            let contentType =
+                (http.value(forHTTPHeaderField: "Content-Type") ?? "")
+                .split(separator: ";", maxSplits: 1)
+                .first?
+                .trimmingCharacters(in: .whitespacesAndNewlines)
+                .lowercased() ?? ""
+            guard contentType.hasPrefix("image/"), contentType.count > "image/".count else {
                 return nil
             }
             guard !data.isEmpty, data.count <= 4 * 1024 * 1024 else {
                 return nil
             }
             try FileManager.default.createDirectory(at: cacheDirectory, withIntermediateDirectories: true)
-            let ext = imageURL.pathExtension.isEmpty ? "img" : imageURL.pathExtension.lowercased()
-            let safeExt = ext.count <= 6 ? ext : "img"
+            let rawExt = imageURL.pathExtension.lowercased()
+            let safeExt = Self.allowedPreviewImageExtensions.contains(rawExt) ? rawExt : "img"
             let fileURL = cacheDirectory.appendingPathComponent("\(key).\(safeExt)")
             try data.write(to: fileURL, options: .atomic)
             return fileURL.path
