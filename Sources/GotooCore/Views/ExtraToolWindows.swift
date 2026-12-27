@@ -1527,7 +1527,8 @@ public final class FileInfoWindowController: GotooAccessibleWindowController, Go
     }
 
     private func applyHiddenExtension(_ hidden: Bool) {
-        let hideExtURLs = localEditableEntries
+        let hideExtURLs =
+            localEditableEntries
             .filter { (!$0.isDirectory || $0.isPackage) && !$0.fileExtension.isEmpty }
             .map(\.url)
         guard !hideExtURLs.isEmpty else { return }
