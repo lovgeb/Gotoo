@@ -1510,9 +1510,12 @@ public enum SmartCleanService {
         switch kind {
         case .bigStaleFiles:
             let cutoff = now.addingTimeInterval(-sixMonthsSeconds) as NSDate
+            let predicateFormat =
+                "(kMDItemFSSize > %lld) && (kMDItemContentTypeTree != 'public.folder') && "
+                + "((kMDItemLastUsedDate <= %@) || (kMDItemFSContentChangeDate <= %@))"
             query.searchScopes = [environment.homeDirectory]
             query.predicate = NSPredicate(
-                format: "(kMDItemFSSize > %lld) && (kMDItemContentTypeTree != 'public.folder') && ((kMDItemLastUsedDate <= %@) || (kMDItemFSContentChangeDate <= %@))",
+                format: predicateFormat,
                 environment.bigStaleFileMinBytes,
                 cutoff,
                 cutoff
