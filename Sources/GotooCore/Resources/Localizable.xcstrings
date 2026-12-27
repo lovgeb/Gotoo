@@ -7018,6 +7018,246 @@
         }
       }
     },
+    "dedupeStudio.badge.soleKeeper": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Kept (Last Copy)"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "保留（最后一份）"
+          }
+        }
+      }
+    },
+    "dedupeStudio.checkbox.a11y.soleKeeper": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Keep %@ (last remaining copy)"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "保留 %@（最后一份副本）"
+          }
+        }
+      }
+    },
+    "dedupeStudio.checkbox.a11y.trash": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Move %@ to Trash"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "将 %@ 移入废纸篓"
+          }
+        }
+      }
+    },
+    "dedupeStudio.checkbox.checkToTrashTooltip": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Check to move this copy to Trash"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "勾选以将此文件移入废纸篓"
+          }
+        }
+      }
+    },
+    "dedupeStudio.checkbox.soleKeeperTooltip": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "At least one copy must be kept in each group"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "每组至少保留一份，无法取消最后一份保留"
+          }
+        }
+      }
+    },
+    "dedupeStudio.checkbox.uncheckToKeepTooltip": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Uncheck to keep this copy"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "取消勾选以保留此文件"
+          }
+        }
+      }
+    },
+    "dedupeStudio.empty.partialScan.title": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "No Duplicates Found in Partial Scan"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "部分扫描未发现重复文件"
+          }
+        }
+      }
+    },
+    "dedupeStudio.empty.readError.subtitle": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%@ — Check folder permissions and rescan"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%@ — 请检查目录访问权限后重新扫描"
+          }
+        }
+      }
+    },
+    "dedupeStudio.empty.readError.title": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Unable to Scan Folder"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "无法读取扫描目录"
+          }
+        }
+      }
+    },
+    "dedupeStudio.guard.keepAtLeastOne": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Each duplicate group must keep at least one copy"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "每组重复文件至少保留一份副本"
+          }
+        }
+      }
+    },
+    "dedupeStudio.partialScan.detailPrefix": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Partial scan: %@"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "部分扫描：%@"
+          }
+        }
+      }
+    },
+    "dedupeStudio.partialScan.fileLimit": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Reached %d-file limit"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "已达 %d 个文件上限"
+          }
+        }
+      }
+    },
+    "dedupeStudio.partialScan.imageLimit": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Reached %d-image visual limit"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "已达 %d 张视觉比对上限"
+          }
+        }
+      }
+    },
+    "dedupeStudio.partialScan.skippedUnreadable": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Skipped %d unreadable path(s)"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "跳过 %d 个不可读路径"
+          }
+        }
+      }
+    },
+    "dedupeStudio.status.partialScanCue": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Partial scan"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "部分扫描"
+          }
+        }
+      }
+    },
     "diagnostics.action.export": {
       "localizations": {
         "en": {

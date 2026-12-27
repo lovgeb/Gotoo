@@ -97,10 +97,12 @@ internal final class PanelEmptyOverlayView: NSView {
     private let iconView = NSImageView()
     private let titleLabel: NSTextField
     private let subtitleLabel: NSTextField
+    private let symbolPointSize: CGFloat
 
     internal var iconViewForTesting: NSImageView { iconView }
     internal var titleLabelForTesting: NSTextField { titleLabel }
     internal var subtitleLabelForTesting: NSTextField { subtitleLabel }
+    internal private(set) var currentSymbolNameForTesting: String = ""
 
     init(
         symbolName: String,
@@ -112,16 +114,11 @@ internal final class PanelEmptyOverlayView: NSView {
     ) {
         self.titleLabel = NSTextField(labelWithString: title)
         self.subtitleLabel = NSTextField(labelWithString: subtitle)
+        self.symbolPointSize = symbolPointSize
         super.init(frame: .zero)
 
         translatesAutoresizingMaskIntoConstraints = false
 
-        if let img = NSImage(systemSymbolName: symbolName, accessibilityDescription: nil) {
-            let cfg = NSImage.SymbolConfiguration(pointSize: symbolPointSize, weight: .light)
-            let styled = img.withSymbolConfiguration(cfg) ?? img
-            styled.isTemplate = true
-            iconView.image = styled
-        }
         iconView.imageScaling = .scaleProportionallyUpOrDown
 
         titleLabel.font = DesignTokens.fontMedium(titleFontSize)
@@ -130,6 +127,8 @@ internal final class PanelEmptyOverlayView: NSView {
         subtitleLabel.font = DesignTokens.fontSmall(10.5)
         subtitleLabel.alignment = .center
         subtitleLabel.lineBreakMode = .byTruncatingTail
+
+        configure(symbolName: symbolName, title: title, subtitle: subtitle)
 
         for view: NSView in [iconView, titleLabel, subtitleLabel] {
             view.translatesAutoresizingMaskIntoConstraints = false
@@ -152,6 +151,21 @@ internal final class PanelEmptyOverlayView: NSView {
 
     required init?(coder: NSCoder) {
         fatalError("init(coder:) has not been implemented")
+    }
+
+    func configure(symbolName: String, title: String, subtitle: String) {
+        currentSymbolNameForTesting = symbolName
+        if let img = NSImage(systemSymbolName: symbolName, accessibilityDescription: nil) {
+            let cfg = NSImage.SymbolConfiguration(pointSize: symbolPointSize, weight: .light)
+            let styled = img.withSymbolConfiguration(cfg) ?? img
+            styled.isTemplate = true
+            iconView.image = styled
+        } else {
+            iconView.image = nil
+        }
+        titleLabel.stringValue = title
+        subtitleLabel.stringValue = subtitle
+        needsLayout = true
     }
 
     override func hitTest(_ point: NSPoint) -> NSView? {

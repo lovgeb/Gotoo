@@ -30,6 +30,7 @@ public final class DedupeStudioWindowController: NSWindowController, GotooThemea
     public var onRequestClose: (() -> Void)?
     public var announcementService: AccessibilityAnnouncementService = .shared
     private var groups: [DuplicateGroup] = []
+    private var lastScanResult: DedupeScanResult?
     private var rows: [DisplayRow] = []
     private var isScanning = false
     private var hasCompletedScan = false
@@ -70,14 +71,17 @@ public final class DedupeStudioWindowController: NSWindowController, GotooThemea
 
     private var dirMaxWidthConstraint: NSLayoutConstraint?
 
+    private static let defaultEmptyTitle = "未发现重复文件"
+    private static let defaultEmptySubtitle = "可调低相似度阈值或开启「子目录」后重新扫描"
+
     public init(directory: URL, precomputedGroups: [DuplicateGroup]? = nil, embedded: Bool = true) {
         _ = embedded
         self.targetDirectory = directory
         self.isEmbedded = true
         self.emptyStateBox = PanelEmptyOverlayView(
             symbolName: "checkmark.seal",
-            title: "未发现重复文件",
-            subtitle: "可调低相似度阈值或开启「子目录」后重新扫描",
+            title: Self.defaultEmptyTitle,
+            subtitle: Self.defaultEmptySubtitle,
             symbolPointSize: 18,
             iconBoxSize: 22,
             titleFontSize: 11.5
@@ -343,6 +347,7 @@ public final class DedupeStudioWindowController: NSWindowController, GotooThemea
         hasCompletedScan = true
         rescanIconBtn.isEnabled = true
         rescanIconBtn.isToggledOn = false
+        lastScanResult = nil
         groups = precomputed
         rebuildDisplayRows()
     }
@@ -350,6 +355,7 @@ public final class DedupeStudioWindowController: NSWindowController, GotooThemea
     private func markParamsDirty() {
         guard hasCompletedScan && !isScanning else { return }
         rescanIconBtn.isToggledOn = true
+        statusLabel.toolTip = nil
         statusLabel.setAccessibleStatus(
             "参数已变",
             priority: .low,
@@ -366,6 +372,21 @@ public final class DedupeStudioWindowController: NSWindowController, GotooThemea
 
     internal func applyScanResultsForTesting(_ found: [DuplicateGroup]) {
         applyScanResults(found)
+    }
+
+    internal func applyScanResultForTesting(_ result: DedupeScanResult) {
+        applyScanResult(result)
+    }
+
+    internal var groupsForTesting: [DuplicateGroup] { groups }
+    internal var tableViewForTesting: NSTableView { table }
+    internal var emptyStateBoxForTesting: PanelEmptyOverlayView { emptyStateBox }
+    internal var statusLabelForTesting: NSTextField { statusLabel }
+
+    internal func triggerToggleTrashItemForTesting(rowIndex: Int, isChecked: Bool) {
+        let probe = GotooCheckBox(title: "", isChecked: isChecked)
+        probe.tag = rowIndex
+        toggleTrashItem(probe)
     }
 
     @objc private func dirPillClicked() {
@@ -426,6 +447,7 @@ public final class DedupeStudioWindowController: NSWindowController, GotooThemea
         isScanning = false
         rescanIconBtn.isEnabled = true
         rebuildDisplayRows(reloadAll: false, announce: false)
+        statusLabel.toolTip = nil
         statusLabel.setAccessibleStatus(
             "已取消扫描",
             priority: .medium,
@@ -451,6 +473,7 @@ public final class DedupeStudioWindowController: NSWindowController, GotooThemea
         rescanIconBtn.isToggledOn = false
         rescanIconBtn.isEnabled = false
         sendToDiffBtn.isEnabled = false
+        statusLabel.toolTip = nil
         statusLabel.isHidden = true
         operationBar.startIndeterminate(status: "扫描中…")
         announcementService.announce(
@@ -461,8 +484,8 @@ public final class DedupeStudioWindowController: NSWindowController, GotooThemea
         )
 
         scanTask = Task { @MainActor [weak self] in
-            let found = await BlockingIOExecutor.run(qos: .userInitiated) {
-                DedupeAnalyzer.analyze(
+            let report = await BlockingIOExecutor.run(qos: .userInitiated) {
+                DedupeAnalyzer.analyzeWithReport(
                     directory: dir,
                     recursive: recursive,
                     visualSimilarityThreshold: threshold,
@@ -478,17 +501,56 @@ public final class DedupeStudioWindowController: NSWindowController, GotooThemea
             guard let self, !token.isCancelled, !Task.isCancelled, self.scanGeneration == generation else { return }
             self.scanTask = nil
             self.scanCancelToken = nil
-            self.applyScanResults(found)
+            self.applyScanResult(report)
         }
     }
 
     private func applyScanResults(_ found: [DuplicateGroup]) {
+        applyScanResult(DedupeScanResult(groups: found))
+    }
+
+    private func applyScanResult(_ result: DedupeScanResult) {
         isScanning = false
         hasCompletedScan = true
         operationBar.stop(hide: true)
         rescanIconBtn.isEnabled = true
-        groups = found
+        lastScanResult = result
+        groups = result.groups
         rebuildDisplayRows(announce: true)
+    }
+
+    private func partialScanReasons(for result: DedupeScanResult) -> [String] {
+        var parts: [String] = []
+        if result.fileLimitHit {
+            parts.append(
+                String(
+                    format: GotooL10n.text("dedupeStudio.partialScan.fileLimit", defaultValue: "Reached %d-file limit"),
+                    result.maxFiles
+                ))
+        }
+        if result.imageLimitHit {
+            parts.append(
+                String(
+                    format: GotooL10n.text("dedupeStudio.partialScan.imageLimit", defaultValue: "Reached %d-image visual limit"),
+                    result.maxImages
+                ))
+        }
+        if result.skippedUnreadableCount > 0 {
+            parts.append(
+                String(
+                    format: GotooL10n.text("dedupeStudio.partialScan.skippedUnreadable", defaultValue: "Skipped %d unreadable path(s)"),
+                    result.skippedUnreadableCount
+                ))
+        }
+        return parts
+    }
+
+    private func partialScanDetailSummary(for result: DedupeScanResult) -> String {
+        let joined = partialScanReasons(for: result).joined(separator: " · ")
+        return String(
+            format: GotooL10n.text("dedupeStudio.partialScan.detailPrefix", defaultValue: "Partial scan: %@"),
+            joined
+        )
     }
 
     private func rebuildDisplayRows(reloadAll: Bool = true, announce: Bool = false) {
@@ -513,17 +575,64 @@ public final class DedupeStudioWindowController: NSWindowController, GotooThemea
         sendToDiffBtn.isEnabled = trashCount > 0
         if groups.isEmpty {
             statusLabel.stringValue = ""
+            statusLabel.toolTip = nil
             statusLabel.isHidden = true
-            if announce {
-                announcementService.announce(
-                    "未发现重复文件",
-                    priority: .medium,
-                    channel: .dedupeStudio,
-                    element: announcementElement
+            if let readError = lastScanResult?.rootReadError {
+                let title = GotooL10n.text("dedupeStudio.empty.readError.title", defaultValue: "Unable to Scan Folder")
+                let subtitle = String(
+                    format: GotooL10n.text(
+                        "dedupeStudio.empty.readError.subtitle",
+                        defaultValue: "%@ — Check folder permissions and rescan"
+                    ),
+                    readError
                 )
+                emptyStateBox.configure(symbolName: "exclamationmark.triangle", title: title, subtitle: subtitle)
+                if announce {
+                    announcementService.announce(
+                        title,
+                        priority: .high,
+                        channel: .dedupeStudio,
+                        element: announcementElement
+                    )
+                }
+            } else if let scan = lastScanResult, scan.isPartialScan {
+                let title = GotooL10n.text("dedupeStudio.empty.partialScan.title", defaultValue: "No Duplicates Found in Partial Scan")
+                let subtitle = partialScanDetailSummary(for: scan)
+                emptyStateBox.configure(symbolName: "exclamationmark.circle", title: title, subtitle: subtitle)
+                if announce {
+                    announcementService.announce(
+                        title,
+                        priority: .medium,
+                        channel: .dedupeStudio,
+                        element: announcementElement
+                    )
+                }
+            } else {
+                emptyStateBox.configure(
+                    symbolName: "checkmark.seal",
+                    title: Self.defaultEmptyTitle,
+                    subtitle: Self.defaultEmptySubtitle
+                )
+                if announce {
+                    announcementService.announce(
+                        Self.defaultEmptyTitle,
+                        priority: .medium,
+                        channel: .dedupeStudio,
+                        element: announcementElement
+                    )
+                }
             }
         } else {
-            let summaryText = trashCount > 0 ? "\(groups.count) 组 · \(sizeStr)" : "\(groups.count) 组"
+            let baseSummary = trashCount > 0 ? "\(groups.count) 组 · \(sizeStr)" : "\(groups.count) 组"
+            let summaryText: String
+            if let scan = lastScanResult, scan.isPartialScan {
+                let cue = GotooL10n.text("dedupeStudio.status.partialScanCue", defaultValue: "Partial scan")
+                summaryText = "\(baseSummary) · \(cue)"
+                statusLabel.toolTip = partialScanDetailSummary(for: scan)
+            } else {
+                summaryText = baseSummary
+                statusLabel.toolTip = nil
+            }
             statusLabel.setAccessibleStatus(
                 summaryText,
                 priority: .medium,
@@ -547,14 +656,53 @@ public final class DedupeStudioWindowController: NSWindowController, GotooThemea
         DualHostWindowChrome.performClose(for: self, isEmbedded: isEmbedded, onRequestClose: onRequestClose)
     }
 
+    private func reloadGroupRows(groupIndex: Int) {
+        guard groups.indices.contains(groupIndex) else { return }
+        var indexes = IndexSet()
+        for idx in rows.indices {
+            if case .item(let gi, let ii, _) = rows[idx], gi == groupIndex, groups[gi].items.indices.contains(ii) {
+                rows[idx] = .item(groupIndex: gi, itemIndex: ii, groups[gi].items[ii])
+                indexes.insert(idx)
+            }
+        }
+        if !indexes.isEmpty {
+            table.reloadData(forRowIndexes: indexes, columnIndexes: IndexSet(integer: 0))
+        }
+    }
+
     @objc private func toggleTrashItem(_ sender: GotooCheckBox) {
         let rIdx = sender.tag
         guard case .item(let gi, let ii, _)? = rows[safe: rIdx],
             groups.indices.contains(gi), groups[gi].items.indices.contains(ii)
         else { return }
-        groups[gi].items[ii].selectedForTrash = sender.isChecked
-        rows[rIdx] = .item(groupIndex: gi, itemIndex: ii, groups[gi].items[ii])
-        table.reloadData(forRowIndexes: IndexSet(integer: rIdx), columnIndexes: IndexSet(integer: 0))
+        let wantsTrash = sender.isChecked
+        if wantsTrash {
+            let remainingKeptCount = groups[gi].items.enumerated().filter { idx, item in
+                idx != ii && !item.selectedForTrash
+            }.count
+            if remainingKeptCount == 0 {
+                sender.isChecked = false
+                groups[gi].items[ii].selectedForTrash = false
+                let guardMessage = GotooL10n.text(
+                    "dedupeStudio.guard.keepAtLeastOne",
+                    defaultValue: "Each duplicate group must keep at least one copy"
+                )
+                statusLabel.setAccessibleStatus(
+                    guardMessage,
+                    priority: .medium,
+                    channel: .dedupeStudio,
+                    service: announcementService,
+                    element: announcementElement,
+                    announce: true
+                )
+                statusLabel.toolTip = guardMessage
+                statusLabel.isHidden = false
+                reloadGroupRows(groupIndex: gi)
+                return
+            }
+        }
+        groups[gi].items[ii].selectedForTrash = wantsTrash
+        reloadGroupRows(groupIndex: gi)
         rebuildDisplayRows(reloadAll: false)
     }
 
@@ -588,9 +736,19 @@ extension DedupeStudioWindowController: NSTableViewDataSource, NSTableViewDelega
             let cell = Reuse.cell(tableView, DedupeHeaderCell.self)
             cell.configure(group: group, theme: theme)
             return cell
-        case .item(_, _, let item):
+        case .item(let gi, _, let item):
             let cell = Reuse.cell(tableView, DedupeItemCell.self)
-            cell.configure(item: item, rowIndex: row, isLastRow: row == rows.count - 1, target: self, action: #selector(toggleTrashItem(_:)), theme: theme)
+            let keptCount = groups.indices.contains(gi) ? groups[gi].items.filter { !$0.selectedForTrash }.count : 0
+            let isSoleKeeper = !item.selectedForTrash && keptCount <= 1
+            cell.configure(
+                item: item,
+                isSoleKeeper: isSoleKeeper,
+                rowIndex: row,
+                isLastRow: row == rows.count - 1,
+                target: self,
+                action: #selector(toggleTrashItem(_:)),
+                theme: theme
+            )
             return cell
         case .none:
             return nil
@@ -674,15 +832,46 @@ private final class DedupeItemCell: NSTableCellView {
         divider.frame = NSRect(x: textX, y: 0, width: max(0, w - textX - 12), height: 0.5)
     }
 
-    func configure(item: DuplicateGroup.Item, rowIndex: Int, isLastRow: Bool, target: AnyObject?, action: Selector, theme: ResolvedTheme) {
+    func configure(
+        item: DuplicateGroup.Item,
+        isSoleKeeper: Bool,
+        rowIndex: Int,
+        isLastRow: Bool,
+        target: AnyObject?,
+        action: Selector,
+        theme: ResolvedTheme
+    ) {
+        let url = item.url
+        let name = url.lastPathComponent
         check.isChecked = item.selectedForTrash
+        check.isEnabled = !isSoleKeeper
         check.tag = rowIndex
         check.target = target
         check.action = action
+        if isSoleKeeper {
+            check.toolTip = GotooL10n.text(
+                "dedupeStudio.checkbox.soleKeeperTooltip",
+                defaultValue: "At least one copy must be kept in each group"
+            )
+            check.setAccessibilityLabel(
+                String(
+                    format: GotooL10n.text("dedupeStudio.checkbox.a11y.soleKeeper", defaultValue: "Keep %@ (last remaining copy)"),
+                    name
+                ))
+        } else {
+            check.toolTip =
+                item.selectedForTrash
+                ? GotooL10n.text("dedupeStudio.checkbox.uncheckToKeepTooltip", defaultValue: "Uncheck to keep this copy")
+                : GotooL10n.text("dedupeStudio.checkbox.checkToTrashTooltip", defaultValue: "Check to move this copy to Trash")
+            check.setAccessibilityLabel(
+                String(
+                    format: GotooL10n.text("dedupeStudio.checkbox.a11y.trash", defaultValue: "Move %@ to Trash"),
+                    name
+                ))
+        }
         divider.isHidden = isLastRow
         divider.lineColor = theme.hairline.scalingAlpha(by: 0.55)
 
-        let url = item.url
         currentURL = url
         let entry = FileEntry(url: url, isDirectory: false, fileSize: item.sizeBytes)
         thumbView.image = ThumbnailService.shared.immediateIcon(for: entry, size: 40)
@@ -691,7 +880,6 @@ private final class DedupeItemCell: NSTableCellView {
             self.thumbView.image = img
         }
 
-        let name = url.lastPathComponent
         if item.selectedForTrash {
             let attr = NSAttributedString(
                 string: name,
@@ -717,10 +905,15 @@ private final class DedupeItemCell: NSTableCellView {
         metaLbl.stringValue = "\(sizeStr)\(dims) · \(url.deletingLastPathComponent().lastPathComponent)/"
         metaLbl.textColor = theme.inkTertiary
 
-        if item.isRecommendedKeeper {
-            badge.configure(text: "建议保留", tint: theme.success)
-        } else if item.selectedForTrash {
+        if item.selectedForTrash {
             badge.configure(text: "移入废纸篓 · \(Int((item.similarity * 100).rounded()))%", tint: theme.danger)
+        } else if item.isRecommendedKeeper {
+            badge.configure(text: "建议保留", tint: theme.success)
+        } else if isSoleKeeper {
+            badge.configure(
+                text: GotooL10n.text("dedupeStudio.badge.soleKeeper", defaultValue: "Kept (Last Copy)"),
+                tint: theme.success
+            )
         } else {
             badge.configure(text: "相似 \(Int((item.similarity * 100).rounded()))%", tint: theme.inkSecondary)
         }
