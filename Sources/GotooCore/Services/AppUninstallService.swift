@@ -73,9 +73,10 @@ public struct AppTraceItem: Identifiable, Equatable, Sendable {
     public let isSharedWithOtherApps: Bool
     public let sharedAppNames: [String]
     public let requiresAdmin: Bool
+    public let allowDefaultSelection: Bool
 
     public var isSelectedByDefault: Bool {
-        scope == .user && !isSharedWithOtherApps
+        allowDefaultSelection && scope == .user && !isSharedWithOtherApps
     }
 
     public init(
@@ -85,7 +86,8 @@ public struct AppTraceItem: Identifiable, Equatable, Sendable {
         sizeBytes: Int64,
         isSharedWithOtherApps: Bool = false,
         sharedAppNames: [String] = [],
-        requiresAdmin: Bool? = nil
+        requiresAdmin: Bool? = nil,
+        allowDefaultSelection: Bool = true
     ) {
         self.id = AppUninstallService.normalizedPathKey(for: url)
         self.url = url.standardizedFileURL
@@ -95,6 +97,7 @@ public struct AppTraceItem: Identifiable, Equatable, Sendable {
         self.isSharedWithOtherApps = isSharedWithOtherApps
         self.sharedAppNames = sharedAppNames
         self.requiresAdmin = requiresAdmin ?? (scope == .system)
+        self.allowDefaultSelection = allowDefaultSelection
     }
 }
 
@@ -120,6 +123,7 @@ public struct AppBundleIdentity: Equatable, Sendable {
     public let isRunning: Bool
     public let runningProcessIDs: [pid_t]
     public let likelyRequiresPrivilegedRemoval: Bool
+    public let hasValidCodeSignature: Bool
 
     public init(
         appURL: URL,
@@ -134,7 +138,8 @@ public struct AppBundleIdentity: Equatable, Sendable {
         protection: AppBundleProtection = .none,
         isRunning: Bool = false,
         runningProcessIDs: [pid_t] = [],
-        likelyRequiresPrivilegedRemoval: Bool = false
+        likelyRequiresPrivilegedRemoval: Bool = false,
+        hasValidCodeSignature: Bool = true
     ) {
         self.appURL = appURL.standardizedFileURL
         self.displayName = displayName
@@ -149,6 +154,7 @@ public struct AppBundleIdentity: Equatable, Sendable {
         self.isRunning = isRunning
         self.runningProcessIDs = runningProcessIDs
         self.likelyRequiresPrivilegedRemoval = likelyRequiresPrivilegedRemoval
+        self.hasValidCodeSignature = hasValidCodeSignature
     }
 }
 
@@ -281,10 +287,12 @@ public struct AppUninstallEnvironment: Sendable {
     public let systemLibraryDirectory: URL
     public let managedApplicationsDirectories: [URL]
     public let selfBundleURL: URL?
+    public let selfBundleIdentifier: String?
     public let userTrashDirectory: URL
     public let ownerUID: uid_t
     public let ownerGID: gid_t
     public let hasFullDiskAccessProvider: @Sendable () -> Bool
+    public let codeSignatureVerifier: @Sendable (URL) -> Bool
 
     public static var live: AppUninstallEnvironment {
         let home = FileManager.default.homeDirectoryForCurrentUser.standardizedFileURL
@@ -297,10 +305,12 @@ public struct AppUninstallEnvironment: Sendable {
                 URL(fileURLWithPath: "/System/Applications", isDirectory: true),
             ],
             selfBundleURL: Bundle.main.bundleURL.standardizedFileURL,
+            selfBundleIdentifier: Bundle.main.bundleIdentifier,
             userTrashDirectory: FileService.defaultTrashURL().standardizedFileURL,
             ownerUID: getuid(),
             ownerGID: getgid(),
-            hasFullDiskAccessProvider: { FileService.hasFullDiskAccess() }
+            hasFullDiskAccessProvider: { FileService.hasFullDiskAccess() },
+            codeSignatureVerifier: { AppUninstallService.hasValidNonAdHocCodeSignature(at: $0) }
         )
     }
 
@@ -309,20 +319,24 @@ public struct AppUninstallEnvironment: Sendable {
         systemLibraryDirectory: URL = URL(fileURLWithPath: "/Library", isDirectory: true),
         managedApplicationsDirectories: [URL],
         selfBundleURL: URL? = nil,
+        selfBundleIdentifier: String? = Bundle.main.bundleIdentifier,
         userTrashDirectory: URL? = nil,
         ownerUID: uid_t = getuid(),
         ownerGID: gid_t = getgid(),
-        hasFullDiskAccessProvider: @escaping @Sendable () -> Bool = { FileService.hasFullDiskAccess() }
+        hasFullDiskAccessProvider: @escaping @Sendable () -> Bool = { FileService.hasFullDiskAccess() },
+        codeSignatureVerifier: @escaping @Sendable (URL) -> Bool = { AppUninstallService.hasValidNonAdHocCodeSignature(at: $0) }
     ) {
         let standardizedHome = userHomeDirectory.standardizedFileURL
         self.userHomeDirectory = standardizedHome
         self.systemLibraryDirectory = systemLibraryDirectory.standardizedFileURL
         self.managedApplicationsDirectories = managedApplicationsDirectories.map(\.standardizedFileURL)
         self.selfBundleURL = selfBundleURL?.standardizedFileURL
+        self.selfBundleIdentifier = selfBundleIdentifier
         self.userTrashDirectory = (userTrashDirectory ?? standardizedHome.appendingPathComponent(".Trash", isDirectory: true)).standardizedFileURL
         self.ownerUID = ownerUID
         self.ownerGID = ownerGID
         self.hasFullDiskAccessProvider = hasFullDiskAccessProvider
+        self.codeSignatureVerifier = codeSignatureVerifier
     }
 }
 
@@ -346,7 +360,11 @@ public protocol AppUninstallBackend: Sendable {
 
 /// Production backend backed by `FileManager`, `/usr/bin/osascript`, `/bin/launchctl`, and `NSRunningApplication`.
 public struct SystemAppUninstallBackend: AppUninstallBackend, Sendable {
-    public init() {}
+    public let environment: AppUninstallEnvironment
+
+    public init(environment: AppUninstallEnvironment = .live) {
+        self.environment = environment
+    }
 
     public func trashItemWithFileManager(at url: URL) throws -> URL? {
         var resulting: NSURL?
@@ -416,40 +434,54 @@ public struct SystemAppUninstallBackend: AppUninstallBackend, Sendable {
     }
 
     public func runningProcessIDs(forBundleIdentifier bundleID: String?, appURL: URL) -> [pid_t] {
-        let targetCanonicalPath = AppUninstallService.canonicalPath(for: appURL)
-        var pids: Set<pid_t> = []
-
-        if let bundleID = bundleID?.trimmingCharacters(in: .whitespacesAndNewlines), !bundleID.isEmpty {
-            for app in NSRunningApplication.runningApplications(withBundleIdentifier: bundleID) where !app.isTerminated {
-                pids.insert(app.processIdentifier)
-            }
+        let runningApps = NSWorkspace.shared.runningApplications.filter { !$0.isTerminated }
+        let snapshots = runningApps.map {
+            AppUninstallService.RunningAppSnapshot(
+                processIdentifier: $0.processIdentifier,
+                bundleURL: $0.bundleURL,
+                bundleIdentifier: $0.bundleIdentifier
+            )
         }
-        for app in NSWorkspace.shared.runningApplications where !app.isTerminated {
-            guard let runningURL = app.bundleURL else { continue }
-            if AppUninstallService.canonicalPath(for: runningURL) == targetCanonicalPath {
-                pids.insert(app.processIdentifier)
-            }
-        }
-        return pids.sorted()
+        let allowFallback = AppUninstallService.canFallbackToBundleIdentifierForProcessMatching(
+            bundleIdentifier: bundleID,
+            appURL: appURL,
+            environment: environment
+        )
+        return AppUninstallService.matchingRunningProcessIDs(
+            in: snapshots,
+            targetAppURL: appURL,
+            bundleIdentifier: bundleID,
+            allowBundleIdentifierFallback: allowFallback
+        )
     }
 
     public func terminateRunningApps(bundleIdentifier: String?, appURL: URL, force: Bool) -> Bool {
-        let targetCanonicalPath = AppUninstallService.canonicalPath(for: appURL)
+        let runningApps = NSWorkspace.shared.runningApplications.filter { !$0.isTerminated }
+        let snapshots = runningApps.map {
+            AppUninstallService.RunningAppSnapshot(
+                processIdentifier: $0.processIdentifier,
+                bundleURL: $0.bundleURL,
+                bundleIdentifier: $0.bundleIdentifier
+            )
+        }
+        let allowFallback = AppUninstallService.canFallbackToBundleIdentifierForProcessMatching(
+            bundleIdentifier: bundleIdentifier,
+            appURL: appURL,
+            environment: environment
+        )
+        let targetPIDs = Set(
+            AppUninstallService.matchingRunningProcessIDs(
+                in: snapshots,
+                targetAppURL: appURL,
+                bundleIdentifier: bundleIdentifier,
+                allowBundleIdentifierFallback: allowFallback
+            )
+        )
+        guard !targetPIDs.isEmpty else { return true }
         var matchedApps: [NSRunningApplication] = []
         var seenPIDs: Set<pid_t> = []
-
-        if let bundleID = bundleIdentifier?.trimmingCharacters(in: .whitespacesAndNewlines), !bundleID.isEmpty {
-            for app in NSRunningApplication.runningApplications(withBundleIdentifier: bundleID) where !app.isTerminated {
-                if seenPIDs.insert(app.processIdentifier).inserted {
-                    matchedApps.append(app)
-                }
-            }
-        }
-        for app in NSWorkspace.shared.runningApplications where !app.isTerminated {
-            guard let runningURL = app.bundleURL else { continue }
-            if AppUninstallService.canonicalPath(for: runningURL) == targetCanonicalPath,
-                seenPIDs.insert(app.processIdentifier).inserted
-            {
+        for app in runningApps where targetPIDs.contains(app.processIdentifier) {
+            if seenPIDs.insert(app.processIdentifier).inserted {
                 matchedApps.append(app)
             }
         }
@@ -711,13 +743,25 @@ public final class AppUninstallService: Sendable {
         let rawExec = (infoPlist?["CFBundleExecutable"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines)
         let executableName = (rawExec?.isEmpty == false) ? rawExec : nil
 
-        let groupIDs = Self.extractApplicationGroupIDs(at: standardized)
-        let helperIDs = Self.extractEmbeddedHelperBundleIDs(at: standardized, infoPlist: infoPlist)
+        let hasValidCodeSignature = environment.codeSignatureVerifier(standardized)
+        let groupIDs = hasValidCodeSignature ? Self.extractApplicationGroupIDs(at: standardized) : []
+        let helperIDs = Self.extractEmbeddedHelperBundleIDs(
+            at: standardized,
+            infoPlist: infoPlist,
+            includePrivilegedExecutables: hasValidCodeSignature
+        )
         let protection = detectProtection(for: standardized)
+        let processMatchBundleID =
+            Self.canFallbackToBundleIdentifierForProcessMatching(
+                bundleIdentifier: bundleIdentifier,
+                appURL: standardized,
+                hasValidCodeSignature: hasValidCodeSignature,
+                environment: environment
+            ) ? bundleIdentifier : nil
         let runningPIDs =
             protection == .runningSelf
             ? [ProcessInfo.processInfo.processIdentifier]
-            : backend.runningProcessIDs(forBundleIdentifier: bundleIdentifier, appURL: standardized)
+            : backend.runningProcessIDs(forBundleIdentifier: processMatchBundleID, appURL: standardized)
 
         let likelyPrivileged = Self.isLikelyPrivilegedRemoval(at: standardized)
         let appSize = Self.calculateDirectorySize(at: standardized)
@@ -735,7 +779,8 @@ public final class AppUninstallService: Sendable {
             protection: protection,
             isRunning: !runningPIDs.isEmpty,
             runningProcessIDs: runningPIDs,
-            likelyRequiresPrivilegedRemoval: likelyPrivileged
+            likelyRequiresPrivilegedRemoval: likelyPrivileged,
+            hasValidCodeSignature: hasValidCodeSignature
         )
     }
 
@@ -743,28 +788,53 @@ public final class AppUninstallService: Sendable {
         let fm = FileManager.default
         let userLibrary = environment.userHomeDirectory.appendingPathComponent("Library", isDirectory: true)
         let systemLibrary = environment.systemLibraryDirectory
+        let isTrustedSignature = identity.hasValidCodeSignature
 
-        let primaryBundleID = Self.validBundleIDAnchor(identity.bundleIdentifier)
-        let helperIDs = Set(identity.embeddedHelperBundleIDs.compactMap { Self.validBundleIDAnchor($0) })
+        let primaryBundleID = Self.validBundleIDAnchor(identity.bundleIdentifier).flatMap {
+            Self.isBlockedBundleIdentifier($0, environment: environment) ? nil : $0
+        }
+        let helperIDs = Set(
+            identity.embeddedHelperBundleIDs.compactMap { raw -> String? in
+                guard let valid = Self.validBundleIDAnchor(raw),
+                    !Self.isBlockedBundleIdentifier(valid, environment: environment)
+                else {
+                    return nil
+                }
+                return valid
+            }
+        )
         var allBundleIDs = helperIDs
         if let primaryBundleID {
             allBundleIDs.insert(primaryBundleID)
         }
         let lowerBundleIDs = Set(allBundleIDs.map { $0.lowercased() })
 
-        let exactNameAnchors = Self.buildNameAnchors(from: [identity.displayName, identity.bundleName], minimumLength: 4)
-        let systemNameAnchors = Self.buildNameAnchors(from: [identity.displayName, identity.bundleName], minimumLength: 5)
-        let declaredGroupIDsLower = Set(
-            identity.applicationGroupIDs
-                .map { $0.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() }
-                .filter { $0.count >= 5 }
-        )
+        let exactNameAnchors: Set<String> =
+            isTrustedSignature
+            ? Self.buildNameAnchors(from: [identity.displayName, identity.bundleName], minimumLength: 4)
+            : []
+        let systemNameAnchors: Set<String> =
+            isTrustedSignature
+            ? Self.buildNameAnchors(from: [identity.displayName, identity.bundleName], minimumLength: 5)
+            : []
+        let declaredGroupIDsLower: Set<String> =
+            isTrustedSignature
+            ? Set(
+                identity.applicationGroupIDs
+                    .map { $0.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() }
+                    .filter { $0.count >= 5 && !Self.isBlockedGroupIdentifier($0, environment: environment) }
+            )
+            : []
+
+        let ownershipIndex = Self.buildOtherAppsOwnershipIndex(excludingAppURL: identity.appURL, environment: environment)
 
         var discovered: [AppTraceItem] = []
         var seenCanonicalPaths: Set<String> = []
-        var cachedOtherAppGroups: [String: [String]]?
 
         func record(url: URL, category: AppTraceCategory, scope: AppTraceScope, sharedAppNames: [String] = []) {
+            if !isTrustedSignature && !sharedAppNames.isEmpty {
+                return
+            }
             let standardized = url.standardizedFileURL
             guard Self.validateSafeRemovalTarget(standardized, isPrimaryApp: false, environment: environment) else { return }
             let key = Self.normalizedPathKey(for: standardized)
@@ -778,7 +848,8 @@ public final class AppUninstallService: Sendable {
                     sizeBytes: size,
                     isSharedWithOtherApps: !sharedAppNames.isEmpty,
                     sharedAppNames: sharedAppNames,
-                    requiresAdmin: scope == .system
+                    requiresAdmin: scope == .system,
+                    allowDefaultSelection: isTrustedSignature
                 )
             )
         }
@@ -791,23 +862,42 @@ public final class AppUninstallService: Sendable {
             )) ?? []
         }
 
-        func matchesIDOrName(_ name: String, idSet: Set<String>, nameSet: Set<String>) -> Bool {
+        func sharedOwnersForIDOrName(_ name: String, idSet: Set<String>, nameSet: Set<String>) -> [String]? {
             let lower = name.lowercased()
-            if idSet.contains(lower) { return true }
-            if nameSet.contains(lower) { return true }
-            return false
+            let matchedByID = idSet.contains(lower)
+            let matchedByName = nameSet.contains(lower)
+            guard matchedByID || matchedByName else { return nil }
+            var owners: Set<String> = []
+            if let idOwners = ownershipIndex.bundleIDs[lower] {
+                owners.formUnion(idOwners)
+            }
+            if let nameOwners = ownershipIndex.names[lower] {
+                owners.formUnion(nameOwners)
+            }
+            return owners.sorted()
         }
 
-        func matchesPlistPrefix(_ name: String, idSet: Set<String>) -> Bool {
+        func sharedOwnersForPlistPrefix(_ name: String, idSet: Set<String>) -> [String]? {
             let lower = name.lowercased()
-            guard lower.hasSuffix(".plist") else { return false }
+            guard lower.hasSuffix(".plist") else { return nil }
             let stem = String(lower.dropLast(".plist".count))
+            var matched = false
+            var owners: Set<String> = []
             for id in idSet {
                 if stem == id || stem.hasPrefix(id + ".") {
-                    return true
+                    matched = true
+                    if let idOwners = ownershipIndex.bundleIDs[id] {
+                        owners.formUnion(idOwners)
+                    }
                 }
             }
-            return false
+            guard matched else { return nil }
+            for (otherID, otherOwners) in ownershipIndex.bundleIDs {
+                if stem == otherID || stem.hasPrefix(otherID + ".") {
+                    owners.formUnion(otherOwners)
+                }
+            }
+            return owners.sorted()
         }
 
         // User ~/Library scans
@@ -818,22 +908,26 @@ public final class AppUninstallService: Sendable {
         ] {
             let dir = userLibrary.appendingPathComponent(subpath, isDirectory: true)
             for item in entries(in: dir) {
-                if matchesIDOrName(item.lastPathComponent, idSet: lowerBundleIDs, nameSet: exactNameAnchors) {
-                    record(url: item, category: category, scope: .user)
+                if let sharedNames = sharedOwnersForIDOrName(
+                    item.lastPathComponent,
+                    idSet: lowerBundleIDs,
+                    nameSet: exactNameAnchors
+                ) {
+                    record(url: item, category: category, scope: .user, sharedAppNames: sharedNames)
                 }
             }
         }
 
         let userPrefsDir = userLibrary.appendingPathComponent("Preferences", isDirectory: true)
         for item in entries(in: userPrefsDir) {
-            if matchesPlistPrefix(item.lastPathComponent, idSet: lowerBundleIDs) {
-                record(url: item, category: .preferences, scope: .user)
+            if let sharedNames = sharedOwnersForPlistPrefix(item.lastPathComponent, idSet: lowerBundleIDs) {
+                record(url: item, category: .preferences, scope: .user, sharedAppNames: sharedNames)
             }
         }
         let byHostDir = userPrefsDir.appendingPathComponent("ByHost", isDirectory: true)
         for item in entries(in: byHostDir) {
-            if matchesPlistPrefix(item.lastPathComponent, idSet: lowerBundleIDs) {
-                record(url: item, category: .preferences, scope: .user)
+            if let sharedNames = sharedOwnersForPlistPrefix(item.lastPathComponent, idSet: lowerBundleIDs) {
+                record(url: item, category: .preferences, scope: .user, sharedAppNames: sharedNames)
             }
         }
 
@@ -843,8 +937,10 @@ public final class AppUninstallService: Sendable {
         ] {
             let dir = userLibrary.appendingPathComponent(subpath, isDirectory: true)
             for item in entries(in: dir) {
-                if lowerBundleIDs.contains(item.lastPathComponent.lowercased()) {
-                    record(url: item, category: category, scope: .user)
+                let lower = item.lastPathComponent.lowercased()
+                if lowerBundleIDs.contains(lower) {
+                    let sharedNames = ownershipIndex.bundleIDs[lower] ?? []
+                    record(url: item, category: category, scope: .user, sharedAppNames: sharedNames)
                 }
             }
         }
@@ -853,15 +949,17 @@ public final class AppUninstallService: Sendable {
         for item in entries(in: groupContainersDir) {
             let lowerName = item.lastPathComponent.lowercased()
             let matchedByEntitlement = declaredGroupIDsLower.contains(lowerName)
-            let matchedByBundleID = lowerBundleIDs.contains { id in
+            let matchedBundleIDs = lowerBundleIDs.filter { id in
                 lowerName == id || lowerName.hasSuffix("." + id)
             }
-            guard matchedByEntitlement || matchedByBundleID else { continue }
-            if cachedOtherAppGroups == nil {
-                cachedOtherAppGroups = buildOtherAppsGroupMap(excludingAppURL: identity.appURL)
+            guard matchedByEntitlement || !matchedBundleIDs.isEmpty else { continue }
+            var sharedNames: Set<String> = Set(ownershipIndex.groupIDs[lowerName] ?? [])
+            for id in matchedBundleIDs {
+                if let owners = ownershipIndex.bundleIDs[id] {
+                    sharedNames.formUnion(owners)
+                }
             }
-            let sharedNames = cachedOtherAppGroups?[lowerName] ?? []
-            record(url: item, category: .groupContainers, scope: .user, sharedAppNames: sharedNames)
+            record(url: item, category: .groupContainers, scope: .user, sharedAppNames: sharedNames.sorted())
         }
 
         let savedStateDir = userLibrary.appendingPathComponent("Saved Application State", isDirectory: true)
@@ -870,7 +968,8 @@ public final class AppUninstallService: Sendable {
             if lower.hasSuffix(".savedstate") {
                 let stem = String(lower.dropLast(".savedstate".count))
                 if let primaryBundleID, stem == primaryBundleID.lowercased() {
-                    record(url: item, category: .savedState, scope: .user)
+                    let sharedNames = ownershipIndex.bundleIDs[stem] ?? []
+                    record(url: item, category: .savedState, scope: .user, sharedAppNames: sharedNames)
                 }
             }
         }
@@ -878,83 +977,105 @@ public final class AppUninstallService: Sendable {
         let httpStoragesDir = userLibrary.appendingPathComponent("HTTPStorages", isDirectory: true)
         for item in entries(in: httpStoragesDir) {
             let lower = item.lastPathComponent.lowercased()
-            let matched = lowerBundleIDs.contains { id in
+            let matchedIDs = lowerBundleIDs.filter { id in
                 lower == id || lower == id + ".binarycookies"
             }
-            if matched {
-                record(url: item, category: .httpStorages, scope: .user)
+            if !matchedIDs.isEmpty {
+                var sharedNames: Set<String> = []
+                for id in matchedIDs {
+                    if let owners = ownershipIndex.bundleIDs[id] {
+                        sharedNames.formUnion(owners)
+                    }
+                }
+                record(url: item, category: .httpStorages, scope: .user, sharedAppNames: sharedNames.sorted())
             }
         }
 
         let webKitDir = userLibrary.appendingPathComponent("WebKit", isDirectory: true)
         for item in entries(in: webKitDir) {
-            if lowerBundleIDs.contains(item.lastPathComponent.lowercased()) {
-                record(url: item, category: .webKit, scope: .user)
+            let lower = item.lastPathComponent.lowercased()
+            if lowerBundleIDs.contains(lower) {
+                let sharedNames = ownershipIndex.bundleIDs[lower] ?? []
+                record(url: item, category: .webKit, scope: .user, sharedAppNames: sharedNames)
             }
         }
 
         let cookiesDir = userLibrary.appendingPathComponent("Cookies", isDirectory: true)
         for item in entries(in: cookiesDir) {
             let lower = item.lastPathComponent.lowercased()
-            let matched = lowerBundleIDs.contains { id in
+            let matchedIDs = lowerBundleIDs.filter { id in
                 lower == id + ".binarycookies"
             }
-            if matched {
-                record(url: item, category: .cookies, scope: .user)
+            if !matchedIDs.isEmpty {
+                var sharedNames: Set<String> = []
+                for id in matchedIDs {
+                    if let owners = ownershipIndex.bundleIDs[id] {
+                        sharedNames.formUnion(owners)
+                    }
+                }
+                record(url: item, category: .cookies, scope: .user, sharedAppNames: sharedNames.sorted())
             }
         }
 
         let userLaunchAgentsDir = userLibrary.appendingPathComponent("LaunchAgents", isDirectory: true)
         for item in entries(in: userLaunchAgentsDir) {
-            if matchesPlistPrefix(item.lastPathComponent, idSet: lowerBundleIDs) {
-                record(url: item, category: .launchAgents, scope: .user)
+            if let sharedNames = sharedOwnersForPlistPrefix(item.lastPathComponent, idSet: lowerBundleIDs) {
+                record(url: item, category: .launchAgents, scope: .user, sharedAppNames: sharedNames)
             }
         }
 
         let syncedPrefsDir = userLibrary.appendingPathComponent("SyncedPreferences", isDirectory: true)
         for item in entries(in: syncedPrefsDir) {
-            if matchesPlistPrefix(item.lastPathComponent, idSet: lowerBundleIDs) {
-                record(url: item, category: .syncedPreferences, scope: .user)
+            if let sharedNames = sharedOwnersForPlistPrefix(item.lastPathComponent, idSet: lowerBundleIDs) {
+                record(url: item, category: .syncedPreferences, scope: .user, sharedAppNames: sharedNames)
             }
         }
 
-        // System /Library scans (read-only discovery; always marked requiresAdmin)
-        for (subpath, category) in [
-            ("Application Support", AppTraceCategory.applicationSupport),
-            ("Caches", AppTraceCategory.caches),
-            ("Logs", AppTraceCategory.logs),
-        ] {
-            let dir = systemLibrary.appendingPathComponent(subpath, isDirectory: true)
-            for item in entries(in: dir) {
-                if matchesIDOrName(item.lastPathComponent, idSet: lowerBundleIDs, nameSet: systemNameAnchors) {
-                    record(url: item, category: category, scope: .system)
+        // System /Library scans (only for bundles with a valid non-ad-hoc code signature; always marked requiresAdmin)
+        if isTrustedSignature {
+            for (subpath, category) in [
+                ("Application Support", AppTraceCategory.applicationSupport),
+                ("Caches", AppTraceCategory.caches),
+                ("Logs", AppTraceCategory.logs),
+            ] {
+                let dir = systemLibrary.appendingPathComponent(subpath, isDirectory: true)
+                for item in entries(in: dir) {
+                    if let sharedNames = sharedOwnersForIDOrName(
+                        item.lastPathComponent,
+                        idSet: lowerBundleIDs,
+                        nameSet: systemNameAnchors
+                    ) {
+                        record(url: item, category: category, scope: .system, sharedAppNames: sharedNames)
+                    }
                 }
             }
-        }
 
-        let systemPrefsDir = systemLibrary.appendingPathComponent("Preferences", isDirectory: true)
-        for item in entries(in: systemPrefsDir) {
-            if matchesPlistPrefix(item.lastPathComponent, idSet: lowerBundleIDs) {
-                record(url: item, category: .preferences, scope: .system)
-            }
-        }
-
-        for (subpath, category) in [
-            ("LaunchAgents", AppTraceCategory.launchAgents),
-            ("LaunchDaemons", AppTraceCategory.launchDaemons),
-        ] {
-            let dir = systemLibrary.appendingPathComponent(subpath, isDirectory: true)
-            for item in entries(in: dir) {
-                if matchesPlistPrefix(item.lastPathComponent, idSet: lowerBundleIDs) {
-                    record(url: item, category: category, scope: .system)
+            let systemPrefsDir = systemLibrary.appendingPathComponent("Preferences", isDirectory: true)
+            for item in entries(in: systemPrefsDir) {
+                if let sharedNames = sharedOwnersForPlistPrefix(item.lastPathComponent, idSet: lowerBundleIDs) {
+                    record(url: item, category: .preferences, scope: .system, sharedAppNames: sharedNames)
                 }
             }
-        }
 
-        let privilegedHelpersDir = systemLibrary.appendingPathComponent("PrivilegedHelperTools", isDirectory: true)
-        for item in entries(in: privilegedHelpersDir) {
-            if lowerBundleIDs.contains(item.lastPathComponent.lowercased()) {
-                record(url: item, category: .privilegedHelpers, scope: .system)
+            for (subpath, category) in [
+                ("LaunchAgents", AppTraceCategory.launchAgents),
+                ("LaunchDaemons", AppTraceCategory.launchDaemons),
+            ] {
+                let dir = systemLibrary.appendingPathComponent(subpath, isDirectory: true)
+                for item in entries(in: dir) {
+                    if let sharedNames = sharedOwnersForPlistPrefix(item.lastPathComponent, idSet: lowerBundleIDs) {
+                        record(url: item, category: category, scope: .system, sharedAppNames: sharedNames)
+                    }
+                }
+            }
+
+            let privilegedHelpersDir = systemLibrary.appendingPathComponent("PrivilegedHelperTools", isDirectory: true)
+            for item in entries(in: privilegedHelpersDir) {
+                let lower = item.lastPathComponent.lowercased()
+                if lowerBundleIDs.contains(lower) {
+                    let sharedNames = ownershipIndex.bundleIDs[lower] ?? []
+                    record(url: item, category: .privilegedHelpers, scope: .system, sharedAppNames: sharedNames)
+                }
             }
         }
 
@@ -1562,7 +1683,158 @@ public final class AppUninstallService: Sendable {
         }
     }
 
+    // MARK: - Code Signature, Ownership & Process Matching Helpers
+
+    internal struct RunningAppSnapshot: Equatable, Sendable {
+        let processIdentifier: pid_t
+        let bundleURL: URL?
+        let bundleIdentifier: String?
+    }
+
+    private struct OtherAppsOwnershipIndex {
+        var groupIDs: [String: [String]] = [:]
+        var bundleIDs: [String: [String]] = [:]
+        var names: [String: [String]] = [:]
+    }
+
+    /// Returns `true` when the `.app` bundle has a valid, non-ad-hoc code signature verified via Security.framework.
+    public static func hasValidNonAdHocCodeSignature(at appURL: URL) -> Bool {
+        validatedNonAdHocSigningInfo(at: appURL) != nil
+    }
+
+    internal static func matchingRunningProcessIDs(
+        in runningApps: [RunningAppSnapshot],
+        targetAppURL: URL,
+        bundleIdentifier: String?,
+        allowBundleIdentifierFallback: Bool
+    ) -> [pid_t] {
+        let targetCanonicalPath = canonicalPath(for: targetAppURL)
+        var pathMatchedPIDs: Set<pid_t> = []
+        for app in runningApps {
+            guard let runningURL = app.bundleURL else { continue }
+            if canonicalPath(for: runningURL) == targetCanonicalPath {
+                pathMatchedPIDs.insert(app.processIdentifier)
+            }
+        }
+        if !pathMatchedPIDs.isEmpty {
+            return pathMatchedPIDs.sorted()
+        }
+        guard allowBundleIdentifierFallback,
+            let trimmedID = bundleIdentifier?.trimmingCharacters(in: .whitespacesAndNewlines),
+            !trimmedID.isEmpty
+        else {
+            return []
+        }
+        let lowerTargetID = trimmedID.lowercased()
+        var idMatchedPIDs: Set<pid_t> = []
+        for app in runningApps {
+            guard let runningID = app.bundleIdentifier?.trimmingCharacters(in: .whitespacesAndNewlines),
+                !runningID.isEmpty,
+                runningID.lowercased() == lowerTargetID
+            else {
+                continue
+            }
+            idMatchedPIDs.insert(app.processIdentifier)
+        }
+        return idMatchedPIDs.sorted()
+    }
+
+    internal static func canFallbackToBundleIdentifierForProcessMatching(
+        bundleIdentifier: String?,
+        appURL: URL,
+        hasValidCodeSignature: Bool? = nil,
+        environment: AppUninstallEnvironment = .live
+    ) -> Bool {
+        guard let trimmed = bundleIdentifier?.trimmingCharacters(in: .whitespacesAndNewlines),
+            !trimmed.isEmpty,
+            !isBlockedBundleIdentifier(trimmed, environment: environment)
+        else {
+            return false
+        }
+        let standardized = appURL.standardizedFileURL
+        let signatureValid = hasValidCodeSignature ?? environment.codeSignatureVerifier(standardized)
+        guard signatureValid else { return false }
+        let ownership = buildOtherAppsOwnershipIndex(excludingAppURL: standardized, environment: environment)
+        return ownership.bundleIDs[trimmed.lowercased()] == nil
+    }
+
+    private static func validatedNonAdHocSigningInfo(at appURL: URL) -> [String: Any]? {
+        var staticCode: SecStaticCode?
+        guard SecStaticCodeCreateWithPath(appURL as CFURL, [], &staticCode) == errSecSuccess,
+            let code = staticCode
+        else {
+            return nil
+        }
+        guard SecStaticCodeCheckValidity(code, [], nil) == errSecSuccess else {
+            return nil
+        }
+        var infoCF: CFDictionary?
+        let status = SecCodeCopySigningInformation(code, SecCSFlags(rawValue: kSecCSSigningInformation), &infoCF)
+        guard status == errSecSuccess,
+            let info = infoCF as? [String: Any]
+        else {
+            return nil
+        }
+        let flagsRaw = (info[kSecCodeInfoFlags as String] as? NSNumber)?.uint32Value ?? 0
+        if SecCodeSignatureFlags(rawValue: flagsRaw).contains(.adhoc) {
+            return nil
+        }
+        guard let certificates = info[kSecCodeInfoCertificates as String] as? [Any], !certificates.isEmpty else {
+            return nil
+        }
+        return info
+    }
+
+    private static func blockedBundleIdentifiers(environment: AppUninstallEnvironment) -> Set<String> {
+        var blocked: Set<String> = []
+        if let envSelfID = environment.selfBundleIdentifier?.trimmingCharacters(in: .whitespacesAndNewlines),
+            !envSelfID.isEmpty
+        {
+            blocked.insert(envSelfID.lowercased())
+        }
+        if let selfURL = environment.selfBundleURL,
+            let plist = readInfoPlistStatic(forAppAt: selfURL),
+            let selfID = (plist["CFBundleIdentifier"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines),
+            !selfID.isEmpty
+        {
+            blocked.insert(selfID.lowercased())
+        }
+        return blocked
+    }
+
+    internal static func isBlockedBundleIdentifier(_ rawID: String, environment: AppUninstallEnvironment = .live) -> Bool {
+        let lower = rawID.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        guard !lower.isEmpty else { return true }
+        if lower == "com.apple" || lower.hasPrefix("com.apple.") {
+            return true
+        }
+        for blocked in blockedBundleIdentifiers(environment: environment) {
+            if lower == blocked || lower.hasPrefix(blocked + ".") {
+                return true
+            }
+        }
+        return false
+    }
+
+    private static func isBlockedGroupIdentifier(_ rawGroupID: String, environment: AppUninstallEnvironment) -> Bool {
+        let lower = rawGroupID.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        guard !lower.isEmpty else { return true }
+        if lower.hasPrefix("com.apple.") || lower.contains(".com.apple.") {
+            return true
+        }
+        for blocked in blockedBundleIdentifiers(environment: environment) {
+            if lower == blocked || lower.hasSuffix("." + blocked) || lower.contains("." + blocked + ".") {
+                return true
+            }
+        }
+        return false
+    }
+
     private func readInfoPlist(forAppAt url: URL) -> [String: Any]? {
+        Self.readInfoPlistStatic(forAppAt: url)
+    }
+
+    private static func readInfoPlistStatic(forAppAt url: URL) -> [String: Any]? {
         let plistURL = url.appendingPathComponent("Contents/Info.plist")
         guard let data = try? Data(contentsOf: plistURL),
             let obj = try? PropertyListSerialization.propertyList(from: data, options: [], format: nil) as? [String: Any]
@@ -1573,16 +1845,7 @@ public final class AppUninstallService: Sendable {
     }
 
     private static func extractApplicationGroupIDs(at appURL: URL) -> [String] {
-        var staticCode: SecStaticCode?
-        guard SecStaticCodeCreateWithPath(appURL as CFURL, [], &staticCode) == errSecSuccess,
-            let code = staticCode
-        else {
-            return []
-        }
-        var infoCF: CFDictionary?
-        let status = SecCodeCopySigningInformation(code, SecCSFlags(rawValue: kSecCSSigningInformation), &infoCF)
-        guard status == errSecSuccess,
-            let info = infoCF as? [String: Any],
+        guard let info = validatedNonAdHocSigningInfo(at: appURL),
             let entitlements = info[kSecCodeInfoEntitlementsDict as String] as? [String: Any],
             let groups = entitlements["com.apple.security.application-groups"] as? [String]
         else {
@@ -1591,7 +1854,11 @@ public final class AppUninstallService: Sendable {
         return groups.map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }.filter { !$0.isEmpty }
     }
 
-    private static func extractEmbeddedHelperBundleIDs(at appURL: URL, infoPlist: [String: Any]?) -> [String] {
+    private static func extractEmbeddedHelperBundleIDs(
+        at appURL: URL,
+        infoPlist: [String: Any]?,
+        includePrivilegedExecutables: Bool = true
+    ) -> [String] {
         var ids: Set<String> = []
         let fm = FileManager.default
         let searchSubdirs = [
@@ -1626,7 +1893,9 @@ public final class AppUninstallService: Sendable {
                 }
             }
         }
-        if let privilegedExecs = infoPlist?["SMPrivilegedExecutables"] as? [String: Any] {
+        if includePrivilegedExecutables,
+            let privilegedExecs = infoPlist?["SMPrivilegedExecutables"] as? [String: Any]
+        {
             for key in privilegedExecs.keys {
                 let trimmed = key.trimmingCharacters(in: .whitespacesAndNewlines)
                 if !trimmed.isEmpty {
@@ -1637,16 +1906,53 @@ public final class AppUninstallService: Sendable {
         return ids.sorted()
     }
 
-    private func buildOtherAppsGroupMap(excludingAppURL: URL) -> [String: [String]] {
+    private static func buildOtherAppsOwnershipIndex(
+        excludingAppURL: URL,
+        environment: AppUninstallEnvironment
+    ) -> OtherAppsOwnershipIndex {
         let fm = FileManager.default
-        let excludedKey = Self.canonicalPath(for: excludingAppURL)
-        var map: [String: Set<String>] = [:]
+        let excludedKey = canonicalPath(for: excludingAppURL)
+        var groupIDsMap: [String: Set<String>] = [:]
+        var bundleIDsMap: [String: Set<String>] = [:]
+        var namesMap: [String: Set<String>] = [:]
+        var seenApps: Set<String> = [excludedKey]
+
+        func indexAppBundle(at item: URL) {
+            let rv = try? item.resourceValues(forKeys: [.isDirectoryKey, .isSymbolicLinkKey])
+            guard rv?.isDirectory == true, rv?.isSymbolicLink != true else { return }
+            let canonical = canonicalPath(for: item)
+            guard seenApps.insert(canonical).inserted else { return }
+
+            let plist = readInfoPlistStatic(forAppAt: item)
+            let rawDisplayName = (plist?["CFBundleDisplayName"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines)
+            let rawBundleName = (plist?["CFBundleName"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines)
+            let fallbackName = item.deletingPathExtension().lastPathComponent
+            let appLabel =
+                (rawDisplayName?.isEmpty == false ? rawDisplayName! : nil)
+                ?? (rawBundleName?.isEmpty == false ? rawBundleName! : nil)
+                ?? fallbackName
+
+            for groupID in extractApplicationGroupIDs(at: item) {
+                groupIDsMap[groupID.lowercased(), default: []].insert(appLabel)
+            }
+            if let primaryID = validBundleIDAnchor(plist?["CFBundleIdentifier"] as? String) {
+                bundleIDsMap[primaryID.lowercased(), default: []].insert(appLabel)
+            }
+            for helperID in extractEmbeddedHelperBundleIDs(at: item, infoPlist: plist, includePrivilegedExecutables: true) {
+                if let validHelperID = validBundleIDAnchor(helperID) {
+                    bundleIDsMap[validHelperID.lowercased(), default: []].insert(appLabel)
+                }
+            }
+            let nameAnchors = buildNameAnchors(
+                from: [rawDisplayName ?? "", rawBundleName ?? "", fallbackName],
+                minimumLength: 4
+            )
+            for anchor in nameAnchors {
+                namesMap[anchor, default: []].insert(appLabel)
+            }
+        }
 
         for dir in environment.managedApplicationsDirectories {
-            let dirCanonical = Self.canonicalPath(for: dir)
-            if dirCanonical == "/System" || dirCanonical.hasPrefix("/System/") {
-                continue
-            }
             guard
                 let items = try? fm.contentsOfDirectory(
                     at: dir,
@@ -1657,22 +1963,19 @@ public final class AppUninstallService: Sendable {
                 continue
             }
             for item in items where item.pathExtension.lowercased() == "app" {
-                let rv = try? item.resourceValues(forKeys: [.isDirectoryKey, .isSymbolicLinkKey])
-                guard rv?.isDirectory == true, rv?.isSymbolicLink != true else { continue }
-                let canonical = Self.canonicalPath(for: item)
-                if canonical == excludedKey || canonical.hasPrefix("/System/") { continue }
-                let groups = Self.extractApplicationGroupIDs(at: item)
-                guard !groups.isEmpty else { continue }
-                let appLabel =
-                    (readInfoPlist(forAppAt: item)?["CFBundleDisplayName"] as? String)
-                    ?? (readInfoPlist(forAppAt: item)?["CFBundleName"] as? String)
-                    ?? item.deletingPathExtension().lastPathComponent
-                for groupID in groups {
-                    map[groupID.lowercased(), default: []].insert(appLabel)
-                }
+                indexAppBundle(at: item)
             }
         }
-        return map.mapValues { $0.sorted() }
+
+        if let selfURL = environment.selfBundleURL, selfURL.pathExtension.lowercased() == "app" {
+            indexAppBundle(at: selfURL)
+        }
+
+        return OtherAppsOwnershipIndex(
+            groupIDs: groupIDsMap.mapValues { $0.sorted() },
+            bundleIDs: bundleIDsMap.mapValues { $0.sorted() },
+            names: namesMap.mapValues { $0.sorted() }
+        )
     }
 
     private static func validBundleIDAnchor(_ raw: String?) -> String? {

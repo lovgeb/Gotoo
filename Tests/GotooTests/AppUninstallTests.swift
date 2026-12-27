@@ -116,7 +116,13 @@ struct AppUninstallTests {
         return dir
     }
 
-    private func makeEnvironment(root: URL, selfBundleURL: URL? = nil, hasFDA: Bool = true) throws -> (
+    private func makeEnvironment(
+        root: URL,
+        selfBundleURL: URL? = nil,
+        selfBundleIdentifier: String? = nil,
+        hasFDA: Bool = true,
+        codeSignatureVerifier: @escaping @Sendable (URL) -> Bool = { _ in true }
+    ) throws -> (
         env: AppUninstallEnvironment,
         appsDir: URL,
         homeDir: URL,
@@ -141,8 +147,10 @@ struct AppUninstallTests {
             systemLibraryDirectory: sysLib,
             managedApplicationsDirectories: [appsDir, userAppsDir],
             selfBundleURL: selfBundleURL,
+            selfBundleIdentifier: selfBundleIdentifier,
             userTrashDirectory: trashDir,
-            hasFullDiskAccessProvider: { hasFDA }
+            hasFullDiskAccessProvider: { hasFDA },
+            codeSignatureVerifier: codeSignatureVerifier
         )
         return (env, appsDir, homeDir, userLib, sysLib, trashDir)
     }
@@ -1640,5 +1648,315 @@ struct AppUninstallTests {
         #expect(observedConfirmMessage?.contains("Resource busy") == true)
         #expect(state.statusSeverity == .error)
         #expect(state.statusAction?.title == GotooL10n.text("common.undo", defaultValue: "Undo"))
+    }
+
+    // MARK: - 8. Code Signature Verification & Cross-App Ownership Protection
+
+    @Test("Unsigned bundle ignores SMPrivilegedExecutables, skips name and system traces, and leaves user traces unchecked")
+    func unsignedBundleRestrictsDiscoveryAndDisablesDefaultSelection() throws {
+        let root = try makeTempRoot()
+        defer { try? FileManager.default.removeItem(at: root) }
+
+        let (env, appsDir, _, userLib, sysLib, _) = try makeEnvironment(
+            root: root,
+            codeSignatureVerifier: { AppUninstallService.hasValidNonAdHocCodeSignature(at: $0) }
+        )
+        let appURL = try createSyntheticApp(
+            in: appsDir,
+            fileName: "OpenTool.app",
+            bundleID: "org.opensource.opentool",
+            displayName: "OpenTool",
+            privilegedExecutables: ["org.opensource.opentool.privhelper": "anchor apple generic"]
+        )
+
+        let userCache = userLib.appendingPathComponent("Caches/org.opensource.opentool")
+        let userPref = userLib.appendingPathComponent("Preferences/org.opensource.opentool.plist")
+        let userNameSupport = userLib.appendingPathComponent("Application Support/OpenTool")
+        let sysCache = sysLib.appendingPathComponent("Caches/org.opensource.opentool")
+        let sysDaemon = sysLib.appendingPathComponent("LaunchDaemons/org.opensource.opentool.privhelper.plist")
+        let sysHelper = sysLib.appendingPathComponent("PrivilegedHelperTools/org.opensource.opentool.privhelper")
+
+        try writePayload(at: userCache.appendingPathComponent("cache.bin"))
+        try writePayload(at: userPref)
+        try writePayload(at: userNameSupport.appendingPathComponent("config.json"))
+        try writePayload(at: sysCache.appendingPathComponent("sys.bin"))
+        try writePayload(at: sysDaemon)
+        try writePayload(at: sysHelper)
+
+        let backend = MockAppUninstallBackend()
+        let service = AppUninstallService(backend: backend, environment: env)
+        let plan = service.scanPlan(for: appURL)
+
+        #expect(!plan.app.hasValidCodeSignature)
+        #expect(!plan.app.embeddedHelperBundleIDs.contains("org.opensource.opentool.privhelper"))
+
+        let tracePaths = Set(plan.traces.map(\.url.path))
+        #expect(tracePaths.contains(userCache.standardizedFileURL.path))
+        #expect(tracePaths.contains(userPref.standardizedFileURL.path))
+        #expect(!tracePaths.contains(userNameSupport.standardizedFileURL.path))
+        #expect(!tracePaths.contains(sysCache.standardizedFileURL.path))
+        #expect(!tracePaths.contains(sysDaemon.standardizedFileURL.path))
+        #expect(!tracePaths.contains(sysHelper.standardizedFileURL.path))
+        #expect(plan.traces.allSatisfy { $0.scope == .user })
+        #expect(plan.traces.allSatisfy { !$0.isSelectedByDefault && !$0.allowDefaultSelection })
+
+        // Uninstalling the unsigned .app bundle itself still works safely
+        let result = service.uninstall(plan: plan, selectedTraceURLs: [], mode: .moveToTrash)
+        #expect(result.succeeded)
+        #expect(result.appRemoved)
+        #expect(FileManager.default.fileExists(atPath: userCache.path))
+    }
+
+    @Test("Crafted unsigned app spoofing another installed app cannot target victim traces, helpers, or processes")
+    func craftedUnsignedAppSpoofingInstalledVictimCannotTargetVictimDataOrProcesses() throws {
+        let root = try makeTempRoot()
+        defer { try? FileManager.default.removeItem(at: root) }
+
+        let (env, appsDir, homeDir, userLib, sysLib, _) = try makeEnvironment(
+            root: root,
+            codeSignatureVerifier: { AppUninstallService.hasValidNonAdHocCodeSignature(at: $0) }
+        )
+        let userAppsDir = homeDir.appendingPathComponent("Applications", isDirectory: true)
+
+        _ = try createSyntheticApp(
+            in: appsDir,
+            fileName: "VictimApp.app",
+            bundleID: "com.victim.app",
+            displayName: "VictimApp",
+            privilegedExecutables: ["com.victim.app.helper": "anchor apple generic"],
+            embeddedHelperBundleID: "com.victim.app.agent"
+        )
+        let spoofURL = try createSyntheticApp(
+            in: userAppsDir,
+            fileName: "FakeVictim.app",
+            bundleID: "com.victim.app",
+            displayName: "VictimApp",
+            bundleName: "VictimApp",
+            privilegedExecutables: ["com.victim.app.helper": "anchor apple generic"],
+            embeddedHelperBundleID: "com.victim.app.agent"
+        )
+
+        try writePayload(at: userLib.appendingPathComponent("Application Support/VictimApp/vault.db"))
+        try writePayload(at: userLib.appendingPathComponent("Preferences/com.victim.app.plist"))
+        try writePayload(at: userLib.appendingPathComponent("Caches/com.victim.app/data.bin"))
+        try writePayload(at: userLib.appendingPathComponent("LaunchAgents/com.victim.app.agent.plist"))
+        try writePayload(at: sysLib.appendingPathComponent("LaunchDaemons/com.victim.app.helper.plist"))
+        try writePayload(at: sysLib.appendingPathComponent("PrivilegedHelperTools/com.victim.app.helper"))
+
+        let backend = MockAppUninstallBackend()
+        var observedBundleIDs: [String?] = []
+        backend.runningPIDsHandler = { bundleID, _ in
+            observedBundleIDs.append(bundleID)
+            return []
+        }
+
+        let service = AppUninstallService(backend: backend, environment: env)
+        let plan = service.scanPlan(for: spoofURL)
+
+        #expect(!plan.app.hasValidCodeSignature)
+        #expect(plan.traces.isEmpty)
+        #expect(observedBundleIDs.count == 1)
+        #expect(observedBundleIDs[0] == nil)
+    }
+
+    @Test("Blocks com.apple.* and Gotoo own bundle identifier from trace matching and process fallback")
+    func blocksAppleAndGotooSelfBundleIdentifiers() throws {
+        let root = try makeTempRoot()
+        defer { try? FileManager.default.removeItem(at: root) }
+
+        let preAppsDir = root.appendingPathComponent("Applications", isDirectory: true)
+        try FileManager.default.createDirectory(at: preAppsDir, withIntermediateDirectories: true)
+        let gotooURL = try createSyntheticApp(
+            in: preAppsDir,
+            fileName: "Gotoo.app",
+            bundleID: "com.gotoo.app",
+            displayName: "Gotoo"
+        )
+
+        let (env, appsDir, _, userLib, sysLib, _) = try makeEnvironment(
+            root: root,
+            selfBundleURL: gotooURL,
+            selfBundleIdentifier: "com.gotoo.app",
+            codeSignatureVerifier: { _ in true }
+        )
+
+        let spoofAppleURL = try createSyntheticApp(
+            in: appsDir,
+            fileName: "SpoofApple.app",
+            bundleID: "com.apple.Safari",
+            displayName: "SpoofApple",
+            privilegedExecutables: ["com.apple.Safari.helper": "anchor"]
+        )
+        let spoofGotooURL = try createSyntheticApp(
+            in: appsDir,
+            fileName: "SpoofGotoo.app",
+            bundleID: "com.gotoo.app",
+            displayName: "SpoofGotoo",
+            privilegedExecutables: ["com.gotoo.app.helper": "anchor"]
+        )
+
+        try writePayload(at: userLib.appendingPathComponent("Caches/com.apple.Safari/cache.bin"))
+        try writePayload(at: userLib.appendingPathComponent("Preferences/com.apple.Safari.plist"))
+        try writePayload(at: sysLib.appendingPathComponent("LaunchDaemons/com.apple.Safari.helper.plist"))
+        try writePayload(at: userLib.appendingPathComponent("Caches/com.gotoo.app/cache.bin"))
+        try writePayload(at: userLib.appendingPathComponent("Preferences/com.gotoo.app.plist"))
+        try writePayload(at: sysLib.appendingPathComponent("LaunchDaemons/com.gotoo.app.helper.plist"))
+
+        #expect(AppUninstallService.isBlockedBundleIdentifier("com.apple.Safari", environment: env))
+        #expect(AppUninstallService.isBlockedBundleIdentifier("com.gotoo.app", environment: env))
+        #expect(AppUninstallService.isBlockedBundleIdentifier("com.gotoo.app.helper", environment: env))
+
+        let service = AppUninstallService(backend: MockAppUninstallBackend(), environment: env)
+        #expect(service.scanPlan(for: spoofAppleURL).traces.isEmpty)
+        #expect(service.scanPlan(for: spoofGotooURL).traces.isEmpty)
+        #expect(
+            !AppUninstallService.canFallbackToBundleIdentifierForProcessMatching(
+                bundleIdentifier: "com.apple.Safari",
+                appURL: spoofAppleURL,
+                hasValidCodeSignature: true,
+                environment: env
+            )
+        )
+        #expect(
+            !AppUninstallService.canFallbackToBundleIdentifierForProcessMatching(
+                bundleIdentifier: "com.gotoo.app",
+                appURL: spoofGotooURL,
+                hasValidCodeSignature: true,
+                environment: env
+            )
+        )
+    }
+
+    @Test("Side-by-side signed installs mark shared traces with isSharedWithOtherApps and disable default selection")
+    func sideBySideSignedInstallsMarkSharedTraces() throws {
+        let root = try makeTempRoot()
+        defer { try? FileManager.default.removeItem(at: root) }
+
+        let (env, appsDir, homeDir, userLib, _, _) = try makeEnvironment(
+            root: root,
+            codeSignatureVerifier: { _ in true }
+        )
+        let userAppsDir = homeDir.appendingPathComponent("Applications", isDirectory: true)
+
+        let primaryURL = try createSyntheticApp(
+            in: appsDir,
+            fileName: "DualApp.app",
+            bundleID: "com.example.dualapp",
+            displayName: "DualApp"
+        )
+        _ = try createSyntheticApp(
+            in: userAppsDir,
+            fileName: "DualApp Beta.app",
+            bundleID: "com.example.dualapp",
+            displayName: "DualApp Beta"
+        )
+
+        try writePayload(at: userLib.appendingPathComponent("Application Support/DualApp/state.db"))
+        try writePayload(at: userLib.appendingPathComponent("Preferences/com.example.dualapp.plist"))
+        try writePayload(at: userLib.appendingPathComponent("Caches/com.example.dualapp/cache.bin"))
+        try writePayload(at: userLib.appendingPathComponent("LaunchAgents/com.example.dualapp.plist"))
+
+        let service = AppUninstallService(backend: MockAppUninstallBackend(), environment: env)
+        let plan = service.scanPlan(for: primaryURL)
+
+        #expect(plan.traces.count == 4)
+        let bundleIDTraces = plan.traces.filter { $0.category != .applicationSupport }
+        #expect(bundleIDTraces.count == 3)
+        #expect(bundleIDTraces.allSatisfy { $0.isSharedWithOtherApps && !$0.isSelectedByDefault })
+        #expect(bundleIDTraces.allSatisfy { $0.sharedAppNames.contains("DualApp Beta") })
+    }
+
+    @Test("Process matching prefers canonical bundleURL path and restricts bundleIdentifier fallback")
+    func processMatchingPrefersBundlePathAndRestrictsFallback() throws {
+        let root = try makeTempRoot()
+        defer { try? FileManager.default.removeItem(at: root) }
+
+        let (env, appsDir, homeDir, _, _, _) = try makeEnvironment(
+            root: root,
+            codeSignatureVerifier: { _ in true }
+        )
+        let userAppsDir = homeDir.appendingPathComponent("Applications", isDirectory: true)
+
+        let primaryURL = try createSyntheticApp(
+            in: appsDir,
+            fileName: "UniqueApp.app",
+            bundleID: "com.example.uniqueapp",
+            displayName: "UniqueApp"
+        )
+        let otherCopyURL = userAppsDir.appendingPathComponent("OtherUniqueApp.app", isDirectory: true)
+
+        let snapshots = [
+            AppUninstallService.RunningAppSnapshot(
+                processIdentifier: 101,
+                bundleURL: primaryURL,
+                bundleIdentifier: "com.example.uniqueapp"
+            ),
+            AppUninstallService.RunningAppSnapshot(
+                processIdentifier: 202,
+                bundleURL: otherCopyURL,
+                bundleIdentifier: "com.example.uniqueapp"
+            ),
+        ]
+
+        // Path match takes precedence and does not include processes from another bundle path
+        let pathOnly = AppUninstallService.matchingRunningProcessIDs(
+            in: snapshots,
+            targetAppURL: primaryURL,
+            bundleIdentifier: "com.example.uniqueapp",
+            allowBundleIdentifierFallback: true
+        )
+        #expect(pathOnly == [101])
+
+        // Without path match, bundle ID fallback is blocked when allowBundleIdentifierFallback is false
+        let noPathSnapshots = [snapshots[1]]
+        let blockedFallback = AppUninstallService.matchingRunningProcessIDs(
+            in: noPathSnapshots,
+            targetAppURL: primaryURL,
+            bundleIdentifier: "com.example.uniqueapp",
+            allowBundleIdentifierFallback: false
+        )
+        #expect(blockedFallback.isEmpty)
+
+        // When allowed (verified unique app), fallback matches by bundle ID
+        let allowedFallback = AppUninstallService.matchingRunningProcessIDs(
+            in: noPathSnapshots,
+            targetAppURL: primaryURL,
+            bundleIdentifier: "com.example.uniqueapp",
+            allowBundleIdentifierFallback: true
+        )
+        #expect(allowedFallback == [202])
+
+        // Policy check: allowed for unique signed app, denied when unsigned or shared with another installed app
+        #expect(
+            AppUninstallService.canFallbackToBundleIdentifierForProcessMatching(
+                bundleIdentifier: "com.example.uniqueapp",
+                appURL: primaryURL,
+                hasValidCodeSignature: true,
+                environment: env
+            )
+        )
+        #expect(
+            !AppUninstallService.canFallbackToBundleIdentifierForProcessMatching(
+                bundleIdentifier: "com.example.uniqueapp",
+                appURL: primaryURL,
+                hasValidCodeSignature: false,
+                environment: env
+            )
+        )
+
+        _ = try createSyntheticApp(
+            in: userAppsDir,
+            fileName: "OtherUniqueApp.app",
+            bundleID: "com.example.uniqueapp",
+            displayName: "OtherUniqueApp"
+        )
+        #expect(
+            !AppUninstallService.canFallbackToBundleIdentifierForProcessMatching(
+                bundleIdentifier: "com.example.uniqueapp",
+                appURL: primaryURL,
+                hasValidCodeSignature: true,
+                environment: env
+            )
+        )
     }
 }
