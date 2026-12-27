@@ -4,6 +4,7 @@ import Foundation
 public final class ToolOperationCancelToken: @unchecked Sendable {
     private let lock = NSLock()
     private var cancelled = false
+    private var cancelHandlers: [UUID: @Sendable () -> Void] = [:]
 
     public init() {}
 
@@ -12,7 +13,40 @@ public final class ToolOperationCancelToken: @unchecked Sendable {
     }
 
     public func cancel() {
-        lock.withLock { cancelled = true }
+        let handlers: [@Sendable () -> Void] = lock.withLock {
+            guard !cancelled else { return [] }
+            cancelled = true
+            let pending = Array(cancelHandlers.values)
+            cancelHandlers.removeAll()
+            return pending
+        }
+        for handler in handlers {
+            handler()
+        }
+    }
+
+    /// Registers a callback invoked immediately if already cancelled, or once when `cancel()` is called.
+    @discardableResult
+    public func registerCancelHandler(_ handler: @escaping @Sendable () -> Void) -> UUID {
+        let id = UUID()
+        let shouldInvokeImmediately: Bool = lock.withLock {
+            if cancelled {
+                return true
+            }
+            cancelHandlers[id] = handler
+            return false
+        }
+        if shouldInvokeImmediately {
+            handler()
+        }
+        return id
+    }
+
+    /// Removes a previously registered cancel handler if cancellation has not yet occurred.
+    public func unregisterCancelHandler(_ id: UUID) {
+        lock.withLock {
+            _ = cancelHandlers.removeValue(forKey: id)
+        }
     }
 
     public var isCancelledClosure: @Sendable () -> Bool {
