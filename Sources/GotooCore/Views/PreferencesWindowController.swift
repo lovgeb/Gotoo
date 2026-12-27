@@ -263,6 +263,7 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
     private var aiIndexObserverID: UUID?
     private var pluginManagerObserverID: UUID?
     private var pluginSettingsObserverID: UUID?
+    private var toolbarCustomizerPopover: ToolbarCustomizerPopoverController?
     private var isApplyingSidebarToggle = false
     private var fontPickerButtons: [GotooFontPickerButton] = []
     private var tsHostnameField: GotooCapsuleTextField?
@@ -2018,8 +2019,40 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
         y = addSectionHeading(
             GotooL10n.text("prefs.section.general.operations", defaultValue: "Operations & Conflict Policy"), to: doc, x: cardX, y: y, width: cardW,
             theme: theme)
+        let customizeToolbarBtn = GotooPillButton(
+            title: GotooL10n.text("toolbar.context.customize", defaultValue: "Customize Toolbar…"),
+            symbol: "slider.horizontal.3",
+            style: .neutral
+        )
+        customizeToolbarBtn.font = DesignTokens.fontSmall(11.5)
+        customizeToolbarBtn.cornerRadius = DesignTokens.radiusControl
+        customizeToolbarBtn.horizontalPadding = 10
+        customizeToolbarBtn.verticalPadding = 3
+        customizeToolbarBtn.target = self
+        customizeToolbarBtn.action = #selector(customizeToolbarFromPrefsClicked(_:))
+
+        let resetToolbarBtn = GotooPillButton(
+            title: GotooL10n.text("prefs.common.reset", defaultValue: "Reset"),
+            style: .neutral
+        )
+        resetToolbarBtn.font = DesignTokens.fontSmall(11.5)
+        resetToolbarBtn.cornerRadius = DesignTokens.radiusControl
+        resetToolbarBtn.horizontalPadding = 10
+        resetToolbarBtn.verticalPadding = 3
+        resetToolbarBtn.isEnabled = (settings.toolbarActionIDs != ToolbarActionID.defaultOrder)
+        resetToolbarBtn.target = self
+        resetToolbarBtn.action = #selector(resetToolbarFromPrefsClicked)
+
         y = addSettingGroup(
             [
+                .action(
+                    title: GotooL10n.text("prefs.general.ops.toolbarTitle", defaultValue: "Customize Top Toolbar"),
+                    subtitle: GotooL10n.text(
+                        "prefs.general.ops.toolbarSub",
+                        defaultValue: "Add, remove, or reorder optional file and workspace actions in the top toolbar"
+                    ),
+                    buttons: [customizeToolbarBtn, resetToolbarBtn]
+                ),
                 .toggle(
                     title: GotooL10n.text("prefs.general.ops.hoverMenuTitle", defaultValue: "Auto-Open Toolbar & Bottom Bar Menus on Hover"),
                     subtitle: GotooL10n.text(
@@ -7284,6 +7317,24 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
         } else if let schemeURL = URL(string: "shortcuts://") {
             NSWorkspace.shared.open(schemeURL)
         }
+    }
+
+    @objc private func customizeToolbarFromPrefsClicked(_ sender: NSView) {
+        if let existing = toolbarCustomizerPopover, existing.isShown {
+            existing.closePopover()
+            return
+        }
+        let popover = toolbarCustomizerPopover ?? ToolbarCustomizerPopoverController()
+        popover.onDidClose = { [weak self] in
+            self?.showPage(.general, preserveScroll: true)
+        }
+        toolbarCustomizerPopover = popover
+        popover.show(relativeTo: sender.bounds, of: sender, preferredEdge: .maxY)
+    }
+
+    @objc private func resetToolbarFromPrefsClicked() {
+        AppState.shared.updateSettings { $0.resetToolbarActionsToDefault() }
+        showPage(.general, preserveScroll: true)
     }
 
     @objc private func addCloudAIPathRuleClicked() {

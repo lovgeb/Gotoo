@@ -247,6 +247,21 @@ public enum PreferenceSearchIndex {
         PreferenceSearchEntry(
             pageID: .general,
             sectionTitle: GotooL10n.text("prefs.section.general.operations", defaultValue: "Operations & Conflict Policy"),
+            itemTitle: GotooL10n.text("prefs.search.general.toolbarCustomizer.title", defaultValue: "Customize Top Toolbar"),
+            subtitle: GotooL10n.text(
+                "prefs.search.general.toolbarCustomizer.subtitle",
+                defaultValue: "Add, remove, reorder, or reset optional action buttons in the top toolbar"
+            ),
+            keywords: splitKeywords(
+                GotooL10n.text(
+                    "prefs.search.general.toolbarCustomizer.keywords",
+                    defaultValue: "toolbar,customize,actions,buttons,new folder,trash,rename,compress"
+                )
+            )
+        ),
+        PreferenceSearchEntry(
+            pageID: .general,
+            sectionTitle: GotooL10n.text("prefs.section.general.operations", defaultValue: "Operations & Conflict Policy"),
             itemTitle: GotooL10n.text("prefs.search.general.hoverMenus.title", defaultValue: "Auto-Expand Toolbar & Status Bar Menus on Hover"),
             subtitle: GotooL10n.text(
                 "prefs.search.general.hoverMenus.subtitle",
