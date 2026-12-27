@@ -121,6 +121,7 @@ public actor SemanticIndexStore {
     private var vectorCachedScored: Int = 0
     private var vectorStreamedBlobRowsRead: Int = 0
     private var vectorStreamedBlobBytesRead: Int = 0
+    private var diskExistenceChecks: Int = 0
 
     public init(
         database: SQLiteDatabase,
@@ -930,6 +931,19 @@ public actor SemanticIndexStore {
         vectorStreamedBlobBytesRead = 0
     }
 
+    internal var debugDiskExistenceCheckCount: Int {
+        diskExistenceChecks
+    }
+
+    internal func resetDebugDiskExistenceCheckCount() {
+        diskExistenceChecks = 0
+    }
+
+    private func fileExistsOnDisk(_ path: String) -> Bool {
+        diskExistenceChecks += 1
+        return FileManager.default.fileExists(atPath: path)
+    }
+
     public var cachedEmbeddingCount: Int {
         embeddingCache.count
     }
@@ -1448,14 +1462,13 @@ public actor SemanticIndexStore {
                 )
             }) ?? []
 
-        let fm = FileManager.default
-        let liveCandidates = allCandidates.filter { !$0.path.isEmpty && fm.fileExists(atPath: $0.path) }
+        let candidates = allCandidates.filter { !$0.path.isEmpty }
 
-        // Phase 2: 命中 LRU 缓存的候选直接评分；仅对未命中的存活候选按有界批次读取 print_blob
-        let shouldCacheMisses = (scopeDirectory != nil) || (liveCandidates.count <= maxVisualPrintCacheCount)
+        // Phase 2: 命中 LRU 缓存的候选直接评分；仅对未命中的候选按有界批次读取 print_blob
+        let shouldCacheMisses = (scopeDirectory != nil) || (candidates.count <= maxVisualPrintCacheCount)
         var hits: [SearchHit] = []
         var missedCandidates: [VisualCandidate] = []
-        missedCandidates.reserveCapacity(liveCandidates.count)
+        missedCandidates.reserveCapacity(candidates.count)
 
         func scoreCandidate(_ candidate: VisualCandidate, observation: VNFeaturePrintObservation) {
             guard let dist = ContentExtractor.visualDistance(refObs, observation) else { return }
@@ -1472,7 +1485,7 @@ public actor SemanticIndexStore {
                 ))
         }
 
-        for candidate in liveCandidates {
+        for candidate in candidates {
             if let cachedObs = cachedVisualPrint(for: candidate.fileID, promote: shouldCacheMisses) {
                 scoreCandidate(candidate, observation: cachedObs)
             } else {
@@ -1520,17 +1533,26 @@ public actor SemanticIndexStore {
             if $0.score != $1.score { return $0.score > $1.score }
             return $0.url.path < $1.url.path
         }
-        return Array(hits.prefix(clampedLimit))
+        var liveHits: [SearchHit] = []
+        liveHits.reserveCapacity(min(clampedLimit, hits.count))
+        for hit in hits {
+            guard fileExistsOnDisk(hit.url.path) else { continue }
+            liveHits.append(hit)
+            if liveHits.count >= clampedLimit { break }
+        }
+        return liveHits
     }
 
     public func findRelatedFiles(to targetURL: URL, inDirectory directory: URL? = nil, limit: Int = 10) async -> [RelationEdge] {
         let clampedLimit = max(1, min(100, limit))
         let std = targetURL.standardizedFileURL
         var edgesByPath: [String: RelationEdge] = [:]
+        var verifiedLivePaths: Set<String> = []
 
         // 1. 仅对图片执行视觉近邻检索（避免对代码/PDF 误跑图片指纹）
         if ContentExtractor.classifyKind(for: std) == "image" {
             for vis in await findSimilarImages(to: std, scopeDirectory: directory, limit: 6, maxDistance: 0.65) {
+                verifiedLivePaths.insert(vis.url.path)
                 edgesByPath[vis.url.path] = RelationEdge(
                     targetURL: vis.url, targetName: vis.fileName,
                     affinity: vis.score, relationLabel: vis.matchReason
@@ -1568,16 +1590,14 @@ public actor SemanticIndexStore {
         }
 
         let scope = directory.map(PathScopeRange.init(directory:))
-        let fm = FileManager.default
         let targetExt = std.pathExtension.lowercased()
         let maxSameExtBoost = targetExt.isEmpty ? 0.0 : 0.08
 
         func recordEdge(into edges: inout [String: RelationEdge], path: String, fileName: String, ext: String, sim: Double) {
-            guard path != std.path else { return }
+            guard !path.isEmpty, path != std.path else { return }
             let sameExtBoost = (!targetExt.isEmpty && ext == targetExt) ? 0.08 : 0.0
             let affinity = min(0.99, sim + sameExtBoost)
             guard affinity > 0.22 else { return }
-            guard fm.fileExists(atPath: path) else { return }
             let edge = RelationEdge(
                 targetURL: URL(fileURLWithPath: path),
                 targetName: fileName,
@@ -1616,10 +1636,21 @@ public actor SemanticIndexStore {
             }
         }
 
-        return edgesByPath.values.sorted {
+        let sortedEdges = edgesByPath.values.sorted {
             if $0.affinity != $1.affinity { return $0.affinity > $1.affinity }
             return $0.targetURL.path < $1.targetURL.path
-        }.prefix(clampedLimit).map { $0 }
+        }
+        var liveEdges: [RelationEdge] = []
+        liveEdges.reserveCapacity(min(clampedLimit, sortedEdges.count))
+        for edge in sortedEdges {
+            let path = edge.targetURL.path
+            if !verifiedLivePaths.contains(path) {
+                guard fileExistsOnDisk(path) else { continue }
+            }
+            liveEdges.append(edge)
+            if liveEdges.count >= clampedLimit { break }
+        }
+        return liveEdges
     }
 
     // MARK: - 空间语义聚类与 Living Folder Brief
