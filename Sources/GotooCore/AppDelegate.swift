@@ -594,6 +594,10 @@ public final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate,
                 actionID: .showInfo))
         fileMenu.addItem(
             makeItem(
+                GotooL10n.text("menu.file.showInspector", defaultValue: "Show Inspector", comment: "Show inspector menu item"), #selector(showInspector),
+                key: "i", mods: [.command, .option], actionID: .showInspector))
+        fileMenu.addItem(
+            makeItem(
                 GotooL10n.text("menu.file.showOriginal", defaultValue: "Show Original", comment: "Show original menu item"), #selector(showOriginal), key: "l",
                 mods: [.control, .command], actionID: .showOriginal))
         fileMenu.addItem(makeItem(GotooL10n.text("menu.file.share", defaultValue: "Share…", comment: "Share menu item"), #selector(shareSelected)))
@@ -1257,7 +1261,7 @@ public final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate,
         toolsMenu.addItem(
             makeItem(
                 GotooL10n.text("menu.tools.aiAutoInbox", defaultValue: "AI Auto-Inbox…", comment: "AI auto-inbox menu item"), #selector(aiAutoInbox), key: "i",
-                mods: [.command, .option], actionID: .aiAutoInbox))
+                mods: [.command, .option, .shift], actionID: .aiAutoInbox))
         toolsMenu.addItem(
             makeItem(
                 GotooL10n.text("menu.tools.aiTimeline", defaultValue: "Action Timeline (Time-Travel Undo)…", comment: "AI timeline menu item"),
@@ -1684,6 +1688,8 @@ public final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate,
                 : GotooL10n.text("menu.file.getInfo", defaultValue: "Get Info", comment: "Get info menu item")
             if !sel.isEmpty { return true }
             return pane?.currentURL.isFileURL == true && pane?.activeServerID == nil && pane?.activeCloudAccountID == nil
+        case #selector(showInspector):
+            return activeController != nil
         case #selector(putBackFromTrash):
             guard hasSel, pane?.activeServerID == nil, pane?.activeCloudAccountID == nil else { return false }
             return sel.allSatisfy { !$0.isRemote && FileService.isTrashDirectory($0.url.deletingLastPathComponent()) }
@@ -1899,6 +1905,7 @@ public final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate,
     @objc private func quickLook() { activeController?.toggleQuickLookPanel() }
     @objc private func systemQuickLook() { activeController?.toggleSystemQuickLookPanel() }
     @objc private func showInfo() { activeController?.showInfoDialog() }
+    @objc private func showInspector() { activeController?.toggleInspectorWindow() }
     @objc private func showOriginal() { activeController?.showOriginal() }
     @objc private func shareSelected() { activeController?.shareSelected() }
     @objc private func emptyTrash() { activeController?.emptyTrash() }

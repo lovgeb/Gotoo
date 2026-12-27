@@ -4852,6 +4852,38 @@
         }
       }
     },
+    "commandPalette.showInspector.subtitle": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Floating live inspector tracking selection and batch metadata"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "实时跟踪当前选择并支持批量编辑元数据的浮动检查器"
+          }
+        }
+      }
+    },
+    "commandPalette.showInspector.title": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Show Inspector"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "显示检查器"
+          }
+        }
+      }
+    },
     "commandPalette.showViewOptions.subtitle": {
       "comment": "Command palette subtitle for Show View Options",
       "localizations": {
@@ -13294,6 +13326,102 @@
         }
       }
     },
+    "fileInfo.comment.mixedPlaceholder": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Multiple Values — enter comment to apply to all"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "多个值 — 输入备注以应用到全部所选项"
+          }
+        }
+      }
+    },
+    "fileInfo.inspector.emptySubtitle": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Select one or more items to inspect and edit metadata."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "选择一个或多个项目以查看和编辑元数据。"
+          }
+        }
+      }
+    },
+    "fileInfo.inspector.emptyTitle": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "No Selection"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "未选择项目"
+          }
+        }
+      }
+    },
+    "fileInfo.inspector.titleEmpty": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Inspector"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "检查器"
+          }
+        }
+      }
+    },
+    "fileInfo.inspector.titleMultiple": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Inspector (%d Items)"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "检查器（%d 个项目）"
+          }
+        }
+      }
+    },
+    "fileInfo.inspector.titleSingle": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%@ Inspector"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%@ 检查器"
+          }
+        }
+      }
+    },
     "fileInfo.octalMode": {
       "localizations": {
         "en": {
@@ -13306,6 +13434,38 @@
           "stringUnit": {
             "state": "translated",
             "value": "八进制"
+          }
+        }
+      }
+    },
+    "fileInfo.openWith.mixedPlaceholder": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Multiple Values"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "多个值"
+          }
+        }
+      }
+    },
+    "fileInfo.openWith.mixedUnavailable": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Multiple Types"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "多种类型"
           }
         }
       }
@@ -13326,6 +13486,54 @@
         }
       }
     },
+    "fileInfo.permissions.confirmRecursiveBatch": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Apply permissions %@ to all enclosed items in %d folders? Symbolic links will be skipped."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "确定要将权限 %@ 应用到 %d 个文件夹内的所有项目吗？符号链接将被自动跳过。"
+          }
+        }
+      }
+    },
+    "fileInfo.permissions.mixed": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Mixed Permissions"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "混合权限"
+          }
+        }
+      }
+    },
+    "fileInfo.permissions.mixedOctalPlaceholder": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Mixed"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "混合"
+          }
+        }
+      }
+    },
     "fileInfo.status.applyingPermissions": {
       "localizations": {
         "en": {
@@ -13342,6 +13550,38 @@
         }
       }
     },
+    "fileInfo.status.commentSavedBatch": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Saved Finder comment for %d items"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "已为 %d 个项目保存访达备注"
+          }
+        }
+      }
+    },
+    "fileInfo.status.hiddenExtensionBatch": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Hidden extensions for %d items"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "已为 %d 个项目隐藏扩展名"
+          }
+        }
+      }
+    },
     "fileInfo.status.permissionsUpdated": {
       "localizations": {
         "en": {
@@ -13354,6 +13594,38 @@
           "stringUnit": {
             "state": "translated",
             "value": "已更新权限：%@"
+          }
+        }
+      }
+    },
+    "fileInfo.status.permissionsUpdatedBatch": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Updated permissions for %d items: %@"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "已为 %d 个项目更新权限：%@"
+          }
+        }
+      }
+    },
+    "fileInfo.status.shownExtensionBatch": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Shown extensions for %d items"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "已为 %d 个项目显示扩展名"
           }
         }
       }
@@ -20364,6 +20636,23 @@
           "stringUnit": {
             "state": "translated",
             "value": "共享…"
+          }
+        }
+      }
+    },
+    "menu.file.showInspector": {
+      "comment": "Show inspector menu item",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Show Inspector"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "显示检查器"
           }
         }
       }
@@ -45704,6 +45993,22 @@
         }
       }
     },
+    "shortcuts.action.showInspector": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Show Inspector"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "显示检查器"
+          }
+        }
+      }
+    },
     "shortcuts.action.showOriginal": {
       "localizations": {
         "en": {
@@ -48195,6 +48500,22 @@
         }
       }
     },
+    "smartClean.action.quickLook.tooltip": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Preview with Quick Look"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "使用快速查看预览"
+          }
+        }
+      }
+    },
     "smartClean.action.rescan": {
       "localizations": {
         "en": {
@@ -48255,6 +48576,150 @@
           "stringUnit": {
             "state": "translated",
             "value": "在当前文件窗格中定位此项"
+          }
+        }
+      }
+    },
+    "smartClean.action.uninstallApp": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Uninstall…"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "卸载…"
+          }
+        }
+      }
+    },
+    "smartClean.action.uninstallApp.tooltip": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Open App Uninstaller to remove app and its leftover traces"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "打开应用卸载器以彻底移除应用及其残留文件"
+          }
+        }
+      }
+    },
+    "smartClean.age.days": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%d days ago"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%d 天前"
+          }
+        }
+      }
+    },
+    "smartClean.age.months": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%d mo ago"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%d 个月前"
+          }
+        }
+      }
+    },
+    "smartClean.age.years": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%d yr ago"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%d 年前"
+          }
+        }
+      }
+    },
+    "smartClean.category.appLeftovers": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "App Leftovers"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "应用残留"
+          }
+        }
+      }
+    },
+    "smartClean.category.appLeftovers.desc": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Orphaned ~/Library folders untouched for 3+ months with no installed app"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "超过 3 个月未变动且无对应已安装应用的 ~/Library 孤立目录"
+          }
+        }
+      }
+    },
+    "smartClean.category.bigStaleFiles": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Big Stale Files"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "长期未用大文件"
+          }
+        }
+      }
+    },
+    "smartClean.category.bigStaleFiles.desc": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Files over 500 MB untouched for 6+ months"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "大于 500 MB 且超过 6 个月未使用的文件"
           }
         }
       }
@@ -48403,6 +48868,38 @@
         }
       }
     },
+    "smartClean.category.mailAttachments": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Mail Attachments"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "邮件附件"
+          }
+        }
+      }
+    },
+    "smartClean.category.mailAttachments.desc": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Cached Mail Downloads attachments — edited files are held apart"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "邮件下载缓存附件 — 打开后编辑过的文件会被单独保护"
+          }
+        }
+      }
+    },
     "smartClean.category.npmCache": {
       "localizations": {
         "en": {
@@ -48435,6 +48932,38 @@
         }
       }
     },
+    "smartClean.category.oldDownloads": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Old Downloads"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "旧下载项"
+          }
+        }
+      }
+    },
+    "smartClean.category.oldDownloads.desc": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Items in ~/Downloads untouched for 90+ days"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "~/Downloads 中超过 90 天未使用的项目"
+          }
+        }
+      }
+    },
     "smartClean.category.redundantInstallers": {
       "localizations": {
         "en": {
@@ -48463,6 +48992,102 @@
           "stringUnit": {
             "state": "translated",
             "value": "下载目录中对应应用已安装的磁盘镜像"
+          }
+        }
+      }
+    },
+    "smartClean.category.screenRecordings": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Screen Recordings"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "旧录屏文件"
+          }
+        }
+      }
+    },
+    "smartClean.category.screenRecordings.desc": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Screen recordings older than 30 days"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "超过 30 天的屏幕录制视频"
+          }
+        }
+      }
+    },
+    "smartClean.category.staleNodeModules": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Stale node_modules"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "陈旧的 node_modules"
+          }
+        }
+      }
+    },
+    "smartClean.category.staleNodeModules.desc": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Project node_modules directories untouched for 6+ months"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "超过 6 个月未变动的项目 node_modules 目录"
+          }
+        }
+      }
+    },
+    "smartClean.category.unusedApps": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Unused Apps"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "长期未用应用"
+          }
+        }
+      }
+    },
+    "smartClean.category.unusedApps.desc": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Installed apps unopened for 6+ months"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "超过 6 个月未打开的已安装应用"
           }
         }
       }
@@ -48627,6 +49252,54 @@
         }
       }
     },
+    "smartClean.mail.heldApartReason": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Edited after opening — held apart from Select All"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "打开后曾被编辑 — 已从全选中排除"
+          }
+        }
+      }
+    },
+    "smartClean.progress.appLeftovers": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Checking orphaned app leftovers…"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "正在检查孤立应用残留…"
+          }
+        }
+      }
+    },
+    "smartClean.progress.bigStaleFiles": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Scanning large stale files…"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "正在扫描长期未用大文件…"
+          }
+        }
+      }
+    },
     "smartClean.progress.caches": {
       "localizations": {
         "en": {
@@ -48687,6 +49360,86 @@
           "stringUnit": {
             "state": "translated",
             "value": "正在检查冗余 .dmg 安装包…"
+          }
+        }
+      }
+    },
+    "smartClean.progress.mailAttachments": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Scanning Mail attachments…"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "正在扫描邮件附件…"
+          }
+        }
+      }
+    },
+    "smartClean.progress.oldDownloads": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Scanning old downloads…"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "正在扫描旧下载项…"
+          }
+        }
+      }
+    },
+    "smartClean.progress.screenRecordings": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Scanning old screen recordings…"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "正在扫描旧录屏文件…"
+          }
+        }
+      }
+    },
+    "smartClean.progress.staleNodeModules": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Scanning stale node_modules…"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "正在扫描陈旧的 node_modules…"
+          }
+        }
+      }
+    },
+    "smartClean.progress.unusedApps": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Checking unused applications…"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "正在检查长期未用应用…"
           }
         }
       }
@@ -48963,470 +49716,6 @@
         }
       }
     },
-    "smartClean.volume.summary": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "%@ available of %@"
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "可用 %@ / 共 %@"
-          }
-        }
-      }
-    },
-    "smartClean.action.quickLook.tooltip": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Preview with Quick Look"
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "使用快速查看预览"
-          }
-        }
-      }
-    },
-    "smartClean.action.uninstallApp": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Uninstall…"
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "卸载…"
-          }
-        }
-      }
-    },
-    "smartClean.action.uninstallApp.tooltip": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Open App Uninstaller to remove app and its leftover traces"
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "打开应用卸载器以彻底移除应用及其残留文件"
-          }
-        }
-      }
-    },
-    "smartClean.age.days": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "%d days ago"
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "%d 天前"
-          }
-        }
-      }
-    },
-    "smartClean.age.months": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "%d mo ago"
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "%d 个月前"
-          }
-        }
-      }
-    },
-    "smartClean.age.years": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "%d yr ago"
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "%d 年前"
-          }
-        }
-      }
-    },
-    "smartClean.category.appLeftovers": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "App Leftovers"
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "应用残留"
-          }
-        }
-      }
-    },
-    "smartClean.category.appLeftovers.desc": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Orphaned ~/Library folders untouched for 3+ months with no installed app"
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "超过 3 个月未变动且无对应已安装应用的 ~/Library 孤立目录"
-          }
-        }
-      }
-    },
-    "smartClean.category.bigStaleFiles": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Big Stale Files"
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "长期未用大文件"
-          }
-        }
-      }
-    },
-    "smartClean.category.bigStaleFiles.desc": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Files over 500 MB untouched for 6+ months"
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "大于 500 MB 且超过 6 个月未使用的文件"
-          }
-        }
-      }
-    },
-    "smartClean.category.mailAttachments": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Mail Attachments"
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "邮件附件"
-          }
-        }
-      }
-    },
-    "smartClean.category.mailAttachments.desc": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Cached Mail Downloads attachments — edited files are held apart"
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "邮件下载缓存附件 — 打开后编辑过的文件会被单独保护"
-          }
-        }
-      }
-    },
-    "smartClean.category.oldDownloads": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Old Downloads"
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "旧下载项"
-          }
-        }
-      }
-    },
-    "smartClean.category.oldDownloads.desc": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Items in ~/Downloads untouched for 90+ days"
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "~/Downloads 中超过 90 天未使用的项目"
-          }
-        }
-      }
-    },
-    "smartClean.category.screenRecordings": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Screen Recordings"
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "旧录屏文件"
-          }
-        }
-      }
-    },
-    "smartClean.category.screenRecordings.desc": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Screen recordings older than 30 days"
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "超过 30 天的屏幕录制视频"
-          }
-        }
-      }
-    },
-    "smartClean.category.staleNodeModules": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Stale node_modules"
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "陈旧的 node_modules"
-          }
-        }
-      }
-    },
-    "smartClean.category.staleNodeModules.desc": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Project node_modules directories untouched for 6+ months"
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "超过 6 个月未变动的项目 node_modules 目录"
-          }
-        }
-      }
-    },
-    "smartClean.category.unusedApps": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Unused Apps"
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "长期未用应用"
-          }
-        }
-      }
-    },
-    "smartClean.category.unusedApps.desc": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Installed apps unopened for 6+ months"
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "超过 6 个月未打开的已安装应用"
-          }
-        }
-      }
-    },
-    "smartClean.mail.heldApartReason": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Edited after opening — held apart from Select All"
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "打开后曾被编辑 — 已从全选中排除"
-          }
-        }
-      }
-    },
-    "smartClean.progress.appLeftovers": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Checking orphaned app leftovers…"
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "正在检查孤立应用残留…"
-          }
-        }
-      }
-    },
-    "smartClean.progress.bigStaleFiles": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Scanning large stale files…"
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "正在扫描长期未用大文件…"
-          }
-        }
-      }
-    },
-    "smartClean.progress.mailAttachments": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Scanning Mail attachments…"
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "正在扫描邮件附件…"
-          }
-        }
-      }
-    },
-    "smartClean.progress.oldDownloads": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Scanning old downloads…"
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "正在扫描旧下载项…"
-          }
-        }
-      }
-    },
-    "smartClean.progress.screenRecordings": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Scanning old screen recordings…"
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "正在扫描旧录屏文件…"
-          }
-        }
-      }
-    },
-    "smartClean.progress.staleNodeModules": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Scanning stale node_modules…"
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "正在扫描陈旧的 node_modules…"
-          }
-        }
-      }
-    },
-    "smartClean.progress.unusedApps": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Checking unused applications…"
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "正在检查长期未用应用…"
-          }
-        }
-      }
-    },
     "smartClean.unusedApp.lastOpened": {
       "localizations": {
         "en": {
@@ -49439,6 +49728,22 @@
           "stringUnit": {
             "state": "translated",
             "value": "上次打开"
+          }
+        }
+      }
+    },
+    "smartClean.volume.summary": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%@ available of %@"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "可用 %@ / 共 %@"
           }
         }
       }

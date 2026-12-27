@@ -35,6 +35,7 @@ public enum ShortcutActionID: String, CaseIterable, Codable, Sendable {
     case quickLook
     case systemQuickLook
     case showInfo
+    case showInspector
     case showOriginal
     case emptyTrash
     case undo
@@ -371,6 +372,12 @@ public enum ShortcutRegistry {
             title: GotooL10n.text("shortcuts.action.showInfo", defaultValue: "Get Info"),
             category: catFile,
             defaultBinding: KeyBinding(key: "i", modifiers: [.command])
+        ),
+        ShortcutDescriptor(
+            action: .showInspector,
+            title: GotooL10n.text("shortcuts.action.showInspector", defaultValue: "Show Inspector"),
+            category: catFile,
+            defaultBinding: KeyBinding(key: "i", modifiers: [.command, .option])
         ),
         ShortcutDescriptor(
             action: .showOriginal,
@@ -990,7 +997,7 @@ public enum ShortcutRegistry {
             action: .aiAutoInbox,
             title: GotooL10n.text("shortcuts.action.aiAutoInbox", defaultValue: "AI Auto Inbox"),
             category: catAI,
-            defaultBinding: KeyBinding(key: "i", modifiers: [.command, .option])
+            defaultBinding: KeyBinding(key: "i", modifiers: [.command, .option, .shift])
         ),
         ShortcutDescriptor(
             action: .aiTimeline,

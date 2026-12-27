@@ -489,6 +489,13 @@ public final class CommandPaletteView: AccessibleFloatingPanel, NSTextFieldDeleg
             ("选中同类文件", "按当前所选扩展名或文件夹批量选中", "doc.on.doc", sc(.selectSameType), "selectSameType"),
             ("行内快速筛选", "用 / 实时过滤当前列表", "line.3.horizontal.decrease.circle", sc(.quickFilter), "quickFilter"),
             ("显示文件简介…", "查看/编辑权限、访达备注与标签", "info.circle", sc(.showInfo), "showInfo"),
+            (
+                GotooL10n.text("commandPalette.showInspector.title", defaultValue: "Show Inspector"),
+                GotooL10n.text("commandPalette.showInspector.subtitle", defaultValue: "Floating live inspector tracking selection and batch metadata"),
+                "info.circle.fill",
+                sc(.showInspector),
+                "showInspector"
+            ),
             ("转换图片格式与尺寸…", "PNG/JPEG/HEIC/TIFF/BMP 批量转换与缩放", "photo", "", "convertImages"),
             ("向左旋转选中图片 90°", "基于 ImageIO 重编码左转 90°", "rotate.left", "", "rotateLeft"),
             ("向右旋转选中图片 90°", "基于 ImageIO 重编码右转 90°", "rotate.right", "", "rotateRight"),

@@ -25,7 +25,9 @@ public final class FileInfoWindowController: GotooAccessibleWindowController, Go
     }
 
     private var entries: [FileEntry]
-    private let remotePermissionContext: RemotePermissionContext?
+    private var remotePermissionContext: RemotePermissionContext?
+    public let isInspectorMode: Bool
+    private var selectionGeneration: UInt64 = 0
     private var entry: FileEntry {
         get { entries[0] }
         set {
@@ -33,6 +35,7 @@ public final class FileInfoWindowController: GotooAccessibleWindowController, Go
         }
     }
     public var entryCount: Int { entries.count }
+    public var isEmptySelectionState: Bool { entries.isEmpty }
     public var isMultiSelectionMode: Bool { entries.count > 1 }
     public var isLockedChecked: Bool { lockedCheck.isChecked }
     public var isHideExtensionChecked: Bool { hideExtensionCheck.isChecked }
@@ -41,11 +44,15 @@ public final class FileInfoWindowController: GotooAccessibleWindowController, Go
     public var isChangeAllEnabled: Bool { changeAllBtn.isEnabled }
     public var isApplyEnclosedEnabled: Bool { applyEnclosedBtn.isEnabled }
     public var isPermissionsEditable: Bool { applyPermBtn.isEnabled }
+    public var isCommentEditable: Bool { commentField.isEnabled }
+    public var displayedCommentText: String { commentField.stringValue }
+    public var commentPlaceholderText: String { commentField.placeholderString ?? "" }
     public var displayedPermissionsText: String { permCodeLabel.stringValue }
     public var displayedOctalText: String { permOctalField.stringValue }
     public var displayedOwnerGroupText: String { ownerGroupValLabel.stringValue }
     public var displayedOriginalTargetText: String { origValLabel.stringValue }
     public var displayedSizeText: String { sizeValLabel.stringValue }
+    public var displayedStatusHintText: String { statusHintLabel.stringValue }
 
     public var onRenamed: ((FileEntry, String) -> Void)?
     public var onMetadataChanged: (() -> Void)?
@@ -55,6 +62,8 @@ public final class FileInfoWindowController: GotooAccessibleWindowController, Go
     private let nameField = GotooCapsuleTextField(frame: .zero)
     private let multiTitleLabel = NSTextField(labelWithString: "")
     private let subtitleLabel = NSTextField(labelWithString: "")
+    private let emptyTitleLabel = NSTextField(labelWithString: "")
+    private let emptySubtitleLabel = NSTextField(labelWithString: "")
 
     private let infoCard = GotooCardView(frame: .zero)
     private let metaCard = GotooCardView(frame: .zero)
@@ -66,15 +75,18 @@ public final class FileInfoWindowController: GotooAccessibleWindowController, Go
     private let datesValLabel = NSTextField(labelWithString: "")
 
     private let commentField = GotooCapsuleTextField(frame: .zero)
+    private let saveCommentBtn = GotooPillButton(title: "保存备注", style: .neutral)
     private let openWithPopUp = GotooPopUpButton(frame: .zero)
     private let changeAllBtn = GotooPillButton(title: "全部更改…", style: .neutral)
     private var openWithAppURLs: [URL] = []
     private var selectedOpenWithAppURL: URL?
+    private var hasMixedOpenWithOption = false
     private let applyEnclosedBtn = GotooPillButton(title: "应用到包含项…", style: .neutral)
     private let applyPermBtn = GotooPillButton(title: "应用权限", style: .neutral)
     private let permOctalField = GotooCapsuleTextField(frame: .zero)
     private var currentSpecialBits: Int = 0
     private var isUpdatingOctalField = false
+    private var isMixedPermissionsDisplay = false
     private let clearTagBtn = GotooPillButton(title: "清除标签", style: .neutral)
     private var tagDotButtons: [(button: GotooHoverButton, name: String, color: NSColor)] = []
     private let tagTokenField = FinderTagTokenField(frame: .zero)
@@ -100,23 +112,95 @@ public final class FileInfoWindowController: GotooAccessibleWindowController, Go
     private let footerDivider = HairlineView(frame: .zero)
     nonisolated(unsafe) private var dirSizeTask: Task<Void, Never>?
 
+    private var localEditableEntries: [FileEntry] {
+        entries.filter { !$0.isRemote && !$0.isArchiveMember && $0.url.isFileURL }
+    }
+
+    private var remoteEditableCandidateEntries: [FileEntry] {
+        entries.filter { $0.isRemote && !$0.isArchiveMember }
+    }
+
     deinit {
         dirSizeTask?.cancel()
     }
 
-    public convenience init(entry: FileEntry, remotePermissionContext: RemotePermissionContext? = nil) {
-        self.init(entries: [entry], remotePermissionContext: remotePermissionContext)
+    public convenience init(
+        entry: FileEntry,
+        remotePermissionContext: RemotePermissionContext? = nil,
+        isInspectorMode: Bool = false
+    ) {
+        self.init(entries: [entry], remotePermissionContext: remotePermissionContext, isInspectorMode: isInspectorMode)
     }
 
-    public init(entries: [FileEntry], remotePermissionContext: RemotePermissionContext? = nil) {
-        let safeEntries =
-            entries.isEmpty
-            ? [FileService.makeEntry(for: FileManager.default.homeDirectoryForCurrentUser)]
-            : entries
+    public init(
+        entries: [FileEntry],
+        remotePermissionContext: RemotePermissionContext? = nil,
+        isInspectorMode: Bool = false
+    ) {
+        let safeEntries: [FileEntry]
+        if isInspectorMode {
+            safeEntries = entries
+        } else {
+            safeEntries =
+                entries.isEmpty
+                ? [FileService.makeEntry(for: FileManager.default.homeDirectoryForCurrentUser)]
+                : entries
+        }
         self.entries = safeEntries
         self.remotePermissionContext = remotePermissionContext
-        let isMulti = safeEntries.count > 1
-        let primary = safeEntries[0]
+        self.isInspectorMode = isInspectorMode
+
+        let metrics = Self.computeWindowMetrics(for: safeEntries, isInspectorMode: isInspectorMode)
+        self.resolvedOriginalText = metrics.originalText
+        self.ownerGroupDisplayText = metrics.ownerGroupText
+
+        let win: NSWindow
+        if isInspectorMode {
+            let panel = NSPanel(
+                contentRect: NSRect(x: 0, y: 0, width: 472, height: metrics.height),
+                styleMask: [.titled, .closable, .utilityWindow],
+                backing: .buffered,
+                defer: false
+            )
+            panel.isFloatingPanel = true
+            panel.hidesOnDeactivate = true
+            panel.becomesKeyOnlyIfNeeded = true
+            win = panel
+        } else {
+            win = NSWindow(
+                contentRect: NSRect(x: 0, y: 0, width: 472, height: metrics.height),
+                styleMask: [.titled, .closable],
+                backing: .buffered,
+                defer: false
+            )
+        }
+        win.title = metrics.title
+        win.isReleasedWhenClosed = false
+        super.init(window: win)
+        registerForThemeUpdates()
+        rebuildContentForCurrentEntries()
+    }
+
+    required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
+
+    private struct WindowMetrics {
+        let originalText: String?
+        let ownerGroupText: String?
+        let height: CGFloat
+        let title: String
+    }
+
+    private static func computeWindowMetrics(for entries: [FileEntry], isInspectorMode: Bool) -> WindowMetrics {
+        if entries.isEmpty {
+            return WindowMetrics(
+                originalText: nil,
+                ownerGroupText: nil,
+                height: 260,
+                title: GotooL10n.text("fileInfo.inspector.titleEmpty", defaultValue: "Inspector")
+            )
+        }
+        let isMulti = entries.count > 1
+        let primary = entries[0]
         let origText: String?
         if !isMulti {
             if primary.isRemote {
@@ -131,7 +215,6 @@ public final class FileInfoWindowController: GotooAccessibleWindowController, Go
         } else {
             origText = nil
         }
-        self.resolvedOriginalText = origText
 
         let ownerGroupText: String?
         if !isMulti && primary.isRemote && (primary.ownerName != nil || primary.groupName != nil) {
@@ -141,52 +224,117 @@ public final class FileInfoWindowController: GotooAccessibleWindowController, Go
         } else {
             ownerGroupText = nil
         }
-        self.ownerGroupDisplayText = ownerGroupText
 
-        let initialH: CGFloat
+        let height: CGFloat
         if isMulti {
-            initialH = 414
+            height = 622
         } else {
             let extraImage: CGFloat = primary.isImage ? 28 : 0
             let extraOrig: CGFloat = origText != nil ? 28 : 0
             let extraOwnerGroup: CGFloat = ownerGroupText != nil ? 28 : 0
-            initialH = 620 + extraImage + extraOrig + extraOwnerGroup
+            height = 620 + extraImage + extraOrig + extraOwnerGroup
         }
-        let win = NSWindow(
-            contentRect: NSRect(x: 0, y: 0, width: 472, height: initialH),
-            styleMask: [.titled, .closable],
-            backing: .buffered,
-            defer: false
+
+        let title: String
+        if isInspectorMode {
+            title =
+                isMulti
+                ? String(format: GotooL10n.text("fileInfo.inspector.titleMultiple", defaultValue: "Inspector (%d Items)"), entries.count)
+                : String(format: GotooL10n.text("fileInfo.inspector.titleSingle", defaultValue: "%@ Inspector"), primary.name)
+        } else {
+            title = isMulti ? "多项简介（\(entries.count) 个项目）" : "\(primary.name) 简介"
+        }
+
+        return WindowMetrics(
+            originalText: origText,
+            ownerGroupText: ownerGroupText,
+            height: height,
+            title: title
         )
-        win.title = isMulti ? "多项简介（\(safeEntries.count) 个项目）" : "\(primary.name) 简介"
-        win.isReleasedWhenClosed = false
-        super.init(window: win)
-        if isMulti {
+    }
+
+    public func updateSelection(entries newEntries: [FileEntry], remotePermissionContext newRemoteContext: RemotePermissionContext? = nil) {
+        dirSizeTask?.cancel()
+        dirSizeTask = nil
+        selectionGeneration &+= 1
+
+        if isInspectorMode {
+            self.entries = newEntries
+        } else {
+            self.entries =
+                newEntries.isEmpty
+                ? [FileService.makeEntry(for: FileManager.default.homeDirectoryForCurrentUser)]
+                : newEntries
+        }
+        self.remotePermissionContext = newRemoteContext
+
+        let metrics = Self.computeWindowMetrics(for: self.entries, isInspectorMode: isInspectorMode)
+        self.resolvedOriginalText = metrics.originalText
+        self.ownerGroupDisplayText = metrics.ownerGroupText
+
+        if let win = window {
+            let oldFrame = win.frame
+            let targetSize = win.frameRect(forContentRect: NSRect(x: 0, y: 0, width: 472, height: metrics.height)).size
+            let newOrigin = NSPoint(x: oldFrame.origin.x, y: oldFrame.maxY - targetSize.height)
+            win.setFrame(NSRect(origin: newOrigin, size: targetSize), display: false)
+            win.title = metrics.title
+        }
+
+        rebuildContentForCurrentEntries()
+    }
+
+    private func rebuildContentForCurrentEntries() {
+        if let content = window?.contentView {
+            for subview in content.subviews {
+                subview.removeFromSuperview()
+            }
+        }
+        for subview in infoCard.contentContainer.subviews {
+            subview.removeFromSuperview()
+        }
+        secondaryLabels.removeAll()
+        tertiaryLabels.removeAll()
+        sectionDividers.removeAll()
+        tagDotButtons.removeAll()
+        permChecks.removeAll()
+        statusHintLabel.stringValue = ""
+        sizeValLabel.stringValue = "—"
+        dimsValLabel.stringValue = "—"
+        origValLabel.stringValue = ""
+        ownerGroupValLabel.stringValue = ""
+        pathValLabel.stringValue = ""
+        datesValLabel.stringValue = ""
+
+        if entries.isEmpty {
+            buildEmptyInspectorUI()
+            applyTheme()
+        } else if entries.count > 1 {
             buildMultiUI()
-            registerForThemeUpdates()
             applyTheme()
             loadMultiDetailsAsync()
         } else {
             buildUI()
-            registerForThemeUpdates()
             applyTheme()
             loadDetailsAsync()
         }
         rebuildKeyViewLoop()
     }
 
-    required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
-
     public func applyTheme() {
         let theme = AppState.shared.resolvedTheme
         window?.appearance = theme.appearance
         window?.backgroundColor = theme.windowBackground
         window?.contentView?.layer?.backgroundColor = theme.windowBackground.cgColor
-        if isMultiSelectionMode {
+        if entries.isEmpty {
+            iconView.contentTintColor = theme.inkTertiary
+            emptyTitleLabel.textColor = theme.inkPrimary
+            emptySubtitleLabel.textColor = theme.inkSecondary
+        } else if isMultiSelectionMode {
             iconView.contentTintColor = theme.accent
             multiTitleLabel.textColor = theme.inkPrimary
             subtitleLabel.textColor = theme.inkSecondary
         } else {
+            iconView.contentTintColor = nil
             subtitleLabel.textColor = theme.inkTertiary
         }
         for label in [sizeValLabel, dimsValLabel, origValLabel, ownerGroupValLabel, pathValLabel, datesValLabel] {
@@ -212,6 +360,7 @@ public final class FileInfoWindowController: GotooAccessibleWindowController, Go
         metaCard.needsDisplay = true
         lockedCheck.needsDisplay = true
         hideExtensionCheck.needsDisplay = true
+        saveCommentBtn.needsDisplay = true
         changeAllBtn.needsDisplay = true
         applyEnclosedBtn.needsDisplay = true
         applyPermBtn.needsDisplay = true
@@ -225,8 +374,88 @@ public final class FileInfoWindowController: GotooAccessibleWindowController, Go
         infoCard.contentContainer.subviews.forEach { $0.needsDisplay = true }
     }
 
-    private func buildUI() {
+    private func buildEmptyInspectorUI() {
         guard let win = window, let content = win.contentView else { return }
+        let theme = AppState.shared.resolvedTheme
+        win.appearance = theme.appearance
+        win.titlebarAppearsTransparent = true
+        win.backgroundColor = theme.windowBackground
+        content.wantsLayer = true
+        content.layer?.backgroundColor = theme.windowBackground.cgColor
+
+        let W = content.bounds.width
+        let H = content.bounds.height
+
+        commentField.stringValue = ""
+        commentField.isEnabled = false
+        saveCommentBtn.isEnabled = false
+        openWithPopUp.setItems(["不适用"], selectedIndex: 0)
+        openWithPopUp.isEnabled = false
+        changeAllBtn.isEnabled = false
+        permOctalField.stringValue = ""
+        permOctalField.isEnabled = false
+        permOctalField.isEditable = false
+        permCodeLabel.stringValue = "—"
+        applyPermBtn.isEnabled = false
+        applyEnclosedBtn.isEnabled = false
+        lockedCheck.isChecked = false
+        lockedCheck.isEnabled = false
+        hideExtensionCheck.isChecked = false
+        hideExtensionCheck.isEnabled = false
+        tagTokenField.setTags([])
+        tagTokenField.isEnabled = false
+        clearTagBtn.isEnabled = false
+
+        iconView.imageScaling = .scaleProportionallyUpOrDown
+        let emptyImg = NSImage(
+            systemSymbolName: "info.circle",
+            accessibilityDescription: GotooL10n.text("fileInfo.inspector.emptyTitle", defaultValue: "No Selection")
+        )
+        emptyImg?.isTemplate = true
+        iconView.image = emptyImg
+        iconView.contentTintColor = theme.inkTertiary
+        iconView.frame = NSRect(x: (W - 42) / 2, y: H - 108, width: 42, height: 42)
+        content.addSubview(iconView)
+
+        emptyTitleLabel.stringValue = GotooL10n.text("fileInfo.inspector.emptyTitle", defaultValue: "No Selection")
+        emptyTitleLabel.font = DesignTokens.fontTitle(14.5)
+        emptyTitleLabel.alignment = .center
+        emptyTitleLabel.textColor = theme.inkPrimary
+        emptyTitleLabel.frame = NSRect(x: 24, y: H - 140, width: W - 48, height: 22)
+        content.addSubview(emptyTitleLabel)
+
+        emptySubtitleLabel.stringValue = GotooL10n.text(
+            "fileInfo.inspector.emptySubtitle",
+            defaultValue: "Select one or more items to inspect and edit metadata."
+        )
+        emptySubtitleLabel.font = DesignTokens.fontSmall(12)
+        emptySubtitleLabel.alignment = .center
+        emptySubtitleLabel.textColor = theme.inkSecondary
+        emptySubtitleLabel.lineBreakMode = .byWordWrapping
+        emptySubtitleLabel.maximumNumberOfLines = 2
+        emptySubtitleLabel.frame = NSRect(x: 32, y: H - 182, width: W - 64, height: 36)
+        content.addSubview(emptySubtitleLabel)
+
+        footerDivider.frame = NSRect(x: 0, y: 50, width: W, height: 0.5)
+        footerDivider.lineColor = theme.hairline.scalingAlpha(by: theme.isDark ? 1.05 : 0.75)
+        content.addSubview(footerDivider)
+
+        statusHintLabel.font = DesignTokens.fontSmall(11)
+        statusHintLabel.textColor = theme.inkTertiary
+        statusHintLabel.frame = NSRect(x: 18, y: 18, width: W - 126, height: 16)
+        content.addSubview(statusHintLabel)
+
+        let closeBtn = GotooPillButton(title: "关闭", style: .neutral)
+        closeBtn.target = self
+        closeBtn.action = #selector(closeWin)
+        closeBtn.keyEquivalent = "\r"
+        closeBtn.frame = NSRect(x: W - 96, y: 14, width: 80, height: 28)
+        content.addSubview(closeBtn)
+        win.initialFirstResponder = closeBtn
+    }
+
+    private func buildUI() {
+        guard let win = window, let content = win.contentView, !entries.isEmpty else { return }
         let theme = AppState.shared.resolvedTheme
         win.appearance = theme.appearance
         win.titlebarAppearsTransparent = true
@@ -238,6 +467,7 @@ public final class FileInfoWindowController: GotooAccessibleWindowController, Go
         var y = content.bounds.height - 68
 
         iconView.imageScaling = .scaleProportionallyUpOrDown
+        iconView.contentTintColor = nil
         iconView.image = ThumbnailService.shared.immediateIcon(for: entry, size: 48)
         iconView.frame = NSRect(x: 20, y: y, width: 48, height: 48)
         content.addSubview(iconView)
@@ -327,243 +557,7 @@ public final class FileInfoWindowController: GotooAccessibleWindowController, Go
         copyPathBtn.frame = NSRect(x: infoCard.bounds.width - 66, y: rowY - 2, width: 54, height: 20)
         infoCard.contentContainer.addSubview(copyPathBtn)
 
-        // 下半部元数据卡片（标签 + 访达备注 + POSIX 权限，紧凑贴合内边距）
-        let metaCardBottom: CGFloat = 58
-        let metaCardTop = y - 12
-        metaCard.showsShadow = false
-        metaCard.frame = NSRect(x: 16, y: metaCardBottom, width: W - 32, height: metaCardTop - metaCardBottom)
-        content.addSubview(metaCard)
-
-        // Finder 标签区
-        y -= 44
-        let tagTitle = NSTextField(labelWithString: "标签")
-        tagTitle.font = DesignTokens.fontSmall(12)
-        tagTitle.textColor = theme.inkSecondary
-        tagTitle.frame = NSRect(x: 28, y: y + 4, width: 44, height: 16)
-        secondaryLabels.append(tagTitle)
-        content.addSubview(tagTitle)
-
-        tagDotButtons.removeAll()
-        var tx: CGFloat = 76
-        for pair in FileService.standardTagPalette {
-            let dot = GotooHoverButton(title: "", target: self, action: #selector(applyTag(_:)))
-            dot.isBordered = false
-            dot.toolTip = "标记为「\(pair.name)」"
-            dot.setAccessibilityLabel("标记为「\(pair.name)」")
-            dot.identifier = NSUserInterfaceItemIdentifier(pair.name)
-            dot.image = circleImage(color: pair.color, size: 15)
-            dot.tagRingColor = pair.color
-            dot.frame = NSRect(x: tx, y: y + 2, width: 22, height: 22)
-            content.addSubview(dot)
-            tagDotButtons.append((dot, pair.name, pair.color))
-            tx += 24
-        }
-        clearTagBtn.controlSize = .small
-        clearTagBtn.target = self
-        clearTagBtn.action = #selector(clearTag)
-        clearTagBtn.frame = NSRect(x: W - 104, y: y, width: 76, height: 24)
-        content.addSubview(clearTagBtn)
-
-        y -= 32
-        tagTokenField.frame = NSRect(x: 76, y: y + 2, width: W - 104, height: 24)
-        tagTokenField.onCommitTags = { [weak self] newTags in
-            self?.commitTokenFieldTags(newTags)
-        }
-        content.addSubview(tagTokenField)
-        refreshTagUI()
-
-        let div1 = HairlineView(frame: NSRect(x: 28, y: y - 9, width: W - 56, height: 0.5))
-        div1.lineColor = theme.hairline.scalingAlpha(by: 0.7)
-        sectionDividers.append(div1)
-        content.addSubview(div1)
-
-        // Finder 备注区
-        y -= 64
-        let cmtTitle = NSTextField(labelWithString: "访达备注")
-        cmtTitle.font = DesignTokens.fontSmall(11.5)
-        cmtTitle.textColor = theme.inkSecondary
-        cmtTitle.frame = NSRect(x: 28, y: y + 34, width: W - 136, height: 16)
-        secondaryLabels.append(cmtTitle)
-        content.addSubview(cmtTitle)
-
-        commentField.stringValue = isLocalEditable ? FileService.readFinderComment(for: entry.url) : ""
-        commentField.placeholderString = "输入文件备注（将保存至系统文件简介，可用于搜索）"
-        commentField.font = DesignTokens.fontSmall(12)
-        commentField.isEnabled = isLocalEditable
-        commentField.onSubmit = { [weak self] _ in
-            self?.saveComment()
-            self?.window?.makeFirstResponder(nil)
-        }
-        commentField.frame = NSRect(x: 28, y: y + 2, width: W - 140, height: 26)
-        GotooAccessibilityHelpers.associateLabel(cmtTitle, with: commentField)
-        content.addSubview(commentField)
-
-        let saveCommentBtn = GotooPillButton(title: "保存备注", style: .neutral)
-        saveCommentBtn.controlSize = .small
-        saveCommentBtn.target = self
-        saveCommentBtn.action = #selector(saveComment)
-        saveCommentBtn.isEnabled = isLocalEditable
-        saveCommentBtn.frame = NSRect(x: W - 104, y: y + 3, width: 76, height: 24)
-        content.addSubview(saveCommentBtn)
-
-        let div2 = HairlineView(frame: NSRect(x: 28, y: y - 9, width: W - 56, height: 0.5))
-        div2.lineColor = theme.hairline.scalingAlpha(by: 0.7)
-        sectionDividers.append(div2)
-        content.addSubview(div2)
-
-        // 打开方式区
-        y -= 64
-        let openWithTitle = NSTextField(labelWithString: "打开方式")
-        openWithTitle.font = DesignTokens.fontSmall(11.5)
-        openWithTitle.textColor = theme.inkSecondary
-        openWithTitle.frame = NSRect(x: 28, y: y + 34, width: W - 136, height: 16)
-        secondaryLabels.append(openWithTitle)
-        content.addSubview(openWithTitle)
-
-        openWithPopUp.frame = NSRect(x: 28, y: y + 2, width: W - 140, height: 26)
-        openWithPopUp.onSelect = { [weak self] idx, _ in
-            self?.handleOpenWithSelection(index: idx)
-        }
-        GotooAccessibilityHelpers.associateLabel(openWithTitle, with: openWithPopUp)
-        content.addSubview(openWithPopUp)
-
-        changeAllBtn.controlSize = .small
-        changeAllBtn.target = self
-        changeAllBtn.action = #selector(changeAllOpenWith)
-        changeAllBtn.frame = NSRect(x: W - 104, y: y + 3, width: 76, height: 24)
-        content.addSubview(changeAllBtn)
-        populateOpenWithControls(isLocalEditable: isLocalEditable)
-
-        let divOpenWith = HairlineView(frame: NSRect(x: 28, y: y - 9, width: W - 56, height: 0.5))
-        divOpenWith.lineColor = theme.hairline.scalingAlpha(by: 0.7)
-        sectionDividers.append(divOpenWith)
-        content.addSubview(divOpenWith)
-
-        // 读写权限矩阵区
-        y -= 124
-        let permTitle = NSTextField(labelWithString: "读写权限")
-        permTitle.font = DesignTokens.fontSmall(11.5)
-        permTitle.textColor = theme.inkSecondary
-        permTitle.frame = NSRect(x: 28, y: y + 92, width: 56, height: 16)
-        secondaryLabels.append(permTitle)
-        content.addSubview(permTitle)
-
-        let remoteScheme = entry.url.scheme?.lowercased() ?? ""
-        let isRemotePermissionEditable =
-            entry.isRemote
-            && !entry.isArchiveMember
-            && (remotePermissionContext != nil || remoteScheme == "sftp" || remoteScheme == "ftp" || remoteScheme == "ftps")
-        let canEditPermissions = isLocalEditable || isRemotePermissionEditable
-        let supportsRemoteRecursive = remotePermissionContext?.supportsRecursiveChmod ?? (remoteScheme == "sftp")
-        let canApplyEnclosed =
-            (isLocalEditable && entry.isEffectiveFolder)
-            || (isRemotePermissionEditable && entry.isEffectiveFolder && !entry.isSymlink && supportsRemoteRecursive)
-
-        let currentMode =
-            isLocalEditable
-            ? (FileService.readPOSIXPermissions(for: entry.url) ?? 0o644)
-            : (entry.posixPermissions ?? 0o644)
-        currentSpecialBits = currentMode & 0o7000
-        permCodeLabel.stringValue = FileService.formatPOSIXPermissions(currentMode)
-        permCodeLabel.font = DesignTokens.fontMonoDigits(11.5)
-        permCodeLabel.textColor = theme.inkSecondary
-        permCodeLabel.frame = NSRect(x: 88, y: y + 92, width: 122, height: 16)
-        content.addSubview(permCodeLabel)
-
-        applyEnclosedBtn.controlSize = .small
-        applyEnclosedBtn.target = self
-        applyEnclosedBtn.action = #selector(applyPermissionsToEnclosedItems)
-        applyEnclosedBtn.isEnabled = canApplyEnclosed
-        applyEnclosedBtn.frame = NSRect(x: 214, y: y + 88, width: 146, height: 24)
-        content.addSubview(applyEnclosedBtn)
-
-        applyPermBtn.controlSize = .small
-        applyPermBtn.target = self
-        applyPermBtn.action = #selector(applyPermissions)
-        applyPermBtn.isEnabled = canEditPermissions
-        applyPermBtn.frame = NSRect(x: W - 104, y: y + 88, width: 76, height: 24)
-        content.addSubview(applyPermBtn)
-
-        let roles = [("所有者", 6), ("群组", 3), ("其他人", 0)]
-        let bits = [("读 (r)", 4), ("写 (w)", 2), ("执行 (x)", 1)]
-        permChecks = []
-        for (rIdx, role) in roles.enumerated() {
-            let rowY = y + CGFloat(2 - rIdx) * 28 + 6
-            let rl = NSTextField(labelWithString: role.0)
-            rl.font = DesignTokens.fontSmall(11.5)
-            rl.textColor = theme.inkSecondary
-            rl.frame = NSRect(x: 32, y: rowY + 3, width: 64, height: 16)
-            secondaryLabels.append(rl)
-            content.addSubview(rl)
-
-            var rowChecks: [GotooPillButton] = []
-            for (bIdx, bit) in bits.enumerated() {
-                let chip = GotooPillButton(title: bit.0, style: .neutral, isToggleable: true)
-                chip.controlSize = .small
-                chip.font = DesignTokens.fontSmall(11)
-                let triad = (currentMode >> role.1) & 0b111
-                chip.isToggledOn = (triad & bit.1) != 0
-                chip.isEnabled = canEditPermissions
-                chip.target = self
-                chip.action = #selector(permCheckToggled(_:))
-                chip.frame = NSRect(x: 104 + CGFloat(bIdx) * 86, y: rowY, width: 76, height: 22)
-                content.addSubview(chip)
-                rowChecks.append(chip)
-            }
-            permChecks.append(rowChecks)
-        }
-
-        let octalLabel = NSTextField(labelWithString: GotooL10n.text("fileInfo.octalMode", defaultValue: "Octal"))
-        octalLabel.font = DesignTokens.fontSmall(11)
-        octalLabel.textColor = theme.inkSecondary
-        octalLabel.frame = NSRect(x: 364, y: y + 65, width: 80, height: 16)
-        secondaryLabels.append(octalLabel)
-        content.addSubview(octalLabel)
-
-        permOctalField.stringValue = String(format: "%04o", currentMode & 0o7777)
-        permOctalField.placeholderString = "0755"
-        permOctalField.font = DesignTokens.fontMonoDigits(12)
-        permOctalField.isEnabled = canEditPermissions
-        permOctalField.isEditable = canEditPermissions
-        permOctalField.setAccessibilityLabel(GotooL10n.text("fileInfo.octalMode", defaultValue: "Octal"))
-        permOctalField.onTextChanged = { [weak self] text in
-            self?.handleOctalFieldChanged(text)
-        }
-        permOctalField.onEndEditing = { [weak self] text in
-            self?.handleOctalFieldEndEditing(text)
-        }
-        permOctalField.onSubmit = { [weak self] _ in
-            self?.applyPermissions()
-        }
-        permOctalField.frame = NSRect(x: 364, y: y + 34, width: 80, height: 24)
-        GotooAccessibilityHelpers.associateLabel(octalLabel, with: permOctalField)
-        content.addSubview(permOctalField)
-
-        let div3 = HairlineView(frame: NSRect(x: 28, y: y - 4, width: W - 56, height: 0.5))
-        div3.lineColor = theme.hairline.scalingAlpha(by: 0.7)
-        sectionDividers.append(div3)
-        content.addSubview(div3)
-
-        lockedCheck.isChecked = isLocalEditable && FileService.isLocked(at: entry.url)
-        lockedCheck.isEnabled = isLocalEditable
-        lockedCheck.onToggle = { [weak self] checked in
-            self?.applyLockState(checked)
-        }
-        lockedCheck.frame = NSRect(x: 28, y: y - 34, width: 224, height: 22)
-        content.addSubview(lockedCheck)
-
-        let canHideExtension = isLocalEditable && (!entry.isDirectory || entry.isPackage) && !entry.fileExtension.isEmpty
-        let initialHiddenExt =
-            canHideExtension
-            ? ((try? entry.url.resourceValues(forKeys: [.hasHiddenExtensionKey]).hasHiddenExtension) ?? entry.hasHiddenExtension)
-            : false
-        hideExtensionCheck.isChecked = initialHiddenExt
-        hideExtensionCheck.isEnabled = canHideExtension
-        hideExtensionCheck.onToggle = { [weak self] checked in
-            self?.applyHiddenExtension(checked)
-        }
-        hideExtensionCheck.frame = NSRect(x: 260, y: y - 34, width: W - 288, height: 22)
-        content.addSubview(hideExtensionCheck)
+        buildMetadataSections(in: content, width: W, cardTopY: y, isMulti: false)
 
         footerDivider.frame = NSRect(x: 0, y: 50, width: W, height: 0.5)
         footerDivider.lineColor = theme.hairline.scalingAlpha(by: theme.isDark ? 1.05 : 0.75)
@@ -592,7 +586,7 @@ public final class FileInfoWindowController: GotooAccessibleWindowController, Go
     }
 
     private func buildMultiUI() {
-        guard let win = window, let content = win.contentView else { return }
+        guard let win = window, let content = win.contentView, !entries.isEmpty else { return }
         let theme = AppState.shared.resolvedTheme
         win.appearance = theme.appearance
         win.titlebarAppearsTransparent = true
@@ -629,6 +623,7 @@ public final class FileInfoWindowController: GotooAccessibleWindowController, Go
 
         let infoCardH: CGFloat = 104
         y -= (infoCardH + 14)
+        infoCard.showsShadow = false
         infoCard.frame = NSRect(x: 16, y: y, width: W - 32, height: infoCardH)
         content.addSubview(infoCard)
 
@@ -678,65 +673,7 @@ public final class FileInfoWindowController: GotooAccessibleWindowController, Go
         let kindSummary = kindSet.count == 1 ? (kindSet.first ?? "项目") : "\(kindSet.count) 种类型"
         addMultiRow("种类", dimsValLabel, rowY: rowY, text: kindSummary)
 
-        let metaCardH: CGFloat = 122
-        y -= (metaCardH + 12)
-        infoCard.showsShadow = false
-        metaCard.showsShadow = false
-        metaCard.frame = NSRect(x: 16, y: y, width: W - 32, height: metaCardH)
-        content.addSubview(metaCard)
-
-        let localEntries = entries.filter { !$0.isRemote && $0.url.isFileURL }
-        let tagRowY = y + metaCardH - 36
-        let tagTitle = NSTextField(labelWithString: "批量标签")
-        tagTitle.font = DesignTokens.fontSmall(12)
-        tagTitle.textColor = theme.inkSecondary
-        tagTitle.frame = NSRect(x: 28, y: tagRowY + 4, width: 58, height: 16)
-        secondaryLabels.append(tagTitle)
-        content.addSubview(tagTitle)
-
-        tagDotButtons.removeAll()
-        var tx: CGFloat = 90
-        for pair in FileService.standardTagPalette {
-            let dot = GotooHoverButton(title: "", target: self, action: #selector(applyTag(_:)))
-            dot.isBordered = false
-            dot.toolTip = "批量标记为「\(pair.name)」"
-            dot.setAccessibilityLabel("批量标记为「\(pair.name)」")
-            dot.identifier = NSUserInterfaceItemIdentifier(pair.name)
-            dot.image = circleImage(color: pair.color, size: 15)
-            dot.tagRingColor = pair.color
-            dot.isEnabled = !localEntries.isEmpty
-            dot.frame = NSRect(x: tx, y: tagRowY + 2, width: 22, height: 22)
-            content.addSubview(dot)
-            tagDotButtons.append((dot, pair.name, pair.color))
-            tx += 24
-        }
-        clearTagBtn.controlSize = .small
-        clearTagBtn.target = self
-        clearTagBtn.action = #selector(clearTag)
-        clearTagBtn.frame = NSRect(x: W - 104, y: tagRowY, width: 76, height: 24)
-        content.addSubview(clearTagBtn)
-
-        let tokenRowY = tagRowY - 32
-        tagTokenField.frame = NSRect(x: 90, y: tokenRowY + 2, width: W - 118, height: 24)
-        tagTokenField.onCommitTags = { [weak self] newTags in
-            self?.commitTokenFieldTags(newTags)
-        }
-        content.addSubview(tagTokenField)
-        refreshTagUI()
-
-        let div1 = HairlineView(frame: NSRect(x: 28, y: tokenRowY - 8, width: W - 56, height: 0.5))
-        div1.lineColor = theme.hairline.scalingAlpha(by: 0.7)
-        sectionDividers.append(div1)
-        content.addSubview(div1)
-
-        let allLocked = !localEntries.isEmpty && localEntries.allSatisfy { FileService.isLocked(at: $0.url) }
-        lockedCheck.isChecked = allLocked
-        lockedCheck.isEnabled = !localEntries.isEmpty
-        lockedCheck.onToggle = { [weak self] checked in
-            self?.applyLockState(checked)
-        }
-        lockedCheck.frame = NSRect(x: 28, y: y + 14, width: W - 56, height: 22)
-        content.addSubview(lockedCheck)
+        buildMetadataSections(in: content, width: W, cardTopY: y, isMulti: true)
 
         footerDivider.frame = NSRect(x: 0, y: 50, width: W, height: 0.5)
         footerDivider.lineColor = theme.hairline.scalingAlpha(by: theme.isDark ? 1.05 : 0.75)
@@ -756,36 +693,343 @@ public final class FileInfoWindowController: GotooAccessibleWindowController, Go
         win.initialFirstResponder = closeBtn
     }
 
-    private func loadMultiDetailsAsync() {
-        let localURLs = entries.filter { !$0.isRemote && $0.url.isFileURL }.map(\.url)
-        let count = entries.count
-        DispatchQueue.global(qos: .utility).async { [weak self] in
-            let total = FileService.totalByteSize(of: localURLs)
-            DispatchQueue.main.async { [weak self] in
-                guard let self else { return }
-                let str = FileSizeFormatter.formatSystem(total)
-                self.sizeValLabel.stringValue = "\(str) (\(total) 字节 · 共 \(count) 项)"
+    private func buildMetadataSections(in content: NSView, width W: CGFloat, cardTopY: CGFloat, isMulti: Bool) {
+        let theme = AppState.shared.resolvedTheme
+        let localTargets = localEditableEntries
+        let remoteTargets = remoteEditableCandidateEntries
+        let isLocalEditable = !localTargets.isEmpty
+
+        // 下半部元数据卡片（标签 + 访达备注 + 打开方式 + POSIX 权限 + 锁定/隐藏扩展名）
+        let metaCardBottom: CGFloat = 58
+        let metaCardTop = cardTopY - 12
+        metaCard.showsShadow = false
+        metaCard.frame = NSRect(x: 16, y: metaCardBottom, width: W - 32, height: metaCardTop - metaCardBottom)
+        content.addSubview(metaCard)
+
+        var y = cardTopY
+
+        // Finder 标签区
+        y -= 44
+        let tagTitle = NSTextField(labelWithString: isMulti ? "批量标签" : "标签")
+        tagTitle.font = DesignTokens.fontSmall(12)
+        tagTitle.textColor = theme.inkSecondary
+        let tagTitleW: CGFloat = isMulti ? 58 : 44
+        let tagStartX: CGFloat = isMulti ? 90 : 76
+        tagTitle.frame = NSRect(x: 28, y: y + 4, width: tagTitleW, height: 16)
+        secondaryLabels.append(tagTitle)
+        content.addSubview(tagTitle)
+
+        tagDotButtons.removeAll()
+        var tx = tagStartX
+        for pair in FileService.standardTagPalette {
+            let dot = GotooHoverButton(title: "", target: self, action: #selector(applyTag(_:)))
+            dot.isBordered = false
+            let tip = isMulti ? "批量标记为「\(pair.name)」" : "标记为「\(pair.name)」"
+            dot.toolTip = tip
+            dot.setAccessibilityLabel(tip)
+            dot.identifier = NSUserInterfaceItemIdentifier(pair.name)
+            dot.image = circleImage(color: pair.color, size: 15)
+            dot.tagRingColor = pair.color
+            dot.isEnabled = isLocalEditable
+            dot.frame = NSRect(x: tx, y: y + 2, width: 22, height: 22)
+            content.addSubview(dot)
+            tagDotButtons.append((dot, pair.name, pair.color))
+            tx += 24
+        }
+        clearTagBtn.controlSize = .small
+        clearTagBtn.target = self
+        clearTagBtn.action = #selector(clearTag)
+        clearTagBtn.frame = NSRect(x: W - 104, y: y, width: 76, height: 24)
+        content.addSubview(clearTagBtn)
+
+        y -= 32
+        tagTokenField.frame = NSRect(x: tagStartX, y: y + 2, width: W - tagStartX - 28, height: 24)
+        tagTokenField.onCommitTags = { [weak self] newTags in
+            self?.commitTokenFieldTags(newTags)
+        }
+        content.addSubview(tagTokenField)
+        refreshTagUI()
+
+        let div1 = HairlineView(frame: NSRect(x: 28, y: y - 9, width: W - 56, height: 0.5))
+        div1.lineColor = theme.hairline.scalingAlpha(by: 0.7)
+        sectionDividers.append(div1)
+        content.addSubview(div1)
+
+        // Finder 备注区
+        y -= 64
+        let cmtTitle = NSTextField(labelWithString: "访达备注")
+        cmtTitle.font = DesignTokens.fontSmall(11.5)
+        cmtTitle.textColor = theme.inkSecondary
+        cmtTitle.frame = NSRect(x: 28, y: y + 34, width: W - 136, height: 16)
+        secondaryLabels.append(cmtTitle)
+        content.addSubview(cmtTitle)
+
+        if isLocalEditable {
+            let comments = localTargets.map { FileService.readFinderComment(for: $0.url) }
+            let distinctComments = Set(comments)
+            if distinctComments.count == 1 {
+                commentField.stringValue = distinctComments.first ?? ""
+                commentField.placeholderString = "输入文件备注（将保存至系统文件简介，可用于搜索）"
+            } else {
+                commentField.stringValue = ""
+                commentField.placeholderString = GotooL10n.text(
+                    "fileInfo.comment.mixedPlaceholder",
+                    defaultValue: "Multiple Values — enter comment to apply to all"
+                )
             }
+        } else {
+            commentField.stringValue = ""
+            commentField.placeholderString = "输入文件备注（将保存至系统文件简介，可用于搜索）"
+        }
+        commentField.font = DesignTokens.fontSmall(12)
+        commentField.isEnabled = isLocalEditable
+        commentField.onSubmit = { [weak self] _ in
+            self?.saveComment()
+            self?.window?.makeFirstResponder(nil)
+        }
+        commentField.frame = NSRect(x: 28, y: y + 2, width: W - 140, height: 26)
+        GotooAccessibilityHelpers.associateLabel(cmtTitle, with: commentField)
+        content.addSubview(commentField)
+
+        saveCommentBtn.controlSize = .small
+        saveCommentBtn.target = self
+        saveCommentBtn.action = #selector(saveComment)
+        saveCommentBtn.isEnabled = isLocalEditable
+        saveCommentBtn.frame = NSRect(x: W - 104, y: y + 3, width: 76, height: 24)
+        content.addSubview(saveCommentBtn)
+
+        let div2 = HairlineView(frame: NSRect(x: 28, y: y - 9, width: W - 56, height: 0.5))
+        div2.lineColor = theme.hairline.scalingAlpha(by: 0.7)
+        sectionDividers.append(div2)
+        content.addSubview(div2)
+
+        // 打开方式区
+        y -= 64
+        let openWithTitle = NSTextField(labelWithString: "打开方式")
+        openWithTitle.font = DesignTokens.fontSmall(11.5)
+        openWithTitle.textColor = theme.inkSecondary
+        openWithTitle.frame = NSRect(x: 28, y: y + 34, width: W - 136, height: 16)
+        secondaryLabels.append(openWithTitle)
+        content.addSubview(openWithTitle)
+
+        openWithPopUp.frame = NSRect(x: 28, y: y + 2, width: W - 140, height: 26)
+        openWithPopUp.onSelect = { [weak self] idx, _ in
+            self?.handleOpenWithSelection(index: idx)
+        }
+        GotooAccessibilityHelpers.associateLabel(openWithTitle, with: openWithPopUp)
+        content.addSubview(openWithPopUp)
+
+        changeAllBtn.controlSize = .small
+        changeAllBtn.target = self
+        changeAllBtn.action = #selector(changeAllOpenWith)
+        changeAllBtn.frame = NSRect(x: W - 104, y: y + 3, width: 76, height: 24)
+        content.addSubview(changeAllBtn)
+        populateOpenWithControls(isLocalEditable: isLocalEditable)
+
+        let divOpenWith = HairlineView(frame: NSRect(x: 28, y: y - 9, width: W - 56, height: 0.5))
+        divOpenWith.lineColor = theme.hairline.scalingAlpha(by: 0.7)
+        sectionDividers.append(divOpenWith)
+        content.addSubview(divOpenWith)
+
+        // 读写权限矩阵区
+        y -= 124
+        let permTitle = NSTextField(labelWithString: "读写权限")
+        permTitle.font = DesignTokens.fontSmall(11.5)
+        permTitle.textColor = theme.inkSecondary
+        permTitle.frame = NSRect(x: 28, y: y + 92, width: 56, height: 16)
+        secondaryLabels.append(permTitle)
+        content.addSubview(permTitle)
+
+        let isLocalPermissionEditable = !localTargets.isEmpty && remoteTargets.isEmpty
+        let isRemotePermissionEditable: Bool
+        let supportsRemoteRecursive: Bool
+        if entries.count == 1, let single = entries.first {
+            let remoteScheme = single.url.scheme?.lowercased() ?? ""
+            isRemotePermissionEditable =
+                single.isRemote
+                && !single.isArchiveMember
+                && (remotePermissionContext != nil || remoteScheme == "sftp" || remoteScheme == "ftp" || remoteScheme == "ftps")
+            supportsRemoteRecursive = remotePermissionContext?.supportsRecursiveChmod ?? (remoteScheme == "sftp")
+        } else {
+            isRemotePermissionEditable = !remoteTargets.isEmpty && remoteTargets.count == entries.count && remotePermissionContext != nil
+            supportsRemoteRecursive = remotePermissionContext?.supportsRecursiveChmod == true
+        }
+        let canEditPermissions = isLocalPermissionEditable || isRemotePermissionEditable
+        let canApplyEnclosed =
+            (isLocalPermissionEditable && localTargets.contains(where: { $0.isEffectiveFolder }))
+            || (isRemotePermissionEditable && supportsRemoteRecursive && remoteTargets.contains(where: { $0.isEffectiveFolder && !$0.isSymlink }))
+
+        let rawModes: [Int]
+        if isLocalPermissionEditable {
+            rawModes = localTargets.compactMap { FileService.readPOSIXPermissions(for: $0.url) }
+        } else if isRemotePermissionEditable {
+            rawModes = remoteTargets.compactMap(\.posixPermissions)
+        } else {
+            rawModes = []
+        }
+        let distinctModes = Set(rawModes.map { $0 & 0o7777 })
+        let chipInitialMode: Int
+        if distinctModes.count == 1, let uniformMode = distinctModes.first {
+            isMixedPermissionsDisplay = false
+            currentSpecialBits = uniformMode & 0o7000
+            permCodeLabel.stringValue = FileService.formatPOSIXPermissions(uniformMode)
+            permOctalField.stringValue = String(format: "%04o", uniformMode & 0o7777)
+            permOctalField.placeholderString = "0755"
+            chipInitialMode = uniformMode
+        } else if distinctModes.count > 1 {
+            isMixedPermissionsDisplay = true
+            currentSpecialBits = 0
+            permCodeLabel.stringValue = GotooL10n.text("fileInfo.permissions.mixed", defaultValue: "Mixed Permissions")
+            permOctalField.stringValue = ""
+            permOctalField.placeholderString = GotooL10n.text("fileInfo.permissions.mixedOctalPlaceholder", defaultValue: "Mixed")
+            chipInitialMode = distinctModes.reduce(0o777) { $0 & ($1 & 0o777) }
+        } else {
+            isMixedPermissionsDisplay = false
+            let fallbackMode = 0o644
+            currentSpecialBits = fallbackMode & 0o7000
+            permCodeLabel.stringValue = FileService.formatPOSIXPermissions(fallbackMode)
+            permOctalField.stringValue = String(format: "%04o", fallbackMode & 0o7777)
+            permOctalField.placeholderString = "0755"
+            chipInitialMode = fallbackMode
+        }
+
+        permCodeLabel.font = DesignTokens.fontMonoDigits(11.5)
+        permCodeLabel.textColor = theme.inkSecondary
+        permCodeLabel.frame = NSRect(x: 88, y: y + 92, width: 122, height: 16)
+        content.addSubview(permCodeLabel)
+
+        applyEnclosedBtn.controlSize = .small
+        applyEnclosedBtn.target = self
+        applyEnclosedBtn.action = #selector(applyPermissionsToEnclosedItems)
+        applyEnclosedBtn.isEnabled = canApplyEnclosed
+        applyEnclosedBtn.frame = NSRect(x: 214, y: y + 88, width: 146, height: 24)
+        content.addSubview(applyEnclosedBtn)
+
+        applyPermBtn.controlSize = .small
+        applyPermBtn.target = self
+        applyPermBtn.action = #selector(applyPermissions)
+        applyPermBtn.isEnabled = canEditPermissions
+        applyPermBtn.frame = NSRect(x: W - 104, y: y + 88, width: 76, height: 24)
+        content.addSubview(applyPermBtn)
+
+        let roles = [("所有者", 6), ("群组", 3), ("其他人", 0)]
+        let bits = [("读 (r)", 4), ("写 (w)", 2), ("执行 (x)", 1)]
+        permChecks = []
+        for (rIdx, role) in roles.enumerated() {
+            let rowY = y + CGFloat(2 - rIdx) * 28 + 6
+            let rl = NSTextField(labelWithString: role.0)
+            rl.font = DesignTokens.fontSmall(11.5)
+            rl.textColor = theme.inkSecondary
+            rl.frame = NSRect(x: 32, y: rowY + 3, width: 64, height: 16)
+            secondaryLabels.append(rl)
+            content.addSubview(rl)
+
+            var rowChecks: [GotooPillButton] = []
+            for (bIdx, bit) in bits.enumerated() {
+                let chip = GotooPillButton(title: bit.0, style: .neutral, isToggleable: true)
+                chip.controlSize = .small
+                chip.font = DesignTokens.fontSmall(11)
+                let triad = (chipInitialMode >> role.1) & 0b111
+                chip.isToggledOn = (triad & bit.1) != 0
+                chip.isEnabled = canEditPermissions
+                chip.target = self
+                chip.action = #selector(permCheckToggled(_:))
+                chip.frame = NSRect(x: 104 + CGFloat(bIdx) * 86, y: rowY, width: 76, height: 22)
+                content.addSubview(chip)
+                rowChecks.append(chip)
+            }
+            permChecks.append(rowChecks)
+        }
+
+        let octalLabel = NSTextField(labelWithString: GotooL10n.text("fileInfo.octalMode", defaultValue: "Octal"))
+        octalLabel.font = DesignTokens.fontSmall(11)
+        octalLabel.textColor = theme.inkSecondary
+        octalLabel.frame = NSRect(x: 364, y: y + 65, width: 80, height: 16)
+        secondaryLabels.append(octalLabel)
+        content.addSubview(octalLabel)
+
+        permOctalField.font = DesignTokens.fontMonoDigits(12)
+        permOctalField.isEnabled = canEditPermissions
+        permOctalField.isEditable = canEditPermissions
+        permOctalField.setAccessibilityLabel(GotooL10n.text("fileInfo.octalMode", defaultValue: "Octal"))
+        permOctalField.onTextChanged = { [weak self] text in
+            self?.handleOctalFieldChanged(text)
+        }
+        permOctalField.onEndEditing = { [weak self] text in
+            self?.handleOctalFieldEndEditing(text)
+        }
+        permOctalField.onSubmit = { [weak self] _ in
+            self?.applyPermissions()
+        }
+        permOctalField.frame = NSRect(x: 364, y: y + 34, width: 80, height: 24)
+        GotooAccessibilityHelpers.associateLabel(octalLabel, with: permOctalField)
+        content.addSubview(permOctalField)
+
+        let div3 = HairlineView(frame: NSRect(x: 28, y: y - 4, width: W - 56, height: 0.5))
+        div3.lineColor = theme.hairline.scalingAlpha(by: 0.7)
+        sectionDividers.append(div3)
+        content.addSubview(div3)
+
+        let allLocked = isLocalEditable && localTargets.allSatisfy { FileService.isLocked(at: $0.url) }
+        lockedCheck.isChecked = allLocked
+        lockedCheck.isEnabled = isLocalEditable
+        lockedCheck.onToggle = { [weak self] checked in
+            self?.applyLockState(checked)
+        }
+        lockedCheck.frame = NSRect(x: 28, y: y - 34, width: 224, height: 22)
+        content.addSubview(lockedCheck)
+
+        let hideExtTargets = localTargets.filter { (!$0.isDirectory || $0.isPackage) && !$0.fileExtension.isEmpty }
+        let canHideExtension = !hideExtTargets.isEmpty
+        let allHiddenExt =
+            canHideExtension
+            && hideExtTargets.allSatisfy {
+                ((try? $0.url.resourceValues(forKeys: [.hasHiddenExtensionKey]).hasHiddenExtension) ?? $0.hasHiddenExtension)
+            }
+        hideExtensionCheck.isChecked = allHiddenExt
+        hideExtensionCheck.isEnabled = canHideExtension
+        hideExtensionCheck.onToggle = { [weak self] checked in
+            self?.applyHiddenExtension(checked)
+        }
+        hideExtensionCheck.frame = NSRect(x: 260, y: y - 34, width: W - 288, height: 22)
+        content.addSubview(hideExtensionCheck)
+    }
+
+    private func loadMultiDetailsAsync() {
+        let localURLs = localEditableEntries.map(\.url)
+        let count = entries.count
+        let generation = selectionGeneration
+        dirSizeTask?.cancel()
+        dirSizeTask = Task { @MainActor [weak self] in
+            let total = await Task.detached(priority: .utility) {
+                FileService.totalByteSize(of: localURLs)
+            }.value
+            guard let self, !Task.isCancelled, self.selectionGeneration == generation else { return }
+            let str = FileSizeFormatter.formatSystem(total)
+            self.sizeValLabel.stringValue = "\(str) (\(total) 字节 · 共 \(count) 项)"
         }
     }
 
     private func loadDetailsAsync() {
-        let targetURL = entry.url
-        if entry.isImage && !entry.isRemote, let meta = ImageToolsService.metadata(for: targetURL) {
+        guard let currentEntry = entries.first else { return }
+        let targetURL = currentEntry.url
+        let generation = selectionGeneration
+        if currentEntry.isImage && !currentEntry.isRemote, let meta = ImageToolsService.metadata(for: targetURL) {
             dimsValLabel.stringValue = meta.formattedSummary
         }
-        ThumbnailService.shared.thumbnail(for: entry, size: 96) { [weak self] img in
-            self?.iconView.image = img
+        ThumbnailService.shared.thumbnail(for: currentEntry, size: 96) { [weak self] img in
+            guard let self, self.selectionGeneration == generation else { return }
+            self.iconView.image = img
         }
-        if entry.isDirectory && !entry.isRemote {
+        if currentEntry.isDirectory && !currentEntry.isRemote {
             dirSizeTask?.cancel()
             dirSizeTask = Task { @MainActor [weak self] in
                 let stats = await DirectorySizeCache.shared.size(for: targetURL)
-                guard let self, !Task.isCancelled else { return }
+                guard let self, !Task.isCancelled, self.selectionGeneration == generation, let activeEntry = self.entries.first else { return }
                 if let stats {
                     let str = FileSizeFormatter.formatSystem(stats.bytes)
                     self.sizeValLabel.stringValue = "\(str) · 共 \(stats.itemCount) 个子项目"
-                    self.subtitleLabel.stringValue = "\(self.entry.localizedKind) · \(str)"
+                    self.subtitleLabel.stringValue = "\(activeEntry.localizedKind) · \(str)"
                 } else {
                     self.sizeValLabel.stringValue = "—"
                 }
@@ -822,6 +1066,7 @@ public final class FileInfoWindowController: GotooAccessibleWindowController, Go
     private func handleOctalFieldChanged(_ text: String) {
         guard !isUpdatingOctalField else { return }
         guard let parsed = FileService.parseOctalPermissionString(text) else { return }
+        isMixedPermissionsDisplay = false
         currentSpecialBits = parsed & 0o7000
         syncChips(to: parsed)
         permCodeLabel.stringValue = FileService.formatPOSIXPermissions(parsed)
@@ -829,7 +1074,11 @@ public final class FileInfoWindowController: GotooAccessibleWindowController, Go
 
     private func handleOctalFieldEndEditing(_ text: String) {
         guard !isUpdatingOctalField else { return }
+        if text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && isMixedPermissionsDisplay {
+            return
+        }
         if let parsed = FileService.parseOctalPermissionString(text) {
+            isMixedPermissionsDisplay = false
             currentSpecialBits = parsed & 0o7000
             syncChips(to: parsed)
             permCodeLabel.stringValue = FileService.formatPOSIXPermissions(parsed)
@@ -863,9 +1112,23 @@ public final class FileInfoWindowController: GotooAccessibleWindowController, Go
         applyPermissions()
     }
 
+    public func setCommentForTesting(_ text: String) {
+        commentField.stringValue = text
+    }
+
+    public func triggerSaveCommentForTesting() {
+        saveComment()
+    }
+
+    public func triggerHideExtensionForTesting(_ hidden: Bool) {
+        hideExtensionCheck.isChecked = hidden
+        applyHiddenExtension(hidden)
+    }
+
     @objc private func permCheckToggled(_ sender: GotooPillButton) {
         sender.isToggledOn.toggle()
         sender.applyTheme()
+        isMixedPermissionsDisplay = false
         let mode = currentCheckMode()
         permCodeLabel.stringValue = FileService.formatPOSIXPermissions(mode)
         isUpdatingOctalField = true
@@ -884,6 +1147,7 @@ public final class FileInfoWindowController: GotooAccessibleWindowController, Go
                 statusHintLabel.textColor = AppState.shared.resolvedTheme.danger
                 return nil
             }
+            isMixedPermissionsDisplay = false
             currentSpecialBits = parsed & 0o7000
             syncChips(to: parsed)
             permCodeLabel.stringValue = FileService.formatPOSIXPermissions(parsed)
@@ -893,11 +1157,15 @@ public final class FileInfoWindowController: GotooAccessibleWindowController, Go
     }
 
     @objc private func applyPermissions() {
-        guard let mode = resolveModeToApply() else { return }
-        if entry.isRemote {
+        guard !entries.isEmpty, let mode = resolveModeToApply() else { return }
+        let remoteTargets = remoteEditableCandidateEntries
+        let localTargets = localEditableEntries
+
+        if !remoteTargets.isEmpty && remoteTargets.count == entries.count {
             guard let remoteCtx = remotePermissionContext else { return }
             let formattedMode = FileService.formatPOSIXPermissions(mode)
             let wasApplyEnclosedEnabled = applyEnclosedBtn.isEnabled
+            let targetCount = remoteTargets.count
             applyPermBtn.isEnabled = false
             applyEnclosedBtn.isEnabled = false
             statusHintLabel.stringValue = GotooL10n.text("fileInfo.status.applyingPermissions", defaultValue: "Updating remote permissions…")
@@ -910,10 +1178,23 @@ public final class FileInfoWindowController: GotooAccessibleWindowController, Go
                 self.applyEnclosedBtn.isEnabled = wasApplyEnclosedEnabled
                 switch result {
                 case .success:
-                    self.statusHintLabel.stringValue = String(
-                        format: GotooL10n.text("fileInfo.status.permissionsUpdated", defaultValue: "Updated permissions: %@"),
-                        formattedMode
-                    )
+                    self.isMixedPermissionsDisplay = false
+                    self.permCodeLabel.stringValue = formattedMode
+                    self.isUpdatingOctalField = true
+                    self.permOctalField.stringValue = String(format: "%04o", mode & 0o7777)
+                    self.isUpdatingOctalField = false
+                    if targetCount > 1 {
+                        self.statusHintLabel.stringValue = String(
+                            format: GotooL10n.text("fileInfo.status.permissionsUpdatedBatch", defaultValue: "Updated permissions for %d items: %@"),
+                            targetCount,
+                            formattedMode
+                        )
+                    } else {
+                        self.statusHintLabel.stringValue = String(
+                            format: GotooL10n.text("fileInfo.status.permissionsUpdated", defaultValue: "Updated permissions: %@"),
+                            formattedMode
+                        )
+                    }
                     self.statusHintLabel.textColor = AppState.shared.resolvedTheme.success
                     self.onMetadataChanged?()
                 case .failure(let err):
@@ -924,9 +1205,29 @@ public final class FileInfoWindowController: GotooAccessibleWindowController, Go
             return
         }
 
-        switch FileService.setPOSIXPermissions(mode, for: entry.url) {
+        let localURLs = localTargets.map(\.url)
+        guard !localURLs.isEmpty else { return }
+        let result: OpResult =
+            localURLs.count == 1
+            ? FileService.setPOSIXPermissions(mode, for: localURLs[0])
+            : FileService.setPOSIXPermissions(mode, for: localURLs)
+        switch result {
         case .success:
-            statusHintLabel.stringValue = "已更新权限：\(FileService.formatPOSIXPermissions(mode))"
+            isMixedPermissionsDisplay = false
+            let formattedMode = FileService.formatPOSIXPermissions(mode)
+            permCodeLabel.stringValue = formattedMode
+            isUpdatingOctalField = true
+            permOctalField.stringValue = String(format: "%04o", mode & 0o7777)
+            isUpdatingOctalField = false
+            if localURLs.count > 1 {
+                statusHintLabel.stringValue = String(
+                    format: GotooL10n.text("fileInfo.status.permissionsUpdatedBatch", defaultValue: "Updated permissions for %d items: %@"),
+                    localURLs.count,
+                    formattedMode
+                )
+            } else {
+                statusHintLabel.stringValue = "已更新权限：\(formattedMode)"
+            }
             statusHintLabel.textColor = AppState.shared.resolvedTheme.success
             onMetadataChanged?()
         case .failure(let err):
@@ -936,25 +1237,51 @@ public final class FileInfoWindowController: GotooAccessibleWindowController, Go
     }
 
     @objc private func applyPermissionsToEnclosedItems() {
-        let isLocalFolder = !entry.isRemote && !entry.isArchiveMember && entry.url.isFileURL && entry.isEffectiveFolder
-        let isRemoteSFTPFolder =
-            entry.isRemote
-            && !entry.isArchiveMember
-            && entry.isEffectiveFolder
-            && !entry.isSymlink
+        guard !entries.isEmpty else { return }
+        let localFolders = localEditableEntries.filter(\.isEffectiveFolder)
+        let remoteFolders = remoteEditableCandidateEntries.filter { $0.isEffectiveFolder && !$0.isSymlink }
+        let isLocalRecursive = !localFolders.isEmpty && remoteEditableCandidateEntries.isEmpty
+        let isRemoteRecursive =
+            !remoteFolders.isEmpty
+            && remoteEditableCandidateEntries.count == entries.count
             && (remotePermissionContext?.supportsRecursiveChmod == true)
-        guard isLocalFolder || isRemoteSFTPFolder else { return }
+        guard isLocalRecursive || isRemoteRecursive else { return }
         guard let mode = resolveModeToApply() else { return }
         let formattedMode = FileService.formatPOSIXPermissions(mode)
-        let targetURL = entry.url
-        let entryName = entry.name
+        let folderURLs = localFolders.map(\.url)
+        let confirmMessage: String
+        if isRemoteRecursive {
+            if remoteFolders.count == 1, let singleFolder = remoteFolders.first {
+                confirmMessage = "确定要将权限 \(formattedMode) 应用到「\(singleFolder.name)」内的所有项目吗？符号链接将被自动跳过。"
+            } else {
+                confirmMessage = String(
+                    format: GotooL10n.text(
+                        "fileInfo.permissions.confirmRecursiveBatch",
+                        defaultValue: "Apply permissions %@ to all enclosed items in %d folders? Symbolic links will be skipped."
+                    ),
+                    formattedMode,
+                    remoteFolders.count
+                )
+            }
+        } else if localFolders.count == 1, let singleFolder = localFolders.first {
+            confirmMessage = "确定要将权限 \(formattedMode) 应用到「\(singleFolder.name)」内的所有项目吗？符号链接将被自动跳过。"
+        } else {
+            confirmMessage = String(
+                format: GotooL10n.text(
+                    "fileInfo.permissions.confirmRecursiveBatch",
+                    defaultValue: "Apply permissions %@ to all enclosed items in %d folders? Symbolic links will be skipped."
+                ),
+                formattedMode,
+                localFolders.count
+            )
+        }
         let remoteCtx = remotePermissionContext
         Task { @MainActor [weak self] in
             guard let self else { return }
             let confirmed = await WindowSheetCoordinator.confirm(
                 in: self.window,
                 title: "应用权限到包含的项目",
-                message: "确定要将权限 \(formattedMode) 应用到「\(entryName)」内的所有项目吗？符号链接将被自动跳过。",
+                message: confirmMessage,
                 confirmTitle: "应用",
                 cancelTitle: "取消",
                 style: .warning
@@ -967,11 +1294,14 @@ public final class FileInfoWindowController: GotooAccessibleWindowController, Go
             self.statusHintLabel.textColor = AppState.shared.resolvedTheme.inkTertiary
 
             let result: OpResult
-            if isRemoteSFTPFolder, let remoteCtx {
+            if isRemoteRecursive, let remoteCtx {
                 result = await remoteCtx.onApplyPermissions(mode, true)
             } else {
                 result = await Task.detached(priority: .utility) {
-                    FileService.setPOSIXPermissions(mode, for: targetURL, recursive: true)
+                    if folderURLs.count == 1 {
+                        return FileService.setPOSIXPermissions(mode, for: folderURLs[0], recursive: true)
+                    }
+                    return FileService.setPOSIXPermissions(mode, for: folderURLs, recursive: true)
                 }.value
             }
 
@@ -990,14 +1320,25 @@ public final class FileInfoWindowController: GotooAccessibleWindowController, Go
         }
     }
 
-    private func contentTypeForEntry() -> UTType? {
-        if let contentType = try? entry.url.resourceValues(forKeys: [.contentTypeKey]).contentType {
+    private func contentType(for item: FileEntry) -> UTType? {
+        if let contentType = try? item.url.resourceValues(forKeys: [.contentTypeKey]).contentType {
             return contentType
         }
-        if !entry.fileExtension.isEmpty {
-            return UTType(filenameExtension: entry.fileExtension)
+        if !item.fileExtension.isEmpty {
+            return UTType(filenameExtension: item.fileExtension)
         }
         return nil
+    }
+
+    private func commonContentTypeForSelection() -> UTType? {
+        guard !entries.isEmpty else { return nil }
+        guard !entries.contains(where: { $0.isEffectiveFolder }) else { return nil }
+        let eligibleFiles = localEditableEntries.filter { !$0.isEffectiveFolder }
+        guard !eligibleFiles.isEmpty else { return nil }
+        let types = eligibleFiles.compactMap { contentType(for: $0) }
+        guard types.count == eligibleFiles.count else { return nil }
+        let distinctTypes = Set(types)
+        return distinctTypes.count == 1 ? distinctTypes.first : nil
     }
 
     private func displayAppName(for appURL: URL) -> String {
@@ -1011,68 +1352,156 @@ public final class FileInfoWindowController: GotooAccessibleWindowController, Go
     private func populateOpenWithControls(isLocalEditable: Bool) {
         openWithAppURLs = []
         selectedOpenWithAppURL = nil
+        hasMixedOpenWithOption = false
 
-        guard isLocalEditable && !entry.isEffectiveFolder else {
+        let eligibleFiles = localEditableEntries.filter { !$0.isEffectiveFolder }
+        let includesFolder = entries.contains { $0.isEffectiveFolder }
+
+        guard isLocalEditable && !eligibleFiles.isEmpty else {
             openWithPopUp.setItems(["不适用"], selectedIndex: 0)
             openWithPopUp.isEnabled = false
             changeAllBtn.isEnabled = false
             return
         }
 
-        let defaultAppURL = NSWorkspace.shared.urlForApplication(toOpen: entry.url)?.standardizedFileURL
-        let candidates = NSWorkspace.shared.urlsForApplications(toOpen: entry.url)
+        if entries.count == 1, let single = eligibleFiles.first {
+            let defaultAppURL = NSWorkspace.shared.urlForApplication(toOpen: single.url)?.standardizedFileURL
+            let candidates = NSWorkspace.shared.urlsForApplications(toOpen: single.url)
+            var seenPaths: Set<String> = []
+            var uniqueApps: [URL] = []
+
+            if let defaultAppURL {
+                seenPaths.insert(defaultAppURL.path)
+                uniqueApps.append(defaultAppURL)
+            }
+            let sortedOthers =
+                candidates
+                .map(\.standardizedFileURL)
+                .filter { seenPaths.insert($0.path).inserted }
+                .sorted { displayAppName(for: $0).localizedStandardCompare(displayAppName(for: $1)) == .orderedAscending }
+            uniqueApps.append(contentsOf: sortedOthers)
+
+            guard !uniqueApps.isEmpty else {
+                openWithPopUp.setItems(["无可用应用"], selectedIndex: 0)
+                openWithPopUp.isEnabled = false
+                changeAllBtn.isEnabled = false
+                return
+            }
+
+            openWithAppURLs = uniqueApps
+            selectedOpenWithAppURL = uniqueApps.first
+            let titles = uniqueApps.enumerated().map { idx, appURL -> String in
+                let name = displayAppName(for: appURL)
+                if idx == 0, defaultAppURL != nil {
+                    return "\(name)（默认）"
+                }
+                return name
+            }
+            openWithPopUp.setItems(titles, selectedIndex: 0)
+            openWithPopUp.isEnabled = true
+            changeAllBtn.isEnabled = commonContentTypeForSelection() != nil
+            return
+        }
+
+        // Multi-selection: compute shared default app and common candidate apps across eligible local files
+        let defaultApps = eligibleFiles.map { NSWorkspace.shared.urlForApplication(toOpen: $0.url)?.standardizedFileURL }
+        let distinctDefaultPaths = Set(defaultApps.compactMap { $0?.path })
+        let sharedDefaultAppURL: URL? =
+            (distinctDefaultPaths.count == 1 && defaultApps.allSatisfy { $0 != nil }) ? defaultApps[0] : nil
+
+        var commonPathSet: Set<String>?
+        var pathToURL: [String: URL] = [:]
+        for item in eligibleFiles {
+            let itemApps = NSWorkspace.shared.urlsForApplications(toOpen: item.url).map(\.standardizedFileURL)
+            var currentPaths: Set<String> = []
+            for appURL in itemApps {
+                currentPaths.insert(appURL.path)
+                pathToURL[appURL.path] = appURL
+            }
+            if let existing = commonPathSet {
+                commonPathSet = existing.intersection(currentPaths)
+            } else {
+                commonPathSet = currentPaths
+            }
+        }
+
         var seenPaths: Set<String> = []
         var uniqueApps: [URL] = []
-
-        if let defaultAppURL {
-            seenPaths.insert(defaultAppURL.path)
-            uniqueApps.append(defaultAppURL)
+        if let sharedDefaultAppURL {
+            seenPaths.insert(sharedDefaultAppURL.path)
+            uniqueApps.append(sharedDefaultAppURL)
         }
-        let sortedOthers =
-            candidates
-            .map(\.standardizedFileURL)
+        let sortedCommon =
+            (commonPathSet ?? [])
+            .compactMap { pathToURL[$0] }
             .filter { seenPaths.insert($0.path).inserted }
             .sorted { displayAppName(for: $0).localizedStandardCompare(displayAppName(for: $1)) == .orderedAscending }
-        uniqueApps.append(contentsOf: sortedOthers)
+        uniqueApps.append(contentsOf: sortedCommon)
 
         guard !uniqueApps.isEmpty else {
-            openWithPopUp.setItems(["无可用应用"], selectedIndex: 0)
+            openWithPopUp.setItems(
+                [GotooL10n.text("fileInfo.openWith.mixedUnavailable", defaultValue: "Multiple Types")],
+                selectedIndex: 0
+            )
             openWithPopUp.isEnabled = false
             changeAllBtn.isEnabled = false
             return
         }
 
-        openWithAppURLs = uniqueApps
-        selectedOpenWithAppURL = uniqueApps.first
-        let titles = uniqueApps.enumerated().map { idx, appURL -> String in
-            let name = displayAppName(for: appURL)
-            if idx == 0, defaultAppURL != nil {
-                return "\(name)（默认）"
+        let uniformType = commonContentTypeForSelection()
+        if uniformType != nil && !includesFolder && sharedDefaultAppURL != nil {
+            openWithAppURLs = uniqueApps
+            selectedOpenWithAppURL = uniqueApps.first
+            let titles = uniqueApps.enumerated().map { idx, appURL -> String in
+                let name = displayAppName(for: appURL)
+                if idx == 0 {
+                    return "\(name)（默认）"
+                }
+                return name
             }
-            return name
+            openWithPopUp.setItems(titles, selectedIndex: 0)
+            openWithPopUp.isEnabled = true
+            changeAllBtn.isEnabled = true
+        } else {
+            hasMixedOpenWithOption = true
+            openWithAppURLs = uniqueApps
+            selectedOpenWithAppURL = nil
+            let mixedTitle = GotooL10n.text("fileInfo.openWith.mixedPlaceholder", defaultValue: "Multiple Values")
+            let titles = [mixedTitle] + uniqueApps.map { displayAppName(for: $0) }
+            openWithPopUp.setItems(titles, selectedIndex: 0)
+            openWithPopUp.isEnabled = true
+            changeAllBtn.isEnabled = false
         }
-        openWithPopUp.setItems(titles, selectedIndex: 0)
-        openWithPopUp.isEnabled = true
-        changeAllBtn.isEnabled = contentTypeForEntry() != nil
     }
 
     private func handleOpenWithSelection(index: Int) {
-        guard let appURL = openWithAppURLs[safe: index] else { return }
+        let appIndex: Int
+        if hasMixedOpenWithOption {
+            guard index > 0 else {
+                selectedOpenWithAppURL = nil
+                changeAllBtn.isEnabled = false
+                return
+            }
+            appIndex = index - 1
+        } else {
+            appIndex = index
+        }
+        guard let appURL = openWithAppURLs[safe: appIndex] else { return }
         selectedOpenWithAppURL = appURL
-        changeAllBtn.isEnabled = contentTypeForEntry() != nil
+        changeAllBtn.isEnabled = commonContentTypeForSelection() != nil
         statusHintLabel.stringValue = "已选择打开方式：\(displayAppName(for: appURL))"
         statusHintLabel.textColor = AppState.shared.resolvedTheme.inkTertiary
     }
 
     @objc private func changeAllOpenWith() {
-        guard !entry.isRemote && !entry.isArchiveMember && entry.url.isFileURL && !entry.isEffectiveFolder,
-            let appURL = selectedOpenWithAppURL,
-            let contentType = contentTypeForEntry()
+        guard let appURL = selectedOpenWithAppURL,
+            let contentType = commonContentTypeForSelection(),
+            let primary = localEditableEntries.first
         else {
             return
         }
         let appName = displayAppName(for: appURL)
-        let kindName = entry.localizedKind
+        let kindName = primary.localizedKind
         Task { @MainActor [weak self] in
             guard let self else { return }
             let confirmed = await WindowSheetCoordinator.confirm(
@@ -1086,7 +1515,7 @@ public final class FileInfoWindowController: GotooAccessibleWindowController, Go
             guard confirmed else { return }
             do {
                 try await NSWorkspace.shared.setDefaultApplication(at: appURL, toOpen: contentType)
-                self.populateOpenWithControls(isLocalEditable: true)
+                self.populateOpenWithControls(isLocalEditable: !self.localEditableEntries.isEmpty)
                 self.statusHintLabel.stringValue = "已将全部「\(kindName)」更改为使用「\(appName)」打开"
                 self.statusHintLabel.textColor = AppState.shared.resolvedTheme.success
             } catch {
@@ -1097,11 +1526,32 @@ public final class FileInfoWindowController: GotooAccessibleWindowController, Go
     }
 
     private func applyHiddenExtension(_ hidden: Bool) {
-        guard !entry.isRemote && !entry.isArchiveMember && entry.url.isFileURL else { return }
-        switch FileService.setHiddenExtension(hidden, for: entry.url) {
+        let hideExtURLs =
+            localEditableEntries
+            .filter { (!$0.isDirectory || $0.isPackage) && !$0.fileExtension.isEmpty }
+            .map(\.url)
+        guard !hideExtURLs.isEmpty else { return }
+        let result: OpResult =
+            hideExtURLs.count == 1
+            ? FileService.setHiddenExtension(hidden, for: hideExtURLs[0])
+            : FileService.setHiddenExtension(hidden, for: hideExtURLs)
+        switch result {
         case .success:
             refreshLocalEntriesFromDisk()
-            statusHintLabel.stringValue = hidden ? "已隐藏扩展名" : "已显示扩展名"
+            if hideExtURLs.count > 1 {
+                statusHintLabel.stringValue =
+                    hidden
+                    ? String(
+                        format: GotooL10n.text("fileInfo.status.hiddenExtensionBatch", defaultValue: "Hidden extensions for %d items"),
+                        hideExtURLs.count
+                    )
+                    : String(
+                        format: GotooL10n.text("fileInfo.status.shownExtensionBatch", defaultValue: "Shown extensions for %d items"),
+                        hideExtURLs.count
+                    )
+            } else {
+                statusHintLabel.stringValue = hidden ? "已隐藏扩展名" : "已显示扩展名"
+            }
             statusHintLabel.textColor = AppState.shared.resolvedTheme.success
             onMetadataChanged?()
         case .failure(let err):
@@ -1112,10 +1562,25 @@ public final class FileInfoWindowController: GotooAccessibleWindowController, Go
     }
 
     @objc private func saveComment() {
-        switch FileService.writeFinderComment(commentField.stringValue, for: entry.url) {
+        let localURLs = localEditableEntries.map(\.url)
+        guard !localURLs.isEmpty else { return }
+        let commentText = commentField.stringValue
+        let result: OpResult =
+            localURLs.count == 1
+            ? FileService.writeFinderComment(commentText, for: localURLs[0])
+            : FileService.writeFinderComment(commentText, for: localURLs)
+        switch result {
         case .success:
-            statusHintLabel.stringValue = "已保存访达备注"
+            if localURLs.count > 1 {
+                statusHintLabel.stringValue = String(
+                    format: GotooL10n.text("fileInfo.status.commentSavedBatch", defaultValue: "Saved Finder comment for %d items"),
+                    localURLs.count
+                )
+            } else {
+                statusHintLabel.stringValue = "已保存访达备注"
+            }
             statusHintLabel.textColor = AppState.shared.resolvedTheme.success
+            onMetadataChanged?()
         case .failure(let err):
             statusHintLabel.stringValue = err.inlineSummary
             statusHintLabel.textColor = AppState.shared.resolvedTheme.danger
@@ -1123,7 +1588,7 @@ public final class FileInfoWindowController: GotooAccessibleWindowController, Go
     }
 
     private func applyLockState(_ locked: Bool) {
-        let localURLs = entries.filter { !$0.isRemote && $0.url.isFileURL }.map(\.url)
+        let localURLs = localEditableEntries.map(\.url)
         guard !localURLs.isEmpty else { return }
         switch FileService.setLocked(locked, for: localURLs) {
         case .success:
@@ -1141,13 +1606,13 @@ public final class FileInfoWindowController: GotooAccessibleWindowController, Go
 
     private func refreshLocalEntriesFromDisk() {
         entries = entries.map { item in
-            guard !item.isRemote && item.url.isFileURL else { return item }
+            guard !item.isRemote && !item.isArchiveMember && item.url.isFileURL else { return item }
             return FileService.makeEntry(for: item.url)
         }
     }
 
     private func refreshTagUI() {
-        let localEntries = entries.filter { !$0.isRemote && $0.url.isFileURL }
+        let localEntries = localEditableEntries
         let hasLocal = !localEntries.isEmpty
         for pair in tagDotButtons {
             let state = hasLocal ? FileService.tagState(for: pair.name, in: localEntries) : .off
@@ -1230,13 +1695,15 @@ public final class FileInfoWindowController: GotooAccessibleWindowController, Go
     }
 
     @objc private func copyPath() {
+        guard let currentEntry = entries.first else { return }
         NSPasteboard.general.clearContents()
-        NSPasteboard.general.setString(entry.url.path, forType: .string)
+        NSPasteboard.general.setString(currentEntry.url.path, forType: .string)
         statusHintLabel.stringValue = "已复制文件路径"
         statusHintLabel.textColor = AppState.shared.resolvedTheme.success
     }
 
     @objc private func copyAllPaths() {
+        guard !entries.isEmpty else { return }
         let joined = entries.map(\.url.path).joined(separator: "\n")
         NSPasteboard.general.clearContents()
         NSPasteboard.general.setString(joined, forType: .string)
@@ -1245,7 +1712,8 @@ public final class FileInfoWindowController: GotooAccessibleWindowController, Go
     }
 
     @objc private func openHash() {
-        onCalculateHash?(entry)
+        guard let currentEntry = entries.first else { return }
+        onCalculateHash?(currentEntry)
     }
 
     @objc private func closeWin() {
@@ -1257,17 +1725,22 @@ public final class FileInfoWindowController: GotooAccessibleWindowController, Go
     }
 
     private func commitRename() {
+        guard let currentEntry = entries.first else { return }
         let trimmed = nameField.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
-        if !trimmed.isEmpty && trimmed != entry.name {
-            let newURL = entry.url.deletingLastPathComponent().appendingPathComponent(trimmed)
-            onRenamed?(entry, trimmed)
+        if !trimmed.isEmpty && trimmed != currentEntry.name {
+            let newURL = currentEntry.url.deletingLastPathComponent().appendingPathComponent(trimmed)
+            onRenamed?(currentEntry, trimmed)
+            let generation = selectionGeneration
             DispatchQueue.main.asyncAfter(deadline: .now() + 0.08) { [weak self] in
-                guard let self, FileManager.default.fileExists(atPath: newURL.path) else { return }
+                guard let self, self.selectionGeneration == generation, FileManager.default.fileExists(atPath: newURL.path) else { return }
                 let updated = FileService.makeEntry(for: newURL)
                 self.entry = updated
                 self.pathValLabel.stringValue = updated.url.path
             }
-            window?.title = "\(trimmed) 简介"
+            window?.title =
+                isInspectorMode
+                ? String(format: GotooL10n.text("fileInfo.inspector.titleSingle", defaultValue: "%@ Inspector"), trimmed)
+                : "\(trimmed) 简介"
         }
         window?.makeFirstResponder(nil)
     }
