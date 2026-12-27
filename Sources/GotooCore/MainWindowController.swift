@@ -1900,7 +1900,7 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
 
         sidebarView.onSelectNode = { [weak self] node in self?.handleSidebarNode(node) }
         sidebarView.onSaveWorkspace = { [weak self] in self?.promptSaveWorkspace() }
-        sidebarView.onDeleteWorkspace = { [weak self] id in self?.state.deleteWorkspace(id: id) }
+        sidebarView.onDeleteWorkspace = { [weak self] id in self?.deleteWorkspace(id: id) }
         sidebarView.onRenameSmartFolder = { [weak self] id in self?.promptRenameSmartFolder(id: id) }
         sidebarView.onEditSmartFolder = { [weak self] id in self?.promptEditSmartFolder(id: id) }
         sidebarView.onDuplicateSmartFolder = { [weak self] sf in self?.duplicateSmartFolder(sf) }
@@ -17542,14 +17542,19 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
         )
     }
 
-    public func applyWorkspaceWindowLayout(_ layout: WorkspaceWindowLayout) {
+    public func applyWorkspaceWindowLayout(
+        _ layout: WorkspaceWindowLayout,
+        preserveDesktopColumnPreferences: Bool = false
+    ) {
         cancelSidebarSnapAnimation()
         isApplyingWorkspaceLayout = true
         defer { isApplyingWorkspaceLayout = false }
 
+        let wasAutoCompactColumns = isAutoCompactColumnsMode
         if let savedFrame = layout.windowFrame,
             let window,
-            !window.styleMask.contains(.fullScreen)
+            !window.styleMask.contains(.fullScreen),
+            !(preserveDesktopColumnPreferences && wasAutoCompactColumns)
         {
             let rect = Self.clampedWindowFrame(
                 savedFrame.nsRect,
@@ -17586,13 +17591,16 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
         stashOpenedByAutoDetect = false
         stashShelf.cancelAutoHideCountdown()
 
+        let shouldPreserveDesktopWidths = preserveDesktopColumnPreferences || wasAutoCompactColumns || isAutoCompactColumnsMode
         state.updateSettings { s in
             s.showSidebar = layout.showSidebar
-            s.sidebarWidth = targetSidebarW
-            s.sidebarCompactRail = layout.sidebarCompactRail
             s.showPreview = layout.showPreview
-            s.previewWidth = targetPreviewW
-            s.previewCompactWidth = layout.previewCompactWidth
+            if !shouldPreserveDesktopWidths {
+                s.sidebarWidth = targetSidebarW
+                s.sidebarCompactRail = layout.sidebarCompactRail
+                s.previewWidth = targetPreviewW
+                s.previewCompactWidth = layout.previewCompactWidth
+            }
         }
 
         sidebarView.isHidden = !sidebarVisible
@@ -17622,7 +17630,9 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
         sidebarView.setCompactRail(finalCompact)
         sidebarView.layoutSubtreeIfNeeded()
         isApplyingResponsiveLayout = false
-        hasCustomSidebarWidthOverride = !layout.sidebarCompactRail && abs(CGFloat(targetSidebarW) - optimalSidebarFullWidth()) > 2
+        if !shouldPreserveDesktopWidths {
+            hasCustomSidebarWidthOverride = !layout.sidebarCompactRail && abs(CGFloat(targetSidebarW) - optimalSidebarFullWidth()) > 2
+        }
         layoutRightColumn()
         isApplyingRightPanelLayout = true
         if previewVisible {
@@ -17661,12 +17671,120 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
     }
 
     public func activateWorkspace(id: UUID) {
+        let outgoingLayout = captureCurrentWindowLayout()
         state.performBatch {
-            guard let ws = state.activateWorkspace(id: id) else { return }
-            if let wl = ws.windowLayout {
-                applyWorkspaceWindowLayout(wl)
+            guard
+                let result = state.activateWorkspaceWithDetails(
+                    id: id,
+                    outgoingWindowLayout: outgoingLayout,
+                    useStashedTabs: true,
+                    postDefaultStatus: false
+                )
+            else { return }
+            if let wl = result.restoredWindowLayout {
+                applyWorkspaceWindowLayout(
+                    wl,
+                    preserveDesktopColumnPreferences: result.restoredFromStash || isAutoCompactColumnsMode
+                )
             }
+            let statusText: String
+            if result.restoredFromStash {
+                statusText = String(
+                    format: GotooL10n.text(
+                        "workspace.status.switchedRestoredStashedFormat",
+                        defaultValue: "Switched to workspace \"%@\" (restored stashed tabs)"
+                    ),
+                    result.workspace.name
+                )
+            } else {
+                statusText = String(
+                    format: GotooL10n.text(
+                        "workspace.status.switchedFormat",
+                        defaultValue: "Switched to workspace \"%@\""
+                    ),
+                    result.workspace.name
+                )
+            }
+            let undoAction: StatusAction? =
+                result.didCaptureUndo
+                ? StatusAction(title: GotooL10n.text("common.undo", defaultValue: "Undo")) { [weak self] in
+                    self?.undoLastWorkspaceTransition()
+                }
+                : nil
+            state.setStatus(statusText, severity: .info, category: .general, action: undoAction, announce: true)
         }
+    }
+
+    @discardableResult
+    public func deleteWorkspace(id: UUID) -> Bool {
+        guard let record = state.deleteWorkspace(id: id) else { return false }
+        syncWorkspaceSwitcher()
+        let workspaceID = record.workspace.id
+        let undoAction = StatusAction(
+            title: GotooL10n.text("common.undo", defaultValue: "Undo")
+        ) { [weak self] in
+            self?.undoLastWorkspaceDeletion(expectedWorkspaceID: workspaceID)
+        }
+        state.setStatus(
+            String(
+                format: GotooL10n.text(
+                    "workspace.status.deletedFormat",
+                    defaultValue: "Deleted workspace \"%@\""
+                ),
+                record.workspace.name
+            ),
+            severity: .info,
+            category: .general,
+            action: undoAction,
+            announce: true
+        )
+        return true
+    }
+
+    @discardableResult
+    public func undoLastWorkspaceDeletion(expectedWorkspaceID: UUID? = nil) -> Bool {
+        guard let restored = state.undoDeleteWorkspace(expectedWorkspaceID: expectedWorkspaceID) else {
+            return false
+        }
+        syncWorkspaceSwitcher()
+        state.setStatus(
+            String(
+                format: GotooL10n.text(
+                    "workspace.status.restoredDeletedFormat",
+                    defaultValue: "Restored workspace \"%@\""
+                ),
+                restored.name
+            ),
+            severity: .success,
+            category: .general,
+            action: nil,
+            announce: true
+        )
+        return true
+    }
+
+    @discardableResult
+    public func undoLastWorkspaceTransition() -> Bool {
+        let outgoingLayout = captureCurrentWindowLayout()
+        var restoredRecord: AppState.WorkspaceTransitionUndoRecord?
+        state.performBatch {
+            guard let record = state.undoWorkspaceTransition(outgoingWindowLayout: outgoingLayout) else {
+                return
+            }
+            restoredRecord = record
+            if let wl = record.previousSnapshot.windowLayout {
+                applyWorkspaceWindowLayout(wl, preserveDesktopColumnPreferences: true)
+            }
+            let statusText: String
+            switch record.kind {
+            case .switchWorkspace:
+                statusText = GotooL10n.text("workspace.status.undidSwitch", defaultValue: "Undid workspace switch")
+            case .restoreWorkspace:
+                statusText = GotooL10n.text("workspace.status.undidRestore", defaultValue: "Undid workspace restore")
+            }
+            state.setStatus(statusText, severity: .success, category: .general, action: nil, announce: true)
+        }
+        return restoredRecord != nil
     }
 
     public func switchToNextWorkspace() {
@@ -17718,23 +17836,67 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
     }
 
     public func restoreWorkspaceChanges() {
+        let outgoingLayout = captureCurrentWindowLayout()
+        let hadOutgoingTabs = !state.tabs.isEmpty
         if let activeWS = state.activeWorkspace {
             let activeTabIndex = activeWS.windowLayout?.activeTabIndex ?? 0
             state.performBatch {
-                state.revertToWorkspaceSnapshot(tabs: activeWS.tabs, activeTabIndex: activeTabIndex)
+                state.revertToWorkspaceSnapshot(
+                    tabs: activeWS.tabs,
+                    activeTabIndex: activeTabIndex,
+                    outgoingWindowLayout: outgoingLayout,
+                    recordTransitionUndo: true,
+                    clearActiveWorkspaceStash: true
+                )
                 if let wl = activeWS.windowLayout {
-                    applyWorkspaceWindowLayout(wl)
+                    applyWorkspaceWindowLayout(wl, preserveDesktopColumnPreferences: isAutoCompactColumnsMode)
                 }
-                state.setStatus("已恢复工作区「\(activeWS.name)」的初始布局", severity: .info)
+                let undoAction: StatusAction? =
+                    hadOutgoingTabs
+                    ? StatusAction(title: GotooL10n.text("common.undo", defaultValue: "Undo")) { [weak self] in
+                        self?.undoLastWorkspaceTransition()
+                    }
+                    : nil
+                state.setStatus(
+                    String(
+                        format: GotooL10n.text(
+                            "workspace.status.restoredSavedFormat",
+                            defaultValue: "Restored workspace \"%@\" to saved layout"
+                        ),
+                        activeWS.name
+                    ),
+                    severity: .info,
+                    category: .general,
+                    action: undoAction,
+                    announce: true
+                )
             }
         } else if !sessionBaselineTabs.isEmpty {
             let activeTabIndex = sessionBaselineLayout?.activeTabIndex ?? 0
             state.performBatch {
-                state.revertToWorkspaceSnapshot(tabs: sessionBaselineTabs, activeTabIndex: activeTabIndex)
+                state.revertToWorkspaceSnapshot(
+                    tabs: sessionBaselineTabs,
+                    activeTabIndex: activeTabIndex,
+                    outgoingWindowLayout: outgoingLayout,
+                    recordTransitionUndo: true,
+                    clearActiveWorkspaceStash: true
+                )
                 if let wl = sessionBaselineLayout {
-                    applyWorkspaceWindowLayout(wl)
+                    applyWorkspaceWindowLayout(wl, preserveDesktopColumnPreferences: isAutoCompactColumnsMode)
                 }
-                state.setStatus("已恢复到初始窗口布局", severity: .info)
+                let undoAction: StatusAction? =
+                    hadOutgoingTabs
+                    ? StatusAction(title: GotooL10n.text("common.undo", defaultValue: "Undo")) { [weak self] in
+                        self?.undoLastWorkspaceTransition()
+                    }
+                    : nil
+                state.setStatus(
+                    GotooL10n.text("workspace.status.restoredBaseline", defaultValue: "Restored initial window layout"),
+                    severity: .info,
+                    category: .general,
+                    action: undoAction,
+                    announce: true
+                )
             }
         }
     }
@@ -17862,8 +18024,7 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
             self?.syncWorkspaceSwitcher()
         }
         pop.onDeleteWorkspace = { [weak self] id in
-            self?.state.deleteWorkspace(id: id)
-            self?.syncWorkspaceSwitcher()
+            self?.deleteWorkspace(id: id)
         }
         pop.onOpenLinkedHub = { [weak self] hubID in
             self?.navigate(to: ProjectHubLocationURL.make(hubID: hubID))

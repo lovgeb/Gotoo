@@ -44179,6 +44179,134 @@
         }
       }
     },
+    "workspace.status.deletedFormat": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Deleted workspace \"%@\""
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "已删除工作区「%@」"
+          }
+        }
+      }
+    },
+    "workspace.status.restoredBaseline": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Restored initial window layout"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "已恢复到初始窗口布局"
+          }
+        }
+      }
+    },
+    "workspace.status.restoredDeletedFormat": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Restored workspace \"%@\""
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "已恢复工作区「%@」"
+          }
+        }
+      }
+    },
+    "workspace.status.restoredSavedFormat": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Restored workspace \"%@\" to saved layout"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "已恢复工作区「%@」的初始布局"
+          }
+        }
+      }
+    },
+    "workspace.status.switchedFormat": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Switched to workspace \"%@\""
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "已切换到工作区「%@」"
+          }
+        }
+      }
+    },
+    "workspace.status.switchedRestoredStashedFormat": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Switched to workspace \"%@\" (restored stashed tabs)"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "已切换到工作区「%@」（已恢复暂存标签页）"
+          }
+        }
+      }
+    },
+    "workspace.status.undidRestore": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Undid workspace restore"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "已撤销工作区恢复"
+          }
+        }
+      }
+    },
+    "workspace.status.undidSwitch": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Undid workspace switch"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "已撤销工作区切换"
+          }
+        }
+      }
+    },
     "list.disclosure.expandFolder": {
       "localizations": {
         "en": {
