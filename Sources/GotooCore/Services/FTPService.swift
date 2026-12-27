@@ -1,4 +1,5 @@
 import Foundation
+import GotooAI
 
 /// 基于 macOS 系统 `/usr/bin/curl` 的应用内 FTP / FTPS 客户端服务（零第三方依赖），
 /// 支持目录列表解析、流式下载/上传、断点续传（`-C -`）、无活动看门狗、暂停/恢复与目录管理。

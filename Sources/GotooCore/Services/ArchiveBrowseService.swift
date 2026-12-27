@@ -1,4 +1,5 @@
 import Foundation
+import GotooAI
 
 /// 归档条目的链接类型元数据。
 public enum ArchiveEntryLinkKind: String, Hashable, Sendable {

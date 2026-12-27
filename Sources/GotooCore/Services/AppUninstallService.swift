@@ -1,6 +1,7 @@
 import AppKit
 import Darwin
 import Foundation
+import GotooAI
 import Security
 
 /// Category of an associated application leftover located under user or system `Library`.

@@ -1,5 +1,6 @@
 import Darwin
 import Foundation
+import GotooAI
 
 /// 管理内置 `gotoo-tsnet` 守护进程生命周期并通过 Unix Domain Socket 发起控制请求。
 public final class TailscaleEmbeddedManager: @unchecked Sendable {

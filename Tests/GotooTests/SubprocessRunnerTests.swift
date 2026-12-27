@@ -1,6 +1,6 @@
 import Foundation
+import GotooAI
 import Testing
-@testable import GotooCore
 
 @Suite("SubprocessRunner Tests")
 struct SubprocessRunnerTests {
@@ -50,6 +50,48 @@ struct SubprocessRunnerTests {
         #expect(result.timedOut == false)
         #expect(result.stdout.isEmpty)
         #expect(result.stderr == Data("captured stderr".utf8))
+    }
+
+    @Test("Supports stdout-only capture when stderr capture is disabled")
+    func capturesStdoutOnlyWhenStderrDisabled() throws {
+        let process = Process()
+        process.executableURL = URL(fileURLWithPath: "/bin/sh")
+        process.arguments = ["-c", "printf 'captured stdout'; printf 'ignored stderr' >&2; exit 2"]
+        process.standardError = FileHandle.nullDevice
+
+        let result = try SubprocessRunner.run(
+            process,
+            options: SubprocessRunner.Options(captureStandardError: false)
+        )
+        #expect(result.terminationStatus == 2)
+        #expect(result.terminationReason == .exit)
+        #expect(result.timedOut == false)
+        #expect(result.stdout == Data("captured stdout".utf8))
+        #expect(result.stderr.isEmpty)
+    }
+
+    @Test("Supports disabling both stdout and stderr capture with nullDevice")
+    func skipsAllStreamCaptureWhenBothDisabled() throws {
+        let process = Process()
+        process.executableURL = URL(fileURLWithPath: "/bin/sh")
+        process.arguments = ["-c", "printf 'ignored stdout'; printf 'ignored stderr' >&2"]
+        process.standardOutput = FileHandle.nullDevice
+        process.standardError = FileHandle.nullDevice
+
+        let result = try SubprocessRunner.run(
+            process,
+            options: SubprocessRunner.Options(
+                standardInput: .nullDevice,
+                captureStandardOutput: false,
+                captureStandardError: false,
+                timeout: SubprocessRunner.Timeout(duration: 2.0)
+            )
+        )
+        #expect(result.terminationStatus == 0)
+        #expect(result.terminationReason == .exit)
+        #expect(result.timedOut == false)
+        #expect(result.stdout.isEmpty)
+        #expect(result.stderr.isEmpty)
     }
 
     @Test("Delivers stdin data and closes write handle cleanly")

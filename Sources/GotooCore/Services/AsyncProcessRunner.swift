@@ -1,5 +1,6 @@
 import Darwin
 import Foundation
+import GotooAI
 
 /// Result produced by `AsyncProcessRunner.run`.
 public struct AsyncProcessResult: Sendable {

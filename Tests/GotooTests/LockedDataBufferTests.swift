@@ -1,6 +1,6 @@
 import Foundation
+import GotooAI
 import Testing
-@testable import GotooCore
 
 @Suite("LockedDataBuffer Tests")
 struct LockedDataBufferTests {

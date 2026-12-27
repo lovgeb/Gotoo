@@ -1,5 +1,6 @@
 import Darwin
 import Foundation
+import GotooAI
 
 internal enum ResumablePTYTransferRunner {
     enum StreamConfiguration: Sendable {
