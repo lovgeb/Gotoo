@@ -207,7 +207,6 @@ public final class EmptyFolderView: NSView {
     public private(set) var currentState: PaneEmptyState?
 
     public var displayedTitle: String { titleLabel.stringValue }
-    public var displayedSubtitle: String { subLabel.stringValue }
     public var displayedActions: [PaneEmptyAction] { currentActions }
 
     public override init(frame frameRect: NSRect) {

@@ -116,7 +116,6 @@ public final class MarkdownEditorWindowController:
     private let previewTextView = NSTextView(frame: .zero)
     private let previewLinkDelegate = MarkdownPreviewLinkDelegate()
 
-    public var currentEditorText: String { editorTextView.string }
     public var currentPreviewAttributedString: NSAttributedString { previewTextView.attributedString() }
     internal var previewTextViewForTesting: NSTextView { previewTextView }
     internal var previewLinkDelegateForTesting: MarkdownPreviewLinkDelegate { previewLinkDelegate }

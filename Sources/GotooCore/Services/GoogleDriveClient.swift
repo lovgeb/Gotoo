@@ -305,10 +305,6 @@ public final class GoogleDriveClient: Sendable {
 
     public static let sharedDrivesVirtualID = "__shared_drives__"
 
-    public static var bundledDesktopConfiguration: BundledOAuthConfiguration {
-        .fromBundle()
-    }
-
     public static func resolvedClientID(
         override: String? = nil,
         account: CloudDriveAccount? = nil,

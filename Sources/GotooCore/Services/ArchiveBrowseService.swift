@@ -59,15 +59,6 @@ public enum ArchiveKind: String, CaseIterable, Equatable, Hashable, Sendable {
     case rar
 
     public var isWritable: Bool { self == .zip }
-
-    public var isTarFamily: Bool {
-        switch self {
-        case .tar, .tgz, .tarGz, .tbz2, .tarBz2, .txz, .tarXz:
-            return true
-        case .zip, .sevenZ, .rar:
-            return false
-        }
-    }
 }
 
 /// 仅驻留内存的会话级归档密码缓存（按窗口/窗格会话隔离，绝不落盘或写入日志）。

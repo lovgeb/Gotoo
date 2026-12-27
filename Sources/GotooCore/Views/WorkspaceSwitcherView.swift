@@ -177,10 +177,6 @@ public final class WorkspaceSwitcherButton: GotooFocusableView {
         return max(measuredTitleWidth, cellW)
     }
 
-    public var displayedTitleFrame: NSRect {
-        titleLabel.isHidden ? .zero : titleLabel.frame
-    }
-
     public var isTitleFullyVisible: Bool {
         !titleLabel.isHidden && titleLabel.frame.width + 0.5 >= fittingTitleWidth
     }

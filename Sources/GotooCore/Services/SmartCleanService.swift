@@ -228,18 +228,6 @@ public struct SmartCleanScanResult: Sendable, Equatable {
     public let scannedAt: Date
     public let wasCancelled: Bool
 
-    public var totalReclaimableBytes: Int64 {
-        categories.reduce(0) { $0 + $1.totalBytes }
-    }
-
-    public var totalSelectedBytes: Int64 {
-        categories.reduce(0) { $0 + $1.selectedBytes }
-    }
-
-    public var totalSelectedCount: Int {
-        categories.reduce(0) { $0 + $1.selectedCount }
-    }
-
     public init(
         volume: SmartCleanVolumeBreakdown,
         categories: [SmartCleanCategory],

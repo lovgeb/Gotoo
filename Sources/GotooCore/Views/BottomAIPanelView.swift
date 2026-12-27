@@ -192,7 +192,6 @@ public final class BottomAIPanelView: NSView, TextScaleResponsive {
     public var announcementService: AccessibilityAnnouncementService = .shared
     public var headerBarFrame: NSRect { headerBar.frame }
     public var bodyContainerFrame: NSRect { bodyContainer.frame }
-    public var accessoryContainerFrame: NSRect { accessoryContainer.frame }
     public var cardContainerFrameInPanel: NSRect { panelCard.frame }
     public var isCompactHeaderMode: Bool { isCompactHeader }
     public var isCollapsePreviewVisible: Bool { isCollapsePreview }

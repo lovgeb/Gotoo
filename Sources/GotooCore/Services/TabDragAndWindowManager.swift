@@ -66,8 +66,6 @@ public enum TabDragGeometry {
     public static let dragThreshold: CGFloat = 6
     public static let tabBarTopGrace: CGFloat = 18
     public static let tabBarBottomGrace: CGFloat = 4
-    public static let tabBarVerticalGrace: CGFloat = 14
-    public static let tearOffDistanceThreshold: CGFloat = 28
 
     public static func paneDropEdge(
         at point: NSPoint,
