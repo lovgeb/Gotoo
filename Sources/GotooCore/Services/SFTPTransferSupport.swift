@@ -1,59 +1,63 @@
 import Foundation
+import os
 
 /// 传输无活动看门狗：只要持续有字节流动就重置计时，暂停期间停止计时且恢复时重新归零，
 /// 彻底替代固定的 300 秒墙钟超时。
-public final class TransferInactivityWatchdog: @unchecked Sendable {
+public final class TransferInactivityWatchdog: Sendable {
+    private struct State: Sendable {
+        var lastActivityAt: Date
+        var lastReportedBytes: Int64 = 0
+        var isPaused: Bool = false
+    }
 
     public let inactivityTimeout: TimeInterval
 
-    private let lock = NSLock()
-    private var lastActivityAt: Date
-    private var lastReportedBytes: Int64 = 0
-    private var isPaused: Bool = false
+    private let state: OSAllocatedUnfairLock<State>
 
     public init(inactivityTimeout: TimeInterval = 60, startedAt: Date = Date()) {
         self.inactivityTimeout = max(1, inactivityTimeout)
-        self.lastActivityAt = startedAt
+        self.state = OSAllocatedUnfairLock(initialState: State(lastActivityAt: startedAt))
     }
 
     /// 当有字节推进时重置无活动计时器。
     public func recordBytes(_ bytes: Int64, at now: Date = Date()) {
-        lock.withLock {
-            if bytes > lastReportedBytes {
-                lastReportedBytes = bytes
-                lastActivityAt = now
+        state.withLock { state in
+            if bytes > state.lastReportedBytes {
+                state.lastReportedBytes = bytes
+                state.lastActivityAt = now
             }
         }
     }
 
     /// 通用心跳触碰（如握手成功或收到有效进度行）。
     public func touch(at now: Date = Date()) {
-        lock.withLock {
-            lastActivityAt = now
+        state.withLock { state in
+            state.lastActivityAt = now
         }
     }
 
     /// 暂停看门狗计时（暂停任意长时间都不会触发超时）。
     public func pause(at now: Date = Date()) {
-        lock.withLock {
-            isPaused = true
-            lastActivityAt = now
+        state.withLock { state in
+            state.isPaused = true
+            state.lastActivityAt = now
         }
     }
 
     /// 恢复看门狗计时并重置最后活动时间。
     public func resume(at now: Date = Date()) {
-        lock.withLock {
-            isPaused = false
-            lastActivityAt = now
+        state.withLock { state in
+            state.isPaused = false
+            state.lastActivityAt = now
         }
     }
 
     /// 返回当前是否已超过无活动阈值（暂停期间始终返回 `false`）。
     public func hasTimedOut(at now: Date = Date()) -> Bool {
-        lock.withLock {
-            guard !isPaused else { return false }
-            return now.timeIntervalSince(lastActivityAt) >= inactivityTimeout
+        let timeout = inactivityTimeout
+        return state.withLock { state in
+            guard !state.isPaused else { return false }
+            return now.timeIntervalSince(state.lastActivityAt) >= timeout
         }
     }
 }

@@ -1,18 +1,18 @@
 import Foundation
+import os
 
 /// Thread-safe cooperative cancellation token shared across synchronous and async background tool work.
-public final class ToolOperationCancelToken: @unchecked Sendable {
-    private let lock = NSLock()
-    private var cancelled = false
+public final class ToolOperationCancelToken: Sendable {
+    private let cancelled = OSAllocatedUnfairLock(initialState: false)
 
     public init() {}
 
     public var isCancelled: Bool {
-        lock.withLock { cancelled }
+        cancelled.withLock { $0 }
     }
 
     public func cancel() {
-        lock.withLock { cancelled = true }
+        cancelled.withLock { $0 = true }
     }
 
     public var isCancelledClosure: @Sendable () -> Bool {
@@ -57,10 +57,9 @@ public struct ToolOperationProgress: Sendable, Equatable {
 }
 
 /// Thread-safe throttler limiting background progress callbacks forwarded to `@MainActor` UI.
-public final class ToolOperationProgressThrottler: @unchecked Sendable {
-    private let lock = NSLock()
+public final class ToolOperationProgressThrottler: Sendable {
     private let minIntervalNanos: UInt64
-    private var lastEmitNanos: UInt64 = 0
+    private let lastEmitNanos = OSAllocatedUnfairLock<UInt64>(initialState: 0)
 
     /// Creates a throttler with a minimum interval between emissions (defaults to 50 ms).
     public init(minInterval: TimeInterval = 0.05) {
@@ -71,9 +70,10 @@ public final class ToolOperationProgressThrottler: @unchecked Sendable {
     /// Returns `true` when enough time has elapsed since the previous emission (or when `force` is `true`).
     public func shouldEmit(force: Bool = false) -> Bool {
         let now = DispatchTime.now().uptimeNanoseconds
-        return lock.withLock {
-            if force || lastEmitNanos == 0 || now &- lastEmitNanos >= minIntervalNanos {
-                lastEmitNanos = now
+        let minIntervalNanos = self.minIntervalNanos
+        return lastEmitNanos.withLock { lastEmit in
+            if force || lastEmit == 0 || now &- lastEmit >= minIntervalNanos {
+                lastEmit = now
                 return true
             }
             return false

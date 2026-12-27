@@ -2,6 +2,7 @@ import AppKit
 import Darwin
 import Foundation
 import GotooAI
+import os
 
 /// 系统钥匙串凭据读写（远程服务器密码绝不写入 JSON）。
 public enum KeychainHelper {
@@ -3339,30 +3340,32 @@ private final class WebDAVXMLParser: NSObject, XMLParserDelegate {
     }
 }
 
-private final class LockedOneShotFlag: @unchecked Sendable {
-    private let lock = NSLock()
-    private var available = true
+private final class LockedOneShotFlag: Sendable {
+    private let available = OSAllocatedUnfairLock(initialState: true)
 
     func consumeIfAvailable() -> Bool {
-        lock.withLock {
-            guard available else { return false }
-            available = false
+        available.withLock { state in
+            guard state else { return false }
+            state = false
             return true
         }
     }
 }
 
-private final class LockedOpResultBox: @unchecked Sendable {
+private final class LockedOpResultBox: Sendable {
+    private struct State: Sendable {
+        var completed = false
+        var result: OpResult = .failure(FileOpError(message: "传输未完成"))
+    }
+
     private let semaphore = DispatchSemaphore(value: 0)
-    private let lock = NSLock()
-    private var completed = false
-    private var result: OpResult = .failure(FileOpError(message: "传输未完成"))
+    private let state = OSAllocatedUnfairLock(initialState: State())
 
     func complete(_ value: OpResult) {
-        let shouldSignal: Bool = lock.withLock {
-            guard !completed else { return false }
-            completed = true
-            result = value
+        let shouldSignal = state.withLock { state -> Bool in
+            guard !state.completed else { return false }
+            state.completed = true
+            state.result = value
             return true
         }
         if shouldSignal {
@@ -3372,7 +3375,7 @@ private final class LockedOpResultBox: @unchecked Sendable {
 
     func wait() -> OpResult {
         semaphore.wait()
-        return lock.withLock { result }
+        return state.withLock { $0.result }
     }
 }
 
@@ -3400,31 +3403,29 @@ private final class LockedURLSessionTaskBox: @unchecked Sendable {
     }
 }
 
-private final class LockedIntBox: @unchecked Sendable {
-    private let lock = NSLock()
-    private var storage: Int?
+private final class LockedIntBox: Sendable {
+    private let storage = OSAllocatedUnfairLock<Int?>(initialState: nil)
 
     var value: Int? {
-        lock.withLock { storage }
+        storage.withLock { $0 }
     }
 
     func set(_ newValue: Int) {
-        lock.withLock { storage = newValue }
+        storage.withLock { $0 = newValue }
     }
 }
 
-private final class LockedLineBuffer: @unchecked Sendable {
-    private let lock = NSLock()
-    private var pending = Data()
+private final class LockedLineBuffer: Sendable {
+    private let pending = OSAllocatedUnfairLock(initialState: Data())
 
     func append(_ chunk: Data) -> [String] {
         guard !chunk.isEmpty else { return [] }
-        return lock.withLock {
-            pending.append(chunk)
+        return pending.withLock { state in
+            state.append(chunk)
             var lines: [String] = []
-            while let newlineIdx = pending.firstIndex(of: 0x0A) {
-                let lineData = pending[..<newlineIdx]
-                pending.removeSubrange(...newlineIdx)
+            while let newlineIdx = state.firstIndex(of: 0x0A) {
+                let lineData = state[..<newlineIdx]
+                state.removeSubrange(...newlineIdx)
                 let raw = String(data: lineData, encoding: .utf8) ?? ""
                 let clean = raw.hasSuffix("\r") ? String(raw.dropLast()) : raw
                 lines.append(clean)
@@ -3434,10 +3435,10 @@ private final class LockedLineBuffer: @unchecked Sendable {
     }
 
     func flushRemaining() -> String? {
-        lock.withLock {
-            guard !pending.isEmpty else { return nil }
-            let data = pending
-            pending.removeAll()
+        pending.withLock { state in
+            guard !state.isEmpty else { return nil }
+            let data = state
+            state.removeAll()
             let raw = String(data: data, encoding: .utf8) ?? ""
             let clean = raw.hasSuffix("\r") ? String(raw.dropLast()) : raw
             return clean.isEmpty ? nil : clean
@@ -3445,16 +3446,19 @@ private final class LockedLineBuffer: @unchecked Sendable {
     }
 }
 
-internal final class SFTPBatchProgressTracker: @unchecked Sendable {
-    private let lock = NSLock()
+internal final class SFTPBatchProgressTracker: Sendable {
+    private struct State: Sendable {
+        var activeIndex: Int?
+        var nextIndex: Int = 0
+        var completedCount: Int = 0
+        var completedBytes: Int64 = 0
+        var usesPromptFraming: Bool = false
+    }
+
     private let items: [NetworkService.SFTPUploadItem]
     private let totalBytes: Int64
     private let onProgress: (@Sendable (Double, Int64, Int64) -> Void)?
-    private var activeIndex: Int?
-    private var nextIndex: Int = 0
-    private var completedCount: Int = 0
-    private var completedBytes: Int64 = 0
-    private var usesPromptFraming: Bool = false
+    private let state = OSAllocatedUnfairLock(initialState: State())
 
     init(
         items: [NetworkService.SFTPUploadItem],
@@ -3469,22 +3473,22 @@ internal final class SFTPBatchProgressTracker: @unchecked Sendable {
         let trimmed = rawLine.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return }
 
-        let progressUpdate: (Double, Int64, Int64)? = lock.withLock {
+        let progressUpdate = state.withLock { state -> (Double, Int64, Int64)? in
             if trimmed.hasPrefix("sftp>") {
-                usesPromptFraming = true
-                let update = completeActiveItemLocked()
+                state.usesPromptFraming = true
+                let update = completeActiveItemLocked(&state)
                 let remainder = trimmed.dropFirst(5).trimmingCharacters(in: .whitespaces)
-                if remainder.hasPrefix("put ") && nextIndex < items.count {
-                    activeIndex = nextIndex
-                    nextIndex += 1
+                if remainder.hasPrefix("put ") && state.nextIndex < items.count {
+                    state.activeIndex = state.nextIndex
+                    state.nextIndex += 1
                 }
                 return update
             }
-            if !usesPromptFraming && trimmed.hasPrefix("Uploading ") {
-                let update = completeActiveItemLocked()
-                if nextIndex < items.count {
-                    activeIndex = nextIndex
-                    nextIndex += 1
+            if !state.usesPromptFraming && trimmed.hasPrefix("Uploading ") {
+                let update = completeActiveItemLocked(&state)
+                if state.nextIndex < items.count {
+                    state.activeIndex = state.nextIndex
+                    state.nextIndex += 1
                 }
                 return update
             }
@@ -3497,26 +3501,26 @@ internal final class SFTPBatchProgressTracker: @unchecked Sendable {
     }
 
     func finish() {
-        let finalBytes: Int64 = lock.withLock {
-            completedCount = items.count
-            completedBytes = totalBytes
-            activeIndex = nil
+        let finalBytes = state.withLock { state -> Int64 in
+            state.completedCount = items.count
+            state.completedBytes = totalBytes
+            state.activeIndex = nil
             return totalBytes
         }
         onProgress?(1.0, finalBytes, finalBytes)
     }
 
-    private func completeActiveItemLocked() -> (Double, Int64, Int64)? {
-        guard let idx = activeIndex else { return nil }
-        activeIndex = nil
-        completedCount += 1
-        completedBytes += max(0, items[idx].byteSize)
+    private func completeActiveItemLocked(_ state: inout State) -> (Double, Int64, Int64)? {
+        guard let idx = state.activeIndex else { return nil }
+        state.activeIndex = nil
+        state.completedCount += 1
+        state.completedBytes += max(0, items[idx].byteSize)
         let ratio: Double
         if totalBytes > 0 {
-            ratio = min(0.99, Double(completedBytes) / Double(totalBytes))
+            ratio = min(0.99, Double(state.completedBytes) / Double(totalBytes))
         } else {
-            ratio = min(0.99, Double(completedCount) / Double(max(1, items.count)))
+            ratio = min(0.99, Double(state.completedCount) / Double(max(1, items.count)))
         }
-        return (ratio, completedBytes, totalBytes)
+        return (ratio, state.completedBytes, totalBytes)
     }
 }
