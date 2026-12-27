@@ -6,7 +6,17 @@ public enum SyncEndpointReference: Codable, Equatable, Hashable, Sendable {
     case local(path: String)
     case webdav(serverID: UUID, basePath: String)
     case sftp(serverID: UUID, basePath: String)
+    case ftp(serverID: UUID, basePath: String)
     case cloud(accountID: UUID, rootFolderID: String, displayName: String)
+
+    public var isRemote: Bool {
+        switch self {
+        case .local:
+            return false
+        case .webdav, .sftp, .ftp, .cloud:
+            return true
+        }
+    }
 
     public static func from(endpoint: any SyncEndpoint) -> SyncEndpointReference? {
         if let local = endpoint as? LocalSyncEndpoint {
@@ -17,6 +27,9 @@ public enum SyncEndpointReference: Codable, Equatable, Hashable, Sendable {
         }
         if let sftp = endpoint as? SFTPSyncEndpoint {
             return .sftp(serverID: sftp.config.id, basePath: sftp.basePath)
+        }
+        if let ftp = endpoint as? FTPSyncEndpoint {
+            return .ftp(serverID: ftp.config.id, basePath: ftp.basePath)
         }
         if let cloud = endpoint as? CloudSyncEndpoint {
             return .cloud(
@@ -58,6 +71,14 @@ public enum SyncEndpointReference: Codable, Equatable, Hashable, Sendable {
             let route = TailscaleService.resolveDialRoute(forHost: cfg.host, snapshot: tailscaleStatus)
             return SFTPSyncEndpoint(config: cfg, basePath: basePath, password: pwd, tailscaleRoute: route)
 
+        case .ftp(let serverID, let basePath):
+            guard let cfg = servers.first(where: { $0.id == serverID && $0.kind == .ftp }) else {
+                return nil
+            }
+            let pwd = passwordLookup(cfg.id.uuidString)
+            let route = TailscaleService.resolveDialRoute(forHost: cfg.host, snapshot: tailscaleStatus)
+            return FTPSyncEndpoint(config: cfg, basePath: basePath, password: pwd, tailscaleRoute: route)
+
         case .cloud(let accountID, let rootFolderID, let displayName):
             guard let account = cloudAccounts.first(where: { $0.id == accountID && $0.isEnabled }) else {
                 return nil
@@ -78,7 +99,7 @@ public enum SyncEndpointReference: Codable, Equatable, Hashable, Sendable {
     ) -> (any SyncEndpoint)? {
         var servers = state.settings.savedServers
         switch self {
-        case .webdav(let serverID, _), .sftp(let serverID, _):
+        case .webdav(let serverID, _), .sftp(let serverID, _), .ftp(let serverID, _):
             if !servers.contains(where: { $0.id == serverID }),
                 let transient = transientServerResolver?(serverID)
             {
@@ -97,6 +118,95 @@ public enum SyncEndpointReference: Codable, Equatable, Hashable, Sendable {
     }
 }
 
+/// Schedule configuration for a saved Synclet (runs only while Gotoo is open).
+public enum SyncletSchedule: Codable, Equatable, Hashable, Sendable {
+    case manual
+    case onLaunch
+    case interval(minutes: Int)
+
+    public var isAutomatic: Bool {
+        switch self {
+        case .manual:
+            return false
+        case .onLaunch, .interval:
+            return true
+        }
+    }
+
+    public var intervalSeconds: TimeInterval? {
+        switch self {
+        case .interval(let minutes):
+            return TimeInterval(max(1, minutes) * 60)
+        case .manual, .onLaunch:
+            return nil
+        }
+    }
+
+    public var localizedTitle: String {
+        switch self {
+        case .manual:
+            return GotooL10n.text("synclet.schedule.manual", defaultValue: "Manual")
+        case .onLaunch:
+            return GotooL10n.text("synclet.schedule.onLaunch", defaultValue: "On App Launch")
+        case .interval(let minutes):
+            let clamped = max(1, minutes)
+            return String(
+                format: GotooL10n.text("synclet.schedule.intervalMinutes", defaultValue: "Every %d min"),
+                clamped
+            )
+        }
+    }
+
+    public var shortBadgeText: String? {
+        switch self {
+        case .manual:
+            return nil
+        case .onLaunch:
+            return GotooL10n.text("synclet.schedule.badge.launch", defaultValue: "Launch")
+        case .interval(let minutes):
+            let clamped = max(1, minutes)
+            return String(
+                format: GotooL10n.text("synclet.schedule.badge.minutes", defaultValue: "%dm"),
+                clamped
+            )
+        }
+    }
+}
+
+/// Persisted outcome status for the most recent headless Synclet run.
+public enum SyncletRunStatus: String, Codable, Equatable, Hashable, Sendable {
+    case idle
+    case succeeded
+    case noChanges
+    case failed
+    case blockedRemoteDelete
+    case cancelled
+    case skipped
+}
+
+/// Persisted summary of a Synclet's most recent run.
+public struct SyncletRunOutcome: Codable, Equatable, Hashable, Sendable {
+    public var status: SyncletRunStatus
+    public var timestamp: Date
+    public var succeededCount: Int
+    public var failedCount: Int
+    public var summary: String
+
+    public init(
+        status: SyncletRunStatus,
+        timestamp: Date = Date(),
+        succeededCount: Int = 0,
+        failedCount: Int = 0,
+        summary: String
+    ) {
+        self.status = status
+        self.timestamp = timestamp
+        self.succeededCount = succeededCount
+        self.failedCount = failedCount
+        self.summary = summary
+    }
+}
+
 public struct SyncPreset: Codable, Identifiable, Equatable, Hashable, Sendable {
     public var id: UUID
     public var name: String
@@ -109,6 +219,26 @@ public struct SyncPreset: Codable, Identifiable, Equatable, Hashable, Sendable {
     public var excludePatterns: [String]
     public var useGlobalSkipRules: Bool
     public var createdAt: Date
+    public var showInSidebar: Bool
+    public var schedule: SyncletSchedule
+    public var isSchedulePaused: Bool
+    public var allowUnattendedRemoteDelete: Bool
+    public var lastRunOutcome: SyncletRunOutcome?
+
+    public var involvesRemoteEndpoint: Bool {
+        leftEndpoint.isRemote || rightEndpoint.isRemote
+    }
+
+    public var syncOptions: FolderSyncOptions {
+        FolderSyncOptions(
+            mode: mode,
+            includeHidden: includeHidden,
+            deleteExtraneous: mode == .twoWay ? false : deleteExtraneous,
+            excludePatterns: excludePatterns,
+            compareContentByHash: compareContentByHash,
+            useGlobalSkipRules: useGlobalSkipRules
+        )
+    }
 
     public init(
         id: UUID = UUID(),
@@ -121,7 +251,12 @@ public struct SyncPreset: Codable, Identifiable, Equatable, Hashable, Sendable {
         compareContentByHash: Bool = false,
         excludePatterns: [String] = [".DS_Store", "*.tmp"],
         useGlobalSkipRules: Bool = true,
-        createdAt: Date = Date()
+        createdAt: Date = Date(),
+        showInSidebar: Bool = true,
+        schedule: SyncletSchedule = .manual,
+        isSchedulePaused: Bool = false,
+        allowUnattendedRemoteDelete: Bool = false,
+        lastRunOutcome: SyncletRunOutcome? = nil
     ) {
         self.id = id
         self.name = name
@@ -134,6 +269,11 @@ public struct SyncPreset: Codable, Identifiable, Equatable, Hashable, Sendable {
         self.excludePatterns = excludePatterns
         self.useGlobalSkipRules = useGlobalSkipRules
         self.createdAt = createdAt
+        self.showInSidebar = showInSidebar
+        self.schedule = schedule
+        self.isSchedulePaused = isSchedulePaused
+        self.allowUnattendedRemoteDelete = allowUnattendedRemoteDelete
+        self.lastRunOutcome = lastRunOutcome
     }
 
     private enum CodingKeys: String, CodingKey {
@@ -148,6 +288,11 @@ public struct SyncPreset: Codable, Identifiable, Equatable, Hashable, Sendable {
         case excludePatterns
         case useGlobalSkipRules
         case createdAt
+        case showInSidebar
+        case schedule
+        case isSchedulePaused
+        case allowUnattendedRemoteDelete
+        case lastRunOutcome
     }
 
     public init(from decoder: Decoder) throws {
@@ -163,6 +308,11 @@ public struct SyncPreset: Codable, Identifiable, Equatable, Hashable, Sendable {
         excludePatterns = try c.decodeIfPresent([String].self, forKey: .excludePatterns) ?? [".DS_Store", "*.tmp"]
         useGlobalSkipRules = try c.decodeIfPresent(Bool.self, forKey: .useGlobalSkipRules) ?? true
         createdAt = try c.decodeIfPresent(Date.self, forKey: .createdAt) ?? Date()
+        showInSidebar = try c.decodeIfPresent(Bool.self, forKey: .showInSidebar) ?? true
+        schedule = try c.decodeIfPresent(SyncletSchedule.self, forKey: .schedule) ?? .manual
+        isSchedulePaused = try c.decodeIfPresent(Bool.self, forKey: .isSchedulePaused) ?? false
+        allowUnattendedRemoteDelete = try c.decodeIfPresent(Bool.self, forKey: .allowUnattendedRemoteDelete) ?? false
+        lastRunOutcome = try c.decodeIfPresent(SyncletRunOutcome.self, forKey: .lastRunOutcome)
     }
 }
 
@@ -185,7 +335,10 @@ public enum SyncPresetStore {
         var normalized = preset
         normalized.name = trimmedName
         var all = loadAll(from: url)
-        if let idx = all.firstIndex(where: { $0.name == trimmedName }) {
+        if let idx = all.firstIndex(where: { $0.id == normalized.id }) {
+            normalized.createdAt = all[idx].createdAt
+            all[idx] = normalized
+        } else if let idx = all.firstIndex(where: { $0.name == trimmedName }) {
             normalized.id = all[idx].id
             normalized.createdAt = Date()
             all[idx] = normalized
@@ -193,6 +346,30 @@ public enum SyncPresetStore {
             all.append(normalized)
         }
         return write(all, to: url)
+    }
+
+    @discardableResult
+    public static func update(
+        id: UUID,
+        in url: URL = defaultFileURL,
+        mutate: (inout SyncPreset) -> Void
+    ) -> SyncPreset? {
+        var all = loadAll(from: url)
+        guard let idx = all.firstIndex(where: { $0.id == id }) else { return nil }
+        mutate(&all[idx])
+        guard write(all, to: url) else { return nil }
+        return all[idx]
+    }
+
+    @discardableResult
+    public static func updateOutcome(
+        id: UUID,
+        outcome: SyncletRunOutcome,
+        in url: URL = defaultFileURL
+    ) -> SyncPreset? {
+        update(id: id, in: url) { preset in
+            preset.lastRunOutcome = outcome
+        }
     }
 
     public static func delete(id: UUID, from url: URL = defaultFileURL) {

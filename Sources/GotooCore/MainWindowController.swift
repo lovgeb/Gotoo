@@ -1898,6 +1898,11 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
         sidebarView.onSelectNode = { [weak self] node in self?.handleSidebarNode(node) }
         sidebarView.onSaveWorkspace = { [weak self] in self?.promptSaveWorkspace() }
         sidebarView.onDeleteWorkspace = { [weak self] id in self?.deleteWorkspace(id: id) }
+        sidebarView.onRunSynclet = { [weak self] id in self?.runSynclet(id: id, trigger: .manual) }
+        sidebarView.onEditSynclet = { [weak self] id in self?.showFolderSync(presetID: id) }
+        sidebarView.onToggleSyncletSchedulePaused = { [weak self] id in self?.toggleSyncletSchedulePaused(id: id) }
+        sidebarView.onCancelSynclet = { [weak self] id in self?.cancelSynclet(id: id) }
+        sidebarView.onDeleteSynclet = { [weak self] id in self?.deleteSynclet(id: id) }
         sidebarView.onRenameSmartFolder = { [weak self] id in self?.promptRenameSmartFolder(id: id) }
         sidebarView.onEditSmartFolder = { [weak self] id in self?.promptEditSmartFolder(id: id) }
         sidebarView.onDuplicateSmartFolder = { [weak self] sf in self?.duplicateSmartFolder(sf) }
@@ -13161,6 +13166,10 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
             if let hubID = node.projectHubID {
                 navigate(to: ProjectHubLocationURL.make(hubID: hubID))
             }
+        case .synclet:
+            if let presetID = node.syncPresetID {
+                runSynclet(id: presetID, trigger: .manual)
+            }
         case .bookmark:
             if let bm = node.bookmark, bm.isWebLink, let webURL = bm.resolvedWebURL {
                 NSWorkspace.shared.open(webURL)
@@ -16672,6 +16681,10 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
                 if key.hasPrefix("openPlugin:") {
                     let pluginID = String(key.dropFirst("openPlugin:".count))
                     openRightPanelPlugin(id: pluginID)
+                } else if key.hasPrefix("runSynclet:"),
+                    let id = UUID(uuidString: String(key.dropFirst("runSynclet:".count)))
+                {
+                    runSynclet(id: id, trigger: .manual)
                 } else if key.hasPrefix("cloudAccount:"),
                     let id = UUID(uuidString: String(key.dropFirst("cloudAccount:".count)))
                 {
@@ -16950,7 +16963,7 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
         return nil
     }
 
-    public func showFolderSync(left: URL? = nil, right: URL? = nil) {
+    public func showFolderSync(left: URL? = nil, right: URL? = nil, presetID: UUID? = nil) {
         let fallbackURL =
             (state.activePane?.currentURL.isFileURL == true ? state.activePane?.currentURL : nil)
             ?? FileManager.default.homeDirectoryForCurrentUser
@@ -16965,20 +16978,161 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
             ?? LocalSyncEndpoint(rootURL: (leftEndpoint.localRootURL ?? fallbackURL).deletingLastPathComponent())
         let ctrl = FolderSyncWindowController(leftEndpoint: leftEndpoint, rightEndpoint: rightEndpoint)
         ctrl.appState = state
+        ctrl.presetFileURL = state.syncPresetFileURL
         ctrl.transientServerResolver = { [weak self] id in
             self?.resolveServerConfig(id: id)
         }
         ctrl.onOpenDiffToolSettings = { [weak self] in
             self?.showPreferences(page: .general)
         }
+        ctrl.onPresetsChanged = { [weak self] in
+            self?.state.reloadSyncPresets(rebuildSidebar: true)
+        }
         ctrl.onSyncCompleted = { [weak self] result in
             guard let self else { return }
             self.state.setStatus("文件夹同步完成：成功 \(result.succeeded) 项，失败 \(result.failed) 项", severity: result.failed == 0 ? .success : .error)
             self.refresh()
         }
+        if let presetID {
+            _ = ctrl.applyPreset(id: presetID)
+        }
         folderSyncWindow = ctrl
         ctrl.showWindow(nil)
         ctrl.window?.makeKeyAndOrderFront(nil)
+    }
+
+    public func runSynclet(id: UUID, trigger: SyncletTriggerSource = .manual) {
+        let service = SyncletService.shared
+        service.appState = state
+        service.presetFileURL = state.syncPresetFileURL
+        service.transientServerResolver = { [weak self] srvID in
+            self?.resolveServerConfig(id: srvID)
+        }
+        service.onStateChanged = { [weak self] in
+            self?.state.reloadSyncPresets(rebuildSidebar: true)
+        }
+        service.onRunCompleted = { [weak self] preset, result in
+            self?.handleSyncletRunCompleted(preset: preset, result: result)
+        }
+        if let preset = service.loadPresets().first(where: { $0.id == id }) {
+            if !service.isRunning(presetID: id) {
+                state.setStatus(
+                    String(
+                        format: GotooL10n.text("synclet.status.started", defaultValue: "Running Synclet \"%@\"…"),
+                        preset.name
+                    ),
+                    severity: .info
+                )
+            }
+            _ = service.startRunTask(for: preset, trigger: trigger)
+        }
+    }
+
+    public func toggleSyncletSchedulePaused(id: UUID) {
+        let service = SyncletService.shared
+        service.presetFileURL = state.syncPresetFileURL
+        guard let updated = service.toggleSchedulePaused(presetID: id) else { return }
+        state.reloadSyncPresets(rebuildSidebar: true)
+        let msg =
+            updated.isSchedulePaused
+            ? String(
+                format: GotooL10n.text("synclet.status.schedulePaused", defaultValue: "Paused schedule for \"%@\""),
+                updated.name
+            )
+            : String(
+                format: GotooL10n.text("synclet.status.scheduleResumed", defaultValue: "Resumed schedule for \"%@\""),
+                updated.name
+            )
+        state.setStatus(msg, severity: .info)
+    }
+
+    public func cancelSynclet(id: UUID) {
+        let service = SyncletService.shared
+        service.cancelRun(presetID: id)
+        state.reloadSyncPresets(rebuildSidebar: true)
+        state.setStatus(
+            GotooL10n.text("synclet.status.cancelling", defaultValue: "Cancelling Synclet run…"),
+            severity: .info
+        )
+    }
+
+    public func deleteSynclet(id: UUID) {
+        let service = SyncletService.shared
+        service.presetFileURL = state.syncPresetFileURL
+        let name = state.syncPresets.first(where: { $0.id == id })?.name ?? ""
+        service.deletePreset(id: id)
+        state.reloadSyncPresets(rebuildSidebar: true)
+        if !name.isEmpty {
+            state.setStatus(
+                String(
+                    format: GotooL10n.text("synclet.status.deleted", defaultValue: "Deleted Synclet \"%@\""),
+                    name
+                ),
+                severity: .info
+            )
+        }
+    }
+
+    internal func handleSyncletRunCompleted(preset: SyncPreset, result: SyncletRunResult) {
+        state.reloadSyncPresets(rebuildSidebar: true)
+        if result.didModifyFiles {
+            refresh()
+        }
+        let notificationService = state.notificationServiceForTesting ?? NotificationService.shared
+        switch result.outcome.status {
+        case .succeeded:
+            state.setStatus(result.outcome.summary, severity: .success)
+            notificationService.notifySyncletEvent(
+                title: preset.name,
+                body: result.outcome.summary,
+                isRemote: preset.involvesRemoteEndpoint,
+                isError: false,
+                requiresUserAction: false,
+                presetID: preset.id
+            )
+        case .noChanges:
+            state.setStatus(result.outcome.summary, severity: .info)
+            notificationService.notifySyncletEvent(
+                title: preset.name,
+                body: result.outcome.summary,
+                isRemote: preset.involvesRemoteEndpoint,
+                isError: false,
+                requiresUserAction: false,
+                presetID: preset.id
+            )
+        case .blockedRemoteDelete:
+            let reviewAction = StatusAction(
+                title: GotooL10n.text("synclet.action.reviewInStudio", defaultValue: "Review in Studio")
+            ) { [weak self] in
+                self?.showFolderSync(presetID: preset.id)
+            }
+            state.setStatus(result.outcome.summary, severity: .error, action: reviewAction)
+            notificationService.notifySyncletEvent(
+                title: GotooL10n.text("synclet.notification.reviewTitle", defaultValue: "Synclet Paused for Review"),
+                body: result.outcome.summary,
+                isRemote: preset.involvesRemoteEndpoint,
+                isError: false,
+                requiresUserAction: true,
+                presetID: preset.id
+            )
+        case .failed:
+            let openAction = StatusAction(
+                title: GotooL10n.text("synclet.action.openStudio", defaultValue: "Open Studio")
+            ) { [weak self] in
+                self?.showFolderSync(presetID: preset.id)
+            }
+            state.setStatus(result.outcome.summary, severity: .error, action: openAction)
+            notificationService.notifySyncletEvent(
+                title: GotooL10n.text("synclet.notification.failedTitle", defaultValue: "Synclet Failed"),
+                body: result.outcome.summary,
+                isRemote: preset.involvesRemoteEndpoint,
+                isError: true,
+                requiresUserAction: true,
+                presetID: preset.id
+            )
+        case .cancelled, .skipped, .idle:
+            state.setStatus(result.outcome.summary, severity: .info)
+        }
     }
 
     public func showConnectServer(prefillingTailscaleNode: TailscaleNode? = nil) {

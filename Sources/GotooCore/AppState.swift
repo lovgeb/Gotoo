@@ -135,6 +135,12 @@ public final class AppState {
     public private(set) var resolvedTheme: ResolvedTheme
 
     public private(set) var sidebarNodes: [SidebarNode] = []
+    public var syncPresetFileURL: URL {
+        didSet {
+            reloadSyncPresets()
+        }
+    }
+    public private(set) var syncPresets: [SyncPreset] = []
     public var sidebarFilter: String = "" {
         didSet { rebuildSidebarNodes() }
     }
@@ -398,6 +404,7 @@ public final class AppState {
         monitorVolumes: Bool = true
     ) {
         self.settingsURL = settingsURL
+        self.syncPresetFileURL = settingsURL.deletingLastPathComponent().appendingPathComponent("sync-presets.json")
         self.monitorVolumes = monitorVolumes
         let loaded: UserSettings
         if let initialSettings {
@@ -463,6 +470,7 @@ public final class AppState {
         ) { [weak self] _ in
             Task { @MainActor in self?.rebuildSidebarNodes() }
         }
+        self.syncPresets = SyncPresetStore.loadAll(from: self.syncPresetFileURL)
         rebuildSidebarNodes()
         let a11yToken = NSWorkspace.shared.notificationCenter.addObserver(
             forName: NSWorkspace.accessibilityDisplayOptionsDidChangeNotification,
@@ -4857,6 +4865,17 @@ public final class AppState {
 
     // MARK: - 侧栏树构建
 
+    public func reloadSyncPresets(rebuildSidebar: Bool = true) {
+        if let sharedParent {
+            sharedParent.reloadSyncPresets(rebuildSidebar: rebuildSidebar)
+            return
+        }
+        syncPresets = SyncPresetStore.loadAll(from: syncPresetFileURL)
+        if rebuildSidebar {
+            rebuildSidebarNodes()
+        }
+    }
+
     public func rebuildSidebarNodes() {
         var missingCachedPaths = false
         func pathExists(_ path: String) -> Bool {
@@ -4995,6 +5014,68 @@ public final class AppState {
                 iconName: ws.iconName,
                 subtitle: "\(ws.tabs.count) 标签",
                 workspaceID: ws.id
+            )
+        }
+
+        // 2.5 Synclets（侧栏一键同步预设）
+        let effectiveSyncPresets = sharedParent?.syncPresets ?? syncPresets
+        let syncletService = SyncletService.shared
+        var activeSyncletCount = 0
+        var syncletIssueCount = 0
+        let syncletChildren: [SidebarNode] = effectiveSyncPresets.compactMap { preset in
+            guard preset.showInSidebar else { return nil }
+            guard matches(preset.name) || matches(preset.schedule.localizedTitle) else { return nil }
+            let isRunning = syncletService.isRunning(presetID: preset.id)
+            if isRunning {
+                activeSyncletCount += 1
+            }
+            let subtitle: String?
+            var statusTone: GotooIndicatorTone?
+            var statusSymbol: String?
+            var statusTooltip: String?
+            if isRunning {
+                subtitle = syncletService.activeStatusText(for: preset.id)
+                statusTone = .accent
+                statusSymbol = "arrow.triangle.2.circlepath"
+                statusTooltip = GotooL10n.text("synclet.sidebar.tooltip.running", defaultValue: "Synclet is currently running")
+            } else if preset.schedule.isAutomatic && preset.isSchedulePaused {
+                subtitle = GotooL10n.text("synclet.sidebar.paused", defaultValue: "Paused")
+                statusTone = .neutral
+                statusSymbol = "pause.circle"
+                statusTooltip = GotooL10n.text("synclet.sidebar.tooltip.paused", defaultValue: "Scheduled runs are paused")
+            } else if let outcome = preset.lastRunOutcome {
+                switch outcome.status {
+                case .blockedRemoteDelete:
+                    syncletIssueCount += 1
+                    subtitle = GotooL10n.text("synclet.sidebar.reviewRequired", defaultValue: "Review")
+                    statusTone = .warning
+                    statusSymbol = "exclamationmark.triangle.fill"
+                    statusTooltip = outcome.summary
+                case .failed:
+                    syncletIssueCount += 1
+                    subtitle = GotooL10n.text("synclet.sidebar.failed", defaultValue: "Failed")
+                    statusTone = .danger
+                    statusSymbol = "exclamationmark.triangle.fill"
+                    statusTooltip = outcome.summary
+                case .idle, .succeeded, .noChanges, .cancelled, .skipped:
+                    subtitle = preset.schedule.shortBadgeText
+                    statusTooltip = outcome.summary
+                }
+            } else {
+                subtitle = preset.schedule.shortBadgeText
+                statusTooltip = preset.schedule.localizedTitle
+            }
+            return SidebarNode(
+                id: "synclet-\(preset.id.uuidString)",
+                kind: .synclet,
+                title: preset.name,
+                iconName: isRunning ? "arrow.triangle.2.circlepath.circle.fill" : "arrow.triangle.2.circlepath",
+                subtitle: subtitle,
+                syncPresetID: preset.id,
+                syncPreset: preset,
+                statusIndicatorTone: statusTone,
+                statusSymbolName: statusSymbol,
+                statusTooltip: statusTooltip
             )
         }
 
@@ -5402,6 +5483,35 @@ public final class AppState {
 
         if !wsChildren.isEmpty {
             sections.append(SidebarNode(id: "sec-ws", kind: .section, title: "工作区", children: wsChildren))
+        }
+        if !syncletChildren.isEmpty {
+            let syncletBadge: String?
+            let syncletTone: GotooIndicatorTone?
+            let syncletSym: String?
+            if activeSyncletCount > 0 {
+                syncletBadge = "\(activeSyncletCount)"
+                syncletTone = .accent
+                syncletSym = "arrow.triangle.2.circlepath"
+            } else if syncletIssueCount > 0 {
+                syncletBadge = "\(syncletIssueCount)"
+                syncletTone = .warning
+                syncletSym = "exclamationmark.triangle.fill"
+            } else {
+                syncletBadge = nil
+                syncletTone = nil
+                syncletSym = nil
+            }
+            sections.append(
+                SidebarNode(
+                    id: "sec-synclets",
+                    kind: .section,
+                    title: GotooL10n.text("sidebar.section.synclets", defaultValue: "Synclets"),
+                    children: syncletChildren,
+                    statusBadgeText: syncletBadge,
+                    statusIndicatorTone: syncletTone,
+                    statusSymbolName: syncletSym
+                )
+            )
         }
         if settings.showCloudLocations && !cloudChildren.isEmpty {
             let cloudBadge = cloudIssueCount > 0 ? "\(cloudIssueCount)" : nil

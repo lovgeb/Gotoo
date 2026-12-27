@@ -10,6 +10,11 @@ public final class SidebarView: NSView, NSTextFieldDelegate {
     public var onSelectNode: ((SidebarNode) -> Void)?
     public var onSaveWorkspace: (() -> Void)?
     public var onDeleteWorkspace: ((UUID) -> Void)?
+    public var onRunSynclet: ((UUID) -> Void)?
+    public var onEditSynclet: ((UUID) -> Void)?
+    public var onToggleSyncletSchedulePaused: ((UUID) -> Void)?
+    public var onCancelSynclet: ((UUID) -> Void)?
+    public var onDeleteSynclet: ((UUID) -> Void)?
     public var onCreateProjectHub: (() -> Void)?
     public var onRenameProjectHub: ((UUID) -> Void)?
     public var onDeleteProjectHub: ((UUID) -> Void)?
@@ -2182,6 +2187,63 @@ extension SidebarView: NSMenuDelegate {
                 del.representedObject = wid
                 menu.addItem(del)
             }
+        case .synclet:
+            if let presetID = node.syncPresetID {
+                let isRunning = SyncletService.shared.isRunning(presetID: presetID)
+                if isRunning {
+                    let cancelItem = NSMenuItem(
+                        title: GotooL10n.text("sidebar.menu.cancelSynclet", defaultValue: "Cancel Run"),
+                        action: #selector(ctxCancelSynclet(_:)),
+                        keyEquivalent: ""
+                    )
+                    cancelItem.target = self
+                    cancelItem.representedObject = presetID
+                    menu.addItem(cancelItem)
+                } else {
+                    let runItem = NSMenuItem(
+                        title: GotooL10n.text("sidebar.menu.runSynclet", defaultValue: "Run Now"),
+                        action: #selector(ctxRunSynclet(_:)),
+                        keyEquivalent: ""
+                    )
+                    runItem.target = self
+                    runItem.representedObject = presetID
+                    menu.addItem(runItem)
+                }
+
+                let editItem = NSMenuItem(
+                    title: GotooL10n.text("sidebar.menu.editSynclet", defaultValue: "Edit in Folder Sync Studio…"),
+                    action: #selector(ctxEditSynclet(_:)),
+                    keyEquivalent: ""
+                )
+                editItem.target = self
+                editItem.representedObject = presetID
+                menu.addItem(editItem)
+
+                if let preset = node.syncPreset, preset.schedule.isAutomatic {
+                    let pauseTitle =
+                        preset.isSchedulePaused
+                        ? GotooL10n.text("sidebar.menu.resumeSyncletSchedule", defaultValue: "Resume Schedule")
+                        : GotooL10n.text("sidebar.menu.pauseSyncletSchedule", defaultValue: "Pause Schedule")
+                    let togglePauseItem = NSMenuItem(
+                        title: pauseTitle,
+                        action: #selector(ctxToggleSyncletSchedulePaused(_:)),
+                        keyEquivalent: ""
+                    )
+                    togglePauseItem.target = self
+                    togglePauseItem.representedObject = presetID
+                    menu.addItem(togglePauseItem)
+                }
+
+                menu.addItem(.separator())
+                let deleteItem = NSMenuItem(
+                    title: GotooL10n.text("sidebar.menu.deleteSynclet", defaultValue: "Delete Synclet"),
+                    action: #selector(ctxDeleteSynclet(_:)),
+                    keyEquivalent: ""
+                )
+                deleteItem.target = self
+                deleteItem.representedObject = presetID
+                menu.addItem(deleteItem)
+            }
         case .smartFolder:
             let openItem = NSMenuItem(
                 title: GotooL10n.text("contextMenu.open", defaultValue: "Open"),
@@ -2952,6 +3014,13 @@ extension SidebarView: NSMenuDelegate {
     @objc private func ctxToggleBookmarkStar(_ s: NSMenuItem) { if let id = s.representedObject as? UUID { onToggleBookmarkStar?(id) } }
     @objc private func ctxRemoveBookmark(_ s: NSMenuItem) { if let id = s.representedObject as? UUID { onRemoveBookmark?(id) } }
     @objc private func ctxDeleteWorkspace(_ s: NSMenuItem) { if let id = s.representedObject as? UUID { onDeleteWorkspace?(id) } }
+    @objc private func ctxRunSynclet(_ s: NSMenuItem) { if let id = s.representedObject as? UUID { onRunSynclet?(id) } }
+    @objc private func ctxEditSynclet(_ s: NSMenuItem) { if let id = s.representedObject as? UUID { onEditSynclet?(id) } }
+    @objc private func ctxToggleSyncletSchedulePaused(_ s: NSMenuItem) {
+        if let id = s.representedObject as? UUID { onToggleSyncletSchedulePaused?(id) }
+    }
+    @objc private func ctxCancelSynclet(_ s: NSMenuItem) { if let id = s.representedObject as? UUID { onCancelSynclet?(id) } }
+    @objc private func ctxDeleteSynclet(_ s: NSMenuItem) { if let id = s.representedObject as? UUID { onDeleteSynclet?(id) } }
     @objc private func ctxRenameSmartFolder(_ s: NSMenuItem) { if let id = s.representedObject as? UUID { onRenameSmartFolder?(id) } }
     @objc private func ctxEditSmartFolder(_ s: NSMenuItem) { if let id = s.representedObject as? UUID { onEditSmartFolder?(id) } }
     @objc private func ctxDuplicateSmartFolder(_ s: NSMenuItem) {

@@ -56,6 +56,7 @@ public enum NotificationActivationAction: Sendable, Equatable {
     case openGhostDiff
     case openTailscalePreferences
     case openTasks
+    case openSyncPreset(UUID)
 }
 
 /// 通知路由决策结果，区分静默屏蔽、仅更新角标/符号、状态栏与角标提示、以及系统通知中心投递。
@@ -123,6 +124,7 @@ public protocol NotificationDelivering: Sendable {
 public struct SystemNotificationDelivery: NotificationDelivering, Sendable {
     public static let revealPathUserInfoKey = "gotoo.revealPath"
     public static let activationKindUserInfoKey = "gotoo.activationKind"
+    public static let syncPresetIDUserInfoKey = "gotoo.syncPresetID"
 
     public init() {}
 
@@ -186,6 +188,9 @@ public struct SystemNotificationDelivery: NotificationDelivering, Sendable {
                 userInfo[activationKindUserInfoKey] = "openTailscalePreferences"
             case .openTasks:
                 userInfo[activationKindUserInfoKey] = "openTasks"
+            case .openSyncPreset(let presetID):
+                userInfo[activationKindUserInfoKey] = "openSyncPreset"
+                userInfo[syncPresetIDUserInfoKey] = presetID.uuidString
             }
         } else if let revealURL = payload.revealURL, revealURL.isFileURL {
             userInfo[revealPathUserInfoKey] = revealURL.standardizedFileURL.path
@@ -484,6 +489,45 @@ public final class NotificationService: NSObject, UNUserNotificationCenterDelega
         return .systemNotification
     }
 
+    /// Routes headless Synclet completion, blocked remote deletion, and error notifications without stealing focus.
+    @discardableResult
+    public func notifySyncletEvent(
+        title: String,
+        body: String,
+        isRemote: Bool,
+        isError: Bool = false,
+        requiresUserAction: Bool = false,
+        presetID: UUID? = nil,
+        settings overrideSettings: NotificationSettings? = nil,
+        at overrideDate: Date? = nil,
+        isUrgent: Bool = false
+    ) -> NotificationRoutingDecision {
+        let settings = overrideSettings ?? settingsProvider()
+        if isRemote {
+            guard settings.notifyOnRemoteEvents else { return .badgeOnly }
+        } else {
+            guard settings.notifyOnTaskCompletion else { return .badgeOnly }
+        }
+        let now = overrideDate ?? nowProvider()
+        if !isUrgent && Self.isInQuietHours(settings: settings, at: now, calendar: calendar) {
+            return .badgeOnly
+        }
+        if !isUrgent && settings.suppressSystemNotificationsWhenActive && isAppActiveProvider() {
+            return .inAppStatusAndBadge
+        }
+
+        let payload = NotificationPayload(
+            category: isRemote ? .remoteServer : .localFile,
+            title: title,
+            subtitle: GotooL10n.text("synclet.notification.subtitle", defaultValue: "Synclet"),
+            body: body,
+            silentSound: !(isError || requiresUserAction || isUrgent),
+            activationAction: presetID.map { .openSyncPreset($0) }
+        )
+        dispatchDelivery(payload)
+        return .systemNotification
+    }
+
     /// 路由 AI 自动化动作（自动收件箱、外部 MCP 代理待审批计划等）通知。
     /// 常规静默自动执行始终仅更新徽标/数字标识；仅在失败或需要人工确认时触发提醒。
     @discardableResult
@@ -682,7 +726,11 @@ public final class NotificationService: NSObject, UNUserNotificationCenterDelega
     }
 
     /// 处理通知横幅点击后的激活与精确路由。
-    public func handleNotificationActivation(revealPath: String?, activationKind: String? = nil) {
+    public func handleNotificationActivation(
+        revealPath: String?,
+        activationKind: String? = nil,
+        syncPresetID: String? = nil
+    ) {
         let resolvedAction: NotificationActivationAction?
         switch activationKind {
         case "openTerminal":
@@ -697,6 +745,12 @@ public final class NotificationService: NSObject, UNUserNotificationCenterDelega
             resolvedAction = .openTailscalePreferences
         case "openTasks":
             resolvedAction = .openTasks
+        case "openSyncPreset":
+            if let syncPresetID, let uuid = UUID(uuidString: syncPresetID) {
+                resolvedAction = .openSyncPreset(uuid)
+            } else {
+                resolvedAction = nil
+            }
         case "revealURL":
             if let revealPath, !revealPath.isEmpty {
                 resolvedAction = .revealURL(URL(fileURLWithPath: revealPath).standardizedFileURL)
@@ -759,6 +813,11 @@ public final class NotificationService: NSObject, UNUserNotificationCenterDelega
         let userInfo = response.notification.request.content.userInfo
         let revealPath = userInfo[SystemNotificationDelivery.revealPathUserInfoKey] as? String
         let activationKind = userInfo[SystemNotificationDelivery.activationKindUserInfoKey] as? String
-        await handleNotificationActivation(revealPath: revealPath, activationKind: activationKind)
+        let syncPresetID = userInfo[SystemNotificationDelivery.syncPresetIDUserInfoKey] as? String
+        await handleNotificationActivation(
+            revealPath: revealPath,
+            activationKind: activationKind,
+            syncPresetID: syncPresetID
+        )
     }
 }

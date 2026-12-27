@@ -525,6 +525,34 @@ public final class CommandPaletteView: AccessibleFloatingPanel, NSTextFieldDeleg
             list.append(Command(title: title, subtitle: sub, icon: icon, shortcut: shortcutText, payload: .action(key)))
         }
 
+        // 2.15 已保存的 Synclets（一键后台同步）
+        let syncPresets = state.syncPresets.isEmpty ? SyncPresetStore.loadAll(from: state.syncPresetFileURL) : state.syncPresets
+        for preset in syncPresets {
+            let isRunning = SyncletService.shared.isRunning(presetID: preset.id)
+            let statusPart: String
+            if isRunning {
+                statusPart = GotooL10n.text("synclet.palette.running", defaultValue: "Running")
+            } else if preset.schedule.isAutomatic && preset.isSchedulePaused {
+                statusPart = GotooL10n.text("synclet.palette.paused", defaultValue: "Paused")
+            } else {
+                statusPart = preset.schedule.localizedTitle
+            }
+            let title = String(
+                format: GotooL10n.text("commandPalette.action.runSynclet.title", defaultValue: "Run Synclet: %@"),
+                preset.name
+            )
+            let subtitle = "\(preset.mode.localizedTitle) · \(statusPart)"
+            list.append(
+                Command(
+                    title: title,
+                    subtitle: subtitle,
+                    icon: isRunning ? "arrow.triangle.2.circlepath.circle.fill" : "arrow.triangle.2.circlepath",
+                    shortcut: "",
+                    payload: .action("runSynclet:\(preset.id.uuidString)")
+                )
+            )
+        }
+
         // 2.2 已启用的右栏插件快捷入口
         let enabledRightPlugins = PluginManager.shared.enabledRightPanelPlugins
         let primaryPluginID = state.settings.pluginSystem.activeRightPanelPluginID ?? enabledRightPlugins.first?.id

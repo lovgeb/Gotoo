@@ -2708,6 +2708,7 @@ public enum SidebarItemKind: String, Codable, Sendable {
     case cloudAccount
     case workspace
     case projectHub
+    case synclet
     case tag
     case server
     case serverGroup
@@ -2740,6 +2741,8 @@ public final class SidebarNode: Identifiable {
     public var subtitle: String?
     public var workspaceID: UUID?
     public var projectHubID: UUID?
+    public var syncPresetID: UUID?
+    public var syncPreset: SyncPreset?
     public var bookmarkID: UUID?
     public var bookmark: SavedBookmark?
     public var smartFolderID: UUID?
@@ -2775,6 +2778,8 @@ public final class SidebarNode: Identifiable {
         subtitle: String? = nil,
         workspaceID: UUID? = nil,
         projectHubID: UUID? = nil,
+        syncPresetID: UUID? = nil,
+        syncPreset: SyncPreset? = nil,
         bookmarkID: UUID? = nil,
         bookmark: SavedBookmark? = nil,
         smartFolderID: UUID? = nil,
@@ -2809,6 +2814,8 @@ public final class SidebarNode: Identifiable {
         self.subtitle = subtitle
         self.workspaceID = workspaceID
         self.projectHubID = projectHubID
+        self.syncPresetID = syncPresetID
+        self.syncPreset = syncPreset
         self.bookmarkID = bookmarkID
         self.bookmark = bookmark
         self.smartFolderID = smartFolderID
