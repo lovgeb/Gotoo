@@ -10,6 +10,7 @@ public enum PreferencesPageID: String, CaseIterable, Sendable {
     case themes
     case terminal
     case shortcuts
+    case quickActions
     case ai
     case plugins
     case notifications
@@ -19,7 +20,7 @@ public enum PreferencesPageID: String, CaseIterable, Sendable {
     public static let sidebarGroups: [[PreferencesPageID]] = [
         [.general, .locations, .remoteHosts],
         [.interface, .themes],
-        [.terminal, .shortcuts, .ai, .plugins, .notifications],
+        [.terminal, .shortcuts, .quickActions, .ai, .plugins, .notifications],
         [.developer],
     ]
 
@@ -111,6 +112,15 @@ public struct PreferencesPageDescriptor: Sendable {
                 defaultValue: "Search commands, click a keycap to record custom shortcuts, and resolve conflicts"
             ),
             symbolName: "command"
+        ),
+        .quickActions: PreferencesPageDescriptor(
+            id: .quickActions,
+            title: GotooL10n.text("prefs.page.quickActions.title", defaultValue: "Quick Actions & Menu"),
+            subtitle: GotooL10n.text(
+                "prefs.page.quickActions.subtitle",
+                defaultValue: "Pin up to 6 floating Quick Actions and customize right-click context menu visibility and order"
+            ),
+            symbolName: "bolt.circle"
         ),
         .ai: PreferencesPageDescriptor(
             id: .ai,
@@ -768,6 +778,38 @@ public enum PreferenceSearchIndex {
                 GotooL10n.text(
                     "prefs.search.shortcuts.editor.keywords",
                     defaultValue: "shortcut,keybinding,hotkey,conflict"
+                )
+            )
+        ),
+
+        // 分区 3：快捷操作与右键菜单
+        PreferenceSearchEntry(
+            pageID: .quickActions,
+            sectionTitle: GotooL10n.text("prefs.section.quickActions.pinned", defaultValue: "Pinned Quick Actions"),
+            itemTitle: GotooL10n.text("prefs.search.quickActions.pinned.title", defaultValue: "Floating Quick Actions Bar & Pinned Strip"),
+            subtitle: GotooL10n.text(
+                "prefs.search.quickActions.pinned.subtitle",
+                defaultValue: "Pin up to 6 actions shown in the floating Quick Actions bar and at the top of the right-click menu"
+            ),
+            keywords: splitKeywords(
+                GotooL10n.text(
+                    "prefs.search.quickActions.pinned.keywords",
+                    defaultValue: "quick actions,floating bar,press and hold,pin,actions,strip,automator,shortcuts"
+                )
+            )
+        ),
+        PreferenceSearchEntry(
+            pageID: .quickActions,
+            sectionTitle: GotooL10n.text("prefs.section.quickActions.contextMenu", defaultValue: "Right-Click Context Menu"),
+            itemTitle: GotooL10n.text("prefs.search.quickActions.contextMenu.title", defaultValue: "Context Menu Visibility & Item Order"),
+            subtitle: GotooL10n.text(
+                "prefs.search.quickActions.contextMenu.subtitle",
+                defaultValue: "Hide or reorder right-click context menu items for local files, or reset to defaults"
+            ),
+            keywords: splitKeywords(
+                GotooL10n.text(
+                    "prefs.search.quickActions.contextMenu.keywords",
+                    defaultValue: "context menu,right click,menu,hide,reorder,customize,reset"
                 )
             )
         ),

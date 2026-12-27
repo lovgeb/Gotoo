@@ -17,6 +17,7 @@ public final class FileIconsView: NSView {
     public var onRequestQuickFilter: (() -> Void)?
     public var onDropURLs: (([URL], URL, Bool) -> Void)?
     public var onContextMenuRequested: (([FileEntry]) -> NSMenu)?
+    public var onQuickActionsBarRequested: ((NSRect) -> Void)?
     public var onFocused: (() -> Void)?
     public var onNavigateToSidebar: (() -> Bool)?
     public var onIconScaleLevelChanged: ((Int) -> Void)?
@@ -50,6 +51,19 @@ public final class FileIconsView: NSView {
     public private(set) var iconScaleLevel: Int = 0
     public var currentItemSize: NSSize { Self.metrics(forScaleLevel: iconScaleLevel).itemSize }
     public private(set) var typographyTier: TypographyTier = .standard
+
+    public func selectedItemScreenRect() -> NSRect? {
+        guard let ip = collection.selectionIndexPaths.sorted().first,
+            entry(at: ip) != nil,
+            let win = window
+        else { return nil }
+        let itemRect = collection.layoutAttributesForItem(at: ip)?.frame ?? collection.item(at: ip)?.view.frame ?? .zero
+        guard !itemRect.isEmpty else { return nil }
+        let visibleRect = itemRect.intersection(collection.visibleRect)
+        let targetRect = visibleRect.isEmpty ? itemRect : visibleRect
+        let winRect = collection.convert(targetRect, to: nil)
+        return win.convertToScreen(winRect)
+    }
 
     public func setTypographyTier(_ tier: TypographyTier) {
         guard typographyTier != tier else { return }
@@ -227,6 +241,12 @@ public final class FileIconsView: NSView {
             guard let self else { return }
             self.refreshVisibleSelections()
             self.onSelectionChanged?(self.selectedEntries)
+        }
+        collection.onPressAndHoldItem = { [weak self] indexPath, screenRect in
+            guard let self, self.entry(at: indexPath) != nil else { return }
+            self.refreshVisibleSelections()
+            self.onSelectionChanged?(self.selectedEntries)
+            self.onQuickActionsBarRequested?(screenRect)
         }
         collection.onDropEnded = { [weak self] in self?.clearDropHighlights() }
         collection.onEmptyDropValidate = { [weak self] info in

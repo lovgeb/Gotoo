@@ -9042,7 +9042,7 @@ struct GotooTests {
         }
         PluginManager.shared.reloadAll()
 
-        #expect(PreferencesPageID.allCases.count == 12)
+        #expect(PreferencesPageID.allCases.count == 13)
         #expect(PreferencesPageID.sidebarGroups.count == 4)
         #expect(PreferencesPageID(rawValue: "plugins") == .plugins)
         #expect(PreferencesPageID(rawValue: "notifications") == .notifications)

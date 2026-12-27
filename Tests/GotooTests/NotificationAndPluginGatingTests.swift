@@ -371,8 +371,8 @@ struct NotificationAndPluginGatingTests {
 
         let prefs = PreferencesWindowController(restoreLastCategory: false)
 
-        // 12-page catalog restores live .plugins and .developer alongside .notifications
-        #expect(PreferencesPageID.allCases.count == 12)
+        // 13-page catalog restores live .plugins and .developer alongside .notifications and .quickActions
+        #expect(PreferencesPageID.allCases.count == 13)
         #expect(PreferencesPageID.sidebarGroups.count == 4)
         #expect(PreferencesPageID(rawValue: "plugins") == .plugins)
         #expect(PreferencesPageID(rawValue: "developer") == .developer)

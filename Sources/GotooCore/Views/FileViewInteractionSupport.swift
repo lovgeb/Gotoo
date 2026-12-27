@@ -1,6 +1,101 @@
 import AppKit
 import Foundation
 
+// MARK: - Press-and-Hold Gesture Tracker
+
+/// Detects a 500ms primary-button press-and-hold on file items while cancelling immediately
+/// on pointer drag beyond threshold, early mouse release, double-click, scroll, or key press.
+@MainActor
+public final class PressAndHoldGestureTracker {
+    public static let defaultHoldDuration: TimeInterval = 0.5
+    public static let defaultDragThreshold: CGFloat = 5.0
+
+    public let holdDuration: TimeInterval
+    public let dragThreshold: CGFloat
+    public private(set) var isArmed: Bool = false
+
+    private var originScreenPoint: NSPoint = .zero
+    private var onTrigger: (() -> Void)?
+    nonisolated(unsafe) private var holdTimer: Timer?
+    nonisolated(unsafe) private var localMonitor: Any?
+
+    public init(
+        holdDuration: TimeInterval = PressAndHoldGestureTracker.defaultHoldDuration,
+        dragThreshold: CGFloat = PressAndHoldGestureTracker.defaultDragThreshold
+    ) {
+        self.holdDuration = holdDuration
+        self.dragThreshold = dragThreshold
+    }
+
+    deinit {
+        holdTimer?.invalidate()
+        if let localMonitor {
+            NSEvent.removeMonitor(localMonitor)
+        }
+    }
+
+    public func beginHold(atScreenPoint point: NSPoint, onTrigger: @escaping () -> Void) {
+        cancel()
+        originScreenPoint = point
+        self.onTrigger = onTrigger
+        isArmed = true
+
+        let timer = Timer(timeInterval: holdDuration, repeats: false) { [weak self] _ in
+            Task { @MainActor [weak self] in
+                self?.fireIfArmed()
+            }
+        }
+        // Schedule in `.common` mode so the timer still fires inside AppKit's `.eventTracking` mouse loop.
+        RunLoop.main.add(timer, forMode: .common)
+        holdTimer = timer
+
+        localMonitor = NSEvent.addLocalMonitorForEvents(
+            matching: [.leftMouseDragged, .leftMouseUp, .rightMouseDown, .otherMouseDown, .scrollWheel, .keyDown]
+        ) { [weak self] event in
+            guard let self, self.isArmed else { return event }
+            switch event.type {
+            case .leftMouseDragged:
+                self.handlePointerMove(toScreenPoint: NSEvent.mouseLocation)
+            default:
+                self.cancel()
+            }
+            return event
+        }
+    }
+
+    /// Cancels the armed hold if pointer displacement exceeds `dragThreshold`.
+    /// Returns `true` if the hold was cancelled.
+    @discardableResult
+    public func handlePointerMove(toScreenPoint point: NSPoint) -> Bool {
+        guard isArmed else { return false }
+        let dx = point.x - originScreenPoint.x
+        let dy = point.y - originScreenPoint.y
+        if hypot(dx, dy) > dragThreshold {
+            cancel()
+            return true
+        }
+        return false
+    }
+
+    public func cancel() {
+        isArmed = false
+        onTrigger = nil
+        holdTimer?.invalidate()
+        holdTimer = nil
+        if let localMonitor {
+            NSEvent.removeMonitor(localMonitor)
+            self.localMonitor = nil
+        }
+    }
+
+    private func fireIfArmed() {
+        guard isArmed else { return }
+        let callback = onTrigger
+        cancel()
+        callback?()
+    }
+}
+
 // MARK: - Shared Collection View Base
 
 @MainActor
@@ -11,6 +106,8 @@ class FileBrowserCollectionView: NSCollectionView {
     var onDropEnded: (() -> Void)?
     var onEmptyDropValidate: ((any NSDraggingInfo) -> NSDragOperation)?
     var onEmptyDropPerform: ((any NSDraggingInfo) -> Bool)?
+    var onPressAndHoldItem: ((IndexPath, NSRect) -> Void)?
+    let pressAndHoldTracker = PressAndHoldGestureTracker()
 
     override func draggingEntered(_ sender: any NSDraggingInfo) -> NSDragOperation {
         if numberOfSections == 0 {
@@ -55,9 +152,33 @@ class FileBrowserCollectionView: NSCollectionView {
     }
 
     override func mouseDown(with event: NSEvent) {
+        pressAndHoldTracker.cancel()
         onFocused?()
         let before = selectionIndexPaths
+
+        let modifiers = event.modifierFlags.intersection([.command, .shift, .control, .option])
+        if event.clickCount == 1, modifiers.isEmpty, onPressAndHoldItem != nil {
+            let pt = convert(event.locationInWindow, from: nil)
+            if let ip = indexPathForItem(at: pt) {
+                pressAndHoldTracker.beginHold(atScreenPoint: NSEvent.mouseLocation) { [weak self] in
+                    guard let self else { return }
+                    if !self.selectionIndexPaths.contains(ip) {
+                        self.selectionIndexPaths = [ip]
+                        self.delegate?.collectionView?(self, didSelectItemsAt: [ip])
+                    }
+                    let itemRect =
+                        self.layoutAttributesForItem(at: ip)?.frame
+                        ?? self.item(at: ip)?.view.frame
+                        ?? NSRect(origin: pt, size: NSSize(width: 24, height: 24))
+                    let winRect = self.convert(itemRect, to: nil)
+                    let screenRect = self.window?.convertToScreen(winRect) ?? winRect
+                    self.onPressAndHoldItem?(ip, screenRect)
+                }
+            }
+        }
+
         super.mouseDown(with: event)
+        pressAndHoldTracker.cancel()
         if selectionIndexPaths != before {
             onSelectionDidChangeAfterMouse?()
         }
@@ -93,8 +214,10 @@ class FileBrowserTableView: NSTableView, NSSpringLoadingDestination {
     var onResignFirstResponder: (() -> Void)?
     var onDropEnded: (() -> Void)?
     var isBlankRowPoint: ((Int, NSPoint) -> Bool)?
+    var onPressAndHoldRow: ((Int, NSRect) -> Void)?
     weak var springLoadingDestination: (any NSSpringLoadingDestination)?
     let marqueeController = TableMarqueeSelectionController()
+    let pressAndHoldTracker = PressAndHoldGestureTracker()
 
     override func reloadData() {
         let hadSelection = !selectedRowIndexes.isEmpty
@@ -158,6 +281,7 @@ class FileBrowserTableView: NSTableView, NSSpringLoadingDestination {
     }
 
     override func mouseDown(with event: NSEvent) {
+        pressAndHoldTracker.cancel()
         if window?.firstResponder !== self {
             window?.makeFirstResponder(self)
         }
@@ -170,7 +294,27 @@ class FileBrowserTableView: NSTableView, NSSpringLoadingDestination {
         {
             return
         }
+
+        let modifiers = event.modifierFlags.intersection([.command, .shift, .control, .option])
+        if event.clickCount == 1, modifiers.isEmpty, onPressAndHoldRow != nil {
+            let pt = convert(event.locationInWindow, from: nil)
+            let row = self.row(at: pt)
+            if row >= 0, !(isBlankRowPoint?(row, pt) ?? false) {
+                pressAndHoldTracker.beginHold(atScreenPoint: NSEvent.mouseLocation) { [weak self] in
+                    guard let self, row >= 0, row < self.numberOfRows else { return }
+                    if !self.selectedRowIndexes.contains(row) {
+                        self.selectRowIndexes(IndexSet(integer: row), byExtendingSelection: false)
+                    }
+                    let rowRect = self.rect(ofRow: row)
+                    let winRect = self.convert(rowRect, to: nil)
+                    let screenRect = self.window?.convertToScreen(winRect) ?? winRect
+                    self.onPressAndHoldRow?(row, screenRect)
+                }
+            }
+        }
+
         super.mouseDown(with: event)
+        pressAndHoldTracker.cancel()
         if selectedRowIndexes.count == 1, let single = selectedRowIndexes.first {
             marqueeController.noteSingleRowSelection(single)
         } else if selectedRowIndexes.isEmpty {

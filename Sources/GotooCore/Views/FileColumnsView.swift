@@ -9,6 +9,7 @@ public final class FileColumnsView: NSView {
     public var onOpenSelectedEntries: (([FileEntry]) -> Void)?
     public var onSelectionChanged: (([FileEntry]) -> Void)?
     public var onContextMenuRequested: (([FileEntry]) -> NSMenu)?
+    public var onQuickActionsBarRequested: ((NSRect) -> Void)?
     public var onFocused: (() -> Void)?
     public var onQuickLook: (() -> Void)?
     public var onGoUp: (() -> Void)?
@@ -22,6 +23,10 @@ public final class FileColumnsView: NSView {
     public var onNavigateToSidebar: (() -> Bool)?
     public var onOpenSystemSettings: (() -> Void)?
     public var onKeyViewLoopNeedsRebuild: (() -> Void)?
+
+    public func selectedItemScreenRect() -> NSRect? {
+        (columnViews[safe: activeColumnDepth] ?? columnViews.first)?.selectedItemScreenRect()
+    }
 
     public override var acceptsFirstResponder: Bool { true }
 
@@ -921,6 +926,10 @@ public final class FileColumnsView: NSView {
         col.onContextMenuRequested = { [weak self] targets in
             self?.onContextMenuRequested?(targets)
         }
+        col.onQuickActionsBarRequested = { [weak self] colDepth, screenRect in
+            self?.setActiveColumn(depth: colDepth)
+            self?.onQuickActionsBarRequested?(screenRect)
+        }
         col.onFocused = { [weak self] colDepth in
             self?.setActiveColumn(depth: colDepth)
             self?.onFocused?()
@@ -1190,6 +1199,7 @@ private final class MillerColumnView: NSView, NSTableViewDataSource, NSTableView
     var onDoubleClick: ((FileEntry) -> Void)?
     var onOpenSelectedEntries: (([FileEntry]) -> Void)?
     var onContextMenuRequested: (([FileEntry]) -> NSMenu?)?
+    var onQuickActionsBarRequested: ((Int, NSRect) -> Void)?
     var onFocused: ((Int) -> Void)?
     var onStepRight: ((Int) -> Void)?
     var onStepLeft: ((Int) -> Void)?
@@ -1317,6 +1327,18 @@ private final class MillerColumnView: NSView, NSTableViewDataSource, NSTableView
             if case .groupHeader(let title, _, _) = row { return title }
             return nil
         }
+    }
+
+    func selectedItemScreenRect() -> NSRect? {
+        guard let row = table.selectedRowIndexes.first(where: { entryAtRow($0) != nil }),
+            row >= 0, row < table.numberOfRows,
+            let win = window
+        else { return nil }
+        let rowRect = table.rect(ofRow: row)
+        let visibleRect = rowRect.intersection(table.visibleRect)
+        let targetRect = visibleRect.isEmpty ? rowRect : visibleRect
+        let winRect = table.convert(targetRect, to: nil)
+        return win.convertToScreen(winRect)
     }
 
     private func entryAtRow(_ row: Int) -> FileEntry? {
@@ -1496,6 +1518,11 @@ private final class MillerColumnView: NSView, NSTableViewDataSource, NSTableView
             }
             let ptInCell = cell.convert(pt, from: self.table)
             return cell.isPointInBlankArea(ptInCell)
+        }
+        table.onPressAndHoldRow = { [weak self] row, screenRect in
+            guard let self, self.entryAtRow(row) != nil else { return }
+            self.onSelectionChanged?(self.selectedEntries, self.depth)
+            self.onQuickActionsBarRequested?(self.depth, screenRect)
         }
 
         let menu = NSMenu()
