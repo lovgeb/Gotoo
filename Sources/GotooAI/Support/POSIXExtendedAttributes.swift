@@ -28,23 +28,29 @@ public enum POSIXExtendedAttributes {
     /// Reads an extended attribute value using a two-pass `getxattr` query.
     ///
     /// Returns `nil` if the attribute does not exist or cannot be read, or `Data()` for zero-byte attributes.
+    /// Retries up to 3 times if the attribute grows concurrently between passes (`ERANGE`).
     public static func read(
         named name: String,
         atPath path: String,
         options: Int32 = XATTR_NOFOLLOW
     ) -> Data? {
-        let len = getxattr(path, name, nil, 0, 0, options)
-        guard len >= 0 else { return nil }
-        if len == 0 {
-            return Data()
+        for _ in 0..<3 {
+            let len = getxattr(path, name, nil, 0, 0, options)
+            guard len >= 0 else { return nil }
+            if len == 0 {
+                return Data()
+            }
+            var buf = Data(count: len)
+            let readLen = buf.withUnsafeMutableBytes { ptr -> Int in
+                guard let base = ptr.baseAddress else { return -1 }
+                return getxattr(path, name, base, len, 0, options)
+            }
+            if readLen >= 0 {
+                return buf.prefix(readLen)
+            }
+            guard errno == ERANGE else { return nil }
         }
-        var buf = Data(count: len)
-        let readLen = buf.withUnsafeMutableBytes { ptr -> Int in
-            guard let base = ptr.baseAddress else { return -1 }
-            return getxattr(path, name, base, len, 0, options)
-        }
-        guard readLen >= 0 else { return nil }
-        return buf.prefix(readLen)
+        return nil
     }
 
     /// Writes raw bytes to an extended attribute, capturing `errno` immediately on failure.

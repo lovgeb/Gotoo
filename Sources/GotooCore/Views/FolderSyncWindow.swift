@@ -306,7 +306,7 @@ public final class FolderSyncWindowController: GotooAccessibleWindowController, 
         cell.layoutSubtreeIfNeeded()
         return FolderSyncRowInspectionForTesting(
             cell: cell,
-            conformsToTextScaleResponsive: cell is any TextScaleResponsive,
+            conformsToTextScaleResponsive: (cell as NSView) is any TextScaleResponsive,
             toggle: cell.toggleForTesting,
             pathLabel: cell.pathLabelForTesting,
             metaLabel: cell.metaLabelForTesting,

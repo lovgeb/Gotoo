@@ -103,6 +103,7 @@ public enum AccessibilityAnnouncementChannel: String, CaseIterable, Hashable, Se
     case commandPaletteAIStatus
     case folderBrief
     case ghostDiff
+    case aiExecutionError
     case aiActivity
     case dedupeStudio
     case folderSync
@@ -128,6 +129,7 @@ public enum AccessibilityAnnouncementChannel: String, CaseIterable, Hashable, Se
         case .commandPaletteAIStatus: return 0.15
         case .folderBrief: return 0.20
         case .ghostDiff: return 0.20
+        case .aiExecutionError: return 0.20
         case .aiActivity: return 0
         case .dedupeStudio: return 0.20
         case .folderSync: return 0.20

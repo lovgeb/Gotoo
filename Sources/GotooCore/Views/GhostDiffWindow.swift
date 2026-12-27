@@ -1257,7 +1257,7 @@ internal final class GhostDiffRowCell: NSTableCellView {
 
 /// 精简执行错误恢复浮层：列出每项失败的文件名与原因，提供「复制错误」与「重试失败项」动作。
 @MainActor
-public final class AIExecutionErrorSheetController: GotooAccessibleWindowController, GotooThemeable, TextScaleResponsive {
+public final class AIExecutionErrorSheetController: GotooAccessibleWindowController, NSWindowDelegate, GotooThemeable, TextScaleResponsive {
 
     private let report: AIPlanExecutor.ExecutionReport
     private let originalPlan: AIActionPlan
@@ -1324,6 +1324,7 @@ public final class AIExecutionErrorSheetController: GotooAccessibleWindowControl
         window.standardWindowButton(.zoomButton)?.isHidden = true
         window.standardWindowButton(.closeButton)?.isHidden = true
         super.init(window: window)
+        window.delegate = self
         buildUI()
         registerForThemeUpdates()
         applyTheme()
@@ -1510,7 +1511,7 @@ public final class AIExecutionErrorSheetController: GotooAccessibleWindowControl
         announcementService.announce(
             headerLabel.stringValue,
             priority: .high,
-            channel: .ghostDiff,
+            channel: .aiExecutionError,
             element: window
         )
     }
@@ -1586,7 +1587,7 @@ public final class AIExecutionErrorSheetController: GotooAccessibleWindowControl
         announcementService.announce(
             GotooL10n.text("prefs.status.copiedError", defaultValue: "Copied error message"),
             priority: .medium,
-            channel: .ghostDiff,
+            channel: .aiExecutionError,
             element: window
         )
         copyResetWork?.cancel()
@@ -1606,10 +1607,18 @@ public final class AIExecutionErrorSheetController: GotooAccessibleWindowControl
         onRetryFailed?(retryPlan)
     }
 
-    internal func dismissSheet() {
-        announcementService.cancelPending(for: .ghostDiff)
+    public func windowWillClose(_ notification: Notification) {
+        cleanupPendingWork()
+    }
+
+    private func cleanupPendingWork() {
+        announcementService.cancelPending(for: .aiExecutionError)
         copyResetWork?.cancel()
         copyResetWork = nil
+    }
+
+    internal func dismissSheet() {
+        cleanupPendingWork()
         close()
         onClose?()
     }

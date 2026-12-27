@@ -376,8 +376,9 @@ struct TextScaleResponsiveTests {
         let errorSheet = AIExecutionErrorSheetController(report: report, originalPlan: plan)
         defer { errorSheet.close() }
 
-        #expect(errorSheet is any GotooThemeable)
-        #expect(errorSheet is any TextScaleResponsive)
+        let sheetController: NSWindowController = errorSheet
+        #expect(sheetController is any GotooThemeable)
+        #expect(sheetController is any TextScaleResponsive)
         let registeredInThemeRegistry = GotooThemeRegistry.shared.activeTargets.contains { $0 === errorSheet }
         #expect(registeredInThemeRegistry)
 

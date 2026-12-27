@@ -1466,7 +1466,7 @@ struct SyncedBrowsingAndFolderSyncTests {
         let deleteIdx = try #require(initialLoop.firstIndex(where: { $0 === controller.deleteSwitchForTesting }))
         let rescanIdx = try #require(initialLoop.firstIndex(where: { $0 === controller.rescanButtonForTesting }))
         let compareIdx = try #require(initialLoop.firstIndex(where: { $0 === controller.compareContentSwitchForTesting }))
-        let excludeIdx = try #require(initialLoop.firstIndex(where: { $0 === controller.excludeFieldForTesting }))
+        let excludeIdx = try #require(initialLoop.firstIndex(where: { $0 === controller.excludeFieldForTesting.textField }))
         #expect(deleteIdx < rescanIdx)
         #expect(rescanIdx < compareIdx)
         #expect(compareIdx < excludeIdx)

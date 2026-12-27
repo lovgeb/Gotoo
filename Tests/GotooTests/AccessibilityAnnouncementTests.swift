@@ -1061,25 +1061,37 @@ struct AccessibilityAnnouncementTests {
         h.scheduler.advance(by: 0.50)
         #expect(h.poster.posted.isEmpty)
 
-        // Opening the sheet posts a .high priority summary immediately on .ghostDiff
+        // Opening the sheet posts a .high priority summary immediately on .aiExecutionError
         sheet.showWindow(nil)
         #expect(h.poster.posted.count == 1)
         #expect(h.poster.posted[0].priority == .high)
         #expect(h.poster.posted[0].message.contains("3"))
         #expect(h.poster.posted[0].message.contains("1"))
 
-        // copyErrors posts a .medium priority copy confirmation on .ghostDiff
+        // copyErrors posts a .medium priority copy confirmation on .aiExecutionError
         sheet.copyErrors()
         h.scheduler.advance(by: 0.25)
         #expect(h.poster.posted.count == 2)
         #expect(h.poster.posted[1].priority == .medium)
         #expect(h.poster.posted[1].message == GotooL10n.text("prefs.status.copiedError", defaultValue: "Copied error message"))
 
-        // Dismissing cancels pending .ghostDiff announcements
+        // Dismissing cancels pending .aiExecutionError announcements without affecting .ghostDiff
         h.clock.advance(by: 3.0)
+        h.service.announce("ghost diff pending", priority: .medium, channel: .ghostDiff, element: nil)
         sheet.copyErrors()
         sheet.dismissSheet()
         h.scheduler.advance(by: 0.50)
-        #expect(h.poster.posted.count == 2)
+        #expect(h.poster.posted.count == 3)
+        #expect(h.poster.posted[2].message == "ghost diff pending")
+
+        // Closing an open window directly also cancels pending .aiExecutionError announcements
+        h.clock.advance(by: 3.0)
+        sheet.showWindow(nil)
+        h.clock.advance(by: 3.0)
+        let countBeforeCloseTest = h.poster.posted.count
+        sheet.copyErrors()
+        sheet.window?.close()
+        h.scheduler.advance(by: 0.50)
+        #expect(h.poster.posted.count == countBeforeCloseTest)
     }
 }
