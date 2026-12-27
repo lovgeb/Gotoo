@@ -132,27 +132,67 @@ public actor DirectorySizeCache: BoundedScanCaching {
     /// 异步获取或计算目录体积；遵循并发上限、修改时间失效、LRU 缓存与调用方 `Task` 协作取消。
     public func size(for url: URL, allowPackageRoot: Bool = false) async -> DirectorySizeResult? {
         guard !Task.isCancelled else { return nil }
-        guard Self.isEligibleDirectory(at: url, allowPackageRoot: allowPackageRoot) else { return nil }
+        let initialProbe: (isEligible: Bool, modificationDate: Date?) = await BlockingIOExecutor.run(qos: .utility) {
+            guard Self.isEligibleDirectory(at: url, allowPackageRoot: allowPackageRoot) else {
+                return (false, nil)
+            }
+            return (true, Self.currentModificationDate(for: url))
+        }
+        guard !Task.isCancelled, initialProbe.isEligible else { return nil }
 
         let key = Self.cacheKey(for: url)
+        let modDateBefore = initialProbe.modificationDate
+        if let hit = cachedValue(forKey: key, isValid: { $0.modificationDate == modDateBefore }) {
+            return hit
+        }
+
+        let acquired = await acquireSlot()
+        guard acquired else { return nil }
+        defer { releaseSlot() }
+
+        guard !Task.isCancelled else { return nil }
+
+        let modDateAtStart = await BlockingIOExecutor.run(qos: .utility) {
+            Self.currentModificationDate(for: url)
+        }
+        guard !Task.isCancelled else { return nil }
+
+        if let hit = cachedValue(forKey: key, isValid: { $0.modificationDate == modDateAtStart }) {
+            return hit
+        }
+
+        let cancelFlag = ScanCancellationFlag()
         let calc = self.calculator
-        return await runBoundedScan(
-            forKey: key,
-            isValid: { $0.modificationDate == Self.currentModificationDate(for: url) },
-            scan: { isCancelled in
-                let modDateAtStart = Self.currentModificationDate(for: url)
-                let stats = calc(url, isCancelled)
-                return (bytes: stats.bytes, itemCount: stats.itemCount, modDateAtStart: modDateAtStart)
-            },
-            finalize: { result in
-                let modDateAfter = Self.currentModificationDate(for: url) ?? result.modDateAtStart
-                return DirectorySizeResult(
-                    bytes: result.bytes,
-                    itemCount: result.itemCount,
-                    modificationDate: modDateAfter
-                )
+        let scanOutcome: (bytes: Int64, itemCount: Int, modDateAfter: Date?) = await withTaskCancellationHandler {
+            guard !Task.isCancelled && !cancelFlag.isCancelled else {
+                return (0, 0, nil)
             }
+            return await BlockingIOExecutor.run(qos: .utility) {
+                guard !cancelFlag.isCancelled else {
+                    return (0, 0, nil)
+                }
+                let stats = calc(url) { cancelFlag.isCancelled }
+                guard !cancelFlag.isCancelled else {
+                    return (stats.bytes, stats.itemCount, nil)
+                }
+                let modDateAfter = Self.currentModificationDate(for: url)
+                return (stats.bytes, stats.itemCount, modDateAfter)
+            }
+        } onCancel: {
+            cancelFlag.cancel()
+        }
+
+        guard !Task.isCancelled && !cancelFlag.isCancelled else {
+            return nil
+        }
+
+        let result = DirectorySizeResult(
+            bytes: scanOutcome.bytes,
+            itemCount: scanOutcome.itemCount,
+            modificationDate: scanOutcome.modDateAfter ?? modDateAtStart
         )
+        store(result, forKey: key)
+        return result
     }
 
     public func invalidate(url: URL) {

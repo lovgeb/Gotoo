@@ -549,6 +549,142 @@ struct AsyncDirectoryLoadingTests {
         )
     }
 
+    @Test("Pre-cancelled and mid-flight cancelled async directory loaders return empty success and preserve sibling error classification")
+    func blockingIOAsyncDirectoryLoadCancellationAndErrors() async throws {
+        let root = try makeTempDir()
+        defer { try? FileManager.default.removeItem(at: root) }
+
+        let restricted = root.appendingPathComponent("Restricted", isDirectory: true)
+        try FileManager.default.createDirectory(at: restricted, withIntermediateDirectories: true)
+        try FileManager.default.setAttributes([.posixPermissions: 0o000], ofItemAtPath: restricted.path)
+        defer {
+            try? FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: restricted.path)
+        }
+
+        let missing = root.appendingPathComponent("MissingFolder", isDirectory: true)
+        let regularFile = root.appendingPathComponent("file.txt")
+        try Data("hello".utf8).write(to: regularFile)
+
+        // Error classification for loadSiblingDirectoriesResultAsync
+        #expect(await FileService.loadSiblingDirectoriesResultAsync(in: missing) == .failure(.notFound(path: missing.path)))
+        #expect(await FileService.loadSiblingDirectoriesResultAsync(in: regularFile) == .failure(.notADirectory(path: regularFile.path)))
+
+        // Pre-cancelled tasks return empty success even on restricted/missing paths
+        let preCancelledMetadataTask = Task {
+            await FileService.loadEntriesWithMetadataResultAsync(at: restricted)
+        }
+        preCancelledMetadataTask.cancel()
+        let preCancelledMetadata = await preCancelledMetadataTask.value
+        if case .success(let payload) = preCancelledMetadata {
+            #expect(payload.entries.isEmpty)
+            #expect(payload.hiddenItemCount == 0)
+        } else {
+            Issue.record("Pre-cancelled loadEntriesWithMetadataResultAsync must return empty success, got \(preCancelledMetadata)")
+        }
+
+        let preCancelledSiblingTask = Task {
+            await FileService.loadSiblingDirectoriesResultAsync(in: restricted)
+        }
+        preCancelledSiblingTask.cancel()
+        let preCancelledSibling = await preCancelledSiblingTask.value
+        #expect(preCancelledSibling == .success([]))
+
+        let preCancelledMissingSiblingTask = Task {
+            await FileService.loadSiblingDirectoriesResultAsync(in: missing)
+        }
+        preCancelledMissingSiblingTask.cancel()
+        #expect(await preCancelledMissingSiblingTask.value == .success([]))
+
+        // Mid-flight cancellation on a large directory never misreports a DirectoryLoadError
+        let largeDir = root.appendingPathComponent("LargeCancelDir", isDirectory: true)
+        try FileManager.default.createDirectory(at: largeDir, withIntermediateDirectories: true)
+        let fm = FileManager.default
+        for i in 0..<500 {
+            let path = largeDir.appendingPathComponent(String(format: "file_%04d.txt", i)).path
+            fm.createFile(atPath: path, contents: nil)
+        }
+        for i in 0..<60 {
+            let sub = largeDir.appendingPathComponent(String(format: "Sub_%02d", i), isDirectory: true)
+            try fm.createDirectory(at: sub, withIntermediateDirectories: true)
+        }
+
+        let midEntriesTask = Task {
+            await FileService.loadEntriesResultAsync(at: largeDir)
+        }
+        let midSiblingsTask = Task {
+            await FileService.loadSiblingDirectoriesResultAsync(in: largeDir, limit: 60)
+        }
+        try await Task.sleep(for: .milliseconds(1))
+        midEntriesTask.cancel()
+        midSiblingsTask.cancel()
+
+        if case .failure(let error) = await midEntriesTask.value {
+            Issue.record("Mid-flight cancelled loadEntriesResultAsync must not return failure: \(error)")
+        }
+        if case .failure(let error) = await midSiblingsTask.value {
+            Issue.record("Mid-flight cancelled loadSiblingDirectoriesResultAsync must not return failure: \(error)")
+        }
+    }
+
+    @Test("Overlapping FileService async directory loads keep cooperative-pool scheduling responsive")
+    func concurrentAsyncDirectoryLoadsKeepCooperativePoolResponsive() async throws {
+        let root = try makeTempDir()
+        defer { try? FileManager.default.removeItem(at: root) }
+
+        let dir = root.appendingPathComponent("ConcurrentLoadDir", isDirectory: true)
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        let fm = FileManager.default
+        for i in 0..<300 {
+            let path = dir.appendingPathComponent(String(format: "item_%03d.txt", i)).path
+            fm.createFile(atPath: path, contents: nil)
+        }
+        for i in 0..<25 {
+            let sub = dir.appendingPathComponent(String(format: "Folder_%02d", i), isDirectory: true)
+            try fm.createDirectory(at: sub, withIntermediateDirectories: true)
+        }
+
+        let poolWidth = max(4, ProcessInfo.processInfo.activeProcessorCount)
+        let concurrentLoads = poolWidth * 2
+        let succeededCount = AtomicIntBox()
+
+        let peakMs: Double = await withTaskGroup(of: Void.self) { group in
+            for idx in 0..<concurrentLoads {
+                group.addTask {
+                    if idx.isMultiple(of: 2) {
+                        if case .success(let entries) = await FileService.loadEntriesResultAsync(at: dir), entries.count == 325 {
+                            succeededCount.increment()
+                        }
+                    } else {
+                        if case .success(let siblings) = await FileService.loadSiblingDirectoriesResultAsync(in: dir, limit: 30), siblings.count == 25 {
+                            succeededCount.increment()
+                        }
+                    }
+                }
+            }
+
+            var maxProbeMs = 0.0
+            for _ in 0..<10 {
+                let probeStart = ContinuousClock.now
+                await Task(priority: .userInitiated) {
+                    _ = 1 + 1
+                }.value
+                let duration = ContinuousClock.now - probeStart
+                let ms = Double(duration.components.seconds) * 1000.0 + Double(duration.components.attoseconds) / 1e15
+                maxProbeMs = max(maxProbeMs, ms)
+                try? await Task.sleep(for: .milliseconds(5))
+            }
+
+            await group.waitForAll()
+            return maxProbeMs
+        }
+
+        #expect(succeededCount.get() == concurrentLoads)
+        #expect(
+            peakMs < 100.0,
+            "Expected cooperative-pool scheduling latency < 100 ms during concurrent directory loads, measured \(peakMs) ms"
+        )
+    }
+
     @MainActor
     @Test("PaneLoadStateOverlayView covers all five view modes on chmod 000, supports Retry, Privacy Settings, and Go Up")
     func fileBrowserRecoveryOverlayAcrossAllViewModes() async throws {
