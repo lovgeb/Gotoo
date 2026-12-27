@@ -368,6 +368,9 @@ public final class FileBrowserView: NSView, NSTextFieldDelegate {
         projectHubView.onToggleStar = { [weak self] itemID, hubID in self?.onToggleHubItemStar?(hubID, itemID) }
         projectHubView.onPasteLinkRequested = { [weak self] hubID in self?.onPasteLinkToHub?(hubID) }
         projectHubView.onFocused = { [weak self] in self?.onFocused?() }
+        projectHubView.onKeyViewLoopNeedsRebuild = { [weak self] in
+            self?.notifyKeyViewLoopNeedsRebuild()
+        }
 
         homeStartView.onNavigateURL = { [weak self] url in self?.onHomeNavigateURL?(url) }
         homeStartView.onOpenEntry = { [weak self] entry in self?.onOpen?(entry) }
@@ -376,6 +379,9 @@ public final class FileBrowserView: NSView, NSTextFieldDelegate {
         homeStartView.onTrashEntry = { [weak self] entry in self?.onHomeTrashEntry?(entry) }
         homeStartView.onPerformSearch = { [weak self] query in self?.onHomePerformSearch?(query) }
         homeStartView.onFocused = { [weak self] in self?.onFocused?() }
+        homeStartView.onKeyViewLoopNeedsRebuild = { [weak self] in
+            self?.notifyKeyViewLoopNeedsRebuild()
+        }
 
         let handleEmptyStateAction: (PaneEmptyAction) -> Void = { [weak self] action in
             guard let self else { return }
