@@ -120,6 +120,7 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
     private var archiveInspectorWindow: ArchiveInspectorWindowController?
     private var markdownEditorWindow: MarkdownEditorWindowController?
     private var markdownPeekPanel: MarkdownPeekPanelController?
+    private lazy var inWindowPeekController: InWindowPeekOverlayController = makeInWindowPeekController()
     private var compressWindow: CompressOptionsWindowController?
     private var serverWindow: ConnectServerWindowController?
     private var sshQuickConnectWindow: SSHQuickConnectWindowController?
@@ -1050,6 +1051,7 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
         mainSplitView.frame = root.bounds
         mainSplitView.layoutSubtreeIfNeeded()
         layoutRightColumn()
+        inWindowPeekController.syncFrame(to: root.bounds)
     }
 
     private func maxBottomAIPanelHeight() -> CGFloat {
@@ -3074,6 +3076,7 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
         workspaceGrid.applyTheme(isMultiPane: isMulti)
         palette.applyTheme()
         goToFolderPanel.applyTheme()
+        inWindowPeekController.applyTheme()
         mainSplitView.needsDisplay = true
         contentSplitView.needsDisplay = true
         executionErrorSheet?.applyTheme()
@@ -7586,8 +7589,76 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
         workspaceGrid.activePaneView(for: state.activeTab)?.browserView.selectSameType()
     }
 
+    public var isInWindowPeekVisible: Bool {
+        inWindowPeekController.isVisible
+    }
+
+    internal var inWindowPeekOverlayControllerForTesting: InWindowPeekOverlayController {
+        inWindowPeekController
+    }
+
+    internal var inWindowPeekOverlayViewForTesting: InWindowPeekOverlayView? {
+        inWindowPeekController.overlayView
+    }
+
+    private func makeInWindowPeekController() -> InWindowPeekOverlayController {
+        let controller = InWindowPeekOverlayController()
+        controller.onSelectionStepped = { [weak self] entry in
+            guard let self, let paneID = self.state.activePane?.id else { return }
+            self.state.updatePane(id: paneID) { pane in
+                pane.selection = [entry.url]
+                pane.resolvedSelectedEntries = [entry]
+            }
+            self.workspaceGrid.activePaneView(for: self.state.activeTab)?.browserView.selectURLs([entry.url])
+            self.handleSelectionChanged(paneID: paneID, entries: [entry])
+        }
+        controller.onOpen = { [weak self] entry in
+            guard let self else { return }
+            self.inWindowPeekController.dismiss()
+            if entry.cloudSyncState == .cloudOnly && !entry.isRemote && entry.url.isFileURL {
+                try? FileManager.default.startDownloadingUbiquitousItem(at: entry.url)
+            }
+            self.openSelectedEntries(entries: [entry])
+        }
+        controller.onOpenWithApplication = { [weak self] entry, appURL in
+            guard let self, let paneID = self.state.activePane?.id else { return }
+            self.inWindowPeekController.dismiss()
+            self.openEntries([entry], inPane: paneID, withApplicationAt: appURL)
+        }
+        controller.onOpenInMarkdownEditor = { [weak self] url in
+            self?.showMarkdownEditor(for: url)
+        }
+        controller.onShare = { [weak self] entry, anchorView in
+            self?.shareEntries([entry], from: anchorView)
+        }
+        controller.onAddToProjectHub = { [weak self] entry, hubID in
+            self?.pinURLsToProjectHub([entry.url], hubID: hubID)
+        }
+        controller.onCreateProjectHub = { [weak self] in
+            self?.promptCreateProjectHub()
+        }
+        controller.onRevealInFinder = { entry in
+            guard !entry.isRemote && entry.url.isFileURL && !ArchiveLocationURL.isArchiveURL(entry.url) else { return }
+            DefaultFileManagerService.shared.revealInFinder([entry.url])
+        }
+        controller.onRequestSystemQuickLook = { [weak self] in
+            self?.toggleSystemQuickLookPanel()
+        }
+        controller.onDismissed = { [weak self] in
+            guard let self else { return }
+            if let browserView = self.workspaceGrid.activePaneView(for: self.state.activeTab)?.browserView {
+                self.window?.makeFirstResponder(browserView)
+            }
+        }
+        return controller
+    }
+
     public func toggleQuickLookPanel() {
         quickLookOverrideURLs = nil
+        if inWindowPeekController.isVisible {
+            inWindowPeekController.dismiss()
+            return
+        }
         if let peek = markdownPeekPanel, peek.window?.isVisible == true {
             peek.close()
             markdownPeekPanel = nil
@@ -7602,15 +7673,31 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
             panel.orderOut(nil)
             return
         }
-        if activeSelection.count == 1,
-            let entry = activeSelection.first,
-            !entry.isDirectory,
-            !entry.isRemote,
-            entry.url.isFileURL,
-            !ArchiveLocationURL.isArchiveURL(entry.url),
-            MarkdownDocumentService.isMarkdownFile(for: entry.url)
+        guard !activeSelection.isEmpty, let hostView = window?.contentView else { return }
+        inWindowPeekController.disableLiveQuickLookView = previewPanel.disableLiveQuickLookView
+        inWindowPeekController.present(
+            in: hostView,
+            selection: activeSelection,
+            folderEntries: state.activePane?.entries ?? activeSelection
+        )
+    }
+
+    public func toggleSystemQuickLookPanel() {
+        quickLookOverrideURLs = nil
+        if inWindowPeekController.isVisible {
+            inWindowPeekController.dismiss()
+        }
+        if let peek = markdownPeekPanel, peek.window?.isVisible == true {
+            peek.close()
+            markdownPeekPanel = nil
+        }
+        if QLPreviewPanel.sharedPreviewPanelExists(),
+            let panel = QLPreviewPanel.shared(),
+            panel.isVisible
         {
-            showMarkdownPeek(for: entry.url)
+            cancelRemoteQuickLookDownload()
+            archiveQuickLookTask?.cancel()
+            panel.orderOut(nil)
             return
         }
         let hasArchiveFiles = activeSelection.contains { !$0.isDirectory && ArchiveLocationURL.isArchiveURL($0.url) }

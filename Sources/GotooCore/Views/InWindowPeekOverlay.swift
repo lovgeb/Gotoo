@@ -1,0 +1,1454 @@
+import AppKit
+import Foundation
+import UniformTypeIdentifiers
+
+/// Resolved content presentation mode for an item inside `InWindowPeekOverlayView`.
+public enum InWindowPeekContentKind: Equatable, Sendable {
+    case activeDownload
+    case cloudOnly
+    case unmaterializedRemote
+    case unmaterializedArchive
+    case folder
+    case markdown(URL)
+    case quickLook(URL)
+
+    public var isNonDownloadingPlaceholder: Bool {
+        switch self {
+        case .activeDownload, .cloudOnly, .unmaterializedRemote, .unmaterializedArchive:
+            return true
+        case .folder, .markdown, .quickLook:
+            return false
+        }
+    }
+}
+
+/// Pure policy and formatting helpers for the in-window Peek overlay.
+public enum InWindowPeekPolicy {
+    /// Card width threshold below which top action bar buttons collapse to icon-only controls.
+    public static let narrowActionBarThreshold: CGFloat = 700
+
+    /// Determines whether an entry represents an active download, cloud-only stub,
+    /// unmaterialized remote/archive item, folder, Markdown file, or general local file
+    /// without triggering any network or disk download.
+    public static func resolveContentKind(
+        for entry: FileEntry,
+        ubiquitousStateProvider: (URL) -> CloudSyncState? = { FileService.ubiquitousSyncState(for: $0) },
+        materializedLocalURLProvider: (FileEntry) -> URL? = { resolvedMaterializedURLWithoutDownloading(for: $0) }
+    ) -> InWindowPeekContentKind {
+        let ext = (entry.fileExtension.isEmpty ? entry.url.pathExtension : entry.fileExtension).lowercased()
+        if !ext.isEmpty && AutoStashService.transientExtensions.contains(ext) {
+            return .activeDownload
+        }
+
+        if let state = entry.cloudSyncState {
+            switch state {
+            case .downloading:
+                return .activeDownload
+            case .cloudOnly:
+                return .cloudOnly
+            case .local, .materialized, .uploading, .conflict, .error:
+                break
+            }
+        }
+
+        if !entry.isRemote && entry.url.isFileURL && !ArchiveLocationURL.isArchiveURL(entry.url) {
+            if let probed = ubiquitousStateProvider(entry.url) {
+                switch probed {
+                case .downloading:
+                    return .activeDownload
+                case .cloudOnly:
+                    return .cloudOnly
+                case .local, .materialized, .uploading, .conflict, .error:
+                    break
+                }
+            }
+        }
+
+        if let parsedArchive = ArchiveLocationURL.parse(entry.url) {
+            if entry.isDirectory {
+                return .unmaterializedArchive
+            }
+            if let cached = ArchivePreviewCache.shared.cachedFileURL(
+                entryPath: parsedArchive.internalPath,
+                in: parsedArchive.archiveURL
+            ) {
+                if MarkdownDocumentService.isMarkdownFile(for: cached) {
+                    return .markdown(cached)
+                }
+                return .quickLook(cached)
+            }
+            return .unmaterializedArchive
+        }
+
+        if entry.isRemote {
+            if let materialized = materializedLocalURLProvider(entry) {
+                if MarkdownDocumentService.isMarkdownFile(for: materialized) {
+                    return .markdown(materialized)
+                }
+                return .quickLook(materialized)
+            }
+            return .unmaterializedRemote
+        }
+
+        if entry.isEffectiveFolder {
+            return .folder
+        }
+
+        if let resolved = materializedLocalURLProvider(entry) {
+            if MarkdownDocumentService.isMarkdownFile(for: resolved) {
+                return .markdown(resolved)
+            }
+            return .quickLook(resolved)
+        }
+
+        return .cloudOnly
+    }
+
+    /// Resolves a local file URL only if already materialized on disk (never triggers downloads).
+    public static func resolvedMaterializedURLWithoutDownloading(for entry: FileEntry) -> URL? {
+        if entry.cloudSyncState == .cloudOnly {
+            return nil
+        }
+        if entry.isRemote {
+            if let parsed = CloudLocationURL.parse(entry.url) {
+                return MainActor.assumeIsolated {
+                    guard let acc = AppState.shared.cloudAccount(id: parsed.accountID),
+                        AppState.shared.cloudDriveService.isMaterialized(account: acc, entry: entry)
+                    else { return nil }
+                    return AppState.shared.cloudDriveService.cachedFileURL(account: acc, entry: entry)
+                }
+            }
+            return nil
+        }
+        return entry.url.isFileURL ? entry.url : nil
+    }
+
+    /// Computes the ordered stepping list and starting index for Peek navigation.
+    /// Multi-selection steps across selected items; single selection steps across all items in the active folder.
+    public static func steppingList(
+        selection: [FileEntry],
+        folderEntries: [FileEntry]
+    ) -> (entries: [FileEntry], initialIndex: Int) {
+        guard !selection.isEmpty else { return ([], 0) }
+        if selection.count > 1 {
+            return (selection, 0)
+        }
+        let target = selection[0]
+        if let idx = folderEntries.firstIndex(where: { $0.id == target.id || $0.url == target.url }) {
+            return (folderEntries, idx)
+        }
+        return ([target], 0)
+    }
+
+    /// Returns whether the top action bar should collapse labeled buttons into icon-only controls.
+    public static func shouldCollapseActionBar(cardWidth: CGFloat) -> Bool {
+        cardWidth < narrowActionBarThreshold
+    }
+
+    /// Formats the bottom counter (`N of M`).
+    public static func formatCounter(index: Int, total: Int) -> String {
+        guard total > 0 else { return "" }
+        let clampedIndex = max(0, min(total - 1, index))
+        let format = GotooL10n.text("peek.counter.format", defaultValue: "%lld of %lld")
+        return String(format: format, Int64(clampedIndex + 1), Int64(total))
+    }
+
+    /// Formats POSIX permissions as symbolic + octal string (e.g. `rwxr-xr-x (755)`).
+    public static func formatPOSIXPermissions(_ mode: Int?) -> String {
+        guard let mode else { return "—" }
+        let masked = mode & 0o777
+        let triplets = [
+            (masked >> 6) & 0o7,
+            (masked >> 3) & 0o7,
+            masked & 0o7,
+        ]
+        let symbolic = triplets.map { bits -> String in
+            let r = (bits & 4) != 0 ? "r" : "-"
+            let w = (bits & 2) != 0 ? "w" : "-"
+            let x = (bits & 1) != 0 ? "x" : "-"
+            return r + w + x
+        }.joined()
+        let octal = String(format: "%03o", masked)
+        return "\(symbolic) (\(octal))"
+    }
+
+    /// Returns a localized availability description for the Info drawer.
+    public static func availabilityLabel(for entry: FileEntry, contentKind: InWindowPeekContentKind) -> String {
+        switch contentKind {
+        case .activeDownload:
+            return GotooL10n.text("peek.availability.downloading", defaultValue: "Downloading")
+        case .cloudOnly:
+            return GotooL10n.text("peek.availability.cloudOnly", defaultValue: "In iCloud only")
+        case .unmaterializedRemote:
+            return GotooL10n.text("peek.availability.remote", defaultValue: "Remote only")
+        case .unmaterializedArchive:
+            return GotooL10n.text("peek.availability.archive", defaultValue: "Inside archive")
+        case .folder, .markdown, .quickLook:
+            if entry.cloudSyncState == .materialized {
+                return GotooL10n.text("peek.availability.downloaded", defaultValue: "Downloaded")
+            }
+            return GotooL10n.text("peek.availability.local", defaultValue: "On this Mac")
+        }
+    }
+}
+
+/// Native in-window Peek overlay view mounted over `MainWindowController`'s window content view.
+@MainActor
+public final class InWindowPeekOverlayView: NSView {
+
+    public var disableLiveQuickLookView: Bool = false {
+        didSet {
+            quickLookSurface.disableLiveQuickLookView = disableLiveQuickLookView
+        }
+    }
+
+    /// Injectable hook for deterministic unit tests without hitting FileProvider/iCloud APIs.
+    internal var ubiquitousStateProviderForTesting: ((URL) -> CloudSyncState?)?
+
+    public var onDismiss: (() -> Void)?
+    public var onStepPrevious: (() -> Void)?
+    public var onStepNext: (() -> Void)?
+    public var onOpen: ((FileEntry) -> Void)?
+    public var onOpenWithApplication: ((FileEntry, URL) -> Void)?
+    public var onOpenInMarkdownEditor: ((URL) -> Void)?
+    public var onShare: ((FileEntry, NSView) -> Void)?
+    public var onAddToProjectHub: ((FileEntry, UUID) -> Void)?
+    public var onCreateProjectHub: (() -> Void)?
+    public var onRevealInFinder: ((FileEntry) -> Void)?
+    public var onRequestSystemQuickLook: (() -> Void)?
+
+    public private(set) var currentEntry: FileEntry?
+    public private(set) var currentContentKind: InWindowPeekContentKind?
+    public private(set) var currentIndex: Int = 0
+    public private(set) var totalCount: Int = 0
+    public private(set) var isInfoDrawerVisible: Bool = false
+    public private(set) var isShowingMarkdownSource: Bool = false
+    public private(set) var isActionBarCompactIconOnly: Bool = false
+
+    private var markdownRawText: String = ""
+    private var markdownIsTruncatedLargeFile: Bool = false
+    private var markdownFileSizeBytes: Int64 = 0
+    nonisolated(unsafe) private var folderCountTask: Task<Void, Never>?
+    private var folderCountToken = UUID()
+    private var activeMenuTargetEntry: FileEntry?
+
+    // MARK: - Subviews
+
+    private let mainCard = GotooCardView(frame: .zero)
+
+    // Top bar
+    private let topBar = NSView(frame: .zero)
+    private let titleLabel = NSTextField.gotooOpticallyCenteredLabel(
+        "",
+        font: DesignTokens.fontTitle(13.0),
+        lineBreakMode: .byTruncatingMiddle
+    )
+    private let markdownSourceBtn = GotooPillButton(
+        title: "</>",
+        symbol: "chevron.left.forwardslash.chevron.right",
+        style: .neutral,
+        tooltip: GotooL10n.text("markdown.peek.tooltip.toggleSource", defaultValue: "Toggle Markdown Source"),
+        isToggleable: true
+    )
+    private let markdownEditBtn = GotooPillButton(
+        title: GotooL10n.text("markdown.inspector.action.edit", defaultValue: "Edit"),
+        symbol: "square.and.pencil",
+        style: .accent,
+        tooltip: GotooL10n.text("markdown.inspector.tooltip.openEditor", defaultValue: "Open in Markdown Editor")
+    )
+    private let openBtn = GotooPillButton(
+        title: GotooL10n.text("peek.action.open", defaultValue: "Open"),
+        symbol: "arrow.up.forward.app",
+        style: .neutral
+    )
+    private let openWithBtn = GotooPillButton(
+        title: GotooL10n.text("peek.action.openWith", defaultValue: "Open With"),
+        symbol: "macwindow.on.rectangle",
+        style: .neutral
+    )
+    private let shareBtn = GotooPillButton(
+        title: GotooL10n.text("peek.action.share", defaultValue: "Share"),
+        symbol: "square.and.arrow.up",
+        style: .neutral
+    )
+    private let addToHubBtn = GotooPillButton(
+        title: GotooL10n.text("peek.action.addToHub", defaultValue: "Add to Project Hub"),
+        symbol: "folder.badge.plus",
+        style: .neutral
+    )
+    private let revealBtn = GotooPillButton(
+        title: GotooL10n.text("peek.action.showInFinder", defaultValue: "Show in Finder"),
+        symbol: "folder",
+        style: .neutral
+    )
+    private let infoBtn = GotooPillButton(
+        title: GotooL10n.text("peek.action.info", defaultValue: "Info"),
+        symbol: "info.circle",
+        style: .neutral,
+        isToggleable: true
+    )
+    private let closeBtn = GotooPillButton(
+        title: "",
+        symbol: "xmark",
+        style: .ghost,
+        compactIconOnly: true
+    )
+    private let topDivider = HairlineView(frame: .zero)
+
+    // Content area
+    private let contentHost = NSView(frame: .zero)
+    private let quickLookSurface = InlineQuickLookSurface(frame: .zero)
+
+    // Markdown preview surface
+    private let markdownScrollView = GotooScrollView(frame: .zero)
+    private let markdownTextView = NSTextView(frame: .zero)
+    private let markdownLinkDelegate = MarkdownPreviewLinkDelegate()
+
+    // Folder summary card
+    private let folderSummaryView = NSView(frame: .zero)
+    private let folderIconView = NSImageView(frame: .zero)
+    private let folderNameLabel = NSTextField.gotooOpticallyCenteredLabel(
+        "",
+        font: DesignTokens.fontTitle(16.0),
+        alignment: .center,
+        lineBreakMode: .byTruncatingMiddle
+    )
+    private let folderCountLabel = NSTextField.gotooOpticallyCenteredLabel(
+        "",
+        font: DesignTokens.fontBody(12.5),
+        alignment: .center,
+        lineBreakMode: .byTruncatingTail
+    )
+    private let folderPathLabel = NSTextField.gotooOpticallyCenteredLabel(
+        "",
+        font: DesignTokens.fontSmall(11.0),
+        alignment: .center,
+        lineBreakMode: .byTruncatingMiddle
+    )
+
+    // Non-downloading placeholder card
+    private let placeholderView = NSView(frame: .zero)
+    private let placeholderSymbolView = GotooCenteredSymbolView(
+        symbol: "icloud.and.arrow.down",
+        pointSize: 34,
+        weight: .regular
+    )
+    private let placeholderTitleLabel = NSTextField.gotooOpticallyCenteredLabel(
+        "",
+        font: DesignTokens.fontTitle(14.0),
+        alignment: .center,
+        lineBreakMode: .byTruncatingTail
+    )
+    private let placeholderSubtitleLabel = NSTextField.gotooOpticallyCenteredLabel(
+        "",
+        font: DesignTokens.fontSmall(11.5),
+        alignment: .center,
+        lineBreakMode: .byTruncatingMiddle
+    )
+    private let placeholderActionBtn = GotooPillButton(
+        title: GotooL10n.text("peek.action.open", defaultValue: "Open"),
+        symbol: "arrow.down.circle",
+        style: .accent
+    )
+
+    // Right-side Info drawer
+    private let infoDivider = HairlineView(frame: .zero)
+    private let infoDrawerScroll = GotooScrollView(frame: .zero)
+    private let infoDrawerDoc = FlippedView(frame: .zero)
+    private let infoHeaderLabel = NSTextField.gotooOpticallyCenteredLabel(
+        GotooL10n.text("peek.info.header", defaultValue: "Information"),
+        font: DesignTokens.fontSection(12.0),
+        lineBreakMode: .byTruncatingTail
+    )
+    private let kindRow = PeekInfoRowView(key: GotooL10n.text("peek.info.kind", defaultValue: "Kind"))
+    private let sizeRow = PeekInfoRowView(key: GotooL10n.text("peek.info.size", defaultValue: "Size"))
+    private let availabilityRow = PeekInfoRowView(key: GotooL10n.text("peek.info.availability", defaultValue: "Availability"))
+    private let modifiedRow = PeekInfoRowView(key: GotooL10n.text("peek.info.modified", defaultValue: "Modified"))
+    private let createdRow = PeekInfoRowView(key: GotooL10n.text("peek.info.created", defaultValue: "Created"))
+    private let pathRow = PeekInfoRowView(key: GotooL10n.text("peek.info.path", defaultValue: "Path"))
+    private let tagsRow = PeekInfoRowView(key: GotooL10n.text("peek.info.tags", defaultValue: "Finder Tags"))
+    private let permissionsRow = PeekInfoRowView(key: GotooL10n.text("peek.info.permissions", defaultValue: "Permissions"))
+
+    // Bottom stepping bar
+    private let bottomDivider = HairlineView(frame: .zero)
+    private let bottomBar = NSView(frame: .zero)
+    private let stepPrevBtn = GotooPillButton(
+        title: "",
+        symbol: "chevron.left",
+        style: .neutral,
+        compactIconOnly: true
+    )
+    private let counterLabel = NSTextField.gotooOpticallyCenteredLabel(
+        "",
+        font: DesignTokens.fontMonoDigits(12.0),
+        alignment: .center,
+        lineBreakMode: .byClipping
+    )
+    private let stepNextBtn = GotooPillButton(
+        title: "",
+        symbol: "chevron.right",
+        style: .neutral,
+        compactIconOnly: true
+    )
+
+    private static let infoDateFormatter: DateFormatter = {
+        let fmt = DateFormatter()
+        fmt.dateStyle = .medium
+        fmt.timeStyle = .short
+        return fmt
+    }()
+
+    // MARK: - Testing Accessors
+
+    internal var inlineQuickLookSurfaceForTesting: InlineQuickLookSurface { quickLookSurface }
+    internal var counterTextForTesting: String { counterLabel.stringValue }
+    internal var placeholderTitleForTesting: String { placeholderTitleLabel.stringValue }
+    internal var folderItemCountTextForTesting: String { folderCountLabel.stringValue }
+    internal var markdownDisplayedStringForTesting: String { markdownTextView.string }
+    internal var topBarActionButtonsForTesting: [GotooPillButton] {
+        [openBtn, openWithBtn, shareBtn, addToHubBtn, revealBtn, infoBtn]
+    }
+    internal var stepPreviousButtonForTesting: GotooPillButton { stepPrevBtn }
+    internal var stepNextButtonForTesting: GotooPillButton { stepNextBtn }
+    internal var counterLabelForTesting: NSTextField { counterLabel }
+    internal var bottomBarViewForTesting: NSView { bottomBar }
+    internal var infoValuesForTesting: [String: String] {
+        [
+            "kind": kindRow.valueText,
+            "size": sizeRow.valueText,
+            "availability": availabilityRow.valueText,
+            "modified": modifiedRow.valueText,
+            "created": createdRow.valueText,
+            "path": pathRow.valueText,
+            "tags": tagsRow.valueText,
+            "permissions": permissionsRow.valueText,
+        ]
+    }
+
+    public override var acceptsFirstResponder: Bool { true }
+
+    public override init(frame frameRect: NSRect) {
+        super.init(frame: frameRect)
+        setup()
+    }
+
+    required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
+
+    deinit {
+        folderCountTask?.cancel()
+    }
+
+    // MARK: - Setup
+
+    private func setup() {
+        wantsLayer = true
+
+        mainCard.cornerRadius = DesignTokens.radiusCard
+        mainCard.showsShadow = true
+        addSubview(mainCard)
+
+        let card = mainCard.contentContainer
+
+        // Top bar
+        configureActionButton(markdownSourceBtn, action: #selector(actToggleMarkdownSource), horizontalPadding: 8)
+        configureActionButton(markdownEditBtn, action: #selector(actEditMarkdown), horizontalPadding: 9)
+        configureActionButton(openBtn, action: #selector(actOpen), horizontalPadding: 8)
+        configureActionButton(openWithBtn, action: #selector(actOpenWith), horizontalPadding: 8)
+        configureActionButton(shareBtn, action: #selector(actShare), horizontalPadding: 8)
+        configureActionButton(addToHubBtn, action: #selector(actAddToHub), horizontalPadding: 8)
+        configureActionButton(revealBtn, action: #selector(actRevealInFinder), horizontalPadding: 8)
+        configureActionButton(infoBtn, action: #selector(actToggleInfoDrawer), horizontalPadding: 8)
+        configureActionButton(closeBtn, action: #selector(actDismiss), horizontalPadding: 6)
+
+        markdownSourceBtn.isHidden = true
+        markdownEditBtn.isHidden = true
+
+        topBar.addSubview(titleLabel)
+        topBar.addSubview(markdownSourceBtn)
+        topBar.addSubview(markdownEditBtn)
+        topBar.addSubview(openBtn)
+        topBar.addSubview(openWithBtn)
+        topBar.addSubview(shareBtn)
+        topBar.addSubview(addToHubBtn)
+        topBar.addSubview(revealBtn)
+        topBar.addSubview(infoBtn)
+        topBar.addSubview(closeBtn)
+
+        // Content host
+        quickLookSurface.onNavigationKeyDown = { [weak self] event in
+            self?.handleKeyEvent(event) ?? false
+        }
+        contentHost.addSubview(quickLookSurface)
+
+        // Markdown view
+        markdownTextView.isEditable = false
+        markdownTextView.isSelectable = true
+        markdownTextView.isRichText = true
+        markdownTextView.drawsBackground = false
+        markdownTextView.isVerticallyResizable = true
+        markdownTextView.isHorizontallyResizable = false
+        markdownTextView.autoresizingMask = [.width]
+        markdownTextView.textContainerInset = NSSize(width: 20, height: 16)
+        markdownTextView.textContainer?.widthTracksTextView = true
+        markdownTextView.delegate = markdownLinkDelegate
+
+        markdownScrollView.documentView = markdownTextView
+        markdownScrollView.hasVerticalScroller = true
+        markdownScrollView.hasHorizontalScroller = false
+        markdownScrollView.drawsBackground = true
+        markdownScrollView.borderType = .noBorder
+        markdownScrollView.isHidden = true
+        contentHost.addSubview(markdownScrollView)
+
+        // Folder summary view
+        folderIconView.imageScaling = .scaleProportionallyUpOrDown
+        folderSummaryView.isHidden = true
+        folderSummaryView.addSubview(folderIconView)
+        folderSummaryView.addSubview(folderNameLabel)
+        folderSummaryView.addSubview(folderCountLabel)
+        folderSummaryView.addSubview(folderPathLabel)
+        contentHost.addSubview(folderSummaryView)
+
+        // Placeholder view
+        configureActionButton(placeholderActionBtn, action: #selector(actOpen), horizontalPadding: 12)
+        placeholderView.isHidden = true
+        placeholderView.addSubview(placeholderSymbolView)
+        placeholderView.addSubview(placeholderTitleLabel)
+        placeholderView.addSubview(placeholderSubtitleLabel)
+        placeholderView.addSubview(placeholderActionBtn)
+        contentHost.addSubview(placeholderView)
+
+        // Info drawer
+        infoDrawerScroll.documentView = infoDrawerDoc
+        infoDrawerScroll.hasVerticalScroller = true
+        infoDrawerScroll.hasHorizontalScroller = false
+        infoDrawerScroll.drawsBackground = false
+        infoDrawerScroll.borderType = .noBorder
+        infoDrawerScroll.isHidden = true
+        infoDivider.isHidden = true
+
+        infoDrawerDoc.addSubview(infoHeaderLabel)
+        for row in allInfoRows {
+            infoDrawerDoc.addSubview(row)
+        }
+
+        // Bottom bar
+        configureActionButton(stepPrevBtn, action: #selector(actStepPrevious), horizontalPadding: 6)
+        configureActionButton(stepNextBtn, action: #selector(actStepNext), horizontalPadding: 6)
+        bottomBar.addSubview(stepPrevBtn)
+        bottomBar.addSubview(counterLabel)
+        bottomBar.addSubview(stepNextBtn)
+
+        card.addSubview(topBar)
+        card.addSubview(topDivider)
+        card.addSubview(contentHost)
+        card.addSubview(infoDivider)
+        card.addSubview(infoDrawerScroll)
+        card.addSubview(bottomDivider)
+        card.addSubview(bottomBar)
+
+        refreshTooltips()
+        applyTheme()
+    }
+
+    private var allInfoRows: [PeekInfoRowView] {
+        [kindRow, sizeRow, availabilityRow, modifiedRow, createdRow, pathRow, tagsRow, permissionsRow]
+    }
+
+    private func configureActionButton(_ button: GotooPillButton, action: Selector, horizontalPadding: CGFloat) {
+        button.horizontalPadding = horizontalPadding
+        button.verticalPadding = 3
+        button.target = self
+        button.action = action
+    }
+
+    // MARK: - Tooltips
+
+    public func refreshTooltips() {
+        openBtn.toolTip = GotooTooltipController.tooltipText(
+            GotooL10n.text("peek.action.open", defaultValue: "Open"),
+            action: .openSelected
+        )
+        openWithBtn.toolTip = GotooL10n.text("peek.action.openWith", defaultValue: "Open With")
+        shareBtn.toolTip = GotooL10n.text("peek.action.share", defaultValue: "Share")
+        addToHubBtn.toolTip = GotooL10n.text("peek.action.addToHub", defaultValue: "Add to Project Hub")
+        revealBtn.toolTip = GotooL10n.text("peek.action.showInFinder", defaultValue: "Show in Finder")
+        infoBtn.toolTip = GotooTooltipController.tooltipText(
+            GotooL10n.text("peek.action.info", defaultValue: "Info"),
+            action: .showInfo
+        )
+        closeBtn.toolTip = "\(GotooL10n.text("peek.action.close", defaultValue: "Close")) (Esc)"
+        stepPrevBtn.toolTip = "\(GotooL10n.text("peek.nav.previous", defaultValue: "Previous Item")) (←)"
+        stepNextBtn.toolTip = "\(GotooL10n.text("peek.nav.next", defaultValue: "Next Item")) (→)"
+    }
+
+    // MARK: - Display & State Updates
+
+    public func display(entry: FileEntry, index: Int, total: Int) {
+        cancelFolderCountTask()
+        currentEntry = entry
+        currentIndex = index
+        totalCount = total
+        isShowingMarkdownSource = false
+        markdownSourceBtn.isToggledOn = false
+
+        titleLabel.stringValue = entry.name
+        counterLabel.stringValue = InWindowPeekPolicy.formatCounter(index: index, total: total)
+        stepPrevBtn.isEnabled = index > 0
+        stepNextBtn.isEnabled = index + 1 < total
+
+        let kind = InWindowPeekPolicy.resolveContentKind(
+            for: entry,
+            ubiquitousStateProvider: ubiquitousStateProviderForTesting ?? { FileService.ubiquitousSyncState(for: $0) }
+        )
+        currentContentKind = kind
+
+        let canReveal = !entry.isRemote && entry.url.isFileURL && !ArchiveLocationURL.isArchiveURL(entry.url)
+        revealBtn.isEnabled = canReveal
+        let canShare = !entry.isRemote && entry.url.isFileURL && !ArchiveLocationURL.isArchiveURL(entry.url) && !kind.isNonDownloadingPlaceholder
+        shareBtn.isEnabled = canShare
+        openWithBtn.isEnabled = !entry.isEffectiveFolder && kind != .activeDownload
+        openBtn.isEnabled = kind != .activeDownload
+
+        hideAllContentSurfaces()
+
+        switch kind {
+        case .activeDownload:
+            markdownSourceBtn.isHidden = true
+            markdownEditBtn.isHidden = true
+            showPlaceholder(
+                symbol: "arrow.down.circle",
+                title: GotooL10n.text("peek.placeholder.downloading.title", defaultValue: "Still downloading"),
+                subtitle: entry.name,
+                actionTitle: nil
+            )
+        case .cloudOnly:
+            markdownSourceBtn.isHidden = true
+            markdownEditBtn.isHidden = true
+            showPlaceholder(
+                symbol: "icloud.and.arrow.down",
+                title: GotooL10n.text("peek.placeholder.cloudOnly.title", defaultValue: "In iCloud only. Open it to download it."),
+                subtitle: entry.name,
+                actionTitle: GotooL10n.text("peek.action.open", defaultValue: "Open")
+            )
+        case .unmaterializedRemote:
+            markdownSourceBtn.isHidden = true
+            markdownEditBtn.isHidden = true
+            showPlaceholder(
+                symbol: "icloud.and.arrow.down",
+                title: GotooL10n.text("peek.placeholder.remote.title", defaultValue: "Stored remotely. Open it to download it."),
+                subtitle: entry.name,
+                actionTitle: GotooL10n.text("peek.action.open", defaultValue: "Open")
+            )
+        case .unmaterializedArchive:
+            markdownSourceBtn.isHidden = true
+            markdownEditBtn.isHidden = true
+            showPlaceholder(
+                symbol: "doc.zipper",
+                title: GotooL10n.text("peek.placeholder.archive.title", defaultValue: "Inside archive. Open it to extract it."),
+                subtitle: entry.name,
+                actionTitle: GotooL10n.text("peek.action.open", defaultValue: "Open")
+            )
+        case .folder:
+            markdownSourceBtn.isHidden = true
+            markdownEditBtn.isHidden = true
+            showFolderSummary(for: entry)
+        case .markdown(let mdURL):
+            markdownSourceBtn.isHidden = false
+            markdownEditBtn.isHidden = false
+            showMarkdownPreview(for: mdURL)
+        case .quickLook:
+            markdownSourceBtn.isHidden = true
+            markdownEditBtn.isHidden = true
+            quickLookSurface.isHidden = false
+            quickLookSurface.display(entry: entry)
+        }
+
+        updateInfoDrawer(for: entry, contentKind: kind, folderItemCount: nil)
+        refreshTooltips()
+        needsLayout = true
+    }
+
+    public func setInfoDrawerVisible(_ visible: Bool) {
+        guard isInfoDrawerVisible != visible else { return }
+        isInfoDrawerVisible = visible
+        infoBtn.isToggledOn = visible
+        infoDivider.isHidden = !visible
+        infoDrawerScroll.isHidden = !visible
+        needsLayout = true
+    }
+
+    public func toggleInfoDrawer() {
+        setInfoDrawerVisible(!isInfoDrawerVisible)
+    }
+
+    public func setShowingMarkdownSource(_ showSource: Bool) {
+        isShowingMarkdownSource = showSource
+        markdownSourceBtn.isToggledOn = showSource
+        renderMarkdownContent()
+    }
+
+    public func toggleMarkdownSource() {
+        setShowingMarkdownSource(!isShowingMarkdownSource)
+    }
+
+    private func hideAllContentSurfaces() {
+        quickLookSurface.clear()
+        quickLookSurface.isHidden = true
+        markdownScrollView.isHidden = true
+        folderSummaryView.isHidden = true
+        placeholderView.isHidden = true
+    }
+
+    private func showPlaceholder(symbol: String, title: String, subtitle: String, actionTitle: String?) {
+        placeholderSymbolView.symbolName = symbol
+        placeholderTitleLabel.stringValue = title
+        placeholderSubtitleLabel.stringValue = subtitle
+        if let actionTitle {
+            placeholderActionBtn.title = actionTitle
+            placeholderActionBtn.isHidden = false
+        } else {
+            placeholderActionBtn.isHidden = true
+        }
+        placeholderView.isHidden = false
+    }
+
+    private func showFolderSummary(for entry: FileEntry) {
+        folderIconView.image = ThumbnailService.shared.immediateIcon(for: entry, size: 128)
+        folderNameLabel.stringValue = entry.name
+        folderPathLabel.stringValue = displayPath(for: entry)
+        folderCountLabel.stringValue = GotooL10n.text("peek.folder.counting", defaultValue: "Counting items…")
+        folderSummaryView.isHidden = false
+
+        let token = UUID()
+        folderCountToken = token
+        let folderURL = entry.url
+        folderCountTask = Task { @MainActor [weak self] in
+            let count = await Task.detached(priority: .userInitiated) { () -> Int? in
+                let contents = try? FileManager.default.contentsOfDirectory(
+                    at: folderURL,
+                    includingPropertiesForKeys: nil,
+                    options: [.skipsHiddenFiles]
+                )
+                return contents?.count
+            }.value
+            guard let self, !Task.isCancelled, self.folderCountToken == token, self.currentEntry?.id == entry.id else {
+                return
+            }
+            if let count {
+                let format =
+                    count == 1
+                    ? GotooL10n.text("peek.folder.itemCount.singular", defaultValue: "%lld item")
+                    : GotooL10n.text("peek.folder.itemCount.plural", defaultValue: "%lld items")
+                let formatted = String(format: format, Int64(count))
+                self.folderCountLabel.stringValue = formatted
+                self.sizeRow.setValue(formatted)
+            } else {
+                self.folderCountLabel.stringValue = GotooL10n.text("peek.folder.itemCount.unavailable", defaultValue: "Items unavailable")
+            }
+        }
+    }
+
+    private func showMarkdownPreview(for url: URL) {
+        do {
+            let loaded = try MarkdownDocumentService.loadDocument(from: url)
+            markdownRawText = loaded.text
+            markdownIsTruncatedLargeFile = loaded.isTruncatedLargeFile
+            markdownFileSizeBytes = loaded.fileSizeBytes
+        } catch {
+            markdownRawText = error.localizedDescription
+            markdownIsTruncatedLargeFile = false
+            markdownFileSizeBytes = 0
+        }
+        markdownScrollView.isHidden = false
+        renderMarkdownContent()
+    }
+
+    private func renderMarkdownContent() {
+        let theme = AppState.shared.resolvedTheme
+        if isShowingMarkdownSource {
+            let style = NSMutableParagraphStyle()
+            style.lineSpacing = 2.5
+            let attrs: [NSAttributedString.Key: Any] = [
+                .font: DesignTokens.fontMonospace(12.0),
+                .foregroundColor: theme.inkPrimary,
+                .paragraphStyle: style,
+            ]
+            markdownTextView.textStorage?.setAttributedString(NSAttributedString(string: markdownRawText, attributes: attrs))
+        } else {
+            let notice =
+                markdownIsTruncatedLargeFile
+                ? MarkdownDocumentService.largeFileNotice(fileSizeBytes: markdownFileSizeBytes)
+                : nil
+            let rendered = MarkdownDocumentService.render(
+                markdownRawText,
+                theme: theme,
+                baseFontSize: 13.0,
+                largeFileNotice: notice
+            )
+            markdownTextView.textStorage?.setAttributedString(rendered.attributedString)
+        }
+    }
+
+    private func updateInfoDrawer(for entry: FileEntry, contentKind: InWindowPeekContentKind, folderItemCount: Int?) {
+        kindRow.setValue(entry.localizedKind)
+        if entry.isEffectiveFolder {
+            if let folderItemCount {
+                let format =
+                    folderItemCount == 1
+                    ? GotooL10n.text("peek.folder.itemCount.singular", defaultValue: "%lld item")
+                    : GotooL10n.text("peek.folder.itemCount.plural", defaultValue: "%lld items")
+                sizeRow.setValue(String(format: format, Int64(folderItemCount)))
+            } else {
+                sizeRow.setValue("—")
+            }
+        } else {
+            sizeRow.setValue(FileSizeFormatter.formatCompact(entry.fileSize))
+        }
+
+        availabilityRow.setValue(InWindowPeekPolicy.availabilityLabel(for: entry, contentKind: contentKind))
+        modifiedRow.setValue(entry.modificationDate.map { Self.infoDateFormatter.string(from: $0) } ?? "—")
+        createdRow.setValue(entry.creationDate.map { Self.infoDateFormatter.string(from: $0) } ?? "—")
+        pathRow.setValue(displayPath(for: entry))
+        tagsRow.setValue(entry.tagNames.isEmpty ? "—" : entry.tagNames.joined(separator: ", "))
+
+        let permissions: Int?
+        if let existing = entry.posixPermissions {
+            permissions = existing
+        } else if !contentKind.isNonDownloadingPlaceholder && !entry.isRemote && entry.url.isFileURL && !ArchiveLocationURL.isArchiveURL(entry.url) {
+            permissions = FileService.readPOSIXPermissions(for: entry.url)
+        } else {
+            permissions = nil
+        }
+        permissionsRow.setValue(InWindowPeekPolicy.formatPOSIXPermissions(permissions))
+    }
+
+    private func displayPath(for entry: FileEntry) -> String {
+        if entry.url.isFileURL {
+            return (entry.url.path as NSString).abbreviatingWithTildeInPath
+        }
+        return entry.url.absoluteString
+    }
+
+    private func cancelFolderCountTask() {
+        folderCountToken = UUID()
+        folderCountTask?.cancel()
+        folderCountTask = nil
+    }
+
+    // MARK: - Layout
+
+    public override func layout() {
+        super.layout()
+        let b = bounds
+        guard b.width > 40, b.height > 40 else { return }
+
+        let insetX: CGFloat = min(36, max(12, round(b.width * 0.04)))
+        let insetY: CGFloat = min(32, max(12, round(b.height * 0.04)))
+        let cardW = max(320, b.width - insetX * 2)
+        let cardH = max(240, b.height - insetY * 2)
+        mainCard.frame = NSRect(
+            x: round((b.width - cardW) / 2),
+            y: round((b.height - cardH) / 2),
+            width: cardW,
+            height: cardH
+        )
+
+        let cardBounds = mainCard.contentContainer.bounds
+        let cw = cardBounds.width
+        let ch = cardBounds.height
+        let topH: CGFloat = 40
+        let bottomH: CGFloat = 36
+        let hairline: CGFloat = DesignTokens.strokeHairline
+
+        topBar.frame = NSRect(x: 0, y: ch - topH, width: cw, height: topH)
+        topDivider.frame = NSRect(x: 0, y: ch - topH - hairline, width: cw, height: hairline)
+        bottomBar.frame = NSRect(x: 0, y: 0, width: cw, height: bottomH)
+        bottomDivider.frame = NSRect(x: 0, y: bottomH, width: cw, height: hairline)
+
+        layoutTopBar(width: cw, height: topH)
+        layoutBottomBar(width: cw, height: bottomH)
+
+        let bodyY = bottomH + hairline
+        let bodyH = max(0, ch - topH - hairline - bottomH - hairline)
+        let drawerW: CGFloat = isInfoDrawerVisible ? min(248, max(180, floor(cw * 0.32))) : 0
+
+        if isInfoDrawerVisible {
+            let contentW = max(0, cw - drawerW - hairline)
+            contentHost.frame = NSRect(x: 0, y: bodyY, width: contentW, height: bodyH)
+            infoDivider.frame = NSRect(x: contentW, y: bodyY, width: hairline, height: bodyH)
+            infoDrawerScroll.frame = NSRect(x: contentW + hairline, y: bodyY, width: drawerW, height: bodyH)
+            layoutInfoDrawer(width: drawerW, minHeight: bodyH)
+        } else {
+            contentHost.frame = NSRect(x: 0, y: bodyY, width: cw, height: bodyH)
+            infoDivider.frame = .zero
+            infoDrawerScroll.frame = .zero
+        }
+
+        layoutContentHost()
+    }
+
+    private func layoutTopBar(width: CGFloat, height: CGFloat) {
+        let shouldCollapse = InWindowPeekPolicy.shouldCollapseActionBar(cardWidth: width)
+        if isActionBarCompactIconOnly != shouldCollapse {
+            isActionBarCompactIconOnly = shouldCollapse
+        }
+
+        let collapsibleButtons = [
+            markdownSourceBtn,
+            markdownEditBtn,
+            openBtn,
+            openWithBtn,
+            shareBtn,
+            addToHubBtn,
+            revealBtn,
+            infoBtn,
+        ]
+        for btn in collapsibleButtons {
+            btn.compactIconOnly = shouldCollapse
+        }
+
+        let btnH: CGFloat = 24
+        let btnY = round((height - btnH) / 2)
+        let gap: CGFloat = 6
+        var cursorX = width - 12
+
+        let trailingButtons: [GotooPillButton] = [
+            closeBtn,
+            infoBtn,
+            revealBtn,
+            addToHubBtn,
+            shareBtn,
+            openWithBtn,
+            openBtn,
+            markdownEditBtn,
+            markdownSourceBtn,
+        ]
+
+        for btn in trailingButtons where !btn.isHidden {
+            let intrinsic = btn.intrinsicContentSize
+            let btnW = max(DesignTokens.minPointerTargetSize, ceil(intrinsic.width))
+            cursorX -= btnW
+            btn.frame = NSRect(x: cursorX, y: btnY, width: btnW, height: btnH)
+            cursorX -= gap
+        }
+
+        let titleX: CGFloat = 14
+        let titleW = max(40, cursorX - titleX - 4)
+        titleLabel.frame = NSRect(x: titleX, y: 0, width: titleW, height: height)
+    }
+
+    private func layoutBottomBar(width: CGFloat, height: CGFloat) {
+        let btnW: CGFloat = 28
+        let btnH: CGFloat = 24
+        let btnY = round((height - btnH) / 2)
+        let counterW: CGFloat = 96
+        let gap: CGFloat = 10
+        let totalW = btnW + gap + counterW + gap + btnW
+        let startX = round((width - totalW) / 2)
+
+        stepPrevBtn.frame = NSRect(x: startX, y: btnY, width: btnW, height: btnH)
+        counterLabel.frame = NSRect(x: startX + btnW + gap, y: 0, width: counterW, height: height)
+        stepNextBtn.frame = NSRect(x: startX + btnW + gap + counterW + gap, y: btnY, width: btnW, height: btnH)
+    }
+
+    private func layoutContentHost() {
+        let b = contentHost.bounds
+        quickLookSurface.frame = b
+        markdownScrollView.frame = b
+        markdownTextView.textContainer?.containerSize = NSSize(
+            width: max(200, b.width - 40),
+            height: CGFloat.greatestFiniteMagnitude
+        )
+
+        folderSummaryView.frame = b
+        let iconSize: CGFloat = 84
+        let folderBlockH: CGFloat = iconSize + 12 + 24 + 6 + 20 + 6 + 18
+        let folderBaseY = round((b.height - folderBlockH) / 2)
+        let textW = max(160, b.width - 48)
+        let textX = round((b.width - textW) / 2)
+        folderPathLabel.frame = NSRect(x: textX, y: folderBaseY, width: textW, height: 18)
+        folderCountLabel.frame = NSRect(x: textX, y: folderBaseY + 24, width: textW, height: 20)
+        folderNameLabel.frame = NSRect(x: textX, y: folderBaseY + 50, width: textW, height: 24)
+        folderIconView.frame = NSRect(
+            x: round((b.width - iconSize) / 2),
+            y: folderBaseY + 86,
+            width: iconSize,
+            height: iconSize
+        )
+
+        placeholderView.frame = b
+        let showAction = !placeholderActionBtn.isHidden
+        let actionH: CGFloat = showAction ? 28 : 0
+        let actionGap: CGFloat = showAction ? 14 : 0
+        let phBlockH: CGFloat = 44 + 12 + 22 + 6 + 18 + actionGap + actionH
+        var phY = round((b.height - phBlockH) / 2)
+        if showAction {
+            let btnW = max(96, ceil(placeholderActionBtn.intrinsicContentSize.width))
+            placeholderActionBtn.frame = NSRect(x: round((b.width - btnW) / 2), y: phY, width: btnW, height: actionH)
+            phY += actionH + actionGap
+        }
+        placeholderSubtitleLabel.frame = NSRect(x: textX, y: phY, width: textW, height: 18)
+        phY += 24
+        placeholderTitleLabel.frame = NSRect(x: textX, y: phY, width: textW, height: 22)
+        phY += 34
+        placeholderSymbolView.frame = NSRect(x: round((b.width - 48) / 2), y: phY, width: 48, height: 44)
+    }
+
+    private func layoutInfoDrawer(width: CGFloat, minHeight: CGFloat) {
+        let padX: CGFloat = 14
+        let contentW = max(120, width - padX * 2)
+        var y: CGFloat = 12
+        infoHeaderLabel.frame = NSRect(x: padX, y: y, width: contentW, height: 20)
+        y += 28
+
+        for row in allInfoRows {
+            let rowH: CGFloat = 38
+            row.frame = NSRect(x: padX, y: y, width: contentW, height: rowH)
+            y += rowH + 6
+        }
+
+        infoDrawerDoc.frame = NSRect(x: 0, y: 0, width: width, height: max(minHeight, y + 12))
+    }
+
+    // MARK: - Theme
+
+    public func applyTheme() {
+        let theme = AppState.shared.resolvedTheme
+        layer?.backgroundColor = NSColor.black.withAlphaComponent(theme.isDark ? 0.56 : 0.36).cgColor
+
+        mainCard.applyTheme()
+        topDivider.lineColor = theme.hairline
+        bottomDivider.lineColor = theme.hairline
+        infoDivider.lineColor = theme.hairline
+
+        titleLabel.textColor = theme.inkPrimary
+        counterLabel.textColor = theme.inkSecondary
+
+        folderNameLabel.textColor = theme.inkPrimary
+        folderCountLabel.textColor = theme.inkSecondary
+        folderPathLabel.textColor = theme.inkTertiary
+
+        placeholderSymbolView.tintColor = theme.inkSecondary
+        placeholderTitleLabel.textColor = theme.inkPrimary
+        placeholderSubtitleLabel.textColor = theme.inkSecondary
+        placeholderActionBtn.applyTheme()
+
+        infoHeaderLabel.textColor = theme.inkSecondary
+        infoDrawerScroll.applyThemeToScrollers()
+        for row in allInfoRows {
+            row.applyTheme()
+        }
+
+        markdownScrollView.backgroundColor = theme.surfaceBackground
+        markdownScrollView.applyThemeToScrollers()
+        markdownTextView.linkTextAttributes = [
+            .foregroundColor: theme.accent,
+            .underlineStyle: NSUnderlineStyle.single.rawValue,
+            .cursor: NSCursor.pointingHand,
+        ]
+        if !markdownScrollView.isHidden {
+            renderMarkdownContent()
+        }
+
+        quickLookSurface.applyTheme()
+
+        for btn in [
+            markdownSourceBtn,
+            markdownEditBtn,
+            openBtn,
+            openWithBtn,
+            shareBtn,
+            addToHubBtn,
+            revealBtn,
+            infoBtn,
+            closeBtn,
+            stepPrevBtn,
+            stepNextBtn,
+        ] {
+            btn.applyTheme()
+        }
+    }
+
+    // MARK: - Mouse & Keyboard Handling
+
+    public override func mouseDown(with event: NSEvent) {
+        let point = convert(event.locationInWindow, from: nil)
+        if !mainCard.frame.contains(point) {
+            onDismiss?()
+            return
+        }
+        super.mouseDown(with: event)
+    }
+
+    public override func keyDown(with event: NSEvent) {
+        if handleKeyEvent(event) {
+            return
+        }
+        super.keyDown(with: event)
+    }
+
+    public override func performKeyEquivalent(with event: NSEvent) -> Bool {
+        if handleKeyEvent(event) {
+            return true
+        }
+        return super.performKeyEquivalent(with: event)
+    }
+
+    public override func cancelOperation(_ sender: Any?) {
+        onDismiss?()
+    }
+
+    @discardableResult
+    internal func handleKeyEvent(_ event: NSEvent) -> Bool {
+        let mods = event.modifierFlags.intersection([.command, .option, .control, .shift])
+        if mods.isEmpty {
+            switch event.keyCode {
+            case 49, 53:  // Space, Esc
+                onDismiss?()
+                return true
+            case 123:  // Left arrow
+                onStepPrevious?()
+                return true
+            case 124:  // Right arrow
+                onStepNext?()
+                return true
+            default:
+                break
+            }
+        }
+        if mods == .command, let ch = event.charactersIgnoringModifiers?.lowercased() {
+            if ch == "y" {
+                onRequestSystemQuickLook?()
+                return true
+            }
+            if ch == "i" {
+                toggleInfoDrawer()
+                return true
+            }
+        }
+        return false
+    }
+
+    // MARK: - Actions
+
+    @objc private func actDismiss() {
+        onDismiss?()
+    }
+
+    @objc private func actStepPrevious() {
+        onStepPrevious?()
+    }
+
+    @objc private func actStepNext() {
+        onStepNext?()
+    }
+
+    @objc private func actToggleInfoDrawer() {
+        toggleInfoDrawer()
+    }
+
+    @objc private func actToggleMarkdownSource() {
+        toggleMarkdownSource()
+    }
+
+    @objc private func actEditMarkdown() {
+        guard case .markdown(let url) = currentContentKind else { return }
+        onDismiss?()
+        onOpenInMarkdownEditor?(url)
+    }
+
+    @objc private func actOpen() {
+        guard let entry = currentEntry else { return }
+        onOpen?(entry)
+    }
+
+    @objc private func actShare() {
+        guard let entry = currentEntry else { return }
+        onShare?(entry, shareBtn)
+    }
+
+    @objc private func actRevealInFinder() {
+        guard let entry = currentEntry else { return }
+        onRevealInFinder?(entry)
+    }
+
+    @objc private func actOpenWith() {
+        guard let entry = currentEntry else { return }
+        activeMenuTargetEntry = entry
+        let menu = NSMenu(title: GotooL10n.text("peek.action.openWith", defaultValue: "Open With"))
+        let apps = applicationsForOpenWith(entry: entry)
+        if apps.isEmpty {
+            let emptyItem = NSMenuItem(
+                title: GotooL10n.text("peek.openWith.noApps", defaultValue: "No Applications Available"),
+                action: nil,
+                keyEquivalent: ""
+            )
+            emptyItem.isEnabled = false
+            menu.addItem(emptyItem)
+        } else {
+            for appURL in apps {
+                let appName = appURL.deletingPathExtension().lastPathComponent
+                let item = NSMenuItem(title: appName, action: #selector(actSelectOpenWithApp(_:)), keyEquivalent: "")
+                item.target = self
+                item.representedObject = appURL
+                let icon = NSWorkspace.shared.icon(forFile: appURL.path)
+                icon.size = NSSize(width: 16, height: 16)
+                item.image = icon
+                menu.addItem(item)
+            }
+        }
+        menu.popUp(positioning: nil, at: NSPoint(x: 0, y: openWithBtn.bounds.minY - 4), in: openWithBtn)
+    }
+
+    @objc private func actSelectOpenWithApp(_ sender: NSMenuItem) {
+        guard let entry = activeMenuTargetEntry ?? currentEntry,
+            let appURL = sender.representedObject as? URL
+        else { return }
+        onOpenWithApplication?(entry, appURL)
+    }
+
+    @objc private func actAddToHub() {
+        guard let entry = currentEntry else { return }
+        activeMenuTargetEntry = entry
+        let hubs = AppState.shared.settings.projectHubs
+        let menu = NSMenu(title: GotooL10n.text("peek.action.addToHub", defaultValue: "Add to Project Hub"))
+        if hubs.isEmpty {
+            let createItem = NSMenuItem(
+                title: GotooL10n.text("peek.hub.createNew", defaultValue: "New Project Hub…"),
+                action: #selector(actCreateNewProjectHub),
+                keyEquivalent: ""
+            )
+            createItem.target = self
+            menu.addItem(createItem)
+        } else {
+            for hub in hubs {
+                let item = NSMenuItem(title: hub.name, action: #selector(actSelectProjectHub(_:)), keyEquivalent: "")
+                item.target = self
+                item.representedObject = hub.id
+                menu.addItem(item)
+            }
+            menu.addItem(.separator())
+            let createItem = NSMenuItem(
+                title: GotooL10n.text("peek.hub.createNew", defaultValue: "New Project Hub…"),
+                action: #selector(actCreateNewProjectHub),
+                keyEquivalent: ""
+            )
+            createItem.target = self
+            menu.addItem(createItem)
+        }
+        menu.popUp(positioning: nil, at: NSPoint(x: 0, y: addToHubBtn.bounds.minY - 4), in: addToHubBtn)
+    }
+
+    @objc private func actSelectProjectHub(_ sender: NSMenuItem) {
+        guard let entry = activeMenuTargetEntry ?? currentEntry,
+            let hubID = sender.representedObject as? UUID
+        else { return }
+        onAddToProjectHub?(entry, hubID)
+    }
+
+    @objc private func actCreateNewProjectHub() {
+        onDismiss?()
+        onCreateProjectHub?()
+    }
+
+    private func applicationsForOpenWith(entry: FileEntry) -> [URL] {
+        let isLocalFile = !entry.isRemote && entry.url.isFileURL && !ArchiveLocationURL.isArchiveURL(entry.url)
+        if isLocalFile {
+            return NSWorkspace.shared.urlsForApplications(toOpen: entry.url)
+        }
+        let rawExt = (entry.fileExtension.isEmpty ? entry.url.pathExtension : entry.fileExtension).lowercased()
+        let contentType: UTType = rawExt.isEmpty ? .plainText : (UTType(filenameExtension: rawExt) ?? .plainText)
+        let resolved = NSWorkspace.shared.urlsForApplications(toOpen: contentType)
+        if !resolved.isEmpty {
+            return resolved
+        }
+        return NSWorkspace.shared.urlsForApplications(toOpen: .plainText)
+    }
+}
+
+@MainActor
+private final class PeekInfoRowView: NSView {
+    private let keyLabel: NSTextField
+    private let valueLabel: NSTextField
+
+    var valueText: String { valueLabel.stringValue }
+
+    init(key: String) {
+        keyLabel = NSTextField.gotooOpticallyCenteredLabel(
+            key,
+            font: DesignTokens.fontSmall(10.5),
+            lineBreakMode: .byTruncatingTail
+        )
+        valueLabel = NSTextField.gotooOpticallyCenteredLabel(
+            "—",
+            font: DesignTokens.fontMonoDigits(11.5),
+            lineBreakMode: .byTruncatingMiddle
+        )
+        valueLabel.isSelectable = true
+        super.init(frame: .zero)
+        addSubview(keyLabel)
+        addSubview(valueLabel)
+        applyTheme()
+    }
+
+    required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
+
+    func setValue(_ text: String) {
+        valueLabel.stringValue = text
+        valueLabel.toolTip = text
+    }
+
+    override func layout() {
+        super.layout()
+        let w = bounds.width
+        keyLabel.frame = NSRect(x: 0, y: 20, width: w, height: 16)
+        valueLabel.frame = NSRect(x: 0, y: 0, width: w, height: 18)
+    }
+
+    func applyTheme() {
+        let theme = AppState.shared.resolvedTheme
+        keyLabel.textColor = theme.inkTertiary
+        valueLabel.textColor = theme.inkPrimary
+    }
+}
+
+/// Lightweight controller managing lifecycle, stepping state, and browser selection sync
+/// for `InWindowPeekOverlayView` inside a `MainWindowController` window.
+@MainActor
+public final class InWindowPeekOverlayController {
+    public private(set) var overlayView: InWindowPeekOverlayView?
+    public private(set) var entries: [FileEntry] = []
+    public private(set) var currentIndex: Int = 0
+
+    public var disableLiveQuickLookView: Bool = false {
+        didSet {
+            overlayView?.disableLiveQuickLookView = disableLiveQuickLookView
+        }
+    }
+
+    public var isVisible: Bool {
+        overlayView?.superview != nil && overlayView?.isHidden == false
+    }
+
+    public var currentEntry: FileEntry? {
+        entries[safe: currentIndex]
+    }
+
+    public var onSelectionStepped: ((FileEntry) -> Void)?
+    public var onOpen: ((FileEntry) -> Void)?
+    public var onOpenWithApplication: ((FileEntry, URL) -> Void)?
+    public var onOpenInMarkdownEditor: ((URL) -> Void)?
+    public var onShare: ((FileEntry, NSView) -> Void)?
+    public var onAddToProjectHub: ((FileEntry, UUID) -> Void)?
+    public var onCreateProjectHub: (() -> Void)?
+    public var onRevealInFinder: ((FileEntry) -> Void)?
+    public var onRequestSystemQuickLook: (() -> Void)?
+    public var onDismissed: (() -> Void)?
+
+    public init() {}
+
+    public func present(
+        in hostView: NSView,
+        selection: [FileEntry],
+        folderEntries: [FileEntry]
+    ) {
+        let resolved = InWindowPeekPolicy.steppingList(selection: selection, folderEntries: folderEntries)
+        guard !resolved.entries.isEmpty else { return }
+
+        entries = resolved.entries
+        currentIndex = resolved.initialIndex
+
+        let view = ensureOverlayView()
+        view.disableLiveQuickLookView = disableLiveQuickLookView
+        view.frame = hostView.bounds
+        view.autoresizingMask = [.width, .height]
+        if view.superview !== hostView {
+            view.removeFromSuperview()
+            hostView.addSubview(view)
+        }
+        view.isHidden = false
+        view.display(entry: entries[currentIndex], index: currentIndex, total: entries.count)
+        view.needsLayout = true
+        view.layoutSubtreeIfNeeded()
+        hostView.window?.makeFirstResponder(view)
+    }
+
+    public func dismiss() {
+        guard let view = overlayView, view.superview != nil else { return }
+        view.inlineQuickLookSurfaceForTesting.clear()
+        view.removeFromSuperview()
+        entries = []
+        currentIndex = 0
+        onDismissed?()
+    }
+
+    @discardableResult
+    public func stepPrevious() -> Bool {
+        guard currentIndex > 0, let entry = entries[safe: currentIndex - 1] else { return false }
+        currentIndex -= 1
+        overlayView?.display(entry: entry, index: currentIndex, total: entries.count)
+        onSelectionStepped?(entry)
+        return true
+    }
+
+    @discardableResult
+    public func stepNext() -> Bool {
+        guard currentIndex + 1 < entries.count, let entry = entries[safe: currentIndex + 1] else { return false }
+        currentIndex += 1
+        overlayView?.display(entry: entry, index: currentIndex, total: entries.count)
+        onSelectionStepped?(entry)
+        return true
+    }
+
+    public func syncFrame(to hostBounds: NSRect) {
+        guard let view = overlayView, view.superview != nil else { return }
+        view.frame = hostBounds
+    }
+
+    public func applyTheme() {
+        overlayView?.applyTheme()
+    }
+
+    private func ensureOverlayView() -> InWindowPeekOverlayView {
+        if let existing = overlayView {
+            return existing
+        }
+        let view = InWindowPeekOverlayView(frame: .zero)
+        view.onDismiss = { [weak self] in
+            self?.dismiss()
+        }
+        view.onStepPrevious = { [weak self] in
+            self?.stepPrevious()
+        }
+        view.onStepNext = { [weak self] in
+            self?.stepNext()
+        }
+        view.onOpen = { [weak self] entry in
+            self?.onOpen?(entry)
+        }
+        view.onOpenWithApplication = { [weak self] entry, appURL in
+            self?.onOpenWithApplication?(entry, appURL)
+        }
+        view.onOpenInMarkdownEditor = { [weak self] url in
+            self?.onOpenInMarkdownEditor?(url)
+        }
+        view.onShare = { [weak self] entry, anchor in
+            self?.onShare?(entry, anchor)
+        }
+        view.onAddToProjectHub = { [weak self] entry, hubID in
+            self?.onAddToProjectHub?(entry, hubID)
+        }
+        view.onCreateProjectHub = { [weak self] in
+            self?.onCreateProjectHub?()
+        }
+        view.onRevealInFinder = { [weak self] entry in
+            self?.onRevealInFinder?(entry)
+        }
+        view.onRequestSystemQuickLook = { [weak self] in
+            self?.onRequestSystemQuickLook?()
+        }
+        overlayView = view
+        return view
+    }
+}

@@ -33,6 +33,7 @@ public enum ShortcutActionID: String, CaseIterable, Codable, Sendable {
     case newFolderWithSelection
     case openSelected
     case quickLook
+    case systemQuickLook
     case showInfo
     case showOriginal
     case emptyTrash
@@ -358,6 +359,12 @@ public enum ShortcutRegistry {
             title: GotooL10n.text("shortcuts.action.quickLook", defaultValue: "Quick Look"),
             category: catFile,
             defaultBinding: KeyBinding(key: " ", modifiers: [])
+        ),
+        ShortcutDescriptor(
+            action: .systemQuickLook,
+            title: GotooL10n.text("shortcuts.action.systemQuickLook", defaultValue: "System Quick Look"),
+            category: catFile,
+            defaultBinding: KeyBinding(key: "y", modifiers: [.command])
         ),
         ShortcutDescriptor(
             action: .showInfo,

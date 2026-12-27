@@ -598,7 +598,7 @@ struct RemoteDragQuickLookSaveBackTests {
             }
         }
 
-        controller.toggleQuickLookPanel()
+        controller.toggleSystemQuickLookPanel()
         let downloadTask = try #require(controller.remoteQuickLookTaskForTesting)
         await downloadTask.value
 
@@ -697,7 +697,7 @@ struct RemoteDragQuickLookSaveBackTests {
             }
         }
 
-        controller.toggleQuickLookPanel()
+        controller.toggleSystemQuickLookPanel()
         let firstBatchTask = try #require(controller.remoteQuickLookTaskForTesting)
 
         for _ in 0..<60 where panelEvents.isEmpty {
@@ -819,7 +819,7 @@ struct RemoteDragQuickLookSaveBackTests {
             return item.isCancelled ? .failure(FileOpError(message: "已取消下载")) : .success(())
         }
 
-        controller.toggleQuickLookPanel()
+        controller.toggleSystemQuickLookPanel()
         let batchTask = try #require(controller.remoteQuickLookTaskForTesting)
 
         for _ in 0..<80 where controller.activeRemoteQuickLookTaskIDsForTesting.count < 3 || probe.startedCount < 3 {
