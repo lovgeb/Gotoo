@@ -126,6 +126,38 @@ public enum MarkdownDocumentService: Sendable {
     /// Suffix reserved for Gotoo's built-in `com.gotoo.calculator` plugin.
     public static let calculatorSheetSuffix: String = ".calc.md"
 
+    /// Safe URL schemes permitted for clickable links in rendered Markdown previews.
+    public static let allowedLinkSchemes: Set<String> = [
+        "http",
+        "https",
+        "mailto",
+    ]
+
+    /// Returns true only when `url` uses an explicitly allowed safe link scheme (`http`, `https`, or `mailto`).
+    public static func isAllowedLinkURL(_ url: URL) -> Bool {
+        guard let scheme = url.scheme?.lowercased() else {
+            return false
+        }
+        return allowedLinkSchemes.contains(scheme)
+    }
+
+    /// Resolves a clicked `NSTextView` link value (`URL` or `String`) when its scheme is in `allowedLinkSchemes`.
+    public static func resolvedAllowedLinkURL(from link: Any) -> URL? {
+        let candidateURL: URL?
+        if let url = link as? URL {
+            candidateURL = url
+        } else if let string = link as? String {
+            let trimmed = string.trimmingCharacters(in: .whitespacesAndNewlines)
+            candidateURL = trimmed.isEmpty ? nil : URL(string: trimmed)
+        } else {
+            candidateURL = nil
+        }
+        guard let candidateURL, isAllowedLinkURL(candidateURL) else {
+            return nil
+        }
+        return candidateURL
+    }
+
     /// Returns true if `url` is a standard Markdown document and not a `.calc.md` calculator sheet.
     public static func isMarkdownFile(for url: URL) -> Bool {
         let nameLower = url.lastPathComponent.lowercased()
@@ -1070,13 +1102,15 @@ public enum MarkdownDocumentService: Sendable {
                     flushPlain()
                     let label = String(chars[(i + 1)..<closeBracket])
                     let destination = String(chars[(closeBracket + 2)..<closeParen]).trimmingCharacters(in: .whitespaces)
-                    var linkAttrs = baseAttrs
-                    linkAttrs[.foregroundColor] = theme.accent
-                    linkAttrs[.underlineStyle] = NSUnderlineStyle.single.rawValue
-                    if let url = URL(string: destination), url.scheme != nil {
+                    if let url = URL(string: destination), isAllowedLinkURL(url) {
+                        var linkAttrs = baseAttrs
+                        linkAttrs[.foregroundColor] = theme.accent
+                        linkAttrs[.underlineStyle] = NSUnderlineStyle.single.rawValue
                         linkAttrs[.link] = url
+                        result.append(NSAttributedString(string: label, attributes: linkAttrs))
+                    } else {
+                        result.append(NSAttributedString(string: label, attributes: baseAttrs))
                     }
-                    result.append(NSAttributedString(string: label, attributes: linkAttrs))
                     i = closeParen + 1
                     continue
                 }
@@ -1216,5 +1250,25 @@ public enum MarkdownDocumentService: Sendable {
             count += 1
         }
         return count
+    }
+}
+
+/// Shared `NSTextViewDelegate` for read-only Markdown preview text views that restricts
+/// link clicks to safe URL schemes (`http`, `https`, `mailto`).
+@MainActor
+public final class MarkdownPreviewLinkDelegate: NSObject, NSTextViewDelegate {
+    private let openURL: @MainActor (URL) -> Bool
+    internal var openURLOverrideForTesting: (@MainActor (URL) -> Bool)?
+
+    public init(openURL: @escaping @MainActor (URL) -> Bool = { NSWorkspace.shared.open($0) }) {
+        self.openURL = openURL
+        super.init()
+    }
+
+    public func textView(_ textView: NSTextView, clickedOnLink link: Any, at charIndex: Int) -> Bool {
+        if let url = MarkdownDocumentService.resolvedAllowedLinkURL(from: link) {
+            _ = (openURLOverrideForTesting ?? openURL)(url)
+        }
+        return true
     }
 }

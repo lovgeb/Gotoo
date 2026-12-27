@@ -114,9 +114,12 @@ public final class MarkdownEditorWindowController:
     private let editorTextView = NSTextView(frame: .zero)
     private let previewScroll = GotooScrollView(frame: .zero)
     private let previewTextView = NSTextView(frame: .zero)
+    private let previewLinkDelegate = MarkdownPreviewLinkDelegate()
 
     public var currentEditorText: String { editorTextView.string }
     public var currentPreviewAttributedString: NSAttributedString { previewTextView.attributedString() }
+    internal var previewTextViewForTesting: NSTextView { previewTextView }
+    internal var previewLinkDelegateForTesting: MarkdownPreviewLinkDelegate { previewLinkDelegate }
     public var isEditorPaneVisible: Bool { !editorScroll.isHidden }
     public var isPreviewPaneVisible: Bool { !previewScroll.isHidden }
     public var isOutlineSidebarVisible: Bool { !outlineContainer.isHidden }
@@ -317,6 +320,7 @@ public final class MarkdownEditorWindowController:
         previewTextView.textContainerInset = NSSize(width: 18, height: 16)
         previewTextView.textContainer?.widthTracksTextView = true
         previewTextView.textContainer?.containerSize = NSSize(width: 400, height: CGFloat.greatestFiniteMagnitude)
+        previewTextView.delegate = previewLinkDelegate
 
         previewScroll.documentView = previewTextView
         previewScroll.hasVerticalScroller = true
