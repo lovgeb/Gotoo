@@ -131,6 +131,22 @@ public enum NetworkService {
         password: String?,
         tailscaleRoute: TailscaleDialRoute? = nil
     ) async -> Result<[FileEntry], FileOpError> {
+        await listWebDAV(
+            config: config,
+            remotePath: remotePath,
+            password: password,
+            tailscaleRoute: tailscaleRoute,
+            sessionPool: .shared
+        )
+    }
+
+    internal static func listWebDAV(
+        config: ServerConnectionConfig,
+        remotePath: String,
+        password: String?,
+        tailscaleRoute: TailscaleDialRoute? = nil,
+        sessionPool: WebDAVSessionPool
+    ) async -> Result<[FileEntry], FileOpError> {
         let propBody = Data(
             """
             <?xml version="1.0" encoding="utf-8" ?>
@@ -161,7 +177,12 @@ public enum NetworkService {
         }
 
         do {
-            let (data, response) = try await performWebDAVDataRequest(request, config: config, tailscaleRoute: tailscaleRoute)
+            let (data, response) = try await performWebDAVDataRequest(
+                request,
+                config: config,
+                tailscaleRoute: tailscaleRoute,
+                sessionPool: sessionPool
+            )
             if let http = response as? HTTPURLResponse {
                 if !(200...299).contains(http.statusCode) {
                     return .failure(FileOpError(message: "WebDAV 响应错误：HTTP \(http.statusCode)"))
@@ -253,6 +274,134 @@ public enum NetworkService {
         task.resume()
         onTaskCreated?(task)
         return resultBox.wait()
+    }
+
+    public static func downloadWebDAVDirectory(
+        config: ServerConnectionConfig,
+        remotePath: String,
+        password: String?,
+        to destinationDir: URL,
+        tailscaleRoute: TailscaleDialRoute? = nil,
+        isCancelled: @Sendable () -> Bool = { false },
+        onProgress: (@Sendable (Double, Int64, Int64) -> Void)? = nil,
+        onTaskCreated: (@Sendable (URLSessionTask) -> Void)? = nil
+    ) async -> OpResult {
+        await downloadWebDAVDirectory(
+            config: config,
+            remotePath: remotePath,
+            password: password,
+            to: destinationDir,
+            tailscaleRoute: tailscaleRoute,
+            sessionPool: .shared,
+            isCancelled: isCancelled,
+            onProgress: onProgress,
+            onTaskCreated: onTaskCreated
+        )
+    }
+
+    internal static func downloadWebDAVDirectory(
+        config: ServerConnectionConfig,
+        remotePath: String,
+        password: String?,
+        to destinationDir: URL,
+        tailscaleRoute: TailscaleDialRoute? = nil,
+        sessionPool: WebDAVSessionPool,
+        isCancelled: @Sendable () -> Bool = { false },
+        onProgress: (@Sendable (Double, Int64, Int64) -> Void)? = nil,
+        onTaskCreated: (@Sendable (URLSessionTask) -> Void)? = nil
+    ) async -> OpResult {
+        do {
+            try FileManager.default.createDirectory(at: destinationDir, withIntermediateDirectories: true)
+        } catch {
+            return .failure(
+                UserFacingErrorMapper.fileOpError(
+                    from: error,
+                    action: GotooL10n.text("transfer.action.createDownloadDir", defaultValue: "Create download folder")
+                )
+            )
+        }
+        var visitedPaths: Set<String> = []
+        func walk(remoteDir: String, relativeSegments: [String]) async -> FileOpError? {
+            if Task.isCancelled || isCancelled() {
+                return FileOpError(
+                    message: GotooL10n.text("paste.error.remoteDirDownloadCancelled", defaultValue: "Remote folder download cancelled")
+                )
+            }
+            let normalized = remoteDir.hasSuffix("/") && remoteDir != "/" ? String(remoteDir.dropLast()) : remoteDir
+            guard visitedPaths.insert(normalized).inserted else { return nil }
+            let listRes = await listWebDAV(
+                config: config,
+                remotePath: normalized,
+                password: password,
+                tailscaleRoute: tailscaleRoute,
+                sessionPool: sessionPool
+            )
+            guard case .success(let items) = listRes else {
+                if case .failure(let err) = listRes { return err }
+                return FileOpError(
+                    message: String(
+                        format: GotooL10n.text("paste.error.remoteDirReadFailed", defaultValue: "Unable to read remote folder: %@"),
+                        normalized
+                    )
+                )
+            }
+            for item in items {
+                if Task.isCancelled || isCancelled() {
+                    return FileOpError(
+                        message: GotooL10n.text("paste.error.remoteDirDownloadCancelled", defaultValue: "Remote folder download cancelled")
+                    )
+                }
+                let nextSegments = relativeSegments + [item.name]
+                guard
+                    let localTarget = CloudDriveService.sanitizedRelativeURL(
+                        under: destinationDir,
+                        relativeSegments: nextSegments
+                    )
+                else {
+                    return FileOpError(
+                        message: String(
+                            format: GotooL10n.text("paste.error.unsafeRemotePath", defaultValue: "Unsafe remote path detected: %@"),
+                            item.name
+                        )
+                    )
+                }
+                let childRemotePath = item.url.path.isEmpty ? "\(normalized)/\(item.name)" : item.url.path
+                if item.isDirectory {
+                    do {
+                        try FileManager.default.createDirectory(at: localTarget, withIntermediateDirectories: true)
+                    } catch {
+                        return UserFacingErrorMapper.fileOpError(
+                            from: error,
+                            action: GotooL10n.text("transfer.action.createLocalDir", defaultValue: "Create local folder")
+                        )
+                    }
+                    if let err = await walk(remoteDir: childRemotePath, relativeSegments: nextSegments) {
+                        return err
+                    }
+                } else {
+                    let res = await Task.detached(priority: .userInitiated) {
+                        downloadWebDAVStreaming(
+                            config: config,
+                            remotePath: childRemotePath,
+                            password: password,
+                            to: localTarget,
+                            tailscaleRoute: tailscaleRoute,
+                            sessionPool: sessionPool,
+                            onProgress: onProgress,
+                            onTaskCreated: onTaskCreated
+                        )
+                    }.value
+                    if case .failure(let err) = res {
+                        return err
+                    }
+                }
+            }
+            return nil
+        }
+        if let err = await walk(remoteDir: remotePath, relativeSegments: []) {
+            return .failure(err)
+        }
+        return .success(())
     }
 
     public static func uploadWebDAV(

@@ -80,13 +80,24 @@ private final class LoopbackWebDAVTestServer: @unchecked Sendable {
     private var listener: NWListener?
     private let responseDelayMs: UInt64
     private let failPathSubstring: String?
+    private let propfindResponses: [String: String]
+    private let filePayloads: [String: Data]
     let concurrencyCounter = LockedCounter()
     let connectionCounter = LockedCounter()
     let uploadedPaths = LockedArray<String>()
+    let propfindPaths = LockedArray<String>()
+    let downloadedPaths = LockedArray<String>()
 
-    init(responseDelayMs: UInt64 = 0, failPathSubstring: String? = nil) {
+    init(
+        responseDelayMs: UInt64 = 0,
+        failPathSubstring: String? = nil,
+        propfindResponses: [String: String] = [:],
+        filePayloads: [String: Data] = [:]
+    ) {
         self.responseDelayMs = responseDelayMs
         self.failPathSubstring = failPathSubstring
+        self.propfindResponses = propfindResponses
+        self.filePayloads = filePayloads
     }
 
     deinit {
@@ -226,17 +237,22 @@ private final class LoopbackWebDAVTestServer: @unchecked Sendable {
                 let raw = "HTTP/1.1 201 Created\r\nContent-Length: 0\r\nConnection: keep-alive\r\n\r\n"
                 responseBytes = Data(raw.utf8)
             } else if method == "PROPFIND" {
-                let xml = """
-                    <?xml version="1.0" encoding="utf-8"?>
-                    <D:multistatus xmlns:D="DAV:">
-                      <D:response>
-                        <D:href>/</D:href>
-                        <D:propstat>
-                          <D:prop><D:resourcetype><D:collection/></D:resourcetype></D:prop>
-                        </D:propstat>
-                      </D:response>
-                    </D:multistatus>
-                    """
+                self.propfindPaths.append(path)
+                let normalizedPath = path.hasSuffix("/") && path != "/" ? String(path.dropLast()) : path
+                let xml =
+                    self.propfindResponses[path]
+                    ?? self.propfindResponses[normalizedPath]
+                        ?? """
+                        <?xml version="1.0" encoding="utf-8"?>
+                        <D:multistatus xmlns:D="DAV:">
+                          <D:response>
+                            <D:href>/</D:href>
+                            <D:propstat>
+                              <D:prop><D:resourcetype><D:collection/></D:resourcetype></D:prop>
+                            </D:propstat>
+                          </D:response>
+                        </D:multistatus>
+                        """
                 let xmlData = Data(xml.utf8)
                 let header =
                     "HTTP/1.1 207 Multi-Status\r\nContent-Type: application/xml; charset=utf-8\r\n"
@@ -245,7 +261,8 @@ private final class LoopbackWebDAVTestServer: @unchecked Sendable {
                 full.append(xmlData)
                 responseBytes = full
             } else {
-                let payload = Data("webdav-download-body".utf8)
+                self.downloadedPaths.append(path)
+                let payload = self.filePayloads[path] ?? Data("webdav-download-body".utf8)
                 let header =
                     "HTTP/1.1 200 OK\r\nContent-Type: application/octet-stream\r\n"
                     + "Content-Length: \(payload.count)\r\nConnection: keep-alive\r\n\r\n"
@@ -740,5 +757,337 @@ struct BatchUploadAndWebDAVPoolTests {
         }
         #expect(elapsed < 2.5)
         #expect(slowServer.uploadedPaths.snapshot().isEmpty)
+    }
+
+    private func makeWebDAVPropfindXML(
+        selfHref: String,
+        entries: [(href: String, displayName: String, isCollection: Bool)]
+    ) -> String {
+        var responses = [
+            """
+              <D:response>
+                <D:href>\(selfHref)</D:href>
+                <D:propstat>
+                  <D:prop><D:resourcetype><D:collection/></D:resourcetype></D:prop>
+                </D:propstat>
+              </D:response>
+            """
+        ]
+        for entry in entries {
+            let resourceType = entry.isCollection ? "<D:collection/>" : ""
+            responses.append(
+                """
+                  <D:response>
+                    <D:href>\(entry.href)</D:href>
+                    <D:propstat>
+                      <D:prop>
+                        <D:displayname>\(entry.displayName)</D:displayname>
+                        <D:resourcetype>\(resourceType)</D:resourcetype>
+                      </D:prop>
+                    </D:propstat>
+                  </D:response>
+                """
+            )
+        }
+        return """
+            <?xml version="1.0" encoding="utf-8"?>
+            <D:multistatus xmlns:D="DAV:">
+            \(responses.joined(separator: "\n"))
+            </D:multistatus>
+            """
+    }
+
+    @Test("downloadWebDAVDirectory recursively downloads nested folders and files")
+    func webDAVDirectoryDownloadTraversesNestedFolders() async throws {
+        let dir = try makeTempDir(prefix: "gotoo-webdav-dir-nested")
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        let server = LoopbackWebDAVTestServer(
+            propfindResponses: [
+                "/docs/": makeWebDAVPropfindXML(
+                    selfHref: "/docs/",
+                    entries: [
+                        (href: "/docs/readme.txt", displayName: "readme.txt", isCollection: false),
+                        (href: "/docs/nested/", displayName: "nested", isCollection: true),
+                    ]
+                ),
+                "/docs/nested/": makeWebDAVPropfindXML(
+                    selfHref: "/docs/nested/",
+                    entries: [
+                        (href: "/docs/nested/notes.md", displayName: "notes.md", isCollection: false),
+                        (href: "/docs/nested/deep/", displayName: "deep", isCollection: true),
+                    ]
+                ),
+                "/docs/nested/deep/": makeWebDAVPropfindXML(
+                    selfHref: "/docs/nested/deep/",
+                    entries: [
+                        (href: "/docs/nested/deep/data.bin", displayName: "data.bin", isCollection: false)
+                    ]
+                ),
+            ],
+            filePayloads: [
+                "/docs/readme.txt": Data("hello-root".utf8),
+                "/docs/nested/notes.md": Data("hello-nested".utf8),
+                "/docs/nested/deep/data.bin": Data("hello-deep".utf8),
+            ]
+        )
+        let port = try await server.start()
+        defer { server.stop() }
+
+        let pool = WebDAVSessionPool(idleTimeout: 60)
+        defer { pool.invalidateAll() }
+
+        let config = ServerConnectionConfig(
+            name: "Nested DAV",
+            kind: .webdav,
+            host: "127.0.0.1",
+            port: Int(port),
+            username: "u",
+            basePath: "/",
+            useTLS: false
+        )
+
+        let destinationDir = dir.appendingPathComponent("downloaded-docs")
+        let createdTasks = LockedCounter()
+        let result = await NetworkService.downloadWebDAVDirectory(
+            config: config,
+            remotePath: "/docs/",
+            password: "secret",
+            to: destinationDir,
+            tailscaleRoute: nil,
+            sessionPool: pool,
+            onTaskCreated: { _ in
+                _ = createdTasks.increment()
+            }
+        )
+
+        guard case .success = result else {
+            Issue.record("Expected recursive WebDAV directory download to succeed")
+            return
+        }
+
+        let rootText = try String(contentsOf: destinationDir.appendingPathComponent("readme.txt"), encoding: .utf8)
+        let nestedText = try String(
+            contentsOf: destinationDir.appendingPathComponent("nested").appendingPathComponent("notes.md"),
+            encoding: .utf8
+        )
+        let deepText = try String(
+            contentsOf:
+                destinationDir
+                .appendingPathComponent("nested")
+                .appendingPathComponent("deep")
+                .appendingPathComponent("data.bin"),
+            encoding: .utf8
+        )
+        #expect(rootText == "hello-root")
+        #expect(nestedText == "hello-nested")
+        #expect(deepText == "hello-deep")
+        #expect(createdTasks.totalValue == 3)
+    }
+
+    @Test("downloadWebDAVDirectory skips already visited remote paths to prevent cycles")
+    func webDAVDirectoryDownloadSkipsVisitedCycles() async throws {
+        let dir = try makeTempDir(prefix: "gotoo-webdav-dir-cycle")
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        let server = LoopbackWebDAVTestServer(
+            propfindResponses: [
+                "/cycle/": makeWebDAVPropfindXML(
+                    selfHref: "/cycle/",
+                    entries: [
+                        (href: "/cycle/root.txt", displayName: "root.txt", isCollection: false),
+                        (href: "/cycle/sub/", displayName: "sub", isCollection: true),
+                    ]
+                ),
+                "/cycle/sub/": makeWebDAVPropfindXML(
+                    selfHref: "/cycle/sub/",
+                    entries: [
+                        (href: "/cycle/", displayName: "back-to-root", isCollection: true),
+                        (href: "/cycle/sub/leaf.txt", displayName: "leaf.txt", isCollection: false),
+                    ]
+                ),
+            ],
+            filePayloads: [
+                "/cycle/root.txt": Data("cycle-root".utf8),
+                "/cycle/sub/leaf.txt": Data("cycle-leaf".utf8),
+            ]
+        )
+        let port = try await server.start()
+        defer { server.stop() }
+
+        let pool = WebDAVSessionPool(idleTimeout: 60)
+        defer { pool.invalidateAll() }
+
+        let config = ServerConnectionConfig(
+            name: "Cycle DAV",
+            kind: .webdav,
+            host: "127.0.0.1",
+            port: Int(port),
+            username: "u",
+            basePath: "/",
+            useTLS: false
+        )
+
+        let destinationDir = dir.appendingPathComponent("downloaded-cycle")
+        let result = await NetworkService.downloadWebDAVDirectory(
+            config: config,
+            remotePath: "/cycle",
+            password: "secret",
+            to: destinationDir,
+            tailscaleRoute: nil,
+            sessionPool: pool
+        )
+
+        guard case .success = result else {
+            Issue.record("Expected cyclic WebDAV directory download to terminate cleanly")
+            return
+        }
+
+        let propfindPaths = server.propfindPaths.snapshot()
+        #expect(propfindPaths.filter { $0 == "/cycle/" }.count == 1)
+        #expect(propfindPaths.filter { $0 == "/cycle/sub/" }.count == 1)
+        #expect(propfindPaths.count == 2)
+
+        let rootText = try String(contentsOf: destinationDir.appendingPathComponent("root.txt"), encoding: .utf8)
+        let leafText = try String(
+            contentsOf: destinationDir.appendingPathComponent("sub").appendingPathComponent("leaf.txt"),
+            encoding: .utf8
+        )
+        #expect(rootText == "cycle-root")
+        #expect(leafText == "cycle-leaf")
+    }
+
+    @Test("downloadWebDAVDirectory rejects unsafe remote path traversal segments")
+    func webDAVDirectoryDownloadRejectsUnsafePaths() async throws {
+        let dir = try makeTempDir(prefix: "gotoo-webdav-dir-unsafe")
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        let server = LoopbackWebDAVTestServer(
+            propfindResponses: [
+                "/unsafe/": makeWebDAVPropfindXML(
+                    selfHref: "/unsafe/",
+                    entries: [
+                        (href: "/unsafe/evil.txt", displayName: "../escape.txt", isCollection: false)
+                    ]
+                )
+            ],
+            filePayloads: [
+                "/unsafe/evil.txt": Data("should-not-write".utf8)
+            ]
+        )
+        let port = try await server.start()
+        defer { server.stop() }
+
+        let pool = WebDAVSessionPool(idleTimeout: 60)
+        defer { pool.invalidateAll() }
+
+        let config = ServerConnectionConfig(
+            name: "Unsafe DAV",
+            kind: .webdav,
+            host: "127.0.0.1",
+            port: Int(port),
+            username: "u",
+            basePath: "/",
+            useTLS: false
+        )
+
+        let destinationDir = dir.appendingPathComponent("safe-root")
+        let result = await NetworkService.downloadWebDAVDirectory(
+            config: config,
+            remotePath: "/unsafe",
+            password: "secret",
+            to: destinationDir,
+            tailscaleRoute: nil,
+            sessionPool: pool
+        )
+
+        guard case .failure(let err) = result else {
+            Issue.record("Expected unsafe remote path to be rejected")
+            return
+        }
+
+        #expect(err.message.contains("../escape.txt"))
+        #expect(server.downloadedPaths.snapshot().isEmpty)
+        #expect(!FileManager.default.fileExists(atPath: dir.appendingPathComponent("escape.txt").path))
+    }
+
+    @Test("downloadWebDAVDirectory honors pre-cancellation and mid-download URLSessionTask cancellation")
+    func webDAVDirectoryDownloadHonorsCancellation() async throws {
+        let dir = try makeTempDir(prefix: "gotoo-webdav-dir-cancel")
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        let server = LoopbackWebDAVTestServer(
+            responseDelayMs: 100,
+            propfindResponses: [
+                "/cancel/": makeWebDAVPropfindXML(
+                    selfHref: "/cancel/",
+                    entries: [
+                        (href: "/cancel/a.txt", displayName: "a.txt", isCollection: false),
+                        (href: "/cancel/b.txt", displayName: "b.txt", isCollection: false),
+                    ]
+                )
+            ],
+            filePayloads: [
+                "/cancel/a.txt": Data("file-a".utf8),
+                "/cancel/b.txt": Data("file-b".utf8),
+            ]
+        )
+        let port = try await server.start()
+        defer { server.stop() }
+
+        let pool = WebDAVSessionPool(idleTimeout: 60)
+        defer { pool.invalidateAll() }
+
+        let config = ServerConnectionConfig(
+            name: "Cancel DAV",
+            kind: .webdav,
+            host: "127.0.0.1",
+            port: Int(port),
+            username: "u",
+            basePath: "/",
+            useTLS: false
+        )
+
+        // 1. Pre-cancelled before any PROPFIND or GET request
+        let preCancelDest = dir.appendingPathComponent("pre-cancel")
+        let preCancelRes = await NetworkService.downloadWebDAVDirectory(
+            config: config,
+            remotePath: "/cancel",
+            password: "secret",
+            to: preCancelDest,
+            tailscaleRoute: nil,
+            sessionPool: pool,
+            isCancelled: { true }
+        )
+        if case .success = preCancelRes {
+            Issue.record("Expected pre-cancelled WebDAV directory download to fail")
+        }
+        #expect(server.propfindPaths.snapshot().isEmpty)
+        #expect(server.downloadedPaths.snapshot().isEmpty)
+
+        // 2. Mid-download cancellation via TaskItem.bindURLSessionTask stops remaining files
+        let midCancelDest = dir.appendingPathComponent("mid-cancel")
+        let taskItem = TaskQueue.TaskItem(kind: .download, title: "Cancel WebDAV Dir", destination: midCancelDest)
+        let createdTasks = LockedCounter()
+        let midCancelRes = await NetworkService.downloadWebDAVDirectory(
+            config: config,
+            remotePath: "/cancel",
+            password: "secret",
+            to: midCancelDest,
+            tailscaleRoute: nil,
+            sessionPool: pool,
+            isCancelled: { taskItem.isCancelled },
+            onTaskCreated: { urlTask in
+                _ = createdTasks.increment()
+                taskItem.bindURLSessionTask(urlTask)
+                taskItem.isCancelled = true
+                taskItem.cancelHook?()
+            }
+        )
+        if case .success = midCancelRes {
+            Issue.record("Expected mid-download cancelled WebDAV directory download to fail")
+        }
+        #expect(createdTasks.totalValue == 1)
+        #expect(!FileManager.default.fileExists(atPath: midCancelDest.appendingPathComponent("b.txt").path))
     }
 }
