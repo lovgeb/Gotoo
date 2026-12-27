@@ -1455,7 +1455,74 @@ public enum SettingsStore {
                 )
             )
         }
+        if !settings.ai.customAICommands.isEmpty {
+            warnings.append(contentsOf: sensitiveImportDescriptions(for: settings.ai.customAICommands))
+        }
         return warnings
+    }
+
+    public static func sensitiveImportDescriptions(for customAICommands: [CustomAICommand]) -> [String] {
+        guard !customAICommands.isEmpty else { return [] }
+        let summaries = customAICommands.map { command -> String in
+            let title = command.title.trimmingCharacters(in: .whitespacesAndNewlines)
+            let displayTitle = title.isEmpty ? "Untitled" : title
+            let prompt = command.promptTemplate.trimmingCharacters(in: .whitespacesAndNewlines)
+            var overrides: [String] = []
+            if let provider = command.preferredProvider {
+                overrides.append(provider.rawValue)
+            }
+            if let model = command.preferredModel?.trimmingCharacters(in: .whitespacesAndNewlines), !model.isEmpty {
+                overrides.append(model)
+            }
+            let overrideSuffix = overrides.isEmpty ? "" : " [\(overrides.joined(separator: "/"))]"
+            return "\(displayTitle)\(overrideSuffix): \(prompt)"
+        }.joined(separator: "; ")
+        return [
+            String(
+                format: GotooL10n.text(
+                    "settings.import.sensitive.customAICommands",
+                    defaultValue: "Custom AI Commands (%d): %@"
+                ),
+                customAICommands.count,
+                summaries
+            )
+        ]
+    }
+
+    public static func exportCustomAICommandsJSON(_ commands: [CustomAICommand], to url: URL) -> Result<Void, FileOpError> {
+        do {
+            let encoder = JSONEncoder()
+            encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
+            encoder.dateEncodingStrategy = .iso8601
+            let data = try encoder.encode(commands)
+            try data.write(to: url, options: .atomic)
+            return .success(())
+        } catch {
+            return .failure(
+                FileOpError.from(
+                    error,
+                    action: GotooL10n.text("settings.customAICommands.exportAction", defaultValue: "Export Custom AI Commands")
+                )
+            )
+        }
+    }
+
+    public static func importCustomAICommandsJSON(from url: URL) -> Result<[CustomAICommand], FileOpError> {
+        do {
+            let data = try Data(contentsOf: url)
+            let decoder = JSONDecoder()
+            decoder.dateDecodingStrategy = .iso8601
+            let decoded = try decoder.decode([CustomAICommand].self, from: data)
+            let valid = decoded.filter { !$0.title.isEmpty && !$0.promptTemplate.isEmpty }
+            return .success(valid)
+        } catch {
+            return .failure(
+                FileOpError.from(
+                    error,
+                    action: GotooL10n.text("settings.customAICommands.importAction", defaultValue: "Import Custom AI Commands")
+                )
+            )
+        }
     }
 
     public static func importJSONWithReport(from url: URL) -> Result<SettingsImportReport, FileOpError> {

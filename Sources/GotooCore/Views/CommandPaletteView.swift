@@ -13,6 +13,23 @@ public final class CommandPaletteView: AccessibleFloatingPanel, NSTextFieldDeleg
         public let icon: String
         public let shortcut: String
         public let payload: Payload
+        public let historyEntryID: UUID?
+
+        public init(
+            title: String,
+            subtitle: String,
+            icon: String,
+            shortcut: String,
+            payload: Payload,
+            historyEntryID: UUID? = nil
+        ) {
+            self.title = title
+            self.subtitle = subtitle
+            self.icon = icon
+            self.shortcut = shortcut
+            self.payload = payload
+            self.historyEntryID = historyEntryID
+        }
 
         public enum Payload {
             case navigate(URL)
@@ -28,6 +45,7 @@ public final class CommandPaletteView: AccessibleFloatingPanel, NSTextFieldDeleg
             case layout(PaneLayout)
             case action(String)
             case aiIntent(String)
+            case customAICommand(UUID)
         }
     }
 
@@ -43,12 +61,21 @@ public final class CommandPaletteView: AccessibleFloatingPanel, NSTextFieldDeleg
     public static let filterAnnouncementDebounce: TimeInterval = 0.25
 
     private static let defaultFooterHint = "↑↓ 选择  ·  ↵ 执行  ·  > AI 整理  ·  Esc 关闭"
-    private static let aiOrganizeFooterHint = "输入整理需求或选择预设  ·  ↵ 生成预览方案  ·  Esc 关闭"
+    private static var aiOrganizeFooterHint: String {
+        GotooL10n.text(
+            "commandPalette.aiMode.footerHint",
+            defaultValue: "↵ Run  ·  ⌘[/⌘] History  ·  ⌘S Save Command  ·  ⌘P Pin  ·  ⌘⌫ Delete  ·  Esc Close"
+        )
+    }
     private static let fileFooterHint = "↑↓ 选择  ·  ↵ 打开  ·  ⇧↵ 暂存架  ·  ⌘I 快速预览  ·  Esc 关闭"
 
     private var allCommands: [Command] = []
     private var semanticCommands: [Command] = []
     private var filtered: [Command] = []
+    private var lastActiveEntries: [FileEntry] = []
+    private var historyRecallIndex: Int?
+    private var historyDraftQuery: String = "> "
+    private var isRecallingHistory: Bool = false
     private var semanticTask: Task<Void, Never>?
     private var searchGeneration: UInt64 = 0
     private var isSemanticSearching: Bool = false
@@ -309,6 +336,10 @@ public final class CommandPaletteView: AccessibleFloatingPanel, NSTextFieldDeleg
     ) {
         captureHostFocus(from: parentWindow)
         self.activeDirectory = activeDirectory
+        self.lastActiveEntries = activeEntries
+        self.historyRecallIndex = nil
+        self.historyDraftQuery = "> "
+        self.isRecallingHistory = false
         self.lastProbedAIDirectoryPath = nil
         self.currentAIReadiness = nil
         self.lastAnnouncedAIStatusMessage = nil
@@ -605,6 +636,18 @@ public final class CommandPaletteView: AccessibleFloatingPanel, NSTextFieldDeleg
                     icon: ql.symbolName,
                     shortcut: "",
                     payload: .action("quickLaunch:\(ql.id.uuidString)")
+                ))
+        }
+
+        let customAIBadge = GotooL10n.text("commandPalette.customAI.badge", defaultValue: "AI")
+        for customCmd in state.settings.ai.customAICommands where customCmd.isEnabled && !customCmd.title.isEmpty && !customCmd.promptTemplate.isEmpty {
+            list.append(
+                Command(
+                    title: customCmd.title,
+                    subtitle: customCmd.promptTemplate,
+                    icon: customCmd.iconName,
+                    shortcut: customAIBadge,
+                    payload: .customAICommand(customCmd.id)
                 ))
         }
 
@@ -919,18 +962,21 @@ public final class CommandPaletteView: AccessibleFloatingPanel, NSTextFieldDeleg
         } else if isAIMode {
             setSemanticLoading(false)
             let stripped = String(q.dropFirst()).trimmingCharacters(in: .whitespacesAndNewlines)
-            let starters = buildAIOrganizeStarterCommands()
             if stripped.isEmpty {
-                filtered = starters
+                filtered = buildAIOrganizeStarterCommands()
             } else {
                 var results: [Command] = []
                 if let intentCmd = buildIntentCommandIfApplicable(for: q) {
                     results.append(intentCmd)
                 }
-                let matchedStarters = starters.compactMap { cmd -> (Command, Int)? in
+                let candidates = buildAIOrganizeStarterCommands(historyLimit: nil)
+                let matchedStarters = candidates.enumerated().compactMap { idx, cmd -> (Command, Int, Int)? in
                     let score = fuzzyScore(query: stripped, title: cmd.title, subtitle: cmd.subtitle)
-                    return score > 0 ? (cmd, score) : nil
-                }.sorted { $0.1 > $1.1 }.map(\.0)
+                    return score > 0 ? (cmd, score, idx) : nil
+                }.sorted { lhs, rhs in
+                    if lhs.1 != rhs.1 { return lhs.1 > rhs.1 }
+                    return lhs.2 < rhs.2
+                }.map(\.0)
                 results.append(contentsOf: matchedStarters)
                 filtered = results
             }
@@ -1089,7 +1135,49 @@ public final class CommandPaletteView: AccessibleFloatingPanel, NSTextFieldDeleg
         aiStatusActionBtn.needsDisplay = true
     }
 
-    private func buildAIOrganizeStarterCommands() -> [Command] {
+    private func buildCustomAICommandsForAIMode() -> [Command] {
+        let customBadge = GotooL10n.text("commandPalette.customAI.badge", defaultValue: "AI")
+        return AppState.shared.settings.ai.customAICommands
+            .filter { $0.isEnabled && !$0.title.isEmpty && !$0.promptTemplate.isEmpty }
+            .map { cmd in
+                Command(
+                    title: cmd.title,
+                    subtitle: cmd.promptTemplate,
+                    icon: cmd.iconName,
+                    shortcut: customBadge,
+                    payload: .customAICommand(cmd.id)
+                )
+            }
+    }
+
+    private func buildPromptHistoryCommandsForAIMode(limit: Int?) -> [Command] {
+        let ordered = AppState.shared.settings.ai.orderedPromptHistory
+        let slice = limit.map { Array(ordered.prefix($0)) } ?? ordered
+        let pinnedBadge = GotooL10n.text("commandPalette.aiHistory.pinnedBadge", defaultValue: "Pinned")
+        let recentBadge = GotooL10n.text("commandPalette.aiHistory.recentBadge", defaultValue: "Recent")
+        let historyHint = GotooL10n.text(
+            "commandPalette.aiHistory.subtitleHint",
+            defaultValue: "⌘S Save · ⌘P Pin · ⌘⌫ Delete"
+        )
+        return slice.map { entry in
+            let subtitle: String
+            if let folderName = entry.targetFolderName, !folderName.isEmpty {
+                subtitle = "\(folderName) · \(historyHint)"
+            } else {
+                subtitle = historyHint
+            }
+            return Command(
+                title: entry.prompt,
+                subtitle: subtitle,
+                icon: entry.isPinned ? "pin.fill" : "clock.arrow.circlepath",
+                shortcut: entry.isPinned ? pinnedBadge : recentBadge,
+                payload: .aiIntent(entry.prompt),
+                historyEntryID: entry.id
+            )
+        }
+    }
+
+    private func buildAIOrganizeStarterCommands(historyLimit: Int? = 10) -> [Command] {
         let permSubtitle: String
         if let status = currentAIReadiness {
             if status.isProbing {
@@ -1103,7 +1191,7 @@ public final class CommandPaletteView: AccessibleFloatingPanel, NSTextFieldDeleg
             permSubtitle = "配置本地 Ollama / 云端模型与分路径 AI 权限"
         }
 
-        return [
+        let builtInStarters: [Command] = [
             Command(
                 title: "按文件类型智能分类整理",
                 subtitle: "将当前目录文件按文档、图片、压缩包等自动归类预览",
@@ -1147,6 +1235,10 @@ public final class CommandPaletteView: AccessibleFloatingPanel, NSTextFieldDeleg
                 payload: .action("openAIPrefs")
             ),
         ]
+
+        return buildCustomAICommandsForAIMode()
+            + buildPromptHistoryCommandsForAIMode(limit: historyLimit)
+            + builtInStarters
     }
 
     @objc private func openAIPrefsFromBannerClicked() {
@@ -1266,6 +1358,179 @@ public final class CommandPaletteView: AccessibleFloatingPanel, NSTextFieldDeleg
     public func stashSelectedForTesting() -> Bool { stashSelectedFile() }
     @discardableResult
     public func previewSelectedForTesting() -> Bool { previewSelectedFile() }
+    @discardableResult
+    public func recallPreviousPromptForTesting() -> Bool { recallPromptHistory(direction: 1) }
+    @discardableResult
+    public func recallNextPromptForTesting() -> Bool { recallPromptHistory(direction: -1) }
+    @discardableResult
+    public func handleUpArrowForTesting() -> Bool { handleEmptyAIModeUpArrow() }
+    @discardableResult
+    public func saveCurrentPromptAsCustomCommandForTesting(title: String? = nil) -> CustomAICommand? {
+        guard let prompt = currentSavableAIPrompt() else { return nil }
+        let resolvedTitle = (title?.trimmingCharacters(in: .whitespacesAndNewlines)).flatMap { $0.isEmpty ? nil : $0 }
+            ?? Self.defaultTitle(forPrompt: prompt)
+        return persistCustomAICommand(title: resolvedTitle, promptTemplate: prompt)
+    }
+    @discardableResult
+    public func togglePinSelectedHistoryForTesting() -> Bool { togglePinSelectedHistory() }
+    @discardableResult
+    public func deleteSelectedHistoryForTesting() -> Bool { deleteSelectedHistory() }
+
+    private var isInAIMode: Bool {
+        searchField.stringValue.trimmingCharacters(in: .whitespacesAndNewlines).hasPrefix(">")
+    }
+
+    private func currentStrippedAIQuery() -> String? {
+        let trimmed = searchField.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard trimmed.hasPrefix(">") else { return nil }
+        return String(trimmed.dropFirst()).trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+
+    private func selectedHistoryEntryID() -> UUID? {
+        let row = table.selectedRow
+        guard row >= 0, let cmd = filtered[safe: row] else { return nil }
+        return cmd.historyEntryID
+    }
+
+    private func currentSavableAIPrompt() -> String? {
+        guard isInAIMode else { return nil }
+        let row = table.selectedRow
+        if row >= 0, let cmd = filtered[safe: row], cmd.historyEntryID != nil,
+            case .aiIntent(let historyPrompt) = cmd.payload
+        {
+            let trimmed = historyPrompt.trimmingCharacters(in: .whitespacesAndNewlines)
+            if !trimmed.isEmpty {
+                return trimmed
+            }
+        }
+        if let stripped = currentStrippedAIQuery(), !stripped.isEmpty {
+            return stripped
+        }
+        return nil
+    }
+
+    private static func defaultTitle(forPrompt prompt: String) -> String {
+        let singleLine = prompt.replacingOccurrences(of: "\n", with: " ").trimmingCharacters(in: .whitespacesAndNewlines)
+        if singleLine.count <= 32 {
+            return singleLine
+        }
+        return String(singleLine.prefix(32)) + "…"
+    }
+
+    @discardableResult
+    private func persistCustomAICommand(title: String, promptTemplate: String) -> CustomAICommand {
+        let cmd = CustomAICommand(title: title, promptTemplate: promptTemplate)
+        AppState.shared.updateSettings { settings in
+            settings.ai.upsertCustomAICommand(cmd)
+        }
+        buildCommands(activeEntries: lastActiveEntries)
+        applyFilter()
+        AppState.shared.setStatus(
+            String(
+                format: GotooL10n.text("commandPalette.customAI.savedStatus", defaultValue: "Saved AI command: %@"),
+                cmd.title
+            ),
+            severity: .success
+        )
+        return cmd
+    }
+
+    @discardableResult
+    private func saveCurrentPromptAsCustomCommand() -> Bool {
+        guard let prompt = currentSavableAIPrompt() else { return false }
+        let suggestedTitle = Self.defaultTitle(forPrompt: prompt)
+        Task { @MainActor [weak self] in
+            guard let self else { return }
+            let entered = await WindowSheetCoordinator.promptText(
+                in: self,
+                title: GotooL10n.text("commandPalette.customAI.saveTitle", defaultValue: "Save as Custom AI Command"),
+                message: GotooL10n.text(
+                    "commandPalette.customAI.saveMessage",
+                    defaultValue: "Enter a title for this AI command so you can run it from Root Search or > mode."
+                ),
+                initialValue: suggestedTitle,
+                placeholder: GotooL10n.text("commandPalette.customAI.titlePlaceholder", defaultValue: "Command title"),
+                confirmTitle: GotooL10n.text("common.save", defaultValue: "Save"),
+                cancelTitle: GotooL10n.text("common.cancel", defaultValue: "Cancel")
+            )
+            guard let title = entered, !title.isEmpty else { return }
+            _ = self.persistCustomAICommand(title: title, promptTemplate: prompt)
+        }
+        return true
+    }
+
+    @discardableResult
+    private func togglePinSelectedHistory() -> Bool {
+        guard isInAIMode, let entryID = selectedHistoryEntryID() else { return false }
+        AppState.shared.updateSettings { settings in
+            settings.ai.togglePinPromptHistory(id: entryID)
+        }
+        applyFilter()
+        return true
+    }
+
+    @discardableResult
+    private func deleteSelectedHistory() -> Bool {
+        guard isInAIMode, let entryID = selectedHistoryEntryID() else { return false }
+        AppState.shared.updateSettings { settings in
+            settings.ai.removePromptHistory(id: entryID)
+        }
+        historyRecallIndex = nil
+        applyFilter()
+        return true
+    }
+
+    @discardableResult
+    private func recallPromptHistory(direction: Int) -> Bool {
+        guard isInAIMode else { return false }
+        let history = AppState.shared.settings.ai.orderedPromptHistory
+        guard !history.isEmpty else { return false }
+
+        if direction > 0 {
+            if let current = historyRecallIndex {
+                guard current + 1 < history.count else { return true }
+                historyRecallIndex = current + 1
+            } else {
+                historyDraftQuery = searchField.stringValue
+                historyRecallIndex = 0
+            }
+            if let idx = historyRecallIndex, let entry = history[safe: idx] {
+                setRecalledQuery("> \(entry.prompt)")
+            }
+            return true
+        } else if direction < 0 {
+            guard let current = historyRecallIndex else { return false }
+            if current > 0 {
+                let next = current - 1
+                historyRecallIndex = next
+                if let entry = history[safe: next] {
+                    setRecalledQuery("> \(entry.prompt)")
+                }
+            } else {
+                historyRecallIndex = nil
+                setRecalledQuery(historyDraftQuery)
+            }
+            return true
+        }
+        return false
+    }
+
+    @discardableResult
+    private func handleEmptyAIModeUpArrow() -> Bool {
+        guard let stripped = currentStrippedAIQuery(), stripped.isEmpty else { return false }
+        guard table.selectedRow <= 0 else { return false }
+        return recallPromptHistory(direction: 1)
+    }
+
+    private func setRecalledQuery(_ query: String) {
+        isRecallingHistory = true
+        searchField.stringValue = query
+        if let editor = searchField.currentEditor() {
+            editor.selectedRange = NSRange(location: (query as NSString).length, length: 0)
+        }
+        applyFilter()
+        isRecallingHistory = false
+    }
 
     private func selectedFileURL() -> URL? {
         let row = table.selectedRow
@@ -1287,9 +1552,33 @@ public final class CommandPaletteView: AccessibleFloatingPanel, NSTextFieldDeleg
 
     public override func performKeyEquivalent(with event: NSEvent) -> Bool {
         let mods = event.modifierFlags.intersection([.command, .option, .control, .shift])
-        if mods == .command, event.charactersIgnoringModifiers?.lowercased() == "i" {
+        let key = event.charactersIgnoringModifiers?.lowercased()
+        if mods == .command, key == "i" {
             if previewSelectedFile() {
                 return true
+            }
+        }
+        if mods == .command, isInAIMode {
+            if key == "[" {
+                if recallPromptHistory(direction: 1) {
+                    return true
+                }
+            } else if key == "]" {
+                if recallPromptHistory(direction: -1) {
+                    return true
+                }
+            } else if key == "s" {
+                if saveCurrentPromptAsCustomCommand() {
+                    return true
+                }
+            } else if key == "p" {
+                if togglePinSelectedHistory() {
+                    return true
+                }
+            } else if event.keyCode == 51 || event.keyCode == 117 {
+                if deleteSelectedHistory() {
+                    return true
+                }
             }
         }
         if mods == .shift, (event.keyCode == 36 || event.keyCode == 76) {
@@ -1339,6 +1628,9 @@ public final class CommandPaletteView: AccessibleFloatingPanel, NSTextFieldDeleg
     }
 
     public func controlTextDidChange(_ obj: Notification) {
+        if !isRecallingHistory {
+            historyRecallIndex = nil
+        }
         applyFilter()
     }
 
@@ -1348,6 +1640,9 @@ public final class CommandPaletteView: AccessibleFloatingPanel, NSTextFieldDeleg
             return true
         }
         if commandSelector == #selector(NSResponder.moveUp(_:)) {
+            if handleEmptyAIModeUpArrow() {
+                return true
+            }
             moveSelection(delta: -1)
             return true
         }

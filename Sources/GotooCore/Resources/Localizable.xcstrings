@@ -47938,6 +47938,646 @@
           }
         }
       }
+    },
+    "commandPalette.aiMode.footerHint": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "↵ Run  ·  ⌘[/⌘] History  ·  ⌘S Save Command  ·  ⌘P Pin  ·  ⌘⌫ Delete  ·  Esc Close"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "↵ 运行  ·  ⌘[/⌘] 历史  ·  ⌘S 保存命令  ·  ⌘P 置顶  ·  ⌘⌫ 删除  ·  Esc 关闭"
+          }
+        }
+      }
+    },
+    "commandPalette.customAI.badge": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "AI"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "AI 命令"
+          }
+        }
+      }
+    },
+    "commandPalette.aiHistory.pinnedBadge": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Pinned"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "已置顶"
+          }
+        }
+      }
+    },
+    "commandPalette.aiHistory.recentBadge": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Recent"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "最近"
+          }
+        }
+      }
+    },
+    "commandPalette.aiHistory.subtitleHint": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "⌘S Save · ⌘P Pin · ⌘⌫ Delete"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "⌘S 保存命令 · ⌘P 置顶 · ⌘⌫ 删除"
+          }
+        }
+      }
+    },
+    "commandPalette.customAI.savedStatus": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Saved AI command: %@"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "已保存自定义 AI 命令：%@"
+          }
+        }
+      }
+    },
+    "commandPalette.customAI.saveTitle": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Save as Custom AI Command"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "保存为自定义 AI 命令"
+          }
+        }
+      }
+    },
+    "commandPalette.customAI.saveMessage": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Enter a title for this AI command so you can run it from Root Search or > mode."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "为此 AI 命令输入标题，之后可在全局搜索或 > 模式中一键运行。"
+          }
+        }
+      }
+    },
+    "commandPalette.customAI.titlePlaceholder": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Command title"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "命令标题"
+          }
+        }
+      }
+    },
+    "settings.import.sensitive.customAICommands": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Custom AI Commands (%d): %@"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "自定义 AI 命令（%d 项）：%@"
+          }
+        }
+      }
+    },
+    "settings.customAICommands.exportAction": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Export Custom AI Commands"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "导出自定义 AI 命令"
+          }
+        }
+      }
+    },
+    "settings.customAICommands.importAction": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Import Custom AI Commands"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "导入自定义 AI 命令"
+          }
+        }
+      }
+    },
+    "prefs.section.ai.customCommands": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Custom AI Commands"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "自定义 AI 命令"
+          }
+        }
+      }
+    },
+    "prefs.ai.customCommands.addBtn": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Add Command…"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "新增命令…"
+          }
+        }
+      }
+    },
+    "prefs.ai.customCommands.importBtn": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Import JSON…"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "导入 JSON…"
+          }
+        }
+      }
+    },
+    "prefs.ai.customCommands.exportBtn": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Export JSON…"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "导出 JSON…"
+          }
+        }
+      }
+    },
+    "prefs.ai.customCommands.emptySub": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Save reusable AI prompts for Root Search and > mode. Supports %@"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "保存可复用的 AI 整理提示词，支持在全局搜索与 > 模式一键运行。支持变量：%@"
+          }
+        }
+      }
+    },
+    "prefs.ai.customCommands.countSub": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%lld saved commands · Variables: %@"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "已保存 %lld 条自定义命令 · 支持变量：%@"
+          }
+        }
+      }
+    },
+    "prefs.ai.customCommands.listTitle": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Saved AI Commands"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "已保存的 AI 命令"
+          }
+        }
+      }
+    },
+    "prefs.ai.customCommands.duplicateTooltip": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Duplicate Command"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "复制命令"
+          }
+        }
+      }
+    },
+    "prefs.ai.customCommands.editTooltip": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Edit Command"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "编辑命令"
+          }
+        }
+      }
+    },
+    "prefs.ai.customCommands.copySuffix": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": " Copy"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": " 副本"
+          }
+        }
+      }
+    },
+    "prefs.ai.customCommands.exportedStatus": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Exported %d custom AI commands to %@"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "已导出 %d 条自定义 AI 命令至 %@"
+          }
+        }
+      }
+    },
+    "prefs.ai.customCommands.importEmptyStatus": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "No valid custom AI commands found in JSON file"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "JSON 文件中未找到有效的自定义 AI 命令"
+          }
+        }
+      }
+    },
+    "prefs.ai.customCommands.importConfirmMessage": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Review the custom AI prompts below before importing. All commands still preview via Ghost-Diff and respect PrivacyGuard:\n\n• "
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "请在导入前核对以下自定义 AI 提示词。所有命令执行时仍会经过 Ghost-Diff 预览与 PrivacyGuard 权限校验：\n\n• "
+          }
+        }
+      }
+    },
+    "prefs.ai.customCommands.importConfirmTitle": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Import Custom AI Commands?"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "导入自定义 AI 命令？"
+          }
+        }
+      }
+    },
+    "prefs.ai.customCommands.importCancelledStatus": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Custom AI commands import cancelled"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "已取消导入自定义 AI 命令"
+          }
+        }
+      }
+    },
+    "prefs.ai.customCommands.importedStatus": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Imported %d custom AI commands"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "已导入 %d 条自定义 AI 命令"
+          }
+        }
+      }
+    },
+    "prefs.ai.customCommands.editorNewTitle": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "New Custom AI Command"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "新建自定义 AI 命令"
+          }
+        }
+      }
+    },
+    "prefs.ai.customCommands.editorEditTitle": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Edit Custom AI Command"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "编辑自定义 AI 命令"
+          }
+        }
+      }
+    },
+    "prefs.ai.customCommands.fieldTitle": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Title"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "标题"
+          }
+        }
+      }
+    },
+    "prefs.ai.customCommands.fieldIcon": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "SF Symbol Icon"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "SF Symbol 图标"
+          }
+        }
+      }
+    },
+    "prefs.ai.customCommands.titlePlaceholder": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "e.g. Group Invoices by Vendor"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "例如：按供应商归类发票"
+          }
+        }
+      }
+    },
+    "prefs.ai.customCommands.fieldPrompt": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Prompt Template"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "提示词模板"
+          }
+        }
+      }
+    },
+    "prefs.ai.customCommands.promptPlaceholder": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "e.g. Group invoices in $folder by vendor for {date}"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "例如：将 $folder 中的发票按供应商归类（{date}）"
+          }
+        }
+      }
+    },
+    "prefs.ai.customCommands.variablesHint": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Variables: %@"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "支持变量：%@"
+          }
+        }
+      }
+    },
+    "prefs.ai.customCommands.fieldProvider": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Provider Override (Optional)"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "指定推理路由（可选）"
+          }
+        }
+      }
+    },
+    "prefs.ai.customCommands.providerInherit": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Inherit Global Routing"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "沿用全局路由"
+          }
+        }
+      }
+    },
+    "prefs.ai.customCommands.fieldModel": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Model Override (Optional)"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "指定模型名称（可选）"
+          }
+        }
+      }
+    },
+    "prefs.ai.customCommands.modelPlaceholder": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Leave blank to use default local or cloud model (e.g. qwen2.5:14b / gpt-4o-mini)"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "留空则沿用默认本地或云端模型（例如 qwen2.5:14b / gpt-4o-mini）"
+          }
+        }
+      }
     }
   },
   "version": "1.0"
