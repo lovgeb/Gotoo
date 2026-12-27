@@ -120,6 +120,10 @@ public final class BatchRenameWindowController: GotooAccessibleWindowController,
         removeStep(at: index)
     }
 
+    internal func selectStepForTesting(at index: Int) {
+        selectStep(at: index, announce: false)
+    }
+
     internal func toggleStepForTesting(at index: Int) {
         guard steps.indices.contains(index) else { return }
         steps[index].isEnabled.toggle()

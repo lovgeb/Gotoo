@@ -2331,7 +2331,7 @@ public final class ConvertAndShrinkWindowController: GotooAccessibleWindowContro
 
         func addSectionHeader(_ label: NSTextField, title: String, topY: CGFloat) {
             label.stringValue = title
-            label.font = DesignTokens.fontSemibold(11.5)
+            label.font = DesignTokens.fontSection(11.5)
             label.textColor = theme.inkPrimary
             label.frame = NSRect(x: 28, y: topY - 22, width: W - 56, height: 16)
             sectionTitleLabels.append(label)

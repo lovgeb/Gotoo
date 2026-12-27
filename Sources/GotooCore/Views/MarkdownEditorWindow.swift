@@ -142,6 +142,7 @@ public final class MarkdownEditorWindowController:
         tooltip: GotooL10n.text("markdown.error.tooltip.retry", defaultValue: "Retry loading file from disk")
     )
 
+    public var currentEditorText: String { editorTextView.string }
     public var currentPreviewAttributedString: NSAttributedString { previewTextView.attributedString() }
     internal var previewTextViewForTesting: NSTextView { previewTextView }
     internal var previewLinkDelegateForTesting: MarkdownPreviewLinkDelegate { previewLinkDelegate }

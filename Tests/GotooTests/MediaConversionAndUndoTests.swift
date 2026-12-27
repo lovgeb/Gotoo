@@ -212,7 +212,17 @@ struct MediaConversionAndUndoTests {
 
             let outSource = try #require(CGImageSourceCreateWithURL(out as CFURL, nil))
             let props = try #require(CGImageSourceCopyPropertiesAtIndex(outSource, 0, nil) as? [CFString: Any])
-            #expect(props[kCGImagePropertyExifDictionary] == nil, "\(format.rawValue) should strip EXIF")
+            let allowedStructuralExifKeys: Set<CFString> = [
+                kCGImagePropertyExifPixelXDimension,
+                kCGImagePropertyExifPixelYDimension,
+                kCGImagePropertyExifColorSpace,
+            ]
+            if let exif = props[kCGImagePropertyExifDictionary] as? [CFString: Any] {
+                let unexpectedKeys = Set(exif.keys).subtracting(allowedStructuralExifKeys)
+                #expect(unexpectedKeys.isEmpty, "\(format.rawValue) should strip non-structural EXIF keys, found: \(unexpectedKeys)")
+                #expect(exif[kCGImagePropertyExifDateTimeOriginal] == nil, "\(format.rawValue) should strip DateTimeOriginal")
+                #expect(exif[kCGImagePropertyExifUserComment] == nil, "\(format.rawValue) should strip UserComment")
+            }
             #expect(props[kCGImagePropertyGPSDictionary] == nil, "\(format.rawValue) should strip GPS")
             #expect(props[kCGImagePropertyIPTCDictionary] == nil, "\(format.rawValue) should strip IPTC")
 

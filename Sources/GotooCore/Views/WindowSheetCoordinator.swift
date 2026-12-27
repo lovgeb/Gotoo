@@ -137,6 +137,31 @@ public final class WindowSheetCoordinator {
     /// 供单元测试注入的打开面板回调钩子（为 `nil` 时走真实窗口 Sheet 或无窗非阻塞面板）。
     public static var openPanelHandlerForTesting: ((_ panel: NSOpenPanel, _ hostWindow: NSWindow?) -> [URL]?)?
 
+    /// 以窗口级非阻塞 Sheet 呈现预配置的 `NSAlert`（例如含自定义 `accessoryView` 的编辑弹窗）。
+    public static func presentConfiguredAlert(
+        _ alert: NSAlert,
+        in window: NSWindow?
+    ) async -> NSApplication.ModalResponse {
+        alert.window.appearance = AppState.shared.resolvedTheme.appearance
+        if let hook = alertHandlerForTesting {
+            let titles = alert.buttons.map(\.title)
+            if let response = hook(alert.messageText, alert.informativeText, titles, alert.alertStyle) {
+                return response
+            }
+        }
+        guard let hostWindow = resolveHostWindow(preferred: window) else {
+            return .cancel
+        }
+        return await withSerializedSheetPresentation(for: hostWindow) {
+            await withCheckedContinuation { continuation in
+                alert.beginSheetModal(for: hostWindow) { response in
+                    alert.window.orderOut(nil)
+                    continuation.resume(returning: response)
+                }
+            }
+        }
+    }
+
     /// 供单元测试注入的保存面板回调钩子（为 `nil` 时走真实窗口 Sheet 或无窗非阻塞面板）。
     public static var savePanelHandlerForTesting: ((_ panel: NSSavePanel, _ hostWindow: NSWindow?) -> URL?)?
 

@@ -22,6 +22,7 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
     public var hardwareProfileOverrideForTesting: LocalHardwareProfile?
     public var localRuntimeDetectorForTesting: (() async -> [LocalModelRuntimeKind: LocalRuntimeStatus])?
     public var localRuntimeLauncherForTesting: ((_ status: LocalRuntimeStatus, _ model: String?) async -> Result<String, Error>)?
+    public var modelDiscoveryRunnerForTesting: ((_ isCloud: Bool, _ baseURL: String, _ apiKey: String?) async -> OpenAICompatibleProvider.ModelDiscoveryResult)?
     public typealias OllamaPullRunner =
         (_ tag: String, _ baseURL: String, _ onProgress: @escaping @Sendable (OllamaPullProgress) -> Void) async throws -> Void
     public var ollamaPullRunnerForTesting: OllamaPullRunner?
@@ -5057,7 +5058,8 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
                     : unpinnedOptions.map { $0.title }
                 pop.setItems(popItems, selectedIndex: self.selectedQuickActionAddIndex)
                 pop.isEnabled = canAddMore
-                pop.onSelect = { [weak self] index in
+                pop.setAccessibilityLabel(GotooL10n.text("prefs.quickActions.pinned.addBtn", defaultValue: "Pin Action"))
+                pop.onSelect = { [weak self] index, _ in
                     self?.selectedQuickActionAddIndex = index
                 }
                 let popH = max(DesignTokens.scaledDimension(26), ceil(pop.intrinsicContentSize.height))
@@ -5078,13 +5080,13 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
             let btnSize = max(24, DesignTokens.scaledDimension(24))
             let controlsW = btnSize * 3 + 12
             let subtitle: String? = {
-                switch option.category {
+                switch option.source {
                 case .core: return nil
-                case .builtInTransform:
+                case .service(.builtIn):
                     return GotooL10n.text("prefs.quickActions.category.builtInTransform", defaultValue: "Built-in Quick Action")
-                case .automatorWorkflow:
+                case .service(.automator):
                     return GotooL10n.text("prefs.quickActions.category.automator", defaultValue: "Automator Workflow")
-                case .shortcut:
+                case .service(.shortcut):
                     return GotooL10n.text("prefs.quickActions.category.shortcut", defaultValue: "macOS Shortcut")
                 }
             }()
@@ -5209,7 +5211,7 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
         for (index, item) in orderedItems.enumerated() {
             let isVisible = QuickActionsCatalog.isContextMenuItemVisible(
                 item,
-                hiddenIDs: settings.hiddenContextMenuItemIDs
+                hiddenIDs: Set(settings.hiddenContextMenuItemIDs)
             )
             let btnSize = max(24, DesignTokens.scaledDimension(24))
             let switchW: CGFloat = 36
@@ -5220,7 +5222,7 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
                 ? nil
                 : GotooL10n.text("prefs.quickActions.contextMenu.requiredSub", defaultValue: "Always visible for safety")
             let rowMetrics = computeRowLayoutMetrics(
-                title: item.displayTitle,
+                title: item.localizedTitle,
                 subtitle: subtitle,
                 x: 38,
                 textW: max(100, cardW - 38 - controlsW - 24),
@@ -5239,7 +5241,7 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
                         pointSize: 13,
                         weight: .medium,
                         tintColor: isVisible ? t.inkSecondary : t.inkTertiary,
-                        accessibilityLabel: item.displayTitle
+                        accessibilityLabel: item.localizedTitle
                     )
                     iconView.frame = NSRect(
                         x: 14,
@@ -5251,12 +5253,12 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
 
                     let toggleSwitch = GotooToggleSwitch(isOn: isVisible) { [weak self] newValue in
                         AppState.shared.updateSettings {
-                            $0.setContextMenuItem(item, visible: newValue)
+                            $0.setContextMenuItem(item, hidden: !newValue)
                         }
                         self?.showPage(.quickActions, preserveScroll: true)
                     }
                     toggleSwitch.isEnabled = item.isHideable
-                    toggleSwitch.setAccessibilityLabel(item.displayTitle)
+                    toggleSwitch.setAccessibilityLabel(item.localizedTitle)
                     toggleSwitch.frame = NSRect(
                         x: rowW - 14 - switchW,
                         y: rowMetrics.centeredY(forControlHeight: switchH),
@@ -5307,7 +5309,7 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
 
                     let textW = max(100, upBtn.frame.minX - 46)
                     let titleLbl = self.addRowLabelsFlipped(
-                        title: item.displayTitle,
+                        title: item.localizedTitle,
                         subtitle: subtitle,
                         in: rowView,
                         x: 38,
@@ -5315,7 +5317,7 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
                         textW: textW,
                         theme: t
                     )
-                    GotooAccessibilityHelpers.associateLabel(titleLbl, with: toggleSwitch, fallbackLabel: item.displayTitle)
+                    GotooAccessibilityHelpers.associateLabel(titleLbl, with: toggleSwitch, fallbackLabel: item.localizedTitle)
                 }
             )
         }
@@ -8443,14 +8445,12 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
             let matchMode = TransferSkipMatchMode.allCases[safe: modePop.indexOfSelectedItem] ?? existing.matchMode
 
             if matchMode == .regex, let bad = updatedPatterns.first(where: { !TransferSkipRuleEngine.isValidRegex($0) }) {
-                let errAlert = NSAlert()
-                errAlert.alertStyle = .warning
-                errAlert.messageText = GotooL10n.text("prefs.general.skipRules.invalidRegexTitle", defaultValue: "Invalid Regular Expression")
-                errAlert.informativeText = String(
+                let errTitle = GotooL10n.text("prefs.general.skipRules.invalidRegexTitle", defaultValue: "Invalid Regular Expression")
+                let errMessage = String(
                     format: GotooL10n.text("prefs.general.skipRules.invalidRegexSub", defaultValue: "Pattern \"%@\" is not a valid regular expression."),
                     bad
                 )
-                errAlert.runModal()
+                WindowSheetCoordinator.inform(in: self?.window, title: errTitle, message: errMessage, style: .warning)
                 return
             }
 
@@ -8475,16 +8475,11 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
             self?.showPage(.general, preserveScroll: true)
         }
 
-        if let hostWindow = window {
-            alert.beginSheetModal(for: hostWindow) { response in
-                if response == .alertFirstButtonReturn {
-                    Task { @MainActor in
-                        applyEdit()
-                    }
-                }
+        Task { @MainActor [weak self] in
+            let response = await WindowSheetCoordinator.presentConfiguredAlert(alert, in: self?.window)
+            if response == .alertFirstButtonReturn {
+                applyEdit()
             }
-        } else if alert.runModal() == .alertFirstButtonReturn {
-            applyEdit()
         }
     }
 
@@ -10810,16 +10805,22 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
             discoverCloudModelsBtn?.isEnabled = false
             cloudDiscoveryStatusLabel?.stringValue = GotooL10n.text("prefs.ai.discoveringModels", defaultValue: "Discovering models…")
             cloudDiscoveryStatusLabel?.textColor = theme.inkSecondary
+            let discoveryOverride = modelDiscoveryRunnerForTesting
             Task { @MainActor [weak self] in
-                let provider = OpenAICompatibleProvider(
-                    providerID: "cloud-byok",
-                    displayName: "Cloud BYOK",
-                    isCloud: true,
-                    baseURL: baseURL,
-                    modelName: aiSettings.cloudModel,
-                    apiKey: apiKey
-                )
-                let result = await provider.discoverModels()
+                let result: OpenAICompatibleProvider.ModelDiscoveryResult
+                if let discoveryOverride {
+                    result = await discoveryOverride(true, baseURL, apiKey)
+                } else {
+                    let provider = OpenAICompatibleProvider(
+                        providerID: "cloud-byok",
+                        displayName: "Cloud BYOK",
+                        isCloud: true,
+                        baseURL: baseURL,
+                        modelName: aiSettings.cloudModel,
+                        apiKey: apiKey
+                    )
+                    result = await provider.discoverModels()
+                }
                 guard let self, self.cloudDiscoveryGeneration == gen else { return }
                 self.discoverCloudModelsBtn?.isEnabled = true
                 if result.isSuccess {
@@ -10852,16 +10853,22 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
             discoverLocalModelsBtn?.isEnabled = false
             localDiscoveryStatusLabel?.stringValue = GotooL10n.text("prefs.ai.discoveringModels", defaultValue: "Discovering models…")
             localDiscoveryStatusLabel?.textColor = theme.inkSecondary
+            let discoveryOverride = modelDiscoveryRunnerForTesting
             Task { @MainActor [weak self] in
-                let provider = OpenAICompatibleProvider(
-                    providerID: "local-openai",
-                    displayName: "Local Model",
-                    isCloud: !isLoopback,
-                    baseURL: baseURL,
-                    modelName: aiSettings.ollamaModel,
-                    apiKey: nil
-                )
-                let result = await provider.discoverModels()
+                let result: OpenAICompatibleProvider.ModelDiscoveryResult
+                if let discoveryOverride {
+                    result = await discoveryOverride(false, baseURL, nil)
+                } else {
+                    let provider = OpenAICompatibleProvider(
+                        providerID: "local-openai",
+                        displayName: "Local Model",
+                        isCloud: !isLoopback,
+                        baseURL: baseURL,
+                        modelName: aiSettings.ollamaModel,
+                        apiKey: nil
+                    )
+                    result = await provider.discoverModels()
+                }
                 guard let self, self.localDiscoveryGeneration == gen else { return }
                 self.discoverLocalModelsBtn?.isEnabled = true
                 if result.isSuccess {

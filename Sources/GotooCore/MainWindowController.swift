@@ -22121,15 +22121,12 @@ extension MainWindowController {
         {
             panel.directoryURL = parentURL
         }
-        let applySelection: (NSApplication.ModalResponse) -> Void = { [weak self] response in
-            guard let self, response == .OK, let selectedURL = panel.url else { return }
+        Task { @MainActor [weak self] in
+            guard let self,
+                let selectedURL = await WindowSheetCoordinator.presentSingleOpenPanel(panel, in: self.window)
+            else { return }
             self.state.relinkItem(itemID: itemID, inHub: hubID, to: selectedURL)
             self.syncWorkspace()
-        }
-        if let window {
-            panel.beginSheetModal(for: window, completionHandler: applySelection)
-        } else {
-            applySelection(panel.runModal())
         }
     }
 

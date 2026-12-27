@@ -102,7 +102,7 @@ public final class QuickActionIconButton: NSControl {
     }
 
     public override func draw(_ dirtyRect: NSRect) {
-        let theme = ThemeManager.shared.current
+        let theme = AppState.shared.resolvedTheme
         let radius = DesignTokens.radiusControl
         let inset: CGFloat = 0.5
         let rect = bounds.insetBy(dx: inset, dy: inset)
@@ -344,7 +344,7 @@ public final class QuickActionsBarPanel: NSPanel {
     }
 
     public func applyTheme() {
-        let theme = ThemeManager.shared.current
+        let theme = AppState.shared.resolvedTheme
         appearance = theme.appearance
         surfaceView.appearance = theme.appearance
         borderLayer.borderWidth = theme.isIncreasedContrast ? 1.0 : DesignTokens.strokeHairline

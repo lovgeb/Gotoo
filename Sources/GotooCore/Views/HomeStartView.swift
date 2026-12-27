@@ -62,7 +62,7 @@ public final class HomeStartView: NSView {
     )
     private let customizePopoverPresenter = HomeCustomizePopoverPresenter()
 
-    private let inlineSearchService = SearchService()
+    private let inlineSearchService = SpotlightSearchSession()
     private let inlineSearchDebouncer = SearchQueryDebouncer()
     private var inlineSearchGeneration: Int = 0
     private var activeInlineQuery: String = ""

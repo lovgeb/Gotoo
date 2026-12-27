@@ -264,7 +264,8 @@ public final class FolderNoteChipButton: GotooFocusableView {
                 attributes: attrs,
                 in: textRect,
                 isFlipped: false,
-                backingScale: scale
+                backingScale: scale,
+                centerByInkContent: true
             )
         } else {
             textMidY = bounds.midY
@@ -331,7 +332,8 @@ public final class FolderNoteChipButton: GotooFocusableView {
                     in: countRect,
                     alignment: .center,
                     isFlipped: false,
-                    backingScale: scale
+                    backingScale: scale,
+                    centerByInkContent: true
                 )
             } else {
                 lastProgressPillFrameForTesting = .zero

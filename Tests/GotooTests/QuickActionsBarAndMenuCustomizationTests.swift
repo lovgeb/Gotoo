@@ -43,7 +43,7 @@ struct QuickActionsBarAndMenuCustomizationTests {
         settings.pinQuickAction(CoreQuickActionID.rename.rawValue)
         settings.pinQuickAction(CoreQuickActionID.duplicate.rawValue)
         settings.pinQuickAction(CoreQuickActionID.share.rawValue)
-        settings.pinQuickAction(CoreQuickActionID.getInfo.rawValue)
+        settings.pinQuickAction(CoreQuickActionID.showInfo.rawValue)
         #expect(settings.pinnedQuickActionIDs.count == UserSettings.maxPinnedQuickActions)
 
         // 7th pin ignored
@@ -61,8 +61,8 @@ struct QuickActionsBarAndMenuCustomizationTests {
         #expect(settings.pinnedQuickActionIDs.count == 5)
 
         // Context menu visibility: hideable item hides; .trash cannot be hidden
-        settings.setContextMenuItem(.duplicate, visible: false)
-        settings.setContextMenuItem(.trash, visible: false)
+        settings.setContextMenuItem(.duplicate, hidden: true)
+        settings.setContextMenuItem(.trash, hidden: true)
         #expect(settings.hiddenContextMenuItemIDs.contains(ContextMenuItemID.duplicate.rawValue))
         #expect(!settings.hiddenContextMenuItemIDs.contains(ContextMenuItemID.trash.rawValue))
 
@@ -101,7 +101,7 @@ struct QuickActionsBarAndMenuCustomizationTests {
         let delegate = AppDelegate()
         let mainMenu = delegate.buildMainMenuForTesting()
         let fileTitle = GotooL10n.text("menu.file", defaultValue: "File")
-        let fileMenu = try #require(mainMenu.items.first { $0.title == fileTitle }?.submenu)
+        let fileMenu = try #require(mainMenu.items.first { $0.submenu?.title == fileTitle }?.submenu)
         let qaTitle = GotooL10n.text("menu.file.showQuickActionsBar", defaultValue: "Quick Actions Bar")
         let qaItem = try #require(fileMenu.items.first { $0.title == qaTitle })
         #expect(qaItem.keyEquivalent == ".")
@@ -137,23 +137,26 @@ struct QuickActionsBarAndMenuCustomizationTests {
             isDirectory: false
         )
 
+        let menuBuilder = FileContextMenu()
         var settings = UserSettings()
-        let localMenu = FileContextMenu.buildMenu(
-            entries: [localEntry],
-            directoryURL: dir,
-            handler: { _ in },
+        let localMenu = menuBuilder.buildMenu(
+            for: [localEntry],
+            directory: dir,
+            hasClipboard: false,
+            hasOtherPane: false,
             settings: settings
         )
         let stripView = localMenu.items.first?.view as? QuickActionsStripView
         #expect(stripView != nil)
-        #expect(stripView?.buttonCountForTesting == UserSettings.defaultPinnedQuickActionIDs.count)
+        #expect(stripView?.buttons.count == UserSettings.defaultPinnedQuickActionIDs.count)
 
         // Empty pinned actions -> no strip
         settings.pinnedQuickActionIDs = []
-        let emptyPinMenu = FileContextMenu.buildMenu(
-            entries: [localEntry],
-            directoryURL: dir,
-            handler: { _ in },
+        let emptyPinMenu = menuBuilder.buildMenu(
+            for: [localEntry],
+            directory: dir,
+            hasClipboard: false,
+            hasOtherPane: false,
             settings: settings
         )
         #expect(emptyPinMenu.items.first?.view == nil)
@@ -161,10 +164,11 @@ struct QuickActionsBarAndMenuCustomizationTests {
         // Remote, archive, cloudOnly -> no strip
         let defaultSettings = UserSettings()
         for entry in [remoteEntry, archiveEntry, cloudOnlyEntry] {
-            let menu = FileContextMenu.buildMenu(
-                entries: [entry],
-                directoryURL: dir,
-                handler: { _ in },
+            let menu = menuBuilder.buildMenu(
+                for: [entry],
+                directory: dir,
+                hasClipboard: false,
+                hasOtherPane: false,
                 settings: defaultSettings
             )
             #expect(!(menu.items.first?.view is QuickActionsStripView))
@@ -183,22 +187,24 @@ struct QuickActionsBarAndMenuCustomizationTests {
 
         var settings = UserSettings()
         settings.pinnedQuickActionIDs = []
-        settings.setContextMenuItem(.duplicate, visible: false)
-        settings.setContextMenuItem(.aiSmart, visible: false)
-        settings.setContextMenuItem(.moreActions, visible: false)
+        settings.setContextMenuItem(.duplicate, hidden: true)
+        settings.setContextMenuItem(.aiSmart, hidden: true)
+        settings.setContextMenuItem(.moreActions, hidden: true)
         // Force attempt to hide .trash (must be ignored)
         settings.hiddenContextMenuItemIDs.append(ContextMenuItemID.trash.rawValue)
-        // Place .getInfo first and .trash second
+        // Place .showInfo first and .trash second
         settings.contextMenuItemOrder = [
-            ContextMenuItemID.getInfo.rawValue,
+            ContextMenuItemID.showInfo.rawValue,
             ContextMenuItemID.trash.rawValue,
             ContextMenuItemID.open.rawValue,
         ]
 
-        let menu = FileContextMenu.buildMenu(
-            entries: [localEntry],
-            directoryURL: dir,
-            handler: { _ in },
+        let menuBuilder = FileContextMenu()
+        let menu = menuBuilder.buildMenu(
+            for: [localEntry],
+            directory: dir,
+            hasClipboard: false,
+            hasOtherPane: false,
             settings: settings
         )
 
@@ -246,9 +252,9 @@ struct QuickActionsBarAndMenuCustomizationTests {
         // Centered item with ample space above -> anchored above
         let midAnchor = NSRect(x: 600, y: 400, width: 200, height: 24)
         let aboveFrame = QuickActionsBarPanel.computePanelFrame(
-            anchorRect: midAnchor,
             panelSize: panelSize,
-            visibleScreenFrame: screen
+            anchorRect: midAnchor,
+            visibleFrame: screen
         )
         #expect(aboveFrame.minY >= midAnchor.maxY)
         #expect(aboveFrame.minX >= screen.minX)
@@ -257,9 +263,9 @@ struct QuickActionsBarAndMenuCustomizationTests {
         // Item near top of screen -> flips below
         let topAnchor = NSRect(x: 600, y: 865, width: 200, height: 24)
         let belowFrame = QuickActionsBarPanel.computePanelFrame(
-            anchorRect: topAnchor,
             panelSize: panelSize,
-            visibleScreenFrame: screen
+            anchorRect: topAnchor,
+            visibleFrame: screen
         )
         #expect(belowFrame.maxY <= topAnchor.minY)
         #expect(belowFrame.minY >= screen.minY)
@@ -267,18 +273,18 @@ struct QuickActionsBarAndMenuCustomizationTests {
         // Item near left edge -> clamped inside visibleFrame
         let leftAnchor = NSRect(x: 4, y: 400, width: 40, height: 24)
         let clampedLeft = QuickActionsBarPanel.computePanelFrame(
-            anchorRect: leftAnchor,
             panelSize: panelSize,
-            visibleScreenFrame: screen
+            anchorRect: leftAnchor,
+            visibleFrame: screen
         )
         #expect(clampedLeft.minX >= screen.minX + 8)
 
         // Item near right edge -> clamped inside visibleFrame
         let rightAnchor = NSRect(x: 1400, y: 400, width: 40, height: 24)
         let clampedRight = QuickActionsBarPanel.computePanelFrame(
-            anchorRect: rightAnchor,
             panelSize: panelSize,
-            visibleScreenFrame: screen
+            anchorRect: rightAnchor,
+            visibleFrame: screen
         )
         #expect(clampedRight.maxX <= screen.maxX - 8)
     }
@@ -295,14 +301,18 @@ struct QuickActionsBarAndMenuCustomizationTests {
                 title: "Quick Look",
                 symbolName: "eye",
                 shortcutActionID: .quickLook,
-                kind: .core(.quickLook)
+                isEnabled: true,
+                isDestructive: false,
+                payload: .core(.quickLook)
             ),
             ResolvedPinnedQuickAction(
                 id: CoreQuickActionID.copy.rawValue,
                 title: "Copy",
                 symbolName: "doc.on.doc",
                 shortcutActionID: .copy,
-                kind: .core(.copy)
+                isEnabled: true,
+                isDestructive: false,
+                payload: .core(.copy)
             ),
         ]
 
@@ -310,11 +320,12 @@ struct QuickActionsBarAndMenuCustomizationTests {
         panel.present(
             actions: actions,
             anchorRect: NSRect(x: 400, y: 400, width: 120, height: 24),
-            onTrigger: { action in
+            relativeTo: nil,
+            onSelect: { action in
                 triggeredIDs.append(action.id)
             }
         )
-        #expect(panel.stripViewForTesting.buttonCountForTesting == 2)
+        #expect(panel.stripView.buttons.count == 2)
 
         // Press "2" -> triggers second action and dismisses
         let key2 = try #require(
@@ -342,8 +353,10 @@ struct QuickActionsBarAndMenuCustomizationTests {
     @Test("PressAndHoldGestureTracker cancels cleanly when cancelled before threshold")
     func pressAndHoldGestureTrackerCancel() {
         let tracker = PressAndHoldGestureTracker()
-        #expect(PressAndHoldGestureTracker.holdDuration == 0.50)
-        #expect(PressAndHoldGestureTracker.dragThreshold == 5.0)
+        #expect(PressAndHoldGestureTracker.defaultHoldDuration == 0.50)
+        #expect(PressAndHoldGestureTracker.defaultDragThreshold == 5.0)
+        #expect(tracker.holdDuration == 0.50)
+        #expect(tracker.dragThreshold == 5.0)
         #expect(!tracker.isArmed)
         tracker.cancel()
         #expect(!tracker.isArmed)
@@ -359,9 +372,11 @@ struct QuickActionsBarAndMenuCustomizationTests {
             title: "Quick Look",
             symbolName: "eye",
             shortcutActionID: .quickLook,
-            kind: .core(.quickLook)
+            isEnabled: true,
+            isDestructive: false,
+            payload: .core(.quickLook)
         )
-        let button = QuickActionIconButton(action: action, index: 0, compact: false)
+        let button = QuickActionIconButton(action: action, slotIndex: 0, showNumberHintInTooltip: false)
         button.frame = NSRect(x: 0, y: 0, width: 32, height: 32)
         button.layoutSubtreeIfNeeded()
 

@@ -157,6 +157,12 @@ public final class QuickActionsService: @unchecked Sendable {
         return actions
     }
 
+    /// Returns cached external Automator workflows and macOS Shortcuts without blocking.
+    public func cachedExternalActions() -> (automator: [QuickActionDescriptor], shortcuts: [QuickActionDescriptor]) {
+        let snapshot = lock.withLock { cache }
+        return (automator: snapshot.automatorActions, shortcuts: snapshot.shortcutActions)
+    }
+
     /// Triggers an off-main-actor refresh of Automator workflows and Shortcuts if stale or forced.
     @discardableResult
     public func refreshExternalActionsAsync(force: Bool = false) -> Task<Void, Never> {

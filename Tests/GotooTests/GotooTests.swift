@@ -6712,7 +6712,7 @@ struct GotooTests {
         // 1. Single local file menu hierarchy & Option-key alternate
         let singleMenu = menuBuilder.buildMenu(for: [fileEntry], directory: dir, hasClipboard: false, hasOtherPane: false)
         assertCleanSeparators(singleMenu)
-        let singleNonSep = singleMenu.items.filter { !$0.isSeparatorItem }
+        let singleNonSep = singleMenu.items.filter { !$0.isSeparatorItem && $0.view == nil }
         #expect(singleNonSep.count <= 16)
 
         let openTitle = GotooL10n.text("contextMenu.open", defaultValue: "Open")
