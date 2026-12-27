@@ -401,7 +401,8 @@ public final class TransactionJournal: @unchecked Sendable {
                         markOpRolledBack(op.id)
                         undoneCount += 1
                     case .failure(let error):
-                        failures.append("恢复备注失败 \(url.lastPathComponent)：errno \(error.code)")
+                        let mapped = UserFacingErrorCore.mapPOSIXCode(error.code)
+                        failures.append("恢复备注失败 \(url.lastPathComponent)：\(mapped.message)")
                     }
                 }
             }
