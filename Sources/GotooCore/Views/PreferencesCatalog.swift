@@ -216,6 +216,36 @@ public enum PreferenceSearchIndex {
         ),
         PreferenceSearchEntry(
             pageID: .general,
+            sectionTitle: GotooL10n.text("prefs.section.general.menuBar", defaultValue: "Menu Bar & Apple Shortcuts"),
+            itemTitle: GotooL10n.text("prefs.search.general.menuBar.title", defaultValue: "Menu Bar Popover & Quick Access"),
+            subtitle: GotooL10n.text(
+                "prefs.search.general.menuBar.subtitle",
+                defaultValue: "Toggle the opt-in menu bar icon, reorder Quick Access folders, and choose workspaces shown in the popover"
+            ),
+            keywords: splitKeywords(
+                GotooL10n.text(
+                    "prefs.search.general.menuBar.keywords",
+                    defaultValue: "menubar,menu bar,status bar,popover,downloads,quick access,stash"
+                )
+            )
+        ),
+        PreferenceSearchEntry(
+            pageID: .general,
+            sectionTitle: GotooL10n.text("prefs.section.general.menuBar", defaultValue: "Menu Bar & Apple Shortcuts"),
+            itemTitle: GotooL10n.text("prefs.search.general.appleShortcuts.title", defaultValue: "Apple Shortcuts & Siri Actions"),
+            subtitle: GotooL10n.text(
+                "prefs.search.general.appleShortcuts.subtitle",
+                defaultValue: "Open the macOS Shortcuts app to run non-destructive Gotoo workspace, folder, Stash, and Dedupe Studio actions"
+            ),
+            keywords: splitKeywords(
+                GotooL10n.text(
+                    "prefs.search.general.appleShortcuts.keywords",
+                    defaultValue: "shortcuts,siri,appintents,automation,apple shortcuts"
+                )
+            )
+        ),
+        PreferenceSearchEntry(
+            pageID: .general,
             sectionTitle: GotooL10n.text("prefs.section.general.operations", defaultValue: "Operations & Conflict Policy"),
             itemTitle: GotooL10n.text("prefs.search.general.hoverMenus.title", defaultValue: "Auto-Expand Toolbar & Status Bar Menus on Hover"),
             subtitle: GotooL10n.text(

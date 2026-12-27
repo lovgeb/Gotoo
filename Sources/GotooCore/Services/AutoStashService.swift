@@ -13,7 +13,7 @@ public final class AutoStashService {
     }
 
     /// 常见浏览器与下载器的未完成/临时文件扩展名（小写）。
-    private nonisolated static let transientExtensions: Set<String> = [
+    public nonisolated static let transientExtensions: Set<String> = [
         "download",
         "crdownload",
         "part",
