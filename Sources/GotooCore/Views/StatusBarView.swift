@@ -828,7 +828,6 @@ public final class StatusBarView: NSView {
     private let summaryLabel = NSTextField.gotooOpticallyCenteredLabel("", font: DesignTokens.fontMonoDigits(11))
     private let pathBarView = StatusBarPathView(frame: .zero)
     private let folderNoteChip = FolderNoteChipButton(frame: .zero)
-    private var currentFolderNoteURL: URL?
     private var lastFolderNotePath: String = ""
     private var isCurrentLocationLocalNoteEligible = false
     private let messageIconView = NSImageView(frame: .zero)
@@ -1725,7 +1724,6 @@ public final class StatusBarView: NSView {
     }
 
     public func setFolderNote(_ note: FolderNote?, for url: URL?) {
-        currentFolderNoteURL = url
         lastFolderNotePath = url?.path ?? ""
         isCurrentLocationLocalNoteEligible = (url?.isFileURL == true) && !(url.map(ArchiveLocationURL.isArchiveURL) ?? false)
         folderNoteChip.configure(note: isCurrentLocationLocalNoteEligible ? note : nil)
@@ -1739,7 +1737,6 @@ public final class StatusBarView: NSView {
             !pane.isBrowsingArchive,
             pane.currentURL.isFileURL
         else {
-            currentFolderNoteURL = nil
             lastFolderNotePath = ""
             isCurrentLocationLocalNoteEligible = false
             folderNoteChip.configure(note: nil)
@@ -1748,7 +1745,6 @@ public final class StatusBarView: NSView {
         }
         let targetURL = pane.currentURL
         isCurrentLocationLocalNoteEligible = true
-        currentFolderNoteURL = targetURL
         lastFolderNotePath = targetURL.path
         let note = FileService.readFolderNote(for: targetURL)
         folderNoteChip.configure(note: note)
