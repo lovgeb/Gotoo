@@ -28,6 +28,7 @@ package enum SubprocessRunner {
         package let beforeRun: (@Sendable (Process) -> Void)?
         package let afterRun: (@Sendable (Process) -> Void)?
         package let onStdoutChunk: (@Sendable (Data) -> Void)?
+        package let shouldCancel: (@Sendable () -> Bool)?
 
         package init(
             standardInput: StandardInput = .inherit,
@@ -36,7 +37,8 @@ package enum SubprocessRunner {
             timeout: Timeout? = nil,
             beforeRun: (@Sendable (Process) -> Void)? = nil,
             afterRun: (@Sendable (Process) -> Void)? = nil,
-            onStdoutChunk: (@Sendable (Data) -> Void)? = nil
+            onStdoutChunk: (@Sendable (Data) -> Void)? = nil,
+            shouldCancel: (@Sendable () -> Bool)? = nil
         ) {
             self.standardInput = standardInput
             self.captureStandardOutput = captureStandardOutput
@@ -45,6 +47,7 @@ package enum SubprocessRunner {
             self.beforeRun = beforeRun
             self.afterRun = afterRun
             self.onStdoutChunk = onStdoutChunk
+            self.shouldCancel = shouldCancel
         }
     }
 
@@ -54,23 +57,37 @@ package enum SubprocessRunner {
         package let stdout: Data
         package let stderr: Data
         package let timedOut: Bool
+        package let cancelled: Bool
 
         package init(
             terminationStatus: Int32,
             terminationReason: Process.TerminationReason,
             stdout: Data,
             stderr: Data,
-            timedOut: Bool
+            timedOut: Bool,
+            cancelled: Bool = false
         ) {
             self.terminationStatus = terminationStatus
             self.terminationReason = terminationReason
             self.stdout = stdout
             self.stderr = stderr
             self.timedOut = timedOut
+            self.cancelled = cancelled
         }
     }
 
     package static func run(_ process: Process, options: Options = Options()) throws -> Result {
+        if options.shouldCancel?() == true {
+            return Result(
+                terminationStatus: -1,
+                terminationReason: .uncaughtSignal,
+                stdout: Data(),
+                stderr: Data(),
+                timedOut: false,
+                cancelled: true
+            )
+        }
+
         let outPipe: Pipe? = options.captureStandardOutput ? Pipe() : nil
         let errPipe: Pipe? = options.captureStandardError ? Pipe() : nil
         if let outPipe {
@@ -111,7 +128,7 @@ package enum SubprocessRunner {
         }
 
         let finishSem: DispatchSemaphore?
-        if options.timeout != nil {
+        if options.timeout != nil || options.shouldCancel != nil {
             let semaphore = DispatchSemaphore(value: 0)
             process.terminationHandler = { _ in semaphore.signal() }
             finishSem = semaphore
@@ -147,25 +164,67 @@ package enum SubprocessRunner {
             try? inPipe.fileHandleForWriting.close()
         }
 
-        if let timeout = options.timeout, let finishSem {
-            if finishSem.wait(timeout: .now() + timeout.duration) == .timedOut {
-                let pid = process.processIdentifier
-                if pid > 0 { _ = kill(pid, SIGCONT) }
-                process.terminate()
-                if finishSem.wait(timeout: .now() + timeout.terminateGracePeriod) == .timedOut, pid > 0 {
-                    _ = kill(pid, SIGKILL)
-                    _ = finishSem.wait(timeout: .now() + timeout.killGracePeriod)
+        if let finishSem {
+            let deadline: Date? = options.timeout.map { Date().addingTimeInterval($0.duration) }
+            let terminateGrace = options.timeout?.terminateGracePeriod ?? 0.5
+            let killGrace = options.timeout?.killGracePeriod ?? 0.3
+
+            if let shouldCancel = options.shouldCancel {
+                while true {
+                    if shouldCancel() {
+                        terminateProcess(process, finishSem: finishSem, terminateGrace: terminateGrace, killGrace: killGrace)
+                        outHandle?.readabilityHandler = nil
+                        errHandle?.readabilityHandler = nil
+                        let isStillRunning = process.isRunning
+                        return Result(
+                            terminationStatus: isStillRunning ? -1 : process.terminationStatus,
+                            terminationReason: isStillRunning ? .uncaughtSignal : process.terminationReason,
+                            stdout: outBox?.snapshot() ?? Data(),
+                            stderr: errBox?.snapshot() ?? Data(),
+                            timedOut: false,
+                            cancelled: true
+                        )
+                    }
+                    let waitSlice: DispatchTime
+                    if let deadline {
+                        let remaining = deadline.timeIntervalSinceNow
+                        if remaining <= 0 {
+                            terminateProcess(process, finishSem: finishSem, terminateGrace: terminateGrace, killGrace: killGrace)
+                            outHandle?.readabilityHandler = nil
+                            errHandle?.readabilityHandler = nil
+                            let isStillRunning = process.isRunning
+                            return Result(
+                                terminationStatus: isStillRunning ? -1 : process.terminationStatus,
+                                terminationReason: isStillRunning ? .uncaughtSignal : process.terminationReason,
+                                stdout: outBox?.snapshot() ?? Data(),
+                                stderr: errBox?.snapshot() ?? Data(),
+                                timedOut: true,
+                                cancelled: false
+                            )
+                        }
+                        waitSlice = .now() + min(0.05, remaining)
+                    } else {
+                        waitSlice = .now() + 0.05
+                    }
+                    if finishSem.wait(timeout: waitSlice) == .success {
+                        break
+                    }
                 }
-                outHandle?.readabilityHandler = nil
-                errHandle?.readabilityHandler = nil
-                let isStillRunning = process.isRunning
-                return Result(
-                    terminationStatus: isStillRunning ? -1 : process.terminationStatus,
-                    terminationReason: isStillRunning ? .uncaughtSignal : process.terminationReason,
-                    stdout: outBox?.snapshot() ?? Data(),
-                    stderr: errBox?.snapshot() ?? Data(),
-                    timedOut: true
-                )
+            } else if let timeout = options.timeout {
+                if finishSem.wait(timeout: .now() + timeout.duration) == .timedOut {
+                    terminateProcess(process, finishSem: finishSem, terminateGrace: timeout.terminateGracePeriod, killGrace: timeout.killGracePeriod)
+                    outHandle?.readabilityHandler = nil
+                    errHandle?.readabilityHandler = nil
+                    let isStillRunning = process.isRunning
+                    return Result(
+                        terminationStatus: isStillRunning ? -1 : process.terminationStatus,
+                        terminationReason: isStillRunning ? .uncaughtSignal : process.terminationReason,
+                        stdout: outBox?.snapshot() ?? Data(),
+                        stderr: errBox?.snapshot() ?? Data(),
+                        timedOut: true,
+                        cancelled: false
+                    )
+                }
             }
         } else {
             process.waitUntilExit()
@@ -190,8 +249,24 @@ package enum SubprocessRunner {
             terminationReason: process.terminationReason,
             stdout: outBox?.snapshot() ?? Data(),
             stderr: errBox?.snapshot() ?? Data(),
-            timedOut: false
+            timedOut: false,
+            cancelled: false
         )
+    }
+
+    private static func terminateProcess(
+        _ process: Process,
+        finishSem: DispatchSemaphore,
+        terminateGrace: TimeInterval,
+        killGrace: TimeInterval
+    ) {
+        let pid = process.processIdentifier
+        if pid > 0 { _ = kill(pid, SIGCONT) }
+        process.terminate()
+        if finishSem.wait(timeout: .now() + terminateGrace) == .timedOut, pid > 0 {
+            _ = kill(pid, SIGKILL)
+            _ = finishSem.wait(timeout: .now() + killGrace)
+        }
     }
 
     private static func attachDrainHandler(
