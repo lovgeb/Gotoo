@@ -78,7 +78,7 @@ public final class AppUninstallSheetController: GotooAccessibleWindowController,
     private let nonAppListContainer = NSView(frame: .zero)
     private let nonAppScrollView = NSScrollView(frame: .zero)
     private let nonAppDocumentView = FlippedDocumentView(frame: .zero)
-    private var nonAppRowViews: [NonAppRowView] = []
+    private var nonAppRowViews: [UninstallItemRowView] = []
 
     internal let summaryLabel = NSTextField.gotooOpticallyCenteredLabel()
     private let selectUserButton: GotooPillButton
@@ -87,7 +87,7 @@ public final class AppUninstallSheetController: GotooAccessibleWindowController,
     private let listContainer = NSView(frame: .zero)
     private let scrollView = NSScrollView(frame: .zero)
     private let documentView = FlippedDocumentView(frame: .zero)
-    private var rowViews: [TraceRowView] = []
+    private var rowViews: [UninstallItemRowView] = []
 
     internal let cancelButton: GotooPillButton
     internal let appOnlyButton: GotooPillButton
@@ -468,16 +468,16 @@ public final class AppUninstallSheetController: GotooAccessibleWindowController,
             nonAppListContainer.addSubview(nonAppScrollView)
             nonAppScrollView.documentView = nonAppDocumentView
 
-            var builtNonAppViews: [NonAppRowView] = []
+            var builtNonAppViews: [UninstallItemRowView] = []
             for (idx, model) in nonAppRows.enumerated() {
-                let row = NonAppRowView(
+                let row = UninstallItemRowView(
                     frame: NSRect(x: 0, y: CGFloat(idx) * rowHeight, width: initialWidth, height: rowHeight),
-                    id: model.id,
-                    entry: model.entry,
-                    sizeBytes: model.sizeBytes,
-                    abbreviatedPath: abbreviateHomePath(model.entry.url.path, homePath: homePath),
-                    isChecked: selectedNonAppIDs.contains(model.id),
-                    showsDivider: idx < nonAppRows.count - 1
+                    configuration: makeNonAppRowConfiguration(
+                        for: model,
+                        homePath: homePath,
+                        isChecked: selectedNonAppIDs.contains(model.id),
+                        showsDivider: idx < nonAppRows.count - 1
+                    )
                 )
                 row.onToggle = { [weak self] itemID, checked in
                     guard let self else { return }
@@ -552,15 +552,17 @@ public final class AppUninstallSheetController: GotooAccessibleWindowController,
 
         let showAppPrefix = plans.count > 1
 
-        var builtRows: [TraceRowView] = []
+        var builtRows: [UninstallItemRowView] = []
         for (idx, model) in traceRows.enumerated() {
-            let row = TraceRowView(
+            let row = UninstallItemRowView(
                 frame: NSRect(x: 0, y: CGFloat(idx) * rowHeight, width: initialWidth, height: rowHeight),
-                trace: model.trace,
-                appNamePrefix: showAppPrefix ? model.appDisplayName : nil,
-                abbreviatedPath: abbreviateHomePath(model.trace.url.path, homePath: homePath),
-                isChecked: selectedTraceIDs.contains(model.trace.id),
-                showsDivider: idx < traceRows.count - 1
+                configuration: makeTraceRowConfiguration(
+                    for: model,
+                    appNamePrefix: showAppPrefix ? model.appDisplayName : nil,
+                    homePath: homePath,
+                    isChecked: selectedTraceIDs.contains(model.trace.id),
+                    showsDivider: idx < traceRows.count - 1
+                )
             )
             row.onToggle = { [weak self] traceID, checked in
                 guard let self else { return }
@@ -925,7 +927,7 @@ public final class AppUninstallSheetController: GotooAccessibleWindowController,
 
     private func syncRowCheckStates() {
         for row in rowViews {
-            row.isChecked = selectedTraceIDs.contains(row.trace.id)
+            row.isChecked = selectedTraceIDs.contains(row.itemID)
         }
     }
 
@@ -1222,14 +1224,161 @@ public final class AppUninstallSheetController: GotooAccessibleWindowController,
         ByteCountFormatter.string(fromByteCount: max(0, bytes), countStyle: .file)
     }
 
+    private func makeTraceRowConfiguration(
+        for model: TraceEntryRowModel,
+        appNamePrefix: String?,
+        homePath: String,
+        isChecked: Bool,
+        showsDivider: Bool
+    ) -> RowConfiguration {
+        let trace = model.trace
+        let abbreviatedPath = abbreviateHomePath(trace.url.path, homePath: homePath)
+        let formattedSize = formatBytes(trace.sizeBytes)
+
+        var helpParts: [String] = []
+        var sharedTooltip: String?
+        if trace.isSharedWithOtherApps, !trace.sharedAppNames.isEmpty {
+            let sharedList = trace.sharedAppNames.joined(separator: ", ")
+            let tooltip = String(
+                format: GotooL10n.text("appUninstall.sheet.badgeSharedTooltip", defaultValue: "Also used by: %@"),
+                sharedList
+            )
+            sharedTooltip = tooltip
+            helpParts.append(tooltip)
+        } else if trace.scope == .system {
+            helpParts.append(
+                GotooL10n.text("appUninstall.sheet.mayRequestAuth", defaultValue: "Admin auth may be requested")
+            )
+        }
+        helpParts.append(abbreviatedPath)
+
+        let badge: BadgeConfiguration?
+        if trace.isSharedWithOtherApps {
+            badge = BadgeConfiguration(
+                text: GotooL10n.text("appUninstall.sheet.badgeShared", defaultValue: "Shared"),
+                tone: .warning,
+                toolTip: sharedTooltip,
+                minWidth: 44
+            )
+        } else if trace.scope == .system {
+            badge = BadgeConfiguration(
+                text: GotooL10n.text("appUninstall.sheet.badgeSystemAdmin", defaultValue: "System · Admin"),
+                tone: .accent,
+                toolTip: nil,
+                minWidth: 44
+            )
+        } else {
+            badge = nil
+        }
+
+        var labelParts: [String] = []
+        if let badge {
+            labelParts.append(badge.text)
+        }
+        labelParts.append(formattedSize)
+        if let appNamePrefix, !appNamePrefix.isEmpty {
+            labelParts.append(appNamePrefix)
+        }
+        labelParts.append(trace.category.localizedTitle)
+        labelParts.append(trace.url.lastPathComponent)
+        labelParts.append(abbreviatedPath)
+
+        let title = appNamePrefix.map { "\($0) · \(trace.category.localizedTitle)" } ?? trace.category.localizedTitle
+        return RowConfiguration(
+            itemID: trace.id,
+            title: title,
+            abbreviatedPath: abbreviatedPath,
+            fullPathTooltip: trace.url.path,
+            formattedSize: formattedSize,
+            accessibilityLabel: labelParts.joined(separator: ", "),
+            accessibilityHelp: helpParts.joined(separator: " · "),
+            isChecked: isChecked,
+            showsDivider: showsDivider,
+            badge: badge
+        )
+    }
+
+    private func makeNonAppRowConfiguration(
+        for model: NonAppEntryRowModel,
+        homePath: String,
+        isChecked: Bool,
+        showsDivider: Bool
+    ) -> RowConfiguration {
+        let entry = model.entry
+        let abbreviatedPath = abbreviateHomePath(entry.url.path, homePath: homePath)
+        let hasKnownSize = entry.fileSize != nil || entry.sizeOnDisk != nil
+        let formattedSize = hasKnownSize ? ByteCountFormatter.string(fromByteCount: model.sizeBytes, countStyle: .file) : "—"
+        let badgeText =
+            entry.isDirectory
+            ? GotooL10n.text("appUninstall.sheet.badgeFolder", defaultValue: "Folder")
+            : GotooL10n.text("appUninstall.sheet.badgeFile", defaultValue: "File")
+
+        var labelParts: [String] = [badgeText]
+        if hasKnownSize {
+            labelParts.append(formattedSize)
+        }
+        labelParts.append(entry.name)
+        labelParts.append(abbreviatedPath)
+
+        return RowConfiguration(
+            itemID: model.id,
+            title: entry.name,
+            abbreviatedPath: abbreviatedPath,
+            fullPathTooltip: entry.url.path,
+            formattedSize: formattedSize,
+            accessibilityLabel: labelParts.joined(separator: ", "),
+            accessibilityHelp: abbreviatedPath,
+            isChecked: isChecked,
+            showsDivider: showsDivider,
+            badge: BadgeConfiguration(text: badgeText, tone: .secondary, toolTip: nil, minWidth: 36)
+        )
+    }
+
     // MARK: - Subviews
+
+    private struct BadgeConfiguration {
+        enum Tone {
+            case warning
+            case accent
+            case secondary
+
+            func color(in theme: ResolvedTheme) -> NSColor {
+                switch self {
+                case .warning:
+                    return theme.warning
+                case .accent:
+                    return theme.accent
+                case .secondary:
+                    return theme.inkSecondary
+                }
+            }
+        }
+
+        let text: String
+        let tone: Tone
+        let toolTip: String?
+        let minWidth: CGFloat
+    }
+
+    private struct RowConfiguration {
+        let itemID: String
+        let title: String
+        let abbreviatedPath: String
+        let fullPathTooltip: String
+        let formattedSize: String
+        let accessibilityLabel: String
+        let accessibilityHelp: String
+        let isChecked: Bool
+        let showsDivider: Bool
+        let badge: BadgeConfiguration?
+    }
 
     private final class FlippedDocumentView: NSView {
         override var isFlipped: Bool { true }
     }
 
-    private final class TraceRowView: NSView, TextScaleResponsive {
-        let trace: AppTraceItem
+    private final class UninstallItemRowView: NSView, TextScaleResponsive {
+        let itemID: String
         var onToggle: ((String, Bool) -> Void)?
 
         var isChecked: Bool {
@@ -1241,7 +1390,7 @@ public final class AppUninstallSheetController: GotooAccessibleWindowController,
         var titleFrameForTesting: NSRect { titleLabel.frame }
         var pathFrameForTesting: NSRect { pathLabel.frame }
 
-        private let badgeText: String?
+        private let badge: BadgeConfiguration?
         private let showsDivider: Bool
 
         private let checkbox: GotooCheckBox
@@ -1251,91 +1400,45 @@ public final class AppUninstallSheetController: GotooAccessibleWindowController,
         private let badgeView = GotooStatusBadge(frame: .zero)
         private let dividerView = NSView(frame: .zero)
 
-        init(
-            frame: NSRect,
-            trace: AppTraceItem,
-            appNamePrefix: String?,
-            abbreviatedPath: String,
-            isChecked: Bool,
-            showsDivider: Bool
-        ) {
-            self.trace = trace
-            self.showsDivider = showsDivider
-            self.checkbox = GotooCheckBox(title: "", isChecked: isChecked)
-
-            let resolvedBadgeText: String?
-            if trace.isSharedWithOtherApps {
-                resolvedBadgeText = GotooL10n.text("appUninstall.sheet.badgeShared", defaultValue: "Shared")
-            } else if trace.scope == .system {
-                resolvedBadgeText = GotooL10n.text("appUninstall.sheet.badgeSystemAdmin", defaultValue: "System · Admin")
-            } else {
-                resolvedBadgeText = nil
-            }
-            self.badgeText = resolvedBadgeText
+        init(frame: NSRect, configuration: RowConfiguration) {
+            self.itemID = configuration.itemID
+            self.badge = configuration.badge
+            self.showsDivider = configuration.showsDivider
+            self.checkbox = GotooCheckBox(title: "", isChecked: configuration.isChecked)
 
             super.init(frame: frame)
             wantsLayer = true
-            toolTip = trace.url.path
-
-            let formattedSize = ByteCountFormatter.string(fromByteCount: max(0, trace.sizeBytes), countStyle: .file)
+            toolTip = configuration.fullPathTooltip
 
             checkbox.onToggle = { [weak self] checked in
                 guard let self else { return }
-                self.onToggle?(self.trace.id, checked)
+                self.onToggle?(self.itemID, checked)
             }
-            var labelParts: [String] = []
-            if let resolvedBadgeText {
-                labelParts.append(resolvedBadgeText)
-            }
-            labelParts.append(formattedSize)
-            if let appNamePrefix, !appNamePrefix.isEmpty {
-                labelParts.append(appNamePrefix)
-            }
-            labelParts.append(trace.category.localizedTitle)
-            labelParts.append(trace.url.lastPathComponent)
-            labelParts.append(abbreviatedPath)
-            checkbox.setAccessibilityLabel(labelParts.joined(separator: ", "))
-
-            var helpParts: [String] = []
-            if trace.isSharedWithOtherApps, !trace.sharedAppNames.isEmpty {
-                let sharedList = trace.sharedAppNames.joined(separator: ", ")
-                let sharedTooltip = String(
-                    format: GotooL10n.text("appUninstall.sheet.badgeSharedTooltip", defaultValue: "Also used by: %@"),
-                    sharedList
-                )
-                badgeView.toolTip = sharedTooltip
-                helpParts.append(sharedTooltip)
-            } else if trace.scope == .system {
-                helpParts.append(
-                    GotooL10n.text("appUninstall.sheet.mayRequestAuth", defaultValue: "Admin auth may be requested")
-                )
-            }
-            helpParts.append(abbreviatedPath)
-            checkbox.setAccessibilityHelp(helpParts.joined(separator: " · "))
+            checkbox.setAccessibilityLabel(configuration.accessibilityLabel)
+            checkbox.setAccessibilityHelp(configuration.accessibilityHelp)
             addSubview(checkbox)
 
-            sizeLabel.stringValue = formattedSize
+            sizeLabel.stringValue = configuration.formattedSize
             sizeLabel.font = DesignTokens.fontSmall(11.5)
             addSubview(sizeLabel)
 
-            let baseTitle = appNamePrefix.map { "\($0) · \(trace.category.localizedTitle)" } ?? trace.category.localizedTitle
-            titleLabel.stringValue = baseTitle
+            titleLabel.stringValue = configuration.title
             titleLabel.font = DesignTokens.fontBody(12)
             addSubview(titleLabel)
 
             let theme = AppState.shared.resolvedTheme
-            if let resolvedBadgeText {
-                let tone = trace.isSharedWithOtherApps ? theme.warning : theme.accent
-                badgeView.configure(text: resolvedBadgeText, tint: tone, opaqueSurface: true)
+            if let badge = configuration.badge {
+                badgeView.toolTip = badge.toolTip
+                badgeView.configure(text: badge.text, tint: badge.tone.color(in: theme), opaqueSurface: true)
             } else {
                 badgeView.configure(text: "", tint: theme.accent, opaqueSurface: true)
             }
             addSubview(badgeView)
 
-            pathLabel.stringValue = abbreviatedPath
+            pathLabel.stringValue = configuration.abbreviatedPath
             pathLabel.font = DesignTokens.fontSmall(11)
             pathLabel.lineBreakMode = .byTruncatingMiddle
-            pathLabel.toolTip = trace.url.path
+            pathLabel.toolTip = configuration.fullPathTooltip
             addSubview(pathLabel)
 
             if showsDivider {
@@ -1378,9 +1481,10 @@ public final class AppUninstallSheetController: GotooAccessibleWindowController,
             let totalTextH = titleLineH + verticalGap + pathLineH
             let topY = max(4, floor((bounds.height - totalTextH) / 2))
 
-            if !badgeView.isHidden {
+            if !badgeView.isHidden, let badge {
                 let badgeSize = badgeView.intrinsicContentSize
-                let badgeW = min(max(44, ceil(badgeSize.width)), max(44, floor(maxTextW * 0.45)))
+                let minWidth = badge.minWidth
+                let badgeW = min(max(minWidth, ceil(badgeSize.width)), max(minWidth, floor(maxTextW * 0.45)))
                 let badgeH = ceil(badgeSize.height)
                 let titleW = min(max(60, maxTextW - badgeW - 6), ceil(titleLabel.intrinsicContentSize.width) + 2)
                 titleLabel.frame = NSRect(x: textX, y: topY, width: titleW, height: titleLineH)
@@ -1394,190 +1498,6 @@ public final class AppUninstallSheetController: GotooAccessibleWindowController,
                 let titleW = min(maxTextW, ceil(titleLabel.intrinsicContentSize.width) + 2)
                 titleLabel.frame = NSRect(x: textX, y: topY, width: titleW, height: titleLineH)
             }
-
-            pathLabel.frame = NSRect(x: textX, y: titleLabel.frame.maxY + verticalGap, width: maxTextW, height: pathLineH)
-
-            if showsDivider {
-                let dividerHeight =
-                    AppState.shared.resolvedTheme.isIncreasedContrast
-                    ? DesignTokens.strokeRegular
-                    : DesignTokens.strokeHairline
-                dividerView.frame = NSRect(
-                    x: textX,
-                    y: bounds.height - dividerHeight,
-                    width: max(0, bounds.width - textX - 10),
-                    height: dividerHeight
-                )
-            }
-        }
-
-        func applyTextScale() {
-            sizeLabel.font = DesignTokens.fontSmall(11.5)
-            titleLabel.font = DesignTokens.fontBody(12)
-            pathLabel.font = DesignTokens.fontSmall(11)
-            badgeView.applyTextScale()
-            checkbox.applyTextScale()
-            layoutRow()
-        }
-
-        override func mouseUp(with event: NSEvent) {
-            let local = convert(event.locationInWindow, from: nil)
-            if bounds.contains(local), !checkbox.frame.contains(local) {
-                let next = !checkbox.isChecked
-                checkbox.isChecked = next
-                onToggle?(trace.id, next)
-                return
-            }
-            super.mouseUp(with: event)
-        }
-
-        func applyTheme(_ theme: ResolvedTheme) {
-            titleLabel.textColor = theme.inkPrimary
-            pathLabel.textColor = theme.inkSecondary
-            sizeLabel.textColor = theme.inkSecondary
-            let dividerHeight = theme.isIncreasedContrast ? DesignTokens.strokeRegular : DesignTokens.strokeHairline
-            dividerView.frame.size.height = dividerHeight
-            dividerView.frame.origin.y = bounds.height - dividerHeight
-            dividerView.layer?.backgroundColor = (theme.isIncreasedContrast ? theme.strokeStrong : theme.hairline).cgColor
-            if let badgeText {
-                let tone = trace.isSharedWithOtherApps ? theme.warning : theme.accent
-                badgeView.configure(text: badgeText, tint: tone, opaqueSurface: true)
-            }
-            badgeView.applyTheme()
-            checkbox.needsDisplay = true
-        }
-    }
-
-    private final class NonAppRowView: NSView, TextScaleResponsive {
-        let itemID: String
-        var onToggle: ((String, Bool) -> Void)?
-
-        var isChecked: Bool {
-            get { checkbox.isChecked }
-            set { checkbox.isChecked = newValue }
-        }
-
-        var focusableCheckbox: GotooCheckBox { checkbox }
-        var titleFrameForTesting: NSRect { titleLabel.frame }
-        var pathFrameForTesting: NSRect { pathLabel.frame }
-
-        private let badgeText: String
-        private let showsDivider: Bool
-
-        private let checkbox: GotooCheckBox
-        private let titleLabel = NSTextField.gotooOpticallyCenteredLabel()
-        private let pathLabel = NSTextField.gotooOpticallyCenteredLabel()
-        private let sizeLabel = NSTextField.gotooOpticallyCenteredLabel(alignment: .right)
-        private let badgeView = GotooStatusBadge(frame: .zero)
-        private let dividerView = NSView(frame: .zero)
-
-        init(
-            frame: NSRect,
-            id: String,
-            entry: FileEntry,
-            sizeBytes: Int64,
-            abbreviatedPath: String,
-            isChecked: Bool,
-            showsDivider: Bool
-        ) {
-            self.itemID = id
-            self.showsDivider = showsDivider
-            self.checkbox = GotooCheckBox(title: "", isChecked: isChecked)
-            self.badgeText =
-                entry.isDirectory
-                ? GotooL10n.text("appUninstall.sheet.badgeFolder", defaultValue: "Folder")
-                : GotooL10n.text("appUninstall.sheet.badgeFile", defaultValue: "File")
-
-            super.init(frame: frame)
-            wantsLayer = true
-            toolTip = entry.url.path
-
-            let hasKnownSize = entry.fileSize != nil || entry.sizeOnDisk != nil
-            let formattedSize = hasKnownSize ? ByteCountFormatter.string(fromByteCount: sizeBytes, countStyle: .file) : "—"
-
-            checkbox.onToggle = { [weak self] checked in
-                guard let self else { return }
-                self.onToggle?(self.itemID, checked)
-            }
-            var labelParts: [String] = [badgeText]
-            if hasKnownSize {
-                labelParts.append(formattedSize)
-            }
-            labelParts.append(entry.name)
-            labelParts.append(abbreviatedPath)
-            checkbox.setAccessibilityLabel(labelParts.joined(separator: ", "))
-            checkbox.setAccessibilityHelp(abbreviatedPath)
-            addSubview(checkbox)
-
-            sizeLabel.stringValue = formattedSize
-            sizeLabel.font = DesignTokens.fontSmall(11.5)
-            addSubview(sizeLabel)
-
-            titleLabel.stringValue = entry.name
-            titleLabel.font = DesignTokens.fontBody(12)
-            addSubview(titleLabel)
-
-            let theme = AppState.shared.resolvedTheme
-            badgeView.configure(text: badgeText, tint: theme.inkSecondary, opaqueSurface: true)
-            addSubview(badgeView)
-
-            pathLabel.stringValue = abbreviatedPath
-            pathLabel.font = DesignTokens.fontSmall(11)
-            pathLabel.lineBreakMode = .byTruncatingMiddle
-            pathLabel.toolTip = entry.url.path
-            addSubview(pathLabel)
-
-            if showsDivider {
-                dividerView.wantsLayer = true
-                addSubview(dividerView)
-            } else {
-                dividerView.isHidden = true
-            }
-
-            layoutRow()
-        }
-
-        required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
-
-        override var isFlipped: Bool { true }
-
-        override func layout() {
-            super.layout()
-            layoutRow()
-        }
-
-        func layoutRow() {
-            let minTarget = DesignTokens.minPointerTarget
-            checkbox.frame = NSRect(
-                x: 8,
-                y: round((bounds.height - minTarget) / 2),
-                width: minTarget,
-                height: minTarget
-            )
-
-            let sizeW = max(DesignTokens.scaledDimension(74), ceil(sizeLabel.intrinsicContentSize.width) + 6)
-            sizeLabel.frame = NSRect(x: bounds.width - 12 - sizeW, y: 0, width: sizeW, height: bounds.height)
-
-            let textX = checkbox.frame.maxX + 4
-            let maxTextW = max(120, sizeLabel.frame.minX - 8 - textX)
-
-            let titleLineH = max(DesignTokens.scaledDimension(18), ceil(titleLabel.intrinsicContentSize.height))
-            let pathLineH = max(DesignTokens.scaledDimension(16), ceil(pathLabel.intrinsicContentSize.height))
-            let verticalGap: CGFloat = DesignTokens.activeTextScale <= 1.0 ? 0 : 2
-            let totalTextH = titleLineH + verticalGap + pathLineH
-            let topY = max(4, floor((bounds.height - totalTextH) / 2))
-
-            let badgeSize = badgeView.intrinsicContentSize
-            let badgeW = min(max(36, ceil(badgeSize.width)), max(36, floor(maxTextW * 0.45)))
-            let badgeH = ceil(badgeSize.height)
-            let titleW = min(max(60, maxTextW - badgeW - 6), ceil(titleLabel.intrinsicContentSize.width) + 2)
-            titleLabel.frame = NSRect(x: textX, y: topY, width: titleW, height: titleLineH)
-            badgeView.frame = NSRect(
-                x: titleLabel.frame.maxX + 6,
-                y: round(topY + (titleLineH - badgeH) / 2),
-                width: badgeW,
-                height: badgeH
-            )
 
             pathLabel.frame = NSRect(x: textX, y: titleLabel.frame.maxY + verticalGap, width: maxTextW, height: pathLineH)
 
@@ -1623,7 +1543,9 @@ public final class AppUninstallSheetController: GotooAccessibleWindowController,
             dividerView.frame.size.height = dividerHeight
             dividerView.frame.origin.y = bounds.height - dividerHeight
             dividerView.layer?.backgroundColor = (theme.isIncreasedContrast ? theme.strokeStrong : theme.hairline).cgColor
-            badgeView.configure(text: badgeText, tint: theme.inkSecondary, opaqueSurface: true)
+            if let badge {
+                badgeView.configure(text: badge.text, tint: badge.tone.color(in: theme), opaqueSurface: true)
+            }
             badgeView.applyTheme()
             checkbox.needsDisplay = true
         }

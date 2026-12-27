@@ -19815,116 +19815,19 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
         )
     }
 
-    @discardableResult
-    public func uninstallApps(
-        entries: [FileEntry],
-        accompanyingNonAppEntries: [FileEntry] = [],
-        mode: AppUninstallMode = .moveToTrash,
-        targetPaneID: UUID? = nil
-    ) -> Task<Void, Never> {
-        let resolvedPaneID = targetPaneID ?? state.activePane?.id
-        let service = appUninstallService
-        let appURLs = entries.map(\.url)
-        let operationID = UUID()
-        activeUninstallID = operationID
-        let cancelAction = makeUninstallCancelAction(for: operationID)
-        state.setStatus(
-            GotooL10n.text("appUninstall.status.scanning", defaultValue: "Scanning application leftovers…"),
-            severity: .info,
-            action: cancelAction
-        )
-        let task = Task { @MainActor [weak self] in
-            defer {
-                if let self, self.activeUninstallID == operationID {
-                    self.activeUninstallID = nil
-                    self.activeUninstallTask = nil
-                }
-            }
-            let plans = await Task.detached(priority: .userInitiated) {
-                service.scanPlans(for: appURLs)
-            }.value
-            guard let self else { return }
-            if Task.isCancelled {
-                self.state.setStatus(
-                    GotooL10n.text("appUninstall.status.cancelled", defaultValue: "Uninstall cancelled"),
-                    severity: .info
-                )
-                return
-            }
-
-            let blockedPlans = plans.filter { $0.app.protection != .none }
-            let removablePlans = plans.filter { $0.app.protection == .none }
-
-            if removablePlans.isEmpty {
-                if !blockedPlans.isEmpty {
-                    self.presentBlockedAppsNotice(blockedPlans)
-                }
-                if !accompanyingNonAppEntries.isEmpty {
-                    await self.removeNonAppEntries(accompanyingNonAppEntries, mode: mode, targetPaneID: resolvedPaneID)
-                }
-                return
-            }
-
-            let decision = await AppUninstallSheetController.present(
-                plans: removablePlans,
-                accompanyingNonAppEntries: accompanyingNonAppEntries,
-                mode: mode,
-                in: self.window
-            )
-            if Task.isCancelled {
-                self.state.setStatus(
-                    GotooL10n.text("appUninstall.status.cancelled", defaultValue: "Uninstall cancelled"),
-                    severity: .info
-                )
-                return
-            }
-
-            let selectedTraceURLsByPlanID: [String: [URL]]
-            let confirmedNonAppKeys: Set<String>
-            switch decision {
-            case .cancel:
-                self.state.setStatus(
-                    GotooL10n.text("appUninstall.status.cancelled", defaultValue: "Uninstall cancelled"),
-                    severity: .info
-                )
-                return
-            case .appOnly(let confirmedNonAppURLs):
-                selectedTraceURLsByPlanID = [:]
-                confirmedNonAppKeys = Set(confirmedNonAppURLs.map { AppUninstallService.normalizedPathKey(for: $0) })
-            case .appAndTraces(let pickedURLs, let confirmedNonAppURLs):
-                let pickedKeys = Set(pickedURLs.map { AppUninstallService.normalizedPathKey(for: $0) })
-                var mapping: [String: [URL]] = [:]
-                for plan in removablePlans {
-                    let planKey = AppUninstallService.normalizedPathKey(for: plan.app.appURL)
-                    mapping[planKey] = plan.traces.filter { pickedKeys.contains($0.id) }.map(\.url)
-                }
-                selectedTraceURLsByPlanID = mapping
-                confirmedNonAppKeys = Set(confirmedNonAppURLs.map { AppUninstallService.normalizedPathKey(for: $0) })
-            }
-            let confirmedNonAppEntries = accompanyingNonAppEntries.filter {
-                confirmedNonAppKeys.contains(AppUninstallService.normalizedPathKey(for: $0.url))
-            }
-
-            await self.executeUninstallPlans(
-                removablePlans: removablePlans,
-                blockedPlans: blockedPlans,
-                selectedTraceURLsByPlanID: selectedTraceURLsByPlanID,
-                accompanyingNonAppEntries: confirmedNonAppEntries,
-                mode: mode,
-                targetPaneID: resolvedPaneID,
-                cancelAction: cancelAction
-            )
-        }
-        activeUninstallTask = task
-        return task
-    }
-
-    @discardableResult
-    public func performAppOnlyUninstall(
-        _ appEntries: [FileEntry],
-        accompanyingNonAppEntries: [FileEntry] = [],
-        mode: AppUninstallMode = .moveToTrash,
-        targetPaneID: UUID? = nil
+    private func runUninstallFlow(
+        appEntries: [FileEntry],
+        accompanyingNonAppEntries: [FileEntry],
+        mode: AppUninstallMode,
+        targetPaneID: UUID?,
+        onRemovablePlans:
+            @escaping @MainActor (
+                MainWindowController,
+                [AppUninstallPlan],
+                [AppUninstallPlan],
+                UUID?,
+                StatusAction
+            ) async -> Void
     ) -> Task<Void, Never> {
         let resolvedPaneID = targetPaneID ?? state.activePane?.id
         let service = appUninstallService
@@ -19969,7 +19872,91 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
                 return
             }
 
-            await self.executeUninstallPlans(
+            await onRemovablePlans(self, removablePlans, blockedPlans, resolvedPaneID, cancelAction)
+        }
+        activeUninstallTask = task
+        return task
+    }
+
+    @discardableResult
+    public func uninstallApps(
+        entries: [FileEntry],
+        accompanyingNonAppEntries: [FileEntry] = [],
+        mode: AppUninstallMode = .moveToTrash,
+        targetPaneID: UUID? = nil
+    ) -> Task<Void, Never> {
+        runUninstallFlow(
+            appEntries: entries,
+            accompanyingNonAppEntries: accompanyingNonAppEntries,
+            mode: mode,
+            targetPaneID: targetPaneID
+        ) { controller, removablePlans, blockedPlans, resolvedPaneID, cancelAction in
+            let decision = await AppUninstallSheetController.present(
+                plans: removablePlans,
+                accompanyingNonAppEntries: accompanyingNonAppEntries,
+                mode: mode,
+                in: controller.window
+            )
+            if Task.isCancelled {
+                controller.state.setStatus(
+                    GotooL10n.text("appUninstall.status.cancelled", defaultValue: "Uninstall cancelled"),
+                    severity: .info
+                )
+                return
+            }
+
+            let selectedTraceURLsByPlanID: [String: [URL]]
+            let confirmedNonAppKeys: Set<String>
+            switch decision {
+            case .cancel:
+                controller.state.setStatus(
+                    GotooL10n.text("appUninstall.status.cancelled", defaultValue: "Uninstall cancelled"),
+                    severity: .info
+                )
+                return
+            case .appOnly(let confirmedNonAppURLs):
+                selectedTraceURLsByPlanID = [:]
+                confirmedNonAppKeys = Set(confirmedNonAppURLs.map { AppUninstallService.normalizedPathKey(for: $0) })
+            case .appAndTraces(let pickedURLs, let confirmedNonAppURLs):
+                let pickedKeys = Set(pickedURLs.map { AppUninstallService.normalizedPathKey(for: $0) })
+                var mapping: [String: [URL]] = [:]
+                for plan in removablePlans {
+                    let planKey = AppUninstallService.normalizedPathKey(for: plan.app.appURL)
+                    mapping[planKey] = plan.traces.filter { pickedKeys.contains($0.id) }.map(\.url)
+                }
+                selectedTraceURLsByPlanID = mapping
+                confirmedNonAppKeys = Set(confirmedNonAppURLs.map { AppUninstallService.normalizedPathKey(for: $0) })
+            }
+            let confirmedNonAppEntries = accompanyingNonAppEntries.filter {
+                confirmedNonAppKeys.contains(AppUninstallService.normalizedPathKey(for: $0.url))
+            }
+
+            await controller.executeUninstallPlans(
+                removablePlans: removablePlans,
+                blockedPlans: blockedPlans,
+                selectedTraceURLsByPlanID: selectedTraceURLsByPlanID,
+                accompanyingNonAppEntries: confirmedNonAppEntries,
+                mode: mode,
+                targetPaneID: resolvedPaneID,
+                cancelAction: cancelAction
+            )
+        }
+    }
+
+    @discardableResult
+    public func performAppOnlyUninstall(
+        _ appEntries: [FileEntry],
+        accompanyingNonAppEntries: [FileEntry] = [],
+        mode: AppUninstallMode = .moveToTrash,
+        targetPaneID: UUID? = nil
+    ) -> Task<Void, Never> {
+        runUninstallFlow(
+            appEntries: appEntries,
+            accompanyingNonAppEntries: accompanyingNonAppEntries,
+            mode: mode,
+            targetPaneID: targetPaneID
+        ) { controller, removablePlans, blockedPlans, resolvedPaneID, cancelAction in
+            await controller.executeUninstallPlans(
                 removablePlans: removablePlans,
                 blockedPlans: blockedPlans,
                 selectedTraceURLsByPlanID: [:],
@@ -19979,8 +19966,6 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
                 cancelAction: cancelAction
             )
         }
-        activeUninstallTask = task
-        return task
     }
 
     private func executeUninstallPlans(
