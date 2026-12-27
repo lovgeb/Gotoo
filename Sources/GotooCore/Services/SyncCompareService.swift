@@ -1,5 +1,6 @@
 import CryptoKit
 import Foundation
+import os
 
 /// 双窗格同步选择对比引擎。
 public enum SyncCompareCriterion: String, CaseIterable, Sendable {
@@ -33,6 +34,31 @@ public struct SyncCompareResult: Sendable, Equatable {
 public enum SyncCompareService {
 
     private static let hashChunkSize = 256 * 1024
+    private static let defaultContentCompareConcurrency = 6
+
+    private static func readChunk(
+        from handle: FileHandle,
+        maxBytes: Int,
+        isCancelled: () -> Bool
+    ) throws -> Data {
+        if isCancelled() || Task.isCancelled {
+            throw CancellationError()
+        }
+        guard var buffer = try handle.read(upToCount: maxBytes), !buffer.isEmpty else {
+            return Data()
+        }
+        while buffer.count < maxBytes {
+            if isCancelled() || Task.isCancelled {
+                throw CancellationError()
+            }
+            let remaining = maxBytes - buffer.count
+            guard let next = try handle.read(upToCount: remaining), !next.isEmpty else {
+                break
+            }
+            buffer.append(next)
+        }
+        return buffer
+    }
 
     public static func computeSHA256(
         for url: URL,
@@ -58,19 +84,90 @@ public enum SyncCompareService {
         return digest.map { String(format: "%02x", $0) }.joined()
     }
 
+    static func computeSHA256Async(
+        for url: URL,
+        isCancelled: @escaping @Sendable () -> Bool = { false }
+    ) async throws -> String {
+        if isCancelled() || Task.isCancelled {
+            throw CancellationError()
+        }
+        let taskCancelled = OSAllocatedUnfairLock(initialState: false)
+        return try await withTaskCancellationHandler {
+            try await BlockingIOExecutor.runThrowing(qos: .userInitiated) {
+                try computeSHA256(
+                    for: url,
+                    isCancelled: { isCancelled() || taskCancelled.withLock { $0 } }
+                )
+            }
+        } onCancel: {
+            taskCancelled.withLock { $0 = true }
+        }
+    }
+
+    static func compareLocalFiles(
+        leftURL: URL,
+        rightURL: URL,
+        chunkSize: Int = hashChunkSize,
+        isCancelled: @Sendable () -> Bool = { false },
+        onChunkRead: ((Int) -> Void)? = nil
+    ) -> Bool? {
+        guard leftURL.isFileURL, rightURL.isFileURL else { return nil }
+        if isCancelled() || Task.isCancelled { return nil }
+        let effectiveChunkSize = max(1, chunkSize)
+        do {
+            let leftHandle = try FileHandle(forReadingFrom: leftURL)
+            defer { try? leftHandle.close() }
+            let rightHandle = try FileHandle(forReadingFrom: rightURL)
+            defer { try? rightHandle.close() }
+
+            while true {
+                if isCancelled() || Task.isCancelled { return nil }
+                let leftChunk = try readChunk(from: leftHandle, maxBytes: effectiveChunkSize, isCancelled: isCancelled)
+                if isCancelled() || Task.isCancelled { return nil }
+                let rightChunk = try readChunk(from: rightHandle, maxBytes: effectiveChunkSize, isCancelled: isCancelled)
+                let bytesRead = leftChunk.count + rightChunk.count
+                if bytesRead > 0 {
+                    onChunkRead?(bytesRead)
+                }
+                if leftChunk.isEmpty && rightChunk.isEmpty {
+                    return false
+                }
+                if leftChunk != rightChunk {
+                    return true
+                }
+            }
+        } catch {
+            return nil
+        }
+    }
+
     public static func filesHaveDifferentContent(
         leftURL: URL,
         rightURL: URL,
         isCancelled: @Sendable () -> Bool = { false }
     ) -> Bool? {
-        guard leftURL.isFileURL, rightURL.isFileURL else { return nil }
-        do {
-            let leftDigest = try computeSHA256(for: leftURL, isCancelled: isCancelled)
-            if isCancelled() || Task.isCancelled { return nil }
-            let rightDigest = try computeSHA256(for: rightURL, isCancelled: isCancelled)
-            return leftDigest != rightDigest
-        } catch {
+        compareLocalFiles(leftURL: leftURL, rightURL: rightURL, isCancelled: isCancelled)
+    }
+
+    static func filesHaveDifferentContentAsync(
+        leftURL: URL,
+        rightURL: URL,
+        isCancelled: @escaping @Sendable () -> Bool = { false }
+    ) async -> Bool? {
+        if isCancelled() || Task.isCancelled {
             return nil
+        }
+        let taskCancelled = OSAllocatedUnfairLock(initialState: false)
+        return await withTaskCancellationHandler {
+            await BlockingIOExecutor.run(qos: .userInitiated) {
+                compareLocalFiles(
+                    leftURL: leftURL,
+                    rightURL: rightURL,
+                    isCancelled: { isCancelled() || taskCancelled.withLock { $0 } }
+                )
+            }
+        } onCancel: {
+            taskCancelled.withLock { $0 = true }
         }
     }
 
@@ -80,9 +177,126 @@ public enum SyncCompareService {
         criterion: SyncCompareCriterion,
         isCancelled: @escaping @Sendable () -> Bool = { false }
     ) async -> SyncCompareResult {
-        await Task.detached(priority: .userInitiated) {
-            compare(left: left, right: right, criterion: criterion, isCancelled: isCancelled)
-        }.value
+        if isCancelled() || Task.isCancelled {
+            return SyncCompareResult(leftSelection: [], rightSelection: [])
+        }
+        guard criterion == .differentContent else {
+            let taskCancelled = OSAllocatedUnfairLock(initialState: false)
+            return await withTaskCancellationHandler {
+                await BlockingIOExecutor.run(qos: .userInitiated) {
+                    compare(
+                        left: left,
+                        right: right,
+                        criterion: criterion,
+                        isCancelled: { isCancelled() || taskCancelled.withLock { $0 } }
+                    )
+                }
+            } onCancel: {
+                taskCancelled.withLock { $0 = true }
+            }
+        }
+
+        let rightByName = Dictionary(right.map { ($0.name, $0) }, uniquingKeysWith: { first, _ in first })
+        var leftSel = Set<URL>()
+        var rightSel = Set<URL>()
+        var localCandidates: [(leftURL: URL, rightURL: URL)] = []
+
+        for item in left {
+            if isCancelled() || Task.isCancelled {
+                return SyncCompareResult(leftSelection: leftSel, rightSelection: rightSel)
+            }
+            guard let r = rightByName[item.name] else { continue }
+            if item.isDirectory != r.isDirectory {
+                leftSel.insert(item.url)
+                rightSel.insert(r.url)
+                continue
+            }
+            if item.isDirectory && r.isDirectory {
+                continue
+            }
+            if item.fileSize != r.fileSize {
+                leftSel.insert(item.url)
+                rightSel.insert(r.url)
+                continue
+            }
+            if !item.isRemote && !r.isRemote && item.url.isFileURL && r.url.isFileURL {
+                localCandidates.append((leftURL: item.url, rightURL: r.url))
+            } else if let lD = item.modificationDate, let rD = r.modificationDate, abs(lD.timeIntervalSince(rD)) > 1 {
+                leftSel.insert(item.url)
+                rightSel.insert(r.url)
+            }
+        }
+
+        if !localCandidates.isEmpty && !(isCancelled() || Task.isCancelled) {
+            let concurrencyLimit = max(1, min(defaultContentCompareConcurrency, localCandidates.count))
+            let differingPairs = await withTaskGroup(
+                of: (URL, URL, Bool).self,
+                returning: [(URL, URL)].self
+            ) { group in
+                var nextIndex = 0
+                var inFlight = 0
+                var results: [(URL, URL)] = []
+                var cancelled = false
+
+                while nextIndex < localCandidates.count && inFlight < concurrencyLimit {
+                    if isCancelled() || Task.isCancelled {
+                        cancelled = true
+                        break
+                    }
+                    let candidate = localCandidates[nextIndex]
+                    nextIndex += 1
+                    inFlight += 1
+                    group.addTask {
+                        let differs = await filesHaveDifferentContentAsync(
+                            leftURL: candidate.leftURL,
+                            rightURL: candidate.rightURL,
+                            isCancelled: isCancelled
+                        )
+                        return (candidate.leftURL, candidate.rightURL, differs == true)
+                    }
+                }
+
+                if cancelled {
+                    group.cancelAll()
+                }
+
+                while let (leftURL, rightURL, differs) = await group.next() {
+                    inFlight -= 1
+                    if isCancelled() || Task.isCancelled {
+                        if !cancelled {
+                            cancelled = true
+                            group.cancelAll()
+                        }
+                        continue
+                    }
+                    if differs {
+                        results.append((leftURL, rightURL))
+                    }
+                    if !cancelled && nextIndex < localCandidates.count {
+                        let candidate = localCandidates[nextIndex]
+                        nextIndex += 1
+                        inFlight += 1
+                        group.addTask {
+                            let differs = await filesHaveDifferentContentAsync(
+                                leftURL: candidate.leftURL,
+                                rightURL: candidate.rightURL,
+                                isCancelled: isCancelled
+                            )
+                            return (candidate.leftURL, candidate.rightURL, differs == true)
+                        }
+                    }
+                }
+
+                return results
+            }
+
+            for (leftURL, rightURL) in differingPairs {
+                leftSel.insert(leftURL)
+                rightSel.insert(rightURL)
+            }
+        }
+
+        return SyncCompareResult(leftSelection: leftSel, rightSelection: rightSel)
     }
 
     public static func compare(

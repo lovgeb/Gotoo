@@ -1,6 +1,7 @@
 import Darwin
 import Foundation
 import GotooAI
+import os
 
 // MARK: - 文件夹同步引擎（单向镜像 / 双向合并）
 
@@ -1460,7 +1461,8 @@ public enum FolderSyncService {
         left: any SyncEndpoint,
         right: any SyncEndpoint,
         options: FolderSyncOptions,
-        isCancelled: @escaping @Sendable () -> Bool = { false }
+        isCancelled: @escaping @Sendable () -> Bool = { false },
+        onProgress: (@Sendable (_ completed: Int, _ total: Int) -> Void)? = nil
     ) async throws -> FolderSyncPlan {
         if isCancelled() || Task.isCancelled {
             return FolderSyncPlan(items: [], leftSnapshots: [:], rightSnapshots: [:])
@@ -1477,49 +1479,119 @@ public enum FolderSyncService {
             let candidatePaths = Set(leftFiles.keys).intersection(rightFiles.keys).subtracting(existingPaths).sorted {
                 $0.localizedStandardCompare($1) == .orderedAscending
             }
+            var candidates: [(relativePath: String, left: SyncFileSnapshot, right: SyncFileSnapshot)] = []
+            candidates.reserveCapacity(candidatePaths.count)
             for rel in candidatePaths {
-                if isCancelled() || Task.isCancelled {
-                    return FolderSyncPlan(items: [], leftSnapshots: [:], rightSnapshots: [:])
-                }
                 guard let l = leftFiles[rel], let r = rightFiles[rel], l.size == r.size else { continue }
                 let timeDiff = l.modified.timeIntervalSince(r.modified)
                 guard abs(timeDiff) <= 1.0 else { continue }
-                let differs = await endpointsHaveDifferentContent(
-                    relativePath: rel,
-                    left: left,
-                    leftSnapshot: l,
-                    right: right,
-                    rightSnapshot: r,
-                    isCancelled: isCancelled
-                )
-                if differs {
-                    let action: FolderSyncAction
-                    switch options.mode {
-                    case .updateRight:
-                        action = .copyToRight
-                    case .updateLeft:
-                        action = .copyToLeft
-                    case .twoWay:
-                        action = .skip
-                    }
-                    items.append(
-                        FolderSyncItem(
-                            id: rel,
-                            relativePath: rel,
-                            status: .contentDiff,
-                            action: action,
-                            isIncluded: action != .skip,
-                            leftSize: l.size,
-                            rightSize: r.size,
-                            leftModified: l.modified,
-                            rightModified: r.modified,
-                            leftSnapshot: l,
-                            rightSnapshot: r
-                        )
-                    )
-                }
+                candidates.append((relativePath: rel, left: l, right: r))
             }
-            items.sort { $0.relativePath.localizedStandardCompare($1.relativePath) == .orderedAscending }
+
+            if !candidates.isEmpty {
+                let concurrencyLimit = max(1, min(left.maxConcurrentOperations, right.maxConcurrentOperations))
+                let totalCandidates = candidates.count
+                onProgress?(0, totalCandidates)
+
+                let (contentDiffItems, wasCancelled) = await withTaskGroup(
+                    of: (String, SyncFileSnapshot, SyncFileSnapshot, Bool).self,
+                    returning: ([FolderSyncItem], Bool).self
+                ) { group in
+                    var nextIndex = 0
+                    var inFlight = 0
+                    var completedCount = 0
+                    var discovered: [FolderSyncItem] = []
+                    var cancelled = false
+
+                    while nextIndex < candidates.count && inFlight < concurrencyLimit {
+                        if isCancelled() || Task.isCancelled {
+                            cancelled = true
+                            break
+                        }
+                        let candidate = candidates[nextIndex]
+                        nextIndex += 1
+                        inFlight += 1
+                        group.addTask {
+                            let differs = await endpointsHaveDifferentContent(
+                                relativePath: candidate.relativePath,
+                                left: left,
+                                leftSnapshot: candidate.left,
+                                right: right,
+                                rightSnapshot: candidate.right,
+                                isCancelled: isCancelled
+                            )
+                            return (candidate.relativePath, candidate.left, candidate.right, differs)
+                        }
+                    }
+
+                    if cancelled {
+                        group.cancelAll()
+                    }
+
+                    while let (rel, l, r, differs) = await group.next() {
+                        inFlight -= 1
+                        if isCancelled() || Task.isCancelled {
+                            if !cancelled {
+                                cancelled = true
+                                group.cancelAll()
+                            }
+                            continue
+                        }
+                        completedCount += 1
+                        onProgress?(completedCount, totalCandidates)
+                        if differs {
+                            let action: FolderSyncAction
+                            switch options.mode {
+                            case .updateRight:
+                                action = .copyToRight
+                            case .updateLeft:
+                                action = .copyToLeft
+                            case .twoWay:
+                                action = .skip
+                            }
+                            discovered.append(
+                                FolderSyncItem(
+                                    id: rel,
+                                    relativePath: rel,
+                                    status: .contentDiff,
+                                    action: action,
+                                    isIncluded: action != .skip,
+                                    leftSize: l.size,
+                                    rightSize: r.size,
+                                    leftModified: l.modified,
+                                    rightModified: r.modified,
+                                    leftSnapshot: l,
+                                    rightSnapshot: r
+                                )
+                            )
+                        }
+                        if !cancelled && nextIndex < candidates.count {
+                            let candidate = candidates[nextIndex]
+                            nextIndex += 1
+                            inFlight += 1
+                            group.addTask {
+                                let differs = await endpointsHaveDifferentContent(
+                                    relativePath: candidate.relativePath,
+                                    left: left,
+                                    leftSnapshot: candidate.left,
+                                    right: right,
+                                    rightSnapshot: candidate.right,
+                                    isCancelled: isCancelled
+                                )
+                                return (candidate.relativePath, candidate.left, candidate.right, differs)
+                            }
+                        }
+                    }
+
+                    return (discovered, cancelled)
+                }
+
+                if wasCancelled || isCancelled() || Task.isCancelled {
+                    return FolderSyncPlan(items: [], leftSnapshots: [:], rightSnapshots: [:])
+                }
+                items.append(contentsOf: contentDiffItems)
+                items.sort { $0.relativePath.localizedStandardCompare($1.relativePath) == .orderedAscending }
+            }
         }
         return FolderSyncPlan(items: items, leftSnapshots: leftFiles, rightSnapshots: rightFiles)
     }
@@ -1530,13 +1602,25 @@ public enum FolderSyncService {
         snapshot: SyncFileSnapshot,
         isCancelled: @escaping @Sendable () -> Bool
     ) async -> String? {
+        if isCancelled() || Task.isCancelled {
+            return nil
+        }
         if let localRoot = endpoint.localRootURL {
             guard case .success(let segments) = validatedRelativeSegments(for: relativePath) else { return nil }
-            let resolvedRoot = localRoot.resolvingSymlinksInPath().standardizedFileURL
-            guard case .success(let fileURL) = validateContainedPath(segments: segments, under: resolvedRoot, relativePath: relativePath) else {
-                return nil
+            let taskCancelled = OSAllocatedUnfairLock(initialState: false)
+            return await withTaskCancellationHandler {
+                await BlockingIOExecutor.run(qos: .userInitiated) {
+                    let combinedCancelled: @Sendable () -> Bool = { isCancelled() || taskCancelled.withLock { $0 } }
+                    if combinedCancelled() { return nil }
+                    let resolvedRoot = localRoot.resolvingSymlinksInPath().standardizedFileURL
+                    guard case .success(let fileURL) = validateContainedPath(segments: segments, under: resolvedRoot, relativePath: relativePath) else {
+                        return nil
+                    }
+                    return try? SyncCompareService.computeSHA256(for: fileURL, isCancelled: combinedCancelled)
+                }
+            } onCancel: {
+                taskCancelled.withLock { $0 = true }
             }
-            return try? SyncCompareService.computeSHA256(for: fileURL, isCancelled: isCancelled)
         }
         guard let tempFile = try? await endpoint.readToLocalTempFile(relativePath: relativePath, snapshot: snapshot, isCancelled: isCancelled) else {
             return nil
@@ -1549,7 +1633,10 @@ public enum FolderSyncService {
                 try? FileManager.default.removeItem(at: tempFile)
             }
         }
-        return try? SyncCompareService.computeSHA256(for: tempFile, isCancelled: isCancelled)
+        if isCancelled() || Task.isCancelled {
+            return nil
+        }
+        return try? await SyncCompareService.computeSHA256Async(for: tempFile, isCancelled: isCancelled)
     }
 
     private static func endpointsHaveDifferentContent(
@@ -1560,6 +1647,33 @@ public enum FolderSyncService {
         rightSnapshot: SyncFileSnapshot,
         isCancelled: @escaping @Sendable () -> Bool
     ) async -> Bool {
+        if isCancelled() || Task.isCancelled {
+            return false
+        }
+        if let leftRoot = left.localRootURL, let rightRoot = right.localRootURL {
+            guard case .success(let segments) = validatedRelativeSegments(for: relativePath) else { return false }
+            let taskCancelled = OSAllocatedUnfairLock(initialState: false)
+            return await withTaskCancellationHandler {
+                await BlockingIOExecutor.run(qos: .userInitiated) {
+                    let combinedCancelled: @Sendable () -> Bool = { isCancelled() || taskCancelled.withLock { $0 } }
+                    if combinedCancelled() { return false }
+                    let resolvedLeftRoot = leftRoot.resolvingSymlinksInPath().standardizedFileURL
+                    let resolvedRightRoot = rightRoot.resolvingSymlinksInPath().standardizedFileURL
+                    guard case .success(let leftURL) = validateContainedPath(segments: segments, under: resolvedLeftRoot, relativePath: relativePath),
+                        case .success(let rightURL) = validateContainedPath(segments: segments, under: resolvedRightRoot, relativePath: relativePath)
+                    else {
+                        return false
+                    }
+                    return SyncCompareService.filesHaveDifferentContent(
+                        leftURL: leftURL,
+                        rightURL: rightURL,
+                        isCancelled: combinedCancelled
+                    ) == true
+                }
+            } onCancel: {
+                taskCancelled.withLock { $0 = true }
+            }
+        }
         async let leftHash = computeDigestForEndpoint(
             endpoint: left,
             relativePath: relativePath,
