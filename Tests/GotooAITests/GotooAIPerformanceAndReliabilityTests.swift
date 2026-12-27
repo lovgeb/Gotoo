@@ -2717,4 +2717,233 @@ struct GotooAIPerformanceAndReliabilityTests {
         #expect(renameRun.metrics.hasAllowCloudPathRuleEvaluations == 1)
         #expect(renameRun.metrics.cloudAccessEvaluations <= 1)
     }
+
+    // MARK: - 15. Deferred Disk Existence Checks After Top-K Sorting
+
+    @Test("findSimilarImages defers disk existence checks until after top-K sort, filters deleted top-ranked hits, and stays O(limit)")
+    func findSimilarImagesLazyDiskChecksParityAndDeletedTopK() async throws {
+        let dir = try makeTempDir()
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        let templateDir = dir.appendingPathComponent("_Templates", isDirectory: true)
+        let imagesDir = dir.appendingPathComponent("Images", isDirectory: true)
+        try FileManager.default.createDirectory(at: templateDir, withIntermediateDirectories: true)
+        try FileManager.default.createDirectory(at: imagesDir, withIntermediateDirectories: true)
+
+        let blobs = try makeSampleVisualPrintBlobs(in: templateDir)
+        let sharedEmbedding = VectorMath.encodeFloat32(SemanticEmbedder.embed(text: "invoice screenshot acme 2026"))
+
+        let db = try SQLiteDatabase(url: dir.appendingPathComponent("lazy-visual.sqlite"))
+        var seededURLs: [URL] = []
+        let targetURL = try seedVisualImage(
+            in: db,
+            directory: imagesDir,
+            fileName: "target_query.png",
+            printBlob: blobs[0],
+            embeddingData: sharedEmbedding,
+            inode: 1
+        )
+
+        try db.inTransaction {
+            for i in 0..<120 {
+                let url = try seedVisualImage(
+                    in: db,
+                    directory: imagesDir,
+                    fileName: String(format: "img_%03d.png", i),
+                    printBlob: blobs[0],
+                    embeddingData: sharedEmbedding,
+                    inode: Int64(i + 2)
+                )
+                seededURLs.append(url)
+            }
+        }
+
+        let store = SemanticIndexStore(database: db)
+        let limit = 8
+
+        // 1. All candidates live: exact top-K tie-breaking and O(limit) disk checks (8 instead of 120)
+        await store.resetDebugDiskExistenceCheckCount()
+        let liveHits = await store.findSimilarImages(to: targetURL, scopeDirectory: imagesDir, limit: limit, maxDistance: 0.72)
+        let liveChecks = await store.debugDiskExistenceCheckCount
+        #expect(liveHits.count == limit)
+        #expect(liveHits.map(\.fileName) == (0..<limit).map { String(format: "img_%03d.png", $0) })
+        #expect(liveChecks == limit)
+
+        // 2. Delete the top 5 ranked images on disk before pruning: post-sort loop must skip them and fill limit
+        let deletedCount = 5
+        for i in 0..<deletedCount {
+            try FileManager.default.removeItem(at: seededURLs[i])
+        }
+        await store.resetDebugDiskExistenceCheckCount()
+        let afterDeleteHits = await store.findSimilarImages(to: targetURL, scopeDirectory: imagesDir, limit: limit, maxDistance: 0.72)
+        let afterDeleteChecks = await store.debugDiskExistenceCheckCount
+        #expect(afterDeleteHits.count == limit)
+        #expect(afterDeleteHits.map(\.fileName) == (deletedCount..<(deletedCount + limit)).map { String(format: "img_%03d.png", $0) })
+        #expect(afterDeleteChecks == deletedCount + limit)
+
+        // 3. Exact parity with pruned index
+        await store.pruneMissingFiles(in: imagesDir, recursive: true)
+        let prunedHits = await store.findSimilarImages(to: targetURL, scopeDirectory: imagesDir, limit: limit, maxDistance: 0.72)
+        #expect(prunedHits == afterDeleteHits)
+
+        // 4. Unscoped large visual index (600+ rows): O(limit) existence checks and fast latency
+        let bulkDir = dir.appendingPathComponent("BulkImages", isDirectory: true)
+        try FileManager.default.createDirectory(at: bulkDir, withIntermediateDirectories: true)
+        try db.inTransaction {
+            for i in 0..<500 {
+                _ = try seedVisualImage(
+                    in: db,
+                    directory: bulkDir,
+                    fileName: String(format: "bulk_%04d.png", i),
+                    printBlob: blobs[0],
+                    embeddingData: sharedEmbedding,
+                    inode: Int64(1_000 + i)
+                )
+            }
+        }
+        // Warm cache
+        _ = await store.findSimilarImages(to: targetURL, scopeDirectory: nil, limit: 24, maxDistance: 0.72)
+        await store.resetDebugDiskExistenceCheckCount()
+        let clock = ContinuousClock()
+        var unscopedHits: [SearchHit] = []
+        let unscopedElapsed = await clock.measure {
+            unscopedHits = await store.findSimilarImages(to: targetURL, scopeDirectory: nil, limit: 24, maxDistance: 0.72)
+        }
+        let unscopedChecks = await store.debugDiskExistenceCheckCount
+        #expect(unscopedHits.count == 24)
+        #expect(unscopedChecks == 24)
+        #expect(unscopedElapsed < .seconds(2.0), "Unscoped findSimilarImages took \(unscopedElapsed)")
+    }
+
+    @Test("findRelatedFiles defers disk existence checks until after top-K sort, filters deleted top-ranked edges, and reuses verified visual hits")
+    func findRelatedFilesLazyDiskChecksParityDeletedTopKAndVisualReuse() async throws {
+        let dir = try makeTempDir()
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        let docsDir = dir.appendingPathComponent("Docs", isDirectory: true)
+        let templateDir = dir.appendingPathComponent("_Templates", isDirectory: true)
+        let imagesDir = dir.appendingPathComponent("Images", isDirectory: true)
+        try FileManager.default.createDirectory(at: docsDir, withIntermediateDirectories: true)
+        try FileManager.default.createDirectory(at: templateDir, withIntermediateDirectories: true)
+        try FileManager.default.createDirectory(at: imagesDir, withIntermediateDirectories: true)
+
+        let db = try SQLiteDatabase(url: dir.appendingPathComponent("lazy-related.sqlite"))
+        let docVec = SemanticEmbedder.embed(text: "quarterly finance invoice audit report 2026")
+        let docBlob = VectorMath.encodeFloat32(docVec)
+        let stdDocsDir = docsDir.standardizedFileURL
+
+        let targetDocURL = stdDocsDir.appendingPathComponent("target_finance.txt").standardizedFileURL
+        try Data("target".utf8).write(to: targetDocURL)
+
+        let totalDocs = 600
+        var docURLs: [URL] = []
+        docURLs.reserveCapacity(totalDocs)
+
+        try db.inTransaction {
+            let targetID = try db.execute(
+                """
+                INSERT INTO indexed_files
+                (path, inode, parent_path, file_name, ext, size_bytes, modified_at, ctime, content_hash, kind, ocr_text, summary_brief, indexed_at)
+                VALUES (?, 1, ?, 'target_finance.txt', 'txt', 6, 10000.0, 10000.0, NULL, 'doc', NULL, 'target', 1.0);
+                """,
+                bindings: [.text(targetDocURL.path), .text(stdDocsDir.path)]
+            )
+            try db.execute(
+                "INSERT INTO file_embeddings (file_id, chunk_index, model_id, dim, vector_blob) VALUES (?, 0, ?, ?, ?);",
+                bindings: [.int(targetID), .text(SemanticEmbedder.modelID), .int(Int64(SemanticEmbedder.dimension)), .blob(docBlob)]
+            )
+
+            for i in 0..<totalDocs {
+                let fileName = String(format: "doc_%04d.txt", i)
+                let fileURL = stdDocsDir.appendingPathComponent(fileName).standardizedFileURL
+                try Data("doc".utf8).write(to: fileURL)
+                docURLs.append(fileURL)
+                let mtime = Double(i + 1)
+                let fileID = try db.execute(
+                    """
+                    INSERT INTO indexed_files
+                    (path, inode, parent_path, file_name, ext, size_bytes, modified_at, ctime, content_hash, kind, ocr_text, summary_brief, indexed_at)
+                    VALUES (?, ?, ?, ?, 'txt', 3, ?, ?, NULL, 'doc', NULL, 'doc', 1.0);
+                    """,
+                    bindings: [
+                        .text(fileURL.path),
+                        .int(Int64(i + 2)),
+                        .text(stdDocsDir.path),
+                        .text(fileName),
+                        .double(mtime),
+                        .double(mtime),
+                    ]
+                )
+                try db.execute(
+                    "INSERT INTO file_embeddings (file_id, chunk_index, model_id, dim, vector_blob) VALUES (?, 0, ?, ?, ?);",
+                    bindings: [.int(fileID), .text(SemanticEmbedder.modelID), .int(Int64(SemanticEmbedder.dimension)), .blob(docBlob)]
+                )
+            }
+        }
+
+        // Bounded embedding cache exercises both cached and streamed uncached vector paths
+        let store = SemanticIndexStore(database: db, maxCachedEmbeddings: 200)
+        let limit = 8
+
+        // 1. All 600 candidates above 0.22 affinity: exact top-K order and only O(limit) disk checks
+        await store.resetDebugDiskExistenceCheckCount()
+        let clock = ContinuousClock()
+        var liveEdges: [RelationEdge] = []
+        let relatedElapsed = await clock.measure {
+            liveEdges = await store.findRelatedFiles(to: targetDocURL, inDirectory: docsDir, limit: limit)
+        }
+        let liveChecks = await store.debugDiskExistenceCheckCount
+        #expect(liveEdges.count == limit)
+        #expect(liveEdges.map(\.targetName) == (0..<limit).map { String(format: "doc_%04d.txt", $0) })
+        #expect(liveChecks == limit)
+        #expect(relatedElapsed < .seconds(2.0), "findRelatedFiles over 600 matching rows took \(relatedElapsed)")
+
+        // 2. Delete top 4 candidates on disk before pruning: post-sort loop skips them and fills limit
+        let deletedCount = 4
+        for i in 0..<deletedCount {
+            try FileManager.default.removeItem(at: docURLs[i])
+        }
+        await store.resetDebugDiskExistenceCheckCount()
+        let afterDeleteEdges = await store.findRelatedFiles(to: targetDocURL, inDirectory: docsDir, limit: limit)
+        let afterDeleteChecks = await store.debugDiskExistenceCheckCount
+        #expect(afterDeleteEdges.count == limit)
+        #expect(afterDeleteEdges.map(\.targetName) == (deletedCount..<(deletedCount + limit)).map { String(format: "doc_%04d.txt", $0) })
+        #expect(afterDeleteChecks == deletedCount + limit)
+
+        // 3. Exact parity against pruned index
+        await store.pruneMissingFiles(in: docsDir, recursive: true)
+        let prunedEdges = await store.findRelatedFiles(to: targetDocURL, inDirectory: docsDir, limit: limit)
+        #expect(prunedEdges == afterDeleteEdges)
+
+        // 4. Image target reuses already-verified visual hits without redundant stat calls
+        let blobs = try makeSampleVisualPrintBlobs(in: templateDir)
+        let imgEmbedding = VectorMath.encodeFloat32(SemanticEmbedder.embed(text: "visual design invoice mockup"))
+        let targetImgURL = try seedVisualImage(
+            in: db,
+            directory: imagesDir,
+            fileName: "target_visual.png",
+            printBlob: blobs[0],
+            embeddingData: imgEmbedding,
+            inode: 2_000
+        )
+        try db.inTransaction {
+            for i in 0..<40 {
+                _ = try seedVisualImage(
+                    in: db,
+                    directory: imagesDir,
+                    fileName: String(format: "vis_%03d.png", i),
+                    printBlob: blobs[0],
+                    embeddingData: imgEmbedding,
+                    inode: Int64(2_001 + i)
+                )
+            }
+        }
+        let imgStore = SemanticIndexStore(database: db)
+        await imgStore.resetDebugDiskExistenceCheckCount()
+        let imgEdges = await imgStore.findRelatedFiles(to: targetImgURL, inDirectory: imagesDir, limit: 8)
+        let imgChecks = await imgStore.debugDiskExistenceCheckCount
+        #expect(imgEdges.count == 8)
+        // 6 verified in findSimilarImages + 2 additional semantic hits = 8 total (no re-stat of visual hits)
+        #expect(imgChecks == 8)
+    }
 }
