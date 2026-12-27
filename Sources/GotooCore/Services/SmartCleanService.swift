@@ -888,15 +888,11 @@ public enum SmartCleanService {
     ) {
         group.addTask {
             guard !isCancelled() else { return nil }
-            guard
-                let sized = await environment.directorySizeCache.size(
-                    for: target.url,
-                    allowPackageRoot: target.allowPackageRoot
-                ),
-                sized.bytes > 0
-            else {
-                return nil
-            }
+            let sized = await environment.directorySizeCache.size(
+                for: target.url,
+                allowPackageRoot: target.allowPackageRoot
+            )
+            guard let sized, sized.bytes > 0 else { return nil }
             guard !isCancelled() else { return nil }
             return SmartCleanItem(
                 url: target.url,

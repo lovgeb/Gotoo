@@ -798,13 +798,15 @@ struct SmartCleanTests {
         try dupPayload.write(to: downloads.appendingPathComponent("dup-one.txt"))
         try dupPayload.write(to: downloads.appendingPathComponent("dup-two.txt"))
 
+        struct StageOverlapState: Sendable {
+            var active: Set<SmartCleanService.ScanStage> = []
+            var started: Set<SmartCleanService.ScanStage> = []
+            var signaled = false
+            var maxConcurrentStages = 0
+        }
+
         let bothOtherStagesStarted = DispatchSemaphore(value: 0)
-        let state = LockedBox<(
-            active: Set<SmartCleanService.ScanStage>,
-            started: Set<SmartCleanService.ScanStage>,
-            signaled: Bool,
-            maxConcurrentStages: Int
-        )>(([], [], false, 0))
+        let state = LockedBox(StageOverlapState())
         let waitSucceeded = LockedBox<Bool>(false)
 
         let sizeCache = DirectorySizeCache(maxConcurrentScans: 2) { _, _ in
@@ -833,10 +835,8 @@ struct SmartCleanTests {
                         if current.active.count > current.maxConcurrentStages {
                             current.maxConcurrentStages = current.active.count
                         }
-                        if !current.signaled
-                            && current.started.contains(.redundantInstallers)
-                            && current.started.contains(.duplicateFiles)
-                        {
+                        let otherStagesStarted = current.started.contains(.redundantInstallers) && current.started.contains(.duplicateFiles)
+                        if !current.signaled && otherStagesStarted {
                             current.signaled = true
                             return true
                         }
