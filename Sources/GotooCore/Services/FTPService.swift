@@ -119,6 +119,52 @@ public enum FTPService {
         }
     }
 
+    public struct FTPRenamePair: Sendable, Equatable {
+        public let fromPath: String
+        public let toPath: String
+
+        public init(fromPath: String, toPath: String) {
+            self.fromPath = fromPath
+            self.toPath = toPath
+        }
+    }
+
+    public struct FTPBatchRenameResult: Sendable, Equatable {
+        public let completedPairCount: Int
+        public let attemptedPairCount: Int
+        public let error: FileOpError?
+        public let wasCancelled: Bool
+
+        public init(
+            completedPairCount: Int,
+            attemptedPairCount: Int,
+            error: FileOpError? = nil,
+            wasCancelled: Bool = false
+        ) {
+            self.completedPairCount = completedPairCount
+            self.attemptedPairCount = attemptedPairCount
+            self.error = error
+            self.wasCancelled = wasCancelled
+        }
+
+        public var asOpResult: OpResult {
+            if let error {
+                return .failure(error)
+            }
+            return .success(())
+        }
+
+        public static func == (lhs: FTPBatchRenameResult, rhs: FTPBatchRenameResult) -> Bool {
+            lhs.completedPairCount == rhs.completedPairCount
+                && lhs.attemptedPairCount == rhs.attemptedPairCount
+                && lhs.wasCancelled == rhs.wasCancelled
+                && lhs.error?.message == rhs.error?.message
+                && lhs.error?.recoverySuggestion == rhs.error?.recoverySuggestion
+                && lhs.error?.technicalDetail == rhs.error?.technicalDetail
+                && lhs.error?.archiveErrorKind == rhs.error?.archiveErrorKind
+        }
+    }
+
     public struct BatchUploadItemStatus: Sendable, Equatable {
         public let index: Int
         public let exitCode: Int
@@ -181,6 +227,30 @@ public enum FTPService {
             if seen.insert(normalized).inserted {
                 commands.append(allowExisting ? "*MKD \(normalized)" : "MKD \(normalized)")
             }
+        }
+        return .success(commands)
+    }
+
+    public static func buildBatchRenameQuoteCommands(
+        pairs: [FTPRenamePair],
+        ignoreErrors: Bool = false
+    ) -> Result<[String], FileOpError> {
+        var commands: [String] = []
+        commands.reserveCapacity(pairs.count * 2)
+        let prefix = ignoreErrors ? "*" : ""
+        for pair in pairs {
+            let normFrom: String
+            switch validateFTPRemotePath(pair.fromPath) {
+            case .success(let valid): normFrom = valid
+            case .failure(let err): return .failure(err)
+            }
+            let normTo: String
+            switch validateFTPRemotePath(pair.toPath) {
+            case .success(let valid): normTo = valid
+            case .failure(let err): return .failure(err)
+            }
+            commands.append("\(prefix)RNFR \(normFrom)")
+            commands.append("\(prefix)RNTO \(normTo)")
         }
         return .success(commands)
     }
@@ -1552,6 +1622,135 @@ public enum FTPService {
             }
         }
         return .success(())
+    }
+
+    public static func renameFTPBatch(
+        config: ServerConnectionConfig,
+        pairs: [FTPRenamePair],
+        password: String? = nil,
+        tailscaleRoute: TailscaleDialRoute? = nil,
+        ignoreErrors: Bool = false,
+        chunkSize: Int = defaultQuoteChunkSize,
+        isCancelled: @Sendable () -> Bool = { false },
+        onChunkCompleted: (@Sendable (Int) -> Void)? = nil
+    ) -> FTPBatchRenameResult {
+        renameFTPBatchWithExecutor(
+            config: config,
+            pairs: pairs,
+            password: password,
+            tailscaleRoute: tailscaleRoute,
+            ignoreErrors: ignoreErrors,
+            chunkSize: chunkSize,
+            isCancelled: isCancelled,
+            onChunkCompleted: onChunkCompleted,
+            quoteChunkExecutor: nil
+        )
+    }
+
+    internal static func renameFTPBatchWithExecutor(
+        config: ServerConnectionConfig,
+        pairs: [FTPRenamePair],
+        password: String? = nil,
+        tailscaleRoute: TailscaleDialRoute? = nil,
+        ignoreErrors: Bool = false,
+        chunkSize: Int = defaultQuoteChunkSize,
+        isCancelled: @Sendable () -> Bool = { false },
+        onChunkCompleted: (@Sendable (Int) -> Void)? = nil,
+        quoteChunkExecutor: (@Sendable ([String], String?, TimeInterval) -> Result<String, FileOpError>)?
+    ) -> FTPBatchRenameResult {
+        guard !pairs.isEmpty else {
+            return FTPBatchRenameResult(completedPairCount: 0, attemptedPairCount: 0)
+        }
+
+        // Pre-validate all paths before creating an auth config file or spawning curl.
+        var validatedPairs: [FTPRenamePair] = []
+        validatedPairs.reserveCapacity(pairs.count)
+        for pair in pairs {
+            let normFrom: String
+            switch validateFTPRemotePath(pair.fromPath) {
+            case .success(let valid): normFrom = valid
+            case .failure(let err):
+                return FTPBatchRenameResult(completedPairCount: 0, attemptedPairCount: 0, error: err)
+            }
+            let normTo: String
+            switch validateFTPRemotePath(pair.toPath) {
+            case .success(let valid): normTo = valid
+            case .failure(let err):
+                return FTPBatchRenameResult(completedPairCount: 0, attemptedPairCount: 0, error: err)
+            }
+            validatedPairs.append(FTPRenamePair(fromPath: normFrom, toPath: normTo))
+        }
+
+        let authFile = writeAuthConfigFile(username: config.username, password: password)
+        defer {
+            if let dir = authFile?.dirURL {
+                try? FileManager.default.removeItem(at: dir)
+            }
+        }
+
+        let effectiveMaxCommands = max(2, min(defaultQuoteChunkSize, chunkSize))
+        let pairChunkSize = max(1, effectiveMaxCommands / 2)
+        let prefix = ignoreErrors ? "*" : ""
+        var completedPairs = 0
+        var attemptedPairs = 0
+        var lastError: FileOpError?
+
+        for pairChunk in chunkItems(validatedPairs, chunkSize: pairChunkSize) {
+            if isCancelled() {
+                return FTPBatchRenameResult(
+                    completedPairCount: completedPairs,
+                    attemptedPairCount: attemptedPairs,
+                    error: FileOpError(message: GotooL10n.text("ftp.error.taskCancelled", defaultValue: "Task cancelled")),
+                    wasCancelled: true
+                )
+            }
+
+            var commands: [String] = []
+            commands.reserveCapacity(pairChunk.count * 2)
+            for pair in pairChunk {
+                commands.append("\(prefix)RNFR \(pair.fromPath)")
+                commands.append("\(prefix)RNTO \(pair.toPath)")
+            }
+
+            let timeout = scaledQuoteTimeout(commandCount: commands.count)
+            attemptedPairs += pairChunk.count
+            let res: Result<String, FileOpError>
+            if let quoteChunkExecutor {
+                res = quoteChunkExecutor(commands, authFile?.configPath, timeout)
+            } else {
+                res = runCurlCommand(
+                    config: config,
+                    remotePath: "/",
+                    operation: .quote(commands),
+                    password: password,
+                    tailscaleRoute: tailscaleRoute,
+                    timeoutSeconds: timeout,
+                    existingAuthConfigPath: authFile?.configPath
+                )
+            }
+
+            if case .failure(let err) = res {
+                if !ignoreErrors {
+                    return FTPBatchRenameResult(
+                        completedPairCount: completedPairs,
+                        attemptedPairCount: attemptedPairs,
+                        error: err,
+                        wasCancelled: false
+                    )
+                }
+                lastError = err
+            } else {
+                completedPairs += pairChunk.count
+                onChunkCompleted?(completedPairs)
+            }
+        }
+
+        return FTPBatchRenameResult(
+            completedPairCount: completedPairs,
+            attemptedPairCount: attemptedPairs,
+            error: lastError,
+            wasCancelled: false
+        )
     }
 
     public static func uploadFTPBatch(

@@ -463,6 +463,7 @@ struct FTPBatchTransferTests {
         let ftpURL = repoRoot.appendingPathComponent("Sources/GotooCore/Services/FTPService.swift")
         let ftpSource = try String(contentsOf: ftpURL, encoding: .utf8)
         #expect(ftpSource.contains("deleteFTPBatch("))
+        #expect(ftpSource.contains("renameFTPBatch("))
         #expect(ftpSource.contains("runParallelBatchLists("))
         #expect(ftpSource.contains("buildBatchDownloadArguments("))
         #expect(ftpSource.contains("downloadFTPDirectoryBatched("))
@@ -944,5 +945,148 @@ struct FTPBatchTransferTests {
             #expect(FileManager.default.fileExists(atPath: localURL.path))
             #expect(FileQuarantine.hasQuarantineAttribute(at: localURL))
         }
+    @Test("buildBatchRenameQuoteCommands validates paths and formats RNFR/RNTO and *RNFR/*RNTO commands")
+    func batchRenameQuoteCommandsValidationAndFormatting() throws {
+        let pairs = [
+            FTPService.FTPRenamePair(fromPath: "/pub//a.txt", toPath: "/pub/a2.txt"),
+            FTPService.FTPRenamePair(fromPath: "pub/b.txt", toPath: "/pub/b2.txt"),
+        ]
+
+        let strictCommands = try FTPService.buildBatchRenameQuoteCommands(pairs: pairs, ignoreErrors: false).get()
+        #expect(
+            strictCommands == [
+                "RNFR /pub/a.txt",
+                "RNTO /pub/a2.txt",
+                "RNFR /pub/b.txt",
+                "RNTO /pub/b2.txt",
+            ]
+        )
+
+        let rollbackCommands = try FTPService.buildBatchRenameQuoteCommands(pairs: pairs, ignoreErrors: true).get()
+        #expect(
+            rollbackCommands == [
+                "*RNFR /pub/a.txt",
+                "*RNTO /pub/a2.txt",
+                "*RNFR /pub/b.txt",
+                "*RNTO /pub/b2.txt",
+            ]
+        )
+
+        let traversalPairs = [FTPService.FTPRenamePair(fromPath: "/pub/../escape.txt", toPath: "/pub/ok.txt")]
+        if case .success = FTPService.buildBatchRenameQuoteCommands(pairs: traversalPairs) {
+            Issue.record("Expected FTP path traversal in batch rename to be rejected")
+        }
+    }
+
+    @Test("renameFTPBatch invokes one curl quote session per 25 rename pairs and reuses one auth config file per batch")
+    func batchRenameChunkingAuthReuseFailureAndRollback() {
+        final class SessionRecorder: @unchecked Sendable {
+            private let lock = NSLock()
+            private var sessions: [(commands: [String], authPath: String?, authExists: Bool, timeout: TimeInterval)] = []
+
+            func record(commands: [String], authPath: String?, authExists: Bool, timeout: TimeInterval) {
+                lock.withLock {
+                    sessions.append((commands, authPath, authExists, timeout))
+                }
+            }
+
+            var snapshot: [(commands: [String], authPath: String?, authExists: Bool, timeout: TimeInterval)] {
+                lock.withLock { sessions }
+            }
+        }
+
+        final class ProgressRecorder: @unchecked Sendable {
+            private let lock = NSLock()
+            private var values: [Int] = []
+
+            func append(_ value: Int) {
+                lock.withLock { values.append(value) }
+            }
+
+            var snapshot: [Int] {
+                lock.withLock { values }
+            }
+        }
+
+        let config = ServerConnectionConfig(name: "FTP", kind: .ftp, host: "ftp.example.com", port: 21, username: "alice")
+        let pairs = (0..<60).map { idx in
+            FTPService.FTPRenamePair(fromPath: "/photos/img_\(idx).jpg", toPath: "/photos/trip_\(idx).jpg")
+        }
+
+        let recorder = SessionRecorder()
+        let progress = ProgressRecorder()
+        let result = FTPService.renameFTPBatchWithExecutor(
+            config: config,
+            pairs: pairs,
+            password: "secret",
+            ignoreErrors: false,
+            onChunkCompleted: { completed in
+                progress.append(completed)
+            },
+            quoteChunkExecutor: { commands, authPath, timeout in
+                let exists = authPath.map { FileManager.default.fileExists(atPath: $0) } ?? false
+                recorder.record(commands: commands, authPath: authPath, authExists: exists, timeout: timeout)
+                return .success("")
+            }
+        )
+
+        #expect(result.error == nil)
+        #expect(!result.wasCancelled)
+        #expect(result.completedPairCount == 60)
+        #expect(result.attemptedPairCount == 60)
+        #expect(progress.snapshot == [25, 50, 60])
+
+        let sessions = recorder.snapshot
+        #expect(sessions.count == 3)
+        #expect(sessions[0].commands.count == 50)
+        #expect(sessions[1].commands.count == 50)
+        #expect(sessions[2].commands.count == 20)
+        #expect(sessions.allSatisfy { $0.commands.count <= FTPService.defaultQuoteChunkSize })
+        #expect(sessions.allSatisfy(\.authExists))
+
+        let uniqueAuthPaths = Set(sessions.compactMap(\.authPath))
+        #expect(uniqueAuthPaths.count == 1)
+        if let authPath = uniqueAuthPaths.first {
+            // Auth config file must be cleaned up after batch completion.
+            #expect(!FileManager.default.fileExists(atPath: authPath))
+        }
+
+        // Mid-batch failure on chunk 1 stops before chunk 2 and reports completed + attempted counts
+        let failureRecorder = SessionRecorder()
+        let failResult = FTPService.renameFTPBatchWithExecutor(
+            config: config,
+            pairs: pairs,
+            password: "secret",
+            ignoreErrors: false,
+            quoteChunkExecutor: { commands, authPath, timeout in
+                failureRecorder.record(commands: commands, authPath: authPath, authExists: true, timeout: timeout)
+                if failureRecorder.snapshot.count == 2 {
+                    return .failure(FileOpError(message: "FTP 550"))
+                }
+                return .success("")
+            }
+        )
+        #expect(failResult.error?.message == "FTP 550")
+        #expect(failResult.completedPairCount == 25)
+        #expect(failResult.attemptedPairCount == 50)
+        #expect(failureRecorder.snapshot.count == 2)
+
+        // Rollback mode (ignoreErrors: true) emits *RNFR/*RNTO and executes all chunks best-effort
+        let rollbackRecorder = SessionRecorder()
+        let rollbackResult = FTPService.renameFTPBatchWithExecutor(
+            config: config,
+            pairs: Array(pairs.prefix(30)),
+            password: "secret",
+            ignoreErrors: true,
+            quoteChunkExecutor: { commands, authPath, timeout in
+                rollbackRecorder.record(commands: commands, authPath: authPath, authExists: true, timeout: timeout)
+                return .success("")
+            }
+        )
+        #expect(rollbackResult.error == nil)
+        #expect(rollbackResult.completedPairCount == 30)
+        #expect(rollbackRecorder.snapshot.count == 2)
+        let allStarred = rollbackRecorder.snapshot.flatMap(\.commands).allSatisfy { $0.hasPrefix("*RNFR ") || $0.hasPrefix("*RNTO ") }
+        #expect(allStarred)
     }
 }

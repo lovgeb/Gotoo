@@ -392,15 +392,14 @@ struct BatchRenamePipelineAndRemoteTests {
         #expect(sftpBatches.snapshot[0].count == 4)
         #expect(sftpLogs.snapshot.count == 1)
 
-        // 2. WebDAV mid-batch failure triggers best-effort rollback
+        // 2a. WebDAV single-phase mid-batch failure (non-overlapping names) triggers best-effort rollback without staging
         let davCfg = ServerConnectionConfig(name: "DAV", kind: .webdav, host: "dav.example.com", username: "u")
         let davA = FileEntry(url: URL(string: "https://dav.example.com/docs/a.txt")!, name: "a.txt", isDirectory: false, isRemote: true)
         let davB = FileEntry(url: URL(string: "https://dav.example.com/docs/b.txt")!, name: "b.txt", isDirectory: false, isRemote: true)
-        let davMoves = LockedRecorder<String>()
-        let davHooks = BatchRenameExecutorHooks(
+        let davSingleMoves = LockedRecorder<String>()
+        let davSingleHooks = BatchRenameExecutorHooks(
             moveWebDAV: { _, from, to, _, _ in
-                davMoves.append("\(from)->\(to)")
-                // Fail on 2nd staging move (b.txt -> temp)
+                davSingleMoves.append("\(from)->\(to)")
                 if from == "/docs/b.txt" {
                     return .failure(FileOpError(message: "Connection reset"))
                 }
@@ -408,20 +407,48 @@ struct BatchRenamePipelineAndRemoteTests {
             },
             writeLog: { _ in nil }
         )
-        let davResult = await BatchRenameService.execute(
+        let davSingleResult = await BatchRenameService.execute(
             entries: [davA, davB],
             targetNames: ["a2.txt", "b2.txt"],
             context: .remote(config: davCfg, parentPath: "/docs", password: nil, tailscaleRoute: nil, existingNames: ["a.txt", "b.txt"]),
-            hooks: davHooks
+            hooks: davSingleHooks
         )
-        if case .success = davResult {
-            Issue.record("Expected WebDAV failure")
+        if case .success = davSingleResult {
+            Issue.record("Expected WebDAV single-phase failure")
         }
-        // Expect: a.txt->temp0, b.txt->temp1 (failed), temp0->a.txt (rollback)
-        let recordedMoves = davMoves.snapshot
-        #expect(recordedMoves.count == 3)
-        #expect(recordedMoves[0].hasPrefix("/docs/a.txt->/docs/.gotoo-rename-"))
-        #expect(recordedMoves[2].hasSuffix("->/docs/a.txt"))
+        let recordedSingleMoves = davSingleMoves.snapshot
+        #expect(recordedSingleMoves.count == 3)
+        let usedStagingInSinglePhase = recordedSingleMoves.contains { $0.contains(".gotoo-rename-") }
+        #expect(!usedStagingInSinglePhase)
+        #expect(Set(recordedSingleMoves.prefix(2)) == Set(["/docs/a.txt->/docs/a2.txt", "/docs/b.txt->/docs/b2.txt"]))
+        #expect(recordedSingleMoves.last == "/docs/a2.txt->/docs/a.txt")
+
+        // 2b. WebDAV two-phase mid-batch failure (overlapping swap) rolls back staged item
+        let davTwoPhaseMoves = LockedRecorder<String>()
+        let davTwoPhaseHooks = BatchRenameExecutorHooks(
+            moveWebDAV: { _, from, to, _, _ in
+                davTwoPhaseMoves.append("\(from)->\(to)")
+                if from == "/docs/b.txt" {
+                    return .failure(FileOpError(message: "Connection reset"))
+                }
+                return .success(())
+            },
+            writeLog: { _ in nil }
+        )
+        let davTwoPhaseResult = await BatchRenameService.execute(
+            entries: [davA, davB],
+            targetNames: ["b.txt", "a.txt"],
+            context: .remote(config: davCfg, parentPath: "/docs", password: nil, tailscaleRoute: nil, existingNames: ["a.txt", "b.txt"]),
+            hooks: davTwoPhaseHooks
+        )
+        if case .success = davTwoPhaseResult {
+            Issue.record("Expected WebDAV two-phase failure")
+        }
+        let recordedTwoPhaseMoves = davTwoPhaseMoves.snapshot
+        #expect(recordedTwoPhaseMoves.count == 3)
+        let stagedAMove = recordedTwoPhaseMoves.prefix(2).contains { $0.hasPrefix("/docs/a.txt->/docs/.gotoo-rename-") }
+        #expect(stagedAMove)
+        #expect(recordedTwoPhaseMoves[2].hasSuffix("->/docs/a.txt"))
 
         // 3. Cloud (123 Pan) cyclic swap runs two-phase staging via CloudDriveService hook
         let cloudAccount = CloudDriveAccount(provider: .cloud123, displayName: "123 Pan")
@@ -457,10 +484,11 @@ struct BatchRenamePipelineAndRemoteTests {
         let cloudExec = try cloudResult.get()
         #expect(!cloudExec.isUndoable)
         #expect(cloudExec.completed.count == 2)
-        // Two-phase: 2 temp renames + 2 final renames = 4 calls
-        #expect(cloudRenames.snapshot.count == 4)
-        #expect(cloudRenames.snapshot[2] == "f1:b.txt")
-        #expect(cloudRenames.snapshot[3] == "f2:a.txt")
+        // Two-phase: 2 temp renames + 2 final renames = 4 calls, strict barrier between phases
+        let recordedCloudRenames = cloudRenames.snapshot
+        #expect(recordedCloudRenames.count == 4)
+        #expect(recordedCloudRenames.prefix(2).allSatisfy { $0.contains(".gotoo-rename-") })
+        #expect(Set(recordedCloudRenames.dropFirst(2)) == Set(["f1:b.txt", "f2:a.txt"]))
     }
 
     @Test("BatchRenameService logs standardized rollback lines and partial-failure summaries for WebDAV, FTP, and Cloud failures")
@@ -523,7 +551,7 @@ struct BatchRenamePipelineAndRemoteTests {
             ]
         )
 
-        // 2. FTP two-phase phase-2 failure with partial rollback reports 1 of 2 rolled back
+        // 2. FTP two-phase phase-2 failure with partial rollback reports 1 of 2 rolled back (custom renameFTP fallback)
         let ftpCfg = ServerConnectionConfig(name: "FTP", kind: .ftp, host: "ftp.example.com", username: "u")
         let ftpA = FileEntry(url: URL(string: "ftp://ftp.example.com/pub/a.txt")!, name: "a.txt", isDirectory: false, isRemote: true)
         let ftpB = FileEntry(url: URL(string: "ftp://ftp.example.com/pub/b.txt")!, name: "b.txt", isDirectory: false, isRemote: true)
@@ -532,10 +560,10 @@ struct BatchRenamePipelineAndRemoteTests {
         let ftpHooks = BatchRenameExecutorHooks(
             renameFTP: { _, from, to, _, _ in
                 ftpMoves.append("\(from)->\(to)")
-                if to == "/pub/b2.txt" {
+                if from.hasSuffix("-1") && to == "/pub/a.txt" {
                     return .failure(FileOpError(message: "FTP 550"))
                 }
-                if to == "/pub/b.txt" {
+                if from.hasSuffix("-1") && to == "/pub/b.txt" {
                     return .failure(FileOpError(message: "Rollback timeout"))
                 }
                 return .success(())
@@ -547,7 +575,7 @@ struct BatchRenamePipelineAndRemoteTests {
         )
         let ftpResult = await BatchRenameService.execute(
             entries: [ftpA, ftpB],
-            targetNames: ["a2.txt", "b2.txt"],
+            targetNames: ["b.txt", "a.txt"],
             context: .remote(config: ftpCfg, parentPath: "/pub", password: nil, tailscaleRoute: nil, existingNames: ["a.txt", "b.txt"]),
             hooks: ftpHooks
         )
@@ -559,15 +587,15 @@ struct BatchRenamePipelineAndRemoteTests {
         }
         let ftpRecorded = ftpMoves.snapshot
         #expect(ftpRecorded.count == 7)
-        #expect(ftpRecorded[4].hasPrefix("/pub/a2.txt->/pub/.gotoo-rename-"))
+        #expect(ftpRecorded[4].hasPrefix("/pub/b.txt->/pub/.gotoo-rename-"))
         #expect(ftpRecorded[4].hasSuffix("-0"))
         #expect(ftpRecorded[5].hasSuffix("-1->/pub/b.txt"))
         #expect(ftpRecorded[6].hasSuffix("-0->/pub/a.txt"))
         #expect(
             ftpLogs.snapshot == [
                 [
-                    "[FTP ROLLED BACK] a.txt → a2.txt",
-                    "[FTP FAILED] b.txt → b2.txt: FTP 550",
+                    "[FTP ROLLED BACK] a.txt → b.txt",
+                    "[FTP FAILED] b.txt → a.txt: FTP 550",
                 ]
             ]
         )
@@ -670,7 +698,10 @@ struct BatchRenamePipelineAndRemoteTests {
         case .failure(let error):
             #expect(error.message == expectedPartialFailure("Permission denied", rolledBack: 1, total: 2))
         }
-        #expect(cloudSingleRenames.snapshot == ["f1:a2.txt", "f2:b2.txt", "f3:c2.txt", "f2:b.txt", "f1:a.txt"])
+        let cloudSingleRecorded = cloudSingleRenames.snapshot
+        #expect(cloudSingleRecorded.count == 5)
+        #expect(Set(cloudSingleRecorded.prefix(3)) == Set(["f1:a2.txt", "f2:b2.txt", "f3:c2.txt"]))
+        #expect(Array(cloudSingleRecorded.suffix(2)) == ["f2:b.txt", "f1:a.txt"])
         #expect(
             cloudSingleLogs.snapshot == [
                 [
@@ -680,6 +711,310 @@ struct BatchRenamePipelineAndRemoteTests {
                 ]
             ]
         )
+    }
+
+    @Test("Non-overlapping FTP and WebDAV batches execute in one phase while overlapping batches use two-phase batched rollback")
+    func remoteSinglePhaseVsTwoPhaseAndFTPBatchedRollback() async throws {
+        // 1. Non-overlapping FTP batch runs in 1 phase via renameFTPBatch (zero staging paths)
+        let ftpCfg = ServerConnectionConfig(name: "FTP", kind: .ftp, host: "ftp.example.com", username: "u")
+        let ftpEntries = (0..<30).map { idx in
+            FileEntry(url: URL(string: "ftp://ftp.example.com/pub/a_\(idx).txt")!, name: "a_\(idx).txt", isDirectory: false, isRemote: true)
+        }
+        let ftpNonOverlapTargets = (0..<30).map { "b_\($0).txt" }
+        let ftpBatchCalls = LockedRecorder<(pairs: [FTPService.FTPRenamePair], ignoreErrors: Bool)>()
+        let ftpProgress = LockedRecorder<Int>()
+        let ftpSingleResult = await BatchRenameService.execute(
+            entries: ftpEntries,
+            targetNames: ftpNonOverlapTargets,
+            context: .remote(config: ftpCfg, parentPath: "/pub", password: nil, tailscaleRoute: nil, existingNames: Set(ftpEntries.map(\.name))),
+            hooks: BatchRenameExecutorHooks(
+                renameFTPBatch: { _, pairs, _, _, ignoreErrors in
+                    ftpBatchCalls.append((pairs: pairs, ignoreErrors: ignoreErrors))
+                    return FTPService.FTPBatchRenameResult(completedPairCount: pairs.count, attemptedPairCount: pairs.count)
+                },
+                writeLog: { _ in nil }
+            ),
+            onProgress: { snapshot in
+                ftpProgress.append(snapshot.completed)
+            }
+        )
+        let ftpExec = try ftpSingleResult.get()
+        #expect(!ftpExec.isUndoable)
+        #expect(ftpExec.completed.count == 30)
+        #expect(ftpBatchCalls.snapshot.count == 1)
+        #expect(!ftpBatchCalls.snapshot[0].ignoreErrors)
+        #expect(ftpBatchCalls.snapshot[0].pairs.count == 30)
+        let ftpSingleUsedTemp = ftpBatchCalls.snapshot[0].pairs.contains { $0.toPath.contains(".gotoo-rename-") }
+        #expect(!ftpSingleUsedTemp)
+        let recordedProgress = ftpProgress.snapshot
+        #expect(recordedProgress == recordedProgress.sorted())
+        #expect(recordedProgress.last == 30)
+
+        // 2. Overlapping FTP cyclic swap runs 2 phases and rolls back completed + active chunks with ignoreErrors: true
+        let swapA = FileEntry(url: URL(string: "ftp://ftp.example.com/pub/a.txt")!, name: "a.txt", isDirectory: false, isRemote: true)
+        let swapB = FileEntry(url: URL(string: "ftp://ftp.example.com/pub/b.txt")!, name: "b.txt", isDirectory: false, isRemote: true)
+        let swapC = FileEntry(url: URL(string: "ftp://ftp.example.com/pub/c.txt")!, name: "c.txt", isDirectory: false, isRemote: true)
+        let ftpSwapCalls = LockedRecorder<(pairs: [FTPService.FTPRenamePair], ignoreErrors: Bool)>()
+        let ftpSwapResult = await BatchRenameService.execute(
+            entries: [swapA, swapB, swapC],
+            targetNames: ["b.txt", "c.txt", "a.txt"],
+            context: .remote(config: ftpCfg, parentPath: "/pub", password: nil, tailscaleRoute: nil, existingNames: ["a.txt", "b.txt", "c.txt"]),
+            hooks: BatchRenameExecutorHooks(
+                renameFTPBatch: { _, pairs, _, _, ignoreErrors in
+                    ftpSwapCalls.append((pairs: pairs, ignoreErrors: ignoreErrors))
+                    if ftpSwapCalls.snapshot.count == 2 && !ignoreErrors {
+                        // Phase 2 fails after attempting all 3 pairs in active chunk
+                        return FTPService.FTPBatchRenameResult(
+                            completedPairCount: 1,
+                            attemptedPairCount: 3,
+                            error: FileOpError(message: "FTP 426 connection closed")
+                        )
+                    }
+                    return FTPService.FTPBatchRenameResult(completedPairCount: pairs.count, attemptedPairCount: pairs.count)
+                },
+                writeLog: { _ in nil }
+            )
+        )
+        if case .success = ftpSwapResult {
+            Issue.record("Expected FTP two-phase failure")
+        }
+        let swapCalls = ftpSwapCalls.snapshot
+        #expect(swapCalls.count == 3)
+        // Phase 1: 3 staging pairs (ignoreErrors == false)
+        #expect(!swapCalls[0].ignoreErrors)
+        #expect(swapCalls[0].pairs.count == 3)
+        #expect(swapCalls[0].pairs.allSatisfy { $0.toPath.contains(".gotoo-rename-") })
+        // Phase 2: 3 finalize pairs (ignoreErrors == false)
+        #expect(!swapCalls[1].ignoreErrors)
+        #expect(swapCalls[1].pairs.count == 3)
+        // Rollback: reverse Phase 2 (3 pairs) + reverse Phase 1 (3 pairs) with ignoreErrors == true (*RNFR/*RNTO)
+        #expect(swapCalls[2].ignoreErrors)
+        #expect(swapCalls[2].pairs.count == 6)
+        #expect(swapCalls[2].pairs[0].fromPath == "/pub/a.txt")
+        #expect(swapCalls[2].pairs[2].fromPath == "/pub/b.txt")
+        #expect(swapCalls[2].pairs[3].toPath == "/pub/c.txt")
+        #expect(swapCalls[2].pairs[5].toPath == "/pub/a.txt")
+    }
+
+    @Test("WebDAV and Cloud execute concurrently within provider bounds, enforce two-phase barrier, and roll back on error or cancellation")
+    func boundedConcurrencyBarrierAndCancellationRollback() async throws {
+        final class ConcurrencyTracker: @unchecked Sendable {
+            private let lock = NSLock()
+            private var current = 0
+            private var maxObserved = 0
+
+            func enter() {
+                lock.withLock {
+                    current += 1
+                    if current > maxObserved {
+                        maxObserved = current
+                    }
+                }
+            }
+
+            func leave() {
+                lock.withLock {
+                    current -= 1
+                }
+            }
+
+            var peak: Int {
+                lock.withLock { maxObserved }
+            }
+        }
+
+        // 1. WebDAV bounded concurrency (limit == 4) on 12 non-overlapping files
+        let davCfg = ServerConnectionConfig(name: "DAV", kind: .webdav, host: "dav.example.com", username: "u")
+        let davEntries = (0..<12).map { idx in
+            FileEntry(url: URL(string: "https://dav.example.com/docs/f\(idx).txt")!, name: "f\(idx).txt", isDirectory: false, isRemote: true)
+        }
+        let davTargets = (0..<12).map { "g\($0).txt" }
+        let davTracker = ConcurrencyTracker()
+        let davProgress = LockedRecorder<Int>()
+        let davResult = await BatchRenameService.execute(
+            entries: davEntries,
+            targetNames: davTargets,
+            context: .remote(config: davCfg, parentPath: "/docs", password: nil, tailscaleRoute: nil, existingNames: Set(davEntries.map(\.name))),
+            hooks: BatchRenameExecutorHooks(
+                moveWebDAV: { _, _, _, _, _ in
+                    davTracker.enter()
+                    try? await Task.sleep(for: .milliseconds(15))
+                    davTracker.leave()
+                    return .success(())
+                },
+                writeLog: { _ in nil }
+            ),
+            onProgress: { davProgress.append($0.completed) }
+        )
+        let davExec = try davResult.get()
+        #expect(davExec.completed.count == 12)
+        #expect(davTracker.peak >= 2)
+        #expect(davTracker.peak <= BatchRenameService.webDAVRenameConcurrency)
+        let davProgressValues = davProgress.snapshot
+        #expect(davProgressValues == davProgressValues.sorted())
+        #expect(davProgressValues.last == 12)
+
+        // 2. 123 Cloud respects lower concurrency bound (limit == 2)
+        let cloud123Account = CloudDriveAccount(provider: .cloud123, displayName: "123 Pan")
+        let cloudService = await MainActor.run { CloudDriveService() }
+        let cloud123Entries = (0..<8).map { idx in
+            FileEntry(
+                url: CloudLocationURL.make(provider: .cloud123, accountID: cloud123Account.id, remoteID: "c\(idx)"),
+                name: "item_\(idx).txt",
+                isDirectory: false,
+                isRemote: true,
+                remoteID: "c\(idx)"
+            )
+        }
+        let cloud123Tracker = ConcurrencyTracker()
+        let cloud123Result = await BatchRenameService.execute(
+            entries: cloud123Entries,
+            targetNames: (0..<8).map { "renamed_\($0).txt" },
+            context: .cloud(account: cloud123Account, existingNames: Set(cloud123Entries.map(\.name)), service: cloudService),
+            hooks: BatchRenameExecutorHooks(
+                renameCloud: { _, _, _ in
+                    cloud123Tracker.enter()
+                    try? await Task.sleep(for: .milliseconds(15))
+                    cloud123Tracker.leave()
+                    return .success(())
+                },
+                writeLog: { _ in nil }
+            )
+        )
+        _ = try cloud123Result.get()
+        #expect(cloud123Tracker.peak >= 2)
+        #expect(cloud123Tracker.peak <= BatchRenameService.cloud123RenameConcurrency)
+
+        // 3. Google Drive respects concurrency bound (limit == 4) and cancels cleanly mid-batch with full rollback
+        let gdriveAccount = CloudDriveAccount(provider: .googleDrive, displayName: "Google Drive")
+        let gdriveEntries = (0..<16).map { idx in
+            FileEntry(
+                url: CloudLocationURL.make(provider: .googleDrive, accountID: gdriveAccount.id, remoteID: "g\(idx)"),
+                name: "photo_\(idx).jpg",
+                isDirectory: false,
+                isRemote: true,
+                remoteID: "g\(idx)"
+            )
+        }
+        let gdriveForward = LockedRecorder<String>()
+        let gdriveRollback = LockedRecorder<String>()
+        let gdriveTracker = ConcurrencyTracker()
+
+        let task = Task {
+            await BatchRenameService.execute(
+                entries: gdriveEntries,
+                targetNames: (0..<16).map { "trip_\($0).jpg" },
+                context: .cloud(account: gdriveAccount, existingNames: Set(gdriveEntries.map(\.name)), service: cloudService),
+                hooks: BatchRenameExecutorHooks(
+                    renameCloud: { _, fileID, newName in
+                        if newName.hasPrefix("photo_") {
+                            gdriveRollback.append(fileID)
+                            return .success(())
+                        }
+                        gdriveTracker.enter()
+                        try? await Task.sleep(for: .milliseconds(25))
+                        gdriveTracker.leave()
+                        gdriveForward.append(fileID)
+                        return .success(())
+                    },
+                    writeLog: { _ in nil }
+                )
+            )
+        }
+        try await Task.sleep(for: .milliseconds(35))
+        task.cancel()
+        let cancelResult = await task.value
+        if case .success = cancelResult {
+            Issue.record("Expected cancelled Google Drive batch rename to fail")
+        }
+        let completedForward = gdriveForward.snapshot
+        let rolledBackIDs = gdriveRollback.snapshot
+        #expect(gdriveTracker.peak <= BatchRenameService.googleDriveRenameConcurrency)
+        #expect(completedForward.count < gdriveEntries.count)
+        #expect(Set(rolledBackIDs) == Set(completedForward))
+    }
+
+    @Test("Mock-latency benchmark for 100 remote and cloud renames verifies speedup and reduced FTP process spawns")
+    func mockLatencyBenchmarkFor100RemoteAndCloudRenames() async throws {
+        let count = 100
+        let perRequestDelay = Duration.milliseconds(4)
+        let clock = ContinuousClock()
+
+        // 1. Baseline sequential 100-item WebDAV latency vs parallel single-phase WebDAV
+        let davCfg = ServerConnectionConfig(name: "DAV", kind: .webdav, host: "dav.example.com", username: "u")
+        let davEntries = (0..<count).map { idx in
+            FileEntry(url: URL(string: "https://dav.example.com/bench/p_\(idx).jpg")!, name: "p_\(idx).jpg", isDirectory: false, isRemote: true)
+        }
+        let davTargets = (0..<count).map { "vacation_\($0).jpg" }
+
+        let baselineStart = clock.now
+        for _ in 0..<count {
+            try await Task.sleep(for: perRequestDelay)
+        }
+        let sequentialBaseline = baselineStart.duration(to: clock.now)
+
+        let parallelStart = clock.now
+        let davRes = await BatchRenameService.execute(
+            entries: davEntries,
+            targetNames: davTargets,
+            context: .remote(config: davCfg, parentPath: "/bench", password: nil, tailscaleRoute: nil, existingNames: Set(davEntries.map(\.name))),
+            hooks: BatchRenameExecutorHooks(
+                moveWebDAV: { _, _, _, _, _ in
+                    try? await Task.sleep(for: perRequestDelay)
+                    return .success(())
+                },
+                writeLog: { _ in nil }
+            )
+        )
+        let parallelDuration = parallelStart.duration(to: clock.now)
+        #expect((try davRes.get()).completed.count == count)
+        #expect(parallelDuration < sequentialBaseline)
+
+        // 2. FTP 100-item single-phase (ceil(100/25) == 4 sessions) and two-phase (8 sessions) vs 200 sequential
+        let ftpCfg = ServerConnectionConfig(name: "FTP", kind: .ftp, host: "ftp.example.com", username: "alice")
+        let singlePairs = (0..<count).map { FTPService.FTPRenamePair(fromPath: "/bench/p_\($0).jpg", toPath: "/bench/v_\($0).jpg") }
+        let singleSpawns = LockedRecorder<Int>()
+        let singleBatchRes = FTPService.renameFTPBatchWithExecutor(
+            config: ftpCfg,
+            pairs: singlePairs,
+            quoteChunkExecutor: { commands, _, _ in
+                singleSpawns.append(commands.count)
+                return .success("")
+            }
+        )
+        #expect(singleBatchRes.error == nil)
+        #expect(singleSpawns.snapshot.count == 4)
+        #expect(singleSpawns.snapshot.allSatisfy { $0 == 50 })
+
+        // Two-phase FTP for 100 overlapping items uses 4 + 4 = 8 curl sessions (vs 200 previously)
+        let twoPhaseSpawns = LockedRecorder<Int>()
+        let ftpEntries = (0..<count).map { idx in
+            FileEntry(url: URL(string: "ftp://ftp.example.com/bench/f_\(idx).jpg")!, name: "f_\(idx).jpg", isDirectory: false, isRemote: true)
+        }
+        let cyclicTargets = (0..<count).map { idx in "f_\((idx + 1) % count).jpg" }
+        let twoPhaseFTPRes = await BatchRenameService.execute(
+            entries: ftpEntries,
+            targetNames: cyclicTargets,
+            context: .remote(config: ftpCfg, parentPath: "/bench", password: nil, tailscaleRoute: nil, existingNames: Set(ftpEntries.map(\.name))),
+            hooks: BatchRenameExecutorHooks(
+                renameFTPBatch: { config, pairs, password, route, ignoreErrors in
+                    FTPService.renameFTPBatchWithExecutor(
+                        config: config,
+                        pairs: pairs,
+                        password: password,
+                        tailscaleRoute: route,
+                        ignoreErrors: ignoreErrors,
+                        quoteChunkExecutor: { commands, _, _ in
+                            twoPhaseSpawns.append(commands.count)
+                            return .success("")
+                        }
+                    )
+                },
+                writeLog: { _ in nil }
+            )
+        )
+        #expect((try twoPhaseFTPRes.get()).completed.count == count)
+        #expect(twoPhaseSpawns.snapshot.count == 8)
     }
 
     @MainActor
