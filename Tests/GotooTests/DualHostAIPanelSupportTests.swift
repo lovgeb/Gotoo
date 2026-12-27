@@ -52,6 +52,16 @@ struct DualHostAIPanelSupportTests {
         #expect(overlay.iconViewForTesting.contentTintColor == darkTheme.inkTertiary)
         #expect(overlay.titleLabelForTesting.textColor == darkTheme.inkSecondary)
         #expect(overlay.subtitleLabelForTesting.textColor == darkTheme.inkTertiary)
+
+        overlay.configure(
+            symbolName: "exclamationmark.triangle",
+            title: "Unable to Scan Folder",
+            subtitle: "Permission denied"
+        )
+        #expect(overlay.currentSymbolNameForTesting == "exclamationmark.triangle")
+        #expect(overlay.titleLabelForTesting.stringValue == "Unable to Scan Folder")
+        #expect(overlay.subtitleLabelForTesting.stringValue == "Permission denied")
+        #expect(overlay.iconViewForTesting.image != nil)
     }
 
     @MainActor

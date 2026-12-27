@@ -3,10 +3,48 @@ import Foundation
 import ImageIO
 import Vision
 
+/// 结构化去重扫描结果：除重复组外，显式暴露扫描规模、跳过不可读路径数、根目录读取错误及上限截断标记。
+public struct DedupeScanResult: Sendable, Equatable {
+    public let groups: [DuplicateGroup]
+    public let scannedFileCount: Int
+    public let skippedUnreadableCount: Int
+    public let rootReadError: String?
+    public let fileLimitHit: Bool
+    public let imageLimitHit: Bool
+    public let maxFiles: Int
+    public let maxImages: Int
+
+    public var isPartialScan: Bool {
+        fileLimitHit || imageLimitHit || skippedUnreadableCount > 0
+    }
+
+    public init(
+        groups: [DuplicateGroup] = [],
+        scannedFileCount: Int = 0,
+        skippedUnreadableCount: Int = 0,
+        rootReadError: String? = nil,
+        fileLimitHit: Bool = false,
+        imageLimitHit: Bool = false,
+        maxFiles: Int = 500,
+        maxImages: Int = 100
+    ) {
+        self.groups = groups
+        self.scannedFileCount = scannedFileCount
+        self.skippedUnreadableCount = skippedUnreadableCount
+        self.rootReadError = rootReadError
+        self.fileLimitHit = fileLimitHit
+        self.imageLimitHit = imageLimitHit
+        self.maxFiles = maxFiles
+        self.maxImages = maxImages
+    }
+}
+
 /// 双层去重分析器：
 /// 1. 精确字节重复：按文件体积初筛后流式 SHA-256 比对；
 /// 2. 视觉近似重复：通过 Apple Vision `VNGenerateImageFeaturePrintRequest` 特征向量距离聚类（捕捉连拍/多分辨率导出图）。
 public enum DedupeAnalyzer {
+
+    public static let defaultMaxVisualImages = 100
 
     public static func analyze(
         directory: URL,
@@ -17,59 +55,139 @@ public enum DedupeAnalyzer {
         isCancelled: @Sendable () -> Bool = { false },
         onProgress: (@Sendable (ToolOperationProgress) -> Void)? = nil
     ) -> [DuplicateGroup] {
-        if isCancelled() || Task.isCancelled { return [] }
+        analyzeWithReport(
+            directory: directory,
+            recursive: recursive,
+            visualSimilarityThreshold: visualSimilarityThreshold,
+            maxFiles: maxFiles,
+            maxImages: defaultMaxVisualImages,
+            customIgnorePatterns: customIgnorePatterns,
+            isCancelled: isCancelled,
+            onProgress: onProgress
+        ).groups
+    }
+
+    public static func analyzeWithReport(
+        directory: URL,
+        recursive: Bool = false,
+        visualSimilarityThreshold: Double = 0.86,
+        maxFiles: Int = 500,
+        maxImages: Int = defaultMaxVisualImages,
+        customIgnorePatterns: [String] = [],
+        isCancelled: @Sendable () -> Bool = { false },
+        onProgress: (@Sendable (ToolOperationProgress) -> Void)? = nil
+    ) -> DedupeScanResult {
+        let effectiveMaxFiles = max(0, maxFiles)
+        let effectiveMaxImages = max(0, maxImages)
+        let cancelledResult = DedupeScanResult(
+            groups: [],
+            scannedFileCount: 0,
+            skippedUnreadableCount: 0,
+            rootReadError: nil,
+            fileLimitHit: false,
+            imageLimitHit: false,
+            maxFiles: effectiveMaxFiles,
+            maxImages: effectiveMaxImages
+        )
+
+        if isCancelled() || Task.isCancelled { return cancelledResult }
         onProgress?(.indeterminate("正在扫描文件…"))
         let fm = FileManager.default
         var candidateURLs: [URL] = []
         let ignorePatterns = PrivacyGuard.loadGotooIgnore(around: directory)
+        var rootReadError: String?
+        var skippedUnreadableCount = 0
+        var fileLimitHit = false
 
-        if recursive,
-            let enumerator = fm.enumerator(
+        if recursive {
+            let standardizedRootPath = directory.standardizedFileURL.path
+            let resolvedRootPath = directory.resolvingSymlinksInPath().standardizedFileURL.path
+            if let enumerator = fm.enumerator(
                 at: directory,
                 includingPropertiesForKeys: [.isDirectoryKey, .isPackageKey, .isSymbolicLinkKey, .fileSizeKey, .creationDateKey],
-                options: [.skipsHiddenFiles, .skipsPackageDescendants]
-            )
-        {
-            for case let u as URL in enumerator {
-                if isCancelled() || Task.isCancelled { return [] }
-                let vals = try? u.resourceValues(forKeys: [.isDirectoryKey, .isPackageKey, .isSymbolicLinkKey])
-                if vals?.isSymbolicLink == true { continue }
-                if vals?.isDirectory == true {
-                    if PrivacyGuard.shouldSkipDirectory(u) || vals?.isPackage == true {
-                        enumerator.skipDescendants()
+                options: [.skipsHiddenFiles, .skipsPackageDescendants],
+                errorHandler: { url, error in
+                    let errStdPath = url.standardizedFileURL.path
+                    let errResolvedPath = url.resolvingSymlinksInPath().standardizedFileURL.path
+                    if errStdPath == standardizedRootPath || errResolvedPath == resolvedRootPath {
+                        if rootReadError == nil {
+                            rootReadError = error.localizedDescription
+                        }
+                        return false
                     }
-                    continue
+                    skippedUnreadableCount += 1
+                    return true
                 }
-                if !PrivacyGuard.isSensitive(url: u, customPatterns: customIgnorePatterns, ignorePatterns: ignorePatterns) {
-                    candidateURLs.append(u)
-                    if candidateURLs.count % 25 == 0 {
-                        onProgress?(.indeterminate("已发现 \(candidateURLs.count) 个文件…"))
+            ) {
+                for case let u as URL in enumerator {
+                    if isCancelled() || Task.isCancelled { return cancelledResult }
+                    let vals = try? u.resourceValues(forKeys: [.isDirectoryKey, .isPackageKey, .isSymbolicLinkKey])
+                    if vals?.isSymbolicLink == true { continue }
+                    if vals?.isDirectory == true {
+                        if PrivacyGuard.shouldSkipDirectory(u) || vals?.isPackage == true {
+                            enumerator.skipDescendants()
+                        }
+                        continue
                     }
-                    if candidateURLs.count >= maxFiles { break }
+                    if !PrivacyGuard.isSensitive(url: u, customPatterns: customIgnorePatterns, ignorePatterns: ignorePatterns) {
+                        if candidateURLs.count >= effectiveMaxFiles {
+                            fileLimitHit = true
+                            break
+                        }
+                        candidateURLs.append(u)
+                        if candidateURLs.count % 25 == 0 {
+                            onProgress?(.indeterminate("已发现 \(candidateURLs.count) 个文件…"))
+                        }
+                    }
+                }
+            } else {
+                do {
+                    _ = try fm.contentsOfDirectory(atPath: directory.path)
+                } catch {
+                    rootReadError = error.localizedDescription
                 }
             }
         } else {
-            let items =
-                (try? fm.contentsOfDirectory(
+            do {
+                let items = try fm.contentsOfDirectory(
                     at: directory,
                     includingPropertiesForKeys: [.isDirectoryKey, .isPackageKey, .isSymbolicLinkKey, .fileSizeKey, .creationDateKey],
                     options: [.skipsHiddenFiles]
-                )) ?? []
-            for u in items {
-                if isCancelled() || Task.isCancelled { return [] }
-                let vals = try? u.resourceValues(forKeys: [.isDirectoryKey, .isSymbolicLinkKey])
-                if vals?.isSymbolicLink == true { continue }
-                if vals?.isDirectory != true && !PrivacyGuard.isSensitive(url: u, customPatterns: customIgnorePatterns, ignorePatterns: ignorePatterns) {
-                    candidateURLs.append(u)
-                    if candidateURLs.count % 25 == 0 {
-                        onProgress?(.indeterminate("已发现 \(candidateURLs.count) 个文件…"))
+                )
+                for u in items {
+                    if isCancelled() || Task.isCancelled { return cancelledResult }
+                    let vals = try? u.resourceValues(forKeys: [.isDirectoryKey, .isSymbolicLinkKey])
+                    if vals?.isSymbolicLink == true { continue }
+                    if vals?.isDirectory != true && !PrivacyGuard.isSensitive(url: u, customPatterns: customIgnorePatterns, ignorePatterns: ignorePatterns) {
+                        if candidateURLs.count >= effectiveMaxFiles {
+                            fileLimitHit = true
+                            break
+                        }
+                        candidateURLs.append(u)
+                        if candidateURLs.count % 25 == 0 {
+                            onProgress?(.indeterminate("已发现 \(candidateURLs.count) 个文件…"))
+                        }
                     }
-                    if candidateURLs.count >= maxFiles { break }
                 }
+            } catch {
+                rootReadError = error.localizedDescription
             }
         }
 
-        if isCancelled() || Task.isCancelled { return [] }
+        if isCancelled() || Task.isCancelled { return cancelledResult }
+
+        if let rootReadError {
+            return DedupeScanResult(
+                groups: [],
+                scannedFileCount: candidateURLs.count,
+                skippedUnreadableCount: skippedUnreadableCount,
+                rootReadError: rootReadError,
+                fileLimitHit: fileLimitHit,
+                imageLimitHit: false,
+                maxFiles: effectiveMaxFiles,
+                maxImages: effectiveMaxImages
+            )
+        }
 
         var groups: [DuplicateGroup] = []
         var exactDuplicatesPaths = Set<String>()
@@ -84,7 +202,7 @@ public enum DedupeAnalyzer {
         var metaByPath: [String: FileMeta] = [:]
         metaByPath.reserveCapacity(candidateURLs.count)
         for u in candidateURLs {
-            if isCancelled() || Task.isCancelled { return [] }
+            if isCancelled() || Task.isCancelled { return cancelledResult }
             let vals = try? u.resourceValues(forKeys: [.fileSizeKey, .creationDateKey])
             let size = Int64(vals?.fileSize ?? 0)
             let created = vals?.creationDate ?? Date.distantFuture
@@ -100,12 +218,12 @@ public enum DedupeAnalyzer {
 
         let partialHashCutoff: Int64 = 16 * 1024
         for (bucketSize, sameSize) in candidateSizeBuckets {
-            if isCancelled() || Task.isCancelled { return [] }
+            if isCancelled() || Task.isCancelled { return cancelledResult }
             let hashCandidates: [[FileMeta]]
             if bucketSize > partialHashCutoff {
                 var byPartial: [String: [FileMeta]] = [:]
                 for item in sameSize {
-                    if isCancelled() || Task.isCancelled { return [] }
+                    if isCancelled() || Task.isCancelled { return cancelledResult }
                     if let edge = partialEdgeHash(url: item.url, size: bucketSize) {
                         byPartial[edge, default: []].append(item)
                     }
@@ -120,7 +238,7 @@ public enum DedupeAnalyzer {
             var byHash: [String: [FileMeta]] = [:]
             for candidateBucket in hashCandidates {
                 for item in candidateBucket {
-                    if isCancelled() || Task.isCancelled { return [] }
+                    if isCancelled() || Task.isCancelled { return cancelledResult }
                     if let digest = sha256Hex(url: item.url, isCancelled: isCancelled) {
                         byHash[digest, default: []].append(item)
                     }
@@ -136,7 +254,7 @@ public enum DedupeAnalyzer {
                 }
             }
             for (_, dups) in byHash where dups.count >= 2 {
-                if isCancelled() || Task.isCancelled { return [] }
+                if isCancelled() || Task.isCancelled { return cancelledResult }
                 let sorted = dups.sorted { $0.created < $1.created }
                 let items = sorted.enumerated().map { idx, m in
                     exactDuplicatesPaths.insert(m.url.standardizedFileURL.path)
@@ -161,7 +279,7 @@ public enum DedupeAnalyzer {
             }
         }
 
-        if isCancelled() || Task.isCancelled { return [] }
+        if isCancelled() || Task.isCancelled { return cancelledResult }
 
         // 2. 视觉近似图片聚簇（仅计算轻量特征指纹，不执行 OCR，且预先反序列化）
         struct ImgFeature {
@@ -173,15 +291,16 @@ public enum DedupeAnalyzer {
             let observation: VNFeaturePrintObservation
         }
 
-        let imageCandidates = Array(
-            candidateURLs.filter {
-                ContentExtractor.classifyKind(for: $0) == "image" && !exactDuplicatesPaths.contains($0.standardizedFileURL.path)
-            }.prefix(100))
+        let allImageCandidates = candidateURLs.filter {
+            ContentExtractor.classifyKind(for: $0) == "image" && !exactDuplicatesPaths.contains($0.standardizedFileURL.path)
+        }
+        let imageLimitHit = allImageCandidates.count > effectiveMaxImages
+        let imageCandidates = Array(allImageCandidates.prefix(effectiveMaxImages))
 
         var features: [ImgFeature] = []
         let totalImages = imageCandidates.count
         for (idx, u) in imageCandidates.enumerated() {
-            if isCancelled() || Task.isCancelled { return [] }
+            if isCancelled() || Task.isCancelled { return cancelledResult }
             if let ex = ContentExtractor.extractVisualFeaturePrintOnly(url: u),
                 let obs = ContentExtractor.unarchiveFeaturePrint(ex.printData)
             {
@@ -208,7 +327,7 @@ public enum DedupeAnalyzer {
             }
         }
 
-        if isCancelled() || Task.isCancelled { return [] }
+        if isCancelled() || Task.isCancelled { return cancelledResult }
 
         // Vision VNFeaturePrint 欧氏距离通常在 0.0~1.5 区间，映射到 [0, 1] 相似度
         let maxDistance = Float(max(0.03, (1.0 - visualSimilarityThreshold) * 1.5))
@@ -217,12 +336,12 @@ public enum DedupeAnalyzer {
             onProgress?(.indeterminate("正在聚类相似图片…"))
         }
         for i in features.indices where !visited.contains(i) {
-            if isCancelled() || Task.isCancelled { return [] }
+            if isCancelled() || Task.isCancelled { return cancelledResult }
             var clusterIndices = [i]
             visited.insert(i)
 
             for j in features.indices where !visited.contains(j) {
-                if isCancelled() || Task.isCancelled { return [] }
+                if isCancelled() || Task.isCancelled { return cancelledResult }
                 if let dist = ContentExtractor.visualDistance(features[i].observation, features[j].observation),
                     dist <= maxDistance
                 {
@@ -272,13 +391,31 @@ public enum DedupeAnalyzer {
             }
         }
 
-        return groups
+        return DedupeScanResult(
+            groups: groups,
+            scannedFileCount: candidateURLs.count,
+            skippedUnreadableCount: skippedUnreadableCount,
+            rootReadError: nil,
+            fileLimitHit: fileLimitHit,
+            imageLimitHit: imageLimitHit,
+            maxFiles: effectiveMaxFiles,
+            maxImages: effectiveMaxImages
+        )
     }
 
     public static func buildTrashPlan(from groups: [DuplicateGroup]) -> AIActionPlan {
-        let ops = groups.flatMap { group in
-            group.items.filter(\.selectedForTrash).map { item in
-                AIFileOperation(
+        let ops = groups.flatMap { group -> [AIFileOperation] in
+            guard !group.items.isEmpty else { return [] }
+            let keptCount = group.items.filter { !$0.selectedForTrash }.count
+            let protectedIndex: Int?
+            if keptCount == 0 {
+                protectedIndex = group.items.firstIndex(where: \.isRecommendedKeeper) ?? 0
+            } else {
+                protectedIndex = nil
+            }
+            return group.items.enumerated().compactMap { index, item in
+                guard item.selectedForTrash, index != protectedIndex else { return nil }
+                return AIFileOperation(
                     kind: .moveToTrash,
                     sourceURL: item.url,
                     rationale: "\(group.kind.localizedTitle)（相似度 \(Int((item.similarity * 100).rounded()))%），保留较优版本",

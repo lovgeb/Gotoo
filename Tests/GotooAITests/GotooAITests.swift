@@ -405,6 +405,133 @@ struct GotooAITests {
         #expect(plan.operations.count >= 2)
     }
 
+    @Test("DedupeAnalyzer.buildTrashPlan enforces at-least-one-keeper invariant when all items are selected")
+    func dedupeBuildTrashPlanKeeperInvariant() {
+        let dir = FileManager.default.temporaryDirectory
+        let urlA = dir.appendingPathComponent("a.txt")
+        let urlB = dir.appendingPathComponent("b.txt")
+        let urlC = dir.appendingPathComponent("c.txt")
+        let urlD = dir.appendingPathComponent("d.txt")
+        let urlSolo = dir.appendingPathComponent("solo.txt")
+
+        // Group 1: all selected, index 1 is recommended keeper -> index 1 must be excluded
+        let groupWithRecommended = DuplicateGroup(
+            kind: .exactByte,
+            title: "All Selected With Recommended",
+            items: [
+                DuplicateGroup.Item(url: urlA, sizeBytes: 100, isRecommendedKeeper: false, selectedForTrash: true),
+                DuplicateGroup.Item(url: urlB, sizeBytes: 100, isRecommendedKeeper: true, selectedForTrash: true),
+            ]
+        )
+
+        // Group 2: all selected, no recommended keeper -> index 0 must be excluded
+        let groupWithoutRecommended = DuplicateGroup(
+            kind: .visualSimilar,
+            title: "All Selected Without Recommended",
+            items: [
+                DuplicateGroup.Item(url: urlC, sizeBytes: 200, isRecommendedKeeper: false, selectedForTrash: true),
+                DuplicateGroup.Item(url: urlD, sizeBytes: 200, isRecommendedKeeper: false, selectedForTrash: true),
+            ]
+        )
+
+        // Group 3: single item selected -> produces zero trash operations
+        let singleItemGroup = DuplicateGroup(
+            kind: .exactByte,
+            title: "Single Item",
+            items: [
+                DuplicateGroup.Item(url: urlSolo, sizeBytes: 50, isRecommendedKeeper: false, selectedForTrash: true)
+            ]
+        )
+
+        let plan = DedupeAnalyzer.buildTrashPlan(from: [groupWithRecommended, groupWithoutRecommended, singleItemGroup])
+        let trashedURLs = Set(plan.operations.map(\.sourceURL))
+        #expect(plan.operations.count == 2)
+        #expect(trashedURLs.contains(urlA))
+        #expect(!trashedURLs.contains(urlB))
+        #expect(!trashedURLs.contains(urlC))
+        #expect(trashedURLs.contains(urlD))
+        #expect(!trashedURLs.contains(urlSolo))
+    }
+
+    @Test("DedupeAnalyzer.analyzeWithReport captures read errors and exact file/image truncation flags")
+    func dedupeAnalyzeWithReportDiagnostics() throws {
+        let dir = try makeTempDir()
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        // 1. Non-existent root directory sets rootReadError in both non-recursive and recursive modes
+        let missingDir = dir.appendingPathComponent("does-not-exist", isDirectory: true)
+        let missingNonRecursive = DedupeAnalyzer.analyzeWithReport(directory: missingDir, recursive: false)
+        #expect(missingNonRecursive.rootReadError != nil)
+        #expect(missingNonRecursive.groups.isEmpty)
+
+        let missingRecursive = DedupeAnalyzer.analyzeWithReport(directory: missingDir, recursive: true)
+        #expect(missingRecursive.rootReadError != nil)
+        #expect(missingRecursive.groups.isEmpty)
+
+        // 2. Exact fileLimitHit boundary: 3 files with maxFiles == 3 is NOT truncated; maxFiles == 2 IS truncated
+        let fileCapDir = dir.appendingPathComponent("file-cap", isDirectory: true)
+        try FileManager.default.createDirectory(at: fileCapDir, withIntermediateDirectories: true)
+        try Data("alpha-1".utf8).write(to: fileCapDir.appendingPathComponent("f1.txt"))
+        try Data("beta-2".utf8).write(to: fileCapDir.appendingPathComponent("f2.txt"))
+        try Data("gamma-3".utf8).write(to: fileCapDir.appendingPathComponent("f3.txt"))
+
+        let exactFileCap = DedupeAnalyzer.analyzeWithReport(directory: fileCapDir, recursive: false, maxFiles: 3)
+        #expect(exactFileCap.rootReadError == nil)
+        #expect(exactFileCap.scannedFileCount == 3)
+        #expect(exactFileCap.fileLimitHit == false)
+        #expect(exactFileCap.isPartialScan == false)
+
+        let truncatedFileCap = DedupeAnalyzer.analyzeWithReport(directory: fileCapDir, recursive: false, maxFiles: 2)
+        #expect(truncatedFileCap.rootReadError == nil)
+        #expect(truncatedFileCap.scannedFileCount == 2)
+        #expect(truncatedFileCap.fileLimitHit == true)
+        #expect(truncatedFileCap.maxFiles == 2)
+        #expect(truncatedFileCap.isPartialScan == true)
+
+        // 3. Exact imageLimitHit boundary: 3 distinct images with maxImages == 3 is NOT truncated; maxImages == 2 IS truncated
+        let imageCapDir = dir.appendingPathComponent("image-cap", isDirectory: true)
+        try FileManager.default.createDirectory(at: imageCapDir, withIntermediateDirectories: true)
+        try renderTextPNG(text: "IMG A", to: imageCapDir.appendingPathComponent("i1.png"), backgroundColor: CGColor(red: 1, green: 0.9, blue: 0.9, alpha: 1))
+        try renderTextPNG(text: "IMG B", to: imageCapDir.appendingPathComponent("i2.png"), backgroundColor: CGColor(red: 0.9, green: 1, blue: 0.9, alpha: 1))
+        try renderTextPNG(text: "IMG C", to: imageCapDir.appendingPathComponent("i3.png"), backgroundColor: CGColor(red: 0.9, green: 0.9, blue: 1, alpha: 1))
+
+        let exactImageCap = DedupeAnalyzer.analyzeWithReport(directory: imageCapDir, recursive: false, maxFiles: 50, maxImages: 3)
+        #expect(exactImageCap.imageLimitHit == false)
+        #expect(exactImageCap.maxImages == 3)
+
+        let truncatedImageCap = DedupeAnalyzer.analyzeWithReport(directory: imageCapDir, recursive: false, maxFiles: 50, maxImages: 2)
+        #expect(truncatedImageCap.imageLimitHit == true)
+        #expect(truncatedImageCap.maxImages == 2)
+        #expect(truncatedImageCap.isPartialScan == true)
+
+        // 4. Unreadable root and unreadable subdirectory (when not running as root)
+        if geteuid() != 0 {
+            let lockedRoot = dir.appendingPathComponent("locked-root", isDirectory: true)
+            try FileManager.default.createDirectory(at: lockedRoot, withIntermediateDirectories: true)
+            try FileManager.default.setAttributes([.posixPermissions: 0o000], ofItemAtPath: lockedRoot.path)
+            defer { try? FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: lockedRoot.path) }
+
+            let lockedNonRecursive = DedupeAnalyzer.analyzeWithReport(directory: lockedRoot, recursive: false)
+            #expect(lockedNonRecursive.rootReadError != nil)
+
+            let lockedRecursive = DedupeAnalyzer.analyzeWithReport(directory: lockedRoot, recursive: true)
+            #expect(lockedRecursive.rootReadError != nil)
+
+            let partialRoot = dir.appendingPathComponent("partial-root", isDirectory: true)
+            let lockedSub = partialRoot.appendingPathComponent("secret-sub", isDirectory: true)
+            try FileManager.default.createDirectory(at: lockedSub, withIntermediateDirectories: true)
+            try Data("visible-file".utf8).write(to: partialRoot.appendingPathComponent("visible.txt"))
+            try FileManager.default.setAttributes([.posixPermissions: 0o000], ofItemAtPath: lockedSub.path)
+            defer { try? FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: lockedSub.path) }
+
+            let partialRecursive = DedupeAnalyzer.analyzeWithReport(directory: partialRoot, recursive: true)
+            #expect(partialRecursive.rootReadError == nil)
+            #expect(partialRecursive.scannedFileCount == 1)
+            #expect(partialRecursive.skippedUnreadableCount >= 1)
+            #expect(partialRecursive.isPartialScan == true)
+        }
+    }
+
     // MARK: - M4: WatchRuleCompiler & AutoInboxEngine
 
     @Test("WatchRuleCompiler compiles Chinese/English rules and AutoInboxEngine prevents loops")
