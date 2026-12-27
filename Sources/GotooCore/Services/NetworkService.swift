@@ -377,12 +377,14 @@ public enum NetworkService {
         maxConcurrency: Int = 4,
         taskItem: TaskQueue.TaskItem? = nil,
         sessionPool: WebDAVSessionPool,
-        onProgress: (@Sendable (Double, Int64, Int64) -> Void)? = nil
+        isCancelled: (@Sendable () -> Bool)? = nil,
+        onProgress: (@Sendable (Double, Int64, Int64) -> Void)? = nil,
+        onTaskCreated: (@Sendable (URLSessionTask) -> Void)? = nil
     ) async -> OpResult {
         guard !items.isEmpty else {
             return .success(())
         }
-        if Task.isCancelled || taskItem?.isCancelled == true {
+        if Task.isCancelled || isCancelled?() == true || taskItem?.isCancelled == true {
             return .failure(FileOpError(message: GotooL10n.text("paste.error.taskCancelled", defaultValue: "Task cancelled")))
         }
 
@@ -399,16 +401,22 @@ public enum NetworkService {
 
         await withTaskGroup(of: (Int, OpResult).self) { group in
             func waitWhilePaused() async -> Bool {
-                guard let taskItem else { return !Task.isCancelled }
-                while taskItem.isPaused && !taskItem.isCancelled && !Task.isCancelled {
+                guard let taskItem else { return !Task.isCancelled && isCancelled?() != true }
+                while taskItem.isPaused && !taskItem.isCancelled && isCancelled?() != true && !Task.isCancelled {
                     try? await Task.sleep(for: .milliseconds(50))
                 }
-                return !taskItem.isCancelled && !Task.isCancelled
+                return !taskItem.isCancelled && isCancelled?() != true && !Task.isCancelled
             }
 
             func enqueueOne(into group: inout TaskGroup<(Int, OpResult)>, index idx: Int) {
                 let item = items[idx]
                 group.addTask {
+                    if Task.isCancelled || isCancelled?() == true || taskItem?.isCancelled == true {
+                        return (
+                            idx,
+                            .failure(FileOpError(message: GotooL10n.text("paste.error.taskCancelled", defaultValue: "Task cancelled")))
+                        )
+                    }
                     let taskIDBox = LockedIntBox()
                     let res = await downloadWebDAVStreamingAsync(
                         config: config,
@@ -423,6 +431,7 @@ public enum NetworkService {
                         onTaskCreated: { urlTask in
                             taskIDBox.set(urlTask.taskIdentifier)
                             activeTasks.register(urlTask, key: urlTask.taskIdentifier)
+                            onTaskCreated?(urlTask)
                         }
                     )
                     if let id = taskIDBox.value {
@@ -435,9 +444,9 @@ public enum NetworkService {
                 }
             }
 
-            while nextIndex < concurrencyLimit && firstFailure == nil && !Task.isCancelled && taskItem?.isCancelled != true {
+            while nextIndex < concurrencyLimit && firstFailure == nil && !Task.isCancelled && isCancelled?() != true && taskItem?.isCancelled != true {
                 guard await waitWhilePaused() else { break }
-                if firstFailure != nil || Task.isCancelled || taskItem?.isCancelled == true {
+                if firstFailure != nil || Task.isCancelled || isCancelled?() == true || taskItem?.isCancelled == true {
                     break
                 }
                 enqueueOne(into: &group, index: nextIndex)
@@ -446,13 +455,13 @@ public enum NetworkService {
 
             while let (idx, res) = await group.next() {
                 if case .failure(let err) = res {
-                    if firstFailure == nil && !Task.isCancelled && taskItem?.isCancelled != true {
+                    if firstFailure == nil && !Task.isCancelled && isCancelled?() != true && taskItem?.isCancelled != true {
                         firstFailure = (idx, err)
                         activeTasks.cancelAll()
                         group.cancelAll()
                     }
-                } else if nextIndex < items.count && firstFailure == nil && !Task.isCancelled && taskItem?.isCancelled != true {
-                    if await waitWhilePaused(), firstFailure == nil, !Task.isCancelled, taskItem?.isCancelled != true {
+                } else if nextIndex < items.count && firstFailure == nil && !Task.isCancelled && isCancelled?() != true && taskItem?.isCancelled != true {
+                    if await waitWhilePaused(), firstFailure == nil, !Task.isCancelled, isCancelled?() != true, taskItem?.isCancelled != true {
                         enqueueOne(into: &group, index: nextIndex)
                         nextIndex += 1
                     }
@@ -460,7 +469,7 @@ public enum NetworkService {
             }
         }
 
-        if Task.isCancelled || taskItem?.isCancelled == true {
+        if Task.isCancelled || isCancelled?() == true || taskItem?.isCancelled == true {
             return .failure(FileOpError(message: GotooL10n.text("paste.error.taskCancelled", defaultValue: "Task cancelled")))
         }
         if let failure = firstFailure {
@@ -483,9 +492,9 @@ public enum NetworkService {
         password: String?,
         to destinationDir: URL,
         tailscaleRoute: TailscaleDialRoute? = nil,
-        maxConcurrency: Int = 4,
+        maxConcurrency: Int = 1,
         taskItem: TaskQueue.TaskItem? = nil,
-        isCancelled: @Sendable () -> Bool = { false },
+        isCancelled: @escaping @Sendable () -> Bool = { false },
         onProgress: (@Sendable (Double, Int64, Int64) -> Void)? = nil,
         onTaskCreated: (@Sendable (URLSessionTask) -> Void)? = nil
     ) async -> OpResult {
@@ -511,11 +520,11 @@ public enum NetworkService {
         to destinationDir: URL,
         tailscaleRoute: TailscaleDialRoute? = nil,
         sessionPool: WebDAVSessionPool,
-        maxConcurrency: Int = 4,
+        maxConcurrency: Int = 1,
         taskItem: TaskQueue.TaskItem? = nil,
         skipRules: [TransferSkipRule]? = nil,
         onItemSkipped: (@Sendable () -> Void)? = nil,
-        isCancelled: @Sendable () -> Bool = { false },
+        isCancelled: @escaping @Sendable () -> Bool = { false },
         onProgress: (@Sendable (Double, Int64, Int64) -> Void)? = nil,
         onTaskCreated: (@Sendable (URLSessionTask) -> Void)? = nil
     ) async -> OpResult {
@@ -607,7 +616,7 @@ public enum NetworkService {
                         WebDAVDownloadItem(
                             remotePath: childRemotePath,
                             localURL: localTarget,
-                            byteSize: max(0, item.size)
+                            byteSize: max(0, item.fileSize ?? 0)
                         )
                     )
                 }
@@ -622,7 +631,6 @@ public enum NetworkService {
             onProgress?(1.0, 0, 0)
             return .success(())
         }
-        _ = onTaskCreated
         return await downloadWebDAVBatch(
             items: downloadItems,
             config: config,
@@ -631,7 +639,9 @@ public enum NetworkService {
             maxConcurrency: maxConcurrency,
             taskItem: taskItem,
             sessionPool: sessionPool,
-            onProgress: onProgress
+            isCancelled: isCancelled,
+            onProgress: onProgress,
+            onTaskCreated: onTaskCreated
         )
     }
 

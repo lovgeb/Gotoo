@@ -2089,7 +2089,14 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
             ].compactMap { $0 }
             let ruleSub = descParts.isEmpty ? rule.target.localizedTitle : "\(rule.target.localizedTitle) · \(descParts.joined(separator: " · "))"
             let ruleID = rule.id
-            let manageRowH = scaledManageRowHeight(title: rule.name, subtitle: ruleSub, width: cardW, hasSwatch: false)
+            let editExtraW = max(24, DesignTokens.scaledDimension(24)) + 6
+            let manageRowH = scaledManageRowHeight(
+                title: rule.name,
+                subtitle: ruleSub,
+                width: cardW,
+                hasSwatch: false,
+                extraTrailingWidth: editExtraW
+            )
             skipRuleRows.append(
                 .customView(height: manageRowH) { [weak self] rowView, rowW, t in
                     self?.populateSkipRuleManageRow(
@@ -5338,13 +5345,14 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
         title: String,
         subtitle: String,
         width: CGFloat,
-        hasSwatch: Bool
+        hasSwatch: Bool,
+        extraTrailingWidth: CGFloat = 0
     ) -> CGFloat {
         let padX: CGFloat = 14
         let delSize = max(24, DesignTokens.scaledDimension(24))
         let swW: CGFloat = 36
         let textX: CGFloat = hasSwatch ? 32 : padX
-        let trailingReserve = delSize + 10 + swW + 10
+        let trailingReserve = delSize + 10 + swW + 10 + extraTrailingWidth
         let textW = max(100, width - textX - padX - trailingReserve)
         return computeRowLayoutMetrics(
             title: title,

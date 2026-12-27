@@ -28,16 +28,15 @@ struct SyncletAndFTPPresetTests {
         }
 
         func writeFromLocalFile(
-            localURL: URL,
+            _ localURL: URL,
             relativePath: String,
-            modified: Date?,
+            snapshot: SyncFileSnapshot?,
             isCancelled: @escaping @Sendable () -> Bool
         ) async throws {}
 
-        func deleteItem(
+        func deleteFile(
             relativePath: String,
             snapshot: SyncFileSnapshot?,
-            journal: TransactionJournal?,
             isCancelled: @escaping @Sendable () -> Bool
         ) async throws {}
     }
@@ -233,7 +232,7 @@ struct SyncletAndFTPPresetTests {
                 return FolderSyncPlan(items: [])
             },
             executeOperation: { _, _, _, _, _, _ in
-                FolderSyncExecutionResult(succeeded: 0, failed: 0, errors: [])
+                FolderSyncExecutionResult(succeeded: 0, failed: 0, errors: [], transactionID: nil)
             }
         )
 
@@ -301,7 +300,7 @@ struct SyncletAndFTPPresetTests {
             },
             executeOperation: { _, _, _, _, _, _ in
                 _ = executeCalls.increment()
-                return FolderSyncExecutionResult(succeeded: 1, failed: 0, errors: [])
+                return FolderSyncExecutionResult(succeeded: 1, failed: 0, errors: [], transactionID: nil)
             }
         )
 
@@ -368,7 +367,7 @@ struct SyncletAndFTPPresetTests {
                 FolderSyncPlan(items: [])
             },
             executeOperation: { _, _, _, _, _, _ in
-                FolderSyncExecutionResult(succeeded: 0, failed: 0, errors: [])
+                FolderSyncExecutionResult(succeeded: 0, failed: 0, errors: [], transactionID: nil)
             }
         )
 

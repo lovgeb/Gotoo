@@ -716,7 +716,7 @@ public final class TaskQueue {
                 conflictPolicy: PersistedConflictPolicy(policy: conflictPolicy),
                 archiveFormat: kind == .compress ? PersistedArchiveFormat(format: archiveFormat) : nil,
                 archiveName: archiveName,
-                excludePatterns: excludePatterns,
+                excludePatterns: excludePatterns ?? [],
                 state: .waiting
             )
         }
@@ -1781,6 +1781,13 @@ public final class TaskQueue {
                             "taskQueue.error.smbRehydrationUnsupported",
                             defaultValue: "SMB mount must be reconnected manually before resuming."
                         )))
+            case .ssh:
+                return .failure(
+                    FileOpError(
+                        message: GotooL10n.text(
+                            "paste.error.remoteDownloadUnsupported",
+                            defaultValue: "Remote download is not supported for this protocol"
+                        )))
             }
         }
 
@@ -1864,6 +1871,13 @@ public final class TaskQueue {
                         message: GotooL10n.text(
                             "taskQueue.error.smbRehydrationUnsupported",
                             defaultValue: "SMB mount must be reconnected manually before resuming."
+                        )))
+            case .ssh:
+                res = .failure(
+                    FileOpError(
+                        message: GotooL10n.text(
+                            "paste.error.remoteUploadUnsupported",
+                            defaultValue: "Remote upload is not supported for this protocol"
                         )))
             }
             if case .failure(let err) = res {

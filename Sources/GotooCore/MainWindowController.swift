@@ -9437,6 +9437,12 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
         }
     }
 
+    private enum StagedRemoteTransferOutcome<Item: Sendable>: Sendable {
+        case succeeded(Item)
+        case failed(message: String, errorEntry: TaskQueue.TaskErrorEntry?)
+        case cancelled
+    }
+
     private func enqueueStagedTransfer<Item: Sendable>(
         items: [Item],
         configuration: StagedTransferConfiguration,
@@ -9460,11 +9466,7 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
             title: transferTitle,
             destination: configuration.destinationURL
         ) { [weak self] taskItem, onProgress in
-            enum StagedOutcome: Sendable {
-                case succeeded(Item)
-                case failed(message: String, errorEntry: TaskQueue.TaskErrorEntry?)
-                case cancelled
-            }
+            typealias StagedOutcome = StagedRemoteTransferOutcome<Item>
 
             let stagingDir: URL
             do {
@@ -13298,7 +13300,7 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
         }
     }
 
-    private func resolveServerConfig(id: UUID) -> ServerConnectionConfig? {
+    func resolveServerConfig(id: UUID) -> ServerConnectionConfig? {
         state.settings.savedServers.first(where: { $0.id == id }) ?? transientRemoteServers[id]
     }
 

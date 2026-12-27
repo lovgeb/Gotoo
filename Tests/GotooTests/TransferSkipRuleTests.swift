@@ -1,5 +1,6 @@
 import Foundation
 import Testing
+import os
 @testable import GotooCore
 
 @Suite(.serialized)
@@ -203,9 +204,9 @@ struct TransferSkipRuleTests {
     }
 
     @Test func backwardCompatibleDecoding() throws {
-        let legacySettingsJSON = Data(#"{"showHidden": true}"#.utf8)
+        let legacySettingsJSON = Data(#"{"showHiddenFiles": true}"#.utf8)
         let decodedSettings = try JSONDecoder().decode(UserSettings.self, from: legacySettingsJSON)
-        #expect(decodedSettings.showHidden)
+        #expect(decodedSettings.showHiddenFiles)
         #expect(decodedSettings.transferSkipRulesEnabled)
         #expect(decodedSettings.transferSkipRules.count == TransferSkipRuleEngine.defaultPresetRules.count)
 
@@ -260,15 +261,17 @@ struct TransferSkipRuleTests {
             TransferSkipRule(name: "Node", target: .foldersOnly, patterns: ["node_modules"]),
             TransferSkipRule(name: "Temp", target: .filesOnly, patterns: ["*.tmp"]),
         ]
-        var skipped = 0
+        let skipped = OSAllocatedUnfairLock(initialState: 0)
         let copyResult = FileService.copyItemWithProgress(
             from: src,
             to: dst,
+            isCancelled: { false },
             skipRules: rules,
-            onItemSkipped: { skipped += 1 }
+            onItemSkipped: { skipped.withLock { $0 += 1 } },
+            onBytesCopied: { _ in }
         )
         #expect((try? copyResult.get()) != nil)
-        #expect(skipped == 2)
+        #expect(skipped.withLock { $0 } == 2)
         #expect(FileManager.default.fileExists(atPath: dst.appendingPathComponent("src/app.swift").path))
         #expect(!FileManager.default.fileExists(atPath: dst.appendingPathComponent("src/scratch.tmp").path))
         #expect(!FileManager.default.fileExists(atPath: dst.appendingPathComponent("node_modules").path))
@@ -291,15 +294,14 @@ struct TransferSkipRuleTests {
         let rules = [
             TransferSkipRule(name: "Temp", target: .filesOnly, patterns: ["*.tmp"])
         ]
-        let taskItem = TaskItem(kind: .move, title: "Move Test", detailText: "")
+        let taskItem = TaskQueue.TaskItem(kind: .move, title: "Move Test", destination: dstParent)
         let result = TaskQueue.runPerItemTransfer(
             urls: [srcFolder],
-            to: dstParent,
-            kind: .move,
-            policy: .overwrite,
+            destination: dstParent,
+            isMove: true,
+            conflictPolicy: .overwrite,
             task: taskItem,
-            skipRules: rules,
-            isCancelled: { false }
+            skipRules: rules
         )
         #expect((try? result.get()) != nil)
         #expect(taskItem.skippedItemCount == 1)
@@ -332,12 +334,12 @@ struct TransferSkipRuleTests {
             TransferSkipRule(name: "Git", target: .foldersOnly, patterns: [".git"]),
             TransferSkipRule(name: "Temp", target: .filesOnly, patterns: ["*.tmp"]),
         ]
-        let plan = LocalDirectoryUploadPlanner.plan(localURL: project, remoteRootPath: "/var/www", skipRules: rules)
+        let plan = try LocalDirectoryUploadPlanner.plan(localURL: project, remoteRootPath: "/var/www", skipRules: rules).get()
         #expect(plan.skippedCount == 2)
         let remoteFiles = Set(plan.files.map(\.remotePath))
-        #expect(remoteFiles.contains("/var/www/site/index.html"))
-        #expect(remoteFiles.contains("/var/www/site/assets/style.css"))
-        #expect(!remoteFiles.contains("/var/www/site/assets/draft.tmp"))
+        #expect(remoteFiles.contains("/var/www/index.html"))
+        #expect(remoteFiles.contains("/var/www/assets/style.css"))
+        #expect(!remoteFiles.contains("/var/www/assets/draft.tmp"))
         let hasGitDir = plan.directories.contains { $0.contains(".git") }
         #expect(!hasGitDir)
     }

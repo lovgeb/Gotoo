@@ -604,9 +604,9 @@ struct RemotePasteBatchConcurrencyTests {
         let moveTargets = (0..<6).map { idx -> PasteRoutingService.RemoteMoveTarget in
             let name = idx == 2 ? "fail-item.txt" : "item-\(idx).txt"
             return PasteRoutingService.RemoteMoveTarget(
-                name: name,
                 fromPath: "/src/\(name)",
-                toPath: "/dst/\(name)"
+                toPath: "/dst/\(name)",
+                name: name
             )
         }
 
@@ -627,9 +627,10 @@ struct RemotePasteBatchConcurrencyTests {
         let deleteTargets = (0..<6).map { idx -> PasteRoutingService.RemoteDeleteTarget in
             let name = idx == 4 ? "fail-item-del.txt" : "del-\(idx).txt"
             return PasteRoutingService.RemoteDeleteTarget(
-                name: name,
                 remotePath: "/dst/\(name)",
-                isDirectory: false
+                isDirectory: false,
+                isSymlink: false,
+                name: name
             )
         }
 

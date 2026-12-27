@@ -70,7 +70,11 @@ public final class SyncletService {
     public static let shared = SyncletService()
 
     public var presetFileURL: URL
-    public var appState: AppState
+    private var explicitAppState: AppState?
+    public var appState: AppState {
+        get { explicitAppState ?? .shared }
+        set { explicitAppState = newValue }
+    }
     public var transientServerResolver: ((UUID) -> ServerConnectionConfig?)?
     public var endpointResolver: EndpointResolver?
     public var scanOperation: ScanOperation
@@ -95,7 +99,7 @@ public final class SyncletService {
 
     public init(
         presetFileURL: URL = SyncPresetStore.defaultFileURL,
-        appState: AppState = .shared,
+        appState: AppState? = nil,
         tickInterval: Duration = .seconds(30),
         nowProvider: @escaping () -> Date = { Date() },
         endpointResolver: EndpointResolver? = nil,
@@ -114,7 +118,7 @@ public final class SyncletService {
         }
     ) {
         self.presetFileURL = presetFileURL
-        self.appState = appState
+        self.explicitAppState = appState
         self.tickInterval = tickInterval
         self.nowProvider = nowProvider
         self.endpointResolver = endpointResolver

@@ -1245,9 +1245,9 @@ public final class CloudDriveService {
 
     nonisolated internal static func scanLocalUploadTree(
         localURLs: [URL],
+        onDirectoryEnumerated: (@Sendable (URL, Bool) -> Void)? = nil,
         skipRules: [TransferSkipRule] = [],
-        onItemSkipped: (@Sendable () -> Void)? = nil,
-        onDirectoryEnumerated: (@Sendable (URL, Bool) -> Void)? = nil
+        onItemSkipped: (@Sendable () -> Void)? = nil
     ) async throws -> LocalUploadTreeSnapshot {
         let cancelFlag = LockedCancelFlag()
         return try await withTaskCancellationHandler {
@@ -1387,6 +1387,7 @@ public final class CloudDriveService {
         do {
             snapshot = try await Self.scanLocalUploadTree(
                 localURLs: localURLs,
+                onDirectoryEnumerated: nil,
                 skipRules: effectiveSkipRules,
                 onItemSkipped: onItemSkipped
             )

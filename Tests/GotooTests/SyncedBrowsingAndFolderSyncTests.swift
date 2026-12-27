@@ -829,8 +829,8 @@ struct SyncedBrowsingAndFolderSyncTests {
         }
 
         let endpoint = LocalSyncEndpoint(rootURL: tempRoot)
-        let unprunedOptions = FolderSyncOptions(excludePatterns: [])
-        let prunedOptions = FolderSyncOptions(excludePatterns: ["node_modules"])
+        let unprunedOptions = FolderSyncOptions(excludePatterns: [], useGlobalSkipRules: false)
+        let prunedOptions = FolderSyncOptions(excludePatterns: ["node_modules"], useGlobalSkipRules: false)
 
         let clock = ContinuousClock()
         var unprunedDuration = Duration.zero

@@ -945,6 +945,8 @@ struct FTPBatchTransferTests {
             #expect(FileManager.default.fileExists(atPath: localURL.path))
             #expect(FileQuarantine.hasQuarantineAttribute(at: localURL))
         }
+    }
+
     @Test("buildBatchRenameQuoteCommands validates paths and formats RNFR/RNTO and *RNFR/*RNTO commands")
     func batchRenameQuoteCommandsValidationAndFormatting() throws {
         let pairs = [
@@ -1042,7 +1044,7 @@ struct FTPBatchTransferTests {
         #expect(sessions[1].commands.count == 50)
         #expect(sessions[2].commands.count == 20)
         #expect(sessions.allSatisfy { $0.commands.count <= FTPService.defaultQuoteChunkSize })
-        #expect(sessions.allSatisfy(\.authExists))
+        #expect(sessions.allSatisfy { $0.authExists })
 
         let uniqueAuthPaths = Set(sessions.compactMap(\.authPath))
         #expect(uniqueAuthPaths.count == 1)

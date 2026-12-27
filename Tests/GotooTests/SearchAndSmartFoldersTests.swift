@@ -1541,7 +1541,7 @@ struct SearchAndSmartFoldersTests {
 
         controller.promptEditSmartFolder(id: folder.id)
         for _ in 0..<50 {
-            if state.smartFolders.first(where: { $0.id == folder.id })?.name == "Updated Smart"
+            if state.settings.smartFolders.first(where: { $0.id == folder.id })?.name == "Updated Smart"
                 && state.activePane?.entries.map(\.name) == ["alpha.pdf"]
             {
                 break
@@ -1549,7 +1549,7 @@ struct SearchAndSmartFoldersTests {
             try await Task.sleep(for: .milliseconds(20))
         }
 
-        let updatedFolder = try #require(state.smartFolders.first(where: { $0.id == folder.id }))
+        let updatedFolder = try #require(state.settings.smartFolders.first(where: { $0.id == folder.id }))
         #expect(updatedFolder.name == "Updated Smart")
         #expect(updatedFolder.ruleGroup == editedGroup)
         #expect(state.activePane?.activeSearchRuleGroup == editedGroup)
@@ -1594,7 +1594,7 @@ struct SearchAndSmartFoldersTests {
         let createdSubmenuTitles = createdMenuItem.submenu?.items.map(\.title) ?? []
         #expect(createdSubmenuTitles.contains(customDateTitle))
 
-        let sizeMenuItem = try #require(localMenu.items.first(where: { $0.title == "文件大小 (Size)" }))
+        let sizeMenuItem = try #require(localMenu.items.first(where: { $0.title == "大小 (Size)" }))
         let sizeSubmenuTitles = sizeMenuItem.submenu?.items.map(\.title) ?? []
         #expect(sizeSubmenuTitles.contains(customSizeTitle))
 
