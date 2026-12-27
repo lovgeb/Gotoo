@@ -5005,6 +5005,742 @@ struct CloudAndDrivesTests {
         #expect(initCalls[1].metadata["parents"] == nil)
         #expect((initCalls[1].metadata["name"] as? String) == "big.bin")
     }
+
+    @MainActor
+    @Test("collectRecursiveDownloadPlan runs bounded concurrent BFS, preserves deterministic order, handles cycles, and cancels promptly")
+    func collectRecursiveDownloadPlanBoundedConcurrencyOrderCyclesAndCancellation() async throws {
+        let dir = try makeTempDir()
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        // 1. Google Drive wide tree: peak concurrency > 1 and <= 6, deterministic order even with reversed delays
+        let gTransport = MockCloudTransport()
+        let gSecrets = InMemoryCloudSecretStore()
+        let gAccount = CloudDriveAccount(
+            provider: .googleDrive,
+            displayName: "GDrive BFS",
+            customBaseURL: "https://drive.mock.test"
+        )
+        let gService = CloudDriveService(
+            transport: gTransport,
+            secretStore: gSecrets,
+            cacheManager: CloudCacheManager(rootDirectory: dir.appendingPathComponent("g-cache", isDirectory: true)),
+            retryPolicy: CloudRetryPolicy(maxAttempts: 1, baseDelay: 0)
+        )
+        _ = gService.googleClient.saveToken(
+            CloudOAuthToken(accessToken: "tok-g", refreshToken: "ref-g", expiresAt: Date().addingTimeInterval(3600)),
+            accountID: gAccount.id
+        )
+
+        let inFlight = LockedBox<Int>(0)
+        let maxInFlight = LockedBox<Int>(0)
+
+        gTransport.sendHandler = { request, _ in
+            let url = request.url!
+            let comps = URLComponents(url: url, resolvingAgainstBaseURL: false)
+            let q = comps?.queryItems?.first(where: { $0.name == "q" })?.value ?? ""
+
+            let current = inFlight.withLock { v -> Int in
+                v += 1
+                return v
+            }
+            maxInFlight.withLock { m in
+                if current > m { m = current }
+            }
+            defer {
+                inFlight.withLock { $0 -= 1 }
+            }
+
+            if q.contains("'root-dir'") {
+                try? await Task.sleep(for: .milliseconds(10))
+                let subs: [[String: Any]] = (0..<12).map { idx in
+                    [
+                        "id": "sub-\(idx)",
+                        "name": String(format: "Folder-%02d", idx),
+                        "mimeType": "application/vnd.google-apps.folder",
+                    ]
+                }
+                return try MockCloudTransport.jsonResponse(url: url, object: ["files": subs])
+            }
+
+            for idx in 0..<12 where q.contains("'sub-\(idx)'") {
+                // Reverse delay so higher indices finish first, verifying deterministic output sorting.
+                let delayMs = max(15, 50 - idx * 3)
+                try? await Task.sleep(for: .milliseconds(delayMs))
+                var items: [[String: Any]] = [
+                    [
+                        "id": "file-\(idx)",
+                        "name": String(format: "file-%02d.txt", idx),
+                        "mimeType": "text/plain",
+                        "size": "16",
+                    ]
+                ]
+                if idx == 3 {
+                    // Inject a cycle back to root-dir to verify cycle handling does not loop.
+                    items.append([
+                        "id": "root-dir",
+                        "name": "CycleBack",
+                        "mimeType": "application/vnd.google-apps.folder",
+                    ])
+                }
+                return try MockCloudTransport.jsonResponse(url: url, object: ["files": items])
+            }
+
+            return try MockCloudTransport.jsonResponse(url: url, object: ["files": []])
+        }
+
+        let rootEntry = FileEntry(
+            url: CloudLocationURL.make(provider: .googleDrive, accountID: gAccount.id, remoteID: "root-dir"),
+            name: "Root",
+            isDirectory: true,
+            isRemote: true,
+            remoteID: "root-dir"
+        )
+        let destRoot = dir.appendingPathComponent("dl-root", isDirectory: true)
+        try FileManager.default.createDirectory(at: destRoot, withIntermediateDirectories: true)
+
+        let planRes = await gService.collectRecursiveDownloadPlan(
+            account: gAccount,
+            entries: [rootEntry],
+            destinationRoot: destRoot
+        )
+        guard case .success(let plan) = planRes else {
+            Issue.record("Expected concurrent Google Drive download plan to succeed")
+            return
+        }
+        #expect(maxInFlight.current > 1)
+        #expect(maxInFlight.current <= CloudDriveService.googleBatchConcurrencyLimit)
+        #expect(plan.directoriesToCreate.count == 13)
+        #expect(plan.files.count == 12)
+        let expectedFileNames = (0..<12).map { String(format: "file-%02d.txt", $0) }
+        #expect(plan.files.map(\.entry.name) == expectedFileNames)
+        let expectedDirNames = ["Root"] + (0..<12).map { String(format: "Folder-%02d", $0) }
+        #expect(plan.directoriesToCreate.map(\.lastPathComponent) == expectedDirNames)
+
+        // Unsafe path segments remain rejected.
+        #expect(CloudDriveService.sanitizedRelativeURL(under: destRoot, relativeSegments: [".."]) == nil)
+        #expect(CloudDriveService.sanitizedRelativeURL(under: destRoot, relativeSegments: ["a/b"]) == nil)
+
+        // 2. 123Pan metadata concurrency cap (<= 3, > 1)
+        let pTransport = MockCloudTransport()
+        let pAccount = CloudDriveAccount(
+            provider: .cloud123,
+            displayName: "123Pan BFS",
+            customBaseURL: "https://pan123.mock.test"
+        )
+        let pService = CloudDriveService(
+            transport: pTransport,
+            secretStore: gSecrets,
+            cacheManager: CloudCacheManager(rootDirectory: dir.appendingPathComponent("p-cache", isDirectory: true)),
+            retryPolicy: CloudRetryPolicy(maxAttempts: 1, baseDelay: 0)
+        )
+        _ = pService.pan123Client.saveToken(
+            CloudOAuthToken(accessToken: "tok-p", expiresAt: Date().addingTimeInterval(3600)),
+            accountID: pAccount.id
+        )
+
+        let pInFlight = LockedBox<Int>(0)
+        let pMaxInFlight = LockedBox<Int>(0)
+        pTransport.sendHandler = { request, _ in
+            let url = request.url!
+            let comps = URLComponents(url: url, resolvingAgainstBaseURL: false)
+            let parentID = comps?.queryItems?.first(where: { $0.name == "parentFileId" })?.value ?? "0"
+
+            let current = pInFlight.withLock { v -> Int in
+                v += 1
+                return v
+            }
+            pMaxInFlight.withLock { m in
+                if current > m { m = current }
+            }
+            defer { pInFlight.withLock { $0 -= 1 } }
+
+            try? await Task.sleep(for: .milliseconds(25))
+            if parentID == "100" {
+                let subs: [[String: Any]] = (1...8).map { idx in
+                    ["fileId": 100 + idx, "filename": "PanSub-\(idx)", "type": 1, "trashed": 0]
+                }
+                return try MockCloudTransport.jsonResponse(
+                    url: url,
+                    object: ["code": 0, "message": "ok", "data": ["lastFileId": -1, "fileList": subs]]
+                )
+            }
+            return try MockCloudTransport.jsonResponse(
+                url: url,
+                object: [
+                    "code": 0,
+                    "message": "ok",
+                    "data": [
+                        "lastFileId": -1,
+                        "fileList": [
+                            ["fileId": 9000 + (Int(parentID) ?? 0), "filename": "p-\(parentID).txt", "type": 0, "size": 10, "trashed": 0]
+                        ],
+                    ],
+                ]
+            )
+        }
+
+        let panRoot = FileEntry(
+            url: CloudLocationURL.make(provider: .cloud123, accountID: pAccount.id, remoteID: "100"),
+            name: "PanRoot",
+            isDirectory: true,
+            isRemote: true,
+            remoteID: "100"
+        )
+        let panPlanRes = await pService.collectRecursiveDownloadPlan(
+            account: pAccount,
+            entries: [panRoot],
+            destinationRoot: destRoot
+        )
+        guard case .success(let panPlan) = panPlanRes else {
+            Issue.record("Expected 123Pan concurrent download plan to succeed")
+            return
+        }
+        #expect(pMaxInFlight.current > 1)
+        #expect(pMaxInFlight.current <= CloudDriveService.pan123MetadataConcurrencyLimit)
+        #expect(panPlan.files.count == 8)
+
+        // 3. Cancellation stops promptly before traversing the full tree
+        let cancelFlag = LockedBox<Bool>(false)
+        let listedCount = LockedBox<Int>(0)
+        gTransport.sendHandler = { request, _ in
+            let url = request.url!
+            let comps = URLComponents(url: url, resolvingAgainstBaseURL: false)
+            let q = comps?.queryItems?.first(where: { $0.name == "q" })?.value ?? ""
+            let n = listedCount.withLock { v -> Int in
+                v += 1
+                return v
+            }
+            if n >= 2 {
+                cancelFlag.withLock { $0 = true }
+            }
+            try? await Task.sleep(for: .milliseconds(20))
+            if q.contains("'root-dir'") {
+                let subs: [[String: Any]] = (0..<20).map { idx in
+                    ["id": "sub-\(idx)", "name": "S-\(idx)", "mimeType": "application/vnd.google-apps.folder"]
+                }
+                return try MockCloudTransport.jsonResponse(url: url, object: ["files": subs])
+            }
+            return try MockCloudTransport.jsonResponse(url: url, object: ["files": []])
+        }
+
+        let cancelledRes = await gService.collectRecursiveDownloadPlan(
+            account: gAccount,
+            entries: [rootEntry],
+            destinationRoot: destRoot,
+            isCancelled: { cancelFlag.current }
+        )
+        if case .success = cancelledRes {
+            Issue.record("Expected mid-scan cancellation to fail")
+        }
+        #expect(listedCount.current < 21)
+    }
+
+    @MainActor
+    @Test("uploadDirectoryTree scans local tree off main thread, skips symlinks, creates parents before children with bounded concurrency")
+    func uploadDirectoryTreeOffMainThreadAndLevelOrderConcurrency() async throws {
+        let dir = try makeTempDir()
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        let rootLocal = dir.appendingPathComponent("UploadRoot", isDirectory: true)
+        try FileManager.default.createDirectory(at: rootLocal, withIntermediateDirectories: true)
+        try Data("root-file".utf8).write(to: rootLocal.appendingPathComponent("root.txt"))
+
+        for idx in 0..<8 {
+            let sub = rootLocal.appendingPathComponent(String(format: "Sub-%02d", idx), isDirectory: true)
+            let leaf = sub.appendingPathComponent("Leaf", isDirectory: true)
+            try FileManager.default.createDirectory(at: leaf, withIntermediateDirectories: true)
+            try Data("sub-\(idx)".utf8).write(to: sub.appendingPathComponent("s-\(idx).txt"))
+            try Data("leaf-\(idx)".utf8).write(to: leaf.appendingPathComponent("l-\(idx).txt"))
+        }
+
+        // Create file and directory symlinks that must be skipped.
+        let externalFile = dir.appendingPathComponent("external.txt")
+        try Data("ext".utf8).write(to: externalFile)
+        try FileManager.default.createSymbolicLink(
+            at: rootLocal.appendingPathComponent("link.txt"),
+            withDestinationURL: externalFile
+        )
+        let externalDir = dir.appendingPathComponent("ExternalDir", isDirectory: true)
+        try FileManager.default.createDirectory(at: externalDir, withIntermediateDirectories: true)
+        try FileManager.default.createSymbolicLink(
+            at: rootLocal.appendingPathComponent("link-dir"),
+            withDestinationURL: externalDir
+        )
+        let missingPath = dir.appendingPathComponent("does-not-exist")
+
+        // 1. Verify scanLocalUploadTree runs local enumeration off the main thread.
+        let observedMainThreadFlags = LockedBox<[Bool]>([])
+        let snapshot = try await CloudDriveService.scanLocalUploadTree(localURLs: [rootLocal, missingPath]) { _, isMain in
+            observedMainThreadFlags.withLock { $0.append(isMain) }
+        }
+        #expect(!observedMainThreadFlags.current.isEmpty)
+        #expect(observedMainThreadFlags.current.allSatisfy { !$0 })
+        #expect(snapshot.levels.count == 3)
+        #expect(snapshot.levels[0].count == 1)
+        #expect(snapshot.levels[1].count == 8)
+        #expect(snapshot.levels[2].count == 8)
+
+        // 2. Verify end-to-end uploadDirectoryTree creates parents before children with bounded concurrency.
+        let transport = MockCloudTransport()
+        let secrets = InMemoryCloudSecretStore()
+        let account = CloudDriveAccount(
+            provider: .googleDrive,
+            displayName: "GDrive Upload",
+            customBaseURL: "https://drive.mock.test"
+        )
+        let service = CloudDriveService(
+            transport: transport,
+            secretStore: secrets,
+            cacheManager: CloudCacheManager(rootDirectory: dir.appendingPathComponent("cache", isDirectory: true)),
+            retryPolicy: CloudRetryPolicy(maxAttempts: 1, baseDelay: 0)
+        )
+        _ = service.googleClient.saveToken(
+            CloudOAuthToken(accessToken: "tok-up", refreshToken: "ref-up", expiresAt: Date().addingTimeInterval(3600)),
+            accountID: account.id
+        )
+
+        let inFlight = LockedBox<Int>(0)
+        let maxInFlight = LockedBox<Int>(0)
+        let createdFolderIDs = LockedBox<Set<String>>(["parent-root"])
+        let parentOrderViolation = LockedBox<Bool>(false)
+        let nextFolderNum = LockedBox<Int>(0)
+
+        transport.sendHandler = { request, _ in
+            let url = request.url!
+            let current = inFlight.withLock { v -> Int in
+                v += 1
+                return v
+            }
+            maxInFlight.withLock { m in
+                if current > m { m = current }
+            }
+            defer { inFlight.withLock { $0 -= 1 } }
+
+            let body = request.httpBody ?? Data()
+            let json = (try? JSONSerialization.jsonObject(with: body) as? [String: Any]) ?? [:]
+            let name = (json["name"] as? String) ?? "unknown"
+            let parents = (json["parents"] as? [String]) ?? []
+            if let parentID = parents.first {
+                let parentExists = createdFolderIDs.withLock { $0.contains(parentID) }
+                if !parentExists {
+                    parentOrderViolation.withLock { $0 = true }
+                }
+            }
+
+            try? await Task.sleep(for: .milliseconds(25))
+            let idNum = nextFolderNum.withLock { v -> Int in
+                v += 1
+                return v
+            }
+            let newID = "remote-dir-\(idNum)"
+            createdFolderIDs.withLock { $0.insert(newID) }
+            return try MockCloudTransport.jsonResponse(
+                url: url,
+                object: [
+                    "id": newID,
+                    "name": name,
+                    "mimeType": "application/vnd.google-apps.folder",
+                ]
+            )
+        }
+        transport.uploadHandler = { request, _, _, _, _ in
+            let url = request.url!
+            do {
+                let response = try MockCloudTransport.jsonResponse(
+                    url: url,
+                    object: ["id": "uploaded-\(UUID().uuidString)", "name": "f.txt", "mimeType": "text/plain"]
+                )
+                return .success(response)
+            } catch {
+                return .failure(FileOpError(message: "\(error)"))
+            }
+        }
+
+        let queue = TaskQueue()
+        let uploadRes = await service.uploadDirectoryTree(
+            account: account,
+            localURLs: [rootLocal, missingPath],
+            parentFolderID: "parent-root",
+            taskQueue: queue
+        )
+        guard case .success(let summary) = uploadRes else {
+            Issue.record("Expected uploadDirectoryTree to succeed")
+            return
+        }
+        #expect(summary.foldersCreated == 17)
+        #expect(summary.filesEnqueued == 17)
+        #expect(!parentOrderViolation.current)
+        #expect(maxInFlight.current > 1)
+        #expect(maxInFlight.current <= CloudDriveService.googleBatchConcurrencyLimit)
+    }
+
+    @MainActor
+    @Test("CloudDriveService.copy runs bounded concurrent tree copy for Google Drive and 123Pan, detects cycles, and cleans up temp staging dirs")
+    func concurrentCloudCopyCyclesAndTempCleanup() async throws {
+        let dir = try makeTempDir()
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        let secrets = InMemoryCloudSecretStore()
+
+        // 1. Google Drive recursive copy: peak concurrency > 1 and <= 6
+        let gTransport = MockCloudTransport()
+        let gAccount = CloudDriveAccount(
+            provider: .googleDrive,
+            displayName: "GDrive Copy",
+            customBaseURL: "https://drive.mock.test"
+        )
+        let gService = CloudDriveService(
+            transport: gTransport,
+            secretStore: secrets,
+            cacheManager: CloudCacheManager(rootDirectory: dir.appendingPathComponent("g-copy-cache", isDirectory: true)),
+            retryPolicy: CloudRetryPolicy(maxAttempts: 1, baseDelay: 0)
+        )
+        _ = gService.googleClient.saveToken(
+            CloudOAuthToken(accessToken: "tok-gc", refreshToken: "ref-gc", expiresAt: Date().addingTimeInterval(3600)),
+            accountID: gAccount.id
+        )
+
+        let gInFlight = LockedBox<Int>(0)
+        let gMaxInFlight = LockedBox<Int>(0)
+        let gFileCopyCount = LockedBox<Int>(0)
+        let gNextID = LockedBox<Int>(0)
+
+        gTransport.sendHandler = { request, _ in
+            let url = request.url!
+            let method = request.httpMethod ?? "GET"
+            let current = gInFlight.withLock { v -> Int in
+                v += 1
+                return v
+            }
+            gMaxInFlight.withLock { m in
+                if current > m { m = current }
+            }
+            defer { gInFlight.withLock { $0 -= 1 } }
+
+            try? await Task.sleep(for: .milliseconds(20))
+
+            if method == "POST" && url.path.hasSuffix("/copy") {
+                gFileCopyCount.withLock { $0 += 1 }
+                let id = gNextID.withLock { v -> Int in
+                    v += 1
+                    return v
+                }
+                return try MockCloudTransport.jsonResponse(
+                    url: url,
+                    object: ["id": "copied-file-\(id)", "name": "f.txt", "mimeType": "text/plain"]
+                )
+            }
+            if method == "POST" {
+                let id = gNextID.withLock { v -> Int in
+                    v += 1
+                    return v
+                }
+                let body = request.httpBody ?? Data()
+                let json = (try? JSONSerialization.jsonObject(with: body) as? [String: Any]) ?? [:]
+                let name = (json["name"] as? String) ?? "Folder"
+                return try MockCloudTransport.jsonResponse(
+                    url: url,
+                    object: ["id": "created-dir-\(id)", "name": name, "mimeType": "application/vnd.google-apps.folder"]
+                )
+            }
+            let comps = URLComponents(url: url, resolvingAgainstBaseURL: false)
+            let q = comps?.queryItems?.first(where: { $0.name == "q" })?.value ?? ""
+            if q.contains("'src-root'") {
+                let subs: [[String: Any]] = (0..<10).map { idx in
+                    ["id": "src-sub-\(idx)", "name": "Sub-\(idx)", "mimeType": "application/vnd.google-apps.folder"]
+                }
+                return try MockCloudTransport.jsonResponse(url: url, object: ["files": subs])
+            }
+            for idx in 0..<10 where q.contains("'src-sub-\(idx)'") {
+                return try MockCloudTransport.jsonResponse(
+                    url: url,
+                    object: [
+                        "files": [
+                            ["id": "src-file-\(idx)", "name": "item-\(idx).txt", "mimeType": "text/plain", "size": "10"]
+                        ]
+                    ]
+                )
+            }
+            return try MockCloudTransport.jsonResponse(url: url, object: ["files": []])
+        }
+
+        let srcRoot = FileEntry(
+            url: CloudLocationURL.make(provider: .googleDrive, accountID: gAccount.id, remoteID: "src-root"),
+            name: "SourceTree",
+            isDirectory: true,
+            isRemote: true,
+            remoteID: "src-root"
+        )
+        let copyRes = await gService.copy(account: gAccount, entry: srcRoot, toParentID: "dst-parent")
+        guard case .success = copyRes else {
+            Issue.record("Expected Google Drive recursive copy to succeed")
+            return
+        }
+        #expect(gFileCopyCount.current == 10)
+        #expect(gMaxInFlight.current > 1)
+        #expect(gMaxInFlight.current <= CloudDriveService.googleBatchConcurrencyLimit)
+
+        // 2. Cycle detection in copy fails with cycle error
+        gTransport.sendHandler = { request, _ in
+            let url = request.url!
+            let method = request.httpMethod ?? "GET"
+            if method == "POST" {
+                return try MockCloudTransport.jsonResponse(
+                    url: url,
+                    object: ["id": "dir-cycle-out", "name": "Cycle", "mimeType": "application/vnd.google-apps.folder"]
+                )
+            }
+            return try MockCloudTransport.jsonResponse(
+                url: url,
+                object: [
+                    "files": [
+                        ["id": "src-root", "name": "SelfRef", "mimeType": "application/vnd.google-apps.folder"]
+                    ]
+                ]
+            )
+        }
+        let cycleRes = await gService.copy(account: gAccount, entry: srcRoot, toParentID: "dst-parent")
+        switch cycleRes {
+        case .success:
+            Issue.record("Expected cyclic folder copy to fail")
+        case .failure(let err):
+            #expect(err.message.contains("循环"))
+        }
+
+        // 2b. Mid-copy cancellation stops promptly
+        let copyCancelledRes = await gService.copy(
+            account: gAccount,
+            entry: srcRoot,
+            toParentID: "dst-parent",
+            isCancelled: { true }
+        )
+        if case .success = copyCancelledRes {
+            Issue.record("Expected cancelled copy to fail")
+        }
+
+        // 3. 123Pan staged file copy: enforces cap <= 2 and cleans up temp staging directories even on sibling failure
+        let pTransport = MockCloudTransport()
+        let pAccount = CloudDriveAccount(
+            provider: .cloud123,
+            displayName: "123Pan Copy",
+            customBaseURL: "https://pan123.mock.test"
+        )
+        let pService = CloudDriveService(
+            transport: pTransport,
+            secretStore: secrets,
+            cacheManager: CloudCacheManager(rootDirectory: dir.appendingPathComponent("p-copy-cache", isDirectory: true)),
+            retryPolicy: CloudRetryPolicy(maxAttempts: 1, baseDelay: 0)
+        )
+        _ = pService.pan123Client.saveToken(
+            CloudOAuthToken(accessToken: "tok-pc", expiresAt: Date().addingTimeInterval(3600)),
+            accountID: pAccount.id
+        )
+
+        let pCopyInFlight = LockedBox<Int>(0)
+        let pCopyMaxInFlight = LockedBox<Int>(0)
+        let stagingDirsObserved = LockedBox<[URL]>([])
+
+        pTransport.sendHandler = { request, _ in
+            let url = request.url!
+            if url.path == "/upload/v1/file/mkdir" {
+                return try MockCloudTransport.jsonResponse(
+                    url: url,
+                    object: ["code": 0, "message": "ok", "data": ["dirID": 500]]
+                )
+            }
+            if url.path == "/api/v2/file/list" {
+                let files: [[String: Any]] = (1...5).map { idx in
+                    ["fileId": 700 + idx, "filename": "f-\(idx).txt", "type": 0, "size": 5, "trashed": 0]
+                }
+                return try MockCloudTransport.jsonResponse(
+                    url: url,
+                    object: ["code": 0, "message": "ok", "data": ["lastFileId": -1, "fileList": files]]
+                )
+            }
+            if url.path == "/api/v1/file/download_info" {
+                let comps = URLComponents(url: url, resolvingAgainstBaseURL: false)
+                let fileID = comps?.queryItems?.first(where: { $0.name == "fileId" })?.value ?? "0"
+                return try MockCloudTransport.jsonResponse(
+                    url: url,
+                    object: ["code": 0, "message": "ok", "data": ["downloadUrl": "https://cdn.123pan.com/file/\(fileID)"]]
+                )
+            }
+            if url.path == "/upload/v2/file/create" {
+                return try MockCloudTransport.jsonResponse(
+                    url: url,
+                    object: ["code": 0, "message": "ok", "data": ["fileID": 8001, "reuse": true]]
+                )
+            }
+            return try MockCloudTransport.jsonResponse(url: url, object: ["code": 0, "message": "ok"])
+        }
+
+        pTransport.downloadHandler = { request, destination, onProgress in
+            let current = pCopyInFlight.withLock { v -> Int in
+                v += 1
+                return v
+            }
+            pCopyMaxInFlight.withLock { m in
+                if current > m { m = current }
+            }
+            defer { pCopyInFlight.withLock { $0 -= 1 } }
+
+            stagingDirsObserved.withLock { $0.append(destination.deletingLastPathComponent()) }
+            try? await Task.sleep(for: .milliseconds(30))
+            if request.url?.lastPathComponent == "703" {
+                return .failure(FileOpError(message: "Simulated 123Pan download failure"))
+            }
+            let bytes = Data("hello".utf8)
+            try? bytes.write(to: destination)
+            onProgress(1.0, Int64(bytes.count), Int64(bytes.count))
+            return .success(())
+        }
+
+        let panFolder = FileEntry(
+            url: CloudLocationURL.make(provider: .cloud123, accountID: pAccount.id, remoteID: "400"),
+            name: "PanCopyRoot",
+            isDirectory: true,
+            isRemote: true,
+            remoteID: "400"
+        )
+        let panCopyRes = await pService.copy(account: pAccount, entry: panFolder, toParentID: "0")
+        if case .success = panCopyRes {
+            Issue.record("Expected 123Pan copy with failing sibling to fail")
+        }
+        #expect(pCopyMaxInFlight.current > 1)
+        #expect(pCopyMaxInFlight.current <= CloudDriveService.pan123StagedCopyConcurrencyLimit)
+        #expect(!stagingDirsObserved.current.isEmpty)
+        for stagingDir in stagingDirsObserved.current {
+            #expect(!FileManager.default.fileExists(atPath: stagingDir.path))
+        }
+    }
+
+    @MainActor
+    @Test("Synthetic multi-level cloud tree benchmark verifies wall-clock speedup over serial traversal")
+    func syntheticTreeConcurrentSpeedupBenchmark() async throws {
+        let dir = try makeTempDir()
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        let transport = MockCloudTransport()
+        let secrets = InMemoryCloudSecretStore()
+        let account = CloudDriveAccount(
+            provider: .googleDrive,
+            displayName: "GDrive Benchmark",
+            customBaseURL: "https://drive.mock.test"
+        )
+        let service = CloudDriveService(
+            transport: transport,
+            secretStore: secrets,
+            cacheManager: CloudCacheManager(rootDirectory: dir.appendingPathComponent("bench-cache", isDirectory: true)),
+            retryPolicy: CloudRetryPolicy(maxAttempts: 1, baseDelay: 0)
+        )
+        _ = service.googleClient.saveToken(
+            CloudOAuthToken(accessToken: "tok-b", refreshToken: "ref-b", expiresAt: Date().addingTimeInterval(3600)),
+            accountID: account.id
+        )
+
+        let perRequestDelayMs = 30
+        let branchCount = 12
+        let requestCount = LockedBox<Int>(0)
+
+        transport.sendHandler = { request, _ in
+            requestCount.withLock { $0 += 1 }
+            try? await Task.sleep(for: .milliseconds(perRequestDelayMs))
+            let url = request.url!
+            let comps = URLComponents(url: url, resolvingAgainstBaseURL: false)
+            let q = comps?.queryItems?.first(where: { $0.name == "q" })?.value ?? ""
+            if q.contains("'bench-root'") {
+                let subs: [[String: Any]] = (0..<branchCount).map { idx in
+                    ["id": "b-sub-\(idx)", "name": "B-\(idx)", "mimeType": "application/vnd.google-apps.folder"]
+                }
+                return try MockCloudTransport.jsonResponse(url: url, object: ["files": subs])
+            }
+            for idx in 0..<branchCount where q.contains("'b-sub-\(idx)'") {
+                return try MockCloudTransport.jsonResponse(
+                    url: url,
+                    object: [
+                        "files": [
+                            ["id": "b-file-\(idx)", "name": "b-\(idx).txt", "mimeType": "text/plain", "size": "8"]
+                        ]
+                    ]
+                )
+            }
+            return try MockCloudTransport.jsonResponse(url: url, object: ["files": []])
+        }
+
+        let rootEntry = FileEntry(
+            url: CloudLocationURL.make(provider: .googleDrive, accountID: account.id, remoteID: "bench-root"),
+            name: "BenchRoot",
+            isDirectory: true,
+            isRemote: true,
+            remoteID: "bench-root"
+        )
+        let destRoot = dir.appendingPathComponent("bench-dl", isDirectory: true)
+        try FileManager.default.createDirectory(at: destRoot, withIntermediateDirectories: true)
+
+        let clock = ContinuousClock()
+        let start = clock.now
+        let planRes = await service.collectRecursiveDownloadPlan(
+            account: account,
+            entries: [rootEntry],
+            destinationRoot: destRoot
+        )
+        let elapsed = start.duration(to: clock.now)
+
+        guard case .success(let plan) = planRes else {
+            Issue.record("Expected benchmark download plan to succeed")
+            return
+        }
+        #expect(plan.files.count == branchCount)
+        #expect(requestCount.current == branchCount + 1)
+
+        // Serial execution would require at least (branchCount + 1) * perRequestDelayMs = 390ms.
+        // Bounded concurrency (6 workers) runs in ~3 rounds (~90ms), well below 60% of serial time.
+        let serialLowerBoundMs = Double(requestCount.current * perRequestDelayMs)
+        let elapsedMs = Double(elapsed.components.seconds) * 1000.0 + Double(elapsed.components.attoseconds) / 1e15
+        #expect(elapsedMs < serialLowerBoundMs * 0.65)
+    }
+
+    @Test("MainWindowController.runBoundedCloudCopyBatch bounds concurrency and reports exact partial failures")
+    func mainWindowControllerBoundedCloudCopyBatch() async {
+        let accountID = UUID()
+        let entries: [FileEntry] = (1...12).map { idx in
+            FileEntry(
+                url: CloudLocationURL.make(provider: .googleDrive, accountID: accountID, remoteID: "item-\(idx)"),
+                name: "item-\(idx).txt",
+                isDirectory: false,
+                isRemote: true,
+                remoteID: "item-\(idx)"
+            )
+        }
+
+        let inFlight = LockedBox<Int>(0)
+        let maxInFlight = LockedBox<Int>(0)
+
+        let summary = await MainWindowController.runBoundedCloudCopyBatch(
+            entries: entries,
+            maxConcurrency: 4
+        ) { entry in
+            let current = inFlight.withLock { v -> Int in
+                v += 1
+                return v
+            }
+            maxInFlight.withLock { m in
+                if current > m { m = current }
+            }
+            defer { inFlight.withLock { $0 -= 1 } }
+
+            try? await Task.sleep(for: .milliseconds(20))
+            if entry.remoteID == "item-3" || entry.remoteID == "item-9" {
+                return .failure(FileOpError(message: "Failed \(entry.remoteID ?? "")"))
+            }
+            return .success(entry)
+        }
+
+        #expect(maxInFlight.current > 1)
+        #expect(maxInFlight.current <= 4)
+        #expect(summary.succeededCount == 10)
+        #expect(summary.lastError?.message == "Failed item-9")
+    }
 }
 
 private final class SharedTransferMockURLProtocol: URLProtocol, @unchecked Sendable {

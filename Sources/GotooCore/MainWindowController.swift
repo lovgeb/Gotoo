@@ -19092,6 +19092,61 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
         copyCloudEntries(entries, toAccount: account, folderID: folderID, paneID: paneID, appendCopySuffix: false)
     }
 
+    internal struct CloudCopyBatchSummary: Sendable {
+        let succeededCount: Int
+        let lastError: FileOpError?
+    }
+
+    nonisolated internal static func runBoundedCloudCopyBatch(
+        entries: [FileEntry],
+        maxConcurrency: Int,
+        operation: @escaping @Sendable (FileEntry) async -> Result<FileEntry, FileOpError>
+    ) async -> CloudCopyBatchSummary {
+        guard !entries.isEmpty else {
+            return CloudCopyBatchSummary(succeededCount: 0, lastError: nil)
+        }
+        let cap = max(1, min(maxConcurrency, entries.count))
+        return await withTaskGroup(of: (Int, Result<FileEntry, FileOpError>).self) { group in
+            var nextIndex = 0
+            while nextIndex < cap {
+                let idx = nextIndex
+                let entry = entries[idx]
+                nextIndex += 1
+                group.addTask {
+                    (idx, await operation(entry))
+                }
+            }
+
+            var outcomes: [(Int, Result<FileEntry, FileOpError>)] = []
+            outcomes.reserveCapacity(entries.count)
+
+            while let outcome = await group.next() {
+                outcomes.append(outcome)
+                if nextIndex < entries.count {
+                    let idx = nextIndex
+                    let entry = entries[idx]
+                    nextIndex += 1
+                    group.addTask {
+                        (idx, await operation(entry))
+                    }
+                }
+            }
+
+            outcomes.sort { $0.0 < $1.0 }
+            var succeeded = 0
+            var lastError: FileOpError?
+            for (_, res) in outcomes {
+                switch res {
+                case .success:
+                    succeeded += 1
+                case .failure(let err):
+                    lastError = err
+                }
+            }
+            return CloudCopyBatchSummary(succeededCount: succeeded, lastError: lastError)
+        }
+    }
+
     private func copyCloudEntries(
         _ entries: [FileEntry],
         toAccount account: CloudDriveAccount,
@@ -19102,28 +19157,25 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
         guard !entries.isEmpty else { return }
         let targetFolderID = folderID.isEmpty ? account.rootFolderID : folderID
         let service = state.cloudDriveService
+        let maxConcurrency = CloudDriveService.fileCopyConcurrencyLimit(for: account.provider)
         state.setStatus("正在云端复制 \(entries.count) 个项目…", severity: .info)
         Task { [weak self] in
-            var succeeded = 0
-            var lastError: FileOpError?
-            for entry in entries {
+            let summary = await Self.runBoundedCloudCopyBatch(
+                entries: entries,
+                maxConcurrency: maxConcurrency
+            ) { entry in
                 let newName: String? = appendCopySuffix ? Self.cloudCopyName(for: entry) : nil
-                let res = await service.copy(
+                return await service.copy(
                     account: account,
                     entry: entry,
                     toParentID: targetFolderID,
                     newName: newName
                 )
-                switch res {
-                case .success:
-                    succeeded += 1
-                case .failure(let err):
-                    lastError = err
-                }
             }
             await MainActor.run { [weak self] in
                 guard let self else { return }
-                if let err = lastError {
+                let succeeded = summary.succeededCount
+                if let err = summary.lastError {
                     self.state.setStatus(
                         succeeded > 0 ? "已复制 \(succeeded)/\(entries.count) 项，部分失败：\(err.message)" : "云端复制失败：\(err.message)",
                         severity: .error
@@ -19138,7 +19190,7 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
         }
     }
 
-    private static func cloudCopyName(for entry: FileEntry) -> String {
+    private nonisolated static func cloudCopyName(for entry: FileEntry) -> String {
         if entry.isDirectory {
             return "\(entry.name) 副本"
         }
