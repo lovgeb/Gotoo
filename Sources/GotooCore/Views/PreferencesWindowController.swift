@@ -898,22 +898,14 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
         headerTitleLabel.stringValue = page.title
         headerTitleLabel.font = headerTitleFont
         headerTitleLabel.textColor = theme.inkPrimary
-        headerTitleLabel.usesSingleLineMode = !headerTitleMetrics.wraps
-        headerTitleLabel.cell?.wraps = headerTitleMetrics.wraps
-        headerTitleLabel.lineBreakMode = headerTitleMetrics.wraps ? .byWordWrapping : .byTruncatingTail
-        headerTitleLabel.maximumNumberOfLines = headerTitleMetrics.wraps ? 0 : 1
-        headerTitleLabel.preferredMaxLayoutWidth = headerW
+        Self.configureWrappingLabel(headerTitleLabel, wraps: headerTitleMetrics.wraps, maxWidth: headerW)
         headerTitleLabel.frame = NSRect(x: 24, y: headerTitleY, width: headerW, height: headerTitleMetrics.height)
         headerTitleLabel.autoresizingMask = [.width, .minYMargin]
 
         headerSubtitleLabel.stringValue = page.subtitle
         headerSubtitleLabel.font = headerSubFont
         headerSubtitleLabel.textColor = theme.inkSecondary
-        headerSubtitleLabel.usesSingleLineMode = !headerSubMetrics.wraps
-        headerSubtitleLabel.cell?.wraps = headerSubMetrics.wraps
-        headerSubtitleLabel.lineBreakMode = headerSubMetrics.wraps ? .byWordWrapping : .byTruncatingTail
-        headerSubtitleLabel.maximumNumberOfLines = headerSubMetrics.wraps ? 0 : 1
-        headerSubtitleLabel.preferredMaxLayoutWidth = headerW
+        Self.configureWrappingLabel(headerSubtitleLabel, wraps: headerSubMetrics.wraps, maxWidth: headerW)
         headerSubtitleLabel.frame = NSRect(x: 24, y: headerSubY, width: headerW, height: headerSubMetrics.height)
         headerSubtitleLabel.autoresizingMask = [.width, .minYMargin]
 
@@ -1455,29 +1447,23 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
         let textScaleRow: SettingRow = .customView(height: scaleRowH) { [weak self] rowView, rowW, t in
             let padX: CGFloat = 14
             let textW = max(140, rowW - padX * 2)
-            let titleLbl = scaleTitleMeasured.wraps ? NSTextField(wrappingLabelWithString: scaleTitleText) : NSTextField(labelWithString: scaleTitleText)
-            titleLbl.font = scaleTitleFont
-            titleLbl.textColor = t.inkPrimary
-            titleLbl.lineBreakMode = scaleTitleMeasured.wraps ? .byWordWrapping : .byTruncatingTail
-            if scaleTitleMeasured.wraps {
-                titleLbl.maximumNumberOfLines = 0
-                titleLbl.usesSingleLineMode = false
-                titleLbl.cell?.wraps = true
-                titleLbl.preferredMaxLayoutWidth = textW
-            }
+            let titleLbl = Self.makeWrappingLabel(
+                scaleTitleText,
+                font: scaleTitleFont,
+                color: t.inkPrimary,
+                wraps: scaleTitleMeasured.wraps,
+                maxWidth: textW
+            )
             titleLbl.frame = NSRect(x: padX, y: 10, width: textW, height: scaleTitleMeasured.height)
             rowView.addSubview(titleLbl)
 
-            let subLbl = scaleSubMeasured.wraps ? NSTextField(wrappingLabelWithString: scaleSubText) : NSTextField(labelWithString: scaleSubText)
-            subLbl.font = scaleSubFont
-            subLbl.textColor = t.inkTertiary
-            subLbl.lineBreakMode = scaleSubMeasured.wraps ? .byWordWrapping : .byTruncatingTail
-            if scaleSubMeasured.wraps {
-                subLbl.maximumNumberOfLines = 0
-                subLbl.usesSingleLineMode = false
-                subLbl.cell?.wraps = true
-                subLbl.preferredMaxLayoutWidth = textW
-            }
+            let subLbl = Self.makeWrappingLabel(
+                scaleSubText,
+                font: scaleSubFont,
+                color: t.inkTertiary,
+                wraps: scaleSubMeasured.wraps,
+                maxWidth: textW
+            )
             subLbl.frame = NSRect(x: padX, y: 10 + scaleTitleMeasured.height + 4, width: textW, height: scaleSubMeasured.height)
             rowView.addSubview(subLbl)
 
@@ -3327,16 +3313,13 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
                     rowView.addSubview(hostField)
                     GotooAccessibilityHelpers.associateLabel(lbl, with: hostField, fallbackLabel: hostnameTitle)
 
-                    let sub = hostnameSubMeasured.wraps ? NSTextField(wrappingLabelWithString: hostnameSub) : NSTextField(labelWithString: hostnameSub)
-                    sub.font = DesignTokens.fontSmall(11)
-                    sub.textColor = t.inkTertiary
-                    sub.lineBreakMode = hostnameSubMeasured.wraps ? .byWordWrapping : .byTruncatingTail
-                    if hostnameSubMeasured.wraps {
-                        sub.maximumNumberOfLines = 0
-                        sub.usesSingleLineMode = false
-                        sub.cell?.wraps = true
-                        sub.preferredMaxLayoutWidth = rowW - 28
-                    }
+                    let sub = Self.makeWrappingLabel(
+                        hostnameSub,
+                        font: DesignTokens.fontSmall(11),
+                        color: t.inkTertiary,
+                        wraps: hostnameSubMeasured.wraps,
+                        maxWidth: rowW - 28
+                    )
                     sub.frame = NSRect(x: 14, y: 8 + hostnameTopH + 6, width: rowW - 28, height: hostnameSubMeasured.height)
                     rowView.addSubview(sub)
                 },
@@ -3379,16 +3362,13 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
                     rowView.addSubview(authKeyField)
                     GotooAccessibilityHelpers.associateLabel(lbl, with: authKeyField, fallbackLabel: authKeyTitle)
 
-                    let sub = authKeySubMeasured.wraps ? NSTextField(wrappingLabelWithString: authKeySub) : NSTextField(labelWithString: authKeySub)
-                    sub.font = DesignTokens.fontSmall(11)
-                    sub.textColor = t.inkTertiary
-                    sub.lineBreakMode = authKeySubMeasured.wraps ? .byWordWrapping : .byTruncatingTail
-                    if authKeySubMeasured.wraps {
-                        sub.maximumNumberOfLines = 0
-                        sub.usesSingleLineMode = false
-                        sub.cell?.wraps = true
-                        sub.preferredMaxLayoutWidth = rowW - 28
-                    }
+                    let sub = Self.makeWrappingLabel(
+                        authKeySub,
+                        font: DesignTokens.fontSmall(11),
+                        color: t.inkTertiary,
+                        wraps: authKeySubMeasured.wraps,
+                        maxWidth: rowW - 28
+                    )
                     sub.frame = NSRect(x: 14, y: 8 + authKeyTopH + 6, width: rowW - 28, height: authKeySubMeasured.height)
                     rowView.addSubview(sub)
                 },
@@ -3687,29 +3667,23 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
                 pathPermRows.append(
                     .customView(height: rowH) { [weak self] rowView, rowW, t in
                         let textW = max(140, rowW - 28)
-                        let titleLbl = titleMeasured.wraps ? NSTextField(wrappingLabelWithString: displayTitle) : NSTextField(labelWithString: displayTitle)
-                        titleLbl.font = titleFont
-                        titleLbl.textColor = t.inkPrimary
-                        titleLbl.lineBreakMode = titleMeasured.wraps ? .byWordWrapping : .byTruncatingTail
-                        if titleMeasured.wraps {
-                            titleLbl.maximumNumberOfLines = 0
-                            titleLbl.usesSingleLineMode = false
-                            titleLbl.cell?.wraps = true
-                            titleLbl.preferredMaxLayoutWidth = textW
-                        }
+                        let titleLbl = Self.makeWrappingLabel(
+                            displayTitle,
+                            font: titleFont,
+                            color: t.inkPrimary,
+                            wraps: titleMeasured.wraps,
+                            maxWidth: textW
+                        )
                         titleLbl.frame = NSRect(x: 14, y: topPad, width: textW, height: titleMeasured.height)
                         rowView.addSubview(titleLbl)
 
-                        let subLbl = subMeasured.wraps ? NSTextField(wrappingLabelWithString: shortPath) : NSTextField(labelWithString: shortPath)
-                        subLbl.font = subFont
-                        subLbl.textColor = t.inkTertiary
-                        subLbl.lineBreakMode = subMeasured.wraps ? .byWordWrapping : .byTruncatingTail
-                        if subMeasured.wraps {
-                            subLbl.maximumNumberOfLines = 0
-                            subLbl.usesSingleLineMode = false
-                            subLbl.cell?.wraps = true
-                            subLbl.preferredMaxLayoutWidth = textW
-                        }
+                        let subLbl = Self.makeWrappingLabel(
+                            shortPath,
+                            font: subFont,
+                            color: t.inkTertiary,
+                            wraps: subMeasured.wraps,
+                            maxWidth: textW
+                        )
                         subLbl.frame = NSRect(x: 14, y: subY, width: textW, height: subMeasured.height)
                         rowView.addSubview(subLbl)
 
@@ -5095,6 +5069,32 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
         return (measuredH, true)
     }
 
+    private static func configureWrappingLabel(
+        _ label: NSTextField,
+        wraps: Bool,
+        maxWidth: CGFloat
+    ) {
+        label.usesSingleLineMode = !wraps
+        label.cell?.wraps = wraps
+        label.lineBreakMode = wraps ? .byWordWrapping : .byTruncatingTail
+        label.maximumNumberOfLines = wraps ? 0 : 1
+        label.preferredMaxLayoutWidth = maxWidth
+    }
+
+    private static func makeWrappingLabel(
+        _ text: String,
+        font: NSFont,
+        color: NSColor,
+        wraps: Bool,
+        maxWidth: CGFloat
+    ) -> NSTextField {
+        let label = wraps ? NSTextField(wrappingLabelWithString: text) : NSTextField(labelWithString: text)
+        label.font = font
+        label.textColor = color
+        configureWrappingLabel(label, wraps: wraps, maxWidth: maxWidth)
+        return label
+    }
+
     private func computeRowLayoutMetrics(
         title: String,
         subtitle: String?,
@@ -5355,16 +5355,13 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
                 let segY = hasSub ? (subY + subMeasured.height + 8) : (titleY + titleMeasured.height + 6)
                 let rowH = max(DesignTokens.scaledDimension(hasSub ? 80 : 64), segY + segH + 10)
                 return layoutFlippedRow(in: container, y: y, width: width, height: rowH) { rowView in
-                    let titleLbl = titleMeasured.wraps ? NSTextField(wrappingLabelWithString: title) : NSTextField(labelWithString: title)
-                    titleLbl.font = titleFont
-                    titleLbl.textColor = theme.inkPrimary
-                    titleLbl.lineBreakMode = titleMeasured.wraps ? .byWordWrapping : .byTruncatingTail
-                    if titleMeasured.wraps {
-                        titleLbl.maximumNumberOfLines = 0
-                        titleLbl.usesSingleLineMode = false
-                        titleLbl.cell?.wraps = true
-                        titleLbl.preferredMaxLayoutWidth = titleW
-                    }
+                    let titleLbl = Self.makeWrappingLabel(
+                        title,
+                        font: titleFont,
+                        color: theme.inkPrimary,
+                        wraps: titleMeasured.wraps,
+                        maxWidth: titleW
+                    )
                     titleLbl.frame = NSRect(x: padX, y: titleY, width: titleW, height: titleMeasured.height)
                     rowView.addSubview(titleLbl)
 
@@ -5380,16 +5377,13 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
                     }
 
                     if let subtitle, !subtitle.isEmpty {
-                        let subLbl = subMeasured.wraps ? NSTextField(wrappingLabelWithString: subtitle) : NSTextField(labelWithString: subtitle)
-                        subLbl.font = subFont
-                        subLbl.textColor = theme.inkTertiary
-                        subLbl.lineBreakMode = subMeasured.wraps ? .byWordWrapping : .byTruncatingTail
-                        if subMeasured.wraps {
-                            subLbl.maximumNumberOfLines = 0
-                            subLbl.usesSingleLineMode = false
-                            subLbl.cell?.wraps = true
-                            subLbl.preferredMaxLayoutWidth = textW
-                        }
+                        let subLbl = Self.makeWrappingLabel(
+                            subtitle,
+                            font: subFont,
+                            color: theme.inkTertiary,
+                            wraps: subMeasured.wraps,
+                            maxWidth: textW
+                        )
                         subLbl.frame = NSRect(x: padX, y: subY, width: textW, height: subMeasured.height)
                         rowView.addSubview(subLbl)
                     }
@@ -5485,16 +5479,13 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
                 let subY = fieldY + fieldH + 5
                 let rowH = max(DesignTokens.scaledDimension(88), subY + subMeasured.height + 8)
                 return layoutFlippedRow(in: container, y: y, width: width, height: rowH) { rowView in
-                    let lbl = titleMeasured.wraps ? NSTextField(wrappingLabelWithString: title) : NSTextField(labelWithString: title)
-                    lbl.font = titleFont
-                    lbl.textColor = theme.inkPrimary
-                    lbl.lineBreakMode = titleMeasured.wraps ? .byWordWrapping : .byTruncatingTail
-                    if titleMeasured.wraps {
-                        lbl.maximumNumberOfLines = 0
-                        lbl.usesSingleLineMode = false
-                        lbl.cell?.wraps = true
-                        lbl.preferredMaxLayoutWidth = titleW
-                    }
+                    let lbl = Self.makeWrappingLabel(
+                        title,
+                        font: titleFont,
+                        color: theme.inkPrimary,
+                        wraps: titleMeasured.wraps,
+                        maxWidth: titleW
+                    )
                     lbl.frame = NSRect(x: padX, y: titleY, width: titleW, height: titleMeasured.height)
                     rowView.addSubview(lbl)
 
@@ -5514,16 +5505,13 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
                     GotooAccessibilityHelpers.associateLabel(lbl, with: field, fallbackLabel: title)
 
                     if let subtitle, !subtitle.isEmpty {
-                        let sub = subMeasured.wraps ? NSTextField(wrappingLabelWithString: subtitle) : NSTextField(labelWithString: subtitle)
-                        sub.font = subFont
-                        sub.textColor = theme.inkTertiary
-                        sub.lineBreakMode = subMeasured.wraps ? .byWordWrapping : .byTruncatingTail
-                        if subMeasured.wraps {
-                            sub.maximumNumberOfLines = 0
-                            sub.usesSingleLineMode = false
-                            sub.cell?.wraps = true
-                            sub.preferredMaxLayoutWidth = textW
-                        }
+                        let sub = Self.makeWrappingLabel(
+                            subtitle,
+                            font: subFont,
+                            color: theme.inkTertiary,
+                            wraps: subMeasured.wraps,
+                            maxWidth: textW
+                        )
                         sub.frame = NSRect(x: padX, y: subY, width: textW, height: subMeasured.height)
                         rowView.addSubview(sub)
                     }
@@ -5538,21 +5526,21 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
                 return layoutFlippedRow(in: container, y: y, width: width, height: rowH) { rowView in
                     let lbl: NSTextField
                     if titleMeasured.wraps {
-                        let wrapping = NSTextField(wrappingLabelWithString: title)
-                        wrapping.font = labelFont
-                        wrapping.lineBreakMode = .byWordWrapping
-                        wrapping.maximumNumberOfLines = 0
-                        wrapping.usesSingleLineMode = false
-                        wrapping.cell?.wraps = true
-                        wrapping.preferredMaxLayoutWidth = labelW
+                        let wrapping = Self.makeWrappingLabel(
+                            title,
+                            font: labelFont,
+                            color: theme.inkPrimary,
+                            wraps: true,
+                            maxWidth: labelW
+                        )
                         wrapping.frame = NSRect(x: padX, y: max(6, floor((rowH - titleMeasured.height) / 2)), width: labelW, height: titleMeasured.height)
                         lbl = wrapping
                     } else {
                         let single = NSTextField.gotooOpticallyCenteredLabel(title, font: labelFont)
+                        single.textColor = theme.inkPrimary
                         single.frame = NSRect(x: padX, y: 0, width: labelW, height: rowH)
                         lbl = single
                     }
-                    lbl.textColor = theme.inkPrimary
                     rowView.addSubview(lbl)
 
                     field.frame = NSRect(
@@ -5609,16 +5597,13 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
                 )
                 let rowH = max(DesignTokens.scaledDimension(hasSub ? 58 : 42), btnsY + stackedButtons.totalHeight + 10)
                 return layoutFlippedRow(in: container, y: y, width: width, height: rowH) { rowView in
-                    let titleLbl = titleMeasured.wraps ? NSTextField(wrappingLabelWithString: title) : NSTextField(labelWithString: title)
-                    titleLbl.font = titleFont
-                    titleLbl.textColor = theme.inkPrimary
-                    titleLbl.lineBreakMode = titleMeasured.wraps ? .byWordWrapping : .byTruncatingTail
-                    if titleMeasured.wraps {
-                        titleLbl.maximumNumberOfLines = 0
-                        titleLbl.usesSingleLineMode = false
-                        titleLbl.cell?.wraps = true
-                        titleLbl.preferredMaxLayoutWidth = titleW
-                    }
+                    let titleLbl = Self.makeWrappingLabel(
+                        title,
+                        font: titleFont,
+                        color: theme.inkPrimary,
+                        wraps: titleMeasured.wraps,
+                        maxWidth: titleW
+                    )
                     titleLbl.frame = NSRect(x: padX, y: topPad, width: titleW, height: titleMeasured.height)
                     rowView.addSubview(titleLbl)
 
@@ -5633,16 +5618,13 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
                     }
 
                     if let subtitle, !subtitle.isEmpty {
-                        let subLbl = subMeasured.wraps ? NSTextField(wrappingLabelWithString: subtitle) : NSTextField(labelWithString: subtitle)
-                        subLbl.font = subFont
-                        subLbl.textColor = theme.inkTertiary
-                        subLbl.lineBreakMode = subMeasured.wraps ? .byWordWrapping : .byTruncatingTail
-                        if subMeasured.wraps {
-                            subLbl.maximumNumberOfLines = 0
-                            subLbl.usesSingleLineMode = false
-                            subLbl.cell?.wraps = true
-                            subLbl.preferredMaxLayoutWidth = textW
-                        }
+                        let subLbl = Self.makeWrappingLabel(
+                            subtitle,
+                            font: subFont,
+                            color: theme.inkTertiary,
+                            wraps: subMeasured.wraps,
+                            maxWidth: textW
+                        )
                         subLbl.frame = NSRect(x: padX, y: subY, width: textW, height: subMeasured.height)
                         rowView.addSubview(subLbl)
                     }
@@ -5748,24 +5730,17 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
                 )
                 let rowH = max(DesignTokens.scaledDimension(54), btnsY + stackedButtons.totalHeight + 10)
                 return layoutFlippedRow(in: container, y: y, width: width, height: rowH) { rowView in
-                    let titleLbl = titleMeasured.wraps ? NSTextField(wrappingLabelWithString: title) : NSTextField(labelWithString: title)
-                    titleLbl.font = titleFont
-                    titleLbl.textColor = theme.inkPrimary
-                    titleLbl.lineBreakMode = titleMeasured.wraps ? .byWordWrapping : .byTruncatingTail
-                    if titleMeasured.wraps {
-                        titleLbl.maximumNumberOfLines = 0
-                        titleLbl.usesSingleLineMode = false
-                        titleLbl.cell?.wraps = true
-                        titleLbl.preferredMaxLayoutWidth = textW
-                    }
+                    let titleLbl = Self.makeWrappingLabel(
+                        title,
+                        font: titleFont,
+                        color: theme.inkPrimary,
+                        wraps: titleMeasured.wraps,
+                        maxWidth: textW
+                    )
                     titleLbl.frame = NSRect(x: padX, y: topPad, width: textW, height: titleMeasured.height)
                     rowView.addSubview(titleLbl)
 
-                    statusLabel.usesSingleLineMode = !statusMeasured.wraps
-                    statusLabel.cell?.wraps = statusMeasured.wraps
-                    statusLabel.lineBreakMode = statusMeasured.wraps ? .byWordWrapping : .byTruncatingTail
-                    statusLabel.maximumNumberOfLines = statusMeasured.wraps ? 0 : 1
-                    statusLabel.preferredMaxLayoutWidth = textW
+                    Self.configureWrappingLabel(statusLabel, wraps: statusMeasured.wraps, maxWidth: textW)
                     statusLabel.frame = NSRect(
                         x: padX,
                         y: statusY,
@@ -5805,16 +5780,13 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
                     rightEdge -= 8
                 }
                 let finalTextW = max(100, rightEdge - padX)
-                let titleLbl = metrics.titleWraps ? NSTextField(wrappingLabelWithString: title) : NSTextField(labelWithString: title)
-                titleLbl.font = titleFont
-                titleLbl.textColor = theme.inkPrimary
-                titleLbl.lineBreakMode = metrics.titleWraps ? .byWordWrapping : .byTruncatingTail
-                if metrics.titleWraps {
-                    titleLbl.maximumNumberOfLines = 0
-                    titleLbl.usesSingleLineMode = false
-                    titleLbl.cell?.wraps = true
-                    titleLbl.preferredMaxLayoutWidth = finalTextW
-                }
+                let titleLbl = Self.makeWrappingLabel(
+                    title,
+                    font: titleFont,
+                    color: theme.inkPrimary,
+                    wraps: metrics.titleWraps,
+                    maxWidth: finalTextW
+                )
                 titleLbl.frame = NSRect(
                     x: padX,
                     y: metrics.titleFrame.minY,
@@ -5831,11 +5803,7 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
                         width: finalTextW,
                         height: DesignTokens.scaledDimension(15)
                     )
-                statusLabel.usesSingleLineMode = !metrics.subtitleWraps
-                statusLabel.cell?.wraps = metrics.subtitleWraps
-                statusLabel.lineBreakMode = metrics.subtitleWraps ? .byWordWrapping : .byTruncatingTail
-                statusLabel.maximumNumberOfLines = metrics.subtitleWraps ? 0 : 1
-                statusLabel.preferredMaxLayoutWidth = finalTextW
+                Self.configureWrappingLabel(statusLabel, wraps: metrics.subtitleWraps, maxWidth: finalTextW)
                 statusLabel.frame = NSRect(x: padX, y: subFrame.minY, width: finalTextW, height: subFrame.height)
                 rowView.addSubview(statusLabel)
             }
@@ -5975,29 +5943,23 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
             let rowH = max(DesignTokens.scaledDimension(54), ctrlY + ctrlH + 10)
             return .customView(height: rowH) { rowView, rowW, t in
                 let textW = max(140, rowW - padX * 2)
-                let titleLbl = titleMeasured.wraps ? NSTextField(wrappingLabelWithString: title) : NSTextField(labelWithString: title)
-                titleLbl.font = titleFont
-                titleLbl.textColor = t.inkPrimary
-                titleLbl.lineBreakMode = titleMeasured.wraps ? .byWordWrapping : .byTruncatingTail
-                if titleMeasured.wraps {
-                    titleLbl.maximumNumberOfLines = 0
-                    titleLbl.usesSingleLineMode = false
-                    titleLbl.cell?.wraps = true
-                    titleLbl.preferredMaxLayoutWidth = textW
-                }
+                let titleLbl = Self.makeWrappingLabel(
+                    title,
+                    font: titleFont,
+                    color: t.inkPrimary,
+                    wraps: titleMeasured.wraps,
+                    maxWidth: textW
+                )
                 titleLbl.frame = NSRect(x: padX, y: topPad, width: textW, height: titleMeasured.height)
                 rowView.addSubview(titleLbl)
 
-                let subLbl = subMeasured.wraps ? NSTextField(wrappingLabelWithString: subtitle) : NSTextField(labelWithString: subtitle)
-                subLbl.font = subFont
-                subLbl.textColor = subtitleHighlightedWarning ? t.warning : t.inkTertiary
-                subLbl.lineBreakMode = subMeasured.wraps ? .byWordWrapping : .byTruncatingTail
-                if subMeasured.wraps {
-                    subLbl.maximumNumberOfLines = 0
-                    subLbl.usesSingleLineMode = false
-                    subLbl.cell?.wraps = true
-                    subLbl.preferredMaxLayoutWidth = textW
-                }
+                let subLbl = Self.makeWrappingLabel(
+                    subtitle,
+                    font: subFont,
+                    color: subtitleHighlightedWarning ? t.warning : t.inkTertiary,
+                    wraps: subMeasured.wraps,
+                    maxWidth: textW
+                )
                 subLbl.frame = NSRect(x: padX, y: subY, width: textW, height: subMeasured.height)
                 rowView.addSubview(subLbl)
 
@@ -6099,30 +6061,24 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
             return titleLbl
         }
 
-        let titleLbl = metrics.titleWraps ? NSTextField(wrappingLabelWithString: title) : NSTextField(labelWithString: title)
-        titleLbl.font = DesignTokens.fontBody(13)
-        titleLbl.textColor = theme.inkPrimary
-        titleLbl.lineBreakMode = metrics.titleWraps ? .byWordWrapping : .byTruncatingTail
-        if metrics.titleWraps {
-            titleLbl.maximumNumberOfLines = 0
-            titleLbl.usesSingleLineMode = false
-            titleLbl.cell?.wraps = true
-            titleLbl.preferredMaxLayoutWidth = metrics.titleFrame.width
-        }
+        let titleLbl = Self.makeWrappingLabel(
+            title,
+            font: DesignTokens.fontBody(13),
+            color: theme.inkPrimary,
+            wraps: metrics.titleWraps,
+            maxWidth: metrics.titleFrame.width
+        )
         titleLbl.frame = metrics.titleFrame
         rowView.addSubview(titleLbl)
 
         if let subtitle, !subtitle.isEmpty, let subFrame = metrics.subtitleFrame {
-            let subLbl = metrics.subtitleWraps ? NSTextField(wrappingLabelWithString: subtitle) : NSTextField(labelWithString: subtitle)
-            subLbl.font = DesignTokens.fontSmall(11)
-            subLbl.textColor = theme.inkTertiary
-            subLbl.lineBreakMode = metrics.subtitleWraps ? .byWordWrapping : .byTruncatingTail
-            if metrics.subtitleWraps {
-                subLbl.maximumNumberOfLines = 0
-                subLbl.usesSingleLineMode = false
-                subLbl.cell?.wraps = true
-                subLbl.preferredMaxLayoutWidth = subFrame.width
-            }
+            let subLbl = Self.makeWrappingLabel(
+                subtitle,
+                font: DesignTokens.fontSmall(11),
+                color: theme.inkTertiary,
+                wraps: metrics.subtitleWraps,
+                maxWidth: subFrame.width
+            )
             subLbl.frame = subFrame
             rowView.addSubview(subLbl)
         }
@@ -8308,15 +8264,13 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
         return .customView(height: rowH) { rowView, rowW, t in
             let availableHeaderW = shouldStackButtons ? max(140, rowW - padX * 2) : max(140, rowW - padX * 2 - totalButtonsW - 12)
 
-            let titleLbl = titleMeasured.wraps ? NSTextField(wrappingLabelWithString: titleText) : NSTextField(labelWithString: titleText)
-            titleLbl.font = titleFont
-            titleLbl.textColor = t.inkPrimary
-            if titleMeasured.wraps {
-                titleLbl.maximumNumberOfLines = 0
-                titleLbl.usesSingleLineMode = false
-                titleLbl.cell?.wraps = true
-                titleLbl.preferredMaxLayoutWidth = availableHeaderW
-            }
+            let titleLbl = Self.makeWrappingLabel(
+                titleText,
+                font: titleFont,
+                color: t.inkPrimary,
+                wraps: titleMeasured.wraps,
+                maxWidth: availableHeaderW
+            )
             titleLbl.frame = NSRect(x: padX, y: topPad, width: availableHeaderW, height: titleMeasured.height)
             rowView.addSubview(titleLbl)
 
@@ -8328,15 +8282,13 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
             }
 
             let subY = chipStartY + resolvedChipLayout.totalHeight + 6
-            let subLbl = subMeasured.wraps ? NSTextField(wrappingLabelWithString: subtitleText) : NSTextField(labelWithString: subtitleText)
-            subLbl.font = subFont
-            subLbl.textColor = t.inkSecondary
-            if subMeasured.wraps {
-                subLbl.maximumNumberOfLines = 0
-                subLbl.usesSingleLineMode = false
-                subLbl.cell?.wraps = true
-                subLbl.preferredMaxLayoutWidth = availableHeaderW
-            }
+            let subLbl = Self.makeWrappingLabel(
+                subtitleText,
+                font: subFont,
+                color: t.inkSecondary,
+                wraps: subMeasured.wraps,
+                maxWidth: availableHeaderW
+            )
             subLbl.frame = NSRect(x: padX, y: subY, width: availableHeaderW, height: subMeasured.height)
             rowView.addSubview(subLbl)
 
@@ -8376,22 +8328,23 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
                 box.addSubview(copyBtn)
 
                 let labelW = max(80, copyBtn.frame.minX - 18)
-                let cmdLbl =
-                    cmdMeasured.wraps
-                    ? NSTextField(wrappingLabelWithString: installCmd)
-                    : NSTextField.gotooOpticallyCenteredLabel(installCmd, font: cmdFont, lineBreakMode: .byTruncatingMiddle)
-                cmdLbl.font = cmdFont
-                cmdLbl.textColor = t.inkPrimary
-                cmdLbl.isSelectable = true
+                let cmdLbl: NSTextField
                 if cmdMeasured.wraps {
-                    cmdLbl.maximumNumberOfLines = 0
-                    cmdLbl.usesSingleLineMode = false
-                    cmdLbl.cell?.wraps = true
-                    cmdLbl.preferredMaxLayoutWidth = labelW
+                    cmdLbl = Self.makeWrappingLabel(
+                        installCmd,
+                        font: cmdFont,
+                        color: t.inkPrimary,
+                        wraps: true,
+                        maxWidth: labelW
+                    )
                     cmdLbl.frame = NSRect(x: 10, y: max(4, floor((cmdBoxH - cmdMeasured.height) / 2)), width: labelW, height: cmdMeasured.height)
                 } else {
+                    cmdLbl = NSTextField.gotooOpticallyCenteredLabel(installCmd, font: cmdFont, lineBreakMode: .byTruncatingMiddle)
+                    cmdLbl.font = cmdFont
+                    cmdLbl.textColor = t.inkPrimary
                     cmdLbl.frame = NSRect(x: 10, y: 0, width: labelW, height: cmdBoxH)
                 }
+                cmdLbl.isSelectable = true
                 box.addSubview(cmdLbl)
             }
 
@@ -8418,16 +8371,14 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
                     msgX = padX + actionErrorIconSize + actionErrorIconGap
                     msgW = max(120, availMsgW - actionErrorIconSize - actionErrorIconGap)
                 }
-                let msgLbl = actionMsgMeasured.wraps ? NSTextField(wrappingLabelWithString: actionMsg) : NSTextField(labelWithString: actionMsg)
+                let msgLbl = Self.makeWrappingLabel(
+                    actionMsg,
+                    font: subFont,
+                    color: self.localRuntimeActionIsError ? t.danger : t.inkSecondary,
+                    wraps: actionMsgMeasured.wraps,
+                    maxWidth: msgW
+                )
                 msgLbl.identifier = NSUserInterfaceItemIdentifier("localruntime.actionMessage")
-                msgLbl.font = subFont
-                msgLbl.textColor = self.localRuntimeActionIsError ? t.danger : t.inkSecondary
-                if actionMsgMeasured.wraps {
-                    msgLbl.maximumNumberOfLines = 0
-                    msgLbl.usesSingleLineMode = false
-                    msgLbl.cell?.wraps = true
-                    msgLbl.preferredMaxLayoutWidth = msgW
-                }
                 msgLbl.frame = NSRect(x: msgX, y: actionMsgY, width: msgW, height: actionMsgMeasured.height)
                 rowView.addSubview(msgLbl)
             }
@@ -8678,15 +8629,13 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
         return .customView(height: rowH) { rowView, rowW, t in
             let availTextW = shouldStack ? max(140, rowW - padX * 2) : max(140, rowW - padX * 2 - btnW - 14)
 
-            let titleLbl = titleMeasured.wraps ? NSTextField(wrappingLabelWithString: entry.displayName) : NSTextField(labelWithString: entry.displayName)
-            titleLbl.font = titleFont
-            titleLbl.textColor = t.inkPrimary
-            if titleMeasured.wraps {
-                titleLbl.maximumNumberOfLines = 0
-                titleLbl.usesSingleLineMode = false
-                titleLbl.cell?.wraps = true
-                titleLbl.preferredMaxLayoutWidth = availTextW
-            }
+            let titleLbl = Self.makeWrappingLabel(
+                entry.displayName,
+                font: titleFont,
+                color: t.inkPrimary,
+                wraps: titleMeasured.wraps,
+                maxWidth: availTextW
+            )
             let titleWidth = placeTitleBadgesInline ? min(singleLineTitleW, availTextW) : availTextW
             let titleY =
                 placeTitleBadgesInline
@@ -8715,15 +8664,13 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
             }
 
             innerY += 4
-            let subLbl = summaryMeasured.wraps ? NSTextField(wrappingLabelWithString: entry.summary) : NSTextField(labelWithString: entry.summary)
-            subLbl.font = subFont
-            subLbl.textColor = t.inkSecondary
-            if summaryMeasured.wraps {
-                subLbl.maximumNumberOfLines = 0
-                subLbl.usesSingleLineMode = false
-                subLbl.cell?.wraps = true
-                subLbl.preferredMaxLayoutWidth = availTextW
-            }
+            let subLbl = Self.makeWrappingLabel(
+                entry.summary,
+                font: subFont,
+                color: t.inkSecondary,
+                wraps: summaryMeasured.wraps,
+                maxWidth: availTextW
+            )
             subLbl.frame = NSRect(x: padX, y: innerY, width: availTextW, height: summaryMeasured.height)
             rowView.addSubview(subLbl)
 
