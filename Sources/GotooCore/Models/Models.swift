@@ -2566,6 +2566,9 @@ public struct ServerConnectionConfig: Codable, Identifiable, Hashable, Sendable 
     public var proxyJump: String?
     public var useTailscaleSSH: Bool
     public var groupPath: [String]
+    public var skipRuleOverrideMode: ServerSkipRuleOverrideMode
+    public var disabledSkipPresetKeys: [String]
+    public var customSkipRules: [TransferSkipRule]
 
     public static func normalizeGroupPath(_ path: [String]) -> [String] {
         path.map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
@@ -2594,7 +2597,10 @@ public struct ServerConnectionConfig: Codable, Identifiable, Hashable, Sendable 
         sshIdentityFile: String? = nil,
         proxyJump: String? = nil,
         useTailscaleSSH: Bool = false,
-        groupPath: [String] = []
+        groupPath: [String] = [],
+        skipRuleOverrideMode: ServerSkipRuleOverrideMode = .inherit,
+        disabledSkipPresetKeys: [String] = [],
+        customSkipRules: [TransferSkipRule] = []
     ) {
         self.id = id
         self.name = name
@@ -2609,6 +2615,9 @@ public struct ServerConnectionConfig: Codable, Identifiable, Hashable, Sendable 
         self.proxyJump = proxyJump
         self.useTailscaleSSH = useTailscaleSSH
         self.groupPath = Self.normalizeGroupPath(groupPath)
+        self.skipRuleOverrideMode = skipRuleOverrideMode
+        self.disabledSkipPresetKeys = disabledSkipPresetKeys
+        self.customSkipRules = customSkipRules
     }
 
     public init(from decoder: Decoder) throws {
@@ -2627,6 +2636,9 @@ public struct ServerConnectionConfig: Codable, Identifiable, Hashable, Sendable 
         useTailscaleSSH = try c.decodeIfPresent(Bool.self, forKey: .useTailscaleSSH) ?? false
         let decodedGroupPath = try c.decodeIfPresent([String].self, forKey: .groupPath) ?? []
         groupPath = Self.normalizeGroupPath(decodedGroupPath)
+        skipRuleOverrideMode = try c.decodeIfPresent(ServerSkipRuleOverrideMode.self, forKey: .skipRuleOverrideMode) ?? .inherit
+        disabledSkipPresetKeys = try c.decodeIfPresent([String].self, forKey: .disabledSkipPresetKeys) ?? []
+        customSkipRules = try c.decodeIfPresent([TransferSkipRule].self, forKey: .customSkipRules) ?? []
     }
 
     public var displayURL: String {

@@ -1078,15 +1078,20 @@ public final class CloudDriveService {
         account: CloudDriveAccount,
         entries: [FileEntry],
         destinationRoot: URL,
+        skipRules: [TransferSkipRule]? = nil,
+        onItemSkipped: (@Sendable () -> Void)? = nil,
         isCancelled: @Sendable () -> Bool = { false }
     ) async -> Result<CloudDownloadPlan, FileOpError> {
-        await Self.collectRecursiveDownloadPlanConcurrent(
+        let effectiveSkipRules = skipRules ?? TransferSkipRuleEngine.resolveActiveRules()
+        return await Self.collectRecursiveDownloadPlanConcurrent(
             account: account,
             entries: entries,
             destinationRoot: destinationRoot,
             googleClient: googleClient,
             pan123Client: pan123Client,
             cacheManager: cacheManager,
+            skipRules: effectiveSkipRules,
+            onItemSkipped: onItemSkipped,
             isCancelled: isCancelled
         )
     }
@@ -1098,6 +1103,8 @@ public final class CloudDriveService {
         googleClient: GoogleDriveClient,
         pan123Client: Pan123Client,
         cacheManager: CloudCacheManager,
+        skipRules: [TransferSkipRule],
+        onItemSkipped: (@Sendable () -> Void)?,
         isCancelled: @Sendable () -> Bool
     ) async -> Result<CloudDownloadPlan, FileOpError> {
         var directoryRecords: [(pathKey: [Int], url: URL)] = []
@@ -1110,6 +1117,14 @@ public final class CloudDriveService {
             for (idx, entry) in items.enumerated() {
                 if Task.isCancelled || isCancelled() {
                     return FileOpError(message: Self.downloadScanCancelledMessage)
+                }
+                if !skipRules.isEmpty {
+                    let relPath = (parentSegments + [entry.name]).joined(separator: "/")
+                    let candidate = TransferSkipCandidate(entry: entry, relativePath: relPath)
+                    if TransferSkipRuleEngine.shouldSkip(candidate, rules: skipRules) {
+                        onItemSkipped?()
+                        continue
+                    }
                 }
                 let childKey = parentPathKey + [idx]
                 if entry.isDirectory {
@@ -1230,6 +1245,8 @@ public final class CloudDriveService {
 
     nonisolated internal static func scanLocalUploadTree(
         localURLs: [URL],
+        skipRules: [TransferSkipRule] = [],
+        onItemSkipped: (@Sendable () -> Void)? = nil,
         onDirectoryEnumerated: (@Sendable (URL, Bool) -> Void)? = nil
     ) async throws -> LocalUploadTreeSnapshot {
         let cancelFlag = LockedCancelFlag()
@@ -1238,7 +1255,7 @@ public final class CloudDriveService {
                 let fm = FileManager.default
                 var rootFiles: [URL] = []
                 var levels: [[LocalUploadFolderSpec]] = []
-                var pendingDirs: [(url: URL, parentNodeID: Int?, depth: Int)] = []
+                var pendingDirs: [(url: URL, parentNodeID: Int?, depth: Int, relativePrefix: String)] = []
                 var nextNodeID = 0
 
                 for url in localURLs {
@@ -1246,16 +1263,30 @@ public final class CloudDriveService {
                         throw CancellationError()
                     }
                     guard url.isFileURL else { continue }
-                    let rv = try? url.resourceValues(forKeys: [.isDirectoryKey, .isSymbolicLinkKey])
+                    let rv = try? url.resourceValues(forKeys: [.isDirectoryKey, .isSymbolicLinkKey, .fileSizeKey, .contentModificationDateKey])
                     if rv?.isSymbolicLink == true {
                         continue
                     }
                     var isDir: ObjCBool = false
                     guard fm.fileExists(atPath: url.path, isDirectory: &isDir) else { continue }
+                    let itemName = url.lastPathComponent
+                    if !skipRules.isEmpty {
+                        let candidate = TransferSkipCandidate(
+                            name: itemName,
+                            relativePath: itemName,
+                            isDirectory: isDir.boolValue,
+                            fileSize: isDir.boolValue ? nil : rv?.fileSize.map { Int64(max(0, $0)) },
+                            modificationDate: rv?.contentModificationDate
+                        )
+                        if TransferSkipRuleEngine.shouldSkip(candidate, rules: skipRules) {
+                            onItemSkipped?()
+                            continue
+                        }
+                    }
                     if !isDir.boolValue {
                         rootFiles.append(url)
                     } else {
-                        pendingDirs.append((url: url, parentNodeID: nil, depth: 0))
+                        pendingDirs.append((url: url, parentNodeID: nil, depth: 0, relativePrefix: itemName))
                     }
                 }
 
@@ -1275,7 +1306,7 @@ public final class CloudDriveService {
                     do {
                         children = try fm.contentsOfDirectory(
                             at: current.url,
-                            includingPropertiesForKeys: [.isDirectoryKey, .isSymbolicLinkKey],
+                            includingPropertiesForKeys: [.isDirectoryKey, .isSymbolicLinkKey, .fileSizeKey, .contentModificationDateKey],
                             options: []
                         )
                     } catch {
@@ -1289,16 +1320,31 @@ public final class CloudDriveService {
                             throw CancellationError()
                         }
                         guard child.isFileURL else { continue }
-                        let childRV = try? child.resourceValues(forKeys: [.isDirectoryKey, .isSymbolicLinkKey])
+                        let childRV = try? child.resourceValues(forKeys: [.isDirectoryKey, .isSymbolicLinkKey, .fileSizeKey, .contentModificationDateKey])
                         if childRV?.isSymbolicLink == true {
                             continue
                         }
                         var childIsDir: ObjCBool = false
                         guard fm.fileExists(atPath: child.path, isDirectory: &childIsDir) else { continue }
+                        let childName = child.lastPathComponent
+                        let childRel = current.relativePrefix.isEmpty ? childName : "\(current.relativePrefix)/\(childName)"
+                        if !skipRules.isEmpty {
+                            let candidate = TransferSkipCandidate(
+                                name: childName,
+                                relativePath: childRel,
+                                isDirectory: childIsDir.boolValue,
+                                fileSize: childIsDir.boolValue ? nil : childRV?.fileSize.map { Int64(max(0, $0)) },
+                                modificationDate: childRV?.contentModificationDate
+                            )
+                            if TransferSkipRuleEngine.shouldSkip(candidate, rules: skipRules) {
+                                onItemSkipped?()
+                                continue
+                            }
+                        }
                         if !childIsDir.boolValue {
                             directFiles.append(child)
                         } else {
-                            pendingDirs.append((url: child, parentNodeID: myNodeID, depth: current.depth + 1))
+                            pendingDirs.append((url: child, parentNodeID: myNodeID, depth: current.depth + 1, relativePrefix: childRel))
                         }
                     }
 
@@ -1327,6 +1373,8 @@ public final class CloudDriveService {
         localURLs: [URL],
         parentFolderID: String,
         taskQueue: TaskQueue = .shared,
+        skipRules: [TransferSkipRule]? = nil,
+        onItemSkipped: (@Sendable () -> Void)? = nil,
         isCancelled: @Sendable () -> Bool = { false }
     ) async -> Result<(foldersCreated: Int, filesEnqueued: Int), FileOpError> {
         if Task.isCancelled || isCancelled() {
@@ -1334,9 +1382,14 @@ public final class CloudDriveService {
         }
 
         let rootTargetID = parentFolderID.isEmpty ? account.rootFolderID : parentFolderID
+        let effectiveSkipRules = skipRules ?? TransferSkipRuleEngine.resolveActiveRules()
         let snapshot: LocalUploadTreeSnapshot
         do {
-            snapshot = try await Self.scanLocalUploadTree(localURLs: localURLs)
+            snapshot = try await Self.scanLocalUploadTree(
+                localURLs: localURLs,
+                skipRules: effectiveSkipRules,
+                onItemSkipped: onItemSkipped
+            )
         } catch is CancellationError {
             return .failure(FileOpError(message: Self.uploadCancelledMessage))
         } catch let scanErr as LocalDirectoryScanError {

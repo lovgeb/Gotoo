@@ -116,19 +116,33 @@ public struct FolderSyncOptions: Sendable {
     public var deleteExtraneous: Bool
     public var excludePatterns: [String]
     public var compareContentByHash: Bool
+    public var useGlobalSkipRules: Bool
+    public var skipRules: [TransferSkipRule]?
 
     public init(
         mode: FolderSyncMode = .updateRight,
         includeHidden: Bool = false,
         deleteExtraneous: Bool = false,
         excludePatterns: [String] = [".DS_Store", "*.tmp"],
-        compareContentByHash: Bool = false
+        compareContentByHash: Bool = false,
+        useGlobalSkipRules: Bool = true,
+        skipRules: [TransferSkipRule]? = nil
     ) {
         self.mode = mode
         self.includeHidden = includeHidden
         self.deleteExtraneous = deleteExtraneous
         self.excludePatterns = excludePatterns
         self.compareContentByHash = compareContentByHash
+        self.useGlobalSkipRules = useGlobalSkipRules
+        self.skipRules = skipRules
+    }
+
+    public func effectiveSkipRules(for serverConfig: ServerConnectionConfig? = nil) -> [TransferSkipRule] {
+        if let explicit = skipRules {
+            return explicit.filter(\.isEnabled)
+        }
+        guard useGlobalSkipRules else { return [] }
+        return TransferSkipRuleEngine.resolveActiveRules(for: serverConfig)
     }
 }
 
@@ -176,15 +190,18 @@ public struct FolderSyncPlan: Sendable {
     public let items: [FolderSyncItem]
     public let leftSnapshots: [String: SyncFileSnapshot]
     public let rightSnapshots: [String: SyncFileSnapshot]
+    public let skippedCount: Int
 
     public init(
         items: [FolderSyncItem],
         leftSnapshots: [String: SyncFileSnapshot] = [:],
-        rightSnapshots: [String: SyncFileSnapshot] = [:]
+        rightSnapshots: [String: SyncFileSnapshot] = [:],
+        skippedCount: Int = 0
     ) {
         self.items = items
         self.leftSnapshots = leftSnapshots
         self.rightSnapshots = rightSnapshots
+        self.skippedCount = skippedCount
     }
 }
 
@@ -364,7 +381,12 @@ public protocol SyncEndpoint: Sendable {
     var deletionBehavior: SyncEndpointDeletionBehavior { get }
     var requiresSnapshotForReadOrDelete: Bool { get }
     var maxConcurrentOperations: Int { get }
+    var skipRuleServerConfig: ServerConnectionConfig? { get }
     func listSnapshots(options: FolderSyncOptions, isCancelled: @escaping @Sendable () -> Bool) async throws -> [String: SyncFileSnapshot]
+    func listSnapshotsWithSkipCount(
+        options: FolderSyncOptions,
+        isCancelled: @escaping @Sendable () -> Bool
+    ) async throws -> (snapshots: [String: SyncFileSnapshot], skippedCount: Int)
     func readToLocalTempFile(relativePath: String, snapshot: SyncFileSnapshot?, isCancelled: @escaping @Sendable () -> Bool) async throws -> URL
     func withReadableLocalFile<T>(
         relativePath: String,
@@ -389,6 +411,15 @@ public extension SyncEndpoint {
     }
     var requiresSnapshotForReadOrDelete: Bool { false }
     var maxConcurrentOperations: Int { 4 }
+    var skipRuleServerConfig: ServerConnectionConfig? { nil }
+
+    func listSnapshotsWithSkipCount(
+        options: FolderSyncOptions,
+        isCancelled: @escaping @Sendable () -> Bool
+    ) async throws -> (snapshots: [String: SyncFileSnapshot], skippedCount: Int) {
+        let snapshots = try await listSnapshots(options: options, isCancelled: isCancelled)
+        return (snapshots, 0)
+    }
 
     func withReadableLocalFile<T>(
         relativePath: String,
@@ -480,21 +511,31 @@ public struct LocalSyncEndpoint: SyncEndpoint {
     public var maxConcurrentOperations: Int { 6 }
 
     public func listSnapshots(options: FolderSyncOptions, isCancelled: @escaping @Sendable () -> Bool) async throws -> [String: SyncFileSnapshot] {
+        try await listSnapshotsWithSkipCount(options: options, isCancelled: isCancelled).snapshots
+    }
+
+    public func listSnapshotsWithSkipCount(
+        options: FolderSyncOptions,
+        isCancelled: @escaping @Sendable () -> Bool
+    ) async throws -> (snapshots: [String: SyncFileSnapshot], skippedCount: Int) {
         if isCancelled() || Task.isCancelled {
-            return [:]
+            return ([:], 0)
         }
         let root = rootURL
         let taskCancelled = LocalSnapshotCancellationFlag()
         return await withTaskCancellationHandler {
             await BlockingIOExecutor.run(qos: .userInitiated) {
                 if isCancelled() || taskCancelled.isCancelled {
-                    return [:]
+                    return ([:], 0)
                 }
-                return FolderSyncService.collectLocalSnapshots(
+                var skipped = 0
+                let snapshots = FolderSyncService.collectLocalSnapshots(
                     under: root,
                     options: options,
-                    isCancelled: { isCancelled() || taskCancelled.isCancelled }
+                    isCancelled: { isCancelled() || taskCancelled.isCancelled },
+                    onItemSkipped: { skipped += 1 }
                 )
+                return (snapshots, skipped)
             }
         } onCancel: {
             taskCancelled.cancel()
@@ -692,6 +733,7 @@ extension PathBasedRemoteSyncEndpoint {
     public var displayPath: String { "\(urlScheme)://\(config.host)\(basePath)" }
     public var localRootURL: URL? { nil }
     public var deletionBehavior: SyncEndpointDeletionBehavior { .permanentDelete }
+    public var skipRuleServerConfig: ServerConnectionConfig? { config }
 
     func remotePath(for relativePath: String) -> String {
         let root = basePath == "/" ? "" : (basePath.hasSuffix("/") ? String(basePath.dropLast()) : basePath)
@@ -699,11 +741,19 @@ extension PathBasedRemoteSyncEndpoint {
     }
 
     public func listSnapshots(options: FolderSyncOptions, isCancelled: @escaping @Sendable () -> Bool) async throws -> [String: SyncFileSnapshot] {
+        try await listSnapshotsWithSkipCount(options: options, isCancelled: isCancelled).snapshots
+    }
+
+    public func listSnapshotsWithSkipCount(
+        options: FolderSyncOptions,
+        isCancelled: @escaping @Sendable () -> Bool
+    ) async throws -> (snapshots: [String: SyncFileSnapshot], skippedCount: Int) {
         let endpoint = self
-        return try await FolderSyncService.collectRemoteSnapshotsBFS(
+        return try await FolderSyncService.collectRemoteSnapshotsBFSWithSkipCount(
             rootKey: basePath,
             concurrencyLimit: maxConcurrentOperations,
             options: options,
+            serverConfig: config,
             skipSymlinks: skipSymlinks,
             isCancelled: isCancelled,
             listDirectory: { currentRemotePath in
@@ -1339,16 +1389,26 @@ public struct FTPSyncEndpoint: SyncEndpoint {
         return "\(root)/\(relativePath)"
     }
 
+    public var skipRuleServerConfig: ServerConnectionConfig? { config }
+
     public func listSnapshots(options: FolderSyncOptions, isCancelled: @escaping @Sendable () -> Bool) async throws -> [String: SyncFileSnapshot] {
+        try await listSnapshotsWithSkipCount(options: options, isCancelled: isCancelled).snapshots
+    }
+
+    public func listSnapshotsWithSkipCount(
+        options: FolderSyncOptions,
+        isCancelled: @escaping @Sendable () -> Bool
+    ) async throws -> (snapshots: [String: SyncFileSnapshot], skippedCount: Int) {
         let cfg = config
         let root = basePath
         let pwd = password
         let route = tailscaleRoute
         let ops = operations
-        return try await FolderSyncService.collectRemoteSnapshotsBFS(
+        return try await FolderSyncService.collectRemoteSnapshotsBFSWithSkipCount(
             rootKey: root,
             concurrencyLimit: maxConcurrentOperations,
             options: options,
+            serverConfig: cfg,
             skipSymlinks: true,
             isCancelled: isCancelled,
             listDirectory: { currentRemotePath in
@@ -1516,12 +1576,20 @@ public struct CloudSyncEndpoint: SyncEndpoint {
     public var maxConcurrentOperations: Int { 6 }
 
     public func listSnapshots(options: FolderSyncOptions, isCancelled: @escaping @Sendable () -> Bool) async throws -> [String: SyncFileSnapshot] {
+        try await listSnapshotsWithSkipCount(options: options, isCancelled: isCancelled).snapshots
+    }
+
+    public func listSnapshotsWithSkipCount(
+        options: FolderSyncOptions,
+        isCancelled: @escaping @Sendable () -> Bool
+    ) async throws -> (snapshots: [String: SyncFileSnapshot], skippedCount: Int) {
         let acct = account
         let svc = service
-        return try await FolderSyncService.collectRemoteSnapshotsBFS(
+        return try await FolderSyncService.collectRemoteSnapshotsBFSWithSkipCount(
             rootKey: rootFolderID,
             concurrencyLimit: maxConcurrentOperations,
             options: options,
+            serverConfig: nil,
             isCancelled: isCancelled,
             listDirectory: { folderID in
                 try await svc.listDirectory(account: acct, folderID: folderID).get()
@@ -1736,9 +1804,12 @@ public enum FolderSyncService {
         if isCancelled() || Task.isCancelled {
             return FolderSyncPlan(items: [], leftSnapshots: [:], rightSnapshots: [:])
         }
-        async let leftFilesTask = left.listSnapshots(options: options, isCancelled: isCancelled)
-        async let rightFilesTask = right.listSnapshots(options: options, isCancelled: isCancelled)
-        let (leftFiles, rightFiles) = try await (leftFilesTask, rightFilesTask)
+        async let leftFilesTask = left.listSnapshotsWithSkipCount(options: options, isCancelled: isCancelled)
+        async let rightFilesTask = right.listSnapshotsWithSkipCount(options: options, isCancelled: isCancelled)
+        let (leftResult, rightResult) = try await (leftFilesTask, rightFilesTask)
+        let leftFiles = leftResult.snapshots
+        let rightFiles = rightResult.snapshots
+        let totalSkipped = leftResult.skippedCount + rightResult.skippedCount
         if isCancelled() || Task.isCancelled {
             return FolderSyncPlan(items: [], leftSnapshots: [:], rightSnapshots: [:])
         }
@@ -1862,7 +1933,7 @@ public enum FolderSyncService {
                 items.sort { $0.relativePath.localizedStandardCompare($1.relativePath) == .orderedAscending }
             }
         }
-        return FolderSyncPlan(items: items, leftSnapshots: leftFiles, rightSnapshots: rightFiles)
+        return FolderSyncPlan(items: items, leftSnapshots: leftFiles, rightSnapshots: rightFiles, skippedCount: totalSkipped)
     }
 
     private static func computeDigestForEndpoint(
@@ -3255,19 +3326,47 @@ public enum FolderSyncService {
         rootKey: String,
         concurrencyLimit: Int,
         options: FolderSyncOptions,
+        serverConfig: ServerConnectionConfig? = nil,
         skipSymlinks: Bool = false,
         isCancelled: @escaping @Sendable () -> Bool,
         listDirectory: @escaping @Sendable (String) async throws -> [FileEntry],
         childDirectoryKey: @escaping @Sendable (FileEntry, String) -> String?,
         makeSnapshot: @escaping @Sendable (FileEntry) -> SyncFileSnapshot
     ) async throws -> [String: SyncFileSnapshot] {
+        try await collectRemoteSnapshotsBFSWithSkipCount(
+            rootKey: rootKey,
+            concurrencyLimit: concurrencyLimit,
+            options: options,
+            serverConfig: serverConfig,
+            skipSymlinks: skipSymlinks,
+            isCancelled: isCancelled,
+            listDirectory: listDirectory,
+            childDirectoryKey: childDirectoryKey,
+            makeSnapshot: makeSnapshot
+        ).snapshots
+    }
+
+    static func collectRemoteSnapshotsBFSWithSkipCount(
+        rootKey: String,
+        concurrencyLimit: Int,
+        options: FolderSyncOptions,
+        serverConfig: ServerConnectionConfig? = nil,
+        skipSymlinks: Bool = false,
+        isCancelled: @escaping @Sendable () -> Bool,
+        listDirectory: @escaping @Sendable (String) async throws -> [FileEntry],
+        childDirectoryKey: @escaping @Sendable (FileEntry, String) -> String?,
+        makeSnapshot: @escaping @Sendable (FileEntry) -> SyncFileSnapshot
+    ) async throws -> (snapshots: [String: SyncFileSnapshot], skippedCount: Int) {
         let limit = max(1, concurrencyLimit)
+        let effectiveSkipRules = options.effectiveSkipRules(for: serverConfig)
+        let hasSkipRules = !effectiveSkipRules.isEmpty
         var map: [String: SyncFileSnapshot] = [:]
+        var skippedCount = 0
         var visited: Set<String> = [rootKey]
         var frontier: [(key: String, relativePrefix: String)] = [(rootKey, "")]
 
         while !frontier.isEmpty {
-            if isCancelled() || Task.isCancelled { return [:] }
+            if isCancelled() || Task.isCancelled { return ([:], skippedCount) }
             let currentLevel = frontier
             frontier = []
 
@@ -3322,18 +3421,26 @@ public enum FolderSyncService {
                 return collected.sorted { $0.0 < $1.0 }.map { ($0.1, $0.2) }
             }
 
-            if isCancelled() || Task.isCancelled { return [:] }
+            if isCancelled() || Task.isCancelled { return ([:], skippedCount) }
 
             for (relativePrefix, entries) in levelResults {
                 for entry in entries {
-                    if isCancelled() || Task.isCancelled { return [:] }
+                    if isCancelled() || Task.isCancelled { return ([:], skippedCount) }
                     if skipSymlinks && entry.isSymlink { continue }
                     let name = entry.name
                     if name.isEmpty || name == "." || name == ".." { continue }
                     if !options.includeHidden && name.hasPrefix(".") { continue }
                     let rel = relativePrefix.isEmpty ? name : "\(relativePrefix)/\(name)"
                     if options.excludePatterns.contains(where: { FileService.matchesGlob(name, pattern: $0) || FileService.matchesGlob(rel, pattern: $0) }) {
+                        skippedCount += 1
                         continue
+                    }
+                    if hasSkipRules {
+                        let candidate = TransferSkipCandidate(entry: entry, relativePath: rel)
+                        if TransferSkipRuleEngine.shouldSkip(candidate, rules: effectiveSkipRules) {
+                            skippedCount += 1
+                            continue
+                        }
                     }
                     if entry.isDirectory {
                         if let childKey = childDirectoryKey(entry, rel), visited.insert(childKey).inserted {
@@ -3346,7 +3453,7 @@ public enum FolderSyncService {
             }
         }
 
-        return map
+        return (map, skippedCount)
     }
 
     private static func buildDiffItems(
@@ -3909,7 +4016,8 @@ public enum FolderSyncService {
     static func collectLocalSnapshots(
         under root: URL,
         options: FolderSyncOptions,
-        isCancelled: @Sendable () -> Bool = { false }
+        isCancelled: @Sendable () -> Bool = { false },
+        onItemSkipped: (() -> Void)? = nil
     ) -> [String: SyncFileSnapshot] {
         let fm = FileManager.default
         let resolvedRoot = root.resolvingSymlinksInPath().standardizedFileURL
@@ -3935,6 +4043,8 @@ public enum FolderSyncService {
         }
 
         let hasExcludePatterns = !options.excludePatterns.isEmpty
+        let effectiveSkipRules = options.effectiveSkipRules(for: nil)
+        let hasSkipRules = !effectiveSkipRules.isEmpty
         let slashSet = CharacterSet(charactersIn: "/")
         var map: [String: SyncFileSnapshot] = [:]
         while let url = enumerator.nextObject() as? URL {
@@ -3961,12 +4071,30 @@ public enum FolderSyncService {
             let rel = String(itemPath.dropFirst(basePrefix.count)).trimmingCharacters(in: slashSet)
             guard !rel.isEmpty else { continue }
 
+            let name = url.lastPathComponent
             if hasExcludePatterns {
-                let name = url.lastPathComponent
                 if options.excludePatterns.contains(where: { FileService.matchesGlob(name, pattern: $0) || FileService.matchesGlob(rel, pattern: $0) }) {
                     if isDirectory {
                         enumerator.skipDescendants()
                     }
+                    onItemSkipped?()
+                    continue
+                }
+            }
+
+            if hasSkipRules {
+                let candidate = TransferSkipCandidate(
+                    name: name,
+                    relativePath: rel,
+                    isDirectory: isDirectory,
+                    fileSize: isDirectory ? nil : Int64(max(0, rv?.fileSize ?? 0)),
+                    modificationDate: rv?.contentModificationDate
+                )
+                if TransferSkipRuleEngine.shouldSkip(candidate, rules: effectiveSkipRules) {
+                    if isDirectory {
+                        enumerator.skipDescendants()
+                    }
+                    onItemSkipped?()
                     continue
                 }
             }

@@ -428,6 +428,7 @@ public final class AppState {
         TaskQueue.shared.maxConcurrent = max(1, min(6, loaded.maxConcurrentTasks))
         TaskQueue.shared.uploadBandwidthLimitKBps = max(0, loaded.uploadBandwidthLimitKBps)
         TaskQueue.shared.downloadBandwidthLimitKBps = max(0, loaded.downloadBandwidthLimitKBps)
+        TransferSkipRuleEngine.configureGlobal(enabled: loaded.transferSkipRulesEnabled, rules: loaded.transferSkipRules)
         // 同步填充轻量默认根目录，并异步刷新挂载卷与云盘容量避免主线程阻塞
         let startupURL = URL(fileURLWithPath: "/")
         self.cachedPathExists[startupURL.path] = true
@@ -1587,6 +1588,7 @@ public final class AppState {
         let prevMenuBarFolders = settings.menuBarQuickAccessFolders
         let prevMenuBarWorkspaces = settings.menuBarPinnedWorkspaceIDs
         mutate(&settings)
+        TransferSkipRuleEngine.configureGlobal(enabled: settings.transferSkipRulesEnabled, rules: settings.transferSkipRules)
         deferredSettingsSaveWork?.cancel()
         deferredSettingsSaveWork = nil
         SettingsStore.save(settings, to: settingsURL)
@@ -1779,6 +1781,7 @@ public final class AppState {
         TaskQueue.shared.maxConcurrent = sanitized.maxConcurrentTasks
         TaskQueue.shared.uploadBandwidthLimitKBps = max(0, sanitized.uploadBandwidthLimitKBps)
         TaskQueue.shared.downloadBandwidthLimitKBps = max(0, sanitized.downloadBandwidthLimitKBps)
+        TransferSkipRuleEngine.configureGlobal(enabled: sanitized.transferSkipRulesEnabled, rules: sanitized.transferSkipRules)
         DesignTokens.configureFonts(
             uiFontFamily: sanitized.uiFontFamily,
             terminalFontFamily: sanitized.terminalFontFamily

@@ -1193,12 +1193,20 @@ public enum PasteRoutingService {
         if !(await waitWhilePaused(taskItem: taskItem)) || taskItem.isCancelled || Task.isCancelled {
             return .failure(FileOpError(message: GotooL10n.text("paste.error.taskCancelled", defaultValue: "Task cancelled")))
         }
+        let activeSkipRules = TransferSkipRuleEngine.resolveActiveRules(for: config)
         switch config.kind {
         case .webdav:
             var directoriesToCreate: [String] = []
             var seenDirectories: Set<String> = []
             var uploadItems: [NetworkService.WebDAVUploadItem] = []
-            if case .success(let plan) = LocalDirectoryUploadPlanner.plan(localURL: localURL, remoteRootPath: remotePath) {
+            if case .success(let plan) = LocalDirectoryUploadPlanner.plan(
+                localURL: localURL,
+                remoteRootPath: remotePath,
+                skipRules: activeSkipRules
+            ) {
+                if plan.skippedCount > 0 {
+                    taskItem.incrementSkippedCount(by: plan.skippedCount)
+                }
                 for dir in plan.directories where seenDirectories.insert(dir).inserted {
                     directoriesToCreate.append(dir)
                 }
@@ -1240,7 +1248,14 @@ public enum PasteRoutingService {
                 onProgress: onProgress
             )
         case .ftp:
-            if case .success(let plan) = LocalDirectoryUploadPlanner.plan(localURL: localURL, remoteRootPath: remotePath) {
+            if case .success(let plan) = LocalDirectoryUploadPlanner.plan(
+                localURL: localURL,
+                remoteRootPath: remotePath,
+                skipRules: activeSkipRules
+            ) {
+                if plan.skippedCount > 0 {
+                    taskItem.incrementSkippedCount(by: plan.skippedCount)
+                }
                 if !plan.directories.isEmpty {
                     if !(await waitWhilePaused(taskItem: taskItem)) || taskItem.isCancelled || Task.isCancelled {
                         return .failure(FileOpError(message: GotooL10n.text("paste.error.taskCancelled", defaultValue: "Task cancelled")))
@@ -1322,6 +1337,47 @@ public enum PasteRoutingService {
             }
             return res
         case .sftp:
+            if !activeSkipRules.isEmpty {
+                let rootCandidate = TransferSkipCandidate(localURL: localURL, relativePath: localURL.lastPathComponent)
+                if TransferSkipRuleEngine.shouldSkip(rootCandidate, rules: activeSkipRules) {
+                    taskItem.incrementSkippedCount()
+                    onProgress(1.0, 0, 0)
+                    return .success(())
+                }
+                if FileService.isRealDirectory(localURL)
+                    && TransferSkipRuleEngine.directoryContainsSkippedItem(at: localURL, rules: activeSkipRules)
+                {
+                    let sftpItem = NetworkService.SFTPUploadItem(localURL: localURL, remotePath: remotePath)
+                    let procIDBox = LockedObjectIDBox()
+                    let res = await BlockingIOExecutor.run {
+                        NetworkService.uploadSFTPBatch(
+                            items: [sftpItem],
+                            config: config,
+                            password: password,
+                            tailscaleRoute: tailscaleRoute,
+                            taskItem: taskItem,
+                            skipRules: activeSkipRules,
+                            isCancelled: { taskItem.isCancelled },
+                            onProgress: onProgress,
+                            onProcessCreated: { proc in
+                                if let processRegistry {
+                                    let key = ObjectIdentifier(proc)
+                                    if let prev = procIDBox.replace(with: key) {
+                                        processRegistry.unregister(key: prev)
+                                    }
+                                    processRegistry.register(proc, key: key)
+                                } else {
+                                    taskItem.bindSubprocess(proc, pauseMode: .cancelAndResume)
+                                }
+                            }
+                        )
+                    }
+                    if let processRegistry, let key = procIDBox.value {
+                        processRegistry.unregister(key: key)
+                    }
+                    return res
+                }
+            }
             let procIDBox = LockedObjectIDBox()
             let res = await BlockingIOExecutor.run {
                 NetworkService.uploadSFTP(
@@ -1382,6 +1438,8 @@ public enum PasteRoutingService {
             sessionPool: sessionPool,
             maxConcurrency: maxConcurrency,
             taskItem: taskItem,
+            skipRules: TransferSkipRuleEngine.resolveActiveRules(for: config),
+            onItemSkipped: { taskItem.incrementSkippedCount() },
             isCancelled: { taskItem.isCancelled },
             onProgress: onProgress
         )

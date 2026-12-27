@@ -194,6 +194,7 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
     private var sshDefaultUsernameField: GotooCapsuleTextField?
     private var sshDefaultUsernameDebounce: DispatchWorkItem?
     private var newColorRuleExtField: GotooCapsuleTextField?
+    private var newSkipRulePatternField: GotooCapsuleTextField?
     private var newTemplatePatternField: GotooCapsuleTextField?
     private var newQuickLaunchNameField: GotooCapsuleTextField?
     private var newQuickLaunchTargetField: GotooCapsuleTextField?
@@ -2056,6 +2057,107 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
                     AppState.shared.updateSettings { $0.defaultConflictPolicy = c }
                 },
             ], to: doc, x: cardX, y: y, width: cardW, theme: theme)
+
+        y = addSectionHeading(
+            GotooL10n.text("prefs.section.general.skipRules", defaultValue: "Transfer Skip Rules"), to: doc, x: cardX, y: y, width: cardW,
+            theme: theme)
+        var skipRuleRows: [SettingRow] = [
+            .toggle(
+                title: GotooL10n.text("prefs.general.skipRules.enabledTitle", defaultValue: "Enable Transfer Skip Rules"),
+                subtitle: GotooL10n.text(
+                    "prefs.general.skipRules.enabledSub",
+                    defaultValue: "Skip matching files and folders during copy, move, remote upload/download, archive, and folder sync"
+                ),
+                isOn: settings.transferSkipRulesEnabled
+            ) { _ in
+                AppState.shared.updateSettings { $0.transferSkipRulesEnabled.toggle() }
+            }
+        ]
+        for rule in settings.transferSkipRules {
+            let descParts: [String] = [
+                rule.patterns.isEmpty
+                    ? nil
+                    : "\(rule.matchMode.localizedTitle) (\(rule.matchField.localizedTitle)): \(rule.patterns.joined(separator: ", "))",
+                rule.minSizeBytes.map { "≥ \(FileSizeFormatter.formatSystem($0))" },
+                rule.maxSizeBytes.map { "≤ \(FileSizeFormatter.formatSystem($0))" },
+                rule.minModifiedAgeHours.map {
+                    String(format: GotooL10n.text("prefs.general.skipRules.olderThanHours", defaultValue: "Older than %lldh"), Int64(Int($0)))
+                },
+                rule.maxModifiedAgeHours.map {
+                    String(format: GotooL10n.text("prefs.general.skipRules.newerThanHours", defaultValue: "Modified within %lldh"), Int64(Int($0)))
+                },
+            ].compactMap { $0 }
+            let ruleSub = descParts.isEmpty ? rule.target.localizedTitle : "\(rule.target.localizedTitle) · \(descParts.joined(separator: " · "))"
+            let ruleID = rule.id
+            let manageRowH = scaledManageRowHeight(title: rule.name, subtitle: ruleSub, width: cardW, hasSwatch: false)
+            skipRuleRows.append(
+                .customView(height: manageRowH) { [weak self] rowView, rowW, t in
+                    self?.populateSkipRuleManageRow(
+                        in: rowView,
+                        width: rowW,
+                        height: manageRowH,
+                        title: rule.name,
+                        subtitle: ruleSub,
+                        ruleID: ruleID,
+                        isOn: rule.isEnabled,
+                        onToggle: { on in
+                            AppState.shared.updateSettings { s in
+                                if let idx = s.transferSkipRules.firstIndex(where: { $0.id == ruleID }) {
+                                    s.transferSkipRules[idx].isEnabled = on
+                                }
+                            }
+                        },
+                        theme: t
+                    )
+                })
+        }
+
+        let skipAddField = GotooCapsuleTextField()
+        skipAddField.font = DesignTokens.fontMonoDigits(11.5)
+        skipAddField.placeholderString = GotooL10n.text(
+            "prefs.general.skipRules.placeholder",
+            defaultValue: "Quick-add glob patterns, e.g. *.log, build, dist"
+        )
+        skipAddField.setAccessibilityLabel(
+            GotooL10n.text("prefs.accessibility.newSkipRulePatterns", defaultValue: "New transfer skip rule patterns")
+        )
+        assignDeterministicIdentifier(to: skipAddField.textField, kind: "textField", key: "newSkipRulePatterns")
+        self.newSkipRulePatternField = skipAddField
+
+        let addSkipRuleBtn = GotooPillButton(title: GotooL10n.text("prefs.general.skipRules.addBtn", defaultValue: "Add Rule"), style: .accent)
+        addSkipRuleBtn.controlSize = .small
+        addSkipRuleBtn.target = self
+        addSkipRuleBtn.action = #selector(addSkipRuleClicked)
+        assignDeterministicIdentifier(to: addSkipRuleBtn, kind: "button", key: "addSkipRule")
+
+        let resetSkipRulesBtn = GotooPillButton(title: GotooL10n.text("prefs.common.resetDefault", defaultValue: "Reset Default"), style: .neutral)
+        resetSkipRulesBtn.controlSize = .small
+        resetSkipRulesBtn.target = self
+        resetSkipRulesBtn.action = #selector(resetSkipRulesClicked)
+        assignDeterministicIdentifier(to: resetSkipRulesBtn, kind: "button", key: "resetSkipRules")
+
+        let skipAddFieldH = max(DesignTokens.scaledDimension(28), ceil(skipAddField.intrinsicContentSize.height))
+        let skipAddBtnH = max(DesignTokens.scaledDimension(26), ceil(addSkipRuleBtn.intrinsicContentSize.height))
+        let skipAddRowH = max(DesignTokens.scaledDimension(44), max(skipAddFieldH, skipAddBtnH) + 16)
+        skipRuleRows.append(
+            .customView(height: skipAddRowH) { rowView, rowW, _ in
+                let resetW = max(72, ceil(resetSkipRulesBtn.intrinsicContentSize.width) + 8)
+                let addW = max(72, ceil(addSkipRuleBtn.intrinsicContentSize.width) + 8)
+                let btnY = max(4, floor((skipAddRowH - skipAddBtnH) / 2))
+                let fieldY = max(4, floor((skipAddRowH - skipAddFieldH) / 2))
+                resetSkipRulesBtn.frame = NSRect(x: rowW - 14 - resetW, y: btnY, width: resetW, height: skipAddBtnH)
+                addSkipRuleBtn.frame = NSRect(x: rowW - 14 - resetW - 8 - addW, y: btnY, width: addW, height: skipAddBtnH)
+                skipAddField.frame = NSRect(
+                    x: 14,
+                    y: fieldY,
+                    width: max(120, addSkipRuleBtn.frame.minX - 10 - 14),
+                    height: skipAddFieldH
+                )
+                rowView.addSubview(skipAddField)
+                rowView.addSubview(addSkipRuleBtn)
+                rowView.addSubview(resetSkipRulesBtn)
+            })
+        y = addSettingGroup(skipRuleRows, to: doc, x: cardX, y: y, width: cardW, theme: theme)
 
         y = addSectionHeading(
             GotooL10n.text("prefs.section.general.installer", defaultValue: "Auto-Install Packages (DMG / ZIP / App)"), to: doc, x: cardX, y: y, width: cardW,
@@ -5882,6 +5984,50 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
         addRowLabelsFlipped(title: title, subtitle: subtitle, in: rowView, x: textX, rowH: height, textW: textW, wrapSubtitle: true, theme: theme)
     }
 
+    private func populateSkipRuleManageRow(
+        in rowView: NSView,
+        width: CGFloat,
+        height: CGFloat,
+        title: String,
+        subtitle: String,
+        ruleID: UUID,
+        isOn: Bool,
+        onToggle: @escaping (Bool) -> Void,
+        theme: ResolvedTheme
+    ) {
+        let btnSize = max(24, DesignTokens.scaledDimension(24))
+        let swH: CGFloat = 20
+
+        let delBtn = GotooPillButton(
+            title: "", symbol: "trash", style: .ghost, compactIconOnly: true,
+            tooltip: GotooL10n.text("prefs.common.remove", defaultValue: "Remove"))
+        delBtn.controlSize = .small
+        delBtn.frame = NSRect(x: width - 14 - btnSize, y: max(2, floor((height - btnSize) / 2)), width: btnSize, height: btnSize)
+        delBtn.identifier = NSUserInterfaceItemIdentifier("skiprule:\(ruleID.uuidString)")
+        delBtn.target = self
+        delBtn.action = #selector(deleteManageItemClicked(_:))
+        rowView.addSubview(delBtn)
+
+        let editBtn = GotooPillButton(
+            title: "", symbol: "pencil", style: .ghost, compactIconOnly: true,
+            tooltip: GotooL10n.text("prefs.general.skipRules.editTooltip", defaultValue: "Edit skip rule"))
+        editBtn.controlSize = .small
+        editBtn.frame = NSRect(x: delBtn.frame.minX - 6 - btnSize, y: max(2, floor((height - btnSize) / 2)), width: btnSize, height: btnSize)
+        editBtn.identifier = NSUserInterfaceItemIdentifier("skipruleedit:\(ruleID.uuidString)")
+        editBtn.target = self
+        editBtn.action = #selector(editSkipRuleClicked(_:))
+        rowView.addSubview(editBtn)
+
+        let sw = GotooToggleSwitch(isOn: isOn, onToggle: onToggle)
+        sw.setAccessibilityLabel(title)
+        sw.identifier = NSUserInterfaceItemIdentifier("skiprule:\(ruleID.uuidString).toggle")
+        sw.frame = NSRect(x: editBtn.frame.minX - 10 - 36, y: max(2, floor((height - swH) / 2)), width: 36, height: swH)
+        rowView.addSubview(sw)
+
+        let textW = max(100, sw.frame.minX - 14 - 10)
+        addRowLabelsFlipped(title: title, subtitle: subtitle, in: rowView, x: 14, rowH: height, textW: textW, wrapSubtitle: true, theme: theme)
+    }
+
     private func layoutFlippedRow(
         in container: NSView,
         y: CGFloat,
@@ -7445,6 +7591,189 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
         showPage(.themes)
     }
 
+    @objc private func addSkipRuleClicked() {
+        let raw = newSkipRulePatternField?.stringValue.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        let patterns = raw.split(separator: ",")
+            .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
+            .filter { !$0.isEmpty }
+        guard !patterns.isEmpty else { return }
+        let rule = TransferSkipRule(
+            name: String(
+                format: GotooL10n.text("prefs.general.skipRules.customRuleName", defaultValue: "Custom: %@"),
+                patterns.joined(separator: ", ")
+            ),
+            isEnabled: true,
+            target: .any,
+            matchField: .name,
+            matchMode: .glob,
+            patterns: patterns
+        )
+        AppState.shared.updateSettings {
+            $0.transferSkipRulesEnabled = true
+            $0.transferSkipRules.append(rule)
+        }
+        showPage(.general, preserveScroll: true)
+    }
+
+    @objc private func resetSkipRulesClicked() {
+        AppState.shared.updateSettings {
+            $0.transferSkipRules = TransferSkipRuleEngine.defaultPresetRules
+        }
+        showPage(.general, preserveScroll: true)
+    }
+
+    @objc private func editSkipRuleClicked(_ sender: NSButton) {
+        guard let raw = sender.identifier?.rawValue,
+            raw.hasPrefix("skipruleedit:"),
+            let ruleID = UUID(uuidString: String(raw.dropFirst("skipruleedit:".count))),
+            let existing = AppState.shared.settings.transferSkipRules.first(where: { $0.id == ruleID })
+        else { return }
+
+        let alert = NSAlert()
+        alert.messageText = GotooL10n.text("prefs.general.skipRules.editTitle", defaultValue: "Edit Transfer Skip Rule")
+        alert.informativeText = GotooL10n.text(
+            "prefs.general.skipRules.editSub",
+            defaultValue: "Separate multiple patterns with commas. Leave size or age fields blank to disable thresholds."
+        )
+        alert.addButton(withTitle: GotooL10n.text("prefs.common.save", defaultValue: "Save"))
+        alert.addButton(withTitle: GotooL10n.text("prefs.common.cancel", defaultValue: "Cancel"))
+
+        let container = NSView(frame: NSRect(x: 0, y: 0, width: 380, height: 224))
+
+        func addLabeledField(_ labelText: String, y: CGFloat, value: String, placeholder: String) -> NSTextField {
+            let lbl = NSTextField(labelWithString: labelText)
+            lbl.font = DesignTokens.fontSmall(11.5)
+            lbl.alignment = .right
+            lbl.frame = NSRect(x: 0, y: y + 2, width: 112, height: 18)
+            container.addSubview(lbl)
+
+            let field = NSTextField(string: value)
+            field.font = DesignTokens.fontSmall(11.5)
+            field.placeholderString = placeholder
+            field.frame = NSRect(x: 120, y: y, width: 256, height: 22)
+            container.addSubview(field)
+            return field
+        }
+
+        func addLabeledPopUp(_ labelText: String, y: CGFloat, titles: [String], selectedIndex: Int) -> NSPopUpButton {
+            let lbl = NSTextField(labelWithString: labelText)
+            lbl.font = DesignTokens.fontSmall(11.5)
+            lbl.alignment = .right
+            lbl.frame = NSRect(x: 0, y: y + 2, width: 112, height: 18)
+            container.addSubview(lbl)
+
+            let pop = NSPopUpButton(frame: NSRect(x: 120, y: y - 1, width: 256, height: 24), pullsDown: false)
+            pop.addItems(withTitles: titles)
+            pop.selectItem(at: max(0, min(selectedIndex, titles.count - 1)))
+            container.addSubview(pop)
+            return pop
+        }
+
+        let nameField = addLabeledField(
+            GotooL10n.text("prefs.general.skipRules.fieldName", defaultValue: "Rule Name"),
+            y: 196,
+            value: existing.name,
+            placeholder: GotooL10n.text("prefs.general.skipRules.fieldNamePlaceholder", defaultValue: "e.g. Build Artifacts")
+        )
+        let patternsField = addLabeledField(
+            GotooL10n.text("prefs.general.skipRules.fieldPatterns", defaultValue: "Patterns"),
+            y: 166,
+            value: existing.patterns.joined(separator: ", "),
+            placeholder: "*.tmp, node_modules"
+        )
+        let targetPop = addLabeledPopUp(
+            GotooL10n.text("prefs.general.skipRules.fieldTarget", defaultValue: "Target"),
+            y: 136,
+            titles: TransferSkipRuleTarget.allCases.map(\.localizedTitle),
+            selectedIndex: TransferSkipRuleTarget.allCases.firstIndex(of: existing.target) ?? 0
+        )
+        let fieldPop = addLabeledPopUp(
+            GotooL10n.text("prefs.general.skipRules.fieldMatchField", defaultValue: "Match On"),
+            y: 106,
+            titles: TransferSkipMatchField.allCases.map(\.localizedTitle),
+            selectedIndex: TransferSkipMatchField.allCases.firstIndex(of: existing.matchField) ?? 0
+        )
+        let modePop = addLabeledPopUp(
+            GotooL10n.text("prefs.general.skipRules.fieldMatchMode", defaultValue: "Match Mode"),
+            y: 76,
+            titles: TransferSkipMatchMode.allCases.map(\.localizedTitle),
+            selectedIndex: TransferSkipMatchMode.allCases.firstIndex(of: existing.matchMode) ?? 0
+        )
+
+        let minMBStr = existing.minSizeBytes.map { String(format: "%.2f", Double($0) / 1_048_576.0) } ?? ""
+        let maxMBStr = existing.maxSizeBytes.map { String(format: "%.2f", Double($0) / 1_048_576.0) } ?? ""
+        let minSizeField = addLabeledField(
+            GotooL10n.text("prefs.general.skipRules.fieldMinSize", defaultValue: "Min Size (MB)"),
+            y: 44,
+            value: minMBStr,
+            placeholder: ""
+        )
+        let maxSizeField = addLabeledField(
+            GotooL10n.text("prefs.general.skipRules.fieldMaxSize", defaultValue: "Max Size (MB)"),
+            y: 14,
+            value: maxMBStr,
+            placeholder: ""
+        )
+        _ = maxSizeField
+
+        alert.accessoryView = container
+
+        let applyEdit: () -> Void = { [weak self] in
+            let updatedName = nameField.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
+            let updatedPatterns = patternsField.stringValue
+                .split(separator: ",")
+                .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
+                .filter { !$0.isEmpty }
+            let target = TransferSkipRuleTarget.allCases[safe: targetPop.indexOfSelectedItem] ?? existing.target
+            let matchField = TransferSkipMatchField.allCases[safe: fieldPop.indexOfSelectedItem] ?? existing.matchField
+            let matchMode = TransferSkipMatchMode.allCases[safe: modePop.indexOfSelectedItem] ?? existing.matchMode
+
+            if matchMode == .regex, let bad = updatedPatterns.first(where: { !TransferSkipRuleEngine.isValidRegex($0) }) {
+                let errAlert = NSAlert()
+                errAlert.alertStyle = .warning
+                errAlert.messageText = GotooL10n.text("prefs.general.skipRules.invalidRegexTitle", defaultValue: "Invalid Regular Expression")
+                errAlert.informativeText = String(
+                    format: GotooL10n.text("prefs.general.skipRules.invalidRegexSub", defaultValue: "Pattern \"%@\" is not a valid regular expression."),
+                    bad
+                )
+                errAlert.runModal()
+                return
+            }
+
+            let minBytes: Int64? = Double(minSizeField.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)).flatMap {
+                $0 >= 0 ? Int64($0 * 1_048_576.0) : nil
+            }
+            let maxBytes: Int64? = Double(maxSizeField.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)).flatMap {
+                $0 >= 0 ? Int64($0 * 1_048_576.0) : nil
+            }
+
+            AppState.shared.updateSettings { s in
+                if let idx = s.transferSkipRules.firstIndex(where: { $0.id == ruleID }) {
+                    s.transferSkipRules[idx].name = updatedName.isEmpty ? existing.name : updatedName
+                    s.transferSkipRules[idx].patterns = updatedPatterns
+                    s.transferSkipRules[idx].target = target
+                    s.transferSkipRules[idx].matchField = matchField
+                    s.transferSkipRules[idx].matchMode = matchMode
+                    s.transferSkipRules[idx].minSizeBytes = minBytes
+                    s.transferSkipRules[idx].maxSizeBytes = maxBytes
+                }
+            }
+            self?.showPage(.general, preserveScroll: true)
+        }
+
+        if let hostWindow = window {
+            alert.beginSheetModal(for: hostWindow) { response in
+                if response == .alertFirstButtonReturn {
+                    Task { @MainActor in
+                        applyEdit()
+                    }
+                }
+            }
+        } else if alert.runModal() == .alertFirstButtonReturn {
+            applyEdit()
+        }
+    }
+
     @objc private func addTemplateClicked() {
         let pat = newTemplatePatternField?.stringValue.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
         guard !pat.isEmpty else { return }
@@ -7480,6 +7809,9 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
             AppState.shared.updateSettings { $0.fileColorRules.removeAll { $0.id == id } }
             AppState.shared.applyDensity(AppState.shared.settings.density)
             showPage(.themes, preserveScroll: true)
+        } else if raw.hasPrefix("skiprule:"), let id = UUID(uuidString: String(raw.dropFirst("skiprule:".count))) {
+            AppState.shared.updateSettings { $0.transferSkipRules.removeAll { $0.id == id } }
+            showPage(.general, preserveScroll: true)
         } else if raw.hasPrefix("tpl:"), let id = UUID(uuidString: String(raw.dropFirst("tpl:".count))) {
             AppState.shared.updateSettings { $0.newFileTemplates.removeAll { $0.id == id } }
             showPage(.locations, preserveScroll: true)

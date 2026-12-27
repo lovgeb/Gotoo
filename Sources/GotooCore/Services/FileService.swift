@@ -2359,6 +2359,9 @@ public enum FileService {
         to destination: URL,
         isCancelled: @Sendable () -> Bool,
         waitIfPaused: (@Sendable () -> Bool)? = nil,
+        skipRules: [TransferSkipRule] = [],
+        relativePathPrefix: String = "",
+        onItemSkipped: (@Sendable () -> Void)? = nil,
         onBytesCopied: @Sendable (Int64) -> Void
     ) -> OpResult {
         let fm = FileManager.default
@@ -2400,10 +2403,14 @@ public enum FileService {
             let resolvedSource = source.resolvingSymlinksInPath().standardizedFileURL
             let basePath = resolvedSource.path
             let basePrefix = basePath.hasSuffix("/") ? basePath : basePath + "/"
+            let enumKeys: [URLResourceKey] =
+                skipRules.isEmpty
+                ? [.isDirectoryKey, .isSymbolicLinkKey]
+                : [.isDirectoryKey, .isSymbolicLinkKey, .fileSizeKey, .contentModificationDateKey]
             guard
                 let enumerator = fm.enumerator(
                     at: resolvedSource,
-                    includingPropertiesForKeys: [.isDirectoryKey, .isSymbolicLinkKey],
+                    includingPropertiesForKeys: enumKeys,
                     options: []
                 )
             else {
@@ -2422,8 +2429,26 @@ public enum FileService {
                 guard itemPath.hasPrefix(basePrefix) else { continue }
                 let rel = String(itemPath.dropFirst(basePrefix.count)).trimmingCharacters(in: CharacterSet(charactersIn: "/"))
                 guard !rel.isEmpty else { continue }
+                let rv = try? item.resourceValues(forKeys: Set(enumKeys))
+                if !skipRules.isEmpty {
+                    let isDir = rv?.isDirectory == true
+                    let fullRel = relativePathPrefix.isEmpty ? rel : "\(relativePathPrefix)/\(rel)"
+                    let candidate = TransferSkipCandidate(
+                        name: item.lastPathComponent,
+                        relativePath: fullRel,
+                        isDirectory: isDir,
+                        fileSize: isDir ? nil : rv?.fileSize.map { Int64(max(0, $0)) },
+                        modificationDate: rv?.contentModificationDate
+                    )
+                    if TransferSkipRuleEngine.shouldSkip(candidate, rules: skipRules) {
+                        if isDir {
+                            enumerator.skipDescendants()
+                        }
+                        onItemSkipped?()
+                        continue
+                    }
+                }
                 let target = destination.appendingPathComponent(rel)
-                let rv = try? item.resourceValues(forKeys: [.isDirectoryKey, .isSymbolicLinkKey])
                 if rv?.isSymbolicLink == true {
                     if itemExistsAtPath(target.path, fm: fm) {
                         try performAtomicOverwrite(at: target, fm: fm) { tempURL in
@@ -2467,6 +2492,9 @@ public enum FileService {
         fileConflictPolicy: ConflictPolicy = .keepBoth,
         isCancelled: @Sendable () -> Bool,
         waitIfPaused: (@Sendable () -> Bool)? = nil,
+        skipRules: [TransferSkipRule] = [],
+        relativePathPrefix: String = "",
+        onItemSkipped: (@Sendable () -> Void)? = nil,
         onBytesCopied: @Sendable (Int64) -> Void
     ) -> OpResult {
         let fm = FileManager.default
@@ -2476,11 +2504,15 @@ public enum FileService {
             )
         }
         let effectiveFilePolicy: ConflictPolicy = (fileConflictPolicy == .merge) ? .keepBoth : fileConflictPolicy
+        let childKeys: [URLResourceKey] =
+            skipRules.isEmpty
+            ? [.isDirectoryKey, .isSymbolicLinkKey]
+            : [.isDirectoryKey, .isSymbolicLinkKey, .fileSizeKey, .contentModificationDateKey]
         do {
             try fm.createDirectory(at: destination, withIntermediateDirectories: true)
             let children = try fm.contentsOfDirectory(
                 at: source,
-                includingPropertiesForKeys: [.isDirectoryKey, .isSymbolicLinkKey],
+                includingPropertiesForKeys: childKeys,
                 options: []
             )
             for child in children {
@@ -2491,8 +2523,23 @@ public enum FileService {
                     return .failure(FileOpError(message: GotooL10n.text("fileOp.error.taskCancelled", defaultValue: "Task cancelled")))
                 }
                 let name = child.lastPathComponent
+                let childRel = relativePathPrefix.isEmpty ? name : "\(relativePathPrefix)/\(name)"
                 let candidate = destination.appendingPathComponent(name)
                 let childIsDir = isRealDirectory(child)
+                if !skipRules.isEmpty {
+                    let rv = try? child.resourceValues(forKeys: Set(childKeys))
+                    let skipCandidate = TransferSkipCandidate(
+                        name: name,
+                        relativePath: childRel,
+                        isDirectory: childIsDir,
+                        fileSize: childIsDir ? nil : rv?.fileSize.map { Int64(max(0, $0)) },
+                        modificationDate: rv?.contentModificationDate
+                    )
+                    if TransferSkipRuleEngine.shouldSkip(skipCandidate, rules: skipRules) {
+                        onItemSkipped?()
+                        continue
+                    }
+                }
                 let exists = itemExistsAtPath(candidate.path, fm: fm)
 
                 if childIsDir {
@@ -2503,6 +2550,9 @@ public enum FileService {
                             fileConflictPolicy: effectiveFilePolicy,
                             isCancelled: isCancelled,
                             waitIfPaused: waitIfPaused,
+                            skipRules: skipRules,
+                            relativePathPrefix: childRel,
+                            onItemSkipped: onItemSkipped,
                             onBytesCopied: onBytesCopied
                         )
                         if case .failure(let err) = sub { return .failure(err) }
@@ -2512,6 +2562,9 @@ public enum FileService {
                             to: candidate,
                             isCancelled: isCancelled,
                             waitIfPaused: waitIfPaused,
+                            skipRules: skipRules,
+                            relativePathPrefix: childRel,
+                            onItemSkipped: onItemSkipped,
                             onBytesCopied: onBytesCopied
                         )
                         if case .failure(let err) = sub { return .failure(err) }
@@ -2526,6 +2579,9 @@ public enum FileService {
                                 to: candidate,
                                 isCancelled: isCancelled,
                                 waitIfPaused: waitIfPaused,
+                                skipRules: skipRules,
+                                relativePathPrefix: childRel,
+                                onItemSkipped: onItemSkipped,
                                 onBytesCopied: onBytesCopied
                             )
                             if case .failure(let err) = sub { return .failure(err) }
@@ -2536,6 +2592,9 @@ public enum FileService {
                                 to: uniqueDir,
                                 isCancelled: isCancelled,
                                 waitIfPaused: waitIfPaused,
+                                skipRules: skipRules,
+                                relativePathPrefix: childRel,
+                                onItemSkipped: onItemSkipped,
                                 onBytesCopied: onBytesCopied
                             )
                             if case .failure(let err) = sub { return .failure(err) }
@@ -2576,6 +2635,57 @@ public enum FileService {
         } catch {
             return .failure(UserFacingErrorMapper.fileOpError(from: error))
         }
+    }
+
+    /// Post-order cleanup for `.move` operations when skip rules kept one or more items in the source tree.
+    /// Deletes only non-skipped files and removes directories only when empty, guaranteeing skipped items are never lost.
+    @discardableResult
+    public static func removeNonSkippedItems(
+        in directory: URL,
+        skipRules: [TransferSkipRule],
+        relativePathPrefix: String = ""
+    ) throws -> Bool {
+        let fm = FileManager.default
+        let children = try fm.contentsOfDirectory(
+            at: directory,
+            includingPropertiesForKeys: [.isDirectoryKey, .isSymbolicLinkKey, .fileSizeKey, .contentModificationDateKey],
+            options: []
+        )
+        var keptAny = false
+        for child in children {
+            let name = child.lastPathComponent
+            let childRel = relativePathPrefix.isEmpty ? name : "\(relativePathPrefix)/\(name)"
+            let childIsDir = isRealDirectory(child)
+            let rv = try? child.resourceValues(forKeys: [.fileSizeKey, .contentModificationDateKey])
+            let candidate = TransferSkipCandidate(
+                name: name,
+                relativePath: childRel,
+                isDirectory: childIsDir,
+                fileSize: childIsDir ? nil : rv?.fileSize.map { Int64(max(0, $0)) },
+                modificationDate: rv?.contentModificationDate
+            )
+            if TransferSkipRuleEngine.shouldSkip(candidate, rules: skipRules) {
+                keptAny = true
+                continue
+            }
+            if childIsDir {
+                let removedSubdir = try removeNonSkippedItems(
+                    in: child,
+                    skipRules: skipRules,
+                    relativePathPrefix: childRel
+                )
+                if !removedSubdir {
+                    keptAny = true
+                }
+            } else {
+                try fm.removeItem(at: child)
+            }
+        }
+        if !keptAny {
+            try fm.removeItem(at: directory)
+            return true
+        }
+        return false
     }
 
     // MARK: - Finder 备注 (xattr) 与 POSIX 权限
@@ -3695,10 +3805,11 @@ public enum FileService {
         _ items: [FileEntry],
         to archiveURL: URL,
         format: ArchiveFormat = .zip,
-        excludePatterns: [String] = [".DS_Store", "__MACOSX", "*/.DS_Store"],
+        excludePatterns: [String]? = nil,
         password: String? = nil,
         processHandler: (@Sendable (Process) -> Void)? = nil
     ) -> OpResult {
+        let effectiveExcludePatterns = excludePatterns ?? TransferSkipRuleEngine.activeArchiveExcludePatterns()
         guard !items.isEmpty else {
             return .failure(FileOpError(message: GotooL10n.text("fileOp.error.noItemsToCompress", defaultValue: "No items selected to compress")))
         }
@@ -3825,8 +3936,8 @@ public enum FileService {
             if nonEmptyZipPassword != nil {
                 zipArgs.append("-e")
             }
-            if !excludePatterns.isEmpty {
-                for pat in excludePatterns {
+            if !effectiveExcludePatterns.isEmpty {
+                for pat in effectiveExcludePatterns {
                     guard !pat.isEmpty, !pat.contains("\0"), !pat.hasPrefix("-"), !pat.hasPrefix("@") else {
                         return .failure(
                             FileOpError(
@@ -3839,7 +3950,7 @@ public enum FileService {
                     }
                 }
                 zipArgs.append("-x")
-                zipArgs.append(contentsOf: excludePatterns)
+                zipArgs.append(contentsOf: effectiveExcludePatterns)
                 zipArgs.append("@")
             }
             zipArgs.append(archivePath)
@@ -3850,7 +3961,7 @@ public enum FileService {
         case .tarGz, .tarBz2, .tarXz:
             executablePath = "/usr/bin/tar"
             var tarArgs: [String] = []
-            for pat in excludePatterns {
+            for pat in effectiveExcludePatterns {
                 guard !pat.isEmpty, !pat.contains("\0") else {
                     return .failure(
                         FileOpError(

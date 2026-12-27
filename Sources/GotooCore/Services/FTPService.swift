@@ -1064,6 +1064,8 @@ public enum FTPService {
         password: String? = nil,
         tailscaleRoute: TailscaleDialRoute? = nil,
         inactivityTimeout: TimeInterval = 60,
+        skipRules: [TransferSkipRule]? = nil,
+        onItemSkipped: (@Sendable () -> Void)? = nil,
         isCancelled: @Sendable () -> Bool = { false },
         isPaused: @Sendable () -> Bool = { false },
         waitIfPaused: @Sendable () -> Bool = { true },
@@ -1104,6 +1106,8 @@ public enum FTPService {
                         maxConcurrency: defaultMaxConcurrency,
                         listBatchSize: defaultListBatchSize,
                         transferBatchSize: defaultTransferBatchSize,
+                        skipRules: skipRules,
+                        onItemSkipped: onItemSkipped,
                         isCancelled: escapableIsCancelled,
                         isPaused: escapableIsPaused,
                         waitIfPaused: {
@@ -1153,6 +1157,8 @@ public enum FTPService {
         config: ServerConnectionConfig,
         remotePath: String,
         to destinationDir: URL,
+        skipRules: [TransferSkipRule]? = nil,
+        onItemSkipped: (@Sendable () -> Void)? = nil,
         isCancelled: @Sendable () -> Bool = { false },
         listDirectory: (String) -> Result<[FileEntry], FileOpError>,
         downloadFile: (String, URL) -> OpResult
@@ -1169,6 +1175,8 @@ public enum FTPService {
                         maxConcurrency: 1,
                         listBatchSize: 1,
                         transferBatchSize: 1,
+                        skipRules: skipRules,
+                        onItemSkipped: onItemSkipped,
                         isCancelled: escapableIsCancelled,
                         isPaused: { false },
                         waitIfPaused: { true },
@@ -1207,6 +1215,8 @@ public enum FTPService {
         maxConcurrency: Int = defaultMaxConcurrency,
         listBatchSize: Int = defaultListBatchSize,
         transferBatchSize: Int = defaultTransferBatchSize,
+        skipRules: [TransferSkipRule]? = nil,
+        onItemSkipped: (@Sendable () -> Void)? = nil,
         isCancelled: @escaping @Sendable () -> Bool = { false },
         isPaused: @escaping @Sendable () -> Bool = { false },
         waitIfPaused: @escaping @Sendable () -> Bool = { true },
@@ -1215,6 +1225,7 @@ public enum FTPService {
         downloadChunk: @escaping @Sendable ([(index: Int, item: FTPDownloadItem)], Bool, BatchTransferProgressAggregator) -> BatchDownloadChunkOutcome
     ) -> OpResult {
         let cancelMsg = GotooL10n.text("ftp.error.directoryDownloadCancelled", defaultValue: "FTP folder download cancelled")
+        let effectiveSkipRules = skipRules ?? TransferSkipRuleEngine.resolveActiveRules(for: config)
         let normalizedRoot: String
         switch validateFTPRemotePath(remotePath) {
         case .success(let valid):
@@ -1298,6 +1309,13 @@ public enum FTPService {
                     }
 
                     let nextSegments = current.relativeSegments + [item.name]
+                    if !effectiveSkipRules.isEmpty {
+                        let candidate = TransferSkipCandidate(entry: item, relativePath: nextSegments.joined(separator: "/"))
+                        if TransferSkipRuleEngine.shouldSkip(candidate, rules: effectiveSkipRules) {
+                            onItemSkipped?()
+                            continue
+                        }
+                    }
                     guard
                         let localTarget = CloudDriveService.sanitizedRelativeURL(
                             under: destinationDir,
@@ -1950,6 +1968,7 @@ public enum FTPService {
         chunkSize: Int = defaultTransferBatchSize,
         inactivityTimeout: TimeInterval = 60,
         taskItem: TaskQueue.TaskItem? = nil,
+        skipRules: [TransferSkipRule]? = nil,
         onProgress: (@Sendable (Double, Int64, Int64) -> Void)? = nil
     ) async -> FTPBatchUploadResult {
         guard !items.isEmpty else {
@@ -1958,6 +1977,33 @@ public enum FTPService {
         if Task.isCancelled || taskItem?.isCancelled == true {
             return FTPBatchUploadResult(completedCount: 0, failures: [], wasCancelled: true)
         }
+
+        let effectiveSkipRules = skipRules ?? TransferSkipRuleEngine.resolveActiveRules(for: config)
+        let filteredItems: [FTPUploadItem]
+        if effectiveSkipRules.isEmpty {
+            filteredItems = items
+        } else {
+            var kept: [FTPUploadItem] = []
+            kept.reserveCapacity(items.count)
+            var skipped = 0
+            for item in items {
+                let candidate = TransferSkipCandidate(localURL: item.localURL, relativePath: item.remotePath)
+                if TransferSkipRuleEngine.shouldSkip(candidate, rules: effectiveSkipRules) {
+                    skipped += 1
+                    continue
+                }
+                kept.append(item)
+            }
+            if skipped > 0 {
+                taskItem?.incrementSkippedCount(by: skipped)
+            }
+            filteredItems = kept
+        }
+        guard !filteredItems.isEmpty else {
+            onProgress?(1.0, 0, 0)
+            return FTPBatchUploadResult(completedCount: 0, failures: [], wasCancelled: false)
+        }
+        let items = filteredItems
 
         let authFile = writeAuthConfigFile(username: config.username, password: password)
         defer {
