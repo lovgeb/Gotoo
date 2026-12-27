@@ -1258,4 +1258,360 @@ struct SyncedBrowsingAndFolderSyncTests {
         #expect(result.errors == ["WorkDrive: \(expectedMapped)"])
         #expect(result.errors.first != "WorkDrive: \(rawError.localizedDescription)")
     }
+
+    // MARK: - 7. FolderSyncWindow Accessibility (Labels, Toggle State, 24pt Targets, Focus Order, 200% Scaling)
+
+    @MainActor
+    @Test("FolderSyncWindowController associates VoiceOver labels on header switches, row checkboxes, compare buttons, and error drawer toggle state")
+    func folderSyncAccessibilityLabelsAndErrorDrawerToggleState() throws {
+        _ = NSApplication.shared
+        let now = Date()
+        let left = SnapshotCountingEndpoint(
+            name: "Left",
+            path: "local://left",
+            deletionBehavior: .localTrash,
+            requiresSnapshotForReadOrDelete: false
+        )
+        let right = SnapshotCountingEndpoint(
+            name: "Right",
+            path: "local://right",
+            deletionBehavior: .localTrash,
+            requiresSnapshotForReadOrDelete: false
+        )
+
+        let controller = FolderSyncWindowController(leftEndpoint: left, rightEndpoint: right)
+        defer {
+            controller.cancelActiveOperation()
+            controller.window?.close()
+        }
+        controller.cancelActiveOperation()
+
+        // 1. Header switches are linked to their visible labels
+        #expect((controller.hiddenSwitchForTesting.accessibilityTitleUIElement() as? NSObject) === controller.hiddenLabelForTesting)
+        #expect(controller.hiddenSwitchForTesting.accessibilityLabel() == controller.hiddenLabelForTesting.stringValue)
+        #expect((controller.deleteSwitchForTesting.accessibilityTitleUIElement() as? NSObject) === controller.deleteLabelForTesting)
+        #expect(controller.deleteSwitchForTesting.accessibilityLabel() == controller.deleteLabelForTesting.stringValue)
+        #expect((controller.compareContentSwitchForTesting.accessibilityTitleUIElement() as? NSObject) === controller.compareContentLabelForTesting)
+        #expect(controller.compareContentSwitchForTesting.accessibilityLabel() == controller.compareContentLabelForTesting.stringValue)
+
+        // 2. Row checkbox links to pathLabel and compare button includes item.relativePath
+        let bothSidesItem = FolderSyncItem(
+            id: "docs/spec.md",
+            relativePath: "docs/spec.md",
+            status: .sizeDiff,
+            action: .copyToRight,
+            isIncluded: true,
+            leftSize: 120,
+            rightSize: 96,
+            leftModified: now,
+            rightModified: now
+        )
+        let singleSideItem = FolderSyncItem(
+            id: "only-left.txt",
+            relativePath: "only-left.txt",
+            status: .onlyLeft,
+            action: .copyToRight,
+            isIncluded: true,
+            leftSize: 42,
+            rightSize: nil,
+            leftModified: now,
+            rightModified: nil
+        )
+        controller.setItemsForTesting([bothSidesItem, singleSideItem])
+
+        let bothRow = try #require(controller.inspectRowForTesting(at: 0))
+        #expect((bothRow.toggle.accessibilityTitleUIElement() as? NSObject) === bothRow.pathLabel)
+        #expect(bothRow.toggle.accessibilityLabel() == "docs/spec.md")
+        let compareLabel = bothRow.compareButton.accessibilityLabel() ?? ""
+        #expect(compareLabel.contains("docs/spec.md"))
+        #expect(!bothRow.compareButton.isHidden)
+
+        let singleRow = try #require(controller.inspectRowForTesting(at: 1))
+        #expect((singleRow.toggle.accessibilityTitleUIElement() as? NSObject) === singleRow.pathLabel)
+        #expect(singleRow.toggle.accessibilityLabel() == "only-left.txt")
+        #expect(singleRow.compareButton.isHidden)
+
+        // 3. Error drawer toggle exposes toggle subrole and expanded state
+        let drawerBtn = controller.errorDrawerToggleButtonForTesting
+        #expect(drawerBtn.isToggleable)
+        #expect(drawerBtn.accessibilitySubrole() == .toggle)
+        #expect(drawerBtn.isToggledOn == false)
+        #expect((drawerBtn.accessibilityValue() as? Int) == 0)
+
+        controller.applyExecutionResultForTesting(
+            FolderSyncExecutionResult(
+                succeeded: 0,
+                failed: 1,
+                cancelled: false,
+                errors: ["docs/spec.md: permission denied"],
+                transactionID: nil,
+                failedPaths: ["docs/spec.md"]
+            ),
+            executedItems: [bothSidesItem]
+        )
+        #expect(controller.isErrorDrawerExpanded)
+        #expect(drawerBtn.isToggledOn)
+        #expect((drawerBtn.accessibilityValue() as? Int) == 1)
+
+        controller.toggleErrorDrawerForTesting()
+        #expect(!controller.isErrorDrawerExpanded)
+        #expect(!drawerBtn.isToggledOn)
+        #expect((drawerBtn.accessibilityValue() as? Int) == 0)
+
+        controller.toggleErrorDrawerForTesting()
+        #expect(controller.isErrorDrawerExpanded)
+        #expect(drawerBtn.isToggledOn)
+        #expect((drawerBtn.accessibilityValue() as? Int) == 1)
+    }
+
+    @MainActor
+    @Test("FolderSyncRowCell enforces minimum 24pt pointer targets without overlapping path or metadata labels")
+    func folderSyncRowCellMinimumPointerTargetsAndNoOverlap() throws {
+        _ = NSApplication.shared
+        let prevScale = AppState.shared.settings.textScale
+        defer { AppState.shared.applyTextScale(prevScale) }
+        AppState.shared.applyTextScale(1.0)
+
+        let now = Date()
+        let left = SnapshotCountingEndpoint(
+            name: "Left",
+            path: "local://left",
+            deletionBehavior: .localTrash,
+            requiresSnapshotForReadOrDelete: false
+        )
+        let right = SnapshotCountingEndpoint(
+            name: "Right",
+            path: "local://right",
+            deletionBehavior: .localTrash,
+            requiresSnapshotForReadOrDelete: false
+        )
+        let controller = FolderSyncWindowController(leftEndpoint: left, rightEndpoint: right)
+        defer {
+            controller.cancelActiveOperation()
+            controller.window?.close()
+        }
+        controller.cancelActiveOperation()
+
+        let bothSidesItem = FolderSyncItem(
+            id: "src/FolderSyncWindow.swift",
+            relativePath: "src/FolderSyncWindow.swift",
+            status: .contentDiff,
+            action: .copyToRight,
+            isIncluded: true,
+            leftSize: 2048,
+            rightSize: 2048,
+            leftModified: now,
+            rightModified: now
+        )
+        let singleSideItem = FolderSyncItem(
+            id: "README.md",
+            relativePath: "README.md",
+            status: .onlyLeft,
+            action: .copyToRight,
+            isIncluded: true,
+            leftSize: 512,
+            rightSize: nil,
+            leftModified: now,
+            rightModified: nil
+        )
+        controller.setItemsForTesting([bothSidesItem, singleSideItem])
+
+        let row = try #require(controller.inspectRowForTesting(at: 0, width: 820))
+        #expect(row.toggle.frame.width >= DesignTokens.minPointerTarget)
+        #expect(row.toggle.frame.height >= DesignTokens.minPointerTarget)
+        #expect(row.toggle.frame.minX == 12)
+        #expect(row.pathLabel.frame.minX >= row.toggle.frame.maxX + 8)
+        #expect(row.metaLabel.frame.minX >= row.toggle.frame.maxX + 8)
+        #expect(!row.toggle.frame.intersects(row.pathLabel.frame))
+        #expect(!row.toggle.frame.intersects(row.metaLabel.frame))
+        #expect(row.compareButton.frame.width >= DesignTokens.minPointerTarget)
+        #expect(row.compareButton.frame.height >= DesignTokens.minPointerTarget)
+
+        let singleRow = try #require(controller.inspectRowForTesting(at: 1, width: 820))
+        #expect(singleRow.compareButton.isHidden)
+        #expect(singleRow.compareButton.frame == .zero)
+        #expect(singleRow.toggle.frame.width >= DesignTokens.minPointerTarget)
+        #expect(singleRow.toggle.frame.height >= DesignTokens.minPointerTarget)
+    }
+
+    @MainActor
+    @Test("FolderSyncWindowController Tab order matches visual flow in headerCard and errorDrawerCard and skips disabled or hidden controls")
+    func folderSyncKeyViewLoopOrderAndDisabledHiddenFiltering() throws {
+        _ = NSApplication.shared
+        GotooKeyboardNavigation.fullKeyboardAccessOverrideForTesting = true
+        defer { GotooKeyboardNavigation.fullKeyboardAccessOverrideForTesting = nil }
+
+        let now = Date()
+        let left = SnapshotCountingEndpoint(
+            name: "Left",
+            path: "local://left",
+            deletionBehavior: .localTrash,
+            requiresSnapshotForReadOrDelete: false
+        )
+        let right = SnapshotCountingEndpoint(
+            name: "Right",
+            path: "local://right",
+            deletionBehavior: .localTrash,
+            requiresSnapshotForReadOrDelete: false
+        )
+        let controller = FolderSyncWindowController(leftEndpoint: left, rightEndpoint: right)
+        defer {
+            controller.cancelActiveOperation()
+            controller.window?.close()
+        }
+        controller.cancelActiveOperation()
+
+        // 1. Default one-way mode with collapsed/empty error drawer
+        let initialLoop = controller.rebuildKeyViewLoop()
+        let deleteIdx = try #require(initialLoop.firstIndex(where: { $0 === controller.deleteSwitchForTesting }))
+        let rescanIdx = try #require(initialLoop.firstIndex(where: { $0 === controller.rescanButtonForTesting }))
+        let compareIdx = try #require(initialLoop.firstIndex(where: { $0 === controller.compareContentSwitchForTesting }))
+        let excludeIdx = try #require(initialLoop.firstIndex(where: { $0 === controller.excludeFieldForTesting }))
+        #expect(deleteIdx < rescanIdx)
+        #expect(rescanIdx < compareIdx)
+        #expect(compareIdx < excludeIdx)
+
+        let containsDrawerToggle = initialLoop.contains(where: { $0 === controller.errorDrawerToggleButtonForTesting })
+        let containsRetry = initialLoop.contains(where: { $0 === controller.retryFailedButtonForTesting })
+        let containsCopy = initialLoop.contains(where: { $0 === controller.copyErrorLogButtonForTesting })
+        #expect(!containsDrawerToggle)
+        #expect(!containsRetry)
+        #expect(!containsCopy)
+
+        // 2. Open error drawer places retryFailedBtn before copyErrorLogBtn
+        let failedItem = FolderSyncItem(
+            id: "failed.txt",
+            relativePath: "failed.txt",
+            status: .onlyLeft,
+            action: .copyToRight,
+            isIncluded: true,
+            leftSize: 10,
+            rightSize: nil,
+            leftModified: now,
+            rightModified: nil
+        )
+        controller.applyExecutionResultForTesting(
+            FolderSyncExecutionResult(
+                succeeded: 0,
+                failed: 1,
+                cancelled: false,
+                errors: ["failed.txt: write error"],
+                transactionID: nil,
+                failedPaths: ["failed.txt"]
+            ),
+            executedItems: [failedItem]
+        )
+        let openLoop = controller.rebuildKeyViewLoop()
+        let retryIdx = try #require(openLoop.firstIndex(where: { $0 === controller.retryFailedButtonForTesting }))
+        let copyIdx = try #require(openLoop.firstIndex(where: { $0 === controller.copyErrorLogButtonForTesting }))
+        #expect(retryIdx < copyIdx)
+
+        // 3. Switching to .twoWay disables deleteSwitch and skips it while preserving its label
+        controller.selectModeForTesting(.twoWay)
+        controller.cancelActiveOperation()
+        #expect(!controller.deleteSwitchForTesting.isEnabled)
+        #expect(controller.deleteSwitchForTesting.accessibilityLabel() == controller.deleteLabelForTesting.stringValue)
+        let twoWayLoop = controller.rebuildKeyViewLoop()
+        let containsDeleteInTwoWay = twoWayLoop.contains(where: { $0 === controller.deleteSwitchForTesting })
+        #expect(!containsDeleteInTwoWay)
+    }
+
+    @MainActor
+    @Test("FolderSyncWindowController and FolderSyncRowCell scale fonts, buttons, operationBar, error drawer, and rows at 200% text scale")
+    func folderSync200PercentTextScaling() throws {
+        _ = NSApplication.shared
+        let prevScale = AppState.shared.settings.textScale
+        defer { AppState.shared.applyTextScale(prevScale) }
+
+        AppState.shared.applyTextScale(1.0)
+        let now = Date()
+        let left = SnapshotCountingEndpoint(
+            name: "Left",
+            path: "local://left",
+            deletionBehavior: .localTrash,
+            requiresSnapshotForReadOrDelete: false
+        )
+        let right = SnapshotCountingEndpoint(
+            name: "Right",
+            path: "local://right",
+            deletionBehavior: .localTrash,
+            requiresSnapshotForReadOrDelete: false
+        )
+        let controller = FolderSyncWindowController(leftEndpoint: left, rightEndpoint: right)
+        defer {
+            controller.cancelActiveOperation()
+            controller.window?.close()
+        }
+        controller.cancelActiveOperation()
+
+        let item = FolderSyncItem(
+            id: "assets/logo.png",
+            relativePath: "assets/logo.png",
+            status: .sizeDiff,
+            action: .copyToRight,
+            isIncluded: true,
+            leftSize: 1024,
+            rightSize: 512,
+            leftModified: now,
+            rightModified: now
+        )
+        controller.setItemsForTesting([item])
+        controller.applyExecutionResultForTesting(
+            FolderSyncExecutionResult(
+                succeeded: 0,
+                failed: 1,
+                cancelled: false,
+                errors: ["assets/logo.png: disk full"],
+                transactionID: nil,
+                failedPaths: ["assets/logo.png"]
+            ),
+            executedItems: [item]
+        )
+
+        let content = try #require(controller.window?.contentView)
+        content.layoutSubtreeIfNeeded()
+
+        let row100 = try #require(controller.inspectRowForTesting(at: 0, width: 820))
+        #expect(row100.conformsToTextScaleResponsive)
+        let pathFont100 = try #require(row100.pathLabel.font?.pointSize)
+        let metaFont100 = try #require(row100.metaLabel.font?.pointSize)
+        let compareSide100 = row100.compareButton.frame.height
+        let rescanH100 = controller.rescanButtonForTesting.frame.height
+        let selectAllH100 = controller.selectAllButtonForTesting.frame.height
+        let deselectAllH100 = controller.deselectAllButtonForTesting.frame.height
+        let closeH100 = controller.closeButtonForTesting.frame.height
+        let executeH100 = controller.executeButtonForTesting.frame.height
+        let drawerToggleH100 = controller.errorDrawerToggleButtonForTesting.frame.height
+        let retryH100 = controller.retryFailedButtonForTesting.frame.height
+        let copyH100 = controller.copyErrorLogButtonForTesting.frame.height
+        let opBarH100 = controller.operationBarForTesting.frame.height
+        let drawerH100 = controller.errorDrawerHeightForTesting
+        let rowH100 = controller.tableViewForTesting.rowHeight
+
+        // Switch to 200% text scale
+        AppState.shared.applyTextScale(2.0)
+        controller.applyTextScale()
+        content.layoutSubtreeIfNeeded()
+
+        let row200 = try #require(controller.inspectRowForTesting(at: 0, width: 820))
+        let pathFont200 = try #require(row200.pathLabel.font?.pointSize)
+        let metaFont200 = try #require(row200.metaLabel.font?.pointSize)
+        #expect(pathFont200 > pathFont100)
+        #expect(metaFont200 > metaFont100)
+        #expect(row200.compareButton.frame.height > compareSide100)
+        #expect(row200.compareButton.frame.height >= DesignTokens.scaledDimension(26))
+        #expect(controller.tableViewForTesting.rowHeight == DesignTokens.scaledRowHeight(46))
+        #expect(controller.tableViewForTesting.rowHeight > rowH100)
+        #expect(controller.rescanButtonForTesting.frame.height > rescanH100)
+        #expect(controller.selectAllButtonForTesting.frame.height > selectAllH100)
+        #expect(controller.deselectAllButtonForTesting.frame.height > deselectAllH100)
+        #expect(controller.closeButtonForTesting.frame.height > closeH100)
+        #expect(controller.executeButtonForTesting.frame.height > executeH100)
+        #expect(controller.errorDrawerToggleButtonForTesting.frame.height > drawerToggleH100)
+        #expect(controller.retryFailedButtonForTesting.frame.height > retryH100)
+        #expect(controller.copyErrorLogButtonForTesting.frame.height > copyH100)
+        #expect(controller.operationBarForTesting.frame.height > opBarH100)
+        #expect(controller.errorDrawerHeightForTesting == DesignTokens.scaledDimension(124))
+        #expect(controller.errorDrawerHeightForTesting > drawerH100)
+    }
 }
