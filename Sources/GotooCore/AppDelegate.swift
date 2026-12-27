@@ -23,6 +23,8 @@ public final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate,
     private let state = AppState.shared
     private var mainController: MainWindowController?
     private var welcomeController: WelcomeWindowController?
+    private var protocolTranscriptController: ProtocolTranscriptWindowController?
+    private var protocolTranscriptOpenObserver: NSObjectProtocol?
     private var activeController: MainWindowController? {
         GotooWindowManager.shared.activeController ?? mainController
     }
@@ -93,6 +95,18 @@ public final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate,
         GotooWindowManager.shared.registerRetained(controller)
         mainController = controller
         hasFinishedLaunching = true
+        protocolTranscriptOpenObserver = NotificationCenter.default.addObserver(
+            forName: .gotooOpenProtocolTranscript,
+            object: nil,
+            queue: .main
+        ) { [weak self] notification in
+            let host = notification.userInfo?["host"] as? String
+            let rawProto = notification.userInfo?["protocol"] as? String
+            let proto = rawProto.flatMap(ProtocolTranscriptProtocol.init(rawValue:))
+            Task { @MainActor [weak self] in
+                self?.openProtocolTranscriptWindow(protocolFilter: proto, hostFilter: host)
+            }
+        }
         NotificationService.shared.registerDelegate()
         NotificationService.shared.onActivateRevealURL = { [weak self] url in
             guard let self else { return }
@@ -1338,6 +1352,11 @@ public final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate,
         winMenu.addItem(.separator())
         winMenu.addItem(
             makeItem(
+                GotooL10n.text("menu.window.protocolTranscript", defaultValue: "Protocol Transcript", comment: "Protocol Transcript window menu item"),
+                #selector(showProtocolTranscript(_:))))
+        winMenu.addItem(.separator())
+        winMenu.addItem(
+            makeItem(
                 GotooL10n.text("menu.window.bringAllToFront", defaultValue: "Bring All to Front", comment: "Bring all to front menu item"),
                 #selector(NSApplication.arrangeInFront(_:)), target: app))
         winMenuItem.submenu = winMenu
@@ -2047,6 +2066,32 @@ public final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate,
         if let url = URL(string: DiagnosticsService.issuesURLString) {
             NSWorkspace.shared.open(url)
         }
+    }
+
+    @objc public func showProtocolTranscript(_ sender: Any? = nil) {
+        openProtocolTranscriptWindow()
+    }
+
+    public func openProtocolTranscriptWindow(
+        protocolFilter: ProtocolTranscriptProtocol? = nil,
+        hostFilter: String? = nil
+    ) {
+        let controller: ProtocolTranscriptWindowController
+        if let existing = protocolTranscriptController {
+            controller = existing
+        } else {
+            let created = ProtocolTranscriptWindowController(store: .shared)
+            protocolTranscriptController = created
+            controller = created
+        }
+        if protocolFilter != nil || hostFilter != nil {
+            controller.applyInitialFilter(protocolKind: protocolFilter, host: hostFilter)
+        } else {
+            controller.reloadTranscript(scrollToBottom: !controller.isPaused)
+        }
+        controller.showWindow(nil)
+        controller.window?.makeKeyAndOrderFront(nil)
+        NSApp.activate(ignoringOtherApps: true)
     }
 
     @objc private func exportDiagnostics() {

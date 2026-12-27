@@ -119,9 +119,38 @@ public enum NetworkService {
         tailscaleRoute: TailscaleDialRoute?,
         sessionPool: WebDAVSessionPool = .shared
     ) async throws -> (Data, URLResponse) {
+        let method = request.httpMethod ?? "GET"
+        let requestPath = request.url?.path ?? "/"
+        let hostLabel = config.port == 443 || config.port == 80 ? config.host : "\(config.host):\(config.port)"
+        ProtocolTranscriptStore.shared.record(
+            protocolKind: .webdav,
+            direction: .command,
+            host: hostLabel,
+            message: "\(method) \(requestPath)"
+        )
         let lease = sessionPool.acquire(config: config, tailscaleRoute: tailscaleRoute)
         defer { sessionPool.release(lease) }
-        return try await lease.session.data(for: request)
+        do {
+            let (data, response) = try await lease.session.data(for: request)
+            if let http = response as? HTTPURLResponse {
+                let isSuccess = (200...299).contains(http.statusCode)
+                ProtocolTranscriptStore.shared.record(
+                    protocolKind: .webdav,
+                    direction: isSuccess ? .response : .error,
+                    host: hostLabel,
+                    message: "HTTP \(http.statusCode) (\(data.count) bytes) \(method) \(requestPath)"
+                )
+            }
+            return (data, response)
+        } catch {
+            ProtocolTranscriptStore.shared.record(
+                protocolKind: .webdav,
+                direction: .error,
+                host: hostLabel,
+                message: "\(method) \(requestPath) failed: \(error.localizedDescription)"
+            )
+            throw error
+        }
     }
 
     public static func listWebDAV(
@@ -814,7 +843,8 @@ public enum NetworkService {
         usePasswordAuth: Bool = false,
         tailscaleRoute: TailscaleDialRoute? = nil,
         controlSocketPath: String? = nil,
-        bandwidthLimitKBps: Int? = nil
+        bandwidthLimitKBps: Int? = nil,
+        promptOnUnknownHostKey: Bool = false
     ) -> Result<[String], FileOpError> {
         let targetSpec: String
         switch validateSSHHostAndUser(config: config) {
@@ -822,9 +852,10 @@ public enum NetworkService {
         case .failure(let err): return .failure(err)
         }
 
+        let hostKeyCheckingValue = promptOnUnknownHostKey ? "yes" : "accept-new"
         var args = [
             "-P", "\(config.port)",
-            "-o", "StrictHostKeyChecking=accept-new",
+            "-o", "StrictHostKeyChecking=\(hostKeyCheckingValue)",
             "-o", "ConnectTimeout=8",
         ]
         if usePasswordAuth {
@@ -913,6 +944,38 @@ public enum NetworkService {
         return trimmed
     }
 
+    public static func makeSSHError(
+        from rawError: String,
+        fallback: String,
+        host: String,
+        port: Int
+    ) -> FileOpError {
+        let hostKeyMismatch = SSHHostKeyService.parseHostKeyError(
+            stderr: rawError,
+            fallbackHost: host,
+            fallbackPort: port
+        )
+        let message: String
+        if let mismatch = hostKeyMismatch, mismatch.isUnknownHostKey {
+            message = String(
+                format: GotooL10n.text(
+                    "sshHostKey.error.unknownHostSummary",
+                    defaultValue: "SSH host key for %@ is not yet trusted. Verify its SHA-256 fingerprint to continue."
+                ),
+                mismatch.displayTarget
+            )
+        } else {
+            message = friendlySSHErrorMessage(from: rawError, fallback: fallback)
+        }
+        return FileOpError(
+            message: message,
+            technicalDetail: rawError.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+                ? nil
+                : DiagnosticsService.sanitizeLogMessage(rawError),
+            sshHostKeyMismatch: hostKeyMismatch
+        )
+    }
+
     private static func makeAskpassEnvironment(
         password: String?,
         onAskpassCreated: (@Sendable (URL) -> Void)? = nil
@@ -966,17 +1029,28 @@ public enum NetworkService {
             tailscaleRoute: tailscaleRoute
         )
         let hasPassword = (password?.isEmpty == false)
+        let promptUnknown = SSHHostKeyService.isPromptOnUnknownHostKeyEnabled
         let args: [String]
         switch buildSFTPArguments(
             for: config,
             usePasswordAuth: hasPassword,
             tailscaleRoute: tailscaleRoute,
             controlSocketPath: controlSocketPath,
-            bandwidthLimitKBps: bandwidthLimitKBps
+            bandwidthLimitKBps: bandwidthLimitKBps,
+            promptOnUnknownHostKey: promptUnknown
         ) {
         case .success(let built): args = built
         case .failure(let err): return .failure(err)
         }
+
+        let hostLabel = config.port == 22 ? config.host : "\(config.host):\(config.port)"
+        let commandSummary = commands.joined(separator: "; ")
+        ProtocolTranscriptStore.shared.record(
+            protocolKind: .sftp,
+            direction: .command,
+            host: hostLabel,
+            message: commandSummary.isEmpty ? "sftp \(targetSpec)" : commandSummary
+        )
 
         let (env, askpassDir) = makeAskpassEnvironment(password: password, onAskpassCreated: onAskpassCreated)
 
@@ -1048,14 +1122,27 @@ public enum NetworkService {
                 if ignoreExitStatus {
                     return .success(output)
                 }
+                let trimmedErr = errOut.trimmingCharacters(in: .whitespacesAndNewlines)
+                ProtocolTranscriptStore.shared.record(
+                    protocolKind: .sftp,
+                    direction: .error,
+                    host: hostLabel,
+                    message: trimmedErr.isEmpty ? "SFTP exited with status \(result.terminationStatus)" : trimmedErr
+                )
                 return .failure(
-                    FileOpError(
-                        message: friendlySSHErrorMessage(
-                            from: errOut,
-                            fallback: "SFTP 操作失败（请确认密码、SSH 私钥或免密配置）"
-                        )
+                    makeSSHError(
+                        from: errOut,
+                        fallback: "SFTP 操作失败（请确认密码、SSH 私钥或免密配置）",
+                        host: config.host,
+                        port: config.port
                     ))
             }
+            ProtocolTranscriptStore.shared.record(
+                protocolKind: .sftp,
+                direction: .response,
+                host: hostLabel,
+                message: "OK (\(output.utf8.count) bytes)"
+            )
             return .success(output)
         } catch {
             return .failure(FileOpError.from(error, action: "执行远程命令"))
@@ -1122,7 +1209,8 @@ public enum NetworkService {
                 usePasswordAuth: hasPassword,
                 tailscaleRoute: tailscaleRoute,
                 controlSocketPath: controlSocketPath,
-                bandwidthLimitKBps: effectiveLimitKBps > 0 ? effectiveLimitKBps : nil
+                bandwidthLimitKBps: effectiveLimitKBps > 0 ? effectiveLimitKBps : nil,
+                promptOnUnknownHostKey: SSHHostKeyService.isPromptOnUnknownHostKeyEnabled
             ) {
             case .success(let built): args = built
             case .failure(let err): return .failure(err)
@@ -1151,11 +1239,11 @@ public enum NetworkService {
                             return .retry
                         }
                         return .fail(
-                            FileOpError(
-                                message: friendlySSHErrorMessage(
-                                    from: errOut,
-                                    fallback: "SFTP 传输失败（请确认密码、SSH 私钥或网络连接）"
-                                )
+                            makeSSHError(
+                                from: errOut,
+                                fallback: "SFTP 传输失败（请确认密码、SSH 私钥或网络连接）",
+                                host: config.host,
+                                port: config.port
                             )
                         )
                     }
@@ -2698,7 +2786,9 @@ public enum NetworkService {
             initialRemotePath: nil,
             tailscaleCLIPath: nil,
             fallbackUsername: "",
-            tailscaleDialRoute: tailscaleRoute
+            tailscaleDialRoute: tailscaleRoute,
+            promptOnUnknownHostKey: SSHHostKeyService.isPromptOnUnknownHostKeyEnabled,
+            nonInteractiveProbe: true
         )
         guard case .success(let spec) = built else {
             if case .failure(let err) = built { return .failure(err) }
@@ -2709,12 +2799,20 @@ public enum NetworkService {
             return .success("将使用 Tailscale SSH 连接 \(config.host)")
         }
 
+        let hostLabel = config.port == 22 ? config.host : "\(config.host):\(config.port)"
         var probeArgs = [
             "-o", "BatchMode=yes",
             "-o", "ConnectTimeout=6",
         ]
         probeArgs.append(contentsOf: spec.arguments)
         probeArgs.append("exit")
+
+        ProtocolTranscriptStore.shared.record(
+            protocolKind: .ssh,
+            direction: .command,
+            host: hostLabel,
+            message: "ssh \(probeArgs.joined(separator: " "))"
+        )
 
         let result = await AsyncProcessRunner.run(
             executableURL: URL(fileURLWithPath: "/usr/bin/ssh"),
@@ -2725,9 +2823,21 @@ public enum NetworkService {
             terminationGraceSeconds: 0.5
         )
         if let error = result.launchError {
+            ProtocolTranscriptStore.shared.record(
+                protocolKind: .ssh,
+                direction: .error,
+                host: hostLabel,
+                message: error.localizedDescription
+            )
             return .failure(FileOpError.from(error, action: "测试远程连接"))
         }
         if result.timedOut {
+            ProtocolTranscriptStore.shared.record(
+                protocolKind: .ssh,
+                direction: .error,
+                host: hostLabel,
+                message: "SSH connection test timed out"
+            )
             return .failure(FileOpError(message: "SSH 连接测试超时"))
         }
         if result.cancelled {
@@ -2735,12 +2845,38 @@ public enum NetworkService {
         }
         let errText = String(data: result.stderr, encoding: .utf8) ?? ""
         if result.terminationStatus == 0 {
+            ProtocolTranscriptStore.shared.record(
+                protocolKind: .ssh,
+                direction: .response,
+                host: hostLabel,
+                message: "SSH connection ready (exit 0)"
+            )
             return .success("SSH 免密连接就绪")
         }
         if errText.localizedCaseInsensitiveContains("permission denied") {
+            ProtocolTranscriptStore.shared.record(
+                protocolKind: .ssh,
+                direction: .response,
+                host: hostLabel,
+                message: "SSH host reachable (interactive authentication required)"
+            )
             return .success("SSH 主机可达（连接时将提示输入密码或私钥口令）")
         }
-        return .failure(FileOpError(message: friendlySSHErrorMessage(from: errText, fallback: "SSH 连接测试失败")))
+        ProtocolTranscriptStore.shared.record(
+            protocolKind: .ssh,
+            direction: .error,
+            host: hostLabel,
+            message: errText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+                ? "SSH connection test failed (exit \(result.terminationStatus))"
+                : errText
+        )
+        return .failure(
+            makeSSHError(
+                from: errText,
+                fallback: "SSH 连接测试失败",
+                host: config.host,
+                port: config.port
+            ))
     }
 
     public static func testTCPReachability(host: String, port: Int, timeoutSeconds: TimeInterval = 5.0) -> Result<Void, FileOpError> {

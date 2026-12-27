@@ -65,6 +65,13 @@ public final class CloudDriveService {
 
     public func listDirectory(account: CloudDriveAccount, folderID: String? = nil) async -> Result<[FileEntry], FileOpError> {
         let targetID = (folderID?.isEmpty == false) ? folderID! : account.rootFolderID
+        let hostLabel = account.provider.rawValue
+        ProtocolTranscriptStore.shared.record(
+            protocolKind: .cloud,
+            direction: .command,
+            host: hostLabel,
+            message: "LIST folderID=\(targetID)"
+        )
         do {
             switch account.provider {
             case .googleDrive:
@@ -73,6 +80,12 @@ public final class CloudDriveService {
                     folderID: targetID,
                     cacheManager: cacheManager
                 )
+                ProtocolTranscriptStore.shared.record(
+                    protocolKind: .cloud,
+                    direction: .response,
+                    host: hostLabel,
+                    message: "LIST OK (\(items.count) items) folderID=\(targetID)"
+                )
                 return .success(items)
             case .cloud123:
                 let items = try await pan123Client.listDirectory(
@@ -80,12 +93,31 @@ public final class CloudDriveService {
                     parentID: targetID,
                     cacheManager: cacheManager
                 )
+                ProtocolTranscriptStore.shared.record(
+                    protocolKind: .cloud,
+                    direction: .response,
+                    host: hostLabel,
+                    message: "LIST OK (\(items.count) items) folderID=\(targetID)"
+                )
                 return .success(items)
             }
         } catch let err as FileOpError {
+            ProtocolTranscriptStore.shared.record(
+                protocolKind: .cloud,
+                direction: .error,
+                host: hostLabel,
+                message: err.message
+            )
             return .failure(err)
         } catch {
-            return .failure(FileOpError.from(error, action: "读取云盘目录"))
+            let mapped = FileOpError.from(error, action: "读取云盘目录")
+            ProtocolTranscriptStore.shared.record(
+                protocolKind: .cloud,
+                direction: .error,
+                host: hostLabel,
+                message: mapped.message
+            )
+            return .failure(mapped)
         }
     }
 

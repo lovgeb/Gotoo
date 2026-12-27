@@ -1583,7 +1583,32 @@ public enum FTPService {
         case .failure(let err): return .failure(err)
         }
 
-        return runRawCurlProcess(arguments: args, timeoutSeconds: timeoutSeconds)
+        let hostLabel = config.port == 21 ? config.host : "\(config.host):\(config.port)"
+        let opSummary = "\(operation) \(remotePath)"
+        ProtocolTranscriptStore.shared.record(
+            protocolKind: .ftp,
+            direction: .command,
+            host: hostLabel,
+            message: opSummary
+        )
+        let res = runRawCurlProcess(arguments: args, timeoutSeconds: timeoutSeconds)
+        switch res {
+        case .success(let output):
+            ProtocolTranscriptStore.shared.record(
+                protocolKind: .ftp,
+                direction: .response,
+                host: hostLabel,
+                message: "OK (\(output.utf8.count) bytes) \(opSummary)"
+            )
+        case .failure(let err):
+            ProtocolTranscriptStore.shared.record(
+                protocolKind: .ftp,
+                direction: .error,
+                host: hostLabel,
+                message: err.message
+            )
+        }
+        return res
     }
 
     private static func runRawCurlProcess(

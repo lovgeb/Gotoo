@@ -3462,6 +3462,15 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
                     AppState.shared.updateSettings { $0.showSSHConfigHosts.toggle() }
                     AppState.shared.refreshTailscaleAndSSHAsync(force: true)
                 },
+                .toggle(
+                    title: GotooL10n.text("prefs.remoteHosts.sshPromptUnknownHostKeyTitle", defaultValue: "Verify Unknown SSH Host Keys on First Connect"),
+                    subtitle: GotooL10n.text(
+                        "prefs.remoteHosts.sshPromptUnknownHostKeySub",
+                        defaultValue: "Prompt to verify the server SHA-256 fingerprint before trusting a new host instead of silently accepting it"),
+                    isOn: settings.sshPromptOnUnknownHostKey
+                ) { _ in
+                    AppState.shared.updateSettings { $0.sshPromptOnUnknownHostKey.toggle() }
+                },
                 .textField(
                     title: GotooL10n.text("prefs.remoteHosts.sshUserTitle", defaultValue: "Default SSH / Tailscale Username"),
                     subtitle: GotooL10n.text(

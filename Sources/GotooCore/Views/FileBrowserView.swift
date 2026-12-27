@@ -254,6 +254,10 @@ public final class FileBrowserView: NSView, NSTextFieldDelegate {
                 }
             case .reconnectCloud, .editServer:
                 self.onReconnectRemote?()
+            case .recoverSSHHostKey:
+                self.onRetryRemoteLoad?()
+            case .viewProtocolTranscript:
+                NotificationCenter.default.post(name: .gotooOpenProtocolTranscript, object: nil)
             case .openSystemSettings:
                 if let handler = self.onOpenSystemSettings {
                     handler()

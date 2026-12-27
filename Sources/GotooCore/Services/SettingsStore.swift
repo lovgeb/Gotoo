@@ -402,6 +402,7 @@ public struct UserSettings: Codable, Sendable {
     public var embeddedTerminalCursorBlink: Bool = true
     public var showTailscaleInSidebar: Bool = false
     public var showSSHConfigHosts: Bool = false
+    public var sshPromptOnUnknownHostKey: Bool = false
     public var sshDefaultUsername: String = ""
     public var sshPreferredUsernames: [String: String] = [:]
     public var customTailscaleCLIPath: String = ""
@@ -495,7 +496,7 @@ public struct UserSettings: Codable, Sendable {
         case downloadBandwidthLimitKBps
         case terminalLaunchMode, customTerminalCommand, embeddedTerminalShell, embeddedTerminalFollowFolder, embeddedTerminalFontSize
         case embeddedTerminalAutocompleteEnabled, embeddedTerminalShowSuggestionPopup, embeddedTerminalImportShellHistory, embeddedTerminalCursorBlink
-        case showTailscaleInSidebar, showSSHConfigHosts, sshDefaultUsername, sshPreferredUsernames, customTailscaleCLIPath
+        case showTailscaleInSidebar, showSSHConfigHosts, sshPromptOnUnknownHostKey, sshDefaultUsername, sshPreferredUsernames, customTailscaleCLIPath
         case tailscaleConnectionMode, tailscaleEmbeddedEnabled, tailscaleEmbeddedHostname, tailscaleEmbeddedControlURL, tailscaleEmbeddedTags,
             tailscaleEmbeddedOutbound
         case defaultViewMode, sidebarWidth, sidebarCompactRail, previewWidth, previewCompactWidth, showSidebar, showPreview, alwaysShowPaneHeaders,
@@ -608,6 +609,7 @@ public struct UserSettings: Codable, Sendable {
         embeddedTerminalCursorBlink = try c.decodeIfPresent(Bool.self, forKey: .embeddedTerminalCursorBlink) ?? true
         showTailscaleInSidebar = try c.decodeIfPresent(Bool.self, forKey: .showTailscaleInSidebar) ?? true
         showSSHConfigHosts = try c.decodeIfPresent(Bool.self, forKey: .showSSHConfigHosts) ?? true
+        sshPromptOnUnknownHostKey = try c.decodeIfPresent(Bool.self, forKey: .sshPromptOnUnknownHostKey) ?? false
         sshDefaultUsername = (try c.decodeIfPresent(String.self, forKey: .sshDefaultUsername) ?? "")
             .trimmingCharacters(in: .whitespacesAndNewlines)
         sshPreferredUsernames = try c.decodeIfPresent([String: String].self, forKey: .sshPreferredUsernames) ?? [:]

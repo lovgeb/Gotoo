@@ -14,12 +14,14 @@ public struct FileOpError: Error, Sendable {
     public let recoverySuggestion: String?
     public let technicalDetail: String?
     public let archiveErrorKind: ArchivePasswordErrorKind?
+    public let sshHostKeyMismatch: SSHHostKeyMismatchInfo?
 
     public var localizedDescription: String { message }
 
     public var isArchivePasswordRequired: Bool { archiveErrorKind == .passwordRequired }
     public var isArchiveWrongPassword: Bool { archiveErrorKind == .wrongPassword }
     public var isArchivePasswordError: Bool { archiveErrorKind != nil }
+    public var isSSHHostKeyMismatch: Bool { sshHostKeyMismatch != nil }
 
     public var inlineSummary: String {
         UserFacingError(
@@ -33,12 +35,14 @@ public struct FileOpError: Error, Sendable {
         message: String,
         recoverySuggestion: String? = nil,
         technicalDetail: String? = nil,
-        archiveErrorKind: ArchivePasswordErrorKind? = nil
+        archiveErrorKind: ArchivePasswordErrorKind? = nil,
+        sshHostKeyMismatch: SSHHostKeyMismatchInfo? = nil
     ) {
         self.message = message
         self.recoverySuggestion = recoverySuggestion
         self.technicalDetail = technicalDetail
         self.archiveErrorKind = archiveErrorKind
+        self.sshHostKeyMismatch = sshHostKeyMismatch
     }
 
     public static func archivePasswordRequired(archiveName: String) -> FileOpError {
@@ -85,6 +89,7 @@ public enum DirectoryLoadError: Error, Equatable, Sendable {
     case notFound(path: String)
     case notADirectory(path: String)
     case volumeUnavailable(path: String)
+    case sshHostKeyMismatch(path: String, info: SSHHostKeyMismatchInfo)
     case readFailed(path: String, message: String)
 
     public var isPermissionDenied: Bool {
@@ -94,8 +99,33 @@ public enum DirectoryLoadError: Error, Equatable, Sendable {
         return false
     }
 
+    public var isSSHHostKeyMismatch: Bool {
+        if case .sshHostKeyMismatch = self {
+            return true
+        }
+        return false
+    }
+
+    public var sshHostKeyMismatchInfo: SSHHostKeyMismatchInfo? {
+        if case .sshHostKeyMismatch(_, let info) = self {
+            return info
+        }
+        return nil
+    }
+
     public var showsPrivacySettingsAction: Bool {
         isPermissionDenied
+    }
+
+    public var showsHostKeyRecoveryAction: Bool {
+        isSSHHostKeyMismatch
+    }
+
+    public var showsTranscriptAction: Bool {
+        if case .sshHostKeyMismatch = self {
+            return true
+        }
+        return false
     }
 
     public var path: String {
@@ -107,6 +137,8 @@ public enum DirectoryLoadError: Error, Equatable, Sendable {
         case .notADirectory(let path):
             return path
         case .volumeUnavailable(let path):
+            return path
+        case .sshHostKeyMismatch(let path, _):
             return path
         case .readFailed(let path, _):
             return path
@@ -132,6 +164,8 @@ public enum DirectoryLoadError: Error, Equatable, Sendable {
             return "doc.questionmark"
         case .volumeUnavailable:
             return "externaldrive.badge.xmark"
+        case .sshHostKeyMismatch:
+            return "key.horizontal.fill"
         case .readFailed:
             return "exclamationmark.triangle.fill"
         }
@@ -147,6 +181,10 @@ public enum DirectoryLoadError: Error, Equatable, Sendable {
             return GotooL10n.text("dirLoad.error.notADirectory.title", defaultValue: "This Path Is Not a Folder")
         case .volumeUnavailable:
             return GotooL10n.text("dirLoad.error.volumeUnavailable.title", defaultValue: "This Volume or Drive Is Unavailable")
+        case .sshHostKeyMismatch(_, let info):
+            return info.isUnknownHostKey
+                ? GotooL10n.text("dirLoad.error.sshHostKeyUnknown.title", defaultValue: "Verify SSH Host Key")
+                : GotooL10n.text("dirLoad.error.sshHostKeyMismatch.title", defaultValue: "SSH Host Key Has Changed")
         case .readFailed:
             return GotooL10n.text("dirLoad.error.readFailed.title", defaultValue: "Unable to Read This Folder")
         }
@@ -187,6 +225,14 @@ public enum DirectoryLoadError: Error, Equatable, Sendable {
                 ),
                 displayName
             )
+        case .sshHostKeyMismatch(_, let info):
+            return String(
+                format: GotooL10n.text(
+                    "dirLoad.error.sshHostKeyMismatch.detail",
+                    defaultValue: "The SSH host key for \"%@\" could not be verified. Inspect the server's SHA-256 fingerprint before reconnecting."
+                ),
+                info.displayTarget
+            )
         case .readFailed(_, let message):
             return message.isEmpty
                 ? String(
@@ -210,6 +256,14 @@ public enum DirectoryLoadError: Error, Equatable, Sendable {
             return GotooL10n.text("dirLoad.error.notADirectory.short", defaultValue: "This path is not a folder")
         case .volumeUnavailable:
             return GotooL10n.text("dirLoad.error.volumeUnavailable.short", defaultValue: "This volume is currently unavailable")
+        case .sshHostKeyMismatch(_, let info):
+            return String(
+                format: GotooL10n.text(
+                    "dirLoad.error.sshHostKeyMismatch.short",
+                    defaultValue: "SSH host key verification failed for %@"
+                ),
+                info.displayTarget
+            )
         case .readFailed(_, let message):
             return message.isEmpty
                 ? GotooL10n.text("dirLoad.error.readFailed.short", defaultValue: "I/O error while reading folder")
@@ -241,6 +295,14 @@ public enum DirectoryLoadError: Error, Equatable, Sendable {
             return String(
                 format: GotooL10n.text("dirLoad.error.volumeUnavailable.status", defaultValue: "Volume unavailable · %@"),
                 displayName
+            )
+        case .sshHostKeyMismatch(_, let info):
+            return String(
+                format: GotooL10n.text(
+                    "dirLoad.error.sshHostKeyMismatch.status",
+                    defaultValue: "SSH host key mismatch · %@"
+                ),
+                info.displayTarget
             )
         case .readFailed(_, let message):
             return message.isEmpty
