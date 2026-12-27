@@ -366,7 +366,10 @@ struct AccessibilityHelpersAndFormsTests {
             context: "CommandPaletteView",
             requireAtLeastOneControl: true
         )
-        #expect(palette.tableForTesting.accessibilityLabel() == "命令面板结果列表")
+        #expect(
+            palette.tableForTesting.accessibilityLabel()
+                == GotooL10n.text("commandPalette.table.a11y", defaultValue: "Command Palette Results")
+        )
 
         let fontPicker = FontPickerPopoverController(mode: .ui, selectedFamily: "")
         fontPicker.loadViewIfNeeded()

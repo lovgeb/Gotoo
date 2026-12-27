@@ -31,3 +31,9 @@ Sources/GotooCore/Views/WelcomeWindowController.swift
 Sources/GotooCore/Views/ToolbarView.swift
 Sources/GotooCore/Views/StatusBarView.swift
 Sources/GotooCore/Views/DirectoryErrorOverlayView.swift
+
+# Wave 4B migrated files: AI workflows and command palette.
+Sources/GotooCore/Views/CommandPaletteView.swift
+Sources/GotooCore/Views/AutoInboxRulesWindow.swift
+Sources/GotooCore/Views/GhostDiffWindow.swift
+Sources/GotooCore/Views/BottomAIPanelView.swift

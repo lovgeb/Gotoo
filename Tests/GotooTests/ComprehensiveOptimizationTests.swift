@@ -4799,8 +4799,15 @@ struct ComprehensiveOptimizationTests {
         #expect(palette.isAIStatusBannerVisibleForTesting == true)
         #expect(!palette.aiStatusBannerTextForTesting.isEmpty)
         #expect(palette.filteredCount > 0)
-        #expect(palette.filteredTitlesForTesting.contains("配置本地 / 云端模型与路径 AI 权限…"))
-        #expect(palette.aiStatusConfigureButtonForTesting.title == "配置模型…")
+        #expect(
+            palette.filteredTitlesForTesting.contains(
+                GotooL10n.text("commandPalette.aiStarter.configure.title", defaultValue: "Configure Local / Cloud Models & Path AI Permissions…")
+            )
+        )
+        #expect(
+            palette.aiStatusConfigureButtonForTesting.title
+                == GotooL10n.text("commandPalette.aiStatus.configureButton", defaultValue: "Configure Model…")
+        )
 
         let localReadiness = AIWorkspaceCoordinator.quickOrganizeReadiness(for: dir, settings: state.settings.ai, cloudAPIKey: nil)
         #expect(localReadiness.effectivePermission == .localOnly)

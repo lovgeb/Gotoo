@@ -359,6 +359,45 @@ struct LocalizationAndEnumCompatibilityTests {
         )
     }
 
+    @Test("GotooL10n resolves Wave 4B AI workflows and Command Palette strings in en and zh-Hans")
+    func wave4BAIAndCommandPaletteLocalization() {
+        let pairs: [(key: String, en: String, zhHans: String)] = [
+            ("bottomAIPanel.mode.inbox", "Smart Inbox", "智能收件箱"),
+            ("bottomAIPanel.mode.dedupe", "Visual & Byte Dedupe", "视觉与字节去重"),
+            ("autoInbox.tab.pending", "Pending", "待审"),
+            ("autoInbox.tab.rules", "Rules", "规则"),
+            ("ghostDiff.error.pathSecurityReason", "Path security check failed", "路径安全校验失败"),
+            ("commandPalette.table.a11y", "Command Palette Results", "命令面板结果列表"),
+            (
+                "commandPalette.search.placeholder",
+                "Search commands, files, semantic matches, or \"> organize request\"…",
+                "输入命令、文件名、语义搜索，或「> 整理需求」…"
+            ),
+        ]
+
+        for pair in pairs {
+            #expect(GotooL10n.text(pair.key, localeIdentifier: "en") == pair.en)
+            #expect(GotooL10n.text(pair.key, localeIdentifier: "zh-Hans") == pair.zhHans)
+        }
+
+        #expect(
+            String(format: GotooL10n.text("ghostDiff.retryPlan.summary", localeIdentifier: "en"), 3)
+                == "Contains only the 3 failed file operations from the previous run for re-confirmation"
+        )
+        #expect(
+            String(format: GotooL10n.text("ghostDiff.retryPlan.summary", localeIdentifier: "zh-Hans"), 3)
+                == "仅包含上次执行失败的 3 个文件操作，供重新确认后执行"
+        )
+        #expect(
+            String(format: GotooL10n.text("autoInbox.scanSummary", localeIdentifier: "en"), 1, 2, 0, 0)
+                == "Scan complete: 1 pending · 2 auto-run · 0 skipped · 0 failed"
+        )
+        #expect(
+            String(format: GotooL10n.text("autoInbox.scanSummary", localeIdentifier: "zh-Hans"), 1, 2, 0, 0)
+                == "扫描完成：待审 1 · 自动执行 2 · 跳过 0 · 失败 0"
+        )
+    }
+
     @MainActor
     @Test("FileContextMenu renders localized titles for image transforms, group-by, and folder placement while dispatching rawValue")
     func fileContextMenuLocalizedEnumTitlesAndDispatch() throws {

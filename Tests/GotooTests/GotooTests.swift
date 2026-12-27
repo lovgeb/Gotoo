@@ -4384,7 +4384,11 @@ struct GotooTests {
         let palette = CommandPaletteView()
         palette.open(relativeTo: nil, activeEntries: [])
         palette.dismiss()
-        palette.applyFilter(query: "三分屏")
+        let tripleQuery =
+            GotooL10n.text("commandPalette.layout.leftOneRightTwo", defaultValue: "One left pane + two stacked right panes").contains("三分屏")
+            ? "三分屏"
+            : "+"
+        palette.applyFilter(query: tripleQuery)
         #expect(palette.filteredCount >= 4)
         palette.applyFilter(query: "上一下二")
         #expect(palette.filteredCount == 0)
@@ -11575,7 +11579,7 @@ struct GotooTests {
         let normalCtrl = GhostDiffWindowController(plan: normalPlan)
         #expect(!containsLegacyControl(in: normalCtrl.window?.contentView))
         #expect(normalCtrl.provenanceTextForTesting.contains("云端模型 (BYOK)"))
-        #expect(normalCtrl.provenanceTextForTesting.contains("云端"))
+        #expect(normalCtrl.provenanceTextForTesting.contains(GotooL10n.text("ghostDiff.engine.cloud", defaultValue: "Cloud Engine")))
         #expect(normalCtrl.isFallbackBannerHidden == true)
 
         let fallbackPlan = AIActionPlan(
@@ -11593,7 +11597,7 @@ struct GotooTests {
         fallbackCtrl.onOpenAIPreferences = { openedPreferences = true }
         #expect(!containsLegacyControl(in: fallbackCtrl.window?.contentView))
         #expect(fallbackCtrl.provenanceTextForTesting.contains("Gotoo 本地规则语义引擎"))
-        #expect(fallbackCtrl.provenanceTextForTesting.contains("本地"))
+        #expect(fallbackCtrl.provenanceTextForTesting.contains(GotooL10n.text("ghostDiff.engine.local", defaultValue: "Local Engine")))
         #expect(fallbackCtrl.isFallbackBannerHidden == false)
         #expect(fallbackCtrl.fallbackReasonTextForTesting.contains("已跳过云端模型"))
         fallbackCtrl.triggerOpenAIPreferencesForTesting()

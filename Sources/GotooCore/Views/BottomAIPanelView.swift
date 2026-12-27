@@ -9,17 +9,23 @@ public enum BottomAIPanelMode: Int, CaseIterable, Codable, Sendable {
 
     public var title: String {
         switch self {
-        case .inbox: return "智能收件箱"
-        case .dedupe: return "视觉与字节去重"
-        case .timeline: return "操作时间轴"
+        case .inbox:
+            return GotooL10n.text("bottomAIPanel.mode.inbox", defaultValue: "Smart Inbox")
+        case .dedupe:
+            return GotooL10n.text("bottomAIPanel.mode.dedupe", defaultValue: "Visual & Byte Dedupe")
+        case .timeline:
+            return GotooL10n.text("bottomAIPanel.mode.timeline", defaultValue: "Activity Timeline")
         }
     }
 
     public var shortTitle: String {
         switch self {
-        case .inbox: return "收件箱"
-        case .dedupe: return "去重"
-        case .timeline: return "时间轴"
+        case .inbox:
+            return GotooL10n.text("bottomAIPanel.mode.inboxShort", defaultValue: "Inbox")
+        case .dedupe:
+            return GotooL10n.text("bottomAIPanel.mode.dedupeShort", defaultValue: "Dedupe")
+        case .timeline:
+            return GotooL10n.text("bottomAIPanel.mode.timelineShort", defaultValue: "Timeline")
         }
     }
 
@@ -59,8 +65,15 @@ internal final class BottomPanelResizeBar: GotooFocusableView {
 
     override func isAccessibilityElement() -> Bool { true }
     override func accessibilityRole() -> NSAccessibility.Role? { .splitter }
-    override func accessibilityLabel() -> String? { "调整底部面板高度" }
-    override func accessibilityHelp() -> String? { "调整底部 AI 面板高度，按压恢复默认高度" }
+    override func accessibilityLabel() -> String? {
+        GotooL10n.text("bottomAIPanel.resizeBar.accessibilityLabel", defaultValue: "Resize bottom panel height")
+    }
+    override func accessibilityHelp() -> String? {
+        GotooL10n.text(
+            "bottomAIPanel.resizeBar.accessibilityHelp",
+            defaultValue: "Resize the bottom AI panel height, or press to reset to default height"
+        )
+    }
     override func accessibilityValue() -> Any? {
         let height = currentHeightProvider?() ?? superview?.bounds.height ?? BottomAIPanelView.defaultHeight
         return Int(height.rounded())
@@ -224,10 +237,23 @@ public final class BottomAIPanelView: NSView, TextScaleResponsive {
     private let contextLabel = GotooCenteredLabel(string: "", font: DesignTokens.fontSmall(11), alignment: .left)
     private let leftMetaStack = NSStackView(frame: .zero)
     private let accessoryContainer = NSView(frame: .zero)
-    private let collapseHintLabel = NSTextField.gotooOpticallyCenteredLabel("松开以收起底栏", font: DesignTokens.fontMedium(11), alignment: .right)
-    private let heightMenuBtn = IconToolButton(symbol: "arrow.up.and.down", tooltip: "调整底栏高度")
-    private let expandToggleBtn = IconToolButton(symbol: "arrow.up.left.and.arrow.down.right", tooltip: "展开底栏高度")
-    private let collapseBtn = IconToolButton(symbol: "chevron.down", tooltip: "收起底栏 (Esc)")
+    private let collapseHintLabel = NSTextField.gotooOpticallyCenteredLabel(
+        GotooL10n.text("bottomAIPanel.collapseHint", defaultValue: "Release to collapse panel"),
+        font: DesignTokens.fontMedium(11),
+        alignment: .right
+    )
+    private let heightMenuBtn = IconToolButton(
+        symbol: "arrow.up.and.down",
+        tooltip: GotooL10n.text("bottomAIPanel.heightMenuTooltip", defaultValue: "Adjust bottom panel height")
+    )
+    private let expandToggleBtn = IconToolButton(
+        symbol: "arrow.up.left.and.arrow.down.right",
+        tooltip: GotooL10n.text("bottomAIPanel.expandTooltip", defaultValue: "Expand bottom panel height")
+    )
+    private let collapseBtn = IconToolButton(
+        symbol: "chevron.down",
+        tooltip: GotooL10n.text("bottomAIPanel.collapseTooltip", defaultValue: "Collapse bottom panel (Esc)")
+    )
     private let headerHairline = HairlineView(frame: .zero)
     private let bodyContainer = NSView(frame: .zero)
 
@@ -433,7 +459,9 @@ public final class BottomAIPanelView: NSView, TextScaleResponsive {
 
         heightMenuBtn.acceptsKeyboardFocus = true
         heightMenuBtn.symbolPointSize = 11
-        heightMenuBtn.setAccessibilityLabel("调整底栏高度")
+        heightMenuBtn.setAccessibilityLabel(
+            GotooL10n.text("bottomAIPanel.heightMenuTooltip", defaultValue: "Adjust bottom panel height")
+        )
         heightMenuBtn.translatesAutoresizingMaskIntoConstraints = false
         heightMenuBtn.onClick = { [weak self] in
             self?.presentHeightActionMenu()
@@ -444,7 +472,9 @@ public final class BottomAIPanelView: NSView, TextScaleResponsive {
 
         expandToggleBtn.acceptsKeyboardFocus = true
         expandToggleBtn.symbolPointSize = 10.5
-        expandToggleBtn.setAccessibilityLabel("展开底栏高度")
+        expandToggleBtn.setAccessibilityLabel(
+            GotooL10n.text("bottomAIPanel.expandTooltip", defaultValue: "Expand bottom panel height")
+        )
         expandToggleBtn.translatesAutoresizingMaskIntoConstraints = false
         expandToggleBtn.onClick = { [weak self] in
             self?.onToggleExpandRequested?()
@@ -452,7 +482,9 @@ public final class BottomAIPanelView: NSView, TextScaleResponsive {
 
         collapseBtn.acceptsKeyboardFocus = true
         collapseBtn.symbolPointSize = 11
-        collapseBtn.setAccessibilityLabel("收起底栏")
+        collapseBtn.setAccessibilityLabel(
+            GotooL10n.text("bottomAIPanel.collapseAccessibilityLabel", defaultValue: "Collapse bottom panel")
+        )
         collapseBtn.translatesAutoresizingMaskIntoConstraints = false
         collapseBtn.onClick = { [weak self] in
             self?.onCollapseRequested?()
@@ -606,7 +638,13 @@ public final class BottomAIPanelView: NSView, TextScaleResponsive {
         refreshCollapseTooltip()
         if changed {
             announcementService.announce(
-                "已切换到\(newMode.title)",
+                String(
+                    format: GotooL10n.text(
+                        "bottomAIPanel.announcedModeSwitched",
+                        defaultValue: "Switched to %@"
+                    ),
+                    newMode.title
+                ),
                 priority: .medium,
                 channel: .bottomAIPanel,
                 element: window ?? self
@@ -629,7 +667,10 @@ public final class BottomAIPanelView: NSView, TextScaleResponsive {
     public func setExpandedState(_ expanded: Bool, announce: Bool = true) {
         let changed = (isExpanded != expanded)
         isExpanded = expanded
-        let tooltip = expanded ? "还原默认高度" : "展开底栏高度"
+        let tooltip =
+            expanded
+            ? GotooL10n.text("bottomAIPanel.restoreHeightTooltip", defaultValue: "Restore default height")
+            : GotooL10n.text("bottomAIPanel.expandTooltip", defaultValue: "Expand bottom panel height")
         expandToggleBtn.isToggledOn = expanded
         expandToggleBtn.symbolName =
             expanded
@@ -642,7 +683,9 @@ public final class BottomAIPanelView: NSView, TextScaleResponsive {
         }
         if announce && changed {
             announcementService.announce(
-                expanded ? "已展开底部面板" : "已还原底部面板高度",
+                expanded
+                    ? GotooL10n.text("bottomAIPanel.announcedExpanded", defaultValue: "Bottom panel expanded")
+                    : GotooL10n.text("bottomAIPanel.announcedRestored", defaultValue: "Bottom panel height restored"),
                 priority: .medium,
                 channel: .bottomAIPanel,
                 element: window ?? self
@@ -677,7 +720,16 @@ public final class BottomAIPanelView: NSView, TextScaleResponsive {
         let clamped = max(0, count)
         pendingInboxCount = clamped
         pendingBadgeLabel.stringValue = clamped > 99 ? "99+" : (clamped > 0 ? "\(clamped)" : "")
-        let description = clamped > 0 ? "智能收件箱有 \(clamped) 项待审建议" : nil
+        let description =
+            clamped > 0
+            ? String(
+                format: GotooL10n.text(
+                    "bottomAIPanel.pendingInboxDescription",
+                    defaultValue: "Smart Inbox has %d pending suggestions"
+                ),
+                clamped
+            )
+            : nil
         pendingBadgeContainer.toolTip = description
         pendingBadgeLabel.setAccessibilityLabel(description)
         rebuildModeSwitcherItems()
@@ -694,7 +746,14 @@ public final class BottomAIPanelView: NSView, TextScaleResponsive {
         let items: [GotooSegmentedPill.Item] = BottomAIPanelMode.allCases.map { itemMode in
             let tipBase: String
             if itemMode == .inbox && pendingInboxCount > 0 {
-                tipBase = "\(itemMode.title) (\(pendingInboxCount) 待审)"
+                tipBase = String(
+                    format: GotooL10n.text(
+                        "bottomAIPanel.inboxModePendingTooltip",
+                        defaultValue: "%@ (%d pending)"
+                    ),
+                    itemMode.title,
+                    pendingInboxCount
+                )
             } else {
                 tipBase = itemMode.title
             }
@@ -717,7 +776,10 @@ public final class BottomAIPanelView: NSView, TextScaleResponsive {
     }
 
     private func refreshCollapseTooltip() {
-        collapseBtn.toolTip = GotooTooltipController.tooltipText("收起底栏 (Esc)", action: mode.shortcutAction)
+        collapseBtn.toolTip = GotooTooltipController.tooltipText(
+            GotooL10n.text("bottomAIPanel.collapseTooltip", defaultValue: "Collapse bottom panel (Esc)"),
+            action: mode.shortcutAction
+        )
     }
 
     private func syncMountedVisibility() {
@@ -733,36 +795,71 @@ public final class BottomAIPanelView: NSView, TextScaleResponsive {
         let menu = NSMenu()
         menu.autoenablesItems = false
 
-        let growItem = NSMenuItem(title: "增加高度 (+24pt)", action: #selector(handleHeightMenuAction(_:)), keyEquivalent: "")
+        let growItem = NSMenuItem(
+            title: GotooL10n.text("bottomAIPanel.heightMenu.grow", defaultValue: "Increase Height (+24pt)"),
+            action: #selector(handleHeightMenuAction(_:)),
+            keyEquivalent: ""
+        )
         growItem.target = self
         growItem.representedObject = HeightMenuAction.step(24)
-        growItem.toolTip = "将底栏高度增加 24pt"
+        growItem.toolTip = GotooL10n.text(
+            "bottomAIPanel.heightMenu.growTooltip",
+            defaultValue: "Increase bottom panel height by 24pt"
+        )
         menu.addItem(growItem)
 
-        let shrinkItem = NSMenuItem(title: "减小高度 (-24pt)", action: #selector(handleHeightMenuAction(_:)), keyEquivalent: "")
+        let shrinkItem = NSMenuItem(
+            title: GotooL10n.text("bottomAIPanel.heightMenu.shrink", defaultValue: "Decrease Height (-24pt)"),
+            action: #selector(handleHeightMenuAction(_:)),
+            keyEquivalent: ""
+        )
         shrinkItem.target = self
         shrinkItem.representedObject = HeightMenuAction.step(-24)
-        shrinkItem.toolTip = "将底栏高度减小 24pt"
+        shrinkItem.toolTip = GotooL10n.text(
+            "bottomAIPanel.heightMenu.shrinkTooltip",
+            defaultValue: "Decrease bottom panel height by 24pt"
+        )
         menu.addItem(shrinkItem)
 
         menu.addItem(.separator())
 
-        let compactItem = NSMenuItem(title: "紧凑高度 (172pt)", action: #selector(handleHeightMenuAction(_:)), keyEquivalent: "")
+        let compactItem = NSMenuItem(
+            title: GotooL10n.text("bottomAIPanel.heightMenu.compact", defaultValue: "Compact Height (172pt)"),
+            action: #selector(handleHeightMenuAction(_:)),
+            keyEquivalent: ""
+        )
         compactItem.target = self
         compactItem.representedObject = HeightMenuAction.preset(Self.minHeight)
-        compactItem.toolTip = "将底栏高度设为 172pt"
+        compactItem.toolTip = GotooL10n.text(
+            "bottomAIPanel.heightMenu.compactTooltip",
+            defaultValue: "Set bottom panel height to 172pt"
+        )
         menu.addItem(compactItem)
 
-        let defaultItem = NSMenuItem(title: "默认高度 (236pt)", action: #selector(handleHeightMenuAction(_:)), keyEquivalent: "")
+        let defaultItem = NSMenuItem(
+            title: GotooL10n.text("bottomAIPanel.heightMenu.default", defaultValue: "Default Height (236pt)"),
+            action: #selector(handleHeightMenuAction(_:)),
+            keyEquivalent: ""
+        )
         defaultItem.target = self
         defaultItem.representedObject = HeightMenuAction.resetDefault
-        defaultItem.toolTip = "恢复底栏默认高度 236pt"
+        defaultItem.toolTip = GotooL10n.text(
+            "bottomAIPanel.heightMenu.defaultTooltip",
+            defaultValue: "Restore bottom panel default height (236pt)"
+        )
         menu.addItem(defaultItem)
 
-        let tallItem = NSMenuItem(title: "扩展高度 (360pt)", action: #selector(handleHeightMenuAction(_:)), keyEquivalent: "")
+        let tallItem = NSMenuItem(
+            title: GotooL10n.text("bottomAIPanel.heightMenu.tall", defaultValue: "Expanded Height (360pt)"),
+            action: #selector(handleHeightMenuAction(_:)),
+            keyEquivalent: ""
+        )
         tallItem.target = self
         tallItem.representedObject = HeightMenuAction.preset(360)
-        tallItem.toolTip = "将底栏高度设为 360pt"
+        tallItem.toolTip = GotooL10n.text(
+            "bottomAIPanel.heightMenu.tallTooltip",
+            defaultValue: "Set bottom panel height to 360pt"
+        )
         menu.addItem(tallItem)
 
         return menu

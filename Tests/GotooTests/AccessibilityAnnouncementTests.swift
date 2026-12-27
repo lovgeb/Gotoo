@@ -311,9 +311,10 @@ struct AccessibilityAnnouncementTests {
         let h = makeHarness()
         let palette = CommandPaletteView()
         palette.announcementService = h.service
+        let newFolderTitle = GotooL10n.text("commandPalette.action.newFolder.title", defaultValue: "New Folder")
 
         // Closed palette must not announce
-        palette.applyFilter(query: "新建")
+        palette.applyFilter(query: newFolderTitle)
         h.scheduler.advance(by: 0.5)
         #expect(h.poster.posted.isEmpty)
 
@@ -321,20 +322,26 @@ struct AccessibilityAnnouncementTests {
         palette.open(relativeTo: nil, activeEntries: [])
         #expect(h.poster.posted.isEmpty)
 
-        palette.applyFilter(query: "新")
-        palette.applyFilter(query: "新建文件夹")
+        palette.applyFilter(query: String(newFolderTitle.prefix(2)))
+        palette.applyFilter(query: newFolderTitle)
         h.scheduler.advance(by: 0.20)
         #expect(h.poster.posted.isEmpty)
         h.scheduler.advance(by: 0.10)
         #expect(h.poster.posted.count == 1)
         #expect(h.poster.posted[0].priority == .low)
-        #expect(h.poster.posted[0].message.contains("匹配结果"))
+        #expect(
+            h.poster.posted[0].message
+                == String(
+                    format: GotooL10n.text("commandPalette.a11y.matches", defaultValue: "Found %d matching results"),
+                    palette.filteredCount
+                )
+        )
 
         // Empty state announcement
         palette.applyFilter(query: "zzzz-no-match-99999")
         h.scheduler.advance(by: 0.30)
         #expect(h.poster.posted.count == 2)
-        #expect(h.poster.posted[1].message == "未找到匹配的结果")
+        #expect(h.poster.posted[1].message == GotooL10n.text("commandPalette.empty", defaultValue: "No matching results"))
 
         // Async semantic results adding matches triggers updated announcement
         let hit = SearchHit(
@@ -348,10 +355,16 @@ struct AccessibilityAnnouncementTests {
         palette.applySemanticResultsForTesting(query: "zzzz-no-match-99999", hits: [hit])
         h.scheduler.advance(by: 0.30)
         #expect(h.poster.posted.count == 3)
-        #expect(h.poster.posted[2].message.contains("1 个匹配结果"))
+        #expect(
+            h.poster.posted[2].message
+                == String(
+                    format: GotooL10n.text("commandPalette.a11y.matchesWithSemantic", defaultValue: "Found %d matching results (including semantic search)"),
+                    1
+                )
+        )
 
         // Pending timer is cancelled on dismiss
-        palette.applyFilter(query: "新建")
+        palette.applyFilter(query: newFolderTitle)
         palette.dismiss()
         h.scheduler.advance(by: 0.5)
         #expect(h.poster.posted.count == 3)
@@ -484,14 +497,16 @@ struct AccessibilityAnnouncementTests {
         #expect(h.poster.posted.isEmpty)
         h.scheduler.advance(by: 0.10)
         #expect(h.poster.posted.count == 1)
+        let conflictText = String(format: GotooL10n.text("ghostDiff.stats.conflicts", defaultValue: "%d conflicts"), 1)
+        let statsAnnounceFmt = GotooL10n.text("ghostDiff.stats.announcement", defaultValue: "Selected %d of %d, %@")
         #expect(h.poster.posted[0].priority == .medium)
-        #expect(h.poster.posted[0].message == "已选 1 / 2 项，1 项冲突")
+        #expect(h.poster.posted[0].message == String(format: statsAnnounceFmt, 1, 2, conflictText))
 
         // Row toggle announces updated approval count
         controller.toggleOperation(at: 1)
         h.scheduler.advance(by: 0.25)
         #expect(h.poster.posted.count == 2)
-        #expect(h.poster.posted[1].message == "已选 2 / 2 项，1 项冲突")
+        #expect(h.poster.posted[1].message == String(format: statsAnnounceFmt, 2, 2, conflictText))
     }
 
     // MARK: - 7. NeuralHairlinePulseView
@@ -996,13 +1011,19 @@ struct AccessibilityAnnouncementTests {
         h.scheduler.advance(by: 0.16)
         #expect(h.poster.posted.count == 1)
         #expect(h.poster.posted[0].priority == .medium)
-        #expect(h.poster.posted[0].message == "已切换到操作时间轴")
+        #expect(
+            h.poster.posted[0].message
+                == String(
+                    format: GotooL10n.text("bottomAIPanel.announcedModeSwitched", defaultValue: "Switched to %@"),
+                    BottomAIPanelMode.timeline.title
+                )
+        )
 
         panel.setExpandedState(true)
         h.scheduler.advance(by: 0.16)
         #expect(h.poster.posted.count == 2)
         #expect(h.poster.posted[1].priority == .medium)
-        #expect(h.poster.posted[1].message == "已展开底部面板")
+        #expect(h.poster.posted[1].message == GotooL10n.text("bottomAIPanel.announcedExpanded", defaultValue: "Bottom panel expanded"))
 
         // Non-announcing state sync stays silent
         panel.setExpandedState(false, announce: false)
@@ -1013,7 +1034,7 @@ struct AccessibilityAnnouncementTests {
         h.scheduler.advance(by: 0.16)
         #expect(h.poster.posted.count == 3)
         #expect(h.poster.posted[2].priority == .low)
-        #expect(h.poster.posted[2].message == "松开以收起底栏")
+        #expect(h.poster.posted[2].message == GotooL10n.text("bottomAIPanel.collapseHint", defaultValue: "Release to collapse panel"))
 
         panel.setMode(.dedupe)
         panel.cancelOperation(nil)
