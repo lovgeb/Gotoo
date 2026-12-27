@@ -116,4 +116,3 @@ test("ai-agents UI tracks bridge rejections via Promise.allSettled with per-sect
   assert.match(css, /\.count-pill\.is-error/, "must style error count pill");
   assert.match(css, /\.error-note/, "must style inline error note");
 });
-
