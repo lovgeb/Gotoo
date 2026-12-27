@@ -17281,7 +17281,7 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
         let targetContext: BatchRenameTargetContext
         switch origin {
         case .local:
-            targetContext = .local
+            targetContext = .local(existingNames: siblingNames)
         case .remote:
             let resolvedConfig: ServerConnectionConfig?
             let parentPath: String

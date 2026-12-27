@@ -20,7 +20,7 @@ public enum BatchRenameOrigin: Sendable, Equatable {
 
 /// 批量重命名目标上下文（由调用方结合当前窗格状态构造）。
 public enum BatchRenameTargetContext: Sendable {
-    case local
+    case local(existingNames: Set<String> = [])
     case remote(
         config: ServerConnectionConfig,
         parentPath: String,
@@ -34,6 +34,10 @@ public enum BatchRenameTargetContext: Sendable {
         service: CloudDriveService
     )
 
+    public static var local: BatchRenameTargetContext {
+        .local(existingNames: [])
+    }
+
     public var isRemoteOrCloud: Bool {
         switch self {
         case .local:
@@ -45,8 +49,8 @@ public enum BatchRenameTargetContext: Sendable {
 
     public var existingSiblingNames: Set<String> {
         switch self {
-        case .local:
-            return []
+        case .local(let existingNames):
+            return existingNames
         case .remote(_, _, _, _, let existingNames):
             return existingNames
         case .cloud(_, let existingNames, _):
@@ -292,6 +296,43 @@ public enum BatchRenameService {
             return .unsupported
         }
         return .local
+    }
+
+    /// 归一化本地父目录键（与 `FileService.batchRename` 的 `standardizedFileURL` 保持一致）。
+    public static func localParentDirectoryKey(for url: URL) -> String {
+        url.deletingLastPathComponent().standardizedFileURL.path.lowercased()
+    }
+
+    /// 按唯一父目录一次性读取本地目录已有兄弟文件名（含隐藏文件），并与调用方提供的 `existingNames` 合并。
+    public static func loadLocalSiblingNamesByParent(
+        for entries: [FileEntry],
+        existingNames: Set<String> = [],
+        fileManager: FileManager = .default
+    ) -> [String: Set<String>] {
+        var parentURLsByKey: [String: URL] = [:]
+        for entry in entries where entry.url.isFileURL {
+            let parentURL = entry.url.deletingLastPathComponent().standardizedFileURL
+            let key = parentURL.path.lowercased()
+            if parentURLsByKey[key] == nil {
+                parentURLsByKey[key] = parentURL
+            }
+        }
+
+        let shouldMergeFlatExistingNames = parentURLsByKey.count == 1
+        var siblingsByParent: [String: Set<String>] = [:]
+        for (key, parentURL) in parentURLsByKey {
+            var names = Set<String>()
+            if let diskNames = try? fileManager.contentsOfDirectory(atPath: parentURL.path) {
+                names.formUnion(diskNames)
+            } else if !existingNames.isEmpty {
+                names.formUnion(existingNames)
+            }
+            if shouldMergeFlatExistingNames {
+                names.formUnion(existingNames)
+            }
+            siblingsByParent[key] = names
+        }
+        return siblingsByParent
     }
 
     /// 规范化远程路径拼接。
