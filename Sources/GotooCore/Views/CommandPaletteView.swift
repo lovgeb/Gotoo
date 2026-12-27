@@ -1367,7 +1367,8 @@ public final class CommandPaletteView: AccessibleFloatingPanel, NSTextFieldDeleg
     @discardableResult
     public func saveCurrentPromptAsCustomCommandForTesting(title: String? = nil) -> CustomAICommand? {
         guard let prompt = currentSavableAIPrompt() else { return nil }
-        let resolvedTitle = (title?.trimmingCharacters(in: .whitespacesAndNewlines)).flatMap { $0.isEmpty ? nil : $0 }
+        let resolvedTitle =
+            (title?.trimmingCharacters(in: .whitespacesAndNewlines)).flatMap { $0.isEmpty ? nil : $0 }
             ?? Self.defaultTitle(forPrompt: prompt)
         return persistCustomAICommand(title: resolvedTitle, promptTemplate: prompt)
     }

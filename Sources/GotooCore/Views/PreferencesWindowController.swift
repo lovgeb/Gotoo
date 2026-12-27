@@ -7855,7 +7855,8 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
             let message =
                 GotooL10n.text(
                     "prefs.ai.customCommands.importConfirmMessage",
-                    defaultValue: "Review the custom AI prompts below before importing. All commands still preview via Ghost-Diff and respect PrivacyGuard:\n\n• "
+                    defaultValue:
+                        "Review the custom AI prompts below before importing. All commands still preview via Ghost-Diff and respect PrivacyGuard:\n\n• "
                 )
                 + reviewLines.joined(separator: "\n• ")
             let confirmed = await WindowSheetCoordinator.confirm(

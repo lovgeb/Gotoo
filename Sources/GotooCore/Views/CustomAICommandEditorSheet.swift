@@ -152,9 +152,10 @@ public final class CustomAICommandEditorSheetController: GotooAccessibleWindowCo
         content.addSubview(providerLbl)
         topY -= 20
 
-        let providerTitles = [
-            GotooL10n.text("prefs.ai.customCommands.providerInherit", defaultValue: "Inherit Global Routing")
-        ] + AIProviderPreference.allCases.map(\.localizedTitle)
+        let providerTitles =
+            [
+                GotooL10n.text("prefs.ai.customCommands.providerInherit", defaultValue: "Inherit Global Routing")
+            ] + AIProviderPreference.allCases.map(\.localizedTitle)
         if let existingPref = existingCommand?.preferredProvider,
             let idx = AIProviderPreference.allCases.firstIndex(of: existingPref)
         {
