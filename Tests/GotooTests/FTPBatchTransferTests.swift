@@ -464,6 +464,485 @@ struct FTPBatchTransferTests {
         let ftpSource = try String(contentsOf: ftpURL, encoding: .utf8)
         #expect(ftpSource.contains("deleteFTPBatch("))
         #expect(ftpSource.contains("runParallelBatchLists("))
+        #expect(ftpSource.contains("buildBatchDownloadArguments("))
+        #expect(ftpSource.contains("downloadFTPDirectoryBatched("))
         #expect(!ftpSource.contains("func walk(_ dirPath: String)"))
+    }
+
+    @Test("buildBatchDownloadArguments generates chunked --next blocks for plain FTP, explicit/implicit FTPS, SOCKS5, resume, and bandwidth limit")
+    func batchDownloadArgumentsGeneration() throws {
+        let plainFTP = ServerConnectionConfig(
+            name: "Plain FTP",
+            kind: .ftp,
+            host: "ftp.example.com",
+            port: 21,
+            username: "bob",
+            useTLS: false
+        )
+        let explicitFTPS = ServerConnectionConfig(
+            name: "FTPS",
+            kind: .ftp,
+            host: "ftps.example.com",
+            port: 21,
+            username: "alice",
+            useTLS: true,
+            allowInsecureTLS: true
+        )
+        let implicitFTPS = ServerConnectionConfig(
+            name: "Implicit FTPS",
+            kind: .ftp,
+            host: "ftps.example.com",
+            port: 990,
+            username: "alice",
+            useTLS: true
+        )
+        let route = TailscaleDialRoute(
+            helperPath: "/usr/local/bin/gotoo-tsnet",
+            socketPath: "/tmp/ts.sock",
+            socksProxyHost: "127.0.0.1",
+            socksProxyPort: 1080
+        )
+
+        let items: [(index: Int, item: FTPService.FTPDownloadItem)] = [
+            (0, FTPService.FTPDownloadItem(remotePath: "/pub/a.txt", localURL: URL(fileURLWithPath: "/tmp/dl/a.txt"), byteSize: 120)),
+            (
+                1,
+                FTPService.FTPDownloadItem(
+                    remotePath: "/pub/sub/b.bin",
+                    localURL: URL(fileURLWithPath: "/tmp/dl/sub/b.bin"),
+                    byteSize: 480,
+                    resumeExisting: true
+                )
+            ),
+        ]
+
+        // Plain FTP without TLS, without global resume (only item 1 has resumeExisting)
+        let plainArgs = try FTPService.buildBatchDownloadArguments(
+            config: plainFTP,
+            items: items,
+            resume: false,
+            authConfigPath: "/tmp/gotoo-ftp/auth.cfg",
+            bandwidthLimitKBps: 512
+        ).get()
+        #expect(plainArgs.filter { $0 == "--next" }.count == 1)
+        #expect(plainArgs.filter { $0 == "-o" }.count == 2)
+        #expect(plainArgs.filter { $0 == "-C" }.count == 1)
+        #expect(plainArgs.filter { $0 == "--limit-rate" }.count == 2)
+        #expect(plainArgs.contains("512K"))
+        #expect(plainArgs.contains("ftp://ftp.example.com/pub/a.txt"))
+        #expect(plainArgs.contains("ftp://ftp.example.com/pub/sub/b.bin"))
+        #expect(!plainArgs.contains("--ssl-reqd"))
+        #expect(!plainArgs.contains("--insecure"))
+        #expect(!plainArgs.contains("-u"))
+        #expect(!plainArgs.contains("--user"))
+
+        // Explicit FTPS + insecure + Tailscale SOCKS5 + resume
+        let explicitArgs = try FTPService.buildBatchDownloadArguments(
+            config: explicitFTPS,
+            items: items,
+            resume: true,
+            authConfigPath: "/tmp/gotoo-ftp/auth.cfg",
+            tailscaleRoute: route
+        ).get()
+        #expect(explicitArgs.filter { $0 == "--next" }.count == 1)
+        #expect(explicitArgs.filter { $0 == "--url" }.count == 2)
+        #expect(explicitArgs.filter { $0 == "-o" }.count == 2)
+        #expect(explicitArgs.filter { $0 == "-C" }.count == 2)
+        #expect(explicitArgs.filter { $0 == "-K" }.count == 2)
+        #expect(explicitArgs.filter { $0 == "--ssl-reqd" }.count == 2)
+        #expect(explicitArgs.filter { $0 == "--insecure" }.count == 2)
+        #expect(explicitArgs.filter { $0 == "--socks5-hostname" }.count == 2)
+        #expect(explicitArgs.contains("127.0.0.1:1080"))
+        #expect(explicitArgs.filter { $0 == "--write-out" }.count == 2)
+        #expect(explicitArgs.contains("/tmp/dl/a.txt"))
+        #expect(explicitArgs.contains("/tmp/dl/sub/b.bin"))
+        #expect(!explicitArgs.contains("--"))
+
+        // Implicit FTPS on port 990 uses ftps:// without --ssl-reqd
+        let implicitArgs = try FTPService.buildBatchDownloadArguments(
+            config: implicitFTPS,
+            items: [items[0]],
+            resume: false,
+            authConfigPath: "/tmp/gotoo-ftp/auth.cfg"
+        ).get()
+        #expect(implicitArgs.contains("ftps://ftps.example.com/pub/a.txt"))
+        #expect(!implicitArgs.contains("--ssl-reqd"))
+        #expect(!implicitArgs.contains("-C"))
+
+        // Path traversal must be rejected
+        let badItem = FTPService.FTPDownloadItem(
+            remotePath: "/pub/../escape.txt",
+            localURL: URL(fileURLWithPath: "/tmp/dl/escape.txt"),
+            byteSize: 10
+        )
+        if case .success = FTPService.buildBatchDownloadArguments(config: explicitFTPS, items: [(0, badItem)]) {
+            Issue.record("Expected FTP path traversal in batch download to be rejected")
+        }
+    }
+
+    @Test("parseBatchDownloadMarkerLine extracts exit code, downloaded bytes, and colons inside error messages")
+    func parseBatchDownloadMarkers() {
+        let okLine = "\(FTPService.batchDownloadMarkerPrefix)0:0:8192:"
+        let okStatus = FTPService.parseBatchDownloadMarkerLine(okLine)
+        #expect(okStatus == FTPService.BatchDownloadItemStatus(index: 0, exitCode: 0, bytesDownloaded: 8192, errorMessage: ""))
+
+        let floatBytesLine = "\(FTPService.batchDownloadMarkerPrefix)2:0:1024.0:"
+        let floatStatus = FTPService.parseBatchDownloadMarkerLine(floatBytesLine)
+        #expect(floatStatus == FTPService.BatchDownloadItemStatus(index: 2, exitCode: 0, bytesDownloaded: 1024, errorMessage: ""))
+
+        let errLine = "\(FTPService.batchDownloadMarkerPrefix)5:19:0:RETR response: 550 Failed to open file"
+        let errStatus = FTPService.parseBatchDownloadMarkerLine(errLine)
+        #expect(
+            errStatus
+                == FTPService.BatchDownloadItemStatus(
+                    index: 5,
+                    exitCode: 19,
+                    bytesDownloaded: 0,
+                    errorMessage: "RETR response: 550 Failed to open file"
+                )
+        )
+
+        #expect(FTPService.parseBatchDownloadMarkerLine("random stderr line") == nil)
+        #expect(FTPService.parseBatchDownloadMarkerLine("\(FTPService.batchDownloadMarkerPrefix)bad:0:0:") == nil)
+    }
+
+    @Test("downloadFTPDirectoryBatched discovers multi-level trees in batches, creates empty dirs, skips symlinks/cycles, and quarantines files")
+    func batchedDirectoryDiscoveryAndQuarantine() throws {
+        let tempRoot = FileManager.default.temporaryDirectory
+            .appendingPathComponent("gotoo-ftp-batch-dl-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: tempRoot, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: tempRoot) }
+
+        let config = ServerConnectionConfig(
+            name: "Batch FTP",
+            kind: .ftp,
+            host: "batch.example.internal",
+            port: 21,
+            username: "ftpuser",
+            useTLS: false
+        )
+
+        func entry(_ path: String, name: String, isDir: Bool, isSymlink: Bool = false, size: Int64 = 16) throws -> FileEntry {
+            let url = try #require(FTPService.buildFTPURL(config: config, remotePath: path, ensureTrailingSlash: isDir))
+            return FileEntry(url: url, name: name, isDirectory: isDir, isSymlink: isSymlink, fileSize: size, isRemote: true)
+        }
+
+        let unsafeURL = try #require(URL(string: "ftp://batch.example.internal/root/escape.txt"))
+        let listings: [String: [FileEntry]] = [
+            "/root": [
+                try entry("/root/d1", name: "d1", isDir: true),
+                try entry("/root/d2", name: "d2", isDir: true),
+                try entry("/root/empty", name: "empty", isDir: true),
+                try entry("/root/linkdir", name: "linkdir", isDir: true, isSymlink: true),
+                FileEntry(url: unsafeURL, name: "../escape.txt", isDirectory: false, fileSize: 8, isRemote: true),
+                try entry("/root/top.txt", name: "top.txt", isDir: false, size: 10),
+            ],
+            "/root/d1": [
+                try entry("/root/d1/a.txt", name: "a.txt", isDir: false, size: 20),
+                try entry("/root/d1/sub", name: "sub", isDir: true),
+            ],
+            "/root/d2": [
+                try entry("/root/d2/b.txt", name: "b.txt", isDir: false, size: 30),
+                try entry("/root", name: "cycle", isDir: true),
+            ],
+            "/root/empty": [],
+            "/root/d1/sub": [
+                try entry("/root/d1/sub/deep.txt", name: "deep.txt", isDir: false, size: 40)
+            ],
+        ]
+
+        final class DiscoveryRecorder: @unchecked Sendable {
+            private let lock = NSLock()
+            var listBatchesCalls: [[[String]]] = []
+            var downloadChunkCalls: [[String]] = []
+            func recordList(_ chunks: [[String]]) {
+                lock.withLock { listBatchesCalls.append(chunks) }
+            }
+            func recordDownload(_ paths: [String]) {
+                lock.withLock { downloadChunkCalls.append(paths) }
+            }
+        }
+
+        let recorder = DiscoveryRecorder()
+        let destDir = tempRoot.appendingPathComponent("root", isDirectory: true)
+        let res = FTPService.downloadFTPDirectoryBatched(
+            config: config,
+            remotePath: "/root",
+            to: destDir,
+            maxConcurrency: 2,
+            listBatchSize: 2,
+            transferBatchSize: 2,
+            listBatches: { chunks, _ in
+                recorder.recordList(chunks)
+                return chunks.map { chunk in
+                    chunk.map { dir in .success(listings[dir] ?? []) }
+                }
+            },
+            downloadChunk: { items, _, _ in
+                recorder.recordDownload(items.map(\.item.remotePath))
+                var completed: [Int] = []
+                for entry in items {
+                    do {
+                        try FileManager.default.createDirectory(
+                            at: entry.item.localURL.deletingLastPathComponent(),
+                            withIntermediateDirectories: true
+                        )
+                        try Data("payload:\(entry.item.remotePath)".utf8).write(to: entry.item.localURL)
+                        completed.append(entry.index)
+                    } catch {
+                        return FTPService.BatchDownloadChunkOutcome(
+                            completedIndices: completed,
+                            firstError: FileOpError(message: error.localizedDescription)
+                        )
+                    }
+                }
+                return FTPService.BatchDownloadChunkOutcome(completedIndices: completed)
+            }
+        )
+
+        if case .failure(let err) = res {
+            Issue.record("Expected batched FTP directory download to succeed, got: \(err.message)")
+        }
+
+        // Level 0: [/root], Level 1: [[/root/d1, /root/d2], [/root/empty]], Level 2: [[/root/d1/sub]]
+        #expect(recorder.listBatchesCalls.count == 3)
+        #expect(recorder.listBatchesCalls[0] == [["/root"]])
+        #expect(recorder.listBatchesCalls[1] == [["/root/d1", "/root/d2"], ["/root/empty"]])
+        #expect(recorder.listBatchesCalls[2] == [["/root/d1/sub"]])
+        #expect(recorder.downloadChunkCalls.count == 2)
+
+        let expectedFiles = [
+            destDir.appendingPathComponent("top.txt"),
+            destDir.appendingPathComponent("d1/a.txt"),
+            destDir.appendingPathComponent("d2/b.txt"),
+            destDir.appendingPathComponent("d1/sub/deep.txt"),
+        ]
+        for fileURL in expectedFiles {
+            #expect(FileManager.default.fileExists(atPath: fileURL.path))
+            #expect(FileQuarantine.hasQuarantineAttribute(at: fileURL))
+        }
+        var isEmptyDir: ObjCBool = false
+        let emptyExists = FileManager.default.fileExists(atPath: destDir.appendingPathComponent("empty").path, isDirectory: &isEmptyDir)
+        #expect(emptyExists && isEmptyDir.boolValue)
+        #expect(!FileManager.default.fileExists(atPath: destDir.appendingPathComponent("linkdir").path))
+        #expect(!FileManager.default.fileExists(atPath: tempRoot.appendingPathComponent("escape.txt").path))
+    }
+
+    @Test("downloadFTPDirectoryBatched handles pause/resume with -C - and cancellation cleanly")
+    func batchedDownloadPauseResumeAndCancel() throws {
+        let tempRoot = FileManager.default.temporaryDirectory
+            .appendingPathComponent("gotoo-ftp-batch-pause-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: tempRoot, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: tempRoot) }
+
+        let config = ServerConnectionConfig(
+            name: "Pause FTP",
+            kind: .ftp,
+            host: "pause.example.internal",
+            port: 21,
+            username: "ftpuser",
+            useTLS: false
+        )
+
+        let f1URL = try #require(FTPService.buildFTPURL(config: config, remotePath: "/dir/f1.txt"))
+        let f2URL = try #require(FTPService.buildFTPURL(config: config, remotePath: "/dir/f2.txt"))
+        let rootEntries = [
+            FileEntry(url: f1URL, name: "f1.txt", isDirectory: false, fileSize: 10, isRemote: true),
+            FileEntry(url: f2URL, name: "f2.txt", isDirectory: false, fileSize: 10, isRemote: true),
+        ]
+
+        final class PauseTestState: @unchecked Sendable {
+            private let lock = NSLock()
+            var paused = false
+            var cancelled = false
+            var attempts: [(paths: [String], resume: Bool)] = []
+            func recordAttempt(paths: [String], resume: Bool) -> Int {
+                lock.withLock {
+                    attempts.append((paths, resume))
+                    return attempts.count
+                }
+            }
+            func setPaused(_ value: Bool) {
+                lock.withLock { paused = value }
+            }
+            func isPaused() -> Bool {
+                lock.withLock { paused }
+            }
+            func setCancelled(_ value: Bool) {
+                lock.withLock { cancelled = value }
+            }
+            func isCancelled() -> Bool {
+                lock.withLock { cancelled }
+            }
+        }
+
+        let pauseState = PauseTestState()
+        let destDir = tempRoot.appendingPathComponent("resumed", isDirectory: true)
+        let res = FTPService.downloadFTPDirectoryBatched(
+            config: config,
+            remotePath: "/dir",
+            to: destDir,
+            maxConcurrency: 1,
+            listBatchSize: 16,
+            transferBatchSize: 16,
+            isCancelled: { pauseState.isCancelled() },
+            isPaused: { pauseState.isPaused() },
+            waitIfPaused: {
+                pauseState.setPaused(false)
+                return !pauseState.isCancelled()
+            },
+            listBatches: { chunks, _ in
+                chunks.map { chunk in chunk.map { _ in .success(rootEntries) } }
+            },
+            downloadChunk: { items, resume, _ in
+                let attempt = pauseState.recordAttempt(paths: items.map(\.item.remotePath), resume: resume)
+                if attempt == 1 {
+                    // Complete first file, then pause before second file
+                    let first = items[0]
+                    try? Data("f1".utf8).write(to: first.item.localURL)
+                    pauseState.setPaused(true)
+                    return FTPService.BatchDownloadChunkOutcome(wasPaused: true, completedIndices: [first.index])
+                }
+                var completed: [Int] = []
+                for entry in items {
+                    try? Data("done:\(entry.item.remotePath)".utf8).write(to: entry.item.localURL)
+                    completed.append(entry.index)
+                }
+                return FTPService.BatchDownloadChunkOutcome(completedIndices: completed)
+            }
+        )
+
+        if case .failure(let err) = res {
+            Issue.record("Expected paused-and-resumed download to succeed, got: \(err.message)")
+        }
+        #expect(pauseState.attempts.count == 2)
+        #expect(pauseState.attempts[0].paths == ["/dir/f1.txt", "/dir/f2.txt"])
+        #expect(pauseState.attempts[0].resume == false)
+        // Only incomplete file f2.txt is retried with resume == true
+        #expect(pauseState.attempts[1].paths == ["/dir/f2.txt"])
+        #expect(pauseState.attempts[1].resume == true)
+        #expect(FileQuarantine.hasQuarantineAttribute(at: destDir.appendingPathComponent("f1.txt")))
+        #expect(FileQuarantine.hasQuarantineAttribute(at: destDir.appendingPathComponent("f2.txt")))
+
+        // Cancellation returns ftp.error.directoryDownloadCancelled
+        let cancelState = PauseTestState()
+        cancelState.setCancelled(true)
+        let cancelDir = tempRoot.appendingPathComponent("cancelled", isDirectory: true)
+        let cancelRes = FTPService.downloadFTPDirectoryBatched(
+            config: config,
+            remotePath: "/dir",
+            to: cancelDir,
+            isCancelled: { cancelState.isCancelled() },
+            listBatches: { chunks, _ in chunks.map { chunk in chunk.map { _ in .success(rootEntries) } } },
+            downloadChunk: { _, _, _ in FTPService.BatchDownloadChunkOutcome() }
+        )
+        let expectedCancelMsg = GotooL10n.text("ftp.error.directoryDownloadCancelled", defaultValue: "FTP folder download cancelled")
+        switch cancelRes {
+        case .success:
+            Issue.record("Expected cancelled batched download to fail")
+        case .failure(let err):
+            #expect(err.message == expectedCancelMsg)
+        }
+    }
+
+    @Test("downloadFTPDirectoryBatched drops to concurrency 1 and retries rejected items on FTP 421 connection limit")
+    func batchedDownloadConnectionLimitFallback() throws {
+        let tempRoot = FileManager.default.temporaryDirectory
+            .appendingPathComponent("gotoo-ftp-batch-421-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: tempRoot, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: tempRoot) }
+
+        let config = ServerConnectionConfig(
+            name: "Limit FTP",
+            kind: .ftp,
+            host: "limit.example.internal",
+            port: 21,
+            username: "ftpuser",
+            useTLS: false
+        )
+
+        let entries: [FileEntry] = try (0..<6).map { idx in
+            let url = try #require(FTPService.buildFTPURL(config: config, remotePath: "/dir/f\(idx).txt"))
+            return FileEntry(url: url, name: "f\(idx).txt", isDirectory: false, fileSize: 10, isRemote: true)
+        }
+
+        final class FallbackState: @unchecked Sendable {
+            private let lock = NSLock()
+            var injected421 = false
+            var activeWorkers = 0
+            var maxObservedAfterFallback = 0
+            var downloadCounts: [String: Int] = [:]
+
+            func beginWorker() -> Bool {
+                lock.withLock {
+                    activeWorkers += 1
+                    if injected421 && activeWorkers > maxObservedAfterFallback {
+                        maxObservedAfterFallback = activeWorkers
+                    }
+                    if !injected421 && activeWorkers > 1 {
+                        injected421 = true
+                        return true
+                    }
+                    return false
+                }
+            }
+
+            func endWorker() {
+                lock.withLock { activeWorkers = max(0, activeWorkers - 1) }
+            }
+
+            func recordDownloaded(_ path: String) {
+                lock.withLock { downloadCounts[path, default: 0] += 1 }
+            }
+
+            func snapshot() -> (injected: Bool, maxAfter: Int, counts: [String: Int]) {
+                lock.withLock { (injected421, maxObservedAfterFallback, downloadCounts) }
+            }
+        }
+
+        let state = FallbackState()
+        let destDir = tempRoot.appendingPathComponent("fallback", isDirectory: true)
+        let res = FTPService.downloadFTPDirectoryBatched(
+            config: config,
+            remotePath: "/dir",
+            to: destDir,
+            maxConcurrency: 3,
+            listBatchSize: 16,
+            transferBatchSize: 2,
+            listBatches: { chunks, _ in chunks.map { chunk in chunk.map { _ in .success(entries) } } },
+            downloadChunk: { items, _, _ in
+                let shouldReject = state.beginWorker()
+                defer { state.endWorker() }
+                Thread.sleep(forTimeInterval: 0.03)
+                if shouldReject {
+                    return FTPService.BatchDownloadChunkOutcome(
+                        connectionLimitItems: items,
+                        connectionLimitError: FileOpError(message: "421 Too many connections (1) from this IP")
+                    )
+                }
+                var completed: [Int] = []
+                for entry in items {
+                    try? Data("ok:\(entry.item.remotePath)".utf8).write(to: entry.item.localURL)
+                    state.recordDownloaded(entry.item.remotePath)
+                    completed.append(entry.index)
+                }
+                return FTPService.BatchDownloadChunkOutcome(completedIndices: completed)
+            }
+        )
+
+        if case .failure(let err) = res {
+            Issue.record("Expected 421 fallback download to succeed, got: \(err.message)")
+        }
+
+        let snap = state.snapshot()
+        #expect(snap.injected == true)
+        #expect(snap.counts.count == 6)
+        for idx in 0..<6 {
+            let path = "/dir/f\(idx).txt"
+            #expect(snap.counts[path] == 1)
+            let localURL = destDir.appendingPathComponent("f\(idx).txt")
+            #expect(FileManager.default.fileExists(atPath: localURL.path))
+            #expect(FileQuarantine.hasQuarantineAttribute(at: localURL))
+        }
     }
 }
