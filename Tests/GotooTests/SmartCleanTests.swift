@@ -1142,4 +1142,114 @@ struct SmartCleanTests {
             "Expected concurrent scan (\(concurrentSeconds)s) to be significantly faster than sequential baseline (\(sequentialSeconds)s)"
         )
     }
+
+    @MainActor
+    @Test("SmartCleanWindowController wires operationBar to .smartClean, announces cleaning start, and scales at 200% text scale")
+    func smartCleanOperationBarAnnouncementsAndScaling() async throws {
+        final class MockPoster: AccessibilityAnnouncementPosting {
+            var posted: [(message: String, priority: NSAccessibilityPriorityLevel)] = []
+            func postAnnouncement(_ message: String, priority: NSAccessibilityPriorityLevel, element: Any?) {
+                posted.append((message, priority))
+            }
+        }
+        final class ImmediateScheduler: AccessibilityAnnouncementScheduling {
+            final class Token: AccessibilityScheduledWork {
+                func cancel() {}
+            }
+            func schedule(after delay: TimeInterval, action: @escaping @MainActor @Sendable () -> Void) -> AccessibilityScheduledWork {
+                action()
+                return Token()
+            }
+        }
+
+        let prevScale = DesignTokens.activeTextScale
+        defer { DesignTokens.activeTextScale = prevScale }
+
+        let root = try makeTempDir()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let home = root.appendingPathComponent("Home", isDirectory: true)
+        let fakeTrash = root.appendingPathComponent("SimulatedTrash", isDirectory: true)
+        try FileManager.default.createDirectory(at: fakeTrash, withIntermediateDirectories: true)
+
+        let cacheFile = home.appendingPathComponent("Library/Caches/TestCache/item.bin")
+        try writeBytes(2048, to: cacheFile)
+
+        let env = SmartCleanEnvironment(
+            homeDirectory: home,
+            downloadsDirectory: home.appendingPathComponent("Downloads", isDirectory: true),
+            managedApplicationsDirectories: [],
+            volumeTargetURL: root,
+            duplicateScanDirectories: [],
+            volumeCapacityProvider: { _ in (available: 100_000_000, total: 500_000_000) },
+            trashItemHandler: { url in
+                let dest = fakeTrash.appendingPathComponent(UUID().uuidString + "-" + url.lastPathComponent)
+                try FileManager.default.moveItem(at: url, to: dest)
+                return dest
+            },
+            directorySizeCache: DirectorySizeCache(maxConcurrentScans: 2)
+        )
+
+        let poster = MockPoster()
+        let service = AccessibilityAnnouncementService(
+            poster: poster,
+            scheduler: ImmediateScheduler(),
+            isLowPriorityEnabled: { true }
+        )
+
+        DesignTokens.activeTextScale = 1.0
+        let controller = SmartCleanWindowController(undoService: UndoService(), environment: env, autoScan: false)
+        controller.announcementService = service
+        defer { controller.window?.close() }
+
+        #expect(controller.operationBarForTesting.announcementChannel == .smartClean)
+        #expect(controller.operationBarForTesting.announcementService === service)
+
+        let item = SmartCleanItem(
+            url: cacheFile,
+            displayName: "item.bin",
+            detail: "Cache file",
+            sizeBytes: 2048,
+            isDirectory: false,
+            tier: .safe,
+            categoryKind: .packageManagerCaches,
+            isSelected: true
+        )
+        let scan = SmartCleanScanResult(
+            volume: SmartCleanVolumeBreakdown(
+                volumeURL: root,
+                totalBytes: 500_000_000,
+                availableBytes: 100_000_000,
+                safeReclaimableBytes: 2048,
+                yourCallReclaimableBytes: 0
+            ),
+            categories: [SmartCleanCategory(kind: .packageManagerCaches, items: [item], isExpanded: true)]
+        )
+        controller.loadScanResultForTesting(scan)
+        poster.posted.removeAll()
+
+        let cleanup = await controller.performCleanForTesting()
+        #expect(cleanup.didSucceed)
+        let expectedCleaningMsg = GotooL10n.text("smartClean.status.cleaning", defaultValue: "Moving selected items to Trash…")
+        let cleaningStartCount = poster.posted.filter { $0.message == expectedCleaningMsg }.count
+        #expect(cleaningStartCount == 1)
+        #expect(poster.posted.count >= 2)
+
+        // Verify 150% and 200% text scaling without clipping and preserving 0.5pt hairline borders
+        DesignTokens.activeTextScale = 1.5
+        controller.applyTextScale()
+        controller.window?.layoutIfNeeded()
+        #expect(controller.operationBarForTesting.preferredHeight() == 42)
+        #expect(controller.operationBarForTesting.frame.height >= 42)
+
+        DesignTokens.activeTextScale = 2.0
+        controller.applyTextScale()
+        controller.window?.layoutIfNeeded()
+        #expect(controller.operationBarForTesting.preferredHeight() == 56)
+        #expect(controller.operationBarForTesting.frame.height >= 56)
+
+        if !AppState.shared.resolvedTheme.isIncreasedContrast {
+            #expect(controller.storageCardBorderWidthForTesting == DesignTokens.strokeHairline)
+            #expect(controller.listCardBorderWidthForTesting == DesignTokens.strokeHairline)
+        }
+    }
 }

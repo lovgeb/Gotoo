@@ -28,7 +28,11 @@ public final class DedupeStudioWindowController: NSWindowController, GotooThemea
     public var onRevealURL: ((URL) -> Void)?
     public var onSwitchToActiveDirectory: ((URL) -> Void)?
     public var onRequestClose: (() -> Void)?
-    public var announcementService: AccessibilityAnnouncementService = .shared
+    public var announcementService: AccessibilityAnnouncementService = .shared {
+        didSet {
+            operationBar.announcementService = announcementService
+        }
+    }
     private var groups: [DuplicateGroup] = []
     private var lastScanResult: DedupeScanResult?
     private var rows: [DisplayRow] = []
@@ -70,6 +74,7 @@ public final class DedupeStudioWindowController: NSWindowController, GotooThemea
     private let sendToDiffBtn = GotooPillButton(title: "清理", symbol: "trash", style: .destructivePrimary)
 
     private var dirMaxWidthConstraint: NSLayoutConstraint?
+    private var operationBarMinHeightConstraint: NSLayoutConstraint?
 
     private static let defaultEmptyTitle = "未发现重复文件"
     private static let defaultEmptySubtitle = "可调低相似度阈值或开启「子目录」后重新扫描"
@@ -143,6 +148,9 @@ public final class DedupeStudioWindowController: NSWindowController, GotooThemea
 
         emptyStateBox.isHidden = true
 
+        operationBar.announcementService = announcementService
+        operationBar.announcementChannel = .dedupeStudio
+        operationBar.announcementElementProvider = { [weak self] in self?.announcementElement }
         operationBar.onCancel = { [weak self] in
             self?.cancelActiveScan()
         }
@@ -207,7 +215,9 @@ public final class DedupeStudioWindowController: NSWindowController, GotooThemea
         statusLabel.translatesAutoresizingMaskIntoConstraints = false
         statusLabel.heightAnchor.constraint(equalToConstant: 22).isActive = true
         operationBar.translatesAutoresizingMaskIntoConstraints = false
-        operationBar.heightAnchor.constraint(equalToConstant: DesignTokens.minPointerTarget).isActive = true
+        let operationBarMinH = operationBar.heightAnchor.constraint(greaterThanOrEqualToConstant: operationBar.preferredHeight())
+        operationBarMinHeightConstraint = operationBarMinH
+        operationBarMinH.isActive = true
         let rightStack = NSStackView(views: [operationBar, statusLabel, rescanIconBtn, sendToDiffBtn])
         rightStack.orientation = .horizontal
         rightStack.alignment = .centerY
@@ -335,6 +345,9 @@ public final class DedupeStudioWindowController: NSWindowController, GotooThemea
     }
 
     public func applyTextScale() {
+        operationBar.applyTextScale()
+        operationBarMinHeightConstraint?.constant = operationBar.preferredHeight()
+        accessoryBar.needsLayout = true
         if table.numberOfRows > 0 {
             table.noteHeightOfRows(withIndexesChanged: IndexSet(integersIn: 0..<table.numberOfRows))
         }
@@ -476,12 +489,6 @@ public final class DedupeStudioWindowController: NSWindowController, GotooThemea
         statusLabel.toolTip = nil
         statusLabel.isHidden = true
         operationBar.startIndeterminate(status: "扫描中…")
-        announcementService.announce(
-            "扫描中…",
-            priority: .low,
-            channel: .dedupeStudio,
-            element: announcementElement
-        )
 
         scanTask = Task { @MainActor [weak self] in
             let report = await BlockingIOExecutor.run(qos: .userInitiated) {

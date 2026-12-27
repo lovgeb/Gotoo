@@ -43734,6 +43734,40 @@
         }
       }
     },
+    "convertImage.status.completed": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Converted %d of %d images"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "已完成 %d / %d 张图像转换"
+          }
+        }
+      }
+    },
+    "convertImage.status.completedWithFailures": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Converted %d images (%d failed)"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "已完成 %d 张图像转换（失败 %d 张）"
+          }
+        }
+      }
+    },
     "toolbar.share": {
       "comment": "Toolbar share button tooltip",
       "localizations": {

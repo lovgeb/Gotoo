@@ -25,7 +25,11 @@ public final class FolderSyncWindowController: GotooAccessibleWindowController, 
 
     public var onSyncCompleted: ((FolderSyncExecutionResult) -> Void)?
     public var onOpenDiffToolSettings: (() -> Void)?
-    public var announcementService: AccessibilityAnnouncementService = .shared
+    public var announcementService: AccessibilityAnnouncementService = .shared {
+        didSet {
+            operationBar.announcementService = announcementService
+        }
+    }
     public var appState: AppState = .shared
     public var transientServerResolver: ((UUID) -> ServerConnectionConfig?)?
     public var presetFileURL: URL = SyncPresetStore.defaultFileURL {
@@ -161,17 +165,11 @@ public final class FolderSyncWindowController: GotooAccessibleWindowController, 
         if let preservingSummary {
             summaryLabel.stringValue = preservingSummary
         } else {
-            summaryLabel.setAccessibleStatus(
-                "正在扫描目录差异…",
-                priority: .low,
-                channel: .folderSync,
-                service: announcementService,
-                element: window
-            )
+            summaryLabel.stringValue = "正在扫描目录差异…"
         }
         setProgressUI(active: true, lockEndpoints: false)
         executeBtn.isEnabled = false
-        operationBar.startIndeterminate(status: "正在扫描目录差异…")
+        operationBar.startIndeterminate(status: "正在扫描目录差异…", announce: preservingSummary == nil)
 
         activeScanTask = Task { @MainActor [weak self] in
             do {
@@ -382,7 +380,8 @@ public final class FolderSyncWindowController: GotooAccessibleWindowController, 
         copyErrorLogHeightConstraint?.constant = controlH
         closeHeightConstraint?.constant = footerControlH
         executeHeightConstraint?.constant = footerControlH
-        operationBarHeightConstraint?.constant = footerControlH
+        operationBar.applyTextScale()
+        operationBarHeightConstraint?.constant = operationBar.preferredHeight()
         if isErrorDrawerOpen {
             errorDrawerHeightConstraint?.constant = DesignTokens.scaledDimension(124)
         }
@@ -755,6 +754,9 @@ public final class FolderSyncWindowController: GotooAccessibleWindowController, 
         executeBtn.target = self
         executeBtn.action = #selector(executeClicked)
 
+        operationBar.announcementService = announcementService
+        operationBar.announcementChannel = .folderSync
+        operationBar.announcementElementProvider = { [weak self] in self?.window }
         operationBar.onCancel = { [weak self] in
             self?.cancelActiveOperation()
         }
@@ -772,7 +774,7 @@ public final class FolderSyncWindowController: GotooAccessibleWindowController, 
         let errorDrawerToggleH = errorDrawerToggleBtn.heightAnchor.constraint(equalToConstant: controlH)
         let selectAllH = selectAllBtn.heightAnchor.constraint(equalToConstant: controlH)
         let deselectAllH = deselectAllBtn.heightAnchor.constraint(equalToConstant: controlH)
-        let operationBarH = operationBar.heightAnchor.constraint(equalToConstant: footerControlH)
+        let operationBarH = operationBar.heightAnchor.constraint(greaterThanOrEqualToConstant: operationBar.preferredHeight())
         let closeH = closeBtn.heightAnchor.constraint(equalToConstant: footerControlH)
         let executeH = executeBtn.heightAnchor.constraint(equalToConstant: footerControlH)
         errorDrawerToggleHeightConstraint = errorDrawerToggleH
@@ -1429,16 +1431,10 @@ public final class FolderSyncWindowController: GotooAccessibleWindowController, 
         executeBtn.isEnabled = false
         retryFailedBtn.isEnabled = false
         setProgressUI(active: true, lockEndpoints: true)
+        summaryLabel.stringValue = "正在同步文件…"
         operationBar.startDeterminate(
             status: totalActive > 0 ? "0 / \(totalActive)" : "正在同步文件…",
             fraction: 0.0
-        )
-        summaryLabel.setAccessibleStatus(
-            "正在同步文件…",
-            priority: .low,
-            channel: .folderSync,
-            service: announcementService,
-            element: window
         )
 
         activeExecuteTask = Task { @MainActor [weak self] in

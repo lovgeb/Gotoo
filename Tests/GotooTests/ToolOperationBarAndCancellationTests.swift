@@ -17,9 +17,123 @@ private final class LockedTestArray<Element: Sendable>: @unchecked Sendable {
     }
 }
 
-@Suite("ToolOperationBar and Cooperative Cancellation Tests")
+@Suite("ToolOperationBar and Cooperative Cancellation Tests", .serialized)
 @MainActor
 struct ToolOperationBarAndCancellationTests {
+
+    @MainActor
+    private final class RecordedBarAnnouncement {
+        let message: String
+        let priority: NSAccessibilityPriorityLevel
+        let element: Any?
+
+        init(message: String, priority: NSAccessibilityPriorityLevel, element: Any?) {
+            self.message = message
+            self.priority = priority
+            self.element = element
+        }
+    }
+
+    @MainActor
+    private final class MockBarAnnouncementPoster: AccessibilityAnnouncementPosting {
+        var posted: [RecordedBarAnnouncement] = []
+
+        func postAnnouncement(
+            _ message: String,
+            priority: NSAccessibilityPriorityLevel,
+            element: Any?
+        ) {
+            posted.append(RecordedBarAnnouncement(message: message, priority: priority, element: element))
+        }
+    }
+
+    @MainActor
+    private final class BarVirtualClock {
+        var now: Date
+
+        init(start: Date = Date(timeIntervalSince1970: 1_700_000_000)) {
+            self.now = start
+        }
+
+        func advance(by seconds: TimeInterval) {
+            now = now.addingTimeInterval(seconds)
+        }
+    }
+
+    @MainActor
+    private final class BarManualScheduler: AccessibilityAnnouncementScheduling {
+        private final class Entry: AccessibilityScheduledWork {
+            let id = UUID()
+            let fireAt: Date
+            let action: @MainActor @Sendable () -> Void
+            var isCancelled = false
+
+            init(fireAt: Date, action: @escaping @MainActor @Sendable () -> Void) {
+                self.fireAt = fireAt
+                self.action = action
+            }
+
+            func cancel() {
+                isCancelled = true
+            }
+        }
+
+        private let clock: BarVirtualClock
+        private var entries: [Entry] = []
+
+        init(clock: BarVirtualClock) {
+            self.clock = clock
+        }
+
+        var pendingCount: Int {
+            entries.filter { !$0.isCancelled }.count
+        }
+
+        func schedule(
+            after delay: TimeInterval,
+            action: @escaping @MainActor @Sendable () -> Void
+        ) -> AccessibilityScheduledWork {
+            let entry = Entry(fireAt: clock.now.addingTimeInterval(max(0, delay)), action: action)
+            entries.append(entry)
+            return entry
+        }
+
+        func advance(by seconds: TimeInterval) {
+            let target = clock.now.addingTimeInterval(max(0, seconds))
+            while true {
+                let due =
+                    entries
+                    .filter { !$0.isCancelled && $0.fireAt <= target }
+                    .sorted { $0.fireAt < $1.fireAt }
+                guard let next = due.first else { break }
+                entries.removeAll { $0.id == next.id }
+                clock.now = next.fireAt
+                next.action()
+            }
+            clock.now = target
+            entries.removeAll { $0.isCancelled }
+        }
+    }
+
+    private func makeAnnouncementHarness(
+        lowPriorityEnabled: Bool = true
+    ) -> (
+        service: AccessibilityAnnouncementService,
+        poster: MockBarAnnouncementPoster,
+        scheduler: BarManualScheduler,
+        clock: BarVirtualClock
+    ) {
+        let clock = BarVirtualClock()
+        let poster = MockBarAnnouncementPoster()
+        let scheduler = BarManualScheduler(clock: clock)
+        let service = AccessibilityAnnouncementService(
+            poster: poster,
+            scheduler: scheduler,
+            nowProvider: { clock.now },
+            isLowPriorityEnabled: { lowPriorityEnabled }
+        )
+        return (service, poster, scheduler, clock)
+    }
 
     @Test("ToolOperationBar manages determinate/indeterminate states, cancel callback, and theme updates")
     func toolOperationBarLifecycle() {
@@ -255,5 +369,215 @@ struct ToolOperationBarAndCancellationTests {
         #expect(!syncWC.hasActiveScanForTesting)
         #expect(!syncWC.operationBarForTesting.isRunning)
         syncWC.window?.close()
+    }
+
+    @Test("ToolOperationBar throttles determinate milestones, posts valueChanged notifications, and cleans up on stop")
+    func toolOperationBarAnnouncementsAndThrottling() {
+        let h = makeAnnouncementHarness()
+        let bar = ToolOperationBar(
+            frame: NSRect(x: 0, y: 0, width: 320, height: 28),
+            announcementService: h.service,
+            announcementChannel: .fileTools
+        )
+
+        var recordedDescriptions: [String?] = []
+        bar.onProgressValueChangedForTesting = { desc in
+            recordedDescriptions.append(desc)
+        }
+
+        bar.startDeterminate(status: "Hashing…", fraction: 0.0)
+        #expect(bar.progressIndicator.accessibilityValueDescription() == "0% · Hashing…")
+        #expect(bar.valueChangedNotificationCountForTesting == 1)
+        h.scheduler.advance(by: 0.30)
+        #expect(h.poster.posted.count == 1)
+        #expect(h.poster.posted[0].message == "Hashing…")
+        #expect(h.poster.posted[0].priority == .low)
+
+        // Sub-milestone update within 2 seconds updates value description without spamming VoiceOver
+        bar.update(progress: .determinate(completed: 10, total: 100, message: "10 KB / 100 KB"))
+        #expect(bar.progressIndicator.accessibilityValueDescription() == "10% · 10 KB / 100 KB")
+        #expect(bar.valueChangedNotificationCountForTesting == 2)
+        h.scheduler.advance(by: 0.30)
+        #expect(h.poster.posted.count == 1)
+
+        // Crossing 25% milestone announces immediately after channel debounce
+        bar.update(progress: .determinate(completed: 25, total: 100, message: "25 KB / 100 KB"))
+        #expect(bar.progressIndicator.accessibilityValueDescription() == "25% · 25 KB / 100 KB")
+        #expect(bar.valueChangedNotificationCountForTesting == 3)
+        h.scheduler.advance(by: 0.30)
+        #expect(h.poster.posted.count == 2)
+        #expect(h.poster.posted[1].message == "25 KB / 100 KB (25%)")
+        #expect(h.poster.posted[1].priority == .low)
+
+        // Update within same 25% bucket before 2 seconds is suppressed
+        bar.update(progress: .determinate(completed: 30, total: 100, message: "30 KB / 100 KB"))
+        h.scheduler.advance(by: 0.30)
+        #expect(h.poster.posted.count == 2)
+
+        // After 2 seconds elapse, next changed determinate progress announces
+        h.scheduler.advance(by: 2.0)
+        bar.update(progress: .determinate(completed: 35, total: 100, message: "35 KB / 100 KB"))
+        h.scheduler.advance(by: 0.30)
+        #expect(h.poster.posted.count == 3)
+        #expect(h.poster.posted[2].message == "35 KB / 100 KB (35%)")
+
+        // Pending progress announcement is cancelled by stop(hide: true)
+        bar.update(progress: .determinate(completed: 50, total: 100, message: "50 KB / 100 KB"))
+        #expect(h.scheduler.pendingCount == 1)
+        bar.stop(hide: true)
+        #expect(h.scheduler.pendingCount == 0)
+        #expect(bar.progressIndicator.accessibilityValueDescription() == nil)
+        h.scheduler.advance(by: 0.50)
+        #expect(h.poster.posted.count == 3)
+        #expect(recordedDescriptions.count == bar.valueChangedNotificationCountForTesting)
+
+        // stop(hide:finalStatus:priority:) announces completion cleanly even when low-priority is disabled
+        let quietHarness = makeAnnouncementHarness(lowPriorityEnabled: false)
+        let quietBar = ToolOperationBar(
+            frame: NSRect(x: 0, y: 0, width: 320, height: 28),
+            announcementService: quietHarness.service,
+            announcementChannel: .fileTools
+        )
+        quietBar.startIndeterminate(status: "Extracting…")
+        quietHarness.scheduler.advance(by: 0.30)
+        #expect(quietHarness.poster.posted.isEmpty)
+
+        quietBar.stop(hide: true, finalStatus: "Extracted 3 items", priority: .medium)
+        quietHarness.scheduler.advance(by: 0.30)
+        #expect(quietHarness.poster.posted.count == 1)
+        #expect(quietHarness.poster.posted[0].message == "Extracted 3 items")
+        #expect(quietHarness.poster.posted[0].priority == .medium)
+    }
+
+    @Test("ToolOperationBar announces indeterminate status changes without duplicate no-op notifications")
+    func toolOperationBarIndeterminateStatusUpdates() {
+        let h = makeAnnouncementHarness()
+        let bar = ToolOperationBar(
+            frame: NSRect(x: 0, y: 0, width: 320, height: 28),
+            announcementService: h.service,
+            announcementChannel: .dedupeStudio
+        )
+
+        bar.startIndeterminate(status: "Scanning…")
+        #expect(bar.progressIndicator.accessibilityValueDescription() == "Scanning…")
+        #expect(bar.valueChangedNotificationCountForTesting == 1)
+        h.scheduler.advance(by: 0.25)
+        #expect(h.poster.posted.count == 1)
+        #expect(h.poster.posted[0].message == "Scanning…")
+
+        // Identical indeterminate status is a no-op
+        bar.updateIndeterminate(status: "Scanning…")
+        #expect(bar.valueChangedNotificationCountForTesting == 1)
+        h.scheduler.advance(by: 0.25)
+        #expect(h.poster.posted.count == 1)
+
+        // Distinct indeterminate status posts .valueChanged and announces
+        bar.updateIndeterminate(status: "Comparing hashes…")
+        #expect(bar.progressIndicator.accessibilityValueDescription() == "Comparing hashes…")
+        #expect(bar.valueChangedNotificationCountForTesting == 2)
+        h.scheduler.advance(by: 0.25)
+        #expect(h.poster.posted.count == 2)
+        #expect(h.poster.posted[1].message == "Comparing hashes…")
+    }
+
+    @Test("ToolOperationBar conforms to TextScaleResponsive and expands cleanly from 100% to 200%")
+    func toolOperationBarTextScaling() {
+        let prevScale = DesignTokens.activeTextScale
+        defer { DesignTokens.activeTextScale = prevScale }
+
+        DesignTokens.activeTextScale = 1.0
+        let regularBar = ToolOperationBar(frame: NSRect(x: 0, y: 0, width: 320, height: 28), compact: false)
+        let compactBar = ToolOperationBar(frame: NSRect(x: 0, y: 0, width: 260, height: 24), compact: true)
+        #expect((regularBar as NSView) is any TextScaleResponsive)
+        #expect(regularBar.preferredHeight(for: 1.0) == 28)
+        #expect(compactBar.preferredHeight(for: 1.0) == DesignTokens.minPointerTarget)
+        #expect(regularBar.intrinsicContentSize.height == 28)
+        #expect(compactBar.intrinsicContentSize.height == 24)
+        let baseStatusFontSize = regularBar.statusLabel.font?.pointSize ?? 0
+        let baseCancelFontSize = regularBar.cancelButton.font?.pointSize ?? 0
+
+        DesignTokens.activeTextScale = 1.5
+        regularBar.applyTextScale()
+        compactBar.applyTextScale()
+        #expect(regularBar.preferredHeight(for: 1.5) == 42)
+        #expect(compactBar.preferredHeight(for: 1.5) == 36)
+        #expect(regularBar.intrinsicContentSize.height == 42)
+        #expect(compactBar.intrinsicContentSize.height == 36)
+
+        DesignTokens.activeTextScale = 2.0
+        regularBar.applyTextScale()
+        compactBar.applyTextScale()
+        #expect(regularBar.preferredHeight(for: 2.0) == 56)
+        #expect(compactBar.preferredHeight(for: 2.0) == 48)
+        #expect(regularBar.intrinsicContentSize.height == 56)
+        #expect(compactBar.intrinsicContentSize.height == 48)
+        #expect((regularBar.statusLabel.font?.pointSize ?? 0) > baseStatusFontSize)
+        #expect((regularBar.cancelButton.font?.pointSize ?? 0) > baseCancelFontSize)
+    }
+
+    @Test("All five non-SmartClean host controllers wire channels and scale operationBar cleanly at 200% text scale")
+    func hostToolWindowsScalingAndChannelWiring() throws {
+        let prevScale = DesignTokens.activeTextScale
+        defer { DesignTokens.activeTextScale = prevScale }
+
+        let fm = FileManager.default
+        let tempDir = fm.temporaryDirectory.appendingPathComponent("gotoo-tool-scale-\(UUID().uuidString)", isDirectory: true)
+        try fm.createDirectory(at: tempDir, withIntermediateDirectories: true)
+        defer { try? fm.removeItem(at: tempDir) }
+
+        let sampleFile = tempDir.appendingPathComponent("data.bin")
+        try Data(repeating: 0x22, count: 1024).write(to: sampleFile)
+
+        DesignTokens.activeTextScale = 1.0
+        let h = makeAnnouncementHarness()
+
+        let hashWC = FileHashWindowController(url: sampleFile)
+        hashWC.announcementService = h.service
+        defer { hashWC.window?.close() }
+        #expect((hashWC as NSWindowController) is any TextScaleResponsive)
+        #expect(hashWC.operationBarForTesting.announcementChannel == .fileTools)
+        #expect(hashWC.operationBarForTesting.announcementService === h.service)
+
+        let convertWC = ConvertImageWindowController(entries: [])
+        convertWC.announcementService = h.service
+        defer { convertWC.window?.close() }
+        #expect((convertWC as NSWindowController) is any TextScaleResponsive)
+        #expect(convertWC.operationBarForTesting.announcementChannel == .fileTools)
+        #expect(convertWC.operationBarForTesting.announcementService === h.service)
+
+        let dedupeWC = DedupeStudioWindowController(directory: tempDir, precomputedGroups: [], embedded: true)
+        dedupeWC.announcementService = h.service
+        #expect(dedupeWC.operationBarForTesting.announcementChannel == .dedupeStudio)
+        #expect(dedupeWC.operationBarForTesting.announcementService === h.service)
+
+        let syncWC = FolderSyncWindowController(leftURL: tempDir, rightURL: tempDir)
+        syncWC.announcementService = h.service
+        defer { syncWC.window?.close() }
+        #expect(syncWC.operationBarForTesting.announcementChannel == .folderSync)
+        #expect(syncWC.operationBarForTesting.announcementService === h.service)
+
+        let archiveWC = ArchiveInspectorWindowController(archiveURL: sampleFile)
+        archiveWC.announcementService = h.service
+        defer { archiveWC.close() }
+        #expect(archiveWC.operationBarForTesting.announcementChannel == .fileTools)
+        #expect(archiveWC.operationBarForTesting.announcementService === h.service)
+
+        // Scale to 200% and verify every host controller expands its operationBar
+        DesignTokens.activeTextScale = 2.0
+        hashWC.applyTextScale()
+        convertWC.applyTextScale()
+        dedupeWC.applyTextScale()
+        syncWC.applyTextScale()
+        archiveWC.applyTextScale()
+
+        syncWC.window?.layoutIfNeeded()
+        archiveWC.window?.layoutIfNeeded()
+        dedupeWC.embeddedHeaderAccessoryView.layoutSubtreeIfNeeded()
+
+        #expect(hashWC.operationBarForTesting.frame.height >= 56)
+        #expect(convertWC.operationBarForTesting.frame.height >= 56)
+        #expect(syncWC.operationBarForTesting.frame.height >= 56)
+        #expect(archiveWC.operationBarForTesting.frame.height >= 56)
+        #expect(dedupeWC.operationBarForTesting.intrinsicContentSize.height == 48)
     }
 }
