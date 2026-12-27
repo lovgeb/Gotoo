@@ -687,7 +687,13 @@ struct AccessibilityAnnouncementTests {
         h.scheduler.advance(by: 0.21)
         #expect(h.poster.posted.count == 1)
         #expect(h.poster.posted[0].priority == .medium)
-        #expect(h.poster.posted[0].message == "同步完成：成功 3 项")
+        #expect(
+            h.poster.posted[0].message
+                == String(
+                    format: GotooL10n.text("folderSync.status.completedSuccessFormat", defaultValue: "Sync complete: %d succeeded"),
+                    3
+                )
+        )
 
         // Failures announce immediately at .high even when low-priority announcements are disabled
         controller.applyExecutionResultForTesting(
@@ -695,7 +701,17 @@ struct AccessibilityAnnouncementTests {
         )
         #expect(h.poster.posted.count == 2)
         #expect(h.poster.posted[1].priority == .high)
-        #expect(h.poster.posted[1].message == "同步完成：成功 1 项，失败 2 项")
+        #expect(
+            h.poster.posted[1].message
+                == String(
+                    format: GotooL10n.text(
+                        "folderSync.status.completedWithFailuresFormat",
+                        defaultValue: "Sync complete: %d succeeded, %d failed"
+                    ),
+                    1,
+                    2
+                )
+        )
 
         // User-cancelled sync announces at .medium
         controller.applyExecutionResultForTesting(
@@ -704,7 +720,13 @@ struct AccessibilityAnnouncementTests {
         h.scheduler.advance(by: 0.21)
         #expect(h.poster.posted.count == 3)
         #expect(h.poster.posted[2].priority == .medium)
-        #expect(h.poster.posted[2].message == "同步已取消（已完成 1 项）")
+        #expect(
+            h.poster.posted[2].message
+                == String(
+                    format: GotooL10n.text("folderSync.status.cancelledSummaryFormat", defaultValue: "Sync cancelled (%d completed)"),
+                    1
+                )
+        )
 
         // Pending announcement is cancelled on window close
         controller.applyExecutionResultForTesting(

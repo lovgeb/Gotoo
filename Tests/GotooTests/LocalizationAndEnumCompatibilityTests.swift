@@ -398,6 +398,40 @@ struct LocalizationAndEnumCompatibilityTests {
         )
     }
 
+    @Test("GotooL10n resolves Wave 4C Folder Sync Studio strings in en and zh-Hans")
+    func wave4CFolderSyncLocalization() {
+        let pairs: [(key: String, en: String, zhHans: String)] = [
+            ("folderSync.windowTitle", "Folder Sync Studio", "文件夹同步工作室"),
+            ("folderSync.preset.save", "Save Preset", "保存预设"),
+            ("folderSync.option.includeHidden", "Include Hidden Files", "包含隐藏文件"),
+            ("folderSync.option.deleteExtraneous", "Delete Extraneous", "清理多余项"),
+            ("folderSync.endpoint.chooseLocalFolder", "Choose Local Folder…", "选择本地文件夹…"),
+            ("folderSync.action.execute", "Sync Now", "执行同步"),
+        ]
+
+        for pair in pairs {
+            #expect(GotooL10n.text(pair.key, localeIdentifier: "en") == pair.en)
+            #expect(GotooL10n.text(pair.key, localeIdentifier: "zh-Hans") == pair.zhHans)
+        }
+
+        #expect(
+            String(format: GotooL10n.text("folderSync.status.completedWithFailuresFormat", localeIdentifier: "en"), 3, 2)
+                == "Sync complete: 3 succeeded, 2 failed"
+        )
+        #expect(
+            String(format: GotooL10n.text("folderSync.status.completedWithFailuresFormat", localeIdentifier: "zh-Hans"), 3, 2)
+                == "同步完成：成功 3 项，失败 2 项"
+        )
+        #expect(
+            String(format: GotooL10n.text("folderSync.status.cancelledSummaryFormat", localeIdentifier: "en"), 2)
+                == "Sync cancelled (2 completed)"
+        )
+        #expect(
+            String(format: GotooL10n.text("folderSync.status.cancelledSummaryFormat", localeIdentifier: "zh-Hans"), 2)
+                == "同步已取消（已完成 2 项）"
+        )
+    }
+
     @MainActor
     @Test("FileContextMenu renders localized titles for image transforms, group-by, and folder placement while dispatching rawValue")
     func fileContextMenuLocalizedEnumTitlesAndDispatch() throws {

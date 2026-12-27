@@ -37,3 +37,6 @@ Sources/GotooCore/Views/CommandPaletteView.swift
 Sources/GotooCore/Views/AutoInboxRulesWindow.swift
 Sources/GotooCore/Views/GhostDiffWindow.swift
 Sources/GotooCore/Views/BottomAIPanelView.swift
+
+# Wave 4C migrated files: Folder Sync Studio.
+Sources/GotooCore/Views/FolderSyncWindow.swift

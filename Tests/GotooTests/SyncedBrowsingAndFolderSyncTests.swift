@@ -606,8 +606,17 @@ struct SyncedBrowsingAndFolderSyncTests {
         let menu = controller.buildEndpointMenu(forSide: true)
         let titles = menu.items.map(\.title)
 
-        #expect(titles.contains("选择本地文件夹…"))
-        #expect(titles.contains(where: { $0.contains("窗格 1：") }))
+        #expect(
+            titles.contains(
+                GotooL10n.text("folderSync.endpoint.chooseLocalFolder", defaultValue: "Choose Local Folder…")
+            )
+        )
+        let pane1Prefix = String(
+            format: GotooL10n.text("folderSync.endpoint.paneItemFormat", defaultValue: "Pane %d: %@"),
+            1,
+            ""
+        )
+        #expect(titles.contains(where: { $0.contains(pane1Prefix) }))
         #expect(titles.contains(where: { $0.contains("Edge SFTP") && $0.contains("SFTP") }))
         #expect(titles.contains(where: { $0.contains("Docs WebDAV") && $0.contains("WebDAV") }))
         #expect(titles.contains(where: { $0.contains("Legacy FTP") && $0.contains("FTP") }))
@@ -1205,7 +1214,13 @@ struct SyncedBrowsingAndFolderSyncTests {
         #expect(controller.retryFailedItemPathsForTesting.isEmpty)
         #expect(controller.lastExecutionErrors.isEmpty)
         #expect(!controller.isErrorDrawerExpanded)
-        #expect(controller.lastExecutionSummaryText == "同步已取消（已完成 2 项）")
+        #expect(
+            controller.lastExecutionSummaryText
+                == String(
+                    format: GotooL10n.text("folderSync.status.cancelledSummaryFormat", defaultValue: "Sync cancelled (%d completed)"),
+                    2
+                )
+        )
         #expect(left.listSnapshotsCalls == leftScansBefore + 1)
         #expect(right.listSnapshotsCalls == rightScansBefore + 1)
     }
