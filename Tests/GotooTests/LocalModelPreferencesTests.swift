@@ -420,6 +420,7 @@ struct LocalModelPreferencesTests {
     private final class PullTestController {
         var onProgress: (@Sendable (OllamaPullProgress) -> Void)?
         var finishContinuation: CheckedContinuation<Void, Error>?
+        var pulledBaseURLs: [String] = []
 
         func resume() {
             finishContinuation?.resume()
@@ -737,5 +738,352 @@ struct LocalModelPreferencesTests {
         let cancelBtn = try #require(findButton(in: prefs.bodyDocForTesting, identifier: "localmodel.action:qwen3-30b-a3b"))
         cancelBtn.performClick(nil)
         #expect(poster.posted.count == countBeforeCancel + 1)
+    }
+
+    @MainActor
+    private func findSegmented(in view: NSView, identifier: String) -> GotooSegmentedPill? {
+        if let seg = view as? GotooSegmentedPill, seg.identifier?.rawValue == identifier {
+            return seg
+        }
+        for sub in view.subviews {
+            if let hit = findSegmented(in: sub, identifier: identifier) {
+                return hit
+            }
+        }
+        return nil
+    }
+
+    @MainActor
+    private func findTextField(in view: NSView, placeholder: String) -> GotooCapsuleTextField? {
+        if let field = view as? GotooCapsuleTextField, field.placeholderString == placeholder {
+            return field
+        }
+        for sub in view.subviews {
+            if let hit = findTextField(in: sub, placeholder: placeholder) {
+                return hit
+            }
+        }
+        return nil
+    }
+
+    @Test("Switching runtime tabs preserves custom ollamaBaseURL until Use Default Endpoint is explicitly clicked")
+    @MainActor
+    func switchingRuntimeTabsPreservesCustomEndpointUntilExplicitlyApplied() async throws {
+        let originalSettings = AppState.shared.settings
+        defer { AppState.shared.replaceSettings(originalSettings) }
+
+        let customOllamaURL = "http://127.0.0.1:11435/v1"
+        AppState.shared.updateSettings { s in
+            s.ai.privacyMode = .strictLocal
+            s.ai.providerPreference = .localOpenAICompatible
+            s.ai.ollamaBaseURL = customOllamaURL
+            s.ai.ollamaModel = "qwen3:8b"
+        }
+
+        let prefs = PreferencesWindowController(restoreLastCategory: false)
+        defer { prefs.close() }
+        prefs.localRuntimeDetectorForTesting = {
+            [
+                .ollama: LocalRuntimeStatus(
+                    runtime: .ollama,
+                    installState: .running,
+                    endpointURL: customOllamaURL,
+                    discoveredModels: ["qwen3:8b"]
+                ),
+                .lmStudio: LocalRuntimeStatus(
+                    runtime: .lmStudio,
+                    installState: .installedStopped,
+                    endpointURL: LocalModelRuntimeKind.lmStudio.defaultBaseURL,
+                    appBundlePath: "/Applications/LM Studio.app"
+                ),
+                .mlx: LocalRuntimeStatus(
+                    runtime: .mlx,
+                    installState: .notInstalled,
+                    endpointURL: LocalModelRuntimeKind.mlx.defaultBaseURL
+                ),
+            ]
+        }
+
+        prefs.showPage(.ai)
+        try await Task.sleep(for: .milliseconds(80))
+
+        // On Ollama tab with custom port -> Use Default Endpoint button is shown, saved URL is preserved
+        #expect(AppState.shared.settings.ai.ollamaBaseURL == customOllamaURL)
+        #expect(findButton(in: prefs.bodyDocForTesting, identifier: "localruntime.useDefaultEndpoint") != nil)
+
+        // Switch to LM Studio tab -> saved URL must remain unchanged
+        let seg1 = try #require(findSegmented(in: prefs.bodyDocForTesting, identifier: "prefs.ai.localRuntime.seg"))
+        seg1.onSelect?(1)
+        #expect(AppState.shared.settings.ai.ollamaBaseURL == customOllamaURL)
+        let urlFieldAfterLMStudio = try #require(findTextField(in: prefs.bodyDocForTesting, placeholder: "http://127.0.0.1:11434/v1"))
+        #expect(urlFieldAfterLMStudio.stringValue == customOllamaURL)
+
+        // Switch to MLX tab -> saved URL still unchanged
+        let seg2 = try #require(findSegmented(in: prefs.bodyDocForTesting, identifier: "prefs.ai.localRuntime.seg"))
+        seg2.onSelect?(2)
+        #expect(AppState.shared.settings.ai.ollamaBaseURL == customOllamaURL)
+
+        // Explicitly clicking Use Default Endpoint applies MLX's default URL and hides the button
+        let useDefaultBtn = try #require(findButton(in: prefs.bodyDocForTesting, identifier: "localruntime.useDefaultEndpoint"))
+        useDefaultBtn.performClick(nil)
+        #expect(AppState.shared.settings.ai.ollamaBaseURL == LocalModelRuntimeKind.mlx.defaultBaseURL)
+        #expect(findButton(in: prefs.bodyDocForTesting, identifier: "localruntime.useDefaultEndpoint") == nil)
+    }
+
+    @Test("Recommended model actions preserve custom loopback endpoint on active runtime and confirm before replacing mismatched custom endpoint")
+    @MainActor
+    func recommendedModelActionsPreserveCustomLoopbackAndConfirmMismatchedCustomEndpoint() async throws {
+        let originalSettings = AppState.shared.settings
+        let prevConfirmHook = WindowSheetCoordinator.confirmHandlerForTesting
+        defer {
+            AppState.shared.replaceSettings(originalSettings)
+            WindowSheetCoordinator.confirmHandlerForTesting = prevConfirmHook
+        }
+
+        let customOllamaURL = "http://127.0.0.1:11435/v1"
+        AppState.shared.updateSettings { s in
+            s.ai.privacyMode = .strictLocal
+            s.ai.providerPreference = .localOpenAICompatible
+            s.ai.ollamaBaseURL = customOllamaURL
+            s.ai.ollamaModel = "qwen2.5:7b"
+        }
+
+        var confirmCalls: [(title: String, message: String)] = []
+        var shouldConfirm = false
+        WindowSheetCoordinator.confirmHandlerForTesting = { title, message, _, _, _, _ in
+            confirmCalls.append((title, message))
+            return shouldConfirm
+        }
+
+        var launchedCalls: [(LocalModelRuntimeKind, String?)] = []
+        let prefs = PreferencesWindowController(restoreLastCategory: false)
+        defer { prefs.close() }
+        prefs.localRuntimeLauncherForTesting = { status, model in
+            launchedCalls.append((status.runtime, model))
+            return .success("Launched \(status.runtime.displayName)")
+        }
+        prefs.localRuntimeDetectorForTesting = {
+            [
+                .ollama: LocalRuntimeStatus(
+                    runtime: .ollama,
+                    installState: .running,
+                    endpointURL: LocalModelRuntimeKind.ollama.defaultBaseURL,
+                    discoveredModels: ["qwen3:8b"]
+                ),
+                .lmStudio: LocalRuntimeStatus(
+                    runtime: .lmStudio,
+                    installState: .running,
+                    endpointURL: LocalModelRuntimeKind.lmStudio.defaultBaseURL,
+                    discoveredModels: ["qwen3-8b"]
+                ),
+                .mlx: LocalRuntimeStatus(
+                    runtime: .mlx,
+                    installState: .installedStopped,
+                    endpointURL: LocalModelRuntimeKind.mlx.defaultBaseURL,
+                    cliExecutablePath: "/opt/homebrew/bin/mlx_lm.server"
+                ),
+            ]
+        }
+
+        prefs.showPage(.ai)
+        try await Task.sleep(for: .milliseconds(80))
+
+        // 1. Active runtime (.ollama) with custom loopback port -> activates model without overwriting custom URL or prompting
+        let useOllamaBtn = try #require(findButton(in: prefs.bodyDocForTesting, identifier: "localmodel.action:qwen3-8b"))
+        useOllamaBtn.performClick(nil)
+        #expect(confirmCalls.isEmpty)
+        #expect(AppState.shared.settings.ai.ollamaBaseURL == customOllamaURL)
+        #expect(AppState.shared.settings.ai.ollamaModel == "qwen3:8b")
+
+        // 2. Switch to MLX tab and trigger Start Model -> prompts confirmation; cancelling keeps custom URL and model
+        let segMLX = try #require(findSegmented(in: prefs.bodyDocForTesting, identifier: "prefs.ai.localRuntime.seg"))
+        segMLX.onSelect?(2)
+        shouldConfirm = false
+        let startMLXBtn = try #require(findButton(in: prefs.bodyDocForTesting, identifier: "localmodel.action:qwen3-8b"))
+        startMLXBtn.performClick(nil)
+        try await Task.sleep(for: .milliseconds(50))
+        #expect(confirmCalls.count == 1)
+        #expect(AppState.shared.settings.ai.ollamaBaseURL == customOllamaURL)
+        #expect(AppState.shared.settings.ai.ollamaModel == "qwen3:8b")
+        #expect(launchedCalls.isEmpty)
+
+        // 3. Confirming MLX endpoint replacement updates ollamaBaseURL, ollamaModel, and launches MLX
+        shouldConfirm = true
+        let startMLXBtn2 = try #require(findButton(in: prefs.bodyDocForTesting, identifier: "localmodel.action:qwen3-8b"))
+        startMLXBtn2.performClick(nil)
+        try await Task.sleep(for: .milliseconds(80))
+        #expect(confirmCalls.count == 2)
+        #expect(AppState.shared.settings.ai.ollamaBaseURL == LocalModelRuntimeKind.mlx.defaultBaseURL)
+        #expect(AppState.shared.settings.ai.ollamaModel == "mlx-community/Qwen3-8B-4bit")
+        #expect(launchedCalls.count == 1)
+        #expect(launchedCalls.first?.0 == .mlx)
+    }
+
+    @Test("Ollama pull completion preserves custom loopback endpoint and keeps a newer active model with inline activation")
+    @MainActor
+    func ollamaPullCompletionPreservesCustomEndpointAndNewerActiveModel() async throws {
+        let originalSettings = AppState.shared.settings
+        defer { AppState.shared.replaceSettings(originalSettings) }
+
+        let customOllamaURL = "http://127.0.0.1:11435/v1"
+        AppState.shared.updateSettings { s in
+            s.ai.privacyMode = .strictLocal
+            s.ai.providerPreference = .localOpenAICompatible
+            s.ai.ollamaBaseURL = customOllamaURL
+            s.ai.ollamaModel = "qwen3:8b"
+        }
+
+        let pullController = PullTestController()
+        defer { pullController.resume() }
+
+        let prefs = PreferencesWindowController(restoreLastCategory: false)
+        defer { prefs.close() }
+        prefs.localRuntimeDetectorForTesting = {
+            [
+                .ollama: LocalRuntimeStatus(
+                    runtime: .ollama,
+                    installState: .running,
+                    endpointURL: LocalModelRuntimeKind.ollama.defaultBaseURL,
+                    discoveredModels: ["qwen3:8b"]
+                )
+            ]
+        }
+        prefs.ollamaPullRunnerForTesting = { _, baseURL, onProgress in
+            await MainActor.run {
+                pullController.pulledBaseURLs.append(baseURL)
+                pullController.onProgress = onProgress
+            }
+            try await withCheckedThrowingContinuation { continuation in
+                Task { @MainActor in
+                    pullController.finishContinuation = continuation
+                }
+            }
+        }
+
+        prefs.showPage(.ai)
+        try await Task.sleep(for: .milliseconds(80))
+
+        let pullBtn = try #require(findButton(in: prefs.bodyDocForTesting, identifier: "localmodel.action:qwen3-30b-a3b"))
+        pullBtn.performClick(nil)
+        try await Task.sleep(for: .milliseconds(50))
+        #expect(pullController.pulledBaseURLs == [customOllamaURL])
+
+        // User changes active model while download is still running
+        AppState.shared.updateSettings { $0.ai.ollamaModel = "llama3.2:3b" }
+
+        // Complete the download -> newer model and custom loopback endpoint must be kept
+        pullController.resume()
+        try await Task.sleep(for: .milliseconds(100))
+
+        #expect(AppState.shared.settings.ai.ollamaBaseURL == customOllamaURL)
+        #expect(AppState.shared.settings.ai.ollamaModel == "llama3.2:3b")
+
+        // Inline activation button is offered and activates the downloaded model while preserving custom URL
+        let activateBtn = try #require(findButton(in: prefs.bodyDocForTesting, identifier: "localruntime.activatePulledModel"))
+        activateBtn.performClick(nil)
+        #expect(AppState.shared.settings.ai.ollamaBaseURL == customOllamaURL)
+        #expect(AppState.shared.settings.ai.ollamaModel == "qwen3:30b-a3b")
+        #expect(findButton(in: prefs.bodyDocForTesting, identifier: "localruntime.activatePulledModel") == nil)
+    }
+
+    @Test("Pending aiIgnoreDebounce edits flush before showPage tears down bodyDoc")
+    @MainActor
+    func pendingAIIgnoreDebounceFlushesBeforePageSwitchOrRefresh() async throws {
+        let originalSettings = AppState.shared.settings
+        defer { AppState.shared.replaceSettings(originalSettings) }
+
+        AppState.shared.updateSettings { s in
+            s.ai.privacyMode = .strictLocal
+            s.ai.customIgnorePatterns = []
+        }
+
+        let prefs = PreferencesWindowController(restoreLastCategory: false)
+        defer { prefs.close() }
+        prefs.localRuntimeDetectorForTesting = { [:] }
+        prefs.showPage(.ai)
+        try await Task.sleep(for: .milliseconds(60))
+
+        let ignorePlaceholder = GotooL10n.text("prefs.ai.ignorePlaceholder", defaultValue: "e.g. *.secret, private/, secrets.json")
+        let ignoreField = try #require(findTextField(in: prefs.bodyDocForTesting, placeholder: ignorePlaceholder))
+        ignoreField.stringValue = "*.secret, private/"
+        ignoreField.onTextChanged?(ignoreField.stringValue)
+
+        // Immediately switch away before the 0.30s debounce fires -> patterns must be committed
+        prefs.showPage(.general)
+        #expect(AppState.shared.settings.ai.customIgnorePatterns == ["*.secret", "private/"])
+    }
+
+    @Test("Background runtime detection, runtime launch, and model discovery defer AI page rebuilds during active editing and flush on end editing")
+    @MainActor
+    func backgroundRefreshesDeferDuringActiveTextEditingAndFlushOnEndEditing() async throws {
+        let originalSettings = AppState.shared.settings
+        defer { AppState.shared.replaceSettings(originalSettings) }
+
+        AppState.shared.updateSettings { s in
+            s.ai.privacyMode = .strictLocal
+            s.ai.providerPreference = .localOpenAICompatible
+            s.ai.ollamaBaseURL = LocalModelRuntimeKind.ollama.defaultBaseURL
+            s.ai.ollamaModel = "qwen3:8b"
+        }
+
+        var detectedState: LocalRuntimeInstallState = .installedStopped
+        let prefs = PreferencesWindowController(restoreLastCategory: false)
+        defer { prefs.close() }
+        prefs.localRuntimeDetectorForTesting = {
+            [
+                .ollama: LocalRuntimeStatus(
+                    runtime: .ollama,
+                    installState: detectedState,
+                    endpointURL: LocalModelRuntimeKind.ollama.defaultBaseURL,
+                    appBundlePath: "/Applications/Ollama.app",
+                    discoveredModels: detectedState == .running ? ["qwen3:8b", "qwen3:30b-a3b"] : []
+                )
+            ]
+        }
+        prefs.modelDiscoveryRunnerForTesting = { _, _, _ in
+            OpenAICompatibleProvider.ModelDiscoveryResult(models: ["qwen3:8b", "qwen3:30b-a3b"])
+        }
+
+        prefs.showPage(.ai)
+        try await Task.sleep(for: .milliseconds(80))
+
+        let urlField = try #require(findTextField(in: prefs.bodyDocForTesting, placeholder: "http://127.0.0.1:11434/v1"))
+        let modelField = try #require(findTextField(in: prefs.bodyDocForTesting, placeholder: "qwen2.5:7b"))
+        let ignorePlaceholder = GotooL10n.text("prefs.ai.ignorePlaceholder", defaultValue: "e.g. *.secret, private/, secrets.json")
+        let ignoreField = try #require(findTextField(in: prefs.bodyDocForTesting, placeholder: ignorePlaceholder))
+
+        // Focus ollamaURLField so an active field editor exists inside bodyDoc
+        prefs.window?.makeFirstResponder(urlField.textField)
+        urlField.stringValue = "http://127.0.0.1:11435/v1"
+        ignoreField.stringValue = "*.draft"
+        ignoreField.onTextChanged?(ignoreField.stringValue)
+
+        let subviewsBeforeBackground = prefs.bodyDocForTesting.subviews
+
+        // Trigger background runtime detection + model discovery while editing
+        detectedState = .running
+        prefs.detectLocalRuntimesAsync(force: true)
+        prefs.discoverModels(isCloud: false)
+        try await Task.sleep(for: .milliseconds(100))
+
+        // bodyDoc must NOT have been rebuilt and uncommitted text must stay intact
+        #expect(prefs.bodyDocForTesting.subviews.count == subviewsBeforeBackground.count)
+        for (lhs, rhs) in zip(prefs.bodyDocForTesting.subviews, subviewsBeforeBackground) {
+            #expect(lhs === rhs)
+        }
+        #expect(urlField.stringValue == "http://127.0.0.1:11435/v1")
+        #expect(modelField.superview != nil)
+        #expect(ignoreField.stringValue == "*.draft")
+
+        // Ending editing flushes the queued refresh and commits pending ignore patterns
+        prefs.window?.makeFirstResponder(nil)
+        urlField.onEndEditing?(urlField.stringValue)
+        try await Task.sleep(for: .milliseconds(40))
+
+        #expect(AppState.shared.settings.ai.ollamaBaseURL == "http://127.0.0.1:11435/v1")
+        #expect(AppState.shared.settings.ai.customIgnorePatterns == ["*.draft"])
+        #expect(prefs.bodyDocForTesting.subviews.first !== subviewsBeforeBackground.first)
+        let use30BBtn = try #require(findButton(in: prefs.bodyDocForTesting, identifier: "localmodel.action:qwen3-30b-a3b"))
+        #expect(use30BBtn.title == GotooL10n.text("prefs.ai.models.useBtn", defaultValue: "Use Model"))
     }
 }

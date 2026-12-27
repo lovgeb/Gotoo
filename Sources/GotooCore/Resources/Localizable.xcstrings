@@ -32414,6 +32414,22 @@
         }
       }
     },
+    "prefs.ai.models.activatePulledBtn": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Activate %@"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "启用 %@"
+          }
+        }
+      }
+    },
     "prefs.ai.models.activeBtn": {
       "localizations": {
         "en": {
@@ -32650,6 +32666,22 @@
           "stringUnit": {
             "state": "translated",
             "value": "%@ 下载进度"
+          }
+        }
+      }
+    },
+    "prefs.ai.models.pullReadyToActivate": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Downloaded %@. Your active model was kept."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "已下载 %@，当前使用的模型保持不变。"
           }
         }
       }
@@ -33184,6 +33216,54 @@
         }
       }
     },
+    "prefs.ai.runtime.confirmEndpointBtn": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Replace Endpoint"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "替换地址"
+          }
+        }
+      }
+    },
+    "prefs.ai.runtime.confirmEndpointMessage": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Your Local Server URL is currently set to %@. Replace it with %@ to use this %@ model?"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "当前本地服务地址为 %@。是否替换为 %@ 以使用此 %@ 模型？"
+          }
+        }
+      }
+    },
+    "prefs.ai.runtime.confirmEndpointTitle": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Replace Custom Local Server URL for %@?"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "为 %@ 替换自定义本地服务地址？"
+          }
+        }
+      }
+    },
     "prefs.ai.runtime.copyBtn": {
       "localizations": {
         "en": {
@@ -33212,6 +33292,22 @@
           "stringUnit": {
             "state": "translated",
             "value": "复制安装命令"
+          }
+        }
+      }
+    },
+    "prefs.ai.runtime.defaultEndpointApplied": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Local Server URL set to %@"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "已将本地服务地址设为 %@"
           }
         }
       }
@@ -33660,6 +33756,38 @@
           "stringUnit": {
             "state": "translated",
             "value": "在 Ollama、LM Studio 与 Apple Silicon MLX 间切换；自动检测本机已安装或运行中的服务"
+          }
+        }
+      }
+    },
+    "prefs.ai.runtime.useDefaultEndpointBtn": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Use Default Endpoint"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "使用默认地址"
+          }
+        }
+      }
+    },
+    "prefs.ai.runtime.useDefaultEndpointTooltip": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Set Local Server URL to %@"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "将本地服务地址设为 %@"
           }
         }
       }
