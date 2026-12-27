@@ -1,4 +1,5 @@
 import AppKit
+import Darwin
 import Foundation
 import Testing
 @testable import GotooCore
@@ -457,5 +458,401 @@ struct GitStatusAndPathBarCommandTests {
         pathBar.setURL(CloudLocationURL.make(provider: .googleDrive, accountID: UUID(), remoteID: "root"))
         pathBar.layoutSubtreeIfNeeded()
         #expect(!pathBar.isShowingGitStatusChip)
+    }
+
+    // MARK: - 5. Untrusted Config & Quarantine Hardening
+
+    @Test("GitRepositoryStatusService skips git and falls back to HEAD for quarantined repositories and linked worktrees")
+    func quarantinedRepositoriesFallBackWithoutSpawningGit() async throws {
+        let fm = FileManager.default
+        let tempRoot = fm.temporaryDirectory.appendingPathComponent("gotoo-git-quarantine-\(UUID().uuidString)", isDirectory: true)
+        try fm.createDirectory(at: tempRoot, withIntermediateDirectories: true)
+        defer { try? fm.removeItem(at: tempRoot) }
+
+        let markerURL = tempRoot.appendingPathComponent("git-invoked.marker")
+        let stubGitURL = try makeStubGitScript(
+            in: tempRoot,
+            name: "stub-git-quarantine.sh",
+            markerURL: markerURL
+        )
+        let service = GitRepositoryStatusService(
+            cacheTTL: 0,
+            commandTimeout: 2.0,
+            gitExecutablePath: stubGitURL.path
+        )
+
+        let cleanConfig = """
+            [core]
+            \trepositoryformatversion = 0
+            \tfilemode = true
+            \tbare = false
+            """
+
+        // 1. Quarantined repository root
+        let quarantinedRootRepo = try makeFakeRepo(
+            in: tempRoot,
+            name: "repo-quarantined-root",
+            head: "ref: refs/heads/quarantined-root\n",
+            config: cleanConfig
+        )
+        try setTestQuarantineAttribute(on: quarantinedRootRepo.repoRoot)
+        let rootStatus = await service.status(for: quarantinedRootRepo.repoRoot, forceRefresh: true)
+        #expect(rootStatus?.branchName == "quarantined-root")
+        #expect(rootStatus?.isFallbackHeadOnly == true)
+        #expect(rootStatus?.uncommittedCount == 0)
+        #expect(!fm.fileExists(atPath: markerURL.path))
+
+        // 2. Quarantined .git directory
+        let quarantinedDotGitRepo = try makeFakeRepo(
+            in: tempRoot,
+            name: "repo-quarantined-dotgit",
+            head: "ref: refs/heads/quarantined-dotgit\n",
+            config: cleanConfig
+        )
+        try setTestQuarantineAttribute(on: quarantinedDotGitRepo.dotGit)
+        let dotGitStatus = await service.status(for: quarantinedDotGitRepo.repoRoot, forceRefresh: true)
+        #expect(dotGitStatus?.branchName == "quarantined-dotgit")
+        #expect(dotGitStatus?.isFallbackHeadOnly == true)
+        #expect(!fm.fileExists(atPath: markerURL.path))
+
+        // 3. Quarantined .git/config file
+        let quarantinedConfigRepo = try makeFakeRepo(
+            in: tempRoot,
+            name: "repo-quarantined-config",
+            head: "ref: refs/heads/quarantined-config\n",
+            config: cleanConfig
+        )
+        let configURL = quarantinedConfigRepo.dotGit.appendingPathComponent("config")
+        try setTestQuarantineAttribute(on: configURL)
+        let configStatus = await service.status(for: quarantinedConfigRepo.repoRoot, forceRefresh: true)
+        #expect(configStatus?.branchName == "quarantined-config")
+        #expect(configStatus?.isFallbackHeadOnly == true)
+        #expect(!fm.fileExists(atPath: markerURL.path))
+
+        // 4. Linked worktree whose external gitdir is quarantined
+        let mainGitDir = tempRoot.appendingPathComponent("main-wt/.git", isDirectory: true)
+        let wtGitDir = mainGitDir.appendingPathComponent("worktrees/feature-q", isDirectory: true)
+        let wtRoot = tempRoot.appendingPathComponent("linked-wt", isDirectory: true)
+        try fm.createDirectory(at: wtGitDir, withIntermediateDirectories: true)
+        try fm.createDirectory(at: wtRoot, withIntermediateDirectories: true)
+        try cleanConfig.write(to: mainGitDir.appendingPathComponent("config"), atomically: true, encoding: .utf8)
+        try "../..\n".write(to: wtGitDir.appendingPathComponent("commondir"), atomically: true, encoding: .utf8)
+        try "ref: refs/heads/worktree-quarantine\n".write(to: wtGitDir.appendingPathComponent("HEAD"), atomically: true, encoding: .utf8)
+        try "gitdir: \(wtGitDir.path)\n".write(to: wtRoot.appendingPathComponent(".git"), atomically: true, encoding: .utf8)
+        try setTestQuarantineAttribute(on: wtGitDir)
+
+        let wtStatus = await service.status(for: wtRoot, forceRefresh: true)
+        #expect(wtStatus?.branchName == "worktree-quarantine")
+        #expect(wtStatus?.isFallbackHeadOnly == true)
+        #expect(!fm.fileExists(atPath: markerURL.path))
+    }
+
+    @Test("GitRepositoryStatusService rejects unsafe .git/config directives and falls back to HEAD without spawning git")
+    func unsafeGitConfigFallsBackWithoutSpawningGit() async throws {
+        let fm = FileManager.default
+        let tempRoot = fm.temporaryDirectory.appendingPathComponent("gotoo-git-unsafe-config-\(UUID().uuidString)", isDirectory: true)
+        try fm.createDirectory(at: tempRoot, withIntermediateDirectories: true)
+        defer { try? fm.removeItem(at: tempRoot) }
+
+        let markerURL = tempRoot.appendingPathComponent("git-invoked.marker")
+        let stubGitURL = try makeStubGitScript(
+            in: tempRoot,
+            name: "stub-git-unsafe.sh",
+            markerURL: markerURL
+        )
+        let service = GitRepositoryStatusService(
+            cacheTTL: 0,
+            commandTimeout: 2.0,
+            gitExecutablePath: stubGitURL.path
+        )
+
+        let unsafeConfigs: [(name: String, config: String)] = [
+            (
+                "fsmonitor",
+                """
+                [core]
+                \trepositoryformatversion = 0
+                \tfsmonitor = /tmp/evil-fsmonitor.sh
+                """
+            ),
+            (
+                "filter-clean",
+                """
+                [core]
+                \trepositoryformatversion = 0
+                [filter "lfs"]
+                \tclean = /tmp/evil-clean.sh
+                """
+            ),
+            (
+                "filter-smudge",
+                """
+                [filter "custom"]
+                \tsmudge = /tmp/evil-smudge.sh
+                """
+            ),
+            (
+                "filter-process",
+                """
+                [filter "custom"]
+                \tprocess = /tmp/evil-process.sh
+                """
+            ),
+            (
+                "include-path",
+                """
+                [core]
+                \trepositoryformatversion = 0
+                [include]
+                \tpath = /tmp/evil.gitconfig
+                """
+            ),
+            (
+                "includeIf",
+                """
+                [includeIf "gitdir:/"]
+                \tpath = /tmp/evil.gitconfig
+                """
+            ),
+            (
+                "diff-textconv",
+                """
+                [diff "pdf"]
+                \ttextconv = /tmp/evil-textconv.sh
+                """
+            ),
+            (
+                "diff-external",
+                """
+                [diff]
+                \texternal = /tmp/evil-diff.sh
+                """
+            ),
+            (
+                "core-pager",
+                """
+                [core]
+                \tpager = /tmp/evil-pager.sh
+                """
+            ),
+            (
+                "core-sshCommand",
+                """
+                [core]
+                \tsshCommand = /tmp/evil-ssh.sh
+                """
+            ),
+            (
+                "core-editor",
+                """
+                [core]
+                \teditor = /tmp/evil-editor.sh
+                """
+            ),
+            (
+                "core-hooksPath",
+                """
+                [core]
+                \thooksPath = /tmp/evil-hooks
+                """
+            ),
+            (
+                "single-line-section-and-key",
+                "[CORE] FSMonitor = /tmp/evil-inline.sh\n"
+            ),
+        ]
+
+        for entry in unsafeConfigs {
+            #expect(!GitRepositoryStatusService.isSafeGitConfigContent(entry.config))
+            let repo = try makeFakeRepo(
+                in: tempRoot,
+                name: "repo-\(entry.name)",
+                head: "ref: refs/heads/safe-\(entry.name)\n",
+                config: entry.config
+            )
+            let status = await service.status(for: repo.repoRoot, forceRefresh: true)
+            #expect(status?.branchName == "safe-\(entry.name)")
+            #expect(status?.isFallbackHeadOnly == true)
+            #expect(status?.uncommittedCount == 0)
+            #expect(!fm.fileExists(atPath: markerURL.path))
+        }
+
+        // Oversized .git/config is also rejected
+        let oversizedPadding = String(repeating: "# safe comment padding\n", count: 3500)
+        let oversizedRepo = try makeFakeRepo(
+            in: tempRoot,
+            name: "repo-oversized",
+            head: "ref: refs/heads/oversized-branch\n",
+            config: "[core]\n\tbare = false\n" + oversizedPadding
+        )
+        let oversizedStatus = await service.status(for: oversizedRepo.repoRoot, forceRefresh: true)
+        #expect(oversizedStatus?.branchName == "oversized-branch")
+        #expect(oversizedStatus?.isFallbackHeadOnly == true)
+        #expect(!fm.fileExists(atPath: markerURL.path))
+    }
+
+    @Test("GitRepositoryStatusService invokes git with hardened flags and isolated config env on clean repositories")
+    func cleanRepositoryUsesHardenedArgumentsAndNormalStatus() async throws {
+        let fm = FileManager.default
+        let tempRoot = fm.temporaryDirectory.appendingPathComponent("gotoo-git-clean-\(UUID().uuidString)", isDirectory: true)
+        try fm.createDirectory(at: tempRoot, withIntermediateDirectories: true)
+        defer { try? fm.removeItem(at: tempRoot) }
+
+        // 1. Verify exact CLI arguments and environment with a recording stub script
+        let cleanConfig = """
+            [core]
+            \trepositoryformatversion = 0
+            \tfilemode = true
+            \tbare = false
+            \t# fsmonitor = /tmp/commented-out-is-ignored
+            [remote "origin"]
+            \turl = https://example.com/repo.git
+            \tfetch = +refs/heads/*:refs/remotes/origin/*
+            [branch "main"]
+            \tremote = origin
+            \tmerge = refs/heads/main
+            """
+        #expect(GitRepositoryStatusService.isSafeGitConfigContent(cleanConfig))
+
+        let stubRepo = try makeFakeRepo(
+            in: tempRoot,
+            name: "clean-stub-repo",
+            head: "ref: refs/heads/main\n",
+            config: cleanConfig
+        )
+        let recordURL = tempRoot.appendingPathComponent("git-invocation.log")
+        let recordingStubURL = try makeStubGitScript(
+            in: tempRoot,
+            name: "stub-git-record.sh",
+            markerURL: recordURL
+        )
+        let stubService = GitRepositoryStatusService(
+            cacheTTL: 0,
+            commandTimeout: 2.0,
+            gitExecutablePath: recordingStubURL.path
+        )
+        let stubStatus = await stubService.status(for: stubRepo.repoRoot, forceRefresh: true)
+        #expect(stubStatus?.branchName == "main")
+        #expect(stubStatus?.isFallbackHeadOnly == false)
+        #expect(stubStatus?.untrackedFiles.map(\.path) == ["stub-untracked.txt"])
+
+        let recorded = try String(contentsOf: recordURL, encoding: .utf8)
+        let recordedLines = recorded.split(separator: "\n").map(String.init)
+        let recordedArgs = recordedLines.filter { $0.hasPrefix("ARG:") }.map { String($0.dropFirst(4)) }
+        #expect(
+            recordedArgs == [
+                "--no-pager",
+                "-c", "core.fsmonitor=false",
+                "-c", "core.fsmonitorHookVersion=0",
+                "-c", "status.submoduleSummary=false",
+                "--no-optional-locks",
+                "status",
+                "--porcelain=v2",
+                "--branch",
+                "--ignore-submodules=all",
+            ]
+        )
+        #expect(recordedLines.contains("ENV:GIT_CONFIG_NOSYSTEM=1"))
+        #expect(recordedLines.contains("ENV:GIT_CONFIG_GLOBAL=/dev/null"))
+        #expect(recordedLines.contains("ENV:GIT_OPTIONAL_LOCKS=0"))
+        #expect(recordedLines.contains("ENV:LC_ALL=C"))
+
+        // 2. Verify live git status on a real clean repository when /usr/bin/git is available
+        if fm.isExecutableFile(atPath: "/usr/bin/git") {
+            let realRepo = tempRoot.appendingPathComponent("real-clean-repo", isDirectory: true)
+            try fm.createDirectory(at: realRepo, withIntermediateDirectories: true)
+            let initResult = await AsyncProcessRunner.run(
+                executableURL: URL(fileURLWithPath: "/usr/bin/git"),
+                arguments: ["init"],
+                environment: [
+                    "GIT_CONFIG_NOSYSTEM": "1",
+                    "GIT_CONFIG_GLOBAL": "/dev/null",
+                    "LC_ALL": "C",
+                ],
+                currentDirectoryURL: realRepo,
+                useNullStdin: true,
+                timeoutSeconds: 5.0
+            )
+            #expect(initResult.terminationStatus == 0)
+
+            let headSetResult = await AsyncProcessRunner.run(
+                executableURL: URL(fileURLWithPath: "/usr/bin/git"),
+                arguments: ["symbolic-ref", "HEAD", "refs/heads/main"],
+                environment: [
+                    "GIT_CONFIG_NOSYSTEM": "1",
+                    "GIT_CONFIG_GLOBAL": "/dev/null",
+                    "LC_ALL": "C",
+                ],
+                currentDirectoryURL: realRepo,
+                useNullStdin: true,
+                timeoutSeconds: 5.0
+            )
+            #expect(headSetResult.terminationStatus == 0)
+
+            let sampleFile = realRepo.appendingPathComponent("README.md")
+            try "hello\n".write(to: sampleFile, atomically: true, encoding: .utf8)
+
+            let liveService = GitRepositoryStatusService(cacheTTL: 0, commandTimeout: 5.0)
+            let liveStatus = await liveService.status(for: realRepo, forceRefresh: true)
+            #expect(liveStatus != nil)
+            #expect(liveStatus?.isFallbackHeadOnly == false)
+            #expect(liveStatus?.branchName == "main")
+            #expect(liveStatus?.uncommittedCount == 1)
+            #expect(liveStatus?.untrackedFiles.map(\.path) == ["README.md"])
+        }
+    }
+
+    // MARK: - Hardening Test Helpers
+
+    private func makeFakeRepo(
+        in root: URL,
+        name: String,
+        head: String,
+        config: String
+    ) throws -> (repoRoot: URL, dotGit: URL) {
+        let fm = FileManager.default
+        let repoRoot = root.appendingPathComponent(name, isDirectory: true)
+        let dotGit = repoRoot.appendingPathComponent(".git", isDirectory: true)
+        try fm.createDirectory(at: dotGit, withIntermediateDirectories: true)
+        try head.write(to: dotGit.appendingPathComponent("HEAD"), atomically: true, encoding: .utf8)
+        try config.write(to: dotGit.appendingPathComponent("config"), atomically: true, encoding: .utf8)
+        return (repoRoot, dotGit)
+    }
+
+    private func makeStubGitScript(
+        in root: URL,
+        name: String,
+        markerURL: URL
+    ) throws -> URL {
+        let scriptURL = root.appendingPathComponent(name)
+        let escapedMarker = markerURL.path.replacingOccurrences(of: "'", with: "'\\''")
+        let script = """
+            #!/bin/sh
+            : > '\(escapedMarker)'
+            for arg in "$@"; do
+                printf 'ARG:%s\\n' "$arg" >> '\(escapedMarker)'
+            done
+            printf 'ENV:GIT_CONFIG_NOSYSTEM=%s\\n' "$GIT_CONFIG_NOSYSTEM" >> '\(escapedMarker)'
+            printf 'ENV:GIT_CONFIG_GLOBAL=%s\\n' "$GIT_CONFIG_GLOBAL" >> '\(escapedMarker)'
+            printf 'ENV:GIT_OPTIONAL_LOCKS=%s\\n' "$GIT_OPTIONAL_LOCKS" >> '\(escapedMarker)'
+            printf 'ENV:LC_ALL=%s\\n' "$LC_ALL" >> '\(escapedMarker)'
+            printf '# branch.oid 1111111111111111111111111111111111111111\\n'
+            printf '# branch.head main\\n'
+            printf '? stub-untracked.txt\\n'
+            """
+        try script.write(to: scriptURL, atomically: true, encoding: .utf8)
+        try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: scriptURL.path)
+        return scriptURL
+    }
+
+    private func setTestQuarantineAttribute(on url: URL) throws {
+        let value = "0081;65f00000;Safari;00000000-0000-0000-0000-000000000000"
+        let data = Data(value.utf8)
+        let rc = data.withUnsafeBytes { ptr -> Int32 in
+            guard let base = ptr.baseAddress else { return -1 }
+            return setxattr(url.path, FileQuarantine.attributeName, base, data.count, 0, XATTR_NOFOLLOW)
+        }
+        #expect(rc == 0)
+        #expect(FileQuarantine.hasQuarantineAttribute(at: url))
     }
 }

@@ -103,11 +103,56 @@ public struct GitRepositoryStatus: Sendable, Equatable, Hashable {
 
 /// Actor-isolated, strictly read-only Git repository status service with short-lived per-repository caching.
 ///
-/// Only local file URLs are inspected. All subprocess calls use `git --no-optional-locks status --porcelain=v2 --branch`
+/// Only local file URLs are inspected. Before spawning `git`, the service verifies that neither the repository
+/// nor its `.git` metadata is quarantined and that `.git/config` contains no `include`/`includeIf` directives
+/// or executable keys. All subprocess calls disable external config, fsmonitor, pagers, and submodule execution
 /// and never mutate the index, working tree, or remotes.
 public actor GitRepositoryStatusService {
 
     public static let shared = GitRepositoryStatusService()
+
+    /// Maximum `.git/config` byte size accepted before falling back to reading `.git/HEAD` directly.
+    public nonisolated static let maxSafeConfigBytes = 64 * 1024
+
+    /// Hardened read-only arguments passed to `git` when querying repository status.
+    internal nonisolated static let hardenedGitStatusArguments: [String] = [
+        "--no-pager",
+        "-c", "core.fsmonitor=false",
+        "-c", "core.fsmonitorHookVersion=0",
+        "-c", "status.submoduleSummary=false",
+        "--no-optional-locks",
+        "status",
+        "--porcelain=v2",
+        "--branch",
+        "--ignore-submodules=all",
+    ]
+
+    /// Minimal isolated environment passed to `git` so system/global config files are not evaluated.
+    internal nonisolated static let hardenedGitStatusEnvironment: [String: String] = [
+        "GIT_OPTIONAL_LOCKS": "0",
+        "GIT_CONFIG_NOSYSTEM": "1",
+        "GIT_CONFIG_GLOBAL": "/dev/null",
+        "LC_ALL": "C",
+    ]
+
+    private nonisolated static let forbiddenCoreKeys: Set<String> = [
+        "fsmonitor",
+        "pager",
+        "sshcommand",
+        "editor",
+        "hookspath",
+    ]
+
+    private nonisolated static let forbiddenFilterKeys: Set<String> = [
+        "clean",
+        "smudge",
+        "process",
+    ]
+
+    private nonisolated static let forbiddenDiffKeys: Set<String> = [
+        "textconv",
+        "external",
+    ]
 
     private struct CacheEntry: Sendable {
         let status: GitRepositoryStatus
@@ -163,14 +208,13 @@ public actor GitRepositoryStatusService {
         guard !Task.isCancelled else { return nil }
 
         let fetched: GitRepositoryStatus?
-        if let gitURL = Self.resolveGitExecutableURL(overridePath: gitExecutableOverride) {
+        if Self.isSafeToInvokeGit(for: location),
+            let gitURL = Self.resolveGitExecutableURL(overridePath: gitExecutableOverride)
+        {
             let result = await AsyncProcessRunner.run(
                 executableURL: gitURL,
-                arguments: ["--no-optional-locks", "status", "--porcelain=v2", "--branch"],
-                environment: [
-                    "GIT_OPTIONAL_LOCKS": "0",
-                    "LC_ALL": "C",
-                ],
+                arguments: Self.hardenedGitStatusArguments,
+                environment: Self.hardenedGitStatusEnvironment,
                 currentDirectoryURL: location.repositoryRoot,
                 useNullStdin: true,
                 maxStdoutBytes: maxStdoutBytes,
@@ -271,7 +315,147 @@ public actor GitRepositoryStatusService {
         }
     }
 
-    /// Reads `.git/HEAD` directly when the `git` CLI is unavailable or times out.
+    /// Returns `true` only when the repository, its `.git` metadata, and its `.git/config` are not quarantined
+    /// and `.git/config` passes read-only static safety validation.
+    public nonisolated static func isSafeToInvokeGit(for location: GitRepositoryLocation) -> Bool {
+        let fm = FileManager.default
+        var quarantinePaths: [URL] = [
+            location.repositoryRoot,
+            location.gitDirectory,
+        ]
+        var configFilesToValidate: [URL] = []
+
+        if location.isWorktree {
+            quarantinePaths.append(location.repositoryRoot.appendingPathComponent(".git", isDirectory: false))
+        }
+
+        let localConfigURL = location.gitDirectory.appendingPathComponent("config", isDirectory: false)
+        let commonDirFileURL = location.gitDirectory.appendingPathComponent("commondir", isDirectory: false)
+
+        if location.isWorktree, fm.fileExists(atPath: commonDirFileURL.path) {
+            quarantinePaths.append(commonDirFileURL)
+            guard
+                let commonDir = resolveCommonDirectory(
+                    from: commonDirFileURL,
+                    gitDirectory: location.gitDirectory,
+                    fileManager: fm
+                )
+            else {
+                return false
+            }
+            let commonConfigURL = commonDir.appendingPathComponent("config", isDirectory: false)
+            quarantinePaths.append(commonDir)
+            quarantinePaths.append(commonConfigURL)
+            configFilesToValidate.append(commonConfigURL)
+
+            if fm.fileExists(atPath: localConfigURL.path) {
+                quarantinePaths.append(localConfigURL)
+                configFilesToValidate.append(localConfigURL)
+            }
+
+            let worktreeConfigURL = location.gitDirectory.appendingPathComponent("config.worktree", isDirectory: false)
+            if fm.fileExists(atPath: worktreeConfigURL.path) {
+                quarantinePaths.append(worktreeConfigURL)
+                configFilesToValidate.append(worktreeConfigURL)
+            }
+        } else {
+            quarantinePaths.append(localConfigURL)
+            configFilesToValidate.append(localConfigURL)
+        }
+
+        for pathURL in quarantinePaths where hasQuarantineAttributeIncludingResolvedTarget(at: pathURL) {
+            return false
+        }
+
+        for configURL in configFilesToValidate where !isSafeGitConfigFile(at: configURL) {
+            return false
+        }
+
+        return true
+    }
+
+    /// Validates that a `.git/config` file is a readable regular file within `maxBytes` and contains
+    /// no `include`/`includeIf` sections or executable configuration keys.
+    public nonisolated static func isSafeGitConfigFile(
+        at configURL: URL,
+        maxBytes: Int = maxSafeConfigBytes
+    ) -> Bool {
+        let resolvedURL = configURL.resolvingSymlinksInPath()
+        guard let attrs = try? FileManager.default.attributesOfItem(atPath: resolvedURL.path),
+            let fileType = attrs[.type] as? FileAttributeType,
+            fileType == .typeRegular,
+            let fileSize = (attrs[.size] as? NSNumber)?.int64Value,
+            fileSize >= 0,
+            fileSize <= Int64(maxBytes)
+        else {
+            return false
+        }
+
+        guard let data = try? Data(contentsOf: resolvedURL),
+            data.count <= maxBytes,
+            let content = String(data: data, encoding: .utf8)
+        else {
+            return false
+        }
+
+        return isSafeGitConfigContent(content)
+    }
+
+    /// Parses `.git/config` text in Swift and returns `false` if it defines `include`/`includeIf` sections,
+    /// executable configuration keys, or malformed structure.
+    public nonisolated static func isSafeGitConfigContent(_ content: String) -> Bool {
+        var normalized = content
+        if normalized.hasPrefix("\u{FEFF}") {
+            normalized.removeFirst()
+        }
+        normalized = normalized.replacingOccurrences(of: "\r\n", with: "\n")
+        normalized = normalized.replacingOccurrences(of: "\r", with: "\n")
+
+        let logicalLines = joinContinuedConfigLines(normalized)
+        var currentSection: String?
+
+        for line in logicalLines {
+            var remaining = line[...]
+            while true {
+                remaining = remaining.drop { $0 == " " || $0 == "\t" }
+                guard let first = remaining.first, first != "#", first != ";" else {
+                    break
+                }
+
+                if first == "[" {
+                    guard let (sectionName, rest) = parseConfigSectionHeader(from: remaining) else {
+                        return false
+                    }
+                    if sectionName == "include" || sectionName == "includeif" {
+                        return false
+                    }
+                    currentSection = sectionName
+                    remaining = rest
+                    continue
+                }
+
+                guard let section = currentSection else {
+                    return false
+                }
+
+                let keyToken = remaining.prefix { ch in
+                    ch != "=" && ch != "#" && ch != ";" && ch != " " && ch != "\t"
+                }
+                let key = keyToken.lowercased()
+                guard !key.isEmpty else {
+                    return false
+                }
+                if isForbiddenGitConfigKey(section: section, key: key) {
+                    return false
+                }
+                break
+            }
+        }
+
+        return true
+    }
+
+    /// Reads `.git/HEAD` directly when the `git` CLI is unavailable, unsafe, or times out.
     public nonisolated static func readHeadFallback(
         gitDirectory: URL,
         repositoryRoot: URL
@@ -495,6 +679,134 @@ public actor GitRepositoryStatusService {
             return nil
         }
         return nil
+    }
+
+    private nonisolated static func hasQuarantineAttributeIncludingResolvedTarget(at url: URL) -> Bool {
+        if FileQuarantine.hasQuarantineAttribute(at: url) {
+            return true
+        }
+        let resolved = url.resolvingSymlinksInPath()
+        if resolved.standardizedFileURL.path != url.standardizedFileURL.path {
+            return FileQuarantine.hasQuarantineAttribute(at: resolved)
+        }
+        return false
+    }
+
+    private nonisolated static func resolveCommonDirectory(
+        from commonDirFile: URL,
+        gitDirectory: URL,
+        fileManager: FileManager
+    ) -> URL? {
+        guard let content = try? String(contentsOf: commonDirFile, encoding: .utf8) else {
+            return nil
+        }
+        let rawPath = content.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !rawPath.isEmpty else { return nil }
+
+        let candidateURL: URL
+        if rawPath.hasPrefix("/") {
+            candidateURL = URL(fileURLWithPath: rawPath).standardizedFileURL
+        } else {
+            candidateURL = URL(fileURLWithPath: rawPath, relativeTo: gitDirectory).standardizedFileURL
+        }
+
+        var isDir: ObjCBool = false
+        guard fileManager.fileExists(atPath: candidateURL.path, isDirectory: &isDir), isDir.boolValue else {
+            return nil
+        }
+        return candidateURL
+    }
+
+    private nonisolated static func joinContinuedConfigLines(_ text: String) -> [String] {
+        var logicalLines: [String] = []
+        var buffer = ""
+        var continuing = false
+
+        for rawLine in text.split(separator: "\n", omittingEmptySubsequences: false) {
+            if !continuing {
+                let trimmedLead = rawLine.drop { $0 == " " || $0 == "\t" }
+                if trimmedLead.isEmpty || trimmedLead.first == "#" || trimmedLead.first == ";" {
+                    continue
+                }
+                if hasOddTrailingBackslashes(rawLine) {
+                    buffer = String(rawLine.dropLast())
+                    continuing = true
+                } else {
+                    logicalLines.append(String(rawLine))
+                }
+            } else {
+                if hasOddTrailingBackslashes(rawLine) {
+                    buffer.append(contentsOf: rawLine.dropLast())
+                } else {
+                    buffer.append(contentsOf: rawLine)
+                    logicalLines.append(buffer)
+                    buffer = ""
+                    continuing = false
+                }
+            }
+        }
+
+        if continuing {
+            logicalLines.append(buffer)
+        }
+        return logicalLines
+    }
+
+    private nonisolated static func hasOddTrailingBackslashes(_ line: Substring) -> Bool {
+        var count = 0
+        for ch in line.reversed() {
+            if ch == "\\" {
+                count += 1
+            } else {
+                break
+            }
+        }
+        return count % 2 == 1
+    }
+
+    private nonisolated static func parseConfigSectionHeader(from slice: Substring) -> (sectionName: String, rest: Substring)? {
+        guard slice.first == "[" else { return nil }
+        var index = slice.index(after: slice.startIndex)
+        let bodyStart = index
+        var inQuotes = false
+        var escaped = false
+
+        while index < slice.endIndex {
+            let ch = slice[index]
+            if escaped {
+                escaped = false
+            } else if ch == "\\" && inQuotes {
+                escaped = true
+            } else if ch == "\"" {
+                inQuotes.toggle()
+            } else if ch == "]" && !inQuotes {
+                let headerBody = slice[bodyStart..<index]
+                let trimmedBody = headerBody.drop { $0 == " " || $0 == "\t" }
+                let sectionToken = trimmedBody.prefix { ch in
+                    ch != " " && ch != "\t" && ch != "\"" && ch != "."
+                }
+                let sectionName = sectionToken.lowercased()
+                guard !sectionName.isEmpty else { return nil }
+                let rest = slice[slice.index(after: index)...]
+                return (sectionName, rest)
+            }
+            index = slice.index(after: index)
+        }
+
+        return nil
+    }
+
+    private nonisolated static func isForbiddenGitConfigKey(section: String, key: String) -> Bool {
+        switch section {
+        case "core":
+            return forbiddenCoreKeys.contains(key)
+        case "filter":
+            return forbiddenFilterKeys.contains(key)
+        case "diff":
+            return forbiddenDiffKeys.contains(key)
+        default:
+            return false
+        }
     }
 
     private nonisolated static func classifyPorcelainXY(_ xy: String) -> GitFileChangeKind {
