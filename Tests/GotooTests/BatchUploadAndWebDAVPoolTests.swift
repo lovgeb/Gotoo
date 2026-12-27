@@ -242,17 +242,17 @@ private final class LoopbackWebDAVTestServer: @unchecked Sendable {
                 let xml =
                     self.propfindResponses[path]
                     ?? self.propfindResponses[normalizedPath]
-                    ?? """
-                    <?xml version="1.0" encoding="utf-8"?>
-                    <D:multistatus xmlns:D="DAV:">
-                      <D:response>
-                        <D:href>/</D:href>
-                        <D:propstat>
-                          <D:prop><D:resourcetype><D:collection/></D:resourcetype></D:prop>
-                        </D:propstat>
-                      </D:response>
-                    </D:multistatus>
-                    """
+                        ?? """
+                        <?xml version="1.0" encoding="utf-8"?>
+                        <D:multistatus xmlns:D="DAV:">
+                          <D:response>
+                            <D:href>/</D:href>
+                            <D:propstat>
+                              <D:prop><D:resourcetype><D:collection/></D:resourcetype></D:prop>
+                            </D:propstat>
+                          </D:response>
+                        </D:multistatus>
+                        """
                 let xmlData = Data(xml.utf8)
                 let header =
                     "HTTP/1.1 207 Multi-Status\r\nContent-Type: application/xml; charset=utf-8\r\n"
@@ -872,7 +872,8 @@ struct BatchUploadAndWebDAVPoolTests {
             encoding: .utf8
         )
         let deepText = try String(
-            contentsOf: destinationDir
+            contentsOf:
+                destinationDir
                 .appendingPathComponent("nested")
                 .appendingPathComponent("deep")
                 .appendingPathComponent("data.bin"),
