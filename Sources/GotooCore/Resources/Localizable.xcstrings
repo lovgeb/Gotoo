@@ -20929,6 +20929,22 @@
         }
       }
     },
+    "markdown.editor.action.ok": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "OK"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "好"
+          }
+        }
+      }
+    },
     "markdown.editor.action.overwrite": {
       "localizations": {
         "en": {
@@ -21005,6 +21021,22 @@
           "stringUnit": {
             "state": "translated",
             "value": "磁盘上的“%@”已被修改。"
+          }
+        }
+      }
+    },
+    "markdown.editor.alert.saveFailedTitle": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Unable to save \"%@\"."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "无法保存“%@”。"
           }
         }
       }
@@ -21185,6 +21217,22 @@
         }
       }
     },
+    "markdown.error.action.retry": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Retry"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "重试"
+          }
+        }
+      }
+    },
     "markdown.error.externalModified": {
       "localizations": {
         "en": {
@@ -21201,6 +21249,22 @@
         }
       }
     },
+    "markdown.error.loadTitle": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Unable to Load Markdown File"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "无法加载 Markdown 文件"
+          }
+        }
+      }
+    },
     "markdown.error.readOnly": {
       "localizations": {
         "en": {
@@ -21213,6 +21277,22 @@
           "stringUnit": {
             "state": "translated",
             "value": "此 Markdown 文件超过 5 MB 编辑上限，当前以只读模式打开。"
+          }
+        }
+      }
+    },
+    "markdown.error.tooltip.retry": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Retry loading file from disk"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "重新从磁盘加载文件"
           }
         }
       }

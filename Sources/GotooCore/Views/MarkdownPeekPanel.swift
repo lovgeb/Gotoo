@@ -32,6 +32,7 @@ public final class MarkdownPeekPanelController:
     public private(set) var isShowingSource: Bool = false
     public private(set) var isTruncatedLargeFile: Bool = false
     public private(set) var fileSizeBytes: Int64 = 0
+    public private(set) var loadErrorMessage: String?
 
     private var rawText: String = ""
 
@@ -59,8 +60,31 @@ public final class MarkdownPeekPanelController:
     private let scrollView = GotooScrollView(frame: .zero)
     private let textView = NSTextView(frame: .zero)
     private let previewLinkDelegate = MarkdownPreviewLinkDelegate()
+    private let loadErrorContainer = BackgroundView(frame: .zero)
+    private let loadErrorCard = BackgroundView(frame: .zero)
+    private let loadErrorIconView = GotooCenteredSymbolView(
+        symbol: "exclamationmark.triangle.fill",
+        pointSize: 22,
+        weight: .medium
+    )
+    private let loadErrorTitleLabel = NSTextField(
+        wrappingLabelWithString: GotooL10n.text(
+            "markdown.error.loadTitle",
+            defaultValue: "Unable to Load Markdown File"
+        )
+    )
+    private let loadErrorDetailLabel = NSTextField(wrappingLabelWithString: "")
+    private let loadErrorRetryBtn = GotooPillButton(
+        title: GotooL10n.text("markdown.error.action.retry", defaultValue: "Retry"),
+        symbol: "arrow.clockwise",
+        style: .accent,
+        tooltip: GotooL10n.text("markdown.error.tooltip.retry", defaultValue: "Retry loading file from disk")
+    )
 
     public var displayedStringForTesting: String { textView.string }
+    public var isLoadErrorViewVisible: Bool { !loadErrorContainer.isHidden }
+    public var isOpenEditorEnabledForTesting: Bool { openEditorBtn.isEnabled }
+    public var isSourceToggleEnabledForTesting: Bool { sourceToggleBtn.isEnabled }
     internal var textViewForTesting: NSTextView { textView }
     internal var previewLinkDelegateForTesting: MarkdownPreviewLinkDelegate { previewLinkDelegate }
 
@@ -143,10 +167,58 @@ public final class MarkdownPeekPanelController:
         scrollView.drawsBackground = true
         scrollView.borderType = .noBorder
 
+        loadErrorContainer.isHidden = true
+        loadErrorContainer.translatesAutoresizingMaskIntoConstraints = false
+
+        loadErrorCard.cornerRadius = DesignTokens.radiusCard
+        loadErrorCard.borderWidth = DesignTokens.strokeRegular
+        loadErrorCard.translatesAutoresizingMaskIntoConstraints = false
+
+        loadErrorIconView.translatesAutoresizingMaskIntoConstraints = false
+        loadErrorIconView.accessibilityLabel = GotooL10n.text(
+            "markdown.error.loadTitle",
+            defaultValue: "Unable to Load Markdown File"
+        )
+
+        loadErrorTitleLabel.font = DesignTokens.fontTitle(13.0)
+        loadErrorTitleLabel.alignment = .center
+        loadErrorTitleLabel.lineBreakMode = .byWordWrapping
+        loadErrorTitleLabel.maximumNumberOfLines = 0
+        loadErrorTitleLabel.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+
+        loadErrorDetailLabel.font = DesignTokens.fontSmall(11.5)
+        loadErrorDetailLabel.alignment = .center
+        loadErrorDetailLabel.lineBreakMode = .byWordWrapping
+        loadErrorDetailLabel.maximumNumberOfLines = 0
+        loadErrorDetailLabel.isSelectable = true
+        loadErrorDetailLabel.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+
+        loadErrorRetryBtn.horizontalPadding = 12
+        loadErrorRetryBtn.verticalPadding = 4
+        loadErrorRetryBtn.target = self
+        loadErrorRetryBtn.action = #selector(actRetryLoad)
+        loadErrorRetryBtn.translatesAutoresizingMaskIntoConstraints = false
+
+        let loadErrorStack = NSStackView(views: [
+            loadErrorIconView,
+            loadErrorTitleLabel,
+            loadErrorDetailLabel,
+            loadErrorRetryBtn,
+        ])
+        loadErrorStack.orientation = .vertical
+        loadErrorStack.alignment = .centerX
+        loadErrorStack.spacing = 8
+        loadErrorStack.setCustomSpacing(12, after: loadErrorDetailLabel)
+        loadErrorStack.translatesAutoresizingMaskIntoConstraints = false
+
+        loadErrorCard.addSubview(loadErrorStack)
+        loadErrorContainer.addSubview(loadErrorCard)
+
         let card = mainCard.contentContainer
         card.addSubview(headerBar)
         card.addSubview(headerDivider)
         card.addSubview(scrollView)
+        card.addSubview(loadErrorContainer)
 
         NSLayoutConstraint.activate([
             mainCard.topAnchor.constraint(equalTo: contentView.topAnchor, constant: 8),
@@ -180,28 +252,87 @@ public final class MarkdownPeekPanelController:
             scrollView.leadingAnchor.constraint(equalTo: card.leadingAnchor),
             scrollView.trailingAnchor.constraint(equalTo: card.trailingAnchor),
             scrollView.bottomAnchor.constraint(equalTo: card.bottomAnchor),
+
+            loadErrorContainer.topAnchor.constraint(equalTo: headerDivider.bottomAnchor),
+            loadErrorContainer.leadingAnchor.constraint(equalTo: card.leadingAnchor),
+            loadErrorContainer.trailingAnchor.constraint(equalTo: card.trailingAnchor),
+            loadErrorContainer.bottomAnchor.constraint(equalTo: card.bottomAnchor),
+
+            loadErrorCard.centerXAnchor.constraint(equalTo: loadErrorContainer.centerXAnchor),
+            loadErrorCard.centerYAnchor.constraint(equalTo: loadErrorContainer.centerYAnchor, constant: -6),
+            loadErrorCard.leadingAnchor.constraint(greaterThanOrEqualTo: loadErrorContainer.leadingAnchor, constant: 20),
+            loadErrorCard.trailingAnchor.constraint(lessThanOrEqualTo: loadErrorContainer.trailingAnchor, constant: -20),
+            loadErrorCard.widthAnchor.constraint(lessThanOrEqualToConstant: 380),
+
+            loadErrorIconView.widthAnchor.constraint(equalToConstant: 28),
+            loadErrorIconView.heightAnchor.constraint(equalToConstant: 28),
+
+            loadErrorRetryBtn.heightAnchor.constraint(equalToConstant: 26),
+
+            loadErrorStack.topAnchor.constraint(equalTo: loadErrorCard.topAnchor, constant: 18),
+            loadErrorStack.leadingAnchor.constraint(equalTo: loadErrorCard.leadingAnchor, constant: 18),
+            loadErrorStack.trailingAnchor.constraint(equalTo: loadErrorCard.trailingAnchor, constant: -18),
+            loadErrorStack.bottomAnchor.constraint(equalTo: loadErrorCard.bottomAnchor, constant: -18),
         ])
     }
 
+    public func reloadFromDisk() {
+        loadDocument()
+    }
+
+    public func triggerLoadErrorRetryForTesting() {
+        actRetryLoad()
+    }
+
+    @objc
+    private func actRetryLoad() {
+        loadDocument()
+    }
+
     private func loadDocument() {
+        let hadLoadError = (loadErrorMessage != nil)
         do {
             let loaded = try MarkdownDocumentService.loadDocument(from: fileURL)
+            loadErrorMessage = nil
             rawText = loaded.text
             isTruncatedLargeFile = loaded.isTruncatedLargeFile
             fileSizeBytes = loaded.fileSizeBytes
+            scrollView.isHidden = false
+            loadErrorContainer.isHidden = true
+            openEditorBtn.isEnabled = true
+            sourceToggleBtn.isEnabled = true
+            sourceToggleBtn.isToggledOn = isShowingSource
+            applyTheme()
+            if hadLoadError {
+                rebuildKeyViewLoop()
+            }
         } catch {
-            rawText = error.localizedDescription
+            let message = error.localizedDescription
+            loadErrorMessage = message
+            rawText = ""
             isTruncatedLargeFile = false
             fileSizeBytes = 0
+            textView.textStorage?.setAttributedString(NSAttributedString(string: ""))
+            loadErrorDetailLabel.stringValue = message
+            scrollView.isHidden = true
+            loadErrorContainer.isHidden = false
+            openEditorBtn.isEnabled = false
+            sourceToggleBtn.isEnabled = false
+            sourceToggleBtn.isToggledOn = false
+            applyLoadErrorTheme()
+            if !hadLoadError {
+                rebuildKeyViewLoop()
+            }
         }
-        renderContent()
     }
 
     public func toggleSourceMode() {
+        guard loadErrorMessage == nil else { return }
         setShowingSource(!isShowingSource)
     }
 
     public func setShowingSource(_ showSource: Bool) {
+        guard loadErrorMessage == nil else { return }
         isShowingSource = showSource
         sourceToggleBtn.isToggledOn = showSource
         renderContent()
@@ -214,6 +345,7 @@ public final class MarkdownPeekPanelController:
 
     @objc
     private func actOpenEditor() {
+        guard loadErrorMessage == nil else { return }
         let url = fileURL
         close()
         onOpenInEditor?(url)
@@ -260,6 +392,20 @@ public final class MarkdownPeekPanelController:
         ]
         sourceToggleBtn.applyTheme()
         openEditorBtn.applyTheme()
-        renderContent()
+        applyLoadErrorTheme()
+        if loadErrorMessage == nil {
+            renderContent()
+        }
+    }
+
+    private func applyLoadErrorTheme() {
+        let theme = AppState.shared.resolvedTheme
+        loadErrorContainer.backgroundColor = theme.surfaceBackground
+        loadErrorCard.backgroundColor = theme.surfaceRaised
+        loadErrorCard.borderColor = theme.danger.withAlphaComponent(theme.isDark ? 0.45 : 0.35)
+        loadErrorIconView.tintColor = theme.danger
+        loadErrorTitleLabel.textColor = theme.inkPrimary
+        loadErrorDetailLabel.textColor = theme.inkSecondary
+        loadErrorRetryBtn.applyTheme()
     }
 }
