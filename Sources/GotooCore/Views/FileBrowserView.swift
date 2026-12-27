@@ -556,12 +556,14 @@ public final class FileBrowserView: NSView, NSTextFieldDelegate {
         }
         lastPane = pane
         unfilteredEntries = pane.entries
-        listView.currentDirectory = pane.currentURL
-        iconsView.currentDirectory = pane.currentURL
-        galleryView.currentDirectory = pane.currentURL
-        columnsView.currentDirectory = pane.currentURL
         let isSearchOrSmart = pane.isSearching || pane.activeSmartFolderID != nil
         listView.setSearchResultsMode(isSearchOrSmart)
+        iconsView.isSearchResultsMode = isSearchOrSmart
+        listView.currentDirectory = pane.currentURL
+        iconsView.currentDirectory = pane.currentURL
+        iconsView.syncIconScaleFromSettings(for: pane.currentURL)
+        galleryView.currentDirectory = pane.currentURL
+        columnsView.currentDirectory = pane.currentURL
         let isReadOnlySF = pane.activeRawSpotlightPredicate != nil
         let searchBackend = pane.searchBackend
         let wasSearchBarHidden = searchFilterBar.isHidden

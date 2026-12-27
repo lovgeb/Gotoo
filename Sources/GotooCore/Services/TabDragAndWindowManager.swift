@@ -748,7 +748,7 @@ public final class GotooWindowManager {
             let pref = parent.settings.resolvedSortPreference(for: initialURL)
             let pane = PaneState(
                 currentURL: initialURL,
-                viewMode: parent.settings.defaultViewMode,
+                viewMode: parent.settings.resolvedViewMode(for: initialURL),
                 sortKey: pref.sortKey,
                 sortAscending: pref.sortAscending,
                 groupBy: pref.groupBy
