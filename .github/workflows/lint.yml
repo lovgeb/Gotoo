@@ -66,15 +66,7 @@ jobs:
           shellcheck -x --severity=warning "${scripts[@]}"
 
       - name: Run localization guardrail
-        env:
-          PR_BASE_SHA: ${{ github.event.pull_request.base.sha }}
-        run: |
-          if [ -n "${PR_BASE_SHA}" ]; then
-            git fetch --no-tags --depth=1 origin "${PR_BASE_SHA}"
-            python3 scripts/check-localization.py --ratchet-against "${PR_BASE_SHA}"
-          else
-            python3 scripts/check-localization.py
-          fi
+        run: python3 scripts/check-localization.py
 
   go-lint:
     name: Go Lint

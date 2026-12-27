@@ -48,31 +48,28 @@ struct BottomAIPanelAccessibilityTests {
         let panel = BottomAIPanelView(frame: NSRect(x: 0, y: 0, width: 720, height: BottomAIPanelView.defaultHeight))
         let expandBtn = panel.expandToggleButtonForTesting
 
-        let expandLabel = GotooL10n.text("bottomAIPanel.expandTooltip", defaultValue: "Expand bottom panel height")
-        let restoreLabel = GotooL10n.text("bottomAIPanel.restoreHeightTooltip", defaultValue: "Restore default height")
-
         #expect(expandBtn.isToggledOn == false)
-        #expect(expandBtn.toolTip == expandLabel)
-        #expect(expandBtn.accessibilityLabel() == expandLabel)
+        #expect(expandBtn.toolTip == "展开底栏高度")
+        #expect(expandBtn.accessibilityLabel() == "展开底栏高度")
         #expect((expandBtn.accessibilityValue() as? Int) == 0)
 
         panel.setExpandedState(true)
         #expect(expandBtn.isToggledOn == true)
-        #expect(expandBtn.toolTip == restoreLabel)
-        #expect(expandBtn.accessibilityLabel() == restoreLabel)
+        #expect(expandBtn.toolTip == "还原默认高度")
+        #expect(expandBtn.accessibilityLabel() == "还原默认高度")
         #expect((expandBtn.accessibilityValue() as? Int) == 1)
 
         // Calling again with unchanged state keeps synchronized state without altering label/value
         panel.setExpandedState(true)
         #expect(expandBtn.isToggledOn == true)
-        #expect(expandBtn.accessibilityLabel() == restoreLabel)
+        #expect(expandBtn.accessibilityLabel() == "还原默认高度")
         #expect((expandBtn.accessibilityValue() as? Int) == 1)
 
         // Silent state sync back to collapsed still updates toggle state and label
         panel.setExpandedState(false, announce: false)
         #expect(expandBtn.isToggledOn == false)
-        #expect(expandBtn.toolTip == expandLabel)
-        #expect(expandBtn.accessibilityLabel() == expandLabel)
+        #expect(expandBtn.toolTip == "展开底栏高度")
+        #expect(expandBtn.accessibilityLabel() == "展开底栏高度")
         #expect((expandBtn.accessibilityValue() as? Int) == 0)
     }
 
@@ -83,20 +80,16 @@ struct BottomAIPanelAccessibilityTests {
         let badgeContainer = panel.pendingBadgeContainerForTesting
         let badgeLabel = panel.pendingBadgeLabelForTesting
 
-        let pendingFormat = GotooL10n.text(
-            "bottomAIPanel.pendingInboxDescription",
-            defaultValue: "Smart Inbox has %d pending suggestions"
-        )
         panel.updatePendingInboxCount(3)
         #expect(panel.pendingBadgeTextForTesting == "3")
-        #expect(badgeContainer.toolTip == String(format: pendingFormat, 3))
-        #expect(badgeLabel.accessibilityLabel() == String(format: pendingFormat, 3))
+        #expect(badgeContainer.toolTip == "智能收件箱有 3 项待审建议")
+        #expect(badgeLabel.accessibilityLabel() == "智能收件箱有 3 项待审建议")
         #expect(badgeLabel.isAccessibilityElement() == true)
 
         panel.updatePendingInboxCount(120)
         #expect(panel.pendingBadgeTextForTesting == "99+")
-        #expect(badgeContainer.toolTip == String(format: pendingFormat, 120))
-        #expect(badgeLabel.accessibilityLabel() == String(format: pendingFormat, 120))
+        #expect(badgeContainer.toolTip == "智能收件箱有 120 项待审建议")
+        #expect(badgeLabel.accessibilityLabel() == "智能收件箱有 120 项待审建议")
 
         panel.updatePendingInboxCount(0)
         #expect(panel.pendingBadgeTextForTesting == "")

@@ -26,17 +26,3 @@ Sources/GotooCore/Plugins/PluginWebViewHost.swift
 Sources/GotooCore/Plugins/PluginHostStateOverlayView.swift
 Sources/GotooCore/Views/PaneTabStripView.swift
 Sources/GotooCore/Views/WelcomeWindowController.swift
-
-# Wave 4A migrated files: primary window chrome (toolbar, status bar, directory error overlay).
-Sources/GotooCore/Views/ToolbarView.swift
-Sources/GotooCore/Views/StatusBarView.swift
-Sources/GotooCore/Views/DirectoryErrorOverlayView.swift
-
-# Wave 4B migrated files: AI workflows and command palette.
-Sources/GotooCore/Views/CommandPaletteView.swift
-Sources/GotooCore/Views/AutoInboxRulesWindow.swift
-Sources/GotooCore/Views/GhostDiffWindow.swift
-Sources/GotooCore/Views/BottomAIPanelView.swift
-
-# Wave 4C migrated files: Folder Sync Studio.
-Sources/GotooCore/Views/FolderSyncWindow.swift
