@@ -254,6 +254,207 @@ public enum NetworkService {
         return resultBox.wait()
     }
 
+    public static func downloadWebDAVStreamingAsync(
+        config: ServerConnectionConfig,
+        remotePath: String,
+        password: String?,
+        to localURL: URL,
+        tailscaleRoute: TailscaleDialRoute? = nil,
+        onProgress: (@Sendable (Double, Int64, Int64) -> Void)? = nil,
+        onTaskCreated: (@Sendable (URLSessionTask) -> Void)? = nil
+    ) async -> OpResult {
+        await downloadWebDAVStreamingAsync(
+            config: config,
+            remotePath: remotePath,
+            password: password,
+            to: localURL,
+            tailscaleRoute: tailscaleRoute,
+            sessionPool: .shared,
+            onProgress: onProgress,
+            onTaskCreated: onTaskCreated
+        )
+    }
+
+    internal static func downloadWebDAVStreamingAsync(
+        config: ServerConnectionConfig,
+        remotePath: String,
+        password: String?,
+        to localURL: URL,
+        tailscaleRoute: TailscaleDialRoute? = nil,
+        sessionPool: WebDAVSessionPool,
+        onProgress: (@Sendable (Double, Int64, Int64) -> Void)? = nil,
+        onTaskCreated: (@Sendable (URLSessionTask) -> Void)? = nil
+    ) async -> OpResult {
+        if Task.isCancelled {
+            return .failure(FileOpError(message: GotooL10n.text("paste.error.taskCancelled", defaultValue: "Task cancelled")))
+        }
+        guard let request = makeWebDAVRequest(method: "GET", config: config, remotePath: remotePath, password: password, timeoutInterval: 120) else {
+            return .failure(FileOpError(message: "Invalid WebDAV URL"))
+        }
+        let lease = sessionPool.acquire(config: config, tailscaleRoute: tailscaleRoute)
+        let taskBox = LockedURLSessionTaskBox()
+        return await withTaskCancellationHandler {
+            await withCheckedContinuation { continuation in
+                let task = lease.session.downloadTask(with: request)
+                lease.delegate.registerTask(
+                    task.taskIdentifier,
+                    destinationURL: localURL,
+                    onProgress: onProgress,
+                    onComplete: { res in
+                        sessionPool.release(lease)
+                        continuation.resume(returning: res)
+                    }
+                )
+                task.resume()
+                onTaskCreated?(task)
+                taskBox.bind(task)
+            }
+        } onCancel: {
+            taskBox.cancel()
+        }
+    }
+
+    public struct WebDAVDownloadItem: Sendable, Hashable {
+        public let remotePath: String
+        public let localURL: URL
+        public let byteSize: Int64
+
+        public init(remotePath: String, localURL: URL, byteSize: Int64 = 0) {
+            self.remotePath = remotePath
+            self.localURL = localURL
+            self.byteSize = max(0, byteSize)
+        }
+    }
+
+    public static func downloadWebDAVBatch(
+        items: [WebDAVDownloadItem],
+        config: ServerConnectionConfig,
+        password: String?,
+        tailscaleRoute: TailscaleDialRoute? = nil,
+        maxConcurrency: Int = 4,
+        taskItem: TaskQueue.TaskItem? = nil,
+        onProgress: (@Sendable (Double, Int64, Int64) -> Void)? = nil
+    ) async -> OpResult {
+        await downloadWebDAVBatch(
+            items: items,
+            config: config,
+            password: password,
+            tailscaleRoute: tailscaleRoute,
+            maxConcurrency: maxConcurrency,
+            taskItem: taskItem,
+            sessionPool: .shared,
+            onProgress: onProgress
+        )
+    }
+
+    internal static func downloadWebDAVBatch(
+        items: [WebDAVDownloadItem],
+        config: ServerConnectionConfig,
+        password: String?,
+        tailscaleRoute: TailscaleDialRoute? = nil,
+        maxConcurrency: Int = 4,
+        taskItem: TaskQueue.TaskItem? = nil,
+        sessionPool: WebDAVSessionPool,
+        onProgress: (@Sendable (Double, Int64, Int64) -> Void)? = nil
+    ) async -> OpResult {
+        guard !items.isEmpty else {
+            return .success(())
+        }
+        if Task.isCancelled || taskItem?.isCancelled == true {
+            return .failure(FileOpError(message: GotooL10n.text("paste.error.taskCancelled", defaultValue: "Task cancelled")))
+        }
+
+        let concurrencyLimit = max(1, min(maxConcurrency, items.count))
+        let aggregator = BatchTransferProgressAggregator(itemSizes: items.map(\.byteSize), onProgress: onProgress)
+        let activeTasks = ActiveTransferRegistry<Int, URLSessionTask>.makeURLSessionTaskRegistry()
+
+        if let taskItem {
+            activeTasks.bind(to: taskItem)
+        }
+
+        var firstFailure: (index: Int, error: FileOpError)?
+        var nextIndex = 0
+
+        await withTaskGroup(of: (Int, OpResult).self) { group in
+            func waitWhilePaused() async -> Bool {
+                guard let taskItem else { return !Task.isCancelled }
+                while taskItem.isPaused && !taskItem.isCancelled && !Task.isCancelled {
+                    try? await Task.sleep(for: .milliseconds(50))
+                }
+                return !taskItem.isCancelled && !Task.isCancelled
+            }
+
+            func enqueueOne(into group: inout TaskGroup<(Int, OpResult)>, index idx: Int) {
+                let item = items[idx]
+                group.addTask {
+                    let taskIDBox = LockedIntBox()
+                    let res = await downloadWebDAVStreamingAsync(
+                        config: config,
+                        remotePath: item.remotePath,
+                        password: password,
+                        to: item.localURL,
+                        tailscaleRoute: tailscaleRoute,
+                        sessionPool: sessionPool,
+                        onProgress: { _, done, expected in
+                            aggregator.update(index: idx, bytesSent: done, expectedBytes: expected)
+                        },
+                        onTaskCreated: { urlTask in
+                            taskIDBox.set(urlTask.taskIdentifier)
+                            activeTasks.register(urlTask, key: urlTask.taskIdentifier)
+                        }
+                    )
+                    if let id = taskIDBox.value {
+                        activeTasks.unregister(key: id)
+                    }
+                    if case .success = res {
+                        aggregator.markCompleted(index: idx)
+                    }
+                    return (idx, res)
+                }
+            }
+
+            while nextIndex < concurrencyLimit && firstFailure == nil && !Task.isCancelled && taskItem?.isCancelled != true {
+                guard await waitWhilePaused() else { break }
+                if firstFailure != nil || Task.isCancelled || taskItem?.isCancelled == true {
+                    break
+                }
+                enqueueOne(into: &group, index: nextIndex)
+                nextIndex += 1
+            }
+
+            while let (idx, res) = await group.next() {
+                if case .failure(let err) = res {
+                    if firstFailure == nil && !Task.isCancelled && taskItem?.isCancelled != true {
+                        firstFailure = (idx, err)
+                        activeTasks.cancelAll()
+                        group.cancelAll()
+                    }
+                } else if nextIndex < items.count && firstFailure == nil && !Task.isCancelled && taskItem?.isCancelled != true {
+                    if await waitWhilePaused(), firstFailure == nil, !Task.isCancelled, taskItem?.isCancelled != true {
+                        enqueueOne(into: &group, index: nextIndex)
+                        nextIndex += 1
+                    }
+                }
+            }
+        }
+
+        if Task.isCancelled || taskItem?.isCancelled == true {
+            return .failure(FileOpError(message: GotooL10n.text("paste.error.taskCancelled", defaultValue: "Task cancelled")))
+        }
+        if let failure = firstFailure {
+            let item = items[failure.index]
+            let entry = TaskQueue.TaskErrorEntry(
+                itemName: item.localURL.lastPathComponent,
+                sourcePath: item.remotePath,
+                message: failure.error.message
+            )
+            taskItem?.stagedErrorEntries = [entry]
+            return .failure(FileOpError(message: "\(item.localURL.lastPathComponent): \(failure.error.message)"))
+        }
+        aggregator.finishAll()
+        return .success(())
+    }
+
     public static func uploadWebDAV(
         localURL: URL,
         config: ServerConnectionConfig,
@@ -2505,6 +2706,28 @@ public enum NetworkService {
             toPath: toPath,
             password: password,
             tailscaleRoute: tailscaleRoute
+        )
+    }
+
+    public static func renameFTPBatch(
+        config: ServerConnectionConfig,
+        targets: [FTPService.FTPRenameTarget],
+        password: String? = nil,
+        tailscaleRoute: TailscaleDialRoute? = nil,
+        chunkSize: Int = FTPService.defaultQuoteChunkSize,
+        isCancelled: @Sendable () -> Bool = { false },
+        onProcessCreated: (@Sendable (Process) -> Void)? = nil,
+        onChunkCompleted: (@Sendable (Int) -> Void)? = nil
+    ) -> FTPService.FTPBatchRenameResult {
+        FTPService.renameFTPBatch(
+            config: config,
+            targets: targets,
+            password: password,
+            tailscaleRoute: tailscaleRoute,
+            chunkSize: chunkSize,
+            isCancelled: isCancelled,
+            onProcessCreated: onProcessCreated,
+            onChunkCompleted: onChunkCompleted
         )
     }
 

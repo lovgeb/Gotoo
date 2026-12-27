@@ -2,6 +2,7 @@ import Foundation
 
 internal final class BatchTransferProgressAggregator: @unchecked Sendable {
     private let lock = NSLock()
+    private let deliveryLock = NSLock()
     private let itemSizes: [Int64]
     private let totalBytes: Int64
     private let onProgress: (@Sendable (Double, Int64, Int64) -> Void)?
@@ -9,6 +10,8 @@ internal final class BatchTransferProgressAggregator: @unchecked Sendable {
     private var completedIndices = Set<Int>()
     private var highWaterBytes: Int64 = 0
     private var highWaterRatio: Double = 0
+    private var emittedBytes: Int64 = -1
+    private var emittedRatio: Double = -1
 
     init(
         itemSizes: [Int64],
@@ -30,8 +33,8 @@ internal final class BatchTransferProgressAggregator: @unchecked Sendable {
             }
             return buildSampleLocked()
         }
-        if let (ratio, done, total) = sample {
-            onProgress?(ratio, done, total)
+        if let sample {
+            deliver(sample)
         }
     }
 
@@ -44,8 +47,8 @@ internal final class BatchTransferProgressAggregator: @unchecked Sendable {
             }
             return buildSampleLocked()
         }
-        if let (ratio, done, total) = sample {
-            onProgress?(ratio, done, total)
+        if let sample {
+            deliver(sample)
         }
     }
 
@@ -55,7 +58,22 @@ internal final class BatchTransferProgressAggregator: @unchecked Sendable {
             highWaterRatio = 1.0
             return totalBytes
         }
-        onProgress?(1.0, total, total)
+        deliver((1.0, total, total), force: true)
+    }
+
+    private func deliver(_ sample: (Double, Int64, Int64), force: Bool = false) {
+        guard let onProgress else { return }
+        deliveryLock.withLock {
+            let nextRatio = max(emittedRatio, sample.0)
+            let nextBytes = max(emittedBytes, sample.1)
+            let nextTotal = max(nextBytes, sample.2)
+            if !force && nextRatio == emittedRatio && nextBytes == emittedBytes {
+                return
+            }
+            emittedRatio = nextRatio
+            emittedBytes = nextBytes
+            onProgress(nextRatio, nextBytes, nextTotal)
+        }
     }
 
     private func buildSampleLocked() -> (Double, Int64, Int64)? {
@@ -196,5 +214,144 @@ internal final class ActiveTransferRegistry<Key: Hashable, Handle>: @unchecked S
         for handle in active {
             onResume(handle)
         }
+    }
+}
+
+extension ActiveTransferRegistry where Key == Int, Handle == URLSessionTask {
+    static func makeURLSessionTaskRegistry() -> ActiveTransferRegistry<Int, URLSessionTask> {
+        ActiveTransferRegistry<Int, URLSessionTask>(
+            retainOnPause: true,
+            onCancel: { $0.cancel() },
+            onPause: { $0.suspend() },
+            onResume: { $0.resume() }
+        )
+    }
+}
+
+extension ActiveTransferRegistry where Key == ObjectIdentifier, Handle == Process {
+    static func makeSubprocessRegistry() -> ActiveTransferRegistry<ObjectIdentifier, Process> {
+        ActiveTransferRegistry<ObjectIdentifier, Process>(
+            retainOnPause: false,
+            onCancel: { process in
+                if process.isRunning {
+                    process.terminate()
+                }
+            },
+            onPause: { process in
+                if process.isRunning {
+                    process.terminate()
+                }
+            }
+        )
+    }
+}
+
+internal final class ConcurrentRatioProgressAggregator: @unchecked Sendable {
+    private let lock = NSLock()
+    private let deliveryLock = NSLock()
+    private let itemCount: Int
+    private let onProgress: (@Sendable (Double, Int64, Int64) -> Void)?
+    private var perItemRatio: [Double]
+    private var perItemDoneBytes: [Int64]
+    private var perItemTotalBytes: [Int64]
+    private var highWaterRatio: Double = 0
+    private var highWaterBytes: Int64 = 0
+    private var emittedRatio: Double = -1
+    private var emittedBytes: Int64 = -1
+
+    init(
+        itemCount: Int,
+        onProgress: (@Sendable (Double, Int64, Int64) -> Void)?
+    ) {
+        let count = max(0, itemCount)
+        self.itemCount = count
+        self.onProgress = onProgress
+        self.perItemRatio = Array(repeating: 0, count: count)
+        self.perItemDoneBytes = Array(repeating: 0, count: count)
+        self.perItemTotalBytes = Array(repeating: 0, count: count)
+    }
+
+    func update(index: Int, ratio: Double, bytesCompleted: Int64 = 0, bytesTotal: Int64 = 0) {
+        let sample: (Double, Int64, Int64)? = lock.withLock {
+            guard index >= 0 && index < perItemRatio.count else { return nil }
+            let clampedRatio = min(1.0, max(0.0, ratio))
+            if clampedRatio > perItemRatio[index] {
+                perItemRatio[index] = clampedRatio
+            }
+            let safeDone = max(0, bytesCompleted)
+            let safeTotal = max(safeDone, max(0, bytesTotal))
+            if safeDone > perItemDoneBytes[index] {
+                perItemDoneBytes[index] = safeDone
+            }
+            if safeTotal > perItemTotalBytes[index] {
+                perItemTotalBytes[index] = safeTotal
+            }
+            return buildSampleLocked()
+        }
+        if let sample {
+            deliver(sample)
+        }
+    }
+
+    func markCompleted(index: Int) {
+        let sample: (Double, Int64, Int64)? = lock.withLock {
+            guard index >= 0 && index < perItemRatio.count else { return nil }
+            perItemRatio[index] = 1.0
+            if perItemTotalBytes[index] > perItemDoneBytes[index] {
+                perItemDoneBytes[index] = perItemTotalBytes[index]
+            }
+            return buildSampleLocked()
+        }
+        if let sample {
+            deliver(sample)
+        }
+    }
+
+    func finishAll() {
+        let finalSample: (Int64, Int64) = lock.withLock {
+            highWaterRatio = 1.0
+            let sumDone = perItemDoneBytes.reduce(0, +)
+            let sumTotal = perItemTotalBytes.reduce(0, +)
+            let finalTotal = max(max(sumTotal, sumDone), highWaterBytes)
+            if finalTotal > 0 {
+                highWaterBytes = finalTotal
+                return (finalTotal, finalTotal)
+            }
+            let count64 = Int64(itemCount)
+            highWaterBytes = count64
+            return (count64, count64)
+        }
+        deliver((1.0, finalSample.0, finalSample.1), force: true)
+    }
+
+    private func deliver(_ sample: (Double, Int64, Int64), force: Bool = false) {
+        guard let onProgress else { return }
+        deliveryLock.withLock {
+            let nextRatio = max(emittedRatio, sample.0)
+            let nextBytes = max(emittedBytes, sample.1)
+            let nextTotal = max(nextBytes, sample.2)
+            if !force && nextRatio == emittedRatio && nextBytes == emittedBytes {
+                return
+            }
+            emittedRatio = nextRatio
+            emittedBytes = nextBytes
+            onProgress(nextRatio, nextBytes, nextTotal)
+        }
+    }
+
+    private func buildSampleLocked() -> (Double, Int64, Int64)? {
+        let ratioSum = perItemRatio.reduce(0, +)
+        let rawRatio = min(0.99, ratioSum / Double(max(1, itemCount)))
+        let nextRatio = max(highWaterRatio, rawRatio)
+        let doneSum = perItemDoneBytes.reduce(0, +)
+        let totalSum = perItemTotalBytes.reduce(0, +)
+        let nextBytes = max(highWaterBytes, doneSum)
+        let targetTotal = max(nextBytes, totalSum)
+        if nextRatio == highWaterRatio && nextBytes == highWaterBytes {
+            return nil
+        }
+        highWaterRatio = nextRatio
+        highWaterBytes = nextBytes
+        return (nextRatio, nextBytes, targetTotal)
     }
 }
