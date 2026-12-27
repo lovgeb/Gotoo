@@ -6182,6 +6182,38 @@
         }
       }
     },
+    "connectServer.button.viewTranscript": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "View Transcript"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "查看通信记录"
+          }
+        }
+      }
+    },
+    "connectServer.button.viewTranscriptTooltip": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Open the live Protocol Transcript window"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "打开实时协议通信记录窗口"
+          }
+        }
+      }
+    },
     "connectServer.customSkipLabel": {
       "extractionState": "manual",
       "localizations": {
@@ -9248,6 +9280,86 @@
         }
       }
     },
+    "dirError.button.inspectHostKey": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Inspect Host Key…"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "检查主机密钥…"
+          }
+        }
+      }
+    },
+    "dirError.button.inspectHostKeyTooltip": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Inspect the server SHA-256 fingerprint and replace the stored host key"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "检查服务器 SHA-256 指纹并替换已存储的主机密钥"
+          }
+        }
+      }
+    },
+    "dirError.button.verifyHostKey": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Verify Host Key…"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "验证主机密钥…"
+          }
+        }
+      }
+    },
+    "dirError.button.viewTranscript": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "View Transcript"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "查看通信记录"
+          }
+        }
+      }
+    },
+    "dirError.button.viewTranscriptTooltip": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Open the live Protocol Transcript window"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "打开实时协议通信记录窗口"
+          }
+        }
+      }
+    },
     "dirLoad.error.notADirectory.detail": {
       "localizations": {
         "en": {
@@ -9516,6 +9628,86 @@
           "stringUnit": {
             "state": "translated",
             "value": "无法读取此文件夹"
+          }
+        }
+      }
+    },
+    "dirLoad.error.sshHostKeyMismatch.detail": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "The SSH host key for \"%@\" could not be verified. Inspect the server's SHA-256 fingerprint before reconnecting."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "无法验证“%@”的 SSH 主机密钥。请在重新连接前检查服务器的 SHA-256 指纹。"
+          }
+        }
+      }
+    },
+    "dirLoad.error.sshHostKeyMismatch.short": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "SSH host key verification failed for %@"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%@ 的 SSH 主机密钥验证失败"
+          }
+        }
+      }
+    },
+    "dirLoad.error.sshHostKeyMismatch.status": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "SSH host key mismatch · %@"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "SSH 主机密钥不匹配 · %@"
+          }
+        }
+      }
+    },
+    "dirLoad.error.sshHostKeyMismatch.title": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "SSH Host Key Has Changed"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "SSH 主机密钥已变更"
+          }
+        }
+      }
+    },
+    "dirLoad.error.sshHostKeyUnknown.title": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Verify SSH Host Key"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "验证 SSH 主机密钥"
           }
         }
       }
@@ -24047,6 +24239,22 @@
         }
       }
     },
+    "menu.window.protocolTranscript": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Protocol Transcript"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "协议通信记录"
+          }
+        }
+      }
+    },
     "menu.window.switchWorkspaceSlotFormat": {
       "localizations": {
         "en": {
@@ -24591,6 +24799,54 @@
           "stringUnit": {
             "state": "translated",
             "value": "移动到另一窗格"
+          }
+        }
+      }
+    },
+    "paneLoad.action.recoverHostKey": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Inspect Host Key…"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "检查主机密钥…"
+          }
+        }
+      }
+    },
+    "paneLoad.action.verifyHostKey": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Verify Host Key…"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "验证主机密钥…"
+          }
+        }
+      }
+    },
+    "paneLoad.action.viewTranscript": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "View Transcript"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "查看通信记录"
           }
         }
       }
@@ -38469,6 +38725,38 @@
         }
       }
     },
+    "prefs.remoteHosts.sshPromptUnknownHostKeySub": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Prompt to verify the server SHA-256 fingerprint before trusting a new host instead of silently accepting it"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "在信任新主机前提示验证服务器 SHA-256 指纹，而非静默接受"
+          }
+        }
+      }
+    },
+    "prefs.remoteHosts.sshPromptUnknownHostKeyTitle": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Verify Unknown SSH Host Keys on First Connect"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "首次连接时验证未知 SSH 主机密钥"
+          }
+        }
+      }
+    },
     "prefs.remoteHosts.sshQuickConnectBtn": {
       "localizations": {
         "en": {
@@ -52333,6 +52621,486 @@
         }
       }
     },
+    "sshHostKey.error.emptyHost": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "SSH host address cannot be empty."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "SSH 主机地址不能为空。"
+          }
+        }
+      }
+    },
+    "sshHostKey.error.invalidHostChars": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Invalid SSH host address: contains disallowed characters."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "无效的 SSH 主机地址：包含不允许的字符。"
+          }
+        }
+      }
+    },
+    "sshHostKey.error.invalidHostPrefix": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Invalid SSH host address: host cannot start with '-'."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "无效的 SSH 主机地址：主机名不能以“-”开头。"
+          }
+        }
+      }
+    },
+    "sshHostKey.error.invalidKnownHostsPath": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Invalid known_hosts file path."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "无效的 known_hosts 文件路径。"
+          }
+        }
+      }
+    },
+    "sshHostKey.error.invalidPort": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Invalid SSH port: %lld (must be between 1 and 65535)."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "无效的 SSH 端口：%lld（必须在 1 到 65535 之间）。"
+          }
+        }
+      }
+    },
+    "sshHostKey.error.keyscanTimeout": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Timed out while fetching the server SSH host key fingerprint."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "获取服务器 SSH 主机密钥指纹超时。"
+          }
+        }
+      }
+    },
+    "sshHostKey.error.noKeyLinesToTrust": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "No verified host key data is available to save."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "没有可保存的已验证主机密钥数据。"
+          }
+        }
+      }
+    },
+    "sshHostKey.error.noKeysReturned": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Could not retrieve the server's SSH host key fingerprint."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "无法获取服务器的 SSH 主机密钥指纹。"
+          }
+        }
+      }
+    },
+    "sshHostKey.error.parseFingerprintFailed": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Unable to parse the server's SHA-256 host key fingerprint."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "无法解析服务器的 SHA-256 主机密钥指纹。"
+          }
+        }
+      }
+    },
+    "sshHostKey.error.removeFailed": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Failed to remove the old host key from ~/.ssh/known_hosts."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "无法从 ~/.ssh/known_hosts 移除旧主机密钥。"
+          }
+        }
+      }
+    },
+    "sshHostKey.error.removeTimeout": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Timed out while removing the stale host key from known_hosts."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "从 known_hosts 移除旧主机密钥超时。"
+          }
+        }
+      }
+    },
+    "sshHostKey.error.unknownHostSummary": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "SSH host key for %@ is not yet trusted. Verify its SHA-256 fingerprint to continue."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%@ 的 SSH 主机密钥尚未受信任。请验证其 SHA-256 指纹后继续。"
+          }
+        }
+      }
+    },
+    "sshHostKey.sheet.cancel": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Cancel"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "取消"
+          }
+        }
+      }
+    },
+    "sshHostKey.sheet.cancelTooltip": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Cancel without modifying known_hosts (Esc)"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "取消且不修改 known_hosts (Esc)"
+          }
+        }
+      }
+    },
+    "sshHostKey.sheet.changedTitle": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "SSH Host Key Has Changed"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "SSH 主机密钥已变更"
+          }
+        }
+      }
+    },
+    "sshHostKey.sheet.fetchFailedFormat": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Unable to fetch server fingerprint:\n%@"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "无法获取服务器指纹：\n%@"
+          }
+        }
+      }
+    },
+    "sshHostKey.sheet.fingerprintHeader": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Current Server SHA-256 Fingerprint"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "当前服务器 SHA-256 指纹"
+          }
+        }
+      }
+    },
+    "sshHostKey.sheet.knownHostsPathFormat": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Known hosts file: %@"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Known hosts 文件：%@"
+          }
+        }
+      }
+    },
+    "sshHostKey.sheet.loadingFingerprint": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "    Fetching current server SHA-256 fingerprint via ssh-keyscan…"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "    正在通过 ssh-keyscan 获取当前服务器 SHA-256 指纹…"
+          }
+        }
+      }
+    },
+    "sshHostKey.sheet.mitmWarning": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Warning: This server's SSH host key differs from the key stored in ~/.ssh/known_hosts. Someone could be intercepting your connection (man-in-the-middle attack), or the server may have been rebuilt."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "警告：此服务器的 SSH 主机密钥与 ~/.ssh/known_hosts 中保存的密钥不一致。可能存在中间人攻击，或者服务器已被重装。"
+          }
+        }
+      }
+    },
+    "sshHostKey.sheet.offendingLineFormat": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Offending known_hosts entry: %@"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "冲突的 known_hosts 记录：%@"
+          }
+        }
+      }
+    },
+    "sshHostKey.sheet.replaceAndReconnect": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Replace Key and Reconnect"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "替换密钥并重新连接"
+          }
+        }
+      }
+    },
+    "sshHostKey.sheet.replaceTooltip": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Remove the old known_hosts entry, clear pooled sockets, and reconnect"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "移除旧的 known_hosts 记录、清理复用连接并重新连接"
+          }
+        }
+      }
+    },
+    "sshHostKey.sheet.targetFormat": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Host: %@ (Port %lld)"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "主机：%@（端口 %lld）"
+          }
+        }
+      }
+    },
+    "sshHostKey.sheet.trustAndConnect": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Trust Key and Connect"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "信任密钥并连接"
+          }
+        }
+      }
+    },
+    "sshHostKey.sheet.trustTooltip": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Save this SHA-256 host key to ~/.ssh/known_hosts and reconnect"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "将此 SHA-256 主机密钥保存到 ~/.ssh/known_hosts 并重新连接"
+          }
+        }
+      }
+    },
+    "sshHostKey.sheet.unknownTitle": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Verify SSH Host Key"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "验证 SSH 主机密钥"
+          }
+        }
+      }
+    },
+    "sshHostKey.sheet.unknownWarning": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "The authenticity of this server cannot be established automatically. Confirm the SHA-256 fingerprint below with your server administrator before trusting it."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "无法自动确认此服务器的真实性。信任前请向服务器管理员核对下方的 SHA-256 指纹。"
+          }
+        }
+      }
+    },
+    "sshHostKey.sheet.viewTranscript": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "View Transcript"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "查看通信记录"
+          }
+        }
+      }
+    },
+    "sshHostKey.sheet.viewTranscriptTooltip": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Open the live Protocol Transcript window"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "打开实时协议通信记录窗口"
+          }
+        }
+      }
+    },
     "stash.a11y.autoStashIndicator.disabled": {
       "localizations": {
         "en": {
@@ -54403,6 +55171,326 @@
           "stringUnit": {
             "state": "translated",
             "value": "共享…"
+          }
+        }
+      }
+    },
+    "transcript.button.clear": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Clear"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "清空"
+          }
+        }
+      }
+    },
+    "transcript.button.clearTooltip": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Clear transcript buffer"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "清空通信记录缓冲区"
+          }
+        }
+      }
+    },
+    "transcript.button.copy": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Copy"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "复制"
+          }
+        }
+      }
+    },
+    "transcript.button.copyTooltip": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Copy filtered transcript to clipboard"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "将已筛选的通信记录复制到剪贴板"
+          }
+        }
+      }
+    },
+    "transcript.button.export": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Export…"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "导出…"
+          }
+        }
+      }
+    },
+    "transcript.button.exportTooltip": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Export redacted transcript to a text file"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "将脱敏后的通信记录导出为文本文件"
+          }
+        }
+      }
+    },
+    "transcript.button.pause": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Pause"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "暂停"
+          }
+        }
+      }
+    },
+    "transcript.button.pauseTooltip": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Pause live streaming"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "暂停实时滚动更新"
+          }
+        }
+      }
+    },
+    "transcript.button.resume": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Resume"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "继续"
+          }
+        }
+      }
+    },
+    "transcript.button.resumeTooltip": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Resume live streaming"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "恢复实时滚动更新"
+          }
+        }
+      }
+    },
+    "transcript.emptyState": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "No protocol activity recorded yet. Connect or browse via SFTP, SSH, FTP, WebDAV, or Cloud to see live sanitized entries."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "尚无协议通信记录。通过 SFTP、SSH、FTP、WebDAV 或云存储连接或浏览即可查看实时脱敏记录。"
+          }
+        }
+      }
+    },
+    "transcript.exportPanel.title": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Export Protocol Transcript"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "导出协议通信记录"
+          }
+        }
+      }
+    },
+    "transcript.filter.allHosts": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "All Hosts"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "全部主机"
+          }
+        }
+      }
+    },
+    "transcript.filter.allProtocols": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "All Protocols"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "全部协议"
+          }
+        }
+      }
+    },
+    "transcript.search.placeholder": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Filter commands, responses, or hosts…"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "筛选命令、响应或主机…"
+          }
+        }
+      }
+    },
+    "transcript.status.copied": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Copied redacted transcript to clipboard."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "已将脱敏通信记录复制到剪贴板。"
+          }
+        }
+      }
+    },
+    "transcript.status.exportedFormat": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Exported transcript to %@"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "已导出通信记录至 %@"
+          }
+        }
+      }
+    },
+    "transcript.status.liveFormat": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Live · Showing %lld of %lld redacted entries (buffer cap %lld)"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "实时 · 显示 %lld / %lld 条脱敏记录（上限 %lld 条）"
+          }
+        }
+      }
+    },
+    "transcript.status.pausedFormat": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Paused · Showing %lld of %lld redacted entries (buffer cap %lld)"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "已暂停 · 显示 %lld / %lld 条脱敏记录（上限 %lld 条）"
+          }
+        }
+      }
+    },
+    "transcript.window.title": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Protocol Transcript"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "协议通信记录"
           }
         }
       }

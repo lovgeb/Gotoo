@@ -911,6 +911,12 @@ public final class ConnectServerWindowController: GotooAccessibleWindowControlle
     private var formLabels: [NSTextField] = []
     private let savedDivider = HairlineView(frame: .zero)
     private let footerDivider = HairlineView(frame: .zero)
+    public let viewTranscriptBtn = GotooPillButton(
+        title: GotooL10n.text("connectServer.button.viewTranscript", defaultValue: "View Transcript"),
+        symbol: "doc.text.magnifyingglass",
+        style: .ghost,
+        tooltip: GotooL10n.text("connectServer.button.viewTranscriptTooltip", defaultValue: "Open the live Protocol Transcript window")
+    )
 
     public init() {
         let win = NSWindow(
@@ -1159,10 +1165,17 @@ public final class ConnectServerWindowController: GotooAccessibleWindowControlle
 
         statusLabel.textColor = theme.inkSecondary
         statusLabel.lineBreakMode = .byTruncatingTail
-        statusLabel.frame = NSRect(x: 108, y: 59, width: W - 138, height: 18)
+        statusLabel.frame = NSRect(x: 108, y: 59, width: W - 260, height: 18)
         statusLabel.autoresizingMask = [.minYMargin]
         statusLabel.isHidden = true
         content.addSubview(statusLabel)
+
+        viewTranscriptBtn.target = self
+        viewTranscriptBtn.action = #selector(viewTranscriptClicked)
+        viewTranscriptBtn.frame = NSRect(x: W - 144, y: 56, width: 120, height: 22)
+        viewTranscriptBtn.autoresizingMask = [.minYMargin]
+        viewTranscriptBtn.isHidden = true
+        content.addSubview(viewTranscriptBtn)
 
         footerDivider.frame = NSRect(x: 0, y: 50, width: W, height: 0.5)
         footerDivider.lineColor = theme.hairline.scalingAlpha(by: theme.isDark ? 1.05 : 0.75)
@@ -1471,6 +1484,24 @@ public final class ConnectServerWindowController: GotooAccessibleWindowControlle
         statusLabel.toolTip = message
         statusLabel.textColor = color
         statusLabel.isHidden = false
+        viewTranscriptBtn.isHidden = !isError
+    }
+
+    @objc private func viewTranscriptClicked() {
+        var userInfo: [AnyHashable: Any] = [:]
+        let host = hostField.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !host.isEmpty {
+            userInfo["host"] = host
+        }
+        let kind = kindPopUp.selectedCase(from: ServerProtocolKind.allCases) ?? .webdav
+        switch kind {
+        case .sftp: userInfo["protocol"] = ProtocolTranscriptProtocol.sftp.rawValue
+        case .ssh: userInfo["protocol"] = ProtocolTranscriptProtocol.ssh.rawValue
+        case .ftp: userInfo["protocol"] = ProtocolTranscriptProtocol.ftp.rawValue
+        case .webdav: userInfo["protocol"] = ProtocolTranscriptProtocol.webdav.rawValue
+        case .smb: break
+        }
+        NotificationCenter.default.post(name: .gotooOpenProtocolTranscript, object: nil, userInfo: userInfo)
     }
 
     private func buildValidatedConfig() -> Result<(ServerConnectionConfig, String?), FileOpError> {
@@ -1573,6 +1604,42 @@ public final class ConnectServerWindowController: GotooAccessibleWindowControlle
                     self.showStatus("✓ \(summary)", color: t.success, priority: .medium)
                 case .failure(let err):
                     self.showStatus("✗ \(err.message)", color: t.danger, isError: true)
+                    if let mismatch = err.sshHostKeyMismatch {
+                        let decision = await SSHHostKeyRecoverySheetController.present(
+                            info: mismatch,
+                            in: self.window,
+                            onViewTranscript: { [weak self] in
+                                self?.viewTranscriptClicked()
+                            }
+                        )
+                        switch decision {
+                        case .cancel:
+                            break
+                        case .replaceKeyAndReconnect:
+                            let removed = await SSHHostKeyService.removeKnownHostKey(
+                                host: mismatch.host,
+                                port: mismatch.port
+                            )
+                            switch removed {
+                            case .success:
+                                self.testConnectionClicked()
+                            case .failure(let removeErr):
+                                self.showStatus("✗ \(removeErr.message)", color: AppState.shared.resolvedTheme.danger, isError: true)
+                            }
+                        case .trustUnknownKeyAndConnect(let fingerprints):
+                            let trusted = SSHHostKeyService.trustUnknownHostKey(
+                                host: mismatch.host,
+                                port: mismatch.port,
+                                fingerprints: fingerprints
+                            )
+                            switch trusted {
+                            case .success:
+                                self.testConnectionClicked()
+                            case .failure(let trustErr):
+                                self.showStatus("✗ \(trustErr.message)", color: AppState.shared.resolvedTheme.danger, isError: true)
+                            }
+                        }
+                    }
                 }
             }
         }

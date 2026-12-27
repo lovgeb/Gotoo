@@ -2524,12 +2524,14 @@ public final class EmbeddedTerminalPanelView: NSView, TextScaleResponsive {
             initialRemotePath: initialRemotePath,
             tailscaleCLIPath: settings.customTailscaleCLIPath.isEmpty ? nil : settings.customTailscaleCLIPath,
             fallbackUsername: preferredUser,
-            tailscaleDialRoute: dialRoute
+            tailscaleDialRoute: dialRoute,
+            promptOnUnknownHostKey: settings.sshPromptOnUnknownHostKey
         ) {
         case .failure(let err):
             AppState.shared.setStatus(err.message, severity: .error)
             return false
         case .success(let spec):
+            SSHConnectionService.recordLaunchTranscript(spec: spec)
             if reuseExisting,
                 let existing = sessions.first(where: {
                     if case .ssh(let s, let p) = $0.kind {

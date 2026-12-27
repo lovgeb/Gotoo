@@ -436,11 +436,37 @@ public final class URLSessionCloudTransport: CloudHTTPTransport, @unchecked Send
             allowLoopbackForTesting: allowLoopbackForTesting,
             dnsResolver: dnsResolver
         )
-        let (data, response) = try await session.data(for: request)
-        guard let http = response as? HTTPURLResponse else {
-            throw FileOpError(message: "无效的 HTTP 响应")
+        let method = request.httpMethod ?? "GET"
+        let hostLabel = url.host ?? "cloud"
+        let pathOnly = url.path.isEmpty ? "/" : url.path
+        ProtocolTranscriptStore.shared.record(
+            protocolKind: .cloud,
+            direction: .command,
+            host: hostLabel,
+            message: "\(method) \(pathOnly)"
+        )
+        do {
+            let (data, response) = try await session.data(for: request)
+            guard let http = response as? HTTPURLResponse else {
+                throw FileOpError(message: "无效的 HTTP 响应")
+            }
+            let ok = (200...299).contains(http.statusCode)
+            ProtocolTranscriptStore.shared.record(
+                protocolKind: .cloud,
+                direction: ok ? .response : .error,
+                host: hostLabel,
+                message: "HTTP \(http.statusCode) (\(data.count) bytes) \(method) \(pathOnly)"
+            )
+            return (data, http)
+        } catch {
+            ProtocolTranscriptStore.shared.record(
+                protocolKind: .cloud,
+                direction: .error,
+                host: hostLabel,
+                message: "\(method) \(pathOnly) failed: \(error.localizedDescription)"
+            )
+            throw error
         }
-        return (data, http)
     }
 
     public func download(

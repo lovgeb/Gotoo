@@ -3116,6 +3116,8 @@ public enum PaneLoadAction: Equatable, Sendable {
     case clearSearch
     case reconnectCloud(accountID: UUID)
     case editServer(serverID: UUID)
+    case recoverSSHHostKey(SSHHostKeyMismatchInfo)
+    case viewProtocolTranscript
     case goBack
     case openSystemSettings
     case goUp
@@ -3130,6 +3132,12 @@ public enum PaneLoadAction: Equatable, Sendable {
             return "重新连接云盘"
         case .editServer:
             return "编辑服务器连接"
+        case .recoverSSHHostKey(let info):
+            return info.isUnknownHostKey
+                ? GotooL10n.text("paneLoad.action.verifyHostKey", defaultValue: "Verify Host Key…")
+                : GotooL10n.text("paneLoad.action.recoverHostKey", defaultValue: "Inspect Host Key…")
+        case .viewProtocolTranscript:
+            return GotooL10n.text("paneLoad.action.viewTranscript", defaultValue: "View Transcript")
         case .goBack:
             return "返回上一页"
         case .openSystemSettings:
@@ -3149,6 +3157,10 @@ public enum PaneLoadAction: Equatable, Sendable {
             return "icloud.and.arrow.up"
         case .editServer:
             return "server.rack"
+        case .recoverSSHHostKey:
+            return "key.horizontal.fill"
+        case .viewProtocolTranscript:
+            return "doc.text.magnifyingglass"
         case .goBack:
             return "chevron.left"
         case .openSystemSettings:
@@ -3166,7 +3178,7 @@ public enum PaneLoadAction: Equatable, Sendable {
             return "打开 macOS 隐私与安全性中的完全磁盘访问权限"
         case .goUp:
             return "返回上一级文件夹 (⌘↑)"
-        case .clearSearch, .reconnectCloud, .editServer, .goBack:
+        case .clearSearch, .reconnectCloud, .editServer, .recoverSSHHostKey, .viewProtocolTranscript, .goBack:
             return defaultTitle
         }
     }
@@ -3179,7 +3191,7 @@ public enum PaneLoadAction: Equatable, Sendable {
             return "打开系统设置中的隐私与安全性"
         case .goUp:
             return "返回上一级文件夹"
-        case .clearSearch, .reconnectCloud, .editServer, .goBack:
+        case .clearSearch, .reconnectCloud, .editServer, .recoverSSHHostKey, .viewProtocolTranscript, .goBack:
             return defaultTitle
         }
     }

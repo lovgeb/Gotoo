@@ -4216,6 +4216,25 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
             openConnectCloudDrive(editing: state.cloudAccount(id: accountID))
         case .editServer:
             showConnectServer()
+        case .recoverSSHHostKey(let info):
+            presentSSHHostKeyRecovery(info: info, forPane: paneID)
+        case .viewProtocolTranscript:
+            var userInfo: [AnyHashable: Any] = [:]
+            if let serverID = pane.activeServerID,
+                let cfg = transientRemoteServers[serverID] ?? state.settings.savedServers.first(where: { $0.id == serverID })
+            {
+                userInfo["host"] = cfg.host
+                switch cfg.kind {
+                case .sftp: userInfo["protocol"] = ProtocolTranscriptProtocol.sftp.rawValue
+                case .ssh: userInfo["protocol"] = ProtocolTranscriptProtocol.ssh.rawValue
+                case .ftp: userInfo["protocol"] = ProtocolTranscriptProtocol.ftp.rawValue
+                case .webdav: userInfo["protocol"] = ProtocolTranscriptProtocol.webdav.rawValue
+                case .smb: break
+                }
+            } else if pane.activeCloudAccountID != nil {
+                userInfo["protocol"] = ProtocolTranscriptProtocol.cloud.rawValue
+            }
+            NotificationCenter.default.post(name: .gotooOpenProtocolTranscript, object: nil, userInfo: userInfo)
         case .goBack:
             goBack(paneID: paneID)
         case .openSystemSettings:
@@ -14163,7 +14182,13 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
         guard remoteLoadTokenByPane[paneID] == reqToken else { return }
         state.setRemoteServerHealth(.failed(error.message), for: config.id)
         state.updatePane(id: paneID) { p in
-            var actions: [PaneLoadAction] = [.retry, .editServer(serverID: config.id)]
+            var actions: [PaneLoadAction] = []
+            if let mismatch = error.sshHostKeyMismatch {
+                actions.append(.recoverSSHHostKey(mismatch))
+            }
+            actions.append(.retry)
+            actions.append(.viewProtocolTranscript)
+            actions.append(.editServer(serverID: config.id))
             if p.canGoBack {
                 actions.append(.goBack)
             }
@@ -14183,6 +14208,43 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
             subtitle: "远程服务器",
             isError: true
         )
+        if let mismatch = error.sshHostKeyMismatch,
+            SSHHostKeyRecoverySheetController.presentationHandlerForTesting != nil || (window?.isVisible == true)
+        {
+            presentSSHHostKeyRecovery(info: mismatch, forPane: paneID)
+        }
+    }
+
+    private func presentSSHHostKeyRecovery(info: SSHHostKeyMismatchInfo, forPane paneID: UUID) {
+        let hostWindow = window
+        Task { @MainActor [weak self] in
+            let decision = await SSHHostKeyRecoverySheetController.present(info: info, in: hostWindow)
+            guard let self else { return }
+            switch decision {
+            case .cancel:
+                break
+            case .replaceKeyAndReconnect:
+                let removed = await SSHHostKeyService.removeKnownHostKey(host: info.host, port: info.port)
+                switch removed {
+                case .success:
+                    self.reloadPane(paneID)
+                case .failure(let err):
+                    self.state.setStatus(err.message, severity: .error, category: .remoteServer)
+                }
+            case .trustUnknownKeyAndConnect(let fingerprints):
+                let trusted = SSHHostKeyService.trustUnknownHostKey(
+                    host: info.host,
+                    port: info.port,
+                    fingerprints: fingerprints
+                )
+                switch trusted {
+                case .success:
+                    self.reloadPane(paneID)
+                case .failure(let err):
+                    self.state.setStatus(err.message, severity: .error, category: .remoteServer)
+                }
+            }
+        }
     }
 
     internal func beginPaneLoadForTesting(for paneID: UUID) -> UUID {
@@ -16051,9 +16113,11 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
             initialRemotePath: initialRemotePath,
             tailscaleCLIPath: state.settings.customTailscaleCLIPath.isEmpty ? nil : state.settings.customTailscaleCLIPath,
             fallbackUsername: preferredUser,
-            tailscaleDialRoute: dialRoute
+            tailscaleDialRoute: dialRoute,
+            promptOnUnknownHostKey: state.settings.sshPromptOnUnknownHostKey
         ) {
         case .success(let spec):
+            SSHConnectionService.recordLaunchTranscript(spec: spec)
             launchExternalSSH(spec: spec, forceAppPath: forceAppPath)
         case .failure(let err):
             state.setStatus(err.message, severity: .error)

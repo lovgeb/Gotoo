@@ -125,6 +125,7 @@ public enum DiagnosticsService {
         public let settingsMetadata: RedactedSettingsMetadata
         public let logCollectionNote: String?
         public let recentLogs: [String]
+        public let recentProtocolTranscript: [String]
 
         public init(
             generatedAt: String,
@@ -134,7 +135,8 @@ public enum DiagnosticsService {
             subsystem: String,
             settingsMetadata: RedactedSettingsMetadata,
             logCollectionNote: String?,
-            recentLogs: [String]
+            recentLogs: [String],
+            recentProtocolTranscript: [String] = []
         ) {
             self.generatedAt = generatedAt
             self.appVersion = appVersion
@@ -144,6 +146,25 @@ public enum DiagnosticsService {
             self.settingsMetadata = settingsMetadata
             self.logCollectionNote = logCollectionNote
             self.recentLogs = recentLogs
+            self.recentProtocolTranscript = recentProtocolTranscript
+        }
+
+        private enum CodingKeys: String, CodingKey {
+            case generatedAt, appVersion, buildVersion, macOSVersion, subsystem
+            case settingsMetadata, logCollectionNote, recentLogs, recentProtocolTranscript
+        }
+
+        public init(from decoder: Decoder) throws {
+            let c = try decoder.container(keyedBy: CodingKeys.self)
+            generatedAt = try c.decode(String.self, forKey: .generatedAt)
+            appVersion = try c.decode(String.self, forKey: .appVersion)
+            buildVersion = try c.decode(String.self, forKey: .buildVersion)
+            macOSVersion = try c.decode(String.self, forKey: .macOSVersion)
+            subsystem = try c.decode(String.self, forKey: .subsystem)
+            settingsMetadata = try c.decode(RedactedSettingsMetadata.self, forKey: .settingsMetadata)
+            logCollectionNote = try c.decodeIfPresent(String.self, forKey: .logCollectionNote)
+            recentLogs = try c.decode([String].self, forKey: .recentLogs)
+            recentProtocolTranscript = try c.decodeIfPresent([String].self, forKey: .recentProtocolTranscript) ?? []
         }
     }
 
@@ -192,6 +213,9 @@ public enum DiagnosticsService {
         var result = raw
         let replacements: [(pattern: String, template: String)] = [
             (#"(?i)Bearer\s+[A-Za-z0-9._~+/=-]+"#, "Bearer [REDACTED]"),
+            (#"(?i)Basic\s+[A-Za-z0-9+/=]+"#, "Basic [REDACTED]"),
+            (#"(?i)\b(set-cookie|cookie)\b\s*:\s*[^\r\n]+"#, "$1: [REDACTED]"),
+            (#"(?i)\b(x-api-key|api-key)\b\s*[:=]\s*[^\s,;\"'\]\}]+"#, "$1=[REDACTED]"),
             (#"(?i)\b(token|access_token|refresh_token|password|passwd|secret|api_key|apikey|authorization)\b\s*[:=]\s*[^\s,;\"'\]\}]+"#, "$1=[REDACTED]"),
             (#"([a-zA-Z][a-zA-Z0-9+.-]*://)[^\s/@]+@[^\s/]+"#, "$1[REDACTED]"),
             (#"/Users/[^\s\"',;\]\)]+"#, "<redacted-path>"),
@@ -242,7 +266,8 @@ public enum DiagnosticsService {
         settings: UserSettings,
         infoDictionary: [String: Any]? = Bundle.main.infoDictionary,
         includeOSLogs: Bool = true,
-        now: Date = Date()
+        now: Date = Date(),
+        protocolTranscriptLines: [String]? = nil
     ) -> DiagnosticsBundle {
         let version = appVersionInfo(infoDictionary: infoDictionary)
         let iso = ISO8601DateFormatter()
@@ -250,6 +275,8 @@ public enum DiagnosticsService {
             includeOSLogs
             ? collectRecentLogEntries()
             : LogCollectionResult(entries: [], note: "OSLog collection skipped")
+        let transcriptLines = (protocolTranscriptLines ?? ProtocolTranscriptStore.shared.recentFormattedLines(limit: 200))
+            .map { sanitizeLogMessage($0) }
         return DiagnosticsBundle(
             generatedAt: iso.string(from: now),
             appVersion: version.shortVersion,
@@ -258,7 +285,8 @@ public enum DiagnosticsService {
             subsystem: subsystem,
             settingsMetadata: RedactedSettingsMetadata(from: settings),
             logCollectionNote: logResult.note,
-            recentLogs: logResult.entries
+            recentLogs: logResult.entries,
+            recentProtocolTranscript: transcriptLines
         )
     }
 

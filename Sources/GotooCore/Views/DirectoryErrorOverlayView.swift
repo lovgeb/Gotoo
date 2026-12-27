@@ -5,10 +5,15 @@ import AppKit
 public final class DirectoryErrorOverlayView: NSView {
     public var onOpenSystemSettings: (() -> Void)?
     public var onRetry: (() -> Void)?
+    public var onRecoverSSHHostKey: ((SSHHostKeyMismatchInfo) -> Void)?
+    public var onViewProtocolTranscript: (() -> Void)?
     public var onKeyViewLoopNeedsRebuild: (() -> Void)?
 
     public private(set) var currentError: DirectoryLoadError?
     public let openSettingsButton: GotooPillButton
+    public var openPrivacySettingsButton: GotooPillButton { openSettingsButton }
+    public let recoverHostKeyButton: GotooPillButton
+    public let viewTranscriptButton: GotooPillButton
     public let retryButton: GotooPillButton
 
     private let contentStack = NSStackView()
@@ -27,6 +32,21 @@ public final class DirectoryErrorOverlayView: NSView {
             style: .accent,
             compactIconOnly: false,
             tooltip: "打开 macOS 隐私与安全性中的完全磁盘访问权限"
+        )
+        self.recoverHostKeyButton = GotooPillButton(
+            title: GotooL10n.text("dirError.button.inspectHostKey", defaultValue: "Inspect Host Key…"),
+            symbol: "key.horizontal.fill",
+            style: .accent,
+            compactIconOnly: false,
+            tooltip: GotooL10n.text(
+                "dirError.button.inspectHostKeyTooltip", defaultValue: "Inspect the server SHA-256 fingerprint and replace the stored host key")
+        )
+        self.viewTranscriptButton = GotooPillButton(
+            title: GotooL10n.text("dirError.button.viewTranscript", defaultValue: "View Transcript"),
+            symbol: "doc.text.magnifyingglass",
+            style: .ghost,
+            compactIconOnly: false,
+            tooltip: GotooL10n.text("dirError.button.viewTranscriptTooltip", defaultValue: "Open the live Protocol Transcript window")
         )
         self.retryButton = GotooPillButton(
             title: "重试",
@@ -65,6 +85,26 @@ public final class DirectoryErrorOverlayView: NSView {
         openSettingsButton.setAccessibilityRole(.button)
         openSettingsButton.setAccessibilityLabel("打开系统设置中的隐私与安全性")
 
+        recoverHostKeyButton.target = self
+        recoverHostKeyButton.action = #selector(handleRecoverHostKey)
+        recoverHostKeyButton.horizontalPadding = 10
+        recoverHostKeyButton.verticalPadding = 4
+        recoverHostKeyButton.isHidden = true
+        recoverHostKeyButton.setAccessibilityRole(.button)
+        recoverHostKeyButton.setAccessibilityLabel(
+            GotooL10n.text("dirError.button.inspectHostKey", defaultValue: "Inspect Host Key…")
+        )
+
+        viewTranscriptButton.target = self
+        viewTranscriptButton.action = #selector(handleViewTranscript)
+        viewTranscriptButton.horizontalPadding = 10
+        viewTranscriptButton.verticalPadding = 4
+        viewTranscriptButton.isHidden = true
+        viewTranscriptButton.setAccessibilityRole(.button)
+        viewTranscriptButton.setAccessibilityLabel(
+            GotooL10n.text("dirError.button.viewTranscript", defaultValue: "View Transcript")
+        )
+
         retryButton.target = self
         retryButton.action = #selector(handleRetry)
         retryButton.horizontalPadding = 10
@@ -77,7 +117,9 @@ public final class DirectoryErrorOverlayView: NSView {
         buttonStack.spacing = 6
         buttonStack.detachesHiddenViews = true
         buttonStack.addArrangedSubview(openSettingsButton)
+        buttonStack.addArrangedSubview(recoverHostKeyButton)
         buttonStack.addArrangedSubview(retryButton)
+        buttonStack.addArrangedSubview(viewTranscriptButton)
 
         contentStack.orientation = .vertical
         contentStack.alignment = .centerX
@@ -142,6 +184,14 @@ public final class DirectoryErrorOverlayView: NSView {
             ? "无权读取「\(error.displayName)」，请在系统设置中授予完全磁盘访问权限。"
             : error.shortReason
         openSettingsButton.isHidden = !error.showsPrivacySettingsAction
+        recoverHostKeyButton.isHidden = !error.showsHostKeyRecoveryAction
+        viewTranscriptButton.isHidden = !error.showsTranscriptAction
+        if let hostKeyInfo = error.sshHostKeyMismatchInfo {
+            recoverHostKeyButton.title =
+                hostKeyInfo.isUnknownHostKey
+                ? GotooL10n.text("dirError.button.verifyHostKey", defaultValue: "Verify Host Key…")
+                : GotooL10n.text("dirError.button.inspectHostKey", defaultValue: "Inspect Host Key…")
+        }
         applyTheme()
         needsLayout = true
 
@@ -157,7 +207,7 @@ public final class DirectoryErrorOverlayView: NSView {
     }
 
     public var visibleActionButtons: [GotooPillButton] {
-        [openSettingsButton, retryButton].filter { !$0.isHidden }
+        [openSettingsButton, recoverHostKeyButton, retryButton, viewTranscriptButton].filter { !$0.isHidden }
     }
 
     public func focusPrimaryAction() {
@@ -166,7 +216,7 @@ public final class DirectoryErrorOverlayView: NSView {
     }
 
     private func updateKeyViewChain() {
-        for button in [openSettingsButton, retryButton] {
+        for button in [openSettingsButton, recoverHostKeyButton, retryButton, viewTranscriptButton] {
             button.nextKeyView = nil
         }
         guard !isHidden else { return }
@@ -184,7 +234,9 @@ public final class DirectoryErrorOverlayView: NSView {
         titleLabel.font = DesignTokens.fontTitle(12.5)
         detailLabel.font = DesignTokens.fontSmall(11)
         openSettingsButton.font = scale.controlFont
+        recoverHostKeyButton.font = scale.controlFont
         retryButton.font = scale.controlFont
+        viewTranscriptButton.font = scale.controlFont
     }
 
     public func applyTheme() {
@@ -193,6 +245,8 @@ public final class DirectoryErrorOverlayView: NSView {
         switch currentError {
         case .permissionDenied, .volumeUnavailable:
             iconView.contentTintColor = theme.warning
+        case .sshHostKeyMismatch(_, let info):
+            iconView.contentTintColor = info.isUnknownHostKey ? theme.warning : theme.danger
         case .notFound, .notADirectory, .readFailed:
             iconView.contentTintColor = theme.danger
         case .none:
@@ -201,7 +255,9 @@ public final class DirectoryErrorOverlayView: NSView {
         titleLabel.textColor = theme.inkPrimary
         detailLabel.textColor = theme.inkSecondary
         openSettingsButton.applyTheme()
+        recoverHostKeyButton.applyTheme()
         retryButton.applyTheme()
+        viewTranscriptButton.applyTheme()
     }
 
     @objc private func handleOpenSystemSettings() {
@@ -209,6 +265,50 @@ public final class DirectoryErrorOverlayView: NSView {
             handler()
         } else {
             FileService.openFullDiskAccessSettings()
+        }
+    }
+
+    @objc private func handleRecoverHostKey() {
+        guard let info = currentError?.sshHostKeyMismatchInfo else { return }
+        if let handler = onRecoverSSHHostKey {
+            handler(info)
+            return
+        }
+        let hostWindow = window
+        Task { @MainActor [weak self] in
+            let decision = await SSHHostKeyRecoverySheetController.present(info: info, in: hostWindow)
+            guard let self else { return }
+            switch decision {
+            case .cancel:
+                break
+            case .replaceKeyAndReconnect:
+                let removed = await SSHHostKeyService.removeKnownHostKey(host: info.host, port: info.port)
+                if case .success = removed {
+                    self.onRetry?()
+                }
+            case .trustUnknownKeyAndConnect(let fingerprints):
+                let trusted = SSHHostKeyService.trustUnknownHostKey(
+                    host: info.host,
+                    port: info.port,
+                    fingerprints: fingerprints
+                )
+                if case .success = trusted {
+                    self.onRetry?()
+                }
+            }
+        }
+    }
+
+    @objc private func handleViewTranscript() {
+        if let handler = onViewProtocolTranscript {
+            handler()
+        } else {
+            var userInfo: [AnyHashable: Any] = [:]
+            if let info = currentError?.sshHostKeyMismatchInfo {
+                userInfo["host"] = info.host
+                userInfo["protocol"] = ProtocolTranscriptProtocol.sftp.rawValue
+            }
+            NotificationCenter.default.post(name: .gotooOpenProtocolTranscript, object: nil, userInfo: userInfo)
         }
     }
 

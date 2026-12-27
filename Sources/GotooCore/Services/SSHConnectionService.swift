@@ -798,9 +798,12 @@ public enum SSHConnectionService {
         initialRemotePath: String? = nil,
         tailscaleCLIPath: String? = nil,
         fallbackUsername: String = "",
-        tailscaleDialRoute: TailscaleDialRoute? = nil
+        tailscaleDialRoute: TailscaleDialRoute? = nil,
+        promptOnUnknownHostKey: Bool = false,
+        nonInteractiveProbe: Bool = false
     ) -> Result<SSHProcessSpec, FileOpError> {
         let cleanFallbackUser = fallbackUsername.trimmingCharacters(in: .whitespacesAndNewlines)
+        let hostKeyCheckingValue = promptOnUnknownHostKey ? (nonInteractiveProbe ? "yes" : "ask") : "accept-new"
 
         // 1. Tailscale SSH 原生通道（无嵌入式 DialRoute 且无自定义端口/跳板机/私钥时走系统 `tailscale ssh`）
         let tsSSHSavedServer: ServerConnectionConfig? = {
@@ -913,7 +916,7 @@ public enum SSHConnectionService {
             var args: [String] = [
                 "-o", "ServerAliveInterval=30",
                 "-o", "ServerAliveCountMax=3",
-                "-o", "StrictHostKeyChecking=accept-new",
+                "-o", "StrictHostKeyChecking=\(hostKeyCheckingValue)",
             ]
             if let remoteCmd = makeInitialDirectoryCommand(remotePath: initialRemotePath) {
                 args.append(contentsOf: ["-t", "--", alias, remoteCmd])
@@ -995,7 +998,7 @@ public enum SSHConnectionService {
         var args: [String] = [
             "-o", "ServerAliveInterval=30",
             "-o", "ServerAliveCountMax=3",
-            "-o", "StrictHostKeyChecking=accept-new",
+            "-o", "StrictHostKeyChecking=\(hostKeyCheckingValue)",
         ]
         if port != 22 {
             args.append(contentsOf: ["-p", "\(port)"])
@@ -1047,6 +1050,19 @@ public enum SSHConnectionService {
                 sftpConfig: sftpConfig,
                 target: target
             ))
+    }
+
+    public static func recordLaunchTranscript(spec: SSHProcessSpec) {
+        let host = spec.target.effectiveHost
+        let displayHost = host.isEmpty ? spec.displayTitle : host
+        let executableName = URL(fileURLWithPath: spec.executable).lastPathComponent
+        let commandLine = ([executableName] + spec.arguments).joined(separator: " ")
+        ProtocolTranscriptStore.shared.record(
+            protocolKind: .ssh,
+            direction: .command,
+            host: displayHost,
+            message: commandLine
+        )
     }
 
     private static func makeInitialDirectoryCommand(remotePath: String?) -> String? {

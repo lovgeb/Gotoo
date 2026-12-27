@@ -18,6 +18,8 @@ public final class SSHControlMasterPool: @unchecked Sendable {
         let socketPath: String
         let targetSpec: String
         let serverID: UUID
+        let host: String
+        let port: Int
     }
 
     private static let socketFileNameByteLength = "/c-".utf8.count + 24 + ".sock".utf8.count
@@ -52,11 +54,17 @@ public final class SSHControlMasterPool: @unchecked Sendable {
         guard ensureVerifiedSocketDirectory() else {
             return nil
         }
+        let normalizedHost = config.host
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+            .trimmingCharacters(in: CharacterSet(charactersIn: "[]"))
+            .lowercased()
         lock.withLock {
             trackedBySocketPath[candidate] = TrackedSocket(
                 socketPath: candidate,
                 targetSpec: targetSpec,
-                serverID: config.id
+                serverID: config.id,
+                host: normalizedHost,
+                port: config.port
             )
         }
         return candidate
@@ -102,6 +110,29 @@ public final class SSHControlMasterPool: @unchecked Sendable {
             sendControlExit(socketPath: tracked.socketPath, targetSpec: tracked.targetSpec)
         }
         removeSocketFileIfPresent(at: socketPath)
+    }
+
+    /// Evict and close all tracked ControlMaster sockets matching the given host and port.
+    @discardableResult
+    public func evictSockets(forHost host: String, port: Int) -> Int {
+        let normalizedHost =
+            host
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+            .trimmingCharacters(in: CharacterSet(charactersIn: "[]"))
+            .lowercased()
+        guard !normalizedHost.isEmpty else { return 0 }
+        let matched: [TrackedSocket] = lock.withLock {
+            let items = trackedBySocketPath.values.filter { $0.host == normalizedHost && $0.port == port }
+            for item in items {
+                trackedBySocketPath.removeValue(forKey: item.socketPath)
+            }
+            return items
+        }
+        for item in matched {
+            sendControlExit(socketPath: item.socketPath, targetSpec: item.targetSpec)
+            removeSocketFileIfPresent(at: item.socketPath)
+        }
+        return matched.count
     }
 
     /// 断开并关闭指定服务器 ID 关联的所有 ControlMaster 套接字。
