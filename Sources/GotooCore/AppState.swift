@@ -151,6 +151,93 @@ public final class AppState {
         case paneTab(ClosedPaneTabSnapshot)
     }
 
+    public struct DeletedWorkspaceUndoRecord: Sendable {
+        public let workspace: SavedWorkspace
+        public let originalIndex: Int
+        public let wasActive: Bool
+
+        public init(workspace: SavedWorkspace, originalIndex: Int, wasActive: Bool) {
+            self.workspace = workspace
+            self.originalIndex = originalIndex
+            self.wasActive = wasActive
+        }
+    }
+
+    public struct WorkspaceLiveSnapshot: Sendable {
+        public let workspaceID: UUID?
+        public let tabs: [WindowTab]
+        public let activeTabID: UUID?
+        public let activeTabIndex: Int
+        public let windowLayout: WorkspaceWindowLayout?
+        public let capturedAt: Date
+
+        public init(
+            workspaceID: UUID?,
+            tabs: [WindowTab],
+            activeTabID: UUID?,
+            activeTabIndex: Int,
+            windowLayout: WorkspaceWindowLayout? = nil,
+            capturedAt: Date = Date()
+        ) {
+            self.workspaceID = workspaceID
+            self.tabs = tabs
+            self.activeTabID = activeTabID
+            self.activeTabIndex = activeTabIndex
+            self.windowLayout = windowLayout
+            self.capturedAt = capturedAt
+        }
+    }
+
+    public enum WorkspaceTransitionKind: Sendable {
+        case switchWorkspace
+        case restoreWorkspace
+    }
+
+    public struct WorkspaceTransitionUndoRecord: Sendable {
+        public let kind: WorkspaceTransitionKind
+        public let previousSnapshot: WorkspaceLiveSnapshot
+        public let targetWorkspaceID: UUID?
+
+        public init(
+            kind: WorkspaceTransitionKind,
+            previousSnapshot: WorkspaceLiveSnapshot,
+            targetWorkspaceID: UUID?
+        ) {
+            self.kind = kind
+            self.previousSnapshot = previousSnapshot
+            self.targetWorkspaceID = targetWorkspaceID
+        }
+    }
+
+    public struct WorkspaceActivationResult: Sendable {
+        public let workspace: SavedWorkspace
+        public let restoredFromStash: Bool
+        public let restoredWindowLayout: WorkspaceWindowLayout?
+        public let didCaptureUndo: Bool
+
+        public init(
+            workspace: SavedWorkspace,
+            restoredFromStash: Bool,
+            restoredWindowLayout: WorkspaceWindowLayout?,
+            didCaptureUndo: Bool
+        ) {
+            self.workspace = workspace
+            self.restoredFromStash = restoredFromStash
+            self.restoredWindowLayout = restoredWindowLayout
+            self.didCaptureUndo = didCaptureUndo
+        }
+    }
+
+    public static let maxStashedWorkspacesCount = 12
+
+    private var _lastDeletedWorkspaceUndo: DeletedWorkspaceUndoRecord?
+    public var lastDeletedWorkspaceUndo: DeletedWorkspaceUndoRecord? {
+        sharedParent?.lastDeletedWorkspaceUndo ?? _lastDeletedWorkspaceUndo
+    }
+    public private(set) var lastWorkspaceTransitionUndo: WorkspaceTransitionUndoRecord?
+    public private(set) var stashedWorkspaceStates: [UUID: WorkspaceLiveSnapshot] = [:]
+    private var stashedWorkspaceOrder: [UUID] = []
+
     public private(set) var tabs: [WindowTab] = []
     public private(set) var closedTabHistory: [ClosedTabEntry] = []
     public var closedTabs: [WindowTab] {
@@ -1976,7 +2063,9 @@ public final class AppState {
                     cloudFolderID: item.cloudFolderID,
                     cloudBreadcrumbs: item.cloudBreadcrumbs,
                     activeArchiveURL: item.activeArchiveURL,
-                    archiveInternalPath: item.archiveInternalPath
+                    archiveInternalPath: item.archiveInternalPath,
+                    isPinned: item.isPinned,
+                    isLocked: item.isLocked
                 )
             }
             let copiedActivePaneTabID = paneTabIDMap[p.activePaneTabID] ?? copiedPaneTabs.first?.id
@@ -3665,6 +3754,9 @@ public final class AppState {
                 result = ws
             }
         }
+        if let result {
+            removeStashedWorkspaceState(for: result.id)
+        }
         (sharedParent ?? self).rebuildSidebarNodes()
         SystemIntegrationService.shared.indexWorkspacesInSpotlight(settings.workspaces)
         (sharedParent ?? self).emit(.workspace)
@@ -3689,6 +3781,7 @@ public final class AppState {
             result = updated
         }
         guard let result else { return nil }
+        removeStashedWorkspaceState(for: result.id)
         (sharedParent ?? self).rebuildSidebarNodes()
         SystemIntegrationService.shared.indexWorkspacesInSpotlight(settings.workspaces)
         (sharedParent ?? self).emit(.workspace)
@@ -3720,15 +3813,198 @@ public final class AppState {
         setStatus("已更新工作区「\(trimmed)」", severity: .success)
     }
 
+    public func captureLiveWorkspaceSnapshot(windowLayout: WorkspaceWindowLayout? = nil) -> WorkspaceLiveSnapshot? {
+        guard !tabs.isEmpty else { return nil }
+        let currentActiveIdx = activeTabIndex ?? 0
+        let clonedTabs = tabs.map { clonedTabWithFreshIDs($0, clearPin: false, preserveHistory: true) }
+        let safeIndex = max(0, min(currentActiveIdx, clonedTabs.count - 1))
+        return WorkspaceLiveSnapshot(
+            workspaceID: settings.activeWorkspaceID,
+            tabs: clonedTabs,
+            activeTabID: clonedTabs[safe: safeIndex]?.id ?? clonedTabs.first?.id,
+            activeTabIndex: safeIndex,
+            windowLayout: windowLayout
+        )
+    }
+
+    public func stashedWorkspaceState(for workspaceID: UUID) -> WorkspaceLiveSnapshot? {
+        stashedWorkspaceStates[workspaceID]
+    }
+
+    public func stashCurrentWorkspaceState(for workspaceID: UUID, windowLayout: WorkspaceWindowLayout? = nil) {
+        guard let snapshot = captureLiveWorkspaceSnapshot(windowLayout: windowLayout) else { return }
+        storeStashedWorkspaceSnapshot(snapshot, for: workspaceID)
+    }
+
+    private func storeStashedWorkspaceSnapshot(_ snapshot: WorkspaceLiveSnapshot, for workspaceID: UUID) {
+        stashedWorkspaceStates[workspaceID] = snapshot
+        stashedWorkspaceOrder.removeAll { $0 == workspaceID }
+        stashedWorkspaceOrder.append(workspaceID)
+        while stashedWorkspaceOrder.count > Self.maxStashedWorkspacesCount {
+            let evicted = stashedWorkspaceOrder.removeFirst()
+            stashedWorkspaceStates.removeValue(forKey: evicted)
+        }
+    }
+
+    public func removeStashedWorkspaceState(for workspaceID: UUID) {
+        stashedWorkspaceStates.removeValue(forKey: workspaceID)
+        stashedWorkspaceOrder.removeAll { $0 == workspaceID }
+    }
+
+    public func clearAllStashedWorkspaceStates() {
+        stashedWorkspaceStates.removeAll()
+        stashedWorkspaceOrder.removeAll()
+    }
+
+    private func normalizedWorkspacePath(_ raw: String) -> String {
+        if raw.contains("://"), let url = URL(string: raw), !url.isFileURL {
+            return raw
+        }
+        return URL(fileURLWithPath: raw).standardizedFileURL.path
+    }
+
+    private func tabHistoryFingerprint(for tab: WindowTab) -> String {
+        let activePanes = tab.visiblePanes
+        let layoutRaw = (tab.effectiveSplitTree.matchingPresetLayout() ?? tab.layout).rawValue
+        let paths = activePanes.map { pane in
+            let raw = pane.currentURL.isFileURL ? pane.currentURL.path : pane.currentURL.absoluteString
+            return normalizedWorkspacePath(raw)
+        }.joined(separator: "|")
+        let paneTabPaths = activePanes.map { pane in
+            pane.paneTabs.map { item in
+                let raw = item.currentURL.isFileURL ? item.currentURL.path : item.currentURL.absoluteString
+                return normalizedWorkspacePath(raw)
+            }.joined(separator: ",")
+        }.joined(separator: ";")
+        return "\(layoutRaw)#\(tab.syncBrowsing)#\(tab.customTitle ?? "")#\(paths)#\(paneTabPaths)"
+    }
+
+    private func tabHistoryFingerprint(for savedTab: SavedWorkspaceTab) -> String {
+        let paths = savedTab.panePaths.map { normalizedWorkspacePath($0) }.joined(separator: "|")
+        let paneTabPaths: String
+        if let savedPaneTabs = savedTab.paneTabs {
+            paneTabPaths = savedPaneTabs.map { paneItems in
+                paneItems.map { normalizedWorkspacePath($0.path) }.joined(separator: ",")
+            }.joined(separator: ";")
+        } else {
+            paneTabPaths = savedTab.panePaths.map { normalizedWorkspacePath($0) }.joined(separator: ";")
+        }
+        return "\(savedTab.layout.rawValue)#\(savedTab.syncBrowsing)#\(savedTab.customTitle ?? "")#\(paths)#\(paneTabPaths)"
+    }
+
+    private func recordReplacedTabsToClosedHistory(outgoingTabs: [WindowTab], incomingFingerprints: Set<String>) {
+        guard !outgoingTabs.isEmpty else { return }
+        var seenFingerprints = incomingFingerprints
+        for tab in outgoingTabs {
+            let fingerprint = tabHistoryFingerprint(for: tab)
+            guard seenFingerprints.insert(fingerprint).inserted else { continue }
+            recordClosedTabSnapshot(tab)
+        }
+    }
+
+    private func restoreLiveTabs(from snapshot: WorkspaceLiveSnapshot) {
+        guard !snapshot.tabs.isEmpty else { return }
+        performBatch {
+            let restored = snapshot.tabs.map { clonedTabWithFreshIDs($0, clearPin: false, preserveHistory: true) }
+            tabs = restored
+            let safeIndex = max(0, min(snapshot.activeTabIndex, restored.count - 1))
+            activeTabID = restored[safe: safeIndex]?.id ?? restored.first?.id
+            emit(.tabs)
+            emit(.layout)
+        }
+    }
+
     @discardableResult
     public func activateWorkspace(id: UUID) -> SavedWorkspace? {
+        activateWorkspaceWithDetails(id: id, outgoingWindowLayout: nil, useStashedTabs: true, postDefaultStatus: true)?.workspace
+    }
+
+    @discardableResult
+    public func activateWorkspaceWithDetails(
+        id: UUID,
+        outgoingWindowLayout: WorkspaceWindowLayout? = nil,
+        useStashedTabs: Bool = true,
+        postDefaultStatus: Bool = true
+    ) -> WorkspaceActivationResult? {
         guard let ws = settings.workspaces.first(where: { $0.id == id }) else { return nil }
         return performBatch {
+            let previousWorkspaceID = settings.activeWorkspaceID
+            let outgoingTabs = tabs
+            let isSwitchingToDifferentWorkspace = (previousWorkspaceID != ws.id)
+            var didCaptureUndo = false
+
+            if !outgoingTabs.isEmpty,
+                let previousSnapshot = captureLiveWorkspaceSnapshot(windowLayout: outgoingWindowLayout)
+            {
+                if isSwitchingToDifferentWorkspace, let previousWorkspaceID {
+                    storeStashedWorkspaceSnapshot(previousSnapshot, for: previousWorkspaceID)
+                } else if !isSwitchingToDifferentWorkspace {
+                    removeStashedWorkspaceState(for: ws.id)
+                }
+                lastWorkspaceTransitionUndo = WorkspaceTransitionUndoRecord(
+                    kind: .switchWorkspace,
+                    previousSnapshot: previousSnapshot,
+                    targetWorkspaceID: ws.id
+                )
+                didCaptureUndo = true
+            }
+
             updateSettings { $0.activeWorkspaceID = ws.id }
-            restoreTabs(from: ws.tabs, activeTabIndex: ws.windowLayout?.activeTabIndex ?? 0)
+
+            let restoredFromStash: Bool
+            let restoredWindowLayout: WorkspaceWindowLayout?
+            if isSwitchingToDifferentWorkspace,
+                useStashedTabs,
+                let stashed = stashedWorkspaceStates[ws.id],
+                !stashed.tabs.isEmpty
+            {
+                let incomingFingerprints = Set(stashed.tabs.map { tabHistoryFingerprint(for: $0) })
+                recordReplacedTabsToClosedHistory(outgoingTabs: outgoingTabs, incomingFingerprints: incomingFingerprints)
+                restoreLiveTabs(from: stashed)
+                restoredFromStash = true
+                restoredWindowLayout = stashed.windowLayout ?? ws.windowLayout
+            } else {
+                let incomingFingerprints = Set(ws.tabs.map { tabHistoryFingerprint(for: $0) })
+                recordReplacedTabsToClosedHistory(outgoingTabs: outgoingTabs, incomingFingerprints: incomingFingerprints)
+                restoreTabs(from: ws.tabs, activeTabIndex: ws.windowLayout?.activeTabIndex ?? 0)
+                restoredFromStash = false
+                restoredWindowLayout = ws.windowLayout
+            }
+
             emit(.workspace)
-            setStatus("已切换到工作区「\(ws.name)」", severity: .info)
-            return ws
+            if postDefaultStatus {
+                let statusText: String
+                if restoredFromStash {
+                    statusText = String(
+                        format: GotooL10n.text(
+                            "workspace.status.switchedRestoredStashedFormat",
+                            defaultValue: "Switched to workspace \"%@\" (restored stashed tabs)"
+                        ),
+                        ws.name
+                    )
+                } else {
+                    statusText = String(
+                        format: GotooL10n.text(
+                            "workspace.status.switchedFormat",
+                            defaultValue: "Switched to workspace \"%@\""
+                        ),
+                        ws.name
+                    )
+                }
+                let undoAction: StatusAction? =
+                    didCaptureUndo
+                    ? StatusAction(title: GotooL10n.text("common.undo", defaultValue: "Undo")) { [weak self] in
+                        self?.undoWorkspaceTransition()
+                    }
+                    : nil
+                setStatus(statusText, severity: .info, category: .general, action: undoAction, announce: true)
+            }
+            return WorkspaceActivationResult(
+                workspace: ws,
+                restoredFromStash: restoredFromStash,
+                restoredWindowLayout: restoredWindowLayout,
+                didCaptureUndo: didCaptureUndo
+            )
         }
     }
 
@@ -3739,18 +4015,80 @@ public final class AppState {
         }
     }
 
-    public func revertToWorkspaceSnapshot(tabs savedTabs: [SavedWorkspaceTab], activeTabIndex: Int = 0) {
+    public func revertToWorkspaceSnapshot(
+        tabs savedTabs: [SavedWorkspaceTab],
+        activeTabIndex: Int = 0,
+        outgoingWindowLayout: WorkspaceWindowLayout? = nil,
+        recordTransitionUndo: Bool = true,
+        clearActiveWorkspaceStash: Bool = true
+    ) {
+        guard !savedTabs.isEmpty else { return }
         performBatch {
+            let outgoingTabs = tabs
+            if !outgoingTabs.isEmpty {
+                if recordTransitionUndo,
+                    let previousSnapshot = captureLiveWorkspaceSnapshot(windowLayout: outgoingWindowLayout)
+                {
+                    lastWorkspaceTransitionUndo = WorkspaceTransitionUndoRecord(
+                        kind: .restoreWorkspace,
+                        previousSnapshot: previousSnapshot,
+                        targetWorkspaceID: settings.activeWorkspaceID
+                    )
+                }
+                if clearActiveWorkspaceStash, let activeID = settings.activeWorkspaceID {
+                    removeStashedWorkspaceState(for: activeID)
+                }
+                let incomingFingerprints = Set(savedTabs.map { tabHistoryFingerprint(for: $0) })
+                recordReplacedTabsToClosedHistory(outgoingTabs: outgoingTabs, incomingFingerprints: incomingFingerprints)
+            }
             restoreTabs(from: savedTabs, activeTabIndex: activeTabIndex)
             emit(.workspace)
         }
     }
 
-    public func deleteWorkspace(id: UUID) {
-        if let sharedParent {
-            sharedParent.deleteWorkspace(id: id)
-            return
+    @discardableResult
+    public func undoWorkspaceTransition(outgoingWindowLayout: WorkspaceWindowLayout? = nil) -> WorkspaceTransitionUndoRecord? {
+        guard let record = lastWorkspaceTransitionUndo else { return nil }
+        lastWorkspaceTransitionUndo = nil
+        return performBatch {
+            if record.kind == .switchWorkspace,
+                let currentWorkspaceID = settings.activeWorkspaceID,
+                currentWorkspaceID != record.previousSnapshot.workspaceID,
+                let currentSnapshot = captureLiveWorkspaceSnapshot(windowLayout: outgoingWindowLayout)
+            {
+                storeStashedWorkspaceSnapshot(currentSnapshot, for: currentWorkspaceID)
+            }
+
+            if record.kind == .switchWorkspace {
+                let targetID = record.previousSnapshot.workspaceID
+                let resolvedActiveID: UUID?
+                if let targetID, settings.workspaces.contains(where: { $0.id == targetID }) {
+                    resolvedActiveID = targetID
+                } else {
+                    resolvedActiveID = nil
+                }
+                updateSettings { $0.activeWorkspaceID = resolvedActiveID }
+            }
+
+            restoreLiveTabs(from: record.previousSnapshot)
+            emit(.workspace)
+            return record
         }
+    }
+
+    @discardableResult
+    public func deleteWorkspace(id: UUID) -> DeletedWorkspaceUndoRecord? {
+        if let sharedParent {
+            let record = sharedParent.deleteWorkspace(id: id)
+            removeStashedWorkspaceState(for: id)
+            return record
+        }
+        guard let idx = settings.workspaces.firstIndex(where: { $0.id == id }) else { return nil }
+        let removed = settings.workspaces[idx]
+        let wasActive = (settings.activeWorkspaceID == id)
+        let record = DeletedWorkspaceUndoRecord(workspace: removed, originalIndex: idx, wasActive: wasActive)
+        _lastDeletedWorkspaceUndo = record
+        removeStashedWorkspaceState(for: id)
         updateSettings { s in
             s.workspaces.removeAll { $0.id == id }
             if s.activeWorkspaceID == id {
@@ -3760,6 +4098,31 @@ public final class AppState {
         rebuildSidebarNodes()
         SystemIntegrationService.shared.indexWorkspacesInSpotlight(settings.workspaces)
         emit(.workspace)
+        return record
+    }
+
+    @discardableResult
+    public func undoDeleteWorkspace(expectedWorkspaceID: UUID? = nil) -> SavedWorkspace? {
+        if let sharedParent {
+            return sharedParent.undoDeleteWorkspace(expectedWorkspaceID: expectedWorkspaceID)
+        }
+        guard let record = _lastDeletedWorkspaceUndo else { return nil }
+        if let expectedWorkspaceID, record.workspace.id != expectedWorkspaceID {
+            return nil
+        }
+        _lastDeletedWorkspaceUndo = nil
+        updateSettings { s in
+            s.workspaces.removeAll { $0.id == record.workspace.id }
+            let clampedIndex = max(0, min(record.originalIndex, s.workspaces.count))
+            s.workspaces.insert(record.workspace, at: clampedIndex)
+            if record.wasActive {
+                s.activeWorkspaceID = record.workspace.id
+            }
+        }
+        rebuildSidebarNodes()
+        SystemIntegrationService.shared.indexWorkspacesInSpotlight(settings.workspaces)
+        emit(.workspace)
+        return record.workspace
     }
 
     public func searchWorkspaces(query: String) -> [SavedWorkspace] {
