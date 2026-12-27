@@ -38182,6 +38182,22 @@
         }
       }
     },
+    "settings.import.sensitive.quickLaunchItems": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Quick Launch items (%d): %@"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "快捷启动项（%d 项）：%@"
+          }
+        }
+      }
+    },
     "settings.import.stripped.customDiffToolCommand": {
       "localizations": {
         "en": {
@@ -38198,6 +38214,22 @@
         }
       }
     },
+    "settings.import.stripped.customTerminalCommand": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Custom terminal command"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "自定义终端命令"
+          }
+        }
+      }
+    },
     "settings.import.stripped.diffToolPreset": {
       "localizations": {
         "en": {
@@ -38210,6 +38242,22 @@
           "stringUnit": {
             "state": "translated",
             "value": "自定义或未识别的对比工具预设"
+          }
+        }
+      }
+    },
+    "settings.import.stripped.embeddedTerminalShell": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Custom embedded terminal shell"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "自定义内置终端 Shell"
           }
         }
       }
@@ -38258,6 +38306,38 @@
           "stringUnit": {
             "state": "translated",
             "value": "插件 WebView 检查器"
+          }
+        }
+      }
+    },
+    "settings.import.stripped.quickLaunchItems": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Quick Launch items (%d)"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "快捷启动项（%d 项）"
+          }
+        }
+      }
+    },
+    "settings.import.stripped.terminalLaunchMode": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Custom terminal launch mode"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "自定义终端启动模式"
           }
         }
       }

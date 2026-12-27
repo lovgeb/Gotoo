@@ -1167,6 +1167,19 @@ public enum SettingsStore {
         }
         sanitized.customTailscaleCLIPath = ""
         sanitized.customTerminalApp = UserSettings.defaultCustomTerminalApp
+        if sanitized.terminalLaunchMode == .customCommand {
+            sanitized.terminalLaunchMode = .embedded
+        }
+        sanitized.customTerminalCommand = ""
+        let trimmedShell = sanitized.embeddedTerminalShell.trimmingCharacters(in: .whitespacesAndNewlines)
+        if trimmedShell.isEmpty {
+            sanitized.embeddedTerminalShell = ""
+        } else if TerminalService.isAllowlistedShellPath(trimmedShell) {
+            sanitized.embeddedTerminalShell = URL(fileURLWithPath: trimmedShell).standardizedFileURL.path
+        } else {
+            sanitized.embeddedTerminalShell = ""
+        }
+        sanitized.quickLaunchItems = []
         sanitized.customEditorApp = ""
         let trimmedDiffPreset = sanitized.diffToolPreset.trimmingCharacters(in: .whitespacesAndNewlines)
         sanitized.diffToolPreset = Self.isBuiltInSafeDiffToolPreset(trimmedDiffPreset) ? trimmedDiffPreset : ""
@@ -1189,6 +1202,42 @@ public enum SettingsStore {
         let termApp = settings.customTerminalApp.trimmingCharacters(in: .whitespacesAndNewlines)
         if !termApp.isEmpty && termApp != UserSettings.defaultCustomTerminalApp {
             stripped.append("自定义外部终端应用")
+        }
+        if settings.terminalLaunchMode == .customCommand {
+            stripped.append(
+                GotooL10n.text(
+                    "settings.import.stripped.terminalLaunchMode",
+                    defaultValue: "Custom terminal launch mode"
+                )
+            )
+        }
+        if !settings.customTerminalCommand.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            stripped.append(
+                GotooL10n.text(
+                    "settings.import.stripped.customTerminalCommand",
+                    defaultValue: "Custom terminal command"
+                )
+            )
+        }
+        let embeddedShell = settings.embeddedTerminalShell.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !embeddedShell.isEmpty && !TerminalService.isAllowlistedShellPath(embeddedShell) {
+            stripped.append(
+                GotooL10n.text(
+                    "settings.import.stripped.embeddedTerminalShell",
+                    defaultValue: "Custom embedded terminal shell"
+                )
+            )
+        }
+        if !settings.quickLaunchItems.isEmpty {
+            stripped.append(
+                String(
+                    format: GotooL10n.text(
+                        "settings.import.stripped.quickLaunchItems",
+                        defaultValue: "Quick Launch items (%d)"
+                    ),
+                    settings.quickLaunchItems.count
+                )
+            )
         }
         if !settings.customEditorApp.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
             stripped.append("自定义外部编辑器")
@@ -1294,9 +1343,24 @@ public enum SettingsStore {
             warnings.append("内置终端 Shell：\(shell)")
         }
         if !settings.quickLaunchItems.isEmpty {
-            let names = settings.quickLaunchItems.prefix(3).map(\.name).joined(separator: "、")
-            let suffix = settings.quickLaunchItems.count > 3 ? " 等 \(settings.quickLaunchItems.count) 项" : ""
-            warnings.append("快捷启动项（\(settings.quickLaunchItems.count) 项）：\(names)\(suffix)")
+            let itemSummaries = settings.quickLaunchItems.map { item -> String in
+                let name = item.name.trimmingCharacters(in: .whitespacesAndNewlines)
+                let title = name.isEmpty ? item.kind.rawValue : name
+                let target = item.target.trimmingCharacters(in: .whitespacesAndNewlines)
+                let args = item.arguments.trimmingCharacters(in: .whitespacesAndNewlines)
+                let detail = args.isEmpty ? target : "\(target) \(args)"
+                return "\(title) [\(item.kind.rawValue): \(detail)]"
+            }.joined(separator: "; ")
+            warnings.append(
+                String(
+                    format: GotooL10n.text(
+                        "settings.import.sensitive.quickLaunchItems",
+                        defaultValue: "Quick Launch items (%d): %@"
+                    ),
+                    settings.quickLaunchItems.count,
+                    itemSummaries
+                )
+            )
         }
         let tsControlURL = settings.tailscaleEmbeddedControlURL.trimmingCharacters(in: .whitespacesAndNewlines)
         if !tsControlURL.isEmpty {
