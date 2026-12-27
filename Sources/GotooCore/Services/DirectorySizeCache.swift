@@ -13,27 +13,9 @@ public struct DirectorySizeResult: Sendable, Equatable {
     }
 }
 
-private final class DirectoryScanCancellationFlag: @unchecked Sendable {
-    private let lock = NSLock()
-    private var cancelled = false
-
-    func cancel() {
-        lock.lock()
-        cancelled = true
-        lock.unlock()
-    }
-
-    var isCancelled: Bool {
-        lock.lock()
-        let value = cancelled
-        lock.unlock()
-        return value
-    }
-}
-
 /// 本地目录体积异步缓存（Actor）：限制并发扫描数量（默认最多 2 个），提供 LRU 缓存、修改时间失效与协作取消，
 /// 并自动跳过远程、仅云端、符号链接、包目录及归档虚拟路径。
-public actor DirectorySizeCache {
+public actor DirectorySizeCache: BoundedScanCaching {
     public typealias Calculator = @Sendable (URL, @escaping @Sendable () -> Bool) -> (bytes: Int64, itemCount: Int)
 
     public static let shared = DirectorySizeCache()
@@ -41,21 +23,8 @@ public actor DirectorySizeCache {
     public let maxConcurrentScans: Int
     public let maxCachedEntries: Int
 
-    private struct CacheEntry {
-        var result: DirectorySizeResult
-        var accessOrder: UInt64
-    }
-
-    private struct Waiter {
-        let id: UUID
-        let continuation: CheckedContinuation<Bool, Never>
-    }
-
     private let calculator: Calculator
-    private var cache: [String: CacheEntry] = [:]
-    private var accessCounter: UInt64 = 0
-    private var activeScans: Int = 0
-    private var waiters: [Waiter] = []
+    var scanState: BoundedScanCacheState<String, DirectorySizeResult>
 
     public init(
         maxConcurrentScans: Int = 2,
@@ -64,9 +33,15 @@ public actor DirectorySizeCache {
             FileService.calculateDirectorySize(at: url, isCancelled: isCancelled)
         }
     ) {
-        self.maxConcurrentScans = max(1, maxConcurrentScans)
-        self.maxCachedEntries = max(1, maxCachedEntries)
+        let clampedConcurrent = max(1, maxConcurrentScans)
+        let clampedCached = max(1, maxCachedEntries)
+        self.maxConcurrentScans = clampedConcurrent
+        self.maxCachedEntries = clampedCached
         self.calculator = calculator
+        self.scanState = BoundedScanCacheState(
+            maxConcurrentScans: clampedConcurrent,
+            maxCachedEntries: clampedCached
+        )
     }
 
     /// 判断本地目录 URL 是否适合进行后台体积遍历（跳过远程、云端占位、符号链接、包目录及归档路径）。
@@ -130,16 +105,9 @@ public actor DirectorySizeCache {
     }
 
     private func cachedSize(for url: URL, key: String) -> DirectorySizeResult? {
-        guard var entry = cache[key] else { return nil }
-        let modDate = Self.currentModificationDate(for: url)
-        guard entry.result.modificationDate == modDate else {
-            cache.removeValue(forKey: key)
-            return nil
+        cachedValue(forKey: key) { existing in
+            existing.modificationDate == Self.currentModificationDate(for: url)
         }
-        accessCounter &+= 1
-        entry.accessOrder = accessCounter
-        cache[key] = entry
-        return entry.result
     }
 
     /// 读取当前有效缓存（若目录修改时间已变化则自动失效并返回 `nil`）。
@@ -167,121 +135,33 @@ public actor DirectorySizeCache {
         guard Self.isEligibleDirectory(at: url, allowPackageRoot: allowPackageRoot) else { return nil }
 
         let key = Self.cacheKey(for: url)
-        let modDateBefore = Self.currentModificationDate(for: url)
-        if var existing = cache[key] {
-            if existing.result.modificationDate == modDateBefore {
-                accessCounter &+= 1
-                existing.accessOrder = accessCounter
-                cache[key] = existing
-                return existing.result
-            }
-            cache.removeValue(forKey: key)
-        }
-
-        let acquired = await acquireSlot()
-        guard acquired else { return nil }
-        defer { releaseSlot() }
-
-        if Task.isCancelled {
-            return nil
-        }
-
-        let modDateAtStart = Self.currentModificationDate(for: url)
-        if var existing = cache[key], existing.result.modificationDate == modDateAtStart {
-            accessCounter &+= 1
-            existing.accessOrder = accessCounter
-            cache[key] = existing
-            return existing.result
-        }
-
-        let cancelFlag = DirectoryScanCancellationFlag()
         let calc = self.calculator
-        let workTask = Task.detached(priority: .utility) { () -> (bytes: Int64, itemCount: Int) in
-            calc(url) { cancelFlag.isCancelled }
-        }
-        let stats = await withTaskCancellationHandler {
-            await workTask.value
-        } onCancel: {
-            cancelFlag.cancel()
-            workTask.cancel()
-        }
-
-        guard !Task.isCancelled && !cancelFlag.isCancelled else {
-            return nil
-        }
-
-        let modDateAfter = Self.currentModificationDate(for: url) ?? modDateAtStart
-        let result = DirectorySizeResult(
-            bytes: stats.bytes,
-            itemCount: stats.itemCount,
-            modificationDate: modDateAfter
+        return await runBoundedScan(
+            forKey: key,
+            isValid: { $0.modificationDate == Self.currentModificationDate(for: url) },
+            scan: { isCancelled in
+                let modDateAtStart = Self.currentModificationDate(for: url)
+                let stats = calc(url, isCancelled)
+                return (bytes: stats.bytes, itemCount: stats.itemCount, modDateAtStart: modDateAtStart)
+            },
+            finalize: { result in
+                let modDateAfter = Self.currentModificationDate(for: url) ?? result.modDateAtStart
+                return DirectorySizeResult(
+                    bytes: result.bytes,
+                    itemCount: result.itemCount,
+                    modificationDate: modDateAfter
+                )
+            }
         )
-        store(result, forKey: key)
-        return result
     }
 
     public func invalidate(url: URL) {
-        cache.removeValue(forKey: Self.cacheKey(for: url))
+        scanState.removeValue(forKey: Self.cacheKey(for: url))
     }
 
     public func clear() {
-        cache.removeAll()
+        scanState.removeAll()
     }
 
-    public var cachedCount: Int { cache.count }
-
-    private func store(_ result: DirectorySizeResult, forKey key: String) {
-        accessCounter &+= 1
-        cache[key] = CacheEntry(result: result, accessOrder: accessCounter)
-        while cache.count > maxCachedEntries {
-            if let oldestKey = cache.min(by: { $0.value.accessOrder < $1.value.accessOrder })?.key {
-                cache.removeValue(forKey: oldestKey)
-            } else {
-                break
-            }
-        }
-    }
-
-    private func acquireSlot() async -> Bool {
-        if Task.isCancelled { return false }
-        if activeScans < maxConcurrentScans {
-            activeScans += 1
-            return true
-        }
-        let waiterID = UUID()
-        return await withTaskCancellationHandler {
-            await withCheckedContinuation { continuation in
-                if Task.isCancelled {
-                    continuation.resume(returning: false)
-                    return
-                }
-                if activeScans < maxConcurrentScans {
-                    activeScans += 1
-                    continuation.resume(returning: true)
-                    return
-                }
-                waiters.append(Waiter(id: waiterID, continuation: continuation))
-            }
-        } onCancel: {
-            Task {
-                await self.cancelWaiter(id: waiterID)
-            }
-        }
-    }
-
-    private func cancelWaiter(id: UUID) {
-        if let idx = waiters.firstIndex(where: { $0.id == id }) {
-            let waiter = waiters.remove(at: idx)
-            waiter.continuation.resume(returning: false)
-        }
-    }
-
-    private func releaseSlot() {
-        if !waiters.isEmpty {
-            let next = waiters.removeFirst()
-            next.continuation.resume(returning: true)
-            return
-        }
-        activeScans = max(0, activeScans - 1)
-    }
+    public var cachedCount: Int { scanState.count }
 }
