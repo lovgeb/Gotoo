@@ -25,6 +25,7 @@ public final class HomeStartView: NSView {
     public var onTrashEntry: ((FileEntry) -> Void)?
     public var onPerformSearch: ((String) -> Void)?
     public var onFocused: (() -> Void)?
+    public var onKeyViewLoopNeedsRebuild: (() -> Void)?
 
     public private(set) var snapshot = HomeStartSnapshot()
     public private(set) var typographyTier: TypographyTier = .standard
@@ -92,6 +93,22 @@ public final class HomeStartView: NSView {
 
     internal var documentViewForTesting: NSView {
         documentView
+    }
+
+    internal var recentFolderRowsForTesting: [HomeActionRowView] {
+        recentFolderRows
+    }
+
+    internal var recentFileRowsForTesting: [HomeActionRowView] {
+        recentFileRows
+    }
+
+    internal var downloadRowsForTesting: [HomeDownloadRowView] {
+        downloadRows
+    }
+
+    internal var volumeRowsForTesting: [HomeVolumeRowView] {
+        volumeRows
     }
 
     public override init(frame frameRect: NSRect) {
@@ -275,6 +292,7 @@ public final class HomeStartView: NSView {
         rebuildDynamicRows()
         applyTheme(activeThemeOverride)
         needsLayout = true
+        onKeyViewLoopNeedsRebuild?()
     }
 
     public func updateRecentFiles(_ entries: [FileEntry]) {
@@ -282,6 +300,7 @@ public final class HomeStartView: NSView {
         rebuildRecentsRows()
         applyTheme(activeThemeOverride)
         needsLayout = true
+        onKeyViewLoopNeedsRebuild?()
     }
 
     public func setTypographyTier(_ tier: TypographyTier) {
@@ -740,12 +759,12 @@ internal final class HomeCardView: NSView {
 }
 
 @MainActor
-private final class HomeActionRowView: NSView {
+internal final class HomeActionRowView: GotooFocusableView {
 
     override var isFlipped: Bool { true }
+    override var focusRingCornerRadius: CGFloat { DesignTokens.radiusRow }
     var onClick: (() -> Void)?
 
-    private let bgView = BackgroundView(frame: .zero)
     private let symbolView: GotooCenteredSymbolView?
     private let iconImageView: NSImageView?
     private let titleLabel: NSTextField
@@ -771,11 +790,9 @@ private final class HomeActionRowView: NSView {
         )
         super.init(frame: .zero)
         toolTip = tooltip
+        setAccessibilityElement(true)
         setAccessibilityRole(.button)
         setAccessibilityLabel(title)
-        bgView.cornerRadius = DesignTokens.radiusRow
-        bgView.ignoresHitTest = true
-        addSubview(bgView)
         if let symbolView {
             addSubview(symbolView)
         }
@@ -801,9 +818,20 @@ private final class HomeActionRowView: NSView {
     }
 
     private func updateBackground() {
-        bgView.backgroundColor = isHovered ? currentTheme.rowHover : .clear
-        bgView.borderWidth = 0
-        bgView.borderColor = .clear
+        needsDisplay = true
+    }
+
+    override func draw(_ dirtyRect: NSRect) {
+        if isHovered {
+            currentTheme.rowHover.setFill()
+            NSBezierPath(roundedRect: bounds, xRadius: DesignTokens.radiusRow, yRadius: DesignTokens.radiusRow).fill()
+        }
+        drawKeyboardFocusRingIfNeeded()
+    }
+
+    override func handleKeyboardPrimaryAction() -> Bool {
+        onClick?()
+        return true
     }
 
     override func updateTrackingAreas() {
@@ -838,7 +866,6 @@ private final class HomeActionRowView: NSView {
 
     override func layout() {
         super.layout()
-        bgView.frame = bounds
         let h = bounds.height
         let leftPad: CGFloat = 8
         let rightPad: CGFloat = 8
@@ -863,7 +890,7 @@ private final class HomeActionRowView: NSView {
 }
 
 @MainActor
-private final class HomeDownloadRowView: NSView {
+internal final class HomeDownloadRowView: NSView {
 
     override var isFlipped: Bool { true }
     let entry: FileEntry
@@ -882,6 +909,10 @@ private final class HomeDownloadRowView: NSView {
     private let trashBtn: GotooPillButton
     private var isHovered = false
     private var currentTheme = AppState.shared.resolvedTheme
+
+    internal var actionButtonsForTesting: [GotooPillButton] {
+        [openBtn, quickLookBtn, stashBtn, trashBtn]
+    }
 
     init(entry: FileEntry) {
         self.entry = entry
@@ -932,10 +963,10 @@ private final class HomeDownloadRowView: NSView {
         addSubview(titleLabel)
         addSubview(sizeLabel)
 
-        openBtn.setAccessibilityLabel(openTitle)
-        quickLookBtn.setAccessibilityLabel(qlTitle)
-        stashBtn.setAccessibilityLabel(stashTitle)
-        trashBtn.setAccessibilityLabel(trashTitle)
+        openBtn.setAccessibilityLabel("\(openTitle): \(entry.name)")
+        quickLookBtn.setAccessibilityLabel("\(qlTitle): \(entry.name)")
+        stashBtn.setAccessibilityLabel("\(stashTitle): \(entry.name)")
+        trashBtn.setAccessibilityLabel("\(trashTitle): \(entry.name)")
 
         openBtn.target = self
         openBtn.action = #selector(openClicked)
@@ -1052,13 +1083,13 @@ private final class HomeDownloadRowView: NSView {
 }
 
 @MainActor
-private final class HomeVolumeRowView: NSView {
+internal final class HomeVolumeRowView: GotooFocusableView {
 
     override var isFlipped: Bool { true }
+    override var focusRingCornerRadius: CGFloat { DesignTokens.radiusControl }
     let volume: VolumeInfo
     var onClick: ((VolumeInfo) -> Void)?
 
-    private let bgView = BackgroundView(frame: .zero)
     private let iconView: GotooCenteredSymbolView
     private let nameLabel: NSTextField
     private let capacityLabel: NSTextField
@@ -1066,6 +1097,10 @@ private final class HomeVolumeRowView: NSView {
     private let barFill = BackgroundView(frame: .zero)
     private var isHovered = false
     private var currentTheme = AppState.shared.resolvedTheme
+
+    internal var borderWidthForTesting: CGFloat {
+        currentTheme.isIncreasedContrast ? DesignTokens.strokeRegular : DesignTokens.strokeHairline
+    }
 
     init(volume: VolumeInfo) {
         self.volume = volume
@@ -1080,17 +1115,16 @@ private final class HomeVolumeRowView: NSView {
         super.init(frame: .zero)
 
         toolTip = volume.url.path
+        setAccessibilityElement(true)
         setAccessibilityRole(.button)
         setAccessibilityLabel(volume.name)
+        setAccessibilityValue(Self.accessibilityCapacityValue(for: volume))
 
-        bgView.cornerRadius = DesignTokens.radiusControl
-        bgView.ignoresHitTest = true
         barTrack.cornerRadius = 3
         barTrack.ignoresHitTest = true
         barFill.cornerRadius = 3
         barFill.ignoresHitTest = true
 
-        addSubview(bgView)
         addSubview(iconView)
         addSubview(nameLabel)
         addSubview(capacityLabel)
@@ -1115,6 +1149,23 @@ private final class HomeVolumeRowView: NSView {
         )
     }
 
+    private static func accessibilityCapacityValue(for volume: VolumeInfo) -> String? {
+        let summary = capacitySummary(for: volume)
+        let percentText = volume.usageFraction.map {
+            "\(Int((min(1.0, max(0.0, $0)) * 100).rounded()))%"
+        }
+        switch (summary.isEmpty, percentText) {
+        case (false, let pct?):
+            return "\(summary) (\(pct))"
+        case (false, nil):
+            return summary
+        case (true, let pct?):
+            return pct
+        case (true, nil):
+            return nil
+        }
+    }
+
     func applyTheme(_ theme: ResolvedTheme) {
         currentTheme = theme
         iconView.tintColor = theme.accent
@@ -1135,9 +1186,37 @@ private final class HomeVolumeRowView: NSView {
     }
 
     private func updateBackground() {
-        bgView.backgroundColor = isHovered ? currentTheme.rowHover : currentTheme.controlBg.withAlphaComponent(0.45)
-        bgView.borderColor = currentTheme.isIncreasedContrast ? currentTheme.strokeStrong : currentTheme.hairline
-        bgView.borderWidth = currentTheme.isIncreasedContrast ? DesignTokens.strokeRegular : DesignTokens.strokeHairline
+        needsDisplay = true
+    }
+
+    override func draw(_ dirtyRect: NSRect) {
+        let fillColor = isHovered ? currentTheme.rowHover : currentTheme.controlBg.withAlphaComponent(0.45)
+        fillColor.setFill()
+        NSBezierPath(
+            roundedRect: bounds,
+            xRadius: DesignTokens.radiusControl,
+            yRadius: DesignTokens.radiusControl
+        ).fill()
+
+        let borderWidth = currentTheme.isIncreasedContrast ? DesignTokens.strokeRegular : DesignTokens.strokeHairline
+        let borderColor = currentTheme.isIncreasedContrast ? currentTheme.strokeStrong : currentTheme.hairline
+        let inset = borderWidth / 2
+        let borderRect = bounds.insetBy(dx: inset, dy: inset)
+        let borderPath = NSBezierPath(
+            roundedRect: borderRect,
+            xRadius: DesignTokens.radiusControl,
+            yRadius: DesignTokens.radiusControl
+        )
+        borderPath.lineWidth = borderWidth
+        borderColor.setStroke()
+        borderPath.stroke()
+
+        drawKeyboardFocusRingIfNeeded()
+    }
+
+    override func handleKeyboardPrimaryAction() -> Bool {
+        onClick?(volume)
+        return true
     }
 
     override func updateTrackingAreas() {
@@ -1172,7 +1251,6 @@ private final class HomeVolumeRowView: NSView {
 
     override func layout() {
         super.layout()
-        bgView.frame = bounds
         let padX: CGFloat = 10
         let topH: CGFloat = 22
         let topY: CGFloat = 5

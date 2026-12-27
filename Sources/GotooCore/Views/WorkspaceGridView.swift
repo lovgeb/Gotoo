@@ -1993,7 +1993,7 @@ public final class PaneHeaderBar: GotooFocusableView {
 }
 
 @MainActor
-private final class DualPaneFooterActionButton: NSView {
+internal final class DualPaneFooterActionButton: GotooFocusableView {
     var symbolName: String { didSet { needsDisplay = true } }
     var title: String = "" { didSet { needsDisplay = true } }
     var font: NSFont = DesignTokens.fontMedium(10.5) { didSet { needsDisplay = true } }
@@ -2003,11 +2003,16 @@ private final class DualPaneFooterActionButton: NSView {
             if !isEnabled {
                 isHovered = false
                 isPressed = false
+                clearKeyboardFocusRing()
             }
             needsDisplay = true
         }
     }
     var onClick: (() -> Void)?
+
+    override var isKeyboardFocusable: Bool { isEnabled }
+    override var focusRingCornerRadius: CGFloat { 4 }
+    override var focusRingRect: NSRect { bounds.insetBy(dx: 0.75, dy: 2) }
 
     private var isHovered = false
     private var isPressed = false
@@ -2033,6 +2038,12 @@ private final class DualPaneFooterActionButton: NSView {
     func triggerActionIfEnabled() {
         guard isEnabled else { return }
         onClick?()
+    }
+
+    override func handleKeyboardPrimaryAction() -> Bool {
+        guard isEnabled else { return false }
+        triggerActionIfEnabled()
+        return true
     }
 
     override func updateTrackingAreas() {
@@ -2063,6 +2074,7 @@ private final class DualPaneFooterActionButton: NSView {
     }
 
     override func mouseDown(with event: NSEvent) {
+        clearKeyboardFocusRing()
         guard isEnabled else { return }
         isPressed = true
         needsDisplay = true
@@ -2120,6 +2132,8 @@ private final class DualPaneFooterActionButton: NSView {
             isFlipped: false,
             backingScale: window?.backingScaleFactor ?? 2.0
         )
+
+        drawKeyboardFocusRingIfNeeded()
     }
 
     override func isAccessibilityElement() -> Bool { true }
@@ -2127,9 +2141,7 @@ private final class DualPaneFooterActionButton: NSView {
     override func accessibilityTitle() -> String? { title }
     override func isAccessibilityEnabled() -> Bool { isEnabled }
     override func accessibilityPerformPress() -> Bool {
-        guard isEnabled else { return false }
-        onClick?()
-        return true
+        handleKeyboardPrimaryAction()
     }
 }
 
@@ -2141,6 +2153,7 @@ public final class DualPaneHintFooterView: NSView {
     public var onCopyToOtherPane: (() -> Void)?
     public var onMoveToOtherPane: (() -> Void)?
     public var onCyclePane: (() -> Void)?
+    public var onKeyViewLoopNeedsRebuild: (() -> Void)?
 
     private let copyButton = DualPaneFooterActionButton(symbolName: "doc.on.doc")
     private let moveButton = DualPaneFooterActionButton(symbolName: "arrow.right.doc.on.clipboard")
@@ -2171,6 +2184,9 @@ public final class DualPaneHintFooterView: NSView {
     internal var moveButtonTitleForTesting: String { moveButton.title }
     internal var switchButtonTitleForTesting: String { switchButton.title }
     internal var targetLabelLineBreakModeForTesting: NSLineBreakMode { targetFolderLabel.lineBreakMode }
+    internal var copyButtonForTesting: DualPaneFooterActionButton { copyButton }
+    internal var moveButtonForTesting: DualPaneFooterActionButton { moveButton }
+    internal var switchButtonForTesting: DualPaneFooterActionButton { switchButton }
     internal func simulateCopyClickForTesting() { copyButton.triggerActionIfEnabled() }
     internal func simulateMoveClickForTesting() { moveButton.triggerActionIfEnabled() }
 
@@ -2220,6 +2236,7 @@ public final class DualPaneHintFooterView: NSView {
         }
         let canMove = hasSelection && !sourceIsReadOnlyArchive && !targetIsReadOnlyArchive
 
+        let focusabilityChanged = copyButton.isEnabled != canCopy || moveButton.isEnabled != canMove
         copyButton.isEnabled = canCopy
         moveButton.isEnabled = canMove
         switchButton.isEnabled = true
@@ -2241,6 +2258,9 @@ public final class DualPaneHintFooterView: NSView {
         refreshShortcuts()
         needsLayout = true
         needsDisplay = true
+        if focusabilityChanged {
+            onKeyViewLoopNeedsRebuild?()
+        }
     }
 
     public func refreshShortcuts() {
@@ -2435,6 +2455,9 @@ public final class WorkspaceGridView: NSView, NSSplitViewDelegate {
         }
         dualPaneHintFooter.onCyclePane = { [weak self] in
             self?.onCyclePaneFromFooter?()
+        }
+        dualPaneHintFooter.onKeyViewLoopNeedsRebuild = { [weak self] in
+            self?.paneActionProxy?.onKeyViewLoopNeedsRebuild?()
         }
         addSubview(dualPaneHintFooter)
         dockOverlayView.frame = bounds
@@ -2969,6 +2992,7 @@ public final class WorkspaceGridView: NSView, NSSplitViewDelegate {
         dualPaneHintFooter.isHidden = !shouldShow
         if visibilityChanged {
             needsLayout = true
+            paneActionProxy?.onKeyViewLoopNeedsRebuild?()
         }
     }
 
