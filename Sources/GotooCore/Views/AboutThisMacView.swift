@@ -413,7 +413,8 @@ public final class AboutThisMacView: NSView {
             )
         } else {
             let specs: [(String, String, RowValueTone)] = snapshot.displays.map { display in
-                let label = display.isMain
+                let label =
+                    display.isMain
                     ? "\(display.name) (\(GotooL10n.text("aboutMac.displays.main", defaultValue: "Main")))"
                     : display.name
                 let scale = display.backingScaleFactor > 1.0 ? " @\(Int(display.backingScaleFactor.rounded()))x" : ""
@@ -452,33 +453,37 @@ public final class AboutThisMacView: NSView {
         if let report = sw.packageReport {
             let available = report.managers.filter(\.available)
             if available.isEmpty {
-                specs.append((
-                    GotooL10n.text("aboutMac.software.cliPackages", defaultValue: "CLI Packages"),
-                    GotooL10n.text("aboutMac.software.noneDetected", defaultValue: "None detected"),
-                    .neutral
-                ))
+                specs.append(
+                    (
+                        GotooL10n.text("aboutMac.software.cliPackages", defaultValue: "CLI Packages"),
+                        GotooL10n.text("aboutMac.software.noneDetected", defaultValue: "None detected"),
+                        .neutral
+                    ))
             } else {
-                specs.append((
-                    GotooL10n.text("aboutMac.software.cliPackagesTotal", defaultValue: "CLI Packages Total"),
-                    "\(report.totalPackageCount)",
-                    .primary
-                ))
+                specs.append(
+                    (
+                        GotooL10n.text("aboutMac.software.cliPackagesTotal", defaultValue: "CLI Packages Total"),
+                        "\(report.totalPackageCount)",
+                        .primary
+                    ))
                 for mgr in available {
                     specs.append((mgr.manager.displayName, "\(mgr.packageCount)", .neutral))
                 }
             }
         } else if sw.isLoadingPackages {
-            specs.append((
-                GotooL10n.text("aboutMac.software.cliPackages", defaultValue: "CLI Packages"),
-                GotooL10n.text("aboutMac.software.scanningPackages", defaultValue: "Scanning…"),
-                .neutral
-            ))
+            specs.append(
+                (
+                    GotooL10n.text("aboutMac.software.cliPackages", defaultValue: "CLI Packages"),
+                    GotooL10n.text("aboutMac.software.scanningPackages", defaultValue: "Scanning…"),
+                    .neutral
+                ))
         } else {
-            specs.append((
-                GotooL10n.text("aboutMac.software.cliPackages", defaultValue: "CLI Packages"),
-                GotooL10n.text("aboutMac.security.unavailable", defaultValue: "Unavailable"),
-                .neutral
-            ))
+            specs.append(
+                (
+                    GotooL10n.text("aboutMac.software.cliPackages", defaultValue: "CLI Packages"),
+                    GotooL10n.text("aboutMac.security.unavailable", defaultValue: "Unavailable"),
+                    .neutral
+                ))
         }
         replaceRows(&softwareRows, in: softwareCard, specs: specs)
     }

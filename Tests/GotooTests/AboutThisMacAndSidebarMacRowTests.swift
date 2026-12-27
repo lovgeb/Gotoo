@@ -271,9 +271,10 @@ struct AboutThisMacAndSidebarMacRowTests {
         let delegate = AppDelegate()
         let mainMenu = delegate.buildMainMenuForTesting()
         let appSubmenu = mainMenu.items.first?.submenu
-        let hasAboutThisMac = appSubmenu?.items.contains {
-            $0.title == GotooL10n.text("menu.app.aboutThisMac", defaultValue: "About This Mac")
-        } ?? false
+        let hasAboutThisMac =
+            appSubmenu?.items.contains {
+                $0.title == GotooL10n.text("menu.app.aboutThisMac", defaultValue: "About This Mac")
+            } ?? false
         #expect(hasAboutThisMac == true)
     }
 }
