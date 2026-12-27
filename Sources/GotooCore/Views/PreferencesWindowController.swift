@@ -2348,6 +2348,28 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
         }
         self.downloadBandwidthLimitField = downloadLimitField
 
+        let retryAttemptOptions = [0, 1, 2, 3, 5]
+        let retryAttemptTitles = [
+            GotooL10n.text("prefs.general.tasks.autoRetryOff", defaultValue: "Off"),
+            "1",
+            "2",
+            "3",
+            "5",
+        ]
+        let selectedRetryAttemptIdx = retryAttemptOptions.firstIndex(of: settings.autoRetryMaxAttempts) ?? 3
+
+        let retryBaseDelayOptions: [Double] = [1.0, 2.0, 5.0, 10.0]
+        let retryBaseDelayTitles = [
+            GotooL10n.text("prefs.general.tasks.retryDelay1s", defaultValue: "1 sec"),
+            GotooL10n.text("prefs.general.tasks.retryDelay2s", defaultValue: "2 sec"),
+            GotooL10n.text("prefs.general.tasks.retryDelay5s", defaultValue: "5 sec"),
+            GotooL10n.text("prefs.general.tasks.retryDelay10s", defaultValue: "10 sec"),
+        ]
+        let selectedRetryDelayIdx =
+            retryBaseDelayOptions.enumerated().min(by: {
+                abs($0.element - settings.autoRetryBaseDelaySeconds) < abs($1.element - settings.autoRetryBaseDelaySeconds)
+            })?.offset ?? 1
+
         y = addSettingGroup(
             [
                 .segmented(
@@ -2360,6 +2382,32 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
                     let n = max(1, min(6, idx + 1))
                     AppState.shared.updateSettings { $0.maxConcurrentTasks = n }
                     TaskQueue.shared.maxConcurrent = n
+                },
+                .segmented(
+                    title: GotooL10n.text("prefs.general.tasks.autoRetryAttemptsTitle", defaultValue: "Automatic Retry Attempts"),
+                    subtitle: GotooL10n.text(
+                        "prefs.general.tasks.autoRetryAttemptsSub",
+                        defaultValue: "Automatically retry transient remote transfer failures with exponential backoff"
+                    ),
+                    titles: retryAttemptTitles,
+                    selectedIndex: selectedRetryAttemptIdx
+                ) { idx in
+                    let attempts = retryAttemptOptions[safe: idx] ?? 3
+                    AppState.shared.updateSettings { $0.autoRetryMaxAttempts = attempts }
+                    TaskQueue.shared.autoRetryMaxAttempts = attempts
+                },
+                .segmented(
+                    title: GotooL10n.text("prefs.general.tasks.autoRetryDelayTitle", defaultValue: "Retry Backoff Base Delay"),
+                    subtitle: GotooL10n.text(
+                        "prefs.general.tasks.autoRetryDelaySub",
+                        defaultValue: "Initial wait before the first automatic retry; subsequent retries double exponentially"
+                    ),
+                    titles: retryBaseDelayTitles,
+                    selectedIndex: selectedRetryDelayIdx
+                ) { idx in
+                    let delay = retryBaseDelayOptions[safe: idx] ?? 2.0
+                    AppState.shared.updateSettings { $0.autoRetryBaseDelaySeconds = delay }
+                    TaskQueue.shared.autoRetryBaseDelaySeconds = delay
                 },
                 .textField(
                     title: GotooL10n.text("prefs.general.tasks.uploadLimitTitle", defaultValue: "Upload Speed Limit (KB/s)"),

@@ -2174,9 +2174,7 @@ public final class StatusBarView: NSView {
                     symbol: "arrow.clockwise",
                     keepsOpenOnTrigger: true
                 ) { [weak self] in
-                    for task in retryableFailed {
-                        _ = TaskQueue.shared.retry(task)
-                    }
+                    _ = TaskQueue.shared.retryAllFailed()
                     if let self, self.hoverCoordinator.activeTrigger == .tasks {
                         self.hoverCoordinator.replaceActiveContent(with: self.makeTasksHoverMenuController(), for: .tasks)
                     }
