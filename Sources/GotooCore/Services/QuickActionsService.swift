@@ -1,6 +1,7 @@
 import AppKit
 import CoreGraphics
 import Foundation
+import GotooAI
 import ImageIO
 import PDFKit
 import UniformTypeIdentifiers
@@ -693,53 +694,13 @@ public final class QuickActionsService: @unchecked Sendable {
         process.executableURL = URL(fileURLWithPath: executablePath)
         process.arguments = arguments
 
-        let stdoutPipe = Pipe()
-        let stderrPipe = Pipe()
-        process.standardOutput = stdoutPipe
-        process.standardError = stderrPipe
-
-        let stdinPipe: Pipe?
-        if stdinText != nil {
-            let pipe = Pipe()
-            process.standardInput = pipe
-            stdinPipe = pipe
-        } else {
-            stdinPipe = nil
-        }
-
-        try process.run()
-
-        if let stdinPipe, let stdinText {
-            if let data = stdinText.data(using: .utf8) {
-                try? stdinPipe.fileHandleForWriting.write(contentsOf: data)
-            }
-            try? stdinPipe.fileHandleForWriting.close()
-        }
-
-        final class DataBox: @unchecked Sendable {
-            var data = Data()
-        }
-        let stdoutBox = DataBox()
-        let stderrBox = DataBox()
-        let group = DispatchGroup()
-
-        group.enter()
-        DispatchQueue.global(qos: .userInitiated).async {
-            stdoutBox.data = (try? stdoutPipe.fileHandleForReading.readToEnd()) ?? Data()
-            group.leave()
-        }
-
-        group.enter()
-        DispatchQueue.global(qos: .userInitiated).async {
-            stderrBox.data = (try? stderrPipe.fileHandleForReading.readToEnd()) ?? Data()
-            group.leave()
-        }
-
-        process.waitUntilExit()
-        group.wait()
-
-        let stdout = String(data: stdoutBox.data, encoding: .utf8) ?? ""
-        let stderr = String(data: stderrBox.data, encoding: .utf8) ?? ""
-        return QuickActionProcessOutput(exitCode: process.terminationStatus, stdout: stdout, stderr: stderr)
+        let standardInput: SubprocessRunner.StandardInput = stdinText.map { .data(Data($0.utf8)) } ?? .inherit
+        let result = try SubprocessRunner.run(
+            process,
+            options: SubprocessRunner.Options(standardInput: standardInput)
+        )
+        let stdout = String(data: result.stdout, encoding: .utf8) ?? ""
+        let stderr = String(data: result.stderr, encoding: .utf8) ?? ""
+        return QuickActionProcessOutput(exitCode: result.terminationStatus, stdout: stdout, stderr: stderr)
     }
 }

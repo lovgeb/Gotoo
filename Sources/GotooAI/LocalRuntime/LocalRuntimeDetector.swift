@@ -261,55 +261,29 @@ public enum LocalRuntimeDetector {
                 let proc = Process()
                 proc.executableURL = URL(fileURLWithPath: executablePath)
                 proc.arguments = ["--version"]
-                let stdout = Pipe()
-                let stderr = Pipe()
-                proc.standardOutput = stdout
-                proc.standardError = stderr
-                proc.standardInput = FileHandle.nullDevice
-
-                final class TimeoutBox: @unchecked Sendable {
-                    var didFinish = false
-                    let lock = NSLock()
-                }
-                let box = TimeoutBox()
-                let sem = DispatchSemaphore(value: 0)
-                proc.terminationHandler = { _ in
-                    box.lock.lock()
-                    box.didFinish = true
-                    box.lock.unlock()
-                    sem.signal()
-                }
-
                 do {
-                    try proc.run()
+                    let result = try SubprocessRunner.run(
+                        proc,
+                        options: SubprocessRunner.Options(
+                            standardInput: .nullDevice,
+                            timeout: SubprocessRunner.Timeout(
+                                duration: max(0.2, timeout),
+                                terminateGracePeriod: 0.3
+                            )
+                        )
+                    )
+                    guard !result.timedOut else {
+                        continuation.resume(returning: nil)
+                        return
+                    }
+                    let combined =
+                        (String(data: result.stdout, encoding: .utf8) ?? "")
+                        + "\n"
+                        + (String(data: result.stderr, encoding: .utf8) ?? "")
+                    continuation.resume(returning: extractShortVersion(from: combined))
                 } catch {
                     continuation.resume(returning: nil)
-                    return
                 }
-
-                let waitResult = sem.wait(timeout: .now() + max(0.2, timeout))
-                if waitResult == .timedOut {
-                    box.lock.lock()
-                    let finished = box.didFinish
-                    box.lock.unlock()
-                    if !finished && proc.isRunning {
-                        proc.terminate()
-                        _ = sem.wait(timeout: .now() + 0.3)
-                        if proc.isRunning {
-                            kill(proc.processIdentifier, SIGKILL)
-                        }
-                    }
-                    continuation.resume(returning: nil)
-                    return
-                }
-
-                let outData = (try? stdout.fileHandleForReading.readToEnd()) ?? Data()
-                let errData = (try? stderr.fileHandleForReading.readToEnd()) ?? Data()
-                let combined =
-                    (String(data: outData, encoding: .utf8) ?? "")
-                    + "\n"
-                    + (String(data: errData, encoding: .utf8) ?? "")
-                continuation.resume(returning: extractShortVersion(from: combined))
             }
         }
     }

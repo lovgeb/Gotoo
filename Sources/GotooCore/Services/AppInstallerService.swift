@@ -1,4 +1,5 @@
 import Foundation
+import GotooAI
 
 /// 安装包自动安装结果模型。
 public struct AppInstallResult: Equatable, Sendable {

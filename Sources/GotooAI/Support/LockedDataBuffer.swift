@@ -1,16 +1,18 @@
 import Foundation
 
-internal final class LockedDataBuffer: @unchecked Sendable {
+package final class LockedDataBuffer: @unchecked Sendable {
     private let lock = NSLock()
     private var data = Data()
     private var finished = false
 
-    func append(_ chunk: Data) {
+    package init() {}
+
+    package func append(_ chunk: Data) {
         guard !chunk.isEmpty else { return }
         lock.withLock { data.append(chunk) }
     }
 
-    func finishOnce() -> Bool {
+    package func finishOnce() -> Bool {
         lock.withLock {
             if finished { return false }
             finished = true
@@ -18,7 +20,7 @@ internal final class LockedDataBuffer: @unchecked Sendable {
         }
     }
 
-    func snapshot() -> Data {
+    package func snapshot() -> Data {
         lock.withLock { data }
     }
 }

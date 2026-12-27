@@ -1,6 +1,7 @@
 import CryptoKit
 import Darwin
 import Foundation
+import GotooAI
 
 /// OpenSSH ControlMaster 连接池：为每组 SFTP 服务器配置维护复用控制套接字，
 /// 确保套接字路径严格小于 macOS 104 字节 Unix Domain Socket 限制、目录权限为 `0700`，
@@ -279,19 +280,17 @@ public final class SSHControlMasterPool: @unchecked Sendable {
             "--",
             targetSpec,
         ]
-        process.standardInput = FileHandle.nullDevice
         process.standardOutput = FileHandle.nullDevice
         process.standardError = FileHandle.nullDevice
-        let sem = DispatchSemaphore(value: 0)
-        process.terminationHandler = { _ in sem.signal() }
-        do {
-            try process.run()
-            if sem.wait(timeout: .now() + 2.0) == .timedOut {
-                process.terminate()
-            }
-        } catch {
-            return
-        }
+        _ = try? SubprocessRunner.run(
+            process,
+            options: SubprocessRunner.Options(
+                standardInput: .nullDevice,
+                captureStandardOutput: false,
+                captureStandardError: false,
+                timeout: SubprocessRunner.Timeout(duration: 2.0)
+            )
+        )
     }
 
     private func removeSocketFileIfPresent(at socketPath: String) {

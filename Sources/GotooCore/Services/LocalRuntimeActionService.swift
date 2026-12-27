@@ -244,35 +244,28 @@ public final class LocalRuntimeActionService {
                 let proc = Process()
                 proc.executableURL = URL(fileURLWithPath: executablePath)
                 proc.arguments = arguments
-                let outPipe = Pipe()
-                let errPipe = Pipe()
-                proc.standardInput = FileHandle.nullDevice
-                proc.standardOutput = outPipe
-                proc.standardError = errPipe
-
-                let sem = DispatchSemaphore(value: 0)
-                proc.terminationHandler = { _ in sem.signal() }
                 do {
-                    try proc.run()
+                    let result = try SubprocessRunner.run(
+                        proc,
+                        options: SubprocessRunner.Options(
+                            standardInput: .nullDevice,
+                            timeout: SubprocessRunner.Timeout(
+                                duration: max(0.5, timeout),
+                                terminateGracePeriod: 0.3
+                            )
+                        )
+                    )
+                    if result.timedOut {
+                        continuation.resume(returning: (false, "Timed out"))
+                        return
+                    }
+                    let outText = String(data: result.stdout, encoding: .utf8) ?? ""
+                    let errText = String(data: result.stderr, encoding: .utf8) ?? ""
+                    let combined = (outText + "\n" + errText).trimmingCharacters(in: .whitespacesAndNewlines)
+                    continuation.resume(returning: (result.terminationStatus == 0, combined))
                 } catch {
                     continuation.resume(returning: (false, error.localizedDescription))
-                    return
                 }
-                if sem.wait(timeout: .now() + max(0.5, timeout)) == .timedOut {
-                    if proc.isRunning {
-                        proc.terminate()
-                        _ = sem.wait(timeout: .now() + 0.3)
-                        if proc.isRunning {
-                            kill(proc.processIdentifier, SIGKILL)
-                        }
-                    }
-                    continuation.resume(returning: (false, "Timed out"))
-                    return
-                }
-                let outText = String(data: (try? outPipe.fileHandleForReading.readToEnd()) ?? Data(), encoding: .utf8) ?? ""
-                let errText = String(data: (try? errPipe.fileHandleForReading.readToEnd()) ?? Data(), encoding: .utf8) ?? ""
-                let combined = (outText + "\n" + errText).trimmingCharacters(in: .whitespacesAndNewlines)
-                continuation.resume(returning: (proc.terminationStatus == 0, combined))
             }
         }
     }
