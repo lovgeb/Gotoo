@@ -16020,18 +16020,46 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
     }
 
     public func showConvertImages(entries: [FileEntry]? = nil) {
-        let targets = (entries ?? activeSelection).filter { $0.isImage && !$0.isRemote }
+        let sourceEntries = entries ?? activeSelection
+        let targets = sourceEntries.filter(\.isConvertibleMedia)
         guard !targets.isEmpty else {
-            state.setStatus("请选择本地图片文件（PNG / JPEG / HEIC / TIFF）", severity: .info)
+            state.setStatus(
+                GotooL10n.text(
+                    "convert.status.noSupportedSelection",
+                    defaultValue: "Select local images, PDFs, or videos to convert."
+                ),
+                severity: .info
+            )
             return
         }
-        let ctrl = ConvertImageWindowController(entries: targets)
-        ctrl.onFinished = { [weak self] okCount, failures in
+        let ctrl = ConvertAndShrinkWindowController(entries: sourceEntries)
+        ctrl.onBatchFinished = { [weak self] result in
             guard let self else { return }
-            if failures.isEmpty {
-                self.state.setStatus("已完成 \(okCount) 张图像格式转换", severity: .success)
+            if let undoAction = result.undoAction() {
+                self.state.undoService.record(undoAction)
+            }
+            if result.failures.isEmpty {
+                let undoKey = self.state.binding(for: .undo).displayString
+                let msg = String(
+                    format: GotooL10n.text(
+                        "convert.status.completedWithUndo",
+                        defaultValue: "Converted %lld item(s). Press %@ to undo."
+                    ),
+                    Int64(result.processedCount),
+                    undoKey
+                )
+                self.state.setStatus(msg, severity: .success)
             } else {
-                self.state.setStatus("转换完成 \(okCount) 张，失败 \(failures.count) 张：\(failures.first ?? "")", severity: .error)
+                let msg = String(
+                    format: GotooL10n.text(
+                        "convert.status.completedWithErrors",
+                        defaultValue: "Converted %lld item(s), %lld failed: %@"
+                    ),
+                    Int64(result.processedCount),
+                    Int64(result.failures.count),
+                    result.failures.first ?? ""
+                )
+                self.state.setStatus(msg, severity: .error)
             }
             self.refresh()
         }

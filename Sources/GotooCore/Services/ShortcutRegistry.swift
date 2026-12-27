@@ -35,6 +35,7 @@ public enum ShortcutActionID: String, CaseIterable, Codable, Sendable {
     case quickLook
     case showInfo
     case showOriginal
+    case convertMedia
     case emptyTrash
     case undo
     case redo
@@ -370,6 +371,12 @@ public enum ShortcutRegistry {
             title: GotooL10n.text("shortcuts.action.showOriginal", defaultValue: "Show Original"),
             category: catFile,
             defaultBinding: KeyBinding(key: "l", modifiers: [.control, .command])
+        ),
+        ShortcutDescriptor(
+            action: .convertMedia,
+            title: GotooL10n.text("shortcuts.action.convertMedia", defaultValue: "Convert & Shrink…"),
+            category: catFile,
+            defaultBinding: KeyBinding(key: "c", modifiers: [.control, .command])
         ),
         ShortcutDescriptor(
             action: .emptyTrash,

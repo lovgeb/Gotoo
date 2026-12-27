@@ -267,6 +267,16 @@ public final class QuickActionsService: @unchecked Sendable {
 
     /// Creates a combined local PDF from selected local image and/or PDF files.
     public static func createPDF(from urls: [URL]) -> Result<URL, FileOpError> {
+        createPDF(from: urls, destinationURL: nil, shrinkPreset: nil, cancelToken: nil)
+    }
+
+    /// Creates a combined local PDF from selected local image and/or PDF files, optionally writing to a custom destination and shrinking the merged output.
+    public static func createPDF(
+        from urls: [URL],
+        destinationURL: URL?,
+        shrinkPreset: PDFShrinkPreset? = nil,
+        cancelToken: ToolOperationCancelToken? = nil
+    ) -> Result<URL, FileOpError> {
         let fileURLs = urls.filter(\.isFileURL)
         guard let firstURL = fileURLs.first else {
             return .failure(
@@ -284,9 +294,29 @@ public final class QuickActionsService: @unchecked Sendable {
         var insertedPages = 0
 
         for url in fileURLs {
+            if cancelToken?.isCancelled == true || Task.isCancelled {
+                return .failure(
+                    FileOpError(
+                        message: GotooL10n.text(
+                            "convert.error.cancelled",
+                            defaultValue: "Conversion was cancelled."
+                        )
+                    )
+                )
+            }
             if url.pathExtension.lowercased() == "pdf" {
                 if let sourcePDF = PDFDocument(url: url) {
                     for pageIndex in 0..<sourcePDF.pageCount {
+                        if cancelToken?.isCancelled == true || Task.isCancelled {
+                            return .failure(
+                                FileOpError(
+                                    message: GotooL10n.text(
+                                        "convert.error.cancelled",
+                                        defaultValue: "Conversion was cancelled."
+                                    )
+                                )
+                            )
+                        }
                         if let page = sourcePDF.page(at: pageIndex)?.copy() as? PDFPage {
                             pdfDocument.insert(page, at: insertedPages)
                             insertedPages += 1
@@ -311,16 +341,44 @@ public final class QuickActionsService: @unchecked Sendable {
             )
         }
 
-        let destinationDir = firstURL.deletingLastPathComponent()
-        let baseStem: String
-        if fileURLs.count == 1 {
-            let stem = firstURL.deletingPathExtension().lastPathComponent
-            baseStem = stem.isEmpty ? "Combined" : stem
+        let targetURL: URL
+        if let destinationURL {
+            targetURL = destinationURL
         } else {
-            let stem = firstURL.deletingPathExtension().lastPathComponent
-            baseStem = stem.isEmpty ? "Combined" : "\(stem) Combined"
+            let destinationDir = firstURL.deletingLastPathComponent()
+            let baseStem: String
+            if fileURLs.count == 1 {
+                let stem = firstURL.deletingPathExtension().lastPathComponent
+                baseStem = stem.isEmpty ? "Combined" : stem
+            } else {
+                let stem = firstURL.deletingPathExtension().lastPathComponent
+                baseStem = stem.isEmpty ? "Combined" : "\(stem) Combined"
+            }
+            targetURL = FileService.uniqueTarget(destinationDir, "\(baseStem).pdf")
         }
-        let targetURL = FileService.uniqueTarget(destinationDir, "\(baseStem).pdf")
+
+        do {
+            try FileManager.default.createDirectory(
+                at: targetURL.deletingLastPathComponent(),
+                withIntermediateDirectories: true
+            )
+        } catch {
+            return .failure(FileOpError.from(error, action: "createPDF"))
+        }
+
+        if let shrinkPreset {
+            switch MediaConversionService.shrinkPDF(
+                document: pdfDocument,
+                to: targetURL,
+                preset: shrinkPreset,
+                cancelToken: cancelToken
+            ) {
+            case .success:
+                return .success(targetURL)
+            case .failure(let err):
+                return .failure(err)
+            }
+        }
 
         guard pdfDocument.write(to: targetURL) else {
             return .failure(

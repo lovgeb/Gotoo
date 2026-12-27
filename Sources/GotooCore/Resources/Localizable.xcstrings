@@ -47938,6 +47938,1128 @@
           }
         }
       }
+    },
+    "commandPalette.convertMedia.subtitle": {
+      "comment": "Command palette subtitle for unified Convert & Shrink",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Convert or shrink local images, PDFs, and videos with Undo"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "就地转换或压缩本地图片、PDF 与视频，支持撤销"
+          }
+        }
+      }
+    },
+    "commandPalette.convertMedia.title": {
+      "comment": "Command palette title for unified Convert & Shrink",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Convert & Shrink…"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "转换与压缩…"
+          }
+        }
+      }
+    },
+    "contextMenu.convertMedia": {
+      "comment": "Context menu item for unified media conversion",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Convert…"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "转换…"
+          }
+        }
+      }
+    },
+    "convert.action.start": {
+      "comment": "Primary button title in Convert & Shrink window",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Convert"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "开始转换"
+          }
+        }
+      }
+    },
+    "convert.destination.convertedSubfolder": {
+      "comment": "Destination mode saving converted outputs in a Converted subfolder",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "In \"Converted\" Folder"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "放入「Converted」文件夹"
+          }
+        }
+      }
+    },
+    "convert.destination.desc.convertedSubfolder": {
+      "comment": "Description for Converted subfolder destination mode",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Saves outputs inside a \"Converted\" subfolder next to each source."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "将转换结果保存在源文件旁的「Converted」子文件夹中。"
+          }
+        }
+      }
+    },
+    "convert.destination.desc.nextToOriginals": {
+      "comment": "Description for next-to-originals destination mode",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Saves new files beside the originals using unique names."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "在原文件旁保存新文件并自动避免重名覆盖。"
+          }
+        }
+      }
+    },
+    "convert.destination.desc.replaceOriginals": {
+      "comment": "Description for replace-originals destination mode",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Moves originals to Trash only after each replacement finishes writing."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "每个替换文件写入完成后，再将原文件移至废纸篓。"
+          }
+        }
+      }
+    },
+    "convert.destination.nextToOriginals": {
+      "comment": "Destination mode saving converted outputs beside originals",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Next to Originals"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "原文件旁"
+          }
+        }
+      }
+    },
+    "convert.destination.replaceOriginals": {
+      "comment": "Destination mode replacing originals after atomic output creation",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Replace Originals"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "替换原文件"
+          }
+        }
+      }
+    },
+    "convert.destination.saveTo": {
+      "comment": "Label for destination mode selector",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Save To"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "保存位置"
+          }
+        }
+      }
+    },
+    "convert.destination.undoHint": {
+      "comment": "Undo shortcut hint in Convert & Shrink window",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Press %@ to undo."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "按 %@ 可撤销。"
+          }
+        }
+      }
+    },
+    "convert.error.cancelled": {
+      "comment": "Error when media conversion is cancelled",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Conversion was cancelled."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "转换已取消。"
+          }
+        }
+      }
+    },
+    "convert.error.createGIFDestinationFailed": {
+      "comment": "Error when GIF CGImageDestination creation fails",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Could not create GIF output file."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "无法创建 GIF 输出文件。"
+          }
+        }
+      }
+    },
+    "convert.error.createPDFContextFailed": {
+      "comment": "Error when CGPDFContext creation fails",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Could not create PDF output writer."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "无法创建 PDF 输出写入器。"
+          }
+        }
+      }
+    },
+    "convert.error.emptyPDF": {
+      "comment": "Error when shrinking an empty PDF",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "The selected PDF has no pages."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "所选 PDF 不包含任何页面。"
+          }
+        }
+      }
+    },
+    "convert.error.finalizeGIFFailed": {
+      "comment": "Error when finalizing animated GIF fails",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Could not finalize animated GIF output."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "无法完成动态 GIF 文件写入。"
+          }
+        }
+      }
+    },
+    "convert.error.invalidVideoDuration": {
+      "comment": "Error when video duration cannot be read",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Could not read video duration for \"%@\"."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "无法读取视频「%@」的时长。"
+          }
+        }
+      }
+    },
+    "convert.error.missingOutput": {
+      "comment": "Error when staged conversion output is missing",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Conversion finished without producing an output file."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "转换结束但未生成输出文件。"
+          }
+        }
+      }
+    },
+    "convert.error.noAudioTrack": {
+      "comment": "Error when extracting audio from a video without audio tracks",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "\"%@\" does not contain an audio track."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "「%@」不包含音轨。"
+          }
+        }
+      }
+    },
+    "convert.error.renderPDFPageFailed": {
+      "comment": "Error when rendering or compressing a PDF page fails",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Could not compress PDF page."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "压缩 PDF 页面失败。"
+          }
+        }
+      }
+    },
+    "convert.error.trashOriginalFailed": {
+      "comment": "Error when trashing original during replace-originals conversion fails",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Could not move original \"%@\" to Trash."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "无法将原文件「%@」移至废纸篓。"
+          }
+        }
+      }
+    },
+    "convert.error.unreadablePDF": {
+      "comment": "Error when opening source PDF fails",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Could not open PDF \"%@\"."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "无法打开 PDF「%@」。"
+          }
+        }
+      }
+    },
+    "convert.error.unsupportedVideoPreset": {
+      "comment": "Error when video export preset is unsupported",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Unsupported video export preset."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "不支持的视频导出预设。"
+          }
+        }
+      }
+    },
+    "convert.error.videoExportFailed": {
+      "comment": "Error when AVAssetExportSession fails",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Video conversion failed: %@"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "视频转换失败：%@"
+          }
+        }
+      }
+    },
+    "convert.error.videoExportUnavailable": {
+      "comment": "Error when AVAssetExportSession cannot export with chosen preset",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Cannot export \"%@\" with the selected preset."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "无法使用所选预设导出「%@」。"
+          }
+        }
+      }
+    },
+    "convert.images.format": {
+      "comment": "Label for image output format selector",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Format"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "输出格式"
+          }
+        }
+      }
+    },
+    "convert.images.lossless": {
+      "comment": "Hint label for lossless image formats",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Lossless"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "无损格式"
+          }
+        }
+      }
+    },
+    "convert.images.maxDimensionPx": {
+      "comment": "Label for max pixel dimension field",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Longest edge (px)"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "最大边长 (px)"
+          }
+        }
+      }
+    },
+    "convert.images.privacy": {
+      "comment": "Label for metadata stripping toggle",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Privacy"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "隐私保护"
+          }
+        }
+      }
+    },
+    "convert.images.quality": {
+      "comment": "Label for image quality slider",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Quality"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "压缩质量"
+          }
+        }
+      }
+    },
+    "convert.images.resize": {
+      "comment": "Label for image resize toggle",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Max Size"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "限制尺寸"
+          }
+        }
+      }
+    },
+    "convert.images.stripMetadata": {
+      "comment": "Description for strip image metadata toggle",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Remove EXIF, GPS & camera metadata"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "移除 EXIF、GPS 定位与相机信息"
+          }
+        }
+      }
+    },
+    "convert.pdf.action": {
+      "comment": "Label for PDF action segmented control",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Action"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "操作"
+          }
+        }
+      }
+    },
+    "convert.pdf.compression": {
+      "comment": "Label for PDF compression preset selector",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Compression"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "压缩等级"
+          }
+        }
+      }
+    },
+    "convert.pdf.includeImages": {
+      "comment": "Toggle description for including selected images in combined PDF",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Include selected images in combined PDF"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "将所选图片一并合并到 PDF"
+          }
+        }
+      }
+    },
+    "convert.pdf.mergeImages": {
+      "comment": "Label for include-images toggle in PDF section",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Merge"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "合并选项"
+          }
+        }
+      }
+    },
+    "convert.pdf.mode.combine": {
+      "comment": "PDF conversion mode combining files into one PDF",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Combine into One PDF"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "合并为单个 PDF"
+          }
+        }
+      }
+    },
+    "convert.pdf.mode.shrink": {
+      "comment": "PDF conversion mode shrinking each PDF",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Shrink PDF"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "压缩 PDF"
+          }
+        }
+      }
+    },
+    "convert.pdf.preset.compact": {
+      "comment": "Compact PDF shrink preset",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Smallest (96 DPI)"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "极限压缩 (96 DPI)"
+          }
+        }
+      }
+    },
+    "convert.pdf.preset.high": {
+      "comment": "High-quality PDF shrink preset",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Balanced (200 DPI)"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "均衡画质 (200 DPI)"
+          }
+        }
+      }
+    },
+    "convert.pdf.preset.medium": {
+      "comment": "Medium PDF shrink preset",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Smaller (144 DPI)"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "标准压缩 (144 DPI)"
+          }
+        }
+      }
+    },
+    "convert.progress.cancelled": {
+      "comment": "Status message when batch conversion is cancelled",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Cancelled (%lld of %lld completed)"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "已取消（已完成 %lld / %lld 项）"
+          }
+        }
+      }
+    },
+    "convert.section.destination": {
+      "comment": "Destination section header in Convert & Shrink window",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Destination"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "输出位置"
+          }
+        }
+      }
+    },
+    "convert.section.images": {
+      "comment": "Images section header in Convert & Shrink window",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Images"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "图片"
+          }
+        }
+      }
+    },
+    "convert.section.pdf": {
+      "comment": "PDF section header in Convert & Shrink window",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "PDF Documents"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "PDF 文档"
+          }
+        }
+      }
+    },
+    "convert.section.video": {
+      "comment": "Videos section header in Convert & Shrink window",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Videos"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "视频"
+          }
+        }
+      }
+    },
+    "convert.status.completedWithErrors": {
+      "comment": "Status bar message when conversion finishes with some failures",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Converted %lld item(s), %lld failed: %@"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "已完成 %lld 项，失败 %lld 项：%@"
+          }
+        }
+      }
+    },
+    "convert.status.completedWithUndo": {
+      "comment": "Status bar message when conversion succeeds with Undo hint",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Converted %lld item(s). Press %@ to undo."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "已完成 %lld 项转换，按 %@ 可撤销。"
+          }
+        }
+      }
+    },
+    "convert.status.noSupportedSelection": {
+      "comment": "Status bar message when selection contains no convertible local media",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Select local images, PDFs, or videos to convert."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "请选择本地图片、PDF 或视频文件进行转换。"
+          }
+        }
+      }
+    },
+    "convert.summary.empty": {
+      "comment": "Summary text when no convertible local files are selected",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "No supported local media files selected"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "未选择受支持的本地媒体文件"
+          }
+        }
+      }
+    },
+    "convert.summary.images": {
+      "comment": "Image count segment in Convert & Shrink summary",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%lld image(s)"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%lld 张图片"
+          }
+        }
+      }
+    },
+    "convert.summary.pdfs": {
+      "comment": "PDF count segment in Convert & Shrink summary",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%lld PDF(s)"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%lld 份 PDF"
+          }
+        }
+      }
+    },
+    "convert.summary.skipped": {
+      "comment": "Note showing skipped remote/unsupported files in selection",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%lld remote or unsupported item(s) will be skipped."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "将跳过 %lld 个远程或不支持的项目。"
+          }
+        }
+      }
+    },
+    "convert.summary.videos": {
+      "comment": "Video count segment in Convert & Shrink summary",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%lld video(s)"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%lld 个视频"
+          }
+        }
+      }
+    },
+    "convert.undo.batchLabel": {
+      "comment": "Undo action label for Convert & Shrink batch",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Convert %lld item(s)"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "转换 %lld 个项目"
+          }
+        }
+      }
+    },
+    "convert.video.gifHint": {
+      "comment": "Hint text for animated GIF video export preset",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Animated GIF caps at 10 fps and 640 px max width (up to 60s)."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "动态 GIF 限制为 10 fps、最大宽度 640 px（最长 60 秒）。"
+          }
+        }
+      }
+    },
+    "convert.video.preset": {
+      "comment": "Label for video output preset selector",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Output"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "输出预设"
+          }
+        }
+      }
+    },
+    "convert.video.preset.animatedGIF": {
+      "comment": "Video export preset for animated GIF",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Animated GIF"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "动态 GIF"
+          }
+        }
+      }
+    },
+    "convert.video.preset.audioM4A": {
+      "comment": "Video export preset for M4A audio-only",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Audio Only (M4A)"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "仅音频 (M4A)"
+          }
+        }
+      }
+    },
+    "convert.video.preset.mp41080p": {
+      "comment": "Video export preset for 1080p MP4",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "MP4 (1080p)"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "MP4 (1080p)"
+          }
+        }
+      }
+    },
+    "convert.video.preset.mp4720p": {
+      "comment": "Video export preset for 720p MP4",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "MP4 (720p)"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "MP4 (720p)"
+          }
+        }
+      }
+    },
+    "convert.window.title": {
+      "comment": "Title of Convert & Shrink window",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Convert & Shrink"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "转换与压缩"
+          }
+        }
+      }
+    },
+    "menu.file.convertMedia": {
+      "comment": "File menu item for Convert & Shrink",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Convert…"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "转换…"
+          }
+        }
+      }
+    },
+    "menu.tools.convertMedia": {
+      "comment": "Tools menu item for Convert & Shrink",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Convert & Shrink…"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "转换与压缩…"
+          }
+        }
+      }
+    },
+    "shortcuts.action.convertMedia": {
+      "comment": "Shortcut registry title for Convert & Shrink",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Convert & Shrink…"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "转换与压缩…"
+          }
+        }
+      }
     }
   },
   "version": "1.0"

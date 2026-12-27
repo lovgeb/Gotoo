@@ -175,13 +175,14 @@ public enum ImageToolsService {
         )
     }
 
-    /// 格式转换与等比缩放（支持 EXIF 方向修正并保留关键元信息）。
+    /// 格式转换与等比缩放（支持 EXIF 方向修正、保留关键元信息或剥离隐私元数据）。
     public static func convertImage(
         at source: URL,
         to destination: URL,
         format: ImageOutputFormat,
         maxDimension: Int? = nil,
-        quality: Double = 0.88
+        quality: Double = 0.88,
+        stripMetadata: Bool = false
     ) -> OpResult {
         autoreleasepool {
             guard let imgSource = CGImageSourceCreateWithURL(source as CFURL, nil) else {
@@ -199,7 +200,8 @@ public enum ImageToolsService {
                 to: destination,
                 utTypeIdentifier: format.utType.identifier as CFString,
                 quality: quality,
-                preservedProps: sourceProps
+                preservedProps: sourceProps,
+                stripMetadata: stripMetadata
             )
         }
     }
@@ -341,7 +343,8 @@ public enum ImageToolsService {
         to destination: URL,
         utTypeIdentifier: CFString,
         quality: Double,
-        preservedProps: [CFString: Any]? = nil
+        preservedProps: [CFString: Any]? = nil,
+        stripMetadata: Bool = false
     ) -> OpResult {
         do {
             try FileManager.default.createDirectory(at: destination.deletingLastPathComponent(), withIntermediateDirectories: true)
@@ -357,10 +360,17 @@ public enum ImageToolsService {
             kCGImagePropertyOrientation: 1,
         ]
         if let preservedProps {
-            for key in [
-                kCGImagePropertyExifDictionary, kCGImagePropertyGPSDictionary, kCGImagePropertyIPTCDictionary, kCGImagePropertyDPIWidth,
-                kCGImagePropertyDPIHeight,
-            ] {
+            let keysToCopy: [CFString] =
+                stripMetadata
+                ? [kCGImagePropertyDPIWidth, kCGImagePropertyDPIHeight]
+                : [
+                    kCGImagePropertyExifDictionary,
+                    kCGImagePropertyGPSDictionary,
+                    kCGImagePropertyIPTCDictionary,
+                    kCGImagePropertyDPIWidth,
+                    kCGImagePropertyDPIHeight,
+                ]
+            for key in keysToCopy {
                 if let val = preservedProps[key] {
                     props[key] = val
                 }
