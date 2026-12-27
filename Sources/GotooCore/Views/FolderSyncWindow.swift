@@ -23,7 +23,29 @@ public final class FolderSyncWindowController: GotooAccessibleWindowController, 
     private var scanGeneration: UInt64 = 0
     private var executeGeneration: UInt64 = 0
 
+    public struct SaveSyncPresetConfiguration: Sendable, Equatable {
+        public var name: String
+        public var showInSidebar: Bool
+        public var schedule: SyncletSchedule
+        public var allowUnattendedRemoteDelete: Bool
+
+        public init(
+            name: String,
+            showInSidebar: Bool = true,
+            schedule: SyncletSchedule = .manual,
+            allowUnattendedRemoteDelete: Bool = false
+        ) {
+            self.name = name
+            self.showInSidebar = showInSidebar
+            self.schedule = schedule
+            self.allowUnattendedRemoteDelete = allowUnattendedRemoteDelete
+        }
+    }
+
+    public static var savePresetPromptHandlerForTesting: ((SaveSyncPresetConfiguration) -> SaveSyncPresetConfiguration?)?
+
     public var onSyncCompleted: ((FolderSyncExecutionResult) -> Void)?
+    public var onPresetsChanged: (() -> Void)?
     public var onOpenDiffToolSettings: (() -> Void)?
     public var announcementService: AccessibilityAnnouncementService = .shared
     public var appState: AppState = .shared
@@ -972,6 +994,16 @@ public final class FolderSyncWindowController: GotooAccessibleWindowController, 
     }
 
     @discardableResult
+    public func applyPreset(id: UUID) -> Bool {
+        reloadPresets()
+        guard let idx = presets.firstIndex(where: { $0.id == id }) else {
+            return false
+        }
+        presetPopUp.selectItem(at: idx)
+        return applyPreset(presets[idx])
+    }
+
+    @discardableResult
     public func applyPreset(_ preset: SyncPreset) -> Bool {
         guard let resolvedLeft = preset.leftEndpoint.resolveEndpoint(using: appState, transientServerResolver: transientServerResolver),
             let resolvedRight = preset.rightEndpoint.resolveEndpoint(using: appState, transientServerResolver: transientServerResolver)
@@ -1019,38 +1051,56 @@ public final class FolderSyncWindowController: GotooAccessibleWindowController, 
             )
             return
         }
+        let selectedIdx = presetPopUp.indexOfSelectedItem
+        let existingPreset = (!presets.isEmpty && selectedIdx >= 0) ? presets[safe: selectedIdx] : nil
+        let initialConfig = SaveSyncPresetConfiguration(
+            name: existingPreset?.name ?? "",
+            showInSidebar: existingPreset?.showInSidebar ?? true,
+            schedule: existingPreset?.schedule ?? .manual,
+            allowUnattendedRemoteDelete: existingPreset?.allowUnattendedRemoteDelete ?? false
+        )
         Task { @MainActor [weak self] in
             guard let self else { return }
-            guard
-                let name = await WindowSheetCoordinator.promptText(
-                    in: self.window,
-                    title: "保存同步预设",
-                    message: "输入同步预设名称（仅保存端点引用，不保存密码）",
-                    initialValue: "",
-                    placeholder: "例如：部署站点到生产服务器",
-                    confirmTitle: "保存",
-                    cancelTitle: "取消"
-                )
-            else { return }
+            let config: SaveSyncPresetConfiguration?
+            if let hook = Self.savePresetPromptHandlerForTesting {
+                config = hook(initialConfig)
+            } else {
+                config = await self.presentSavePresetSheet(initial: initialConfig)
+            }
+            guard let config else { return }
+            let trimmedName = config.name.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !trimmedName.isEmpty else { return }
             let patterns = self.excludeField.stringValue
                 .split(separator: ",")
                 .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
                 .filter { !$0.isEmpty }
+            let matchingExisting = self.presets.first(where: { $0.name == trimmedName })
             let preset = SyncPreset(
-                name: name,
+                id: matchingExisting?.id ?? UUID(),
+                name: trimmedName,
                 leftEndpoint: leftRef,
                 rightEndpoint: rightRef,
                 mode: self.mode,
                 includeHidden: self.includeHidden,
                 deleteExtraneous: (self.mode == .twoWay) ? false : self.deleteExtraneous,
                 compareContentByHash: self.compareContentByHash,
-                excludePatterns: patterns
+                excludePatterns: patterns,
+                createdAt: matchingExisting?.createdAt ?? Date(),
+                showInSidebar: config.showInSidebar,
+                schedule: config.schedule,
+                isSchedulePaused: matchingExisting?.isSchedulePaused ?? false,
+                allowUnattendedRemoteDelete: config.allowUnattendedRemoteDelete,
+                lastRunOutcome: matchingExisting?.lastRunOutcome
             )
             if SyncPresetStore.save(preset, to: self.presetFileURL) {
                 self.reloadPresets()
-                self.presetPopUp.selectItem(withTitle: name.trimmingCharacters(in: .whitespacesAndNewlines))
+                self.presetPopUp.selectItem(withTitle: trimmedName)
+                self.onPresetsChanged?()
                 self.summaryLabel.setAccessibleStatus(
-                    "已保存同步预设「\(name)」",
+                    String(
+                        format: GotooL10n.text("folderSync.preset.savedStatus", defaultValue: "Saved Synclet \"%@\""),
+                        trimmedName
+                    ),
                     priority: .medium,
                     channel: .folderSync,
                     service: self.announcementService,
@@ -1060,12 +1110,21 @@ public final class FolderSyncWindowController: GotooAccessibleWindowController, 
         }
     }
 
+    private func presentSavePresetSheet(initial: SaveSyncPresetConfiguration) async -> SaveSyncPresetConfiguration? {
+        let controller = SaveSyncPresetSheetController(initial: initial)
+        guard let sheetWindow = controller.window else { return nil }
+        let response = await WindowSheetCoordinator.presentCustomSheet(sheetWindow, in: window)
+        guard response == .OK else { return nil }
+        return controller.submittedConfiguration
+    }
+
     @objc private func deletePresetClicked() {
         guard !presets.isEmpty else { return }
         let idx = presetPopUp.indexOfSelectedItem
         guard idx >= 0, let preset = presets[safe: idx] else { return }
         SyncPresetStore.delete(id: preset.id, from: presetFileURL)
         reloadPresets()
+        onPresetsChanged?()
         summaryLabel.setAccessibleStatus(
             "已删除同步预设「\(preset.name)」",
             priority: .medium,
@@ -1927,5 +1986,224 @@ private final class FolderSyncRowCell: NSTableCellView, TextScaleResponsive {
         }
         GotooAccessibilityHelpers.associateLabel(pathLabel, with: actionPop, fallbackLabel: "\(item.relativePath) 同步操作")
         applyTextScale()
+    }
+}
+
+/// Modal sheet for saving or updating a Folder Sync preset / Synclet configuration.
+@MainActor
+public final class SaveSyncPresetSheetController: GotooAccessibleWindowController {
+    private static let schedulePresets: [SyncletSchedule] = [
+        .manual,
+        .onLaunch,
+        .interval(minutes: 5),
+        .interval(minutes: 15),
+        .interval(minutes: 30),
+        .interval(minutes: 60),
+        .interval(minutes: 120),
+    ]
+
+    public let titleLabel = NSTextField(labelWithString: "")
+    public let subtitleLabel = NSTextField(wrappingLabelWithString: "")
+    public let nameLabel = NSTextField(labelWithString: "")
+    public let nameField = GotooCapsuleTextField(frame: .zero)
+    public let scheduleLabel = NSTextField(labelWithString: "")
+    public let schedulePopUp = GotooPopUpButton(frame: .zero)
+    public let pinSidebarSwitch = GotooToggleSwitch(isOn: true)
+    public let pinSidebarLabel = NSTextField(labelWithString: "")
+    public let allowRemoteDeleteSwitch = GotooToggleSwitch(isOn: false)
+    public let allowRemoteDeleteLabel = NSTextField(labelWithString: "")
+    public let cancelButton: GotooPillButton
+    public let saveButton: GotooPillButton
+
+    public private(set) var submittedConfiguration: FolderSyncWindowController.SaveSyncPresetConfiguration?
+    private var scheduleOptions: [SyncletSchedule]
+    private var didFinish = false
+
+    public init(initial: FolderSyncWindowController.SaveSyncPresetConfiguration) {
+        var options = Self.schedulePresets
+        if !options.contains(initial.schedule) {
+            options.append(initial.schedule)
+        }
+        self.scheduleOptions = options
+        self.cancelButton = GotooPillButton(
+            title: GotooL10n.text("common.cancel", defaultValue: "Cancel"),
+            style: .neutral
+        )
+        self.saveButton = GotooPillButton(
+            title: GotooL10n.text("common.save", defaultValue: "Save"),
+            style: .accent
+        )
+
+        let win = NSWindow(
+            contentRect: NSRect(x: 0, y: 0, width: 452, height: 292),
+            styleMask: [.titled],
+            backing: .buffered,
+            defer: false
+        )
+        win.title = GotooL10n.text("folderSync.saveSheet.title", defaultValue: "Save Synclet Preset")
+        win.isReleasedWhenClosed = false
+        super.init(window: win)
+        buildUI(initial: initial)
+    }
+
+    required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
+
+    private func buildUI(initial: FolderSyncWindowController.SaveSyncPresetConfiguration) {
+        guard let win = window, let content = win.contentView else { return }
+        let theme = AppState.shared.resolvedTheme
+        win.appearance = theme.appearance
+        win.titlebarAppearsTransparent = true
+        win.backgroundColor = theme.windowBackground
+        content.wantsLayer = true
+        content.layer?.backgroundColor = theme.windowBackground.cgColor
+
+        let pad: CGFloat = 20
+        let contentW = content.bounds.width - pad * 2
+
+        titleLabel.stringValue = GotooL10n.text("folderSync.saveSheet.title", defaultValue: "Save Synclet Preset")
+        titleLabel.font = DesignTokens.fontTitle(14)
+        titleLabel.textColor = theme.inkPrimary
+        titleLabel.frame = NSRect(x: pad, y: content.bounds.height - 40, width: contentW, height: 22)
+        content.addSubview(titleLabel)
+
+        subtitleLabel.stringValue = GotooL10n.text(
+            "folderSync.saveSheet.subtitle",
+            defaultValue: "Only endpoint references are stored on disk; passwords are always resolved from Keychain."
+        )
+        subtitleLabel.font = DesignTokens.fontSmall(11.5)
+        subtitleLabel.textColor = theme.inkSecondary
+        subtitleLabel.maximumNumberOfLines = 2
+        subtitleLabel.frame = NSRect(x: pad, y: content.bounds.height - 76, width: contentW, height: 32)
+        content.addSubview(subtitleLabel)
+
+        nameLabel.stringValue = GotooL10n.text("folderSync.saveSheet.nameLabel", defaultValue: "Name")
+        nameLabel.font = DesignTokens.fontSmall(12)
+        nameLabel.textColor = theme.inkSecondary
+        nameLabel.frame = NSRect(x: pad, y: content.bounds.height - 104, width: contentW, height: 18)
+        content.addSubview(nameLabel)
+
+        nameField.stringValue = initial.name
+        nameField.placeholderString = GotooL10n.text(
+            "folderSync.saveSheet.namePlaceholder",
+            defaultValue: "e.g. Deploy Site to Production"
+        )
+        nameField.font = DesignTokens.fontBody(13)
+        nameField.frame = NSRect(x: pad, y: content.bounds.height - 138, width: contentW, height: 30)
+        nameField.applyTheme()
+        nameField.onTextChanged = { [weak self] _ in
+            self?.updateSaveEnabled()
+        }
+        nameField.onSubmit = { [weak self] _ in
+            self?.saveAction()
+        }
+        GotooAccessibilityHelpers.associateLabel(nameLabel, with: nameField)
+        content.addSubview(nameField)
+
+        scheduleLabel.stringValue = GotooL10n.text("folderSync.saveSheet.scheduleLabel", defaultValue: "Schedule")
+        scheduleLabel.font = DesignTokens.fontSmall(12)
+        scheduleLabel.textColor = theme.inkSecondary
+        scheduleLabel.frame = NSRect(x: pad, y: content.bounds.height - 176, width: 88, height: 20)
+        content.addSubview(scheduleLabel)
+
+        let selectedScheduleIdx = scheduleOptions.firstIndex(of: initial.schedule) ?? 0
+        schedulePopUp.setItems(scheduleOptions.map(\.localizedTitle), selectedIndex: selectedScheduleIdx)
+        schedulePopUp.frame = NSRect(x: pad + 92, y: content.bounds.height - 180, width: contentW - 92, height: 28)
+        GotooAccessibilityHelpers.associateLabel(scheduleLabel, with: schedulePopUp)
+        content.addSubview(schedulePopUp)
+
+        pinSidebarSwitch.isOn = initial.showInSidebar
+        pinSidebarSwitch.frame = NSRect(x: pad, y: content.bounds.height - 214, width: 34, height: 20)
+        content.addSubview(pinSidebarSwitch)
+
+        pinSidebarLabel.stringValue = GotooL10n.text(
+            "folderSync.saveSheet.pinSidebar",
+            defaultValue: "Pin Synclet to Sidebar for one-click runs"
+        )
+        pinSidebarLabel.font = DesignTokens.fontSmall(12)
+        pinSidebarLabel.textColor = theme.inkPrimary
+        pinSidebarLabel.frame = NSRect(x: pad + 42, y: content.bounds.height - 213, width: contentW - 42, height: 18)
+        GotooAccessibilityHelpers.associateLabel(pinSidebarLabel, with: pinSidebarSwitch)
+        content.addSubview(pinSidebarLabel)
+
+        allowRemoteDeleteSwitch.isOn = initial.allowUnattendedRemoteDelete
+        allowRemoteDeleteSwitch.frame = NSRect(x: pad, y: content.bounds.height - 244, width: 34, height: 20)
+        content.addSubview(allowRemoteDeleteSwitch)
+
+        allowRemoteDeleteLabel.stringValue = GotooL10n.text(
+            "folderSync.saveSheet.allowUnattendedRemoteDelete",
+            defaultValue: "Allow unattended permanent remote deletions"
+        )
+        allowRemoteDeleteLabel.font = DesignTokens.fontSmall(12)
+        allowRemoteDeleteLabel.textColor = theme.inkSecondary
+        allowRemoteDeleteLabel.frame = NSRect(x: pad + 42, y: content.bounds.height - 243, width: contentW - 42, height: 18)
+        GotooAccessibilityHelpers.associateLabel(allowRemoteDeleteLabel, with: allowRemoteDeleteSwitch)
+        content.addSubview(allowRemoteDeleteLabel)
+
+        saveButton.target = self
+        saveButton.action = #selector(saveAction)
+        saveButton.keyEquivalent = "\r"
+        let saveW = max(84, ceil(saveButton.intrinsicContentSize.width) + 12)
+        saveButton.frame = NSRect(x: content.bounds.width - pad - saveW, y: 16, width: saveW, height: 28)
+        content.addSubview(saveButton)
+
+        cancelButton.target = self
+        cancelButton.action = #selector(cancelAction)
+        cancelButton.keyEquivalent = "\u{1b}"
+        let cancelW = max(76, ceil(cancelButton.intrinsicContentSize.width) + 12)
+        cancelButton.frame = NSRect(x: saveButton.frame.minX - 10 - cancelW, y: 16, width: cancelW, height: 28)
+        content.addSubview(cancelButton)
+
+        updateSaveEnabled()
+        rebuildKeyViewLoop()
+
+        DispatchQueue.main.async { [weak self] in
+            guard let self, let win = self.window else { return }
+            win.makeFirstResponder(self.nameField.textField)
+            self.nameField.textField.currentEditor()?.selectAll(nil)
+        }
+    }
+
+    public override func preferredInitialFirstResponder() -> NSView? {
+        nameField.textField
+    }
+
+    private func updateSaveEnabled() {
+        let trimmed = nameField.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
+        let shouldEnable = !trimmed.isEmpty
+        if saveButton.isEnabled != shouldEnable {
+            saveButton.isEnabled = shouldEnable
+            rebuildKeyViewLoop()
+        }
+    }
+
+    public override func cancelOperation(_ sender: Any?) {
+        cancelAction()
+    }
+
+    @objc public func saveAction() {
+        guard !didFinish else { return }
+        let trimmed = nameField.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return }
+        let idx = schedulePopUp.indexOfSelectedItem
+        let selectedSchedule = scheduleOptions[safe: idx] ?? .manual
+        didFinish = true
+        submittedConfiguration = FolderSyncWindowController.SaveSyncPresetConfiguration(
+            name: trimmed,
+            showInSidebar: pinSidebarSwitch.isOn,
+            schedule: selectedSchedule,
+            allowUnattendedRemoteDelete: allowRemoteDeleteSwitch.isOn
+        )
+        if let win = window {
+            WindowSheetCoordinator.endSheet(win, returnCode: .OK)
+        }
+    }
+
+    @objc public func cancelAction() {
+        guard !didFinish else { return }
+        didFinish = true
+        submittedConfiguration = nil
+        if let win = window {
+            WindowSheetCoordinator.endSheet(win, returnCode: .cancel)
+        }
     }
 }

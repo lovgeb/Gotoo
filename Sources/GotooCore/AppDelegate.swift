@@ -117,6 +117,8 @@ public final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate,
                 targetController.showPreferences(page: .remoteHosts)
             case .openTasks:
                 targetController.showTaskList()
+            case .openSyncPreset(let presetID):
+                targetController.showFolderSync(presetID: presetID)
             }
         }
         NotificationService.shared.onPluginBadgeReminder = { [weak self] _, pluginName, title, body, _ in
@@ -177,7 +179,26 @@ public final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate,
             NSApp.activate()
             let didPresentRecovery = presentSettingsRecoveryAlertIfNeeded()
             presentWelcomeWindowIfNeeded(didPresentSettingsRecovery: didPresentRecovery)
+            configureAndStartSyncletScheduler()
         }
+    }
+
+    private func configureAndStartSyncletScheduler() {
+        guard ProcessInfo.processInfo.environment["XCTestConfigurationFilePath"] == nil else { return }
+        let service = SyncletService.shared
+        service.appState = state
+        service.presetFileURL = state.syncPresetFileURL
+        service.transientServerResolver = { [weak self] id in
+            self?.activeController?.resolveServerConfig(id: id)
+        }
+        service.onStateChanged = { [weak self] in
+            self?.state.reloadSyncPresets(rebuildSidebar: true)
+        }
+        service.onRunCompleted = { [weak self] preset, result in
+            guard let self else { return }
+            self.activeController?.handleSyncletRunCompleted(preset: preset, result: result)
+        }
+        service.startScheduler()
     }
 
     public func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool {
@@ -228,6 +249,7 @@ public final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate,
         menuBarController?.teardown()
         menuBarController = nil
         RemoteEditSessionWatcher.shared.stopAll()
+        SyncletService.shared.stopScheduler()
         RemotePreviewCache.shared.clearAll()
         ArchivePreviewCache.shared.clearAll()
         NetworkService.disconnectAllSFTP()
