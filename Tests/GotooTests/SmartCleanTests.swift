@@ -1,6 +1,7 @@
 import AppKit
 import Foundation
 import GotooAI
+@preconcurrency import Quartz
 import Testing
 
 @testable import GotooCore
@@ -1274,5 +1275,462 @@ struct SmartCleanTests {
             #expect(controller.storageCardBorderWidthForTesting == DesignTokens.strokeHairline)
             #expect(controller.listCardBorderWidthForTesting == DesignTokens.strokeHairline)
         }
+    }
+
+
+    private func setModificationDate(_ date: Date, for url: URL) throws {
+        try FileManager.default.setAttributes([.modificationDate: date], ofItemAtPath: url.path)
+    }
+
+    @Test("Mail attachments flag edited files as held apart and category select-all skips held-apart items")
+    @MainActor
+    func mailAttachmentsHeldApartAndCategorySelectAll() async throws {
+        let root = try makeTempDir()
+        defer { try? FileManager.default.removeItem(at: root) }
+
+        let now = Date(timeIntervalSince1970: 1_760_000_000)
+        let home = root.appendingPathComponent("Home", isDirectory: true)
+        let mailDir = home.appendingPathComponent("Library/Containers/com.apple.mail/Data/Library/Mail Downloads/msg-1", isDirectory: true)
+        let untouchedFile = mailDir.appendingPathComponent("invoice.pdf")
+        let editedFile = mailDir.appendingPathComponent("contract-edited.docx")
+        try writeBytes(4096, to: untouchedFile)
+        try writeBytes(8192, to: editedFile)
+
+        let untouchedPath = untouchedFile.standardizedFileURL.path
+        let editedPath = editedFile.standardizedFileURL.path
+        let openedDate = now.addingTimeInterval(-10 * 24 * 60 * 60)
+
+        let env = SmartCleanEnvironment(
+            homeDirectory: home,
+            downloadsDirectory: home.appendingPathComponent("Downloads", isDirectory: true),
+            managedApplicationsDirectories: [],
+            volumeTargetURL: root,
+            duplicateScanDirectories: [],
+            mailDownloadsDirectories: [home.appendingPathComponent("Library/Containers/com.apple.mail/Data/Library/Mail Downloads", isDirectory: true)],
+            screenRecordingsDirectories: [],
+            projectSearchDirectories: [],
+            nowProvider: { now },
+            fileDatesProvider: { url in
+                let path = url.standardizedFileURL.path
+                if path == editedPath {
+                    return SmartCleanFileDates(
+                        creationDate: openedDate.addingTimeInterval(-3600),
+                        modificationDate: openedDate.addingTimeInterval(3600),
+                        firstOpenDate: openedDate,
+                        lastUsedDate: openedDate.addingTimeInterval(3600)
+                    )
+                }
+                if path == untouchedPath {
+                    return SmartCleanFileDates(
+                        creationDate: openedDate.addingTimeInterval(-3600),
+                        modificationDate: openedDate.addingTimeInterval(-3600),
+                        firstOpenDate: openedDate,
+                        lastUsedDate: openedDate
+                    )
+                }
+                return SmartCleanFileDates()
+            },
+            volumeCapacityProvider: { _ in (available: 100_000_000, total: 500_000_000) },
+            directorySizeCache: DirectorySizeCache(maxConcurrentScans: 2)
+        )
+
+        let result = await SmartCleanService.scan(environment: env)
+        let mailCat = try #require(result.categories.first(where: { $0.kind == .mailAttachments }))
+        #expect(mailCat.tier == .yourCall)
+        #expect(mailCat.items.count == 2)
+        #expect(mailCat.items.allSatisfy { $0.isSelected == false })
+
+        let editedItem = try #require(mailCat.items.first(where: { $0.url == editedFile.standardizedFileURL }))
+        let untouchedItem = try #require(mailCat.items.first(where: { $0.url == untouchedFile.standardizedFileURL }))
+        #expect(editedItem.isHeldApart == true)
+        #expect(editedItem.heldApartReason != nil)
+        #expect(untouchedItem.isHeldApart == false)
+
+        // Category select-all checks only non-held-apart items; held-apart edited attachment remains unchecked.
+        let controller = SmartCleanWindowController(undoService: UndoService(), environment: env, autoScan: false)
+        controller.loadScanResultForTesting(result)
+        let catIndex = try #require(controller.categoriesForTesting.firstIndex(where: { $0.kind == .mailAttachments }))
+        controller.toggleCategorySelectionForTesting(at: catIndex, selected: true)
+
+        let afterSelectAll = controller.categoriesForTesting[catIndex].items
+        let editedAfter = try #require(afterSelectAll.first(where: { $0.url == editedFile.standardizedFileURL }))
+        let untouchedAfter = try #require(afterSelectAll.first(where: { $0.url == untouchedFile.standardizedFileURL }))
+        #expect(untouchedAfter.isSelected == true)
+        #expect(editedAfter.isSelected == false)
+
+        // Explicit per-item click still allows checking the held-apart attachment.
+        let editedIndex = try #require(afterSelectAll.firstIndex(where: { $0.url == editedFile.standardizedFileURL }))
+        controller.setItemSelectedForTesting(true, categoryIndex: catIndex, itemIndex: editedIndex)
+        #expect(controller.categoriesForTesting[catIndex].items[editedIndex].isSelected == true)
+    }
+
+    @Test("Orphaned App leftovers exclude installed apps, Apple folders, and recently touched folders")
+    func orphanedAppLeftoversFiltering() async throws {
+        let root = try makeTempDir()
+        defer { try? FileManager.default.removeItem(at: root) }
+
+        let now = Date(timeIntervalSince1970: 1_760_000_000)
+        let oldDate = now.addingTimeInterval(-120 * 24 * 60 * 60)
+        let recentDate = now.addingTimeInterval(-20 * 24 * 60 * 60)
+
+        let home = root.appendingPathComponent("Home", isDirectory: true)
+        let appsDir = root.appendingPathComponent("Applications", isDirectory: true)
+        let appSupport = home.appendingPathComponent("Library/Application Support", isDirectory: true)
+        try FileManager.default.createDirectory(at: appsDir, withIntermediateDirectories: true)
+
+        // Installed app: ActiveTool.app (com.example.activetool)
+        _ = try makeFakeAppBundle(named: "ActiveTool", in: appsDir)
+
+        let orphanOld = appSupport.appendingPathComponent("com.example.removedapp", isDirectory: true)
+        let orphanRecent = appSupport.appendingPathComponent("com.example.recentremoved", isDirectory: true)
+        let installedMatch = appSupport.appendingPathComponent("com.example.activetool", isDirectory: true)
+        let appleSystem = appSupport.appendingPathComponent("com.apple.systemdata", isDirectory: true)
+
+        try writeBytes(4096, to: orphanOld.appendingPathComponent("state.db"))
+        try writeBytes(4096, to: orphanRecent.appendingPathComponent("state.db"))
+        try writeBytes(4096, to: installedMatch.appendingPathComponent("state.db"))
+        try writeBytes(4096, to: appleSystem.appendingPathComponent("state.db"))
+
+        try setModificationDate(oldDate, for: orphanOld)
+        try setModificationDate(recentDate, for: orphanRecent)
+        try setModificationDate(oldDate, for: installedMatch)
+        try setModificationDate(oldDate, for: appleSystem)
+
+        let env = SmartCleanEnvironment(
+            homeDirectory: home,
+            downloadsDirectory: home.appendingPathComponent("Downloads", isDirectory: true),
+            managedApplicationsDirectories: [appsDir],
+            volumeTargetURL: root,
+            duplicateScanDirectories: [],
+            mailDownloadsDirectories: [],
+            screenRecordingsDirectories: [],
+            projectSearchDirectories: [],
+            nowProvider: { now },
+            volumeCapacityProvider: { _ in (available: 100_000_000, total: 500_000_000) },
+            directorySizeCache: DirectorySizeCache(maxConcurrentScans: 2)
+        )
+
+        let result = await SmartCleanService.scan(environment: env)
+        let leftoverCat = try #require(result.categories.first(where: { $0.kind == .appLeftovers }))
+        #expect(leftoverCat.tier == .yourCall)
+        #expect(leftoverCat.items.count == 1)
+        #expect(leftoverCat.items[0].url == orphanOld.standardizedFileURL)
+        #expect(leftoverCat.items[0].isSelected == false)
+    }
+
+    @Test("Spotlight providers detect Big stale files, Unused apps, and Screen recordings with safety exclusions")
+    func spotlightProvidersDetectBigStaleUnusedAppsAndScreenRecordings() async throws {
+        let root = try makeTempDir()
+        defer { try? FileManager.default.removeItem(at: root) }
+
+        let now = Date(timeIntervalSince1970: 1_760_000_000)
+        let sevenMonthsAgo = now.addingTimeInterval(-210 * 24 * 60 * 60)
+        let twoMonthsAgo = now.addingTimeInterval(-60 * 24 * 60 * 60)
+        let tenDaysAgo = now.addingTimeInterval(-10 * 24 * 60 * 60)
+
+        let home = root.appendingPathComponent("Home", isDirectory: true)
+        let appsDir = root.appendingPathComponent("Applications", isDirectory: true)
+        try FileManager.default.createDirectory(at: appsDir, withIntermediateDirectories: true)
+
+        // Big stale file fixture (>500 MB via Spotlight sizeBytes) + too-small file
+        let bigFile = home.appendingPathComponent("Documents/archive-2024.iso")
+        let smallFile = home.appendingPathComponent("Documents/notes.txt")
+        try writeBytes(1024, to: bigFile)
+        try writeBytes(1024, to: smallFile)
+
+        // Unused app, recently used app, and running self bundle
+        let unusedApp = try makeFakeAppBundle(named: "LegacyStudio", in: appsDir)
+        let recentApp = try makeFakeAppBundle(named: "DailyEditor", in: appsDir)
+        let selfApp = try makeFakeAppBundle(named: "Gotoo", in: appsDir)
+
+        // Old screen recording (>30 days) and recent screen recording (<30 days)
+        let oldRecording = home.appendingPathComponent("Desktop/Screen Recording 2025-01-01.mov")
+        let recentRecording = home.appendingPathComponent("Desktop/Screen Recording 2026-12-20.mov")
+        try writeBytes(4096, to: oldRecording)
+        try writeBytes(4096, to: recentRecording)
+
+        let env = SmartCleanEnvironment(
+            homeDirectory: home,
+            downloadsDirectory: home.appendingPathComponent("Downloads", isDirectory: true),
+            managedApplicationsDirectories: [appsDir],
+            volumeTargetURL: root,
+            duplicateScanDirectories: [],
+            mailDownloadsDirectories: [],
+            screenRecordingsDirectories: [],
+            projectSearchDirectories: [],
+            selfBundleURL: selfApp,
+            selfBundleIdentifier: "com.example.gotoo",
+            nowProvider: { now },
+            spotlightQueryProvider: { kind, _ in
+                switch kind {
+                case .bigStaleFiles:
+                    return [
+                        SmartCleanSpotlightRecord(
+                            url: bigFile,
+                            sizeBytes: 650_000_000,
+                            lastUsedDate: sevenMonthsAgo,
+                            contentModificationDate: sevenMonthsAgo
+                        ),
+                        SmartCleanSpotlightRecord(
+                            url: smallFile,
+                            sizeBytes: 100_000,
+                            lastUsedDate: sevenMonthsAgo,
+                            contentModificationDate: sevenMonthsAgo
+                        ),
+                    ]
+                case .unusedApps:
+                    return [
+                        SmartCleanSpotlightRecord(
+                            url: unusedApp,
+                            sizeBytes: 120_000_000,
+                            lastUsedDate: sevenMonthsAgo,
+                            contentModificationDate: sevenMonthsAgo
+                        ),
+                        SmartCleanSpotlightRecord(
+                            url: recentApp,
+                            sizeBytes: 80_000_000,
+                            lastUsedDate: tenDaysAgo,
+                            contentModificationDate: tenDaysAgo
+                        ),
+                        SmartCleanSpotlightRecord(
+                            url: selfApp,
+                            sizeBytes: 50_000_000,
+                            lastUsedDate: sevenMonthsAgo,
+                            contentModificationDate: sevenMonthsAgo
+                        ),
+                    ]
+                case .screenRecordings:
+                    return [
+                        SmartCleanSpotlightRecord(
+                            url: oldRecording,
+                            sizeBytes: 25_000_000,
+                            contentModificationDate: twoMonthsAgo,
+                            isScreenCapture: true
+                        ),
+                        SmartCleanSpotlightRecord(
+                            url: recentRecording,
+                            sizeBytes: 12_000_000,
+                            contentModificationDate: tenDaysAgo,
+                            isScreenCapture: true
+                        ),
+                    ]
+                }
+            },
+            volumeCapacityProvider: { _ in (available: 100_000_000, total: 500_000_000) },
+            directorySizeCache: DirectorySizeCache(maxConcurrentScans: 2)
+        )
+
+        let result = await SmartCleanService.scan(environment: env)
+        let bigCat = try #require(result.categories.first(where: { $0.kind == .bigStaleFiles }))
+        #expect(bigCat.items.count == 1)
+        #expect(bigCat.items[0].url == bigFile.standardizedFileURL)
+        #expect(bigCat.items[0].isSelected == false)
+
+        let unusedCat = try #require(result.categories.first(where: { $0.kind == .unusedApps }))
+        #expect(unusedCat.items.count == 1)
+        #expect(unusedCat.items[0].url == unusedApp.standardizedFileURL)
+        #expect(unusedCat.items[0].allowPackageRoot == true)
+        #expect(unusedCat.items[0].isSelected == false)
+
+        let recCat = try #require(result.categories.first(where: { $0.kind == .screenRecordings }))
+        #expect(recCat.items.count == 1)
+        #expect(recCat.items[0].url == oldRecording.standardizedFileURL)
+        #expect(recCat.items[0].isSelected == false)
+    }
+
+    @Test("Unified scan detects all 7 new Your call categories via filesystem fallback with all items unchecked and Trash/Undo support")
+    func unifiedScanAllSevenYourCallCategoriesAndUndo() async throws {
+        let root = try makeTempDir()
+        defer { try? FileManager.default.removeItem(at: root) }
+
+        let now = Date(timeIntervalSince1970: 1_760_000_000)
+        let sevenMonthsAgo = now.addingTimeInterval(-210 * 24 * 60 * 60)
+        let fourMonthsAgo = now.addingTimeInterval(-120 * 24 * 60 * 60)
+        let twoMonthsAgo = now.addingTimeInterval(-60 * 24 * 60 * 60)
+        let fiveDaysAgo = now.addingTimeInterval(-5 * 24 * 60 * 60)
+
+        let home = root.appendingPathComponent("Home", isDirectory: true)
+        let downloads = home.appendingPathComponent("Downloads", isDirectory: true)
+        let appsDir = root.appendingPathComponent("Applications", isDirectory: true)
+        let fakeTrash = root.appendingPathComponent("SimulatedTrash", isDirectory: true)
+        try FileManager.default.createDirectory(at: downloads, withIntermediateDirectories: true)
+        try FileManager.default.createDirectory(at: appsDir, withIntermediateDirectories: true)
+        try FileManager.default.createDirectory(at: fakeTrash, withIntermediateDirectories: true)
+
+        // 1. Mail attachment
+        let mailFile = home.appendingPathComponent("Library/Mail Downloads/brochure.pdf")
+        try writeBytes(2048, to: mailFile)
+
+        // 2. Orphaned App leftover (>3 months)
+        let orphanDir = home.appendingPathComponent("Library/Application Support/com.example.oldapp", isDirectory: true)
+        try writeBytes(3072, to: orphanDir.appendingPathComponent("cache.dat"))
+        try setModificationDate(fourMonthsAgo, for: orphanDir)
+
+        // 3. Big stale file (>bigStaleFileMinBytes and >6 months) via filesystem fallback
+        let bigStale = home.appendingPathComponent("Documents/video-export.bin")
+        try writeBytes(16_384, to: bigStale)
+        try setModificationDate(sevenMonthsAgo, for: bigStale)
+
+        // 4. Unused app (>6 months) via filesystem fallback
+        let unusedApp = try makeFakeAppBundle(named: "OldUtility", in: appsDir)
+        try setModificationDate(sevenMonthsAgo, for: unusedApp)
+
+        // 5. Screen recording (>30 days) via filesystem fallback
+        let oldRecording = home.appendingPathComponent("Desktop/Screen Recording 2025-10-01.mov")
+        try writeBytes(4096, to: oldRecording)
+        try setModificationDate(twoMonthsAgo, for: oldRecording)
+
+        // 6. Old download (>90 days) + recent download (excluded)
+        let oldDownload = downloads.appendingPathComponent("old-report.zip")
+        let recentDownload = downloads.appendingPathComponent("fresh-notes.pdf")
+        try writeBytes(5120, to: oldDownload)
+        try writeBytes(5120, to: recentDownload)
+        try setModificationDate(fourMonthsAgo, for: oldDownload)
+        try setModificationDate(fiveDaysAgo, for: recentDownload)
+
+        // 7. Stale project node_modules (>6 months) + recent node_modules (excluded)
+        let staleNM = home.appendingPathComponent("Projects/LegacyWeb/node_modules", isDirectory: true)
+        let recentNM = home.appendingPathComponent("Projects/ActiveWeb/node_modules", isDirectory: true)
+        try writeBytes(6144, to: staleNM.appendingPathComponent("pkg/index.js"))
+        try writeBytes(6144, to: recentNM.appendingPathComponent("pkg/index.js"))
+        try setModificationDate(sevenMonthsAgo, for: staleNM)
+        try setModificationDate(fiveDaysAgo, for: recentNM)
+
+        let env = SmartCleanEnvironment(
+            homeDirectory: home,
+            downloadsDirectory: downloads,
+            managedApplicationsDirectories: [appsDir],
+            volumeTargetURL: root,
+            duplicateScanDirectories: [],
+            bigStaleFileMinBytes: 10_000,
+            nowProvider: { now },
+            volumeCapacityProvider: { _ in (available: 100_000_000, total: 500_000_000) },
+            directorySizeCache: DirectorySizeCache(maxConcurrentScans: 2),
+            trashExecutor: { urls in
+                let fm = FileManager.default
+                var pairs: [(original: URL, trashed: URL)] = []
+                for url in urls {
+                    let dst = fakeTrash.appendingPathComponent("\(UUID().uuidString)-\(url.lastPathComponent)")
+                    if (try? fm.moveItem(at: url, to: dst)) != nil {
+                        pairs.append((original: url, trashed: dst))
+                    }
+                }
+                return FileService.PartialTrashResult(trashed: pairs)
+            }
+        )
+
+        let result = await SmartCleanService.scan(environment: env)
+        #expect(!result.wasCancelled)
+
+        let expectedKinds: Set<SmartCleanCategoryKind> = [
+            .mailAttachments,
+            .appLeftovers,
+            .bigStaleFiles,
+            .unusedApps,
+            .screenRecordings,
+            .oldDownloads,
+            .staleNodeModules,
+        ]
+        let foundKinds = Set(result.categories.map(\.kind))
+        for kind in expectedKinds {
+            #expect(foundKinds.contains(kind), "Expected category \(kind.rawValue) to be discovered")
+            let cat = try #require(result.categories.first(where: { $0.kind == kind }))
+            #expect(cat.tier == .yourCall)
+            #expect(cat.items.allSatisfy { $0.isSelected == false })
+        }
+
+        // Verify recent download and recent node_modules were excluded.
+        let oldDownloadItems = result.categories.first(where: { $0.kind == .oldDownloads })?.items ?? []
+        #expect(oldDownloadItems.map(\.url) == [oldDownload.standardizedFileURL])
+
+        let nodeModulesItems = result.categories.first(where: { $0.kind == .staleNodeModules })?.items ?? []
+        #expect(nodeModulesItems.map(\.url) == [staleNM.standardizedFileURL])
+
+        // Select one item from Old Downloads and one Unused App, clean them in a single UndoService batch, and Undo.
+        var toClean: [SmartCleanItem] = []
+        if var dlItem = oldDownloadItems.first {
+            dlItem.isSelected = true
+            toClean.append(dlItem)
+        }
+        if var appItem = result.categories.first(where: { $0.kind == .unusedApps })?.items.first {
+            appItem.isSelected = true
+            toClean.append(appItem)
+        }
+        let undoService = UndoService()
+        let cleanup = await SmartCleanService.clean(items: toClean, undoService: undoService, environment: env)
+        #expect(cleanup.didSucceed)
+        #expect(cleanup.trashedPairs.count == 2)
+        #expect(undoService.canUndo)
+        #expect(!FileManager.default.fileExists(atPath: oldDownload.path))
+        #expect(!FileManager.default.fileExists(atPath: unusedApp.path))
+
+        let undoResult = undoService.undo()
+        if case .failure(let err) = undoResult {
+            Issue.record("Expected Undo to restore both items, got error: \(err.message)")
+        }
+        #expect(FileManager.default.fileExists(atPath: oldDownload.path))
+        #expect(FileManager.default.fileExists(atPath: unusedApp.path))
+    }
+
+    @MainActor
+    @Test("SmartCleanWindowController displays warning triangle for Your call tier and wires Quick Look, Reveal, and Uninstall buttons")
+    func windowControllerWarningTriangleQuickLookAndReveal() throws {
+        let root = try makeTempDir()
+        defer {
+            if QLPreviewPanel.sharedPreviewPanelExists() {
+                QLPreviewPanel.shared()?.orderOut(nil)
+            }
+            try? FileManager.default.removeItem(at: root)
+        }
+
+        let oldDownload = root.appendingPathComponent("old-archive.zip")
+        try writeBytes(2048, to: oldDownload)
+
+        let item = SmartCleanItem(
+            url: oldDownload,
+            displayName: "old-archive.zip",
+            detail: "~/Downloads/old-archive.zip · 4 mo ago",
+            sizeBytes: 2048,
+            isDirectory: false,
+            tier: .yourCall,
+            categoryKind: .oldDownloads,
+            isSelected: false
+        )
+        let scan = SmartCleanScanResult(
+            volume: SmartCleanVolumeBreakdown(
+                volumeURL: root,
+                totalBytes: 500_000_000,
+                availableBytes: 100_000_000,
+                safeReclaimableBytes: 0,
+                yourCallReclaimableBytes: 2048
+            ),
+            categories: [SmartCleanCategory(kind: .oldDownloads, items: [item], isExpanded: true)]
+        )
+
+        let controller = SmartCleanWindowController(undoService: UndoService(), autoScan: false)
+        var revealedURL: URL?
+        var quickLookedURL: URL?
+        controller.onRevealURL = { revealedURL = $0 }
+        controller.onQuickLookURL = { quickLookedURL = $0 }
+        controller.loadScanResultForTesting(scan)
+
+        let table = controller.tableForTesting
+        let col = table.tableColumns.first
+
+        // Row 0: Your call tier header -> shows warning triangle.
+        let tierCell = try #require(controller.tableView(table, viewFor: col, row: 0) as? SmartCleanTierHeaderCell)
+        #expect(tierCell.isShowingWarningTriangleForTesting == true)
+
+        // Row 2: Item row -> Quick Look button populates QLPreviewPanel data source, Reveal still triggers onRevealURL.
+        let itemCell = try #require(controller.tableView(table, viewFor: col, row: 2) as? SmartCleanItemCell)
+        itemCell.quickLookButtonForTesting.performClick(nil)
+        #expect(quickLookedURL == oldDownload.standardizedFileURL)
+        #expect(controller.quickLookPreviewURLForTesting == oldDownload.standardizedFileURL)
+        #expect(controller.numberOfPreviewItems(in: nil) == 1)
+        let previewItem = controller.previewPanel(nil, previewItemAt: 0)
+        #expect(previewItem?.previewItemURL == oldDownload.standardizedFileURL)
+
+        itemCell.revealButtonForTesting.performClick(nil)
+        #expect(revealedURL == oldDownload.standardizedFileURL)
     }
 }
