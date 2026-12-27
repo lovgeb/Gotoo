@@ -10887,9 +10887,14 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
         panel.canChooseDirectories = true
         panel.allowsMultipleSelection = true
         panel.directoryURL = FileManager.default.homeDirectoryForCurrentUser
-        guard panel.runModal() == .OK, !panel.urls.isEmpty else { return }
-        for url in panel.urls {
-            addIndexedRootURL(url)
+        Task { @MainActor [weak self] in
+            guard let self else { return }
+            guard let urls = await WindowSheetCoordinator.presentOpenPanel(panel, in: self.window), !urls.isEmpty else {
+                return
+            }
+            for url in urls {
+                self.addIndexedRootURL(url)
+            }
         }
     }
 

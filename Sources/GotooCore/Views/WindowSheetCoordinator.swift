@@ -30,7 +30,19 @@ public final class WindowSheetCoordinator {
     /// 供单元测试注入的信息提示回调钩子（为 `nil` 时走真实窗口 Sheet）。
     public static var informHandlerForTesting: ((_ title: String, _ message: String, _ okTitle: String) -> Void)?
 
-    /// 以窗口级信息 Sheet 展示帮助或诊断摘要，不阻塞其他 Gotoo 窗口。
+    /// 供单元测试注入的通用弹窗回调钩子（为 `nil` 时走真实窗口 Sheet）。
+    public static var alertHandlerForTesting:
+        ((_ title: String, _ message: String, _ buttons: [String], _ style: NSAlert.Style) -> NSApplication.ModalResponse?)?
+
+    /// 供单元测试强制模拟“无可见宿主窗口”状态，避免受同进程其他测试遗留窗口干扰。
+    internal static var suppressHostWindowLookupForTesting = false
+
+    /// 返回当前是否存在可用于挂载窗口级 Sheet 的可见宿主窗口。
+    public static func hasVisibleHostWindow(preferred: NSWindow?) -> Bool {
+        resolveHostWindow(preferred: preferred) != nil
+    }
+
+    /// 以窗口级信息 Sheet 展示帮助或诊断摘要，不阻塞其他 Gotoo 窗口，并与同窗口其他 Sheet 串行化。
     public static func inform(
         in window: NSWindow?,
         title: String,
@@ -45,14 +57,81 @@ public final class WindowSheetCoordinator {
         guard let hostWindow = resolveHostWindow(preferred: window) else {
             return
         }
-        let alert = NSAlert()
-        alert.alertStyle = style
-        alert.messageText = title
-        alert.informativeText = message
-        let okButton = alert.addButton(withTitle: okTitle)
-        okButton.keyEquivalent = "\r"
-        alert.window.appearance = AppState.shared.resolvedTheme.appearance
-        alert.beginSheetModal(for: hostWindow) { _ in }
+        Task { @MainActor in
+            _ = await presentSerializedAlert(
+                in: hostWindow,
+                title: title,
+                message: message,
+                buttons: [okTitle],
+                style: style
+            )
+        }
+    }
+
+    /// 以串行化窗口级 Alert Sheet 展示自定义按钮与可选附件视图；无可见宿主窗口时返回 `nil`。
+    @discardableResult
+    public static func presentAlert(
+        in window: NSWindow?,
+        title: String,
+        message: String,
+        buttons: [String] = [GotooL10n.text("common.ok", defaultValue: "OK")],
+        style: NSAlert.Style = .informational,
+        destructiveButtonIndices: Set<Int> = [],
+        accessoryViewProvider: (@MainActor (NSAlert) -> NSView?)? = nil
+    ) async -> NSApplication.ModalResponse? {
+        let effectiveButtons = buttons.isEmpty ? [GotooL10n.text("common.ok", defaultValue: "OK")] : buttons
+        if let hook = alertHandlerForTesting {
+            return hook(title, message, effectiveButtons, style)
+        }
+        guard let hostWindow = resolveHostWindow(preferred: window) else {
+            return nil
+        }
+        return await presentSerializedAlert(
+            in: hostWindow,
+            title: title,
+            message: message,
+            buttons: effectiveButtons,
+            style: style,
+            destructiveButtonIndices: destructiveButtonIndices,
+            accessoryViewProvider: accessoryViewProvider
+        )
+    }
+
+    private static func presentSerializedAlert(
+        in hostWindow: NSWindow,
+        title: String,
+        message: String,
+        buttons: [String],
+        style: NSAlert.Style,
+        destructiveButtonIndices: Set<Int> = [],
+        accessoryViewProvider: (@MainActor (NSAlert) -> NSView?)? = nil
+    ) async -> NSApplication.ModalResponse {
+        await withSerializedSheetPresentation(for: hostWindow) {
+            let alert = NSAlert()
+            alert.alertStyle = style
+            alert.messageText = title
+            alert.informativeText = message
+            for (index, buttonTitle) in buttons.enumerated() {
+                let button = alert.addButton(withTitle: buttonTitle)
+                if index == 0 {
+                    button.keyEquivalent = "\r"
+                }
+                if destructiveButtonIndices.contains(index) {
+                    button.hasDestructiveAction = true
+                }
+            }
+            if let accessoryView = accessoryViewProvider?(alert) {
+                alert.accessoryView = accessoryView
+            }
+            alert.window.appearance = AppState.shared.resolvedTheme.appearance
+
+            return await withCheckedContinuation { continuation in
+                alert.beginSheetModal(for: hostWindow) { response in
+                    alert.window.orderOut(nil)
+                    continuation.resume(returning: response)
+                }
+            }
+        }
     }
 
     /// 供单元测试注入的打开面板回调钩子（为 `nil` 时走真实窗口 Sheet 或无窗非阻塞面板）。
@@ -276,6 +355,11 @@ public final class WindowSheetCoordinator {
                     sheetWindow.orderOut(nil)
                     continuation.resume(returning: response)
                 }
+                if let accessible = sheetWindow.windowController as? GotooAccessibleWindowController,
+                    let initialResponder = accessible.preferredInitialFirstResponder()
+                {
+                    sheetWindow.makeFirstResponder(initialResponder)
+                }
             }
         }
     }
@@ -317,6 +401,7 @@ public final class WindowSheetCoordinator {
     }
 
     private static func resolveHostWindow(preferred: NSWindow?) -> NSWindow? {
+        if suppressHostWindowLookupForTesting { return nil }
         if let preferred, preferred.isVisible { return preferred }
         if let key = NSApp?.keyWindow, key.isVisible { return key }
         if let main = NSApp?.mainWindow, main.isVisible { return main }

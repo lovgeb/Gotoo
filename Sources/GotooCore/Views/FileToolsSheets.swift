@@ -2355,30 +2355,39 @@ public final class ArchivePasswordPromptSheetController: GotooAccessibleWindowCo
         )
         guard let sheetWindow = controller.window else { return nil }
 
+        if let parentWindow, WindowSheetCoordinator.hasVisibleHostWindow(preferred: parentWindow) {
+            var submittedPassword: String?
+            controller.onComplete = { [weak sheetWindow] password in
+                submittedPassword = password
+                if let sheetWindow {
+                    WindowSheetCoordinator.endSheet(
+                        sheetWindow,
+                        returnCode: password != nil ? .OK : .cancel
+                    )
+                }
+            }
+            let response = await WindowSheetCoordinator.presentCustomSheet(sheetWindow, in: parentWindow)
+            if response != .OK {
+                controller.finish(with: nil)
+                return nil
+            }
+            return submittedPassword
+        }
+
         return await withCheckedContinuation { continuation in
             var resumed = false
-            controller.onComplete = { [weak parentWindow, weak sheetWindow] password in
+            controller.onComplete = { [weak sheetWindow] password in
                 guard !resumed else { return }
                 resumed = true
-                if let parentWindow, let sheetWindow, parentWindow.sheets.contains(sheetWindow) {
-                    parentWindow.endSheet(sheetWindow)
-                }
                 sheetWindow?.orderOut(nil)
                 _ = controller
                 continuation.resume(returning: password)
             }
 
-            if let parentWindow {
-                parentWindow.beginSheet(sheetWindow) { _ in
-                    controller.finish(with: nil)
-                }
-                sheetWindow.makeFirstResponder(controller.preferredInitialFirstResponder())
-            } else {
-                controller.showWindow(nil)
-                sheetWindow.center()
-                sheetWindow.makeKeyAndOrderFront(nil)
-                sheetWindow.makeFirstResponder(controller.preferredInitialFirstResponder())
-            }
+            controller.showWindow(nil)
+            sheetWindow.center()
+            sheetWindow.makeKeyAndOrderFront(nil)
+            sheetWindow.makeFirstResponder(controller.preferredInitialFirstResponder())
         }
     }
 
