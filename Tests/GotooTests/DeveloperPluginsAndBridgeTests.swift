@@ -508,4 +508,246 @@ struct DeveloperPluginsAndBridgeTests {
         ).get()
         #expect(copyPayload["copiedPaths"] as? [String] == ["CLAUDE.md"])
     }
+
+    private actor ProbeConcurrencyTracker {
+        private var current = 0
+        private var peak = 0
+        private var total = 0
+
+        func enter() {
+            current += 1
+            total += 1
+            if current > peak {
+                peak = current
+            }
+        }
+
+        func leave() {
+            current -= 1
+        }
+
+        func snapshot() -> (peak: Int, total: Int) {
+            (peak, total)
+        }
+    }
+
+    private actor InspectionInvocationCounter {
+        private var count = 0
+
+        func increment() -> Int {
+            count += 1
+            return count
+        }
+
+        func value() -> Int {
+            count
+        }
+    }
+
+    @Test("DeveloperPackageInspectorService offloads install size enrichment and computes directory and file sizes")
+    func offloadedEnrichInstallSizesComputesExpectedBytes() async throws {
+        let root = try Self.makeTempDir(prefix: "gotoo-pkg-sizing")
+        defer { try? FileManager.default.removeItem(at: root) }
+
+        let dirPkg = root.appendingPathComponent("dir-pkg", isDirectory: true)
+        try FileManager.default.createDirectory(at: dirPkg, withIntermediateDirectories: true)
+        try Data(repeating: 0x41, count: 4096).write(to: dirPkg.appendingPathComponent("a.bin"))
+        try Data(repeating: 0x42, count: 2048).write(to: dirPkg.appendingPathComponent("b.bin"))
+
+        let filePkg = root.appendingPathComponent("single-bin")
+        try Data(repeating: 0x43, count: 1024).write(to: filePkg)
+
+        let missingPath = root.appendingPathComponent("does-not-exist").path
+
+        let items = [
+            DeveloperPackageItem(
+                id: "homebrew:dir-pkg",
+                name: "dir-pkg",
+                manager: .homebrew,
+                version: "1.0.0",
+                sizeBytes: nil,
+                installPath: dirPkg.path,
+                uninstallCommand: "brew uninstall dir-pkg"
+            ),
+            DeveloperPackageItem(
+                id: "cargo:single-bin",
+                name: "single-bin",
+                manager: .cargo,
+                version: "0.2.0",
+                sizeBytes: nil,
+                installPath: filePkg.path,
+                uninstallCommand: "cargo uninstall single-bin"
+            ),
+            DeveloperPackageItem(
+                id: "npm:presized",
+                name: "presized",
+                manager: .npm,
+                version: "3.0.0",
+                sizeBytes: 12_345,
+                installPath: dirPkg.path,
+                uninstallCommand: "npm uninstall -g presized"
+            ),
+            DeveloperPackageItem(
+                id: "pipx:missing",
+                name: "missing",
+                manager: .pipx,
+                version: "0.1.0",
+                sizeBytes: nil,
+                installPath: missingPath,
+                uninstallCommand: "pipx uninstall missing"
+            ),
+        ]
+
+        let enriched = await DeveloperPackageInspectorService.enrichInstallSizes(items)
+        #expect(enriched.count == 4)
+        let dirSize = try #require(enriched[0].sizeBytes)
+        #expect(dirSize >= 6144)
+        let fileSize = try #require(enriched[1].sizeBytes)
+        #expect(fileSize >= 1024)
+        #expect(enriched[2].sizeBytes == 12_345)
+        #expect(enriched[3].sizeBytes == nil)
+    }
+
+    @Test("DeveloperPackageInspectorService bounds parallel Go probes to 8 concurrent tasks and improves wall-clock latency")
+    func boundedParallelGoProbesAndWallClockTiming() async {
+        let binaryCount = 24
+        let binaries: [DeveloperPackageInspectorService.GoBinaryEntry] = (0..<binaryCount).map { index in
+            let name = String(format: "tool-%02d", index)
+            return DeveloperPackageInspectorService.GoBinaryEntry(
+                url: URL(fileURLWithPath: "/tmp/fake-go/bin/\(name)"),
+                sizeBytes: Int64(1000 + index)
+            )
+        }
+
+        let probeDelay: Duration = .milliseconds(25)
+        let clock = ContinuousClock()
+
+        let sequentialStart = clock.now
+        let sequentialItems = await DeveloperPackageInspectorService.probeGoBinaries(
+            binaries,
+            maxConcurrency: 1
+        ) { url in
+            try? await Task.sleep(for: probeDelay)
+            let name = url.lastPathComponent
+            return """
+                \(url.path): go1.24.0
+                \tmod\tgithub.com/example/\(name)\tv1.0.0\th1:abc
+                """
+        }
+        let sequentialDuration = clock.now - sequentialStart
+
+        let tracker = ProbeConcurrencyTracker()
+        let parallelStart = clock.now
+        let parallelItems = await DeveloperPackageInspectorService.probeGoBinaries(
+            binaries,
+            maxConcurrency: DeveloperPackageInspectorService.maxConcurrentGoProbes
+        ) { url in
+            await tracker.enter()
+            try? await Task.sleep(for: probeDelay)
+            await tracker.leave()
+            let name = url.lastPathComponent
+            return """
+                \(url.path): go1.24.0
+                \tmod\tgithub.com/example/\(name)\tv1.0.0\th1:abc
+                """
+        }
+        let parallelDuration = clock.now - parallelStart
+
+        let stats = await tracker.snapshot()
+        #expect(stats.total == binaryCount)
+        #expect(stats.peak <= DeveloperPackageInspectorService.maxConcurrentGoProbes)
+        #expect(stats.peak >= 2)
+        #expect(parallelItems == sequentialItems)
+        #expect(parallelItems.count == binaryCount)
+        #expect(parallelItems.first?.name == "tool-00")
+        #expect(parallelItems.last?.name == "tool-23")
+        #expect(parallelItems.first?.version == "v1.0.0")
+        #expect(parallelDuration < sequentialDuration)
+    }
+
+    @MainActor
+    @Test("PluginBridgeHandler coalesces concurrent packages.inspect calls per normalized manager list and clears slot after completion")
+    func bridgeCoalescesConcurrentPackagesInspectRequests() async throws {
+        let root = try Self.makeTempDir(prefix: "gotoo-bridge-coalesce")
+        defer { try? FileManager.default.removeItem(at: root) }
+
+        let host = MockHostContext()
+        let manifest = PluginManifest(
+            id: "com.gotoo.test-coalesce",
+            name: "Coalesce Test",
+            version: "1.0.0",
+            kind: [.widget],
+            slots: [.rightPanelTab],
+            widget: PluginWidgetConfig(entry: "ui/index.html"),
+            permissions: [.systemPackagesRead]
+        )
+        let plugin = LoadedPlugin(
+            manifest: manifest,
+            rootURL: root,
+            source: .builtIn,
+            isEnabled: true
+        )
+        let handler = PluginBridgeHandler(
+            plugin: plugin,
+            hostContext: host,
+            pluginDataDirectory: root.appendingPathComponent("data", isDirectory: true)
+        )
+
+        let counter = InspectionInvocationCounter()
+        handler.packagesInspectorForTesting = { managers in
+            let invocation = await counter.increment()
+            try? await Task.sleep(for: .milliseconds(50))
+            let summaryManager = managers.first ?? .homebrew
+            return PackageInspectionReport(
+                scannedAt: "2026-01-01T00:00:0\(invocation)Z",
+                managers: [
+                    PackageManagerSummary(manager: summaryManager, available: true, packageCount: invocation, totalSizeBytes: 512)
+                ],
+                packages: [
+                    DeveloperPackageItem(
+                        id: "\(summaryManager.rawValue):pkg-\(invocation)",
+                        name: "pkg-\(invocation)",
+                        manager: summaryManager,
+                        version: "1.0.\(invocation)",
+                        sizeBytes: 512,
+                        uninstallCommand: "echo \(invocation)"
+                    )
+                ]
+            )
+        }
+
+        // Equivalent default / full-list requests coalesce into a single scan.
+        async let req1 = handler.handleRequest(method: "packages.inspect", params: [:])
+        async let req2 = handler.handleRequest(method: "packages.inspect", params: ["managers": []])
+        async let req3 = handler.handleRequest(
+            method: "packages.inspect",
+            params: ["managers": ["go", "homebrew", "npm", "pip", "pipx", "cargo", "rubygems"]]
+        )
+        let (res1, res2, res3) = await (req1, req2, req3)
+        let payload1 = try res1.get()
+        let payload2 = try res2.get()
+        let payload3 = try res3.get()
+        let countAfterFullCoalesce = await counter.value()
+        #expect(countAfterFullCoalesce == 1)
+        #expect(payload1["scannedAt"] as? String == payload2["scannedAt"] as? String)
+        #expect(payload2["scannedAt"] as? String == payload3["scannedAt"] as? String)
+
+        // Normalized subset requests coalesce with each other, while a distinct subset runs independently.
+        async let subA = handler.handleRequest(method: "packages.inspect", params: ["managers": ["npm", "homebrew"]])
+        async let subB = handler.handleRequest(method: "packages.inspect", params: ["managers": ["homebrew", "npm", "npm"]])
+        async let subC = handler.handleRequest(method: "packages.inspect", params: ["managers": ["go"]])
+        let (resA, resB, resC) = await (subA, subB, subC)
+        let payloadA = try resA.get()
+        let payloadB = try resB.get()
+        _ = try resC.get()
+        let countAfterSubsetCoalesce = await counter.value()
+        #expect(countAfterSubsetCoalesce == 3)
+        #expect(payloadA["scannedAt"] as? String == payloadB["scannedAt"] as? String)
+
+        // After completion, the in-flight slot is cleared so a subsequent scan runs fresh.
+        let followUp = try await handler.handleRequest(method: "packages.inspect", params: [:]).get()
+        let countAfterFollowUp = await counter.value()
+        #expect(countAfterFollowUp == 4)
+        #expect(followUp["scannedAt"] as? String == "2026-01-01T00:00:04Z")
+    }
 }

@@ -170,6 +170,15 @@ body {
   background: var(--pkg-control-hover);
 }
 
+.tool-btn:disabled {
+  opacity: 0.55;
+  cursor: default;
+}
+
+.tool-btn:disabled:hover {
+  background: var(--pkg-control-bg);
+}
+
 .tool-btn:focus-visible,
 .chip-btn:focus-visible,
 .row-action-btn:focus-visible,

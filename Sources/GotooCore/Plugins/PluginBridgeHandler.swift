@@ -157,6 +157,7 @@ public final class PluginBridgeHandler: NSObject, WKScriptMessageHandlerWithRepl
     private var authorizedEditableFilePaths: Set<String> = []
     private var openedFilePayload: [String: Any]?
     private var openedFileCanonicalURL: URL?
+    private var inFlightPackageInspections: [String: Task<PackageInspectionReport, Never>] = [:]
     public private(set) var dirtyState = PluginDirtyState()
     public var onDirtyStateChanged: ((PluginDirtyState) -> Void)?
     public var packagesInspectorForTesting: (@Sendable ([PackageManagerKind]) async -> PackageInspectionReport)?
@@ -2109,15 +2110,35 @@ public final class PluginBridgeHandler: NSObject, WKScriptMessageHandlerWithRepl
 
     // MARK: - Developer Packages / Localhost / AI Agents RPC 实现
 
+    private static func normalizedPackageManagersKey(_ managers: [PackageManagerKind]) -> String {
+        let effective = managers.isEmpty ? PackageManagerKind.allCases : managers
+        return Set(effective).map(\.rawValue).sorted().joined(separator: ",")
+    }
+
     private func handlePackagesInspect(params: [String: Any]) async -> Result<[String: Any], PluginBridgeError> {
         let rawManagers = (params["managers"] as? [String]) ?? []
         let managers = rawManagers.compactMap { PackageManagerKind(rawValue: $0.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()) }
-        let report: PackageInspectionReport
-        if let mock = packagesInspectorForTesting {
-            report = await mock(managers)
+        let key = Self.normalizedPackageManagersKey(managers)
+
+        let task: Task<PackageInspectionReport, Never>
+        if let existing = inFlightPackageInspections[key] {
+            task = existing
         } else {
-            report = await DeveloperPackageInspectorService.inspect(managers: managers)
+            let mock = packagesInspectorForTesting
+            let createdTask = Task<PackageInspectionReport, Never> { [weak self] in
+                defer {
+                    self?.inFlightPackageInspections.removeValue(forKey: key)
+                }
+                if let mock {
+                    return await mock(managers)
+                }
+                return await DeveloperPackageInspectorService.inspect(managers: managers)
+            }
+            inFlightPackageInspections[key] = createdTask
+            task = createdTask
         }
+
+        let report = await task.value
         return .success(report.toBridgePayload())
     }
 
