@@ -826,14 +826,6 @@ public final class SmartCleanWindowController: NSWindowController, GotooThemeabl
         return result
     }
 
-    public func toggleCategorySelectionForTesting(at categoryIndex: Int, selected: Bool) {
-        guard categories.indices.contains(categoryIndex) else { return }
-        for idx in categories[categoryIndex].items.indices {
-            categories[categoryIndex].items[idx].isSelected = selected
-        }
-        rebuildRows(reloadTable: true, announce: false)
-    }
-
     @objc private func tableClicked() {
         let clickedRow = table.clickedRow
         guard case .category(let catIdx, _)? = rows[safe: clickedRow], categories.indices.contains(catIdx) else {

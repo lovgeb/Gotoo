@@ -323,27 +323,6 @@ public final class BookmarkImportWindowController: GotooAccessibleWindowControll
         }
     }
 
-    public func loadParseResultForTesting(_ result: BookmarkImportParseResult) {
-        applyParseResult(result)
-    }
-
-    public func setTargetGroupPrefixForTesting(_ raw: String) {
-        targetGroupField.stringValue = raw
-    }
-
-    public func setDuplicatePolicyForTesting(_ policy: BookmarkDuplicatePolicy) {
-        duplicatePopUp.selectCase(policy, in: BookmarkDuplicatePolicy.allCases)
-    }
-
-    public func setSavePasswordsForTesting(_ enabled: Bool) {
-        savePasswordsCheck.isChecked = enabled
-    }
-
-    @discardableResult
-    public func triggerImportForTesting() -> BookmarkImportPlanResult? {
-        performImport(closeWindow: false)
-    }
-
     private func applyParseResult(_ result: BookmarkImportParseResult) {
         currentResult = result
         selectedCandidateIDs = Set(result.candidates.map(\.id))

@@ -255,7 +255,6 @@ public final class FolderSyncWindowController: GotooAccessibleWindowController, 
 
     internal var operationBarForTesting: ToolOperationBar { operationBar }
     internal var hasActiveScanForTesting: Bool { activeScanTask != nil }
-    internal var hasActiveExecuteForTesting: Bool { activeExecuteTask != nil }
     internal var hiddenSwitchForTesting: GotooToggleSwitch { hiddenSwitch }
     internal var hiddenLabelForTesting: NSTextField { hiddenLabel }
     internal var deleteSwitchForTesting: GotooToggleSwitch { deleteSwitch }

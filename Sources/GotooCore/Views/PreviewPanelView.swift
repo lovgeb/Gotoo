@@ -233,7 +233,6 @@ public final class PreviewPanelView: NSView {
         }
     }
     public var markdownDisplayedStringForTesting: String { markdownTextView.string }
-    public var markdownDisplayedAttributedStringForTesting: NSAttributedString { markdownTextView.attributedString() }
     internal var markdownTextViewForTesting: NSTextView { markdownTextView }
     internal var markdownLinkDelegateForTesting: MarkdownPreviewLinkDelegate { markdownLinkDelegate }
     public func toggleMarkdownSourceForTesting() { actToggleMarkdownSource() }

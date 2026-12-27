@@ -120,7 +120,6 @@ public final class StatusBarPathView: GotooFocusableView, NSTextFieldDelegate {
     private var gitStatusToken: UInt64 = 0
     public private(set) var gitStatus: GitRepositoryStatus?
     public var isShowingGitStatusChip: Bool { !gitStatusChip.isHidden && gitStatus != nil }
-    public var gitStatusChipForTesting: GitStatusChipButton { gitStatusChip }
     public var gitPopoverPresenterForTesting: GitStatusPopoverPresenter { gitPopoverPresenter }
 
     private var currentURL: URL = FileManager.default.homeDirectoryForCurrentUser
@@ -966,8 +965,6 @@ public final class StatusBarView: NSView {
     public var taskBadgeCountForTesting: Int { taskButton.badgeCount }
     public var taskShowsIndicatorDotForTesting: Bool { taskButton.showsIndicatorDot }
     internal var taskButtonForTesting: GotooPillButton { taskButton }
-    internal var aiInboxButtonForTesting: GotooPillButton { aiInboxBtn }
-    internal var aiTimelineButtonForTesting: GotooPillButton { aiTimelineBtn }
 
     public func setFreeSpaceTextForTesting(_ text: String) {
         freeSpaceButton.title = text

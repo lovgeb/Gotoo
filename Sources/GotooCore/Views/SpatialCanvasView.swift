@@ -77,8 +77,6 @@ public final class SpatialCanvasView: NSView, TextScaleResponsive {
     public var isStorageNoticeHiddenForTesting: Bool { storageNoticeBar.isHidden }
 
     internal var headerBarForTesting: NSView { headerBar }
-    internal var modeSegForTesting: GotooSegmentedPill { modeSeg }
-    internal var infoLabelForTesting: NSTextField { infoLabel }
     internal var storageNoticeBarForTesting: NSView { storageNoticeBar }
     internal var storageNoticeLabelForTesting: NSTextField { storageNoticeLabel }
     internal var storageRetryButtonForTesting: GotooPillButton { storageRetryBtn }
@@ -804,8 +802,6 @@ final class ClusterCardView: NSView, TextScaleResponsive {
     var materializeButtonForTesting: GotooPillButton { materializeBtn }
     var titleLabelForTesting: NSTextField { titleLbl }
     var subtitleLabelForTesting: NSTextField { subLbl }
-    var countLabelForTesting: NSTextField { countLbl }
-    var moreLabelForTesting: NSTextField { moreLbl }
 
     init(cluster: SemanticCluster, entries: [FileEntry]) {
         self.cluster = cluster

@@ -108,7 +108,6 @@ public final class PluginWebViewHost: NSView, WKNavigationDelegate {
     private var pendingLoadingOverlayTask: Task<Void, Never>?
     private var loadGeneration: UInt64 = 0
 
-    internal var onDispatchedShortcutForTesting: ((PluginShortcutPayload) -> Void)?
     internal var hasPendingOpenedFileForTesting: Bool { pendingOpenedFilePayload != nil }
     internal var isPanelVisibleForTesting: Bool { isPanelVisible }
     internal var needsSelectionSyncOnRevealForTesting: Bool { needsSelectionSyncOnReveal }
@@ -118,7 +117,6 @@ public final class PluginWebViewHost: NSView, WKNavigationDelegate {
     internal var currentDateProviderForTesting: () -> Date = Date.init
     internal var selectionPayloadBuilderForTesting: ((URL?, [FileEntry]) -> [String: Any])?
     internal var onSelectionJavaScriptDispatchedForTesting: ((String) -> Void)?
-    internal var flushDirtyOverrideForTesting: (() async -> Void)?
     internal var saveDirtyOverrideForTesting: (() async -> PluginDirtySaveResult)?
     internal var discardDirtyOverrideForTesting: (() async -> Void)?
 
@@ -317,10 +315,6 @@ public final class PluginWebViewHost: NSView, WKNavigationDelegate {
 
     /// 请求插件在有界超时内将未保存草稿立即刷盘到 `bridge.storage`，避免无响应 WebContent 阻塞关闭/退出。
     public func flushDirtyDrafts(timeoutSeconds: TimeInterval = 1.5) async {
-        if let override = flushDirtyOverrideForTesting {
-            await override()
-            return
-        }
         guard hasFinishedInitialLoad else { return }
         let script = """
             if (window.__gotooHostDispatch && typeof window.__gotooHostDispatch.flushDirty === "function") {
@@ -656,7 +650,6 @@ public final class PluginWebViewHost: NSView, WKNavigationDelegate {
     }
 
     private func dispatchShortcutToWebView(_ payload: PluginShortcutPayload) {
-        onDispatchedShortcutForTesting?(payload)
         guard let json = PluginBridgeHandler.jsonObjectLiteral(payload.jsonDictionary) else { return }
         let js = """
             (function() {

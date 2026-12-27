@@ -2104,10 +2104,6 @@ public final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate,
         return true
     }
 
-    internal var welcomeControllerForTesting: WelcomeWindowController? {
-        welcomeController
-    }
-
     private func presentWelcomeWindowIfNeeded(didPresentSettingsRecovery: Bool) {
         let shouldShow = Self.shouldAutoPresentWelcomeWindow(
             hasCompletedOnboarding: state.settings.hasCompletedPermissionOnboarding,

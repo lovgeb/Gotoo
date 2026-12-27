@@ -2179,10 +2179,8 @@ public final class DualPaneHintFooterView: NSView {
     internal var targetLabelFrameForTesting: NSRect { targetFolderLabel.isHidden ? .zero : targetFolderLabel.frame }
     internal var isCopyEnabledForTesting: Bool { copyButton.isEnabled }
     internal var isMoveEnabledForTesting: Bool { moveButton.isEnabled }
-    internal var targetFolderNameForTesting: String { targetFolderLabel.stringValue }
     internal var copyButtonTitleForTesting: String { copyButton.title }
     internal var moveButtonTitleForTesting: String { moveButton.title }
-    internal var switchButtonTitleForTesting: String { switchButton.title }
     internal var targetLabelLineBreakModeForTesting: NSLineBreakMode { targetFolderLabel.lineBreakMode }
     internal var copyButtonForTesting: DualPaneFooterActionButton { copyButton }
     internal var moveButtonForTesting: DualPaneFooterActionButton { moveButton }

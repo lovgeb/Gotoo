@@ -60,7 +60,6 @@ public final class MarkdownPeekPanelController:
     private let textView = NSTextView(frame: .zero)
     private let previewLinkDelegate = MarkdownPreviewLinkDelegate()
 
-    public var displayedAttributedStringForTesting: NSAttributedString { textView.attributedString() }
     public var displayedStringForTesting: String { textView.string }
     internal var textViewForTesting: NSTextView { textView }
     internal var previewLinkDelegateForTesting: MarkdownPreviewLinkDelegate { previewLinkDelegate }

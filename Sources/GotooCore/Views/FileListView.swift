@@ -1366,11 +1366,6 @@ public final class FileListView: NSView {
         }
     }
 
-    internal func resetFolderSizeMetricsForTesting() {
-        rebuildDisplayRowsCountForTesting = 0
-        sizeColumnReloadCountForTesting = 0
-    }
-
     internal var displayRowCountForTesting: Int { displayRows.count }
 
     internal func displayRowMetadataForTesting(at row: Int) -> (entry: FileEntry, depth: Int, parentID: String?, isExpanded: Bool, isLoading: Bool)? {
@@ -1389,11 +1384,6 @@ public final class FileListView: NSView {
     internal func rowViewForTesting(at row: Int, makeIfNecessary: Bool = true) -> FileListRowView? {
         guard row >= 0, row < table.numberOfRows else { return nil }
         return table.rowView(atRow: row, makeIfNecessary: makeIfNecessary) as? FileListRowView
-    }
-
-    internal func nameCellForTesting(at row: Int, makeIfNecessary: Bool = true) -> FileNameCellView? {
-        guard row >= 0, row < table.numberOfRows else { return nil }
-        return table.view(atColumn: 0, row: row, makeIfNecessary: makeIfNecessary) as? FileNameCellView
     }
 
     internal func clearPostedRowAccessibilityNotificationsForTesting() {
@@ -2739,7 +2729,6 @@ final class FileNameCellView: NSTableCellView, NSTextFieldDelegate {
     }
 
     internal var disclosureButtonFrameForTesting: NSRect { disclosureButton.frame }
-    internal var isDisclosureButtonVisibleForTesting: Bool { !disclosureButton.isHidden }
     internal var isSnippetVisibleForTesting: Bool { !snippetField.isHidden }
     internal var snippetTextForTesting: String { snippetField.stringValue }
     internal var disclosureButtonForTesting: NSButton { disclosureButton }
