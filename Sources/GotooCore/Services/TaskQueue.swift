@@ -1481,9 +1481,10 @@ public final class TaskQueue {
             )
         }
 
-        let passwordResolver: @Sendable (String) -> String? = passwordLookup ?? { account in
-            KeychainHelper.loadPassword(account: account)
-        }
+        let passwordResolver: @Sendable (String) -> String? =
+            passwordLookup ?? { account in
+                KeychainHelper.loadPassword(account: account)
+            }
         return .remoteAsync { [weak self] taskItem, report in
             guard let self else {
                 return .failure(
