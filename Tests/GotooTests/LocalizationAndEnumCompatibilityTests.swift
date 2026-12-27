@@ -264,7 +264,7 @@ struct LocalizationAndEnumCompatibilityTests {
 
     @Test("Wave 2 PreferenceSearchIndex populates localized entries and matches localized queries")
     func wave2PreferenceSearchIndexLocalizedQueries() {
-        #expect(PreferencesPageID.allCases.count == 12)
+        #expect(PreferencesPageID.allCases.count == 13)
         for page in PreferencesPageID.allCases {
             #expect(!page.title.isEmpty)
             #expect(!page.subtitle.isEmpty)

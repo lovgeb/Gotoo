@@ -44,6 +44,7 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
     private let rightColumnView = RightColumnContainerView(frame: .zero)
     private let workspaceContainer = NSView(frame: .zero)
     private let contextMenuHelper = FileContextMenu()
+    public let quickActionsBarPanel = QuickActionsBarPanel()
     private var tagEditorPopover: NSPopover?
     private var folderNotePopover: NSPopover?
     private let spotlightSession = SpotlightSearchSession()
@@ -2083,6 +2084,9 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
         }
         paneProxy.onDropURLs = { [weak self] pid, urls, dest, isCopy in self?.handleDrop(urls: urls, to: dest, forceCopy: isCopy, paneID: pid) }
         paneProxy.onContextMenuRequested = { [weak self] pid, entries in self?.buildContextMenu(for: entries, paneID: pid) ?? NSMenu() }
+        paneProxy.onQuickActionsBarRequested = { [weak self] pid, anchorRect in
+            self?.showQuickActionsBar(anchorRect: anchorRect, paneID: pid)
+        }
         paneProxy.onCopyToOtherPane = { [weak self] pid in self?.transferToOtherPane(from: pid, isMove: false) }
         paneProxy.onMoveToOtherPane = { [weak self] pid in self?.transferToOtherPane(from: pid, isMove: true) }
         workspaceGrid.onCyclePaneFromFooter = { [weak self] in self?.cycleActivePane() }
@@ -15643,6 +15647,66 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
         let picker = NSSharingServicePicker(items: localURLs)
         let rect = NSRect(x: anchor.bounds.midX - 1, y: anchor.bounds.midY - 1, width: 2, height: 2)
         picker.show(relativeTo: rect, of: anchor, preferredEdge: .minY)
+    }
+
+    public func showQuickActionsBar(anchorRect: NSRect? = nil, paneID: UUID? = nil) {
+        if let paneID, state.activePane?.id != paneID {
+            state.setActivePane(id: paneID)
+        }
+        let entries = activeSelection
+        let localEntries = entries.filter { QuickActionsService.isLocalMaterializedEntry($0) }
+        guard !localEntries.isEmpty else {
+            state.setStatus(
+                GotooL10n.text(
+                    "quickActions.error.noLocalFiles",
+                    defaultValue: "No local files selected."
+                ),
+                severity: .info
+            )
+            return
+        }
+
+        QuickActionsService.shared.refreshExternalActionsAsync()
+        let serviceActions = contextMenuHelper.quickActionsProvider(localEntries)
+        let resolved = QuickActionsCatalog.resolvePinnedActions(
+            pinnedIDs: state.settings.pinnedQuickActionIDs,
+            for: entries,
+            directory: state.activePane?.currentURL,
+            serviceActions: serviceActions
+        )
+        guard !resolved.isEmpty else {
+            state.setStatus(
+                GotooL10n.text(
+                    "contextMenu.quickActionsNone",
+                    defaultValue: "No Quick Actions Available"
+                ),
+                severity: .info
+            )
+            return
+        }
+
+        if let activePaneID = state.activePane?.id {
+            contextMenuTarget = (activePaneID, entries)
+        }
+
+        let effectiveAnchor: NSRect
+        if let anchorRect, !anchorRect.isEmpty {
+            effectiveAnchor = anchorRect
+        } else if let selectedRect = workspaceGrid.activePaneView(for: state.activeTab)?.browserView.selectedItemScreenRect() {
+            effectiveAnchor = selectedRect
+        } else if let win = window {
+            effectiveAnchor = NSRect(x: win.frame.midX - 1, y: win.frame.midY - 1, width: 2, height: 2)
+        } else {
+            effectiveAnchor = NSRect(origin: NSEvent.mouseLocation, size: NSSize(width: 2, height: 2))
+        }
+
+        quickActionsBarPanel.present(
+            actions: resolved,
+            anchorRect: effectiveAnchor,
+            relativeTo: window
+        ) { [weak self] selected in
+            self?.handleContextAction(selected.contextAction)
+        }
     }
 
     public func presentQuickActionsMenu(for entries: [FileEntry], from anchorView: NSView) {

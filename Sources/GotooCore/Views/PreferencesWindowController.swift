@@ -204,6 +204,8 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
     private var newQuickLaunchNameField: GotooCapsuleTextField?
     private var newQuickLaunchTargetField: GotooCapsuleTextField?
     private var newQuickLaunchKind: QuickLaunchKind = .shellCommand
+    private var availableQuickActionOptions: [PinnedQuickActionOption] = []
+    private var selectedQuickActionAddIndex: Int = 0
 
     private var ollamaURLField: GotooCapsuleTextField?
     private var ollamaModelField: GotooCapsuleTextField?
@@ -969,6 +971,8 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
             nextY = buildTerminalPage(in: bodyDoc, width: docW, startY: contentTop, settings: settings, theme: theme)
         case .shortcuts:
             nextY = contentTop
+        case .quickActions:
+            nextY = buildQuickActionsPage(in: bodyDoc, width: docW, startY: contentTop, settings: settings, theme: theme)
         case .ai:
             nextY = buildAIPage(in: bodyDoc, width: docW, startY: contentTop, settings: settings, theme: theme)
         case .plugins:
@@ -4629,6 +4633,379 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
         return y
     }
 
+    // MARK: - 页签：快捷操作与右键菜单
+
+    private func buildQuickActionsPage(
+        in doc: NSView,
+        width: CGFloat,
+        startY: CGFloat,
+        settings: UserSettings,
+        theme: ResolvedTheme
+    ) -> CGFloat {
+        QuickActionsService.shared.refreshExternalActionsAsync()
+
+        var y = startY
+        let cardX: CGFloat = 24
+        let cardW = width - 48
+        let pinnedIDs = settings.pinnedQuickActionIDs
+        let allOptions = QuickActionsCatalog.allSelectableOptions()
+        let unpinnedOptions = allOptions.filter { !pinnedIDs.contains($0.id) }
+        availableQuickActionOptions = unpinnedOptions
+        if unpinnedOptions.isEmpty {
+            selectedQuickActionAddIndex = 0
+        } else {
+            selectedQuickActionAddIndex = min(selectedQuickActionAddIndex, unpinnedOptions.count - 1)
+        }
+
+        let shortcutDisplay = AppState.shared.binding(for: .showQuickActionsBar).displayString
+        let pinnedCountSub = String(
+            format: GotooL10n.text(
+                "prefs.quickActions.pinned.summarySub",
+                defaultValue: "%lld of 6 pinned · Press %@ or hold primary click for 0.5s on a selected file"
+            ),
+            Int64(pinnedIDs.count),
+            shortcutDisplay
+        )
+
+        let resetBtn = GotooPillButton(
+            title: GotooL10n.text("prefs.quickActions.resetAllBtn", defaultValue: "Reset to Defaults"),
+            style: .neutral
+        )
+        resetBtn.font = DesignTokens.fontSmall(11.5)
+        resetBtn.cornerRadius = DesignTokens.radiusControl
+        resetBtn.horizontalPadding = 10
+        resetBtn.verticalPadding = 3
+        resetBtn.toolTip = GotooL10n.text(
+            "prefs.quickActions.resetAllTooltip",
+            defaultValue: "Restore default pinned Quick Actions and right-click context menu visibility and order"
+        )
+        resetBtn.target = self
+        resetBtn.action = #selector(resetQuickActionsAndContextMenuClicked)
+
+        y = addSectionHeading(
+            GotooL10n.text("prefs.section.quickActions.pinned", defaultValue: "Pinned Quick Actions"),
+            to: doc,
+            x: cardX,
+            y: y,
+            width: cardW,
+            theme: theme
+        )
+
+        var pinnedRows: [SettingRow] = [
+            .action(
+                title: GotooL10n.text("prefs.quickActions.pinned.headerTitle", defaultValue: "Quick Actions Bar & Menu Strip"),
+                subtitle: pinnedCountSub,
+                buttons: [resetBtn]
+            ),
+        ]
+
+        let canAddMore = pinnedIDs.count < UserSettings.maxPinnedQuickActions && !unpinnedOptions.isEmpty
+        let pickerRowH = max(DesignTokens.scaledDimension(44), 44)
+        pinnedRows.append(
+            .customView(height: pickerRowH) { [weak self] rowView, rowW, t in
+                guard let self else { return }
+                let padX: CGFloat = 14
+                let addBtn = GotooPillButton(
+                    title: GotooL10n.text("prefs.quickActions.pinned.addBtn", defaultValue: "Pin Action"),
+                    symbol: "plus",
+                    style: .accent
+                )
+                addBtn.font = DesignTokens.fontSmall(11.5)
+                addBtn.cornerRadius = DesignTokens.radiusControl
+                addBtn.horizontalPadding = 10
+                addBtn.verticalPadding = 3
+                addBtn.isEnabled = canAddMore
+                addBtn.toolTip =
+                    pinnedIDs.count >= UserSettings.maxPinnedQuickActions
+                    ? GotooL10n.text("prefs.quickActions.pinned.maxReachedTooltip", defaultValue: "Maximum of 6 pinned actions reached")
+                    : GotooL10n.text("prefs.quickActions.pinned.addTooltip", defaultValue: "Pin the selected action to the Quick Actions bar")
+                addBtn.target = self
+                addBtn.action = #selector(self.addPinnedQuickActionClicked)
+                let addSize = addBtn.intrinsicContentSize
+                let addW = max(92, ceil(addSize.width))
+                let addH = max(26, ceil(addSize.height))
+                addBtn.frame = NSRect(
+                    x: rowW - padX - addW,
+                    y: floor((pickerRowH - addH) / 2),
+                    width: addW,
+                    height: addH
+                )
+                rowView.addSubview(addBtn)
+
+                let pop = GotooPopUpButton(frame: .zero)
+                let popItems =
+                    unpinnedOptions.isEmpty
+                    ? [GotooL10n.text("prefs.quickActions.pinned.noneAvailable", defaultValue: "All actions are pinned")]
+                    : unpinnedOptions.map { $0.title }
+                pop.setItems(popItems, selectedIndex: self.selectedQuickActionAddIndex)
+                pop.isEnabled = canAddMore
+                pop.onSelect = { [weak self] index in
+                    self?.selectedQuickActionAddIndex = index
+                }
+                let popH = max(DesignTokens.scaledDimension(26), ceil(pop.intrinsicContentSize.height))
+                let popW = max(140, addBtn.frame.minX - padX - 10)
+                pop.frame = NSRect(
+                    x: padX,
+                    y: floor((pickerRowH - popH) / 2),
+                    width: popW,
+                    height: popH
+                )
+                rowView.addSubview(pop)
+                _ = t
+            }
+        )
+
+        for (index, actionID) in pinnedIDs.enumerated() {
+            let option = QuickActionsCatalog.displayOption(for: actionID)
+            let btnSize = max(24, DesignTokens.scaledDimension(24))
+            let controlsW = btnSize * 3 + 12
+            let subtitle: String? = {
+                switch option.category {
+                case .core: return nil
+                case .builtInTransform:
+                    return GotooL10n.text("prefs.quickActions.category.builtInTransform", defaultValue: "Built-in Quick Action")
+                case .automatorWorkflow:
+                    return GotooL10n.text("prefs.quickActions.category.automator", defaultValue: "Automator Workflow")
+                case .shortcut:
+                    return GotooL10n.text("prefs.quickActions.category.shortcut", defaultValue: "macOS Shortcut")
+                }
+            }()
+            let rowMetrics = computeRowLayoutMetrics(
+                title: option.title,
+                subtitle: subtitle,
+                x: 38,
+                textW: max(100, cardW - 38 - controlsW - 24),
+                baseMinRowH: subtitle == nil ? 38 : 48,
+                minControlH: btnSize
+            )
+            let rowH = rowMetrics.rowHeight
+            let isFirst = index == 0
+            let isLast = index == pinnedIDs.count - 1
+            pinnedRows.append(
+                .customView(height: rowH) { [weak self] rowView, rowW, t in
+                    guard let self else { return }
+                    let iconSize: CGFloat = 18
+                    let iconView = GotooCenteredSymbolView(
+                        symbol: option.symbolName,
+                        pointSize: 13,
+                        weight: .medium,
+                        tintColor: t.inkSecondary,
+                        accessibilityLabel: option.title
+                    )
+                    iconView.frame = NSRect(
+                        x: 14,
+                        y: rowMetrics.centeredY(forControlHeight: iconSize),
+                        width: iconSize,
+                        height: iconSize
+                    )
+                    rowView.addSubview(iconView)
+
+                    let removeBtn = GotooPillButton(
+                        title: "",
+                        symbol: "trash",
+                        style: .ghost,
+                        compactIconOnly: true,
+                        tooltip: GotooL10n.text("prefs.quickActions.pinned.removeTooltip", defaultValue: "Unpin action")
+                    )
+                    removeBtn.controlSize = .small
+                    removeBtn.frame = NSRect(
+                        x: rowW - 14 - btnSize,
+                        y: rowMetrics.centeredY(forControlHeight: btnSize),
+                        width: btnSize,
+                        height: btnSize
+                    )
+                    removeBtn.tag = index
+                    removeBtn.target = self
+                    removeBtn.action = #selector(self.removePinnedQuickActionClicked(_:))
+                    rowView.addSubview(removeBtn)
+
+                    let downBtn = GotooPillButton(
+                        title: "",
+                        symbol: "chevron.down",
+                        style: .ghost,
+                        compactIconOnly: true,
+                        tooltip: GotooL10n.text("prefs.quickActions.pinned.moveDownTooltip", defaultValue: "Move action down")
+                    )
+                    downBtn.controlSize = .small
+                    downBtn.frame = NSRect(
+                        x: removeBtn.frame.minX - 6 - btnSize,
+                        y: rowMetrics.centeredY(forControlHeight: btnSize),
+                        width: btnSize,
+                        height: btnSize
+                    )
+                    downBtn.tag = index
+                    downBtn.isEnabled = !isLast
+                    downBtn.target = self
+                    downBtn.action = #selector(self.movePinnedQuickActionDownClicked(_:))
+                    rowView.addSubview(downBtn)
+
+                    let upBtn = GotooPillButton(
+                        title: "",
+                        symbol: "chevron.up",
+                        style: .ghost,
+                        compactIconOnly: true,
+                        tooltip: GotooL10n.text("prefs.quickActions.pinned.moveUpTooltip", defaultValue: "Move action up")
+                    )
+                    upBtn.controlSize = .small
+                    upBtn.frame = NSRect(
+                        x: downBtn.frame.minX - 6 - btnSize,
+                        y: rowMetrics.centeredY(forControlHeight: btnSize),
+                        width: btnSize,
+                        height: btnSize
+                    )
+                    upBtn.tag = index
+                    upBtn.isEnabled = !isFirst
+                    upBtn.target = self
+                    upBtn.action = #selector(self.movePinnedQuickActionUpClicked(_:))
+                    rowView.addSubview(upBtn)
+
+                    let textW = max(100, upBtn.frame.minX - 46)
+                    self.addRowLabelsFlipped(
+                        title: option.title,
+                        subtitle: subtitle,
+                        in: rowView,
+                        x: 38,
+                        rowH: rowH,
+                        textW: textW,
+                        theme: t
+                    )
+                }
+            )
+        }
+
+        y = addSettingGroup(pinnedRows, to: doc, x: cardX, y: y, width: cardW, theme: theme)
+
+        // 右键菜单自定义分区
+        y = addSectionHeading(
+            GotooL10n.text("prefs.section.quickActions.contextMenu", defaultValue: "Right-Click Context Menu"),
+            to: doc,
+            x: cardX,
+            y: y,
+            width: cardW,
+            theme: theme
+        )
+
+        let orderedItems = QuickActionsCatalog.resolvedContextMenuOrder(savedOrder: settings.contextMenuItemOrder)
+        var menuRows: [SettingRow] = []
+
+        for (index, item) in orderedItems.enumerated() {
+            let isVisible = QuickActionsCatalog.isContextMenuItemVisible(
+                item,
+                hiddenIDs: settings.hiddenContextMenuItemIDs
+            )
+            let btnSize = max(24, DesignTokens.scaledDimension(24))
+            let switchW: CGFloat = 36
+            let switchH: CGFloat = 20
+            let controlsW = switchW + btnSize * 2 + 18
+            let subtitle: String? =
+                item.isHideable
+                ? nil
+                : GotooL10n.text("prefs.quickActions.contextMenu.requiredSub", defaultValue: "Always visible for safety")
+            let rowMetrics = computeRowLayoutMetrics(
+                title: item.displayTitle,
+                subtitle: subtitle,
+                x: 38,
+                textW: max(100, cardW - 38 - controlsW - 24),
+                baseMinRowH: subtitle == nil ? 38 : 48,
+                minControlH: max(btnSize, switchH)
+            )
+            let rowH = rowMetrics.rowHeight
+            let isFirst = index == 0
+            let isLast = index == orderedItems.count - 1
+            menuRows.append(
+                .customView(height: rowH) { [weak self] rowView, rowW, t in
+                    guard let self else { return }
+                    let iconSize: CGFloat = 18
+                    let iconView = GotooCenteredSymbolView(
+                        symbol: item.symbolName,
+                        pointSize: 13,
+                        weight: .medium,
+                        tintColor: isVisible ? t.inkSecondary : t.inkTertiary,
+                        accessibilityLabel: item.displayTitle
+                    )
+                    iconView.frame = NSRect(
+                        x: 14,
+                        y: rowMetrics.centeredY(forControlHeight: iconSize),
+                        width: iconSize,
+                        height: iconSize
+                    )
+                    rowView.addSubview(iconView)
+
+                    let toggleSwitch = GotooToggleSwitch(isOn: isVisible) { [weak self] newValue in
+                        AppState.shared.updateSettings {
+                            $0.setContextMenuItem(item, visible: newValue)
+                        }
+                        self?.showPage(.quickActions, preserveScroll: true)
+                    }
+                    toggleSwitch.isEnabled = item.isHideable
+                    toggleSwitch.setAccessibilityLabel(item.displayTitle)
+                    toggleSwitch.frame = NSRect(
+                        x: rowW - 14 - switchW,
+                        y: rowMetrics.centeredY(forControlHeight: switchH),
+                        width: switchW,
+                        height: switchH
+                    )
+                    rowView.addSubview(toggleSwitch)
+
+                    let downBtn = GotooPillButton(
+                        title: "",
+                        symbol: "chevron.down",
+                        style: .ghost,
+                        compactIconOnly: true,
+                        tooltip: GotooL10n.text("prefs.quickActions.contextMenu.moveDownTooltip", defaultValue: "Move menu item down")
+                    )
+                    downBtn.controlSize = .small
+                    downBtn.frame = NSRect(
+                        x: toggleSwitch.frame.minX - 10 - btnSize,
+                        y: rowMetrics.centeredY(forControlHeight: btnSize),
+                        width: btnSize,
+                        height: btnSize
+                    )
+                    downBtn.tag = index
+                    downBtn.isEnabled = !isLast
+                    downBtn.target = self
+                    downBtn.action = #selector(self.moveContextMenuItemDownClicked(_:))
+                    rowView.addSubview(downBtn)
+
+                    let upBtn = GotooPillButton(
+                        title: "",
+                        symbol: "chevron.up",
+                        style: .ghost,
+                        compactIconOnly: true,
+                        tooltip: GotooL10n.text("prefs.quickActions.contextMenu.moveUpTooltip", defaultValue: "Move menu item up")
+                    )
+                    upBtn.controlSize = .small
+                    upBtn.frame = NSRect(
+                        x: downBtn.frame.minX - 6 - btnSize,
+                        y: rowMetrics.centeredY(forControlHeight: btnSize),
+                        width: btnSize,
+                        height: btnSize
+                    )
+                    upBtn.tag = index
+                    upBtn.isEnabled = !isFirst
+                    upBtn.target = self
+                    upBtn.action = #selector(self.moveContextMenuItemUpClicked(_:))
+                    rowView.addSubview(upBtn)
+
+                    let textW = max(100, upBtn.frame.minX - 46)
+                    let titleLbl = self.addRowLabelsFlipped(
+                        title: item.displayTitle,
+                        subtitle: subtitle,
+                        in: rowView,
+                        x: 38,
+                        rowH: rowH,
+                        textW: textW,
+                        theme: t
+                    )
+                    GotooAccessibilityHelpers.associateLabel(titleLbl, with: toggleSwitch, fallbackLabel: item.displayTitle)
+                }
+            )
+        }
+
+        y = addSettingGroup(menuRows, to: doc, x: cardX, y: y, width: cardW, theme: theme)
+        return y
+    }
+
     // MARK: - 页签：开发者
 
     private func buildDeveloperPage(in doc: NSView, width: CGFloat, startY: CGFloat, settings: UserSettings, theme: ResolvedTheme) -> CGFloat {
@@ -7273,8 +7650,58 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
 
     @objc private func moveMenuBarFolderDownClicked(_ sender: NSButton) {
         let index = sender.tag
+        guard index + 1 < AppState.shared.settings.menuBarQuickAccessFolders.count else { return }
         AppState.shared.updateSettings { $0.moveMenuBarQuickAccessFolder(from: index, to: index + 1) }
         showPage(.general, preserveScroll: true)
+    }
+
+    @objc private func addPinnedQuickActionClicked() {
+        guard availableQuickActionOptions.indices.contains(selectedQuickActionAddIndex) else { return }
+        let option = availableQuickActionOptions[selectedQuickActionAddIndex]
+        AppState.shared.updateSettings { $0.pinQuickAction(option.id) }
+        showPage(.quickActions, preserveScroll: true)
+    }
+
+    @objc private func removePinnedQuickActionClicked(_ sender: NSButton) {
+        let index = sender.tag
+        let pinned = AppState.shared.settings.pinnedQuickActionIDs
+        guard pinned.indices.contains(index) else { return }
+        let actionID = pinned[index]
+        AppState.shared.updateSettings { $0.unpinQuickAction(actionID) }
+        showPage(.quickActions, preserveScroll: true)
+    }
+
+    @objc private func movePinnedQuickActionUpClicked(_ sender: NSButton) {
+        let index = sender.tag
+        guard index > 0 else { return }
+        AppState.shared.updateSettings { $0.movePinnedQuickAction(from: index, to: index - 1) }
+        showPage(.quickActions, preserveScroll: true)
+    }
+
+    @objc private func movePinnedQuickActionDownClicked(_ sender: NSButton) {
+        let index = sender.tag
+        guard index + 1 < AppState.shared.settings.pinnedQuickActionIDs.count else { return }
+        AppState.shared.updateSettings { $0.movePinnedQuickAction(from: index, to: index + 1) }
+        showPage(.quickActions, preserveScroll: true)
+    }
+
+    @objc private func moveContextMenuItemUpClicked(_ sender: NSButton) {
+        let index = sender.tag
+        guard index > 0 else { return }
+        AppState.shared.updateSettings { $0.moveContextMenuItem(from: index, to: index - 1) }
+        showPage(.quickActions, preserveScroll: true)
+    }
+
+    @objc private func moveContextMenuItemDownClicked(_ sender: NSButton) {
+        let index = sender.tag
+        guard index + 1 < ContextMenuItemID.allCases.count else { return }
+        AppState.shared.updateSettings { $0.moveContextMenuItem(from: index, to: index + 1) }
+        showPage(.quickActions, preserveScroll: true)
+    }
+
+    @objc private func resetQuickActionsAndContextMenuClicked() {
+        AppState.shared.updateSettings { $0.resetQuickActionsAndContextMenuToDefaults() }
+        showPage(.quickActions, preserveScroll: true)
     }
 
     @objc private func openAppleShortcutsAppClicked() {

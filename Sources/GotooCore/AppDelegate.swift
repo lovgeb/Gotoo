@@ -569,6 +569,15 @@ public final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate,
                 GotooL10n.text("menu.file.showOriginal", defaultValue: "Show Original", comment: "Show original menu item"), #selector(showOriginal), key: "l",
                 mods: [.control, .command], actionID: .showOriginal))
         fileMenu.addItem(makeItem(GotooL10n.text("menu.file.share", defaultValue: "Share…", comment: "Share menu item"), #selector(shareSelected)))
+        fileMenu.addItem(
+            makeItem(
+                GotooL10n.text("menu.file.showQuickActionsBar", defaultValue: "Quick Actions Bar", comment: "Show floating Quick Actions bar menu item"),
+                #selector(showQuickActionsBar),
+                key: ".",
+                mods: [.command],
+                actionID: .showQuickActionsBar
+            )
+        )
         fileMenu.addItem(.separator())
         fileMenu.addItem(
             makeItem(
@@ -1675,6 +1684,8 @@ public final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate,
             return activeController?.isRightPanelVisible == true
         case #selector(shareSelected):
             return sel.contains { !$0.isRemote && $0.url.isFileURL }
+        case #selector(showQuickActionsBar):
+            return !QuickActionsService.localMaterializedURLs(from: sel).isEmpty
         case #selector(showOriginal):
             guard sel.count == 1, let first = sel.first, !first.isRemote else { return false }
             return first.isSymlink || FileService.isAliasFile(at: first.url)
@@ -1864,6 +1875,7 @@ public final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate,
     @objc private func showInfo() { activeController?.showInfoDialog() }
     @objc private func showOriginal() { activeController?.showOriginal() }
     @objc private func shareSelected() { activeController?.shareSelected() }
+    @objc private func showQuickActionsBar() { activeController?.showQuickActionsBar() }
     @objc private func emptyTrash() { activeController?.emptyTrash() }
     @objc private func compressSelected() {
         if let sel = activeState.activePane?.selectedEntries { activeController?.compressEntries(sel) }

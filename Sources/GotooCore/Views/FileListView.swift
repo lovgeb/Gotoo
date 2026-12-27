@@ -16,6 +16,7 @@ public final class FileListView: NSView {
     public var onCancelOrClearSelection: (() -> Void)?
     public var onDropURLs: (([URL], URL, Bool) -> Void)?
     public var onContextMenuRequested: (([FileEntry]) -> NSMenu)?
+    public var onQuickActionsBarRequested: ((NSRect) -> Void)?
     public var onFocused: (() -> Void)?
     public var onRequestQuickFilter: (() -> Void)?
     public var onNavigateToSidebar: (() -> Bool)?
@@ -283,6 +284,11 @@ public final class FileListView: NSView {
             }
             return false
         }
+        table.onPressAndHoldRow = { [weak self] row, screenRect in
+            guard let self, self.entryAtRow(row) != nil else { return }
+            self.onSelectionChanged?(self.selectedEntries)
+            self.onQuickActionsBarRequested?(screenRect)
+        }
 
         let menu = NSMenu()
         menu.delegate = self
@@ -315,6 +321,18 @@ public final class FileListView: NSView {
         addSubview(emptyView)
 
         applyTheme()
+    }
+
+    public func selectedItemScreenRect() -> NSRect? {
+        guard let row = table.selectedRowIndexes.first(where: { entryAtRow($0) != nil }),
+            row >= 0, row < table.numberOfRows,
+            let win = window
+        else { return nil }
+        let rowRect = table.rect(ofRow: row)
+        let visibleRect = rowRect.intersection(table.visibleRect)
+        let targetRect = visibleRect.isEmpty ? rowRect : visibleRect
+        let winRect = table.convert(targetRect, to: nil)
+        return win.convertToScreen(winRect)
     }
 
     public override func layout() {

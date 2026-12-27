@@ -47938,6 +47938,486 @@
           }
         }
       }
+    },
+    "contextMenu.archiveSubmenu": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Compress / Extract"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "压缩 / 解压"
+          }
+        }
+      }
+    },
+    "menu.file.showQuickActionsBar": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Quick Actions Bar"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "快捷操作栏"
+          }
+        }
+      }
+    },
+    "prefs.page.quickActions.subtitle": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Pin up to 6 floating Quick Actions and customize right-click context menu visibility and order"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "固定最多 6 项悬浮快捷操作，并自定义右键菜单项目的显示状态与排列顺序"
+          }
+        }
+      }
+    },
+    "prefs.page.quickActions.title": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Quick Actions & Menu"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "快捷操作与菜单"
+          }
+        }
+      }
+    },
+    "prefs.quickActions.category.automator": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Automator Workflow"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "自动操作工作流程"
+          }
+        }
+      }
+    },
+    "prefs.quickActions.category.builtInTransform": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Built-in Quick Action"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "内置快捷操作"
+          }
+        }
+      }
+    },
+    "prefs.quickActions.category.shortcut": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "macOS Shortcut"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "macOS 快捷指令"
+          }
+        }
+      }
+    },
+    "prefs.quickActions.contextMenu.moveDownTooltip": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Move menu item down"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "下移菜单项"
+          }
+        }
+      }
+    },
+    "prefs.quickActions.contextMenu.moveUpTooltip": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Move menu item up"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "上移菜单项"
+          }
+        }
+      }
+    },
+    "prefs.quickActions.contextMenu.requiredSub": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Always visible for safety"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "出于安全考虑始终显示"
+          }
+        }
+      }
+    },
+    "prefs.quickActions.pinned.addBtn": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Pin Action"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "固定操作"
+          }
+        }
+      }
+    },
+    "prefs.quickActions.pinned.addTooltip": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Pin the selected action to the Quick Actions bar"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "将所选操作固定到快捷操作栏"
+          }
+        }
+      }
+    },
+    "prefs.quickActions.pinned.headerTitle": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Quick Actions Bar & Menu Strip"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "悬浮快捷操作栏与右键顶部快捷条"
+          }
+        }
+      }
+    },
+    "prefs.quickActions.pinned.maxReachedTooltip": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Maximum of 6 pinned actions reached"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "已达到最多 6 项固定操作上限"
+          }
+        }
+      }
+    },
+    "prefs.quickActions.pinned.moveDownTooltip": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Move action down"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "下移操作"
+          }
+        }
+      }
+    },
+    "prefs.quickActions.pinned.moveUpTooltip": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Move action up"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "上移操作"
+          }
+        }
+      }
+    },
+    "prefs.quickActions.pinned.noneAvailable": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "All actions are pinned"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "所有可用操作均已固定"
+          }
+        }
+      }
+    },
+    "prefs.quickActions.pinned.removeTooltip": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Unpin action"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "取消固定操作"
+          }
+        }
+      }
+    },
+    "prefs.quickActions.pinned.summarySub": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%lld of 6 pinned · Press %@ or hold primary click for 0.5s on a selected file"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "已固定 %lld / 6 项 · 按 %@ 或在选中文件上长按主按键 0.5 秒唤出"
+          }
+        }
+      }
+    },
+    "prefs.quickActions.resetAllBtn": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Reset to Defaults"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "恢复默认"
+          }
+        }
+      }
+    },
+    "prefs.quickActions.resetAllTooltip": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Restore default pinned Quick Actions and right-click context menu visibility and order"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "恢复默认的固定快捷操作以及右键菜单显示状态与顺序"
+          }
+        }
+      }
+    },
+    "prefs.search.quickActions.contextMenu.keywords": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "context menu,right click,menu,hide,reorder,customize,reset"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "右键菜单,上下文菜单,菜单,隐藏,排序,自定义,重置"
+          }
+        }
+      }
+    },
+    "prefs.search.quickActions.contextMenu.subtitle": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Hide or reorder right-click context menu items for local files, or reset to defaults"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "隐藏或重新排序本地文件的右键菜单项，或恢复默认设置"
+          }
+        }
+      }
+    },
+    "prefs.search.quickActions.contextMenu.title": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Context Menu Visibility & Item Order"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "右键菜单显示与排序"
+          }
+        }
+      }
+    },
+    "prefs.search.quickActions.pinned.keywords": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "quick actions,floating bar,press and hold,pin,actions,strip,automator,shortcuts"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "快捷操作,悬浮栏,长按,固定,快捷条,自动操作,快捷指令"
+          }
+        }
+      }
+    },
+    "prefs.search.quickActions.pinned.subtitle": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Pin up to 6 actions shown in the floating Quick Actions bar and at the top of the right-click menu"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "固定最多 6 项常用操作，显示在悬浮快捷操作栏及右键菜单顶部快捷条中"
+          }
+        }
+      }
+    },
+    "prefs.search.quickActions.pinned.title": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Floating Quick Actions Bar & Pinned Strip"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "悬浮快捷操作栏与固定快捷条"
+          }
+        }
+      }
+    },
+    "prefs.section.quickActions.contextMenu": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Right-Click Context Menu"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "右键菜单"
+          }
+        }
+      }
+    },
+    "prefs.section.quickActions.pinned": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Pinned Quick Actions"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "固定的快捷操作"
+          }
+        }
+      }
+    },
+    "shortcuts.action.showQuickActionsBar": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Show Quick Actions Bar"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "显示快捷操作栏"
+          }
+        }
+      }
     }
   },
   "version": "1.0"

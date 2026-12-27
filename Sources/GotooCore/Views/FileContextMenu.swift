@@ -134,7 +134,8 @@ public final class FileContextMenu: NSObject {
         isArchiveDirectory: Bool = false,
         supportsRemoteSSH: Bool = false,
         pane: PaneState? = nil,
-        remoteServerKind: ServerProtocolKind? = nil
+        remoteServerKind: ServerProtocolKind? = nil,
+        settings: UserSettings? = nil
     ) -> NSMenu {
         let menu = NSMenu()
         menu.autoenablesItems = false
@@ -498,190 +499,313 @@ public final class FileContextMenu: NSObject {
         }
 
         if hasSel {
-            let openTitle =
-                entries.count > 1
-                ? String(
-                    format: GotooL10n.text("contextMenu.openMultiple", defaultValue: "Open %lld Items"),
-                    Int64(entries.count)
-                )
-                : GotooL10n.text("contextMenu.open", defaultValue: "Open")
-            add(menu, openTitle, #selector(actOpen), enabled: true, actionID: .openSelected)
-            if single && entries[0].isPackage {
-                add(
-                    menu,
-                    GotooL10n.text("contextMenu.showPackageContents", defaultValue: "Show Package Contents"),
-                    #selector(actShowPackageContents),
-                    enabled: true
-                )
-            }
-            if single && (entries[0].isSymlink || FileService.isAliasFile(at: entries[0].url)) {
-                add(
-                    menu,
-                    GotooL10n.text("contextMenu.showOriginal", defaultValue: "Show Original"),
-                    #selector(actShowOriginal),
-                    enabled: true,
-                    actionID: .showOriginal
-                )
-            }
-            let hasInstallablePackage = entries.contains { entry in
-                guard !entry.isRemote, entry.url.isFileURL else { return false }
-                guard AppInstallerService.isInstallablePackage(entry.url) else { return false }
-                if AppInstallerService.isAppBundleURL(entry.url),
-                    AppInstallerService.isURL(entry.url, insideDirectory: AppInstallerService.defaultApplicationsDirectory)
-                {
-                    return false
-                }
-                return true
-            }
-            if hasInstallablePackage {
-                add(
-                    menu,
-                    GotooL10n.text("contextMenu.installToApplications", defaultValue: "Auto-Install to Applications"),
-                    #selector(actInstallToApplications),
-                    enabled: true
-                )
-            }
-            let hasUninstallableApp = entries.contains { entry in
-                guard !entry.isRemote, !entry.isArchiveMember, entry.url.isFileURL else { return false }
-                return AppUninstallService.isInstalledAppBundle(entry.url)
-            }
-            if hasUninstallableApp {
-                add(
-                    menu,
-                    GotooL10n.text("contextMenu.uninstallApp", defaultValue: "Uninstall & Clean Leftovers…"),
-                    #selector(actUninstallApp),
-                    enabled: true
-                )
-            }
-            if single && entries[0].isDirectory {
-                add(menu, GotooL10n.text("contextMenu.openInNewTab", defaultValue: "Open in New Tab"), #selector(actOpenNewTab), enabled: true)
-                add(
-                    menu,
-                    GotooL10n.text("contextMenu.openInNewPaneTab", defaultValue: "Open in New Pane Tab"),
-                    #selector(actOpenNewPaneTab),
-                    enabled: true
-                )
-            }
-            if !entries.isEmpty && entries.allSatisfy(FolderAppearanceService.isLocalFolderCandidate) {
-                addFolderAppearanceItems(to: menu, entries: entries)
-            }
-            add(menu, GotooL10n.text("contextMenu.quickLook", defaultValue: "Quick Look"), #selector(actQuickLook), enabled: true, actionID: .quickLook)
+            let effectiveSettings = settings ?? AppState.shared.settings
+            let localMaterializedEntries = entries.filter { QuickActionsService.isLocalMaterializedEntry($0) }
+            let hasLocalMaterialized = !localMaterializedEntries.isEmpty
 
-            let hasCloudOnly = entries.contains { !$0.isRemote && $0.cloudSyncState == .cloudOnly }
-            let hasMaterialized = entries.contains { !$0.isRemote && $0.cloudSyncState == .materialized }
-            if hasCloudOnly {
-                add(menu, GotooL10n.text("contextMenu.cloudDownloadNow", defaultValue: "Download Now"), #selector(actCloudDownloadNow), enabled: true)
+            if hasLocalMaterialized {
+                let serviceActions = quickActionsProvider(localMaterializedEntries)
+                let pinnedActions = QuickActionsCatalog.resolvePinnedActions(
+                    pinnedIDs: effectiveSettings.pinnedQuickActionIDs,
+                    for: entries,
+                    directory: directory,
+                    serviceActions: serviceActions
+                )
+                if !pinnedActions.isEmpty {
+                    let stripMenuItem = NSMenuItem(title: "", action: nil, keyEquivalent: "")
+                    stripMenuItem.identifier = NSUserInterfaceItemIdentifier("quickActionsStrip")
+                    let stripView = QuickActionsStripView(actions: pinnedActions, showNumberHintInTooltip: false)
+                    stripView.onSelectAction = { [weak self, weak stripMenuItem] selected in
+                        stripMenuItem?.menu?.cancelTracking()
+                        self?.onAction?(selected.contextAction)
+                    }
+                    stripMenuItem.view = stripView
+                    menu.addItem(stripMenuItem)
+                    menu.addItem(.separator())
+                }
             }
-            if hasMaterialized {
-                add(menu, GotooL10n.text("contextMenu.cloudRemoveDownload", defaultValue: "Remove Download"), #selector(actCloudRemoveDownload), enabled: true)
+
+            func buildBlock(_ build: (NSMenu) -> Void) -> [NSMenuItem] {
+                let staging = NSMenu()
+                staging.autoenablesItems = false
+                build(staging)
+                let collected = staging.items
+                staging.removeAllItems()
+                return collected
+            }
+
+            var blocks: [ContextMenuItemID: [NSMenuItem]] = [:]
+
+            blocks[.open] = buildBlock { target in
+                let openTitle =
+                    entries.count > 1
+                    ? String(
+                        format: GotooL10n.text("contextMenu.openMultiple", defaultValue: "Open %lld Items"),
+                        Int64(entries.count)
+                    )
+                    : GotooL10n.text("contextMenu.open", defaultValue: "Open")
+                add(target, openTitle, #selector(actOpen), enabled: true, actionID: .openSelected)
+                if single && entries[0].isPackage {
+                    add(
+                        target,
+                        GotooL10n.text("contextMenu.showPackageContents", defaultValue: "Show Package Contents"),
+                        #selector(actShowPackageContents),
+                        enabled: true
+                    )
+                }
+                if single && (entries[0].isSymlink || FileService.isAliasFile(at: entries[0].url)) {
+                    add(
+                        target,
+                        GotooL10n.text("contextMenu.showOriginal", defaultValue: "Show Original"),
+                        #selector(actShowOriginal),
+                        enabled: true,
+                        actionID: .showOriginal
+                    )
+                }
+                let hasInstallablePackage = entries.contains { entry in
+                    guard !entry.isRemote, entry.url.isFileURL else { return false }
+                    guard AppInstallerService.isInstallablePackage(entry.url) else { return false }
+                    if AppInstallerService.isAppBundleURL(entry.url),
+                        AppInstallerService.isURL(entry.url, insideDirectory: AppInstallerService.defaultApplicationsDirectory)
+                    {
+                        return false
+                    }
+                    return true
+                }
+                if hasInstallablePackage {
+                    add(
+                        target,
+                        GotooL10n.text("contextMenu.installToApplications", defaultValue: "Auto-Install to Applications"),
+                        #selector(actInstallToApplications),
+                        enabled: true
+                    )
+                }
+                let hasUninstallableApp = entries.contains { entry in
+                    guard !entry.isRemote, !entry.isArchiveMember, entry.url.isFileURL else { return false }
+                    return AppUninstallService.isInstalledAppBundle(entry.url)
+                }
+                if hasUninstallableApp {
+                    add(
+                        target,
+                        GotooL10n.text("contextMenu.uninstallApp", defaultValue: "Uninstall & Clean Leftovers…"),
+                        #selector(actUninstallApp),
+                        enabled: true
+                    )
+                }
+                if single && entries[0].isDirectory {
+                    add(target, GotooL10n.text("contextMenu.openInNewTab", defaultValue: "Open in New Tab"), #selector(actOpenNewTab), enabled: true)
+                    add(
+                        target,
+                        GotooL10n.text("contextMenu.openInNewPaneTab", defaultValue: "Open in New Pane Tab"),
+                        #selector(actOpenNewPaneTab),
+                        enabled: true
+                    )
+                }
+                if !entries.isEmpty && entries.allSatisfy(FolderAppearanceService.isLocalFolderCandidate) {
+                    addFolderAppearanceItems(to: target, entries: entries)
+                }
+            }
+
+            blocks[.quickLook] = buildBlock { target in
+                add(target, GotooL10n.text("contextMenu.quickLook", defaultValue: "Quick Look"), #selector(actQuickLook), enabled: true, actionID: .quickLook)
+            }
+
+            let cloudSyncItems = buildBlock { target in
+                let hasCloudOnly = entries.contains { !$0.isRemote && $0.cloudSyncState == .cloudOnly }
+                let hasMaterialized = entries.contains { !$0.isRemote && $0.cloudSyncState == .materialized }
+                if hasCloudOnly {
+                    add(target, GotooL10n.text("contextMenu.cloudDownloadNow", defaultValue: "Download Now"), #selector(actCloudDownloadNow), enabled: true)
+                }
+                if hasMaterialized {
+                    add(
+                        target,
+                        GotooL10n.text("contextMenu.cloudRemoveDownload", defaultValue: "Remove Download"),
+                        #selector(actCloudRemoveDownload),
+                        enabled: true
+                    )
+                }
             }
 
             let canOpenWith = entries.allSatisfy { !$0.isEffectiveFolder }
             if canOpenWith {
-                addOpenWithSubmenu(to: menu, entries: entries)
+                blocks[.openWith] = buildBlock { target in
+                    addOpenWithSubmenu(to: target, entries: entries)
+                }
             }
 
             let allLocalRegularFiles = entries.allSatisfy {
                 !$0.isRemote && !$0.isArchiveMember && !$0.isEffectiveFolder && $0.url.isFileURL
             }
             if entries.count == 2 && allLocalRegularFiles {
-                add(
-                    menu,
-                    GotooL10n.text("contextMenu.compare", defaultValue: "Compare"),
-                    #selector(actCompareSelectedFiles),
-                    enabled: true
-                )
+                blocks[.compare] = buildBlock { target in
+                    add(
+                        target,
+                        GotooL10n.text("contextMenu.compare", defaultValue: "Compare"),
+                        #selector(actCompareSelectedFiles),
+                        enabled: true
+                    )
+                }
             } else if single && allLocalRegularFiles && hasOtherPane && canCompareWithOtherPane {
+                blocks[.compare] = buildBlock { target in
+                    add(
+                        target,
+                        GotooL10n.text("contextMenu.compareWithOtherPane", defaultValue: "Compare with Other Pane"),
+                        #selector(actCompareWithOtherPane),
+                        enabled: true
+                    )
+                }
+            }
+
+            blocks[.rename] = buildBlock { target in
+                add(target, GotooL10n.text("contextMenu.rename", defaultValue: "Rename"), #selector(actRename), enabled: single, key: "\r", mods: [])
+                if entries.count > 1 {
+                    add(
+                        target,
+                        GotooL10n.text("contextMenu.batchRename", defaultValue: "Batch Rename…"),
+                        #selector(actBatchRename),
+                        enabled: BatchRenameService.canBatchRename(entries),
+                        actionID: .batchRename
+                    )
+                }
+            }
+
+            blocks[.copy] = buildBlock { target in
+                add(target, GotooL10n.text("contextMenu.copy", defaultValue: "Copy"), #selector(actCopy), enabled: true, actionID: .copy)
+            }
+
+            blocks[.cut] = buildBlock { target in
+                add(target, GotooL10n.text("contextMenu.cut", defaultValue: "Cut"), #selector(actCut), enabled: true, actionID: .cut)
+            }
+
+            blocks[.duplicate] = buildBlock { target in
+                add(target, GotooL10n.text("contextMenu.duplicate", defaultValue: "Duplicate"), #selector(actDuplicate), enabled: true, actionID: .duplicate)
+            }
+
+            blocks[.showInfo] = buildBlock { target in
                 add(
-                    menu,
-                    GotooL10n.text("contextMenu.compareWithOtherPane", defaultValue: "Compare with Other Pane"),
-                    #selector(actCompareWithOtherPane),
+                    target,
+                    single
+                        ? GotooL10n.text("contextMenu.showInfo", defaultValue: "Get Info")
+                        : String(
+                            format: GotooL10n.text("contextMenu.showMultipleInfo", defaultValue: "Get Info (%lld Items)"),
+                            Int64(entries.count)
+                        ),
+                    #selector(actShowInfo),
+                    enabled: true,
+                    actionID: .showInfo
+                )
+            }
+
+            blocks[.share] = buildBlock { target in
+                add(
+                    target,
+                    GotooL10n.text("contextMenu.share", defaultValue: "Share…"),
+                    #selector(actShare),
+                    enabled: hasLocalMaterialized
+                )
+            }
+
+            if hasLocalMaterialized {
+                blocks[.quickActions] = buildBlock { target in
+                    addQuickActionsSubmenu(to: target, entries: localMaterializedEntries)
+                }
+            }
+
+            blocks[.trash] = buildBlock { target in
+                let isTrashSelection =
+                    (directory.map { FileService.isTrashDirectory($0) } ?? false)
+                    || entries.allSatisfy { !$0.isRemote && FileService.isTrashDirectory($0.url.deletingLastPathComponent()) }
+                if isTrashSelection {
+                    add(target, GotooL10n.text("contextMenu.putBack", defaultValue: "Put Back"), #selector(actPutBack), enabled: true, actionID: .putBack)
+                    add(
+                        target,
+                        GotooL10n.text("contextMenu.deleteImmediately", defaultValue: "Delete Immediately…"),
+                        #selector(actDeleteDirect),
+                        enabled: true,
+                        actionID: .deleteDirectly
+                    )
+                    add(
+                        target,
+                        GotooL10n.text("contextMenu.emptyTrash", defaultValue: "Empty Trash…"),
+                        #selector(actEmptyTrash),
+                        enabled: true,
+                        actionID: .emptyTrash
+                    )
+                } else {
+                    let trashItem = add(
+                        target,
+                        GotooL10n.text("contextMenu.moveToTrash", defaultValue: "Move to Trash"),
+                        #selector(actTrash),
+                        enabled: true,
+                        actionID: .moveToTrash
+                    )
+                    let deleteItem = add(
+                        target,
+                        GotooL10n.text("contextMenu.deleteImmediately", defaultValue: "Delete Immediately…"),
+                        #selector(actDeleteDirect),
+                        enabled: true,
+                        actionID: .deleteDirectly
+                    )
+                    configureOptionAlternate(deleteItem, for: trashItem)
+                }
+            }
+
+            blocks[.developerTools] = buildBlock { target in
+                addDeveloperToolsSubmenu(
+                    to: target,
+                    isDirectoryTarget: single && entries[0].isDirectory,
+                    isBackground: false,
                     enabled: true
                 )
             }
 
-            menu.addItem(.separator())
-            add(menu, GotooL10n.text("contextMenu.rename", defaultValue: "Rename"), #selector(actRename), enabled: single, key: "\r", mods: [])
-            if entries.count > 1 {
-                add(
-                    menu,
-                    GotooL10n.text("contextMenu.batchRename", defaultValue: "Batch Rename…"),
-                    #selector(actBatchRename),
-                    enabled: BatchRenameService.canBatchRename(entries),
-                    actionID: .batchRename
-                )
-            }
-            add(menu, GotooL10n.text("contextMenu.copy", defaultValue: "Copy"), #selector(actCopy), enabled: true, actionID: .copy)
-            add(menu, GotooL10n.text("contextMenu.cut", defaultValue: "Cut"), #selector(actCut), enabled: true, actionID: .cut)
-            add(menu, GotooL10n.text("contextMenu.duplicate", defaultValue: "Duplicate"), #selector(actDuplicate), enabled: true, actionID: .duplicate)
-            add(
-                menu,
-                single
-                    ? GotooL10n.text("contextMenu.showInfo", defaultValue: "Get Info")
-                    : String(
-                        format: GotooL10n.text("contextMenu.showMultipleInfo", defaultValue: "Get Info (%lld Items)"),
-                        Int64(entries.count)
-                    ),
-                #selector(actShowInfo),
-                enabled: true,
-                actionID: .showInfo
-            )
-            let localMaterializedEntries = entries.filter { QuickActionsService.isLocalMaterializedEntry($0) }
-            let hasLocalMaterialized = !localMaterializedEntries.isEmpty
-            add(
-                menu,
-                GotooL10n.text("contextMenu.share", defaultValue: "Share…"),
-                #selector(actShare),
-                enabled: hasLocalMaterialized
-            )
-            if hasLocalMaterialized {
-                addQuickActionsSubmenu(to: menu, entries: localMaterializedEntries)
+            blocks[.archive] = buildBlock { target in
+                addArchiveSubmenu(to: target, entries: entries, single: single)
             }
 
-            menu.addItem(.separator())
-            let isTrashSelection =
-                (directory.map { FileService.isTrashDirectory($0) } ?? false)
-                || entries.allSatisfy { !$0.isRemote && FileService.isTrashDirectory($0.url.deletingLastPathComponent()) }
-            if isTrashSelection {
-                add(menu, GotooL10n.text("contextMenu.putBack", defaultValue: "Put Back"), #selector(actPutBack), enabled: true, actionID: .putBack)
-                add(
-                    menu,
-                    GotooL10n.text("contextMenu.deleteImmediately", defaultValue: "Delete Immediately…"),
-                    #selector(actDeleteDirect),
-                    enabled: true,
-                    actionID: .deleteDirectly
-                )
-                add(
-                    menu, GotooL10n.text("contextMenu.emptyTrash", defaultValue: "Empty Trash…"), #selector(actEmptyTrash), enabled: true, actionID: .emptyTrash
-                )
-            } else {
-                let trashItem = add(
-                    menu,
-                    GotooL10n.text("contextMenu.moveToTrash", defaultValue: "Move to Trash"),
-                    #selector(actTrash),
-                    enabled: true,
-                    actionID: .moveToTrash
-                )
-                let deleteItem = add(
-                    menu,
-                    GotooL10n.text("contextMenu.deleteImmediately", defaultValue: "Delete Immediately…"),
-                    #selector(actDeleteDirect),
-                    enabled: true,
-                    actionID: .deleteDirectly
-                )
-                configureOptionAlternate(deleteItem, for: trashItem)
+            blocks[.aiSmart] = buildBlock { target in
+                addAISmartSubmenu(to: target, entries: entries, directory: directory, single: single, enabled: true)
             }
 
-            menu.addItem(.separator())
-            addDeveloperToolsSubmenu(
-                to: menu,
-                isDirectoryTarget: single && entries[0].isDirectory,
-                isBackground: false,
-                enabled: true
-            )
-            addArchiveSubmenu(to: menu, entries: entries, single: single)
-            addAISmartSubmenu(to: menu, entries: entries, directory: directory, single: single, enabled: true)
-            addMoreActionsSubmenu(to: menu, entries: entries, single: single, hasOtherPane: hasOtherPane)
+            blocks[.moreActions] = buildBlock { target in
+                addMoreActionsSubmenu(to: target, entries: entries, single: single, hasOtherPane: hasOtherPane)
+            }
+
+            let orderedIDs = QuickActionsCatalog.resolvedContextMenuOrder(savedOrder: effectiveSettings.contextMenuItemOrder)
+            let hiddenSet = Set(effectiveSettings.hiddenContextMenuItemIDs)
+            var lastSectionGroup: Int?
+            var insertedCloudSync = false
+
+            for itemID in orderedIDs {
+                guard QuickActionsCatalog.isContextMenuItemVisible(itemID, hiddenIDs: hiddenSet) else {
+                    continue
+                }
+                guard let items = blocks[itemID], !items.isEmpty else { continue }
+
+                if let prevGroup = lastSectionGroup, prevGroup != itemID.defaultSectionGroup {
+                    menu.addItem(.separator())
+                }
+                for (idx, item) in items.enumerated() {
+                    if idx == 0 && item.identifier == nil {
+                        item.identifier = NSUserInterfaceItemIdentifier(itemID.rawValue)
+                    }
+                    menu.addItem(item)
+                }
+                if itemID == .quickLook && !cloudSyncItems.isEmpty && !insertedCloudSync {
+                    for cloudItem in cloudSyncItems {
+                        menu.addItem(cloudItem)
+                    }
+                    insertedCloudSync = true
+                }
+                lastSectionGroup = itemID.defaultSectionGroup
+            }
+
+            if !cloudSyncItems.isEmpty && !insertedCloudSync {
+                menu.addItem(.separator())
+                for cloudItem in cloudSyncItems {
+                    menu.addItem(cloudItem)
+                }
+            }
         } else {
             add(
                 menu, GotooL10n.text("contextMenu.newFolder", defaultValue: "New Folder"), #selector(actNewFolder), enabled: directory != nil,

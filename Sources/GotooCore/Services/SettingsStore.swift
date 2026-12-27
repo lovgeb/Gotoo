@@ -478,10 +478,22 @@ public struct UserSettings: Codable, Sendable {
     public var menuBarEnabled: Bool = false
     public var menuBarQuickAccessFolders: [String] = []
     public var menuBarPinnedWorkspaceIDs: [UUID] = []
+    public var pinnedQuickActionIDs: [String] = UserSettings.defaultPinnedQuickActionIDs
+    public var hiddenContextMenuItemIDs: [String] = []
+    public var contextMenuItemOrder: [String] = []
 
     public static let maxMenuBarQuickAccessFolders: Int = 6
     public static let maxMenuBarRecentFolders: Int = 2
     public static let maxMenuBarPinnedWorkspaces: Int = 4
+    public static let maxPinnedQuickActions: Int = 6
+    public static let defaultPinnedQuickActionIDs: [String] = [
+        CoreQuickActionID.copy.rawValue,
+        CoreQuickActionID.rename.rawValue,
+        CoreQuickActionID.duplicate.rawValue,
+        CoreQuickActionID.quickLook.rawValue,
+        CoreQuickActionID.share.rawValue,
+        CoreQuickActionID.moveToTrash.rawValue,
+    ]
 
     private enum CodingKeys: String, CodingKey {
         case themePreset, appearanceMode, density, textScale, motionSpeed, uiFontFamily, terminalFontFamily
@@ -518,6 +530,7 @@ public struct UserSettings: Codable, Sendable {
         case pluginSystem, notifications
         case hasCompletedPermissionOnboarding
         case menuBarEnabled, menuBarQuickAccessFolders, menuBarPinnedWorkspaceIDs
+        case pinnedQuickActionIDs, hiddenContextMenuItemIDs, contextMenuItemOrder
     }
 
     private enum LegacyCodingKeys: String, CodingKey {
@@ -697,6 +710,15 @@ public struct UserSettings: Codable, Sendable {
         menuBarQuickAccessFolders = Self.normalizeMenuBarQuickAccessFolders(decodedMenuBarFolders)
         let decodedMenuBarWorkspaces = try c.decodeIfPresent([UUID].self, forKey: .menuBarPinnedWorkspaceIDs) ?? []
         menuBarPinnedWorkspaceIDs = Self.normalizeMenuBarPinnedWorkspaceIDs(decodedMenuBarWorkspaces)
+        if let decodedPinnedQuickActions = try c.decodeIfPresent([String].self, forKey: .pinnedQuickActionIDs) {
+            pinnedQuickActionIDs = Self.normalizePinnedQuickActionIDs(decodedPinnedQuickActions)
+        } else {
+            pinnedQuickActionIDs = Self.defaultPinnedQuickActionIDs
+        }
+        let decodedHiddenContextMenuItems = try c.decodeIfPresent([String].self, forKey: .hiddenContextMenuItemIDs) ?? []
+        hiddenContextMenuItemIDs = Self.normalizeHiddenContextMenuItemIDs(decodedHiddenContextMenuItems)
+        let decodedContextMenuOrder = try c.decodeIfPresent([String].self, forKey: .contextMenuItemOrder) ?? []
+        contextMenuItemOrder = Self.normalizeContextMenuItemOrder(decodedContextMenuOrder)
     }
 
     public static let maxRecentLocationsCount: Int = 50
@@ -824,6 +846,99 @@ public struct UserSettings: Codable, Sendable {
         } else {
             menuBarPinnedWorkspaceIDs.removeAll { $0 == id }
         }
+    }
+
+    public static func normalizePinnedQuickActionIDs(_ rawIDs: [String]) -> [String] {
+        var result: [String] = []
+        var seen = Set<String>()
+        for raw in rawIDs {
+            let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !trimmed.isEmpty else { continue }
+            if seen.insert(trimmed).inserted {
+                result.append(trimmed)
+                if result.count >= maxPinnedQuickActions {
+                    break
+                }
+            }
+        }
+        return result
+    }
+
+    public static func normalizeHiddenContextMenuItemIDs(_ rawIDs: [String]) -> [String] {
+        var result: [String] = []
+        var seen = Set<String>()
+        for raw in rawIDs {
+            let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard let item = ContextMenuItemID(rawValue: trimmed), item.isHideable else { continue }
+            if seen.insert(item.rawValue).inserted {
+                result.append(item.rawValue)
+            }
+        }
+        return result
+    }
+
+    public static func normalizeContextMenuItemOrder(_ rawIDs: [String]) -> [String] {
+        var result: [String] = []
+        var seen = Set<String>()
+        for raw in rawIDs {
+            let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard let item = ContextMenuItemID(rawValue: trimmed) else { continue }
+            if seen.insert(item.rawValue).inserted {
+                result.append(item.rawValue)
+            }
+        }
+        return result
+    }
+
+    public mutating func pinQuickAction(_ id: String) {
+        let trimmed = id.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty, !pinnedQuickActionIDs.contains(trimmed) else { return }
+        guard pinnedQuickActionIDs.count < Self.maxPinnedQuickActions else { return }
+        pinnedQuickActionIDs.append(trimmed)
+    }
+
+    public mutating func unpinQuickAction(_ id: String) {
+        pinnedQuickActionIDs.removeAll { $0 == id }
+    }
+
+    public mutating func movePinnedQuickAction(from sourceIndex: Int, to destinationIndex: Int) {
+        guard pinnedQuickActionIDs.indices.contains(sourceIndex),
+            pinnedQuickActionIDs.indices.contains(destinationIndex),
+            sourceIndex != destinationIndex
+        else { return }
+        let moved = pinnedQuickActionIDs.remove(at: sourceIndex)
+        pinnedQuickActionIDs.insert(moved, at: destinationIndex)
+    }
+
+    public mutating func setContextMenuItem(_ id: ContextMenuItemID, hidden: Bool) {
+        guard id.isHideable else {
+            hiddenContextMenuItemIDs.removeAll { $0 == id.rawValue }
+            return
+        }
+        if hidden {
+            if !hiddenContextMenuItemIDs.contains(id.rawValue) {
+                hiddenContextMenuItemIDs.append(id.rawValue)
+            }
+        } else {
+            hiddenContextMenuItemIDs.removeAll { $0 == id.rawValue }
+        }
+    }
+
+    public mutating func moveContextMenuItem(from sourceIndex: Int, to destinationIndex: Int) {
+        var effective = QuickActionsCatalog.resolvedContextMenuOrder(savedOrder: contextMenuItemOrder)
+        guard effective.indices.contains(sourceIndex),
+            effective.indices.contains(destinationIndex),
+            sourceIndex != destinationIndex
+        else { return }
+        let moved = effective.remove(at: sourceIndex)
+        effective.insert(moved, at: destinationIndex)
+        contextMenuItemOrder = effective.map(\.rawValue)
+    }
+
+    public mutating func resetQuickActionsAndContextMenuToDefaults() {
+        pinnedQuickActionIDs = Self.defaultPinnedQuickActionIDs
+        hiddenContextMenuItemIDs = []
+        contextMenuItemOrder = []
     }
 
     public static func sortLocationKey(for url: URL) -> String {

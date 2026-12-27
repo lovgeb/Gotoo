@@ -19,6 +19,7 @@ public final class FileBrowserView: NSView, NSTextFieldDelegate {
     public var onDeleteRequested: (() -> Void)?
     public var onDropURLs: (([URL], URL, Bool) -> Void)?
     public var onContextMenuRequested: (([FileEntry]) -> NSMenu)?
+    public var onQuickActionsBarRequested: ((NSRect) -> Void)?
     public var onFocused: (() -> Void)?
     public var onOrganizeFolder: (() -> Void)?
     public var onDedupeFolder: (() -> Void)?
@@ -126,6 +127,19 @@ public final class FileBrowserView: NSView, NSTextFieldDelegate {
     private var pendingKeyViewLoopRebuild = false
     private var needsEntriesPushOnReveal = false
     public private(set) var typographyTier: TypographyTier = .standard
+
+    public func selectedItemScreenRect() -> NSRect? {
+        switch currentMode {
+        case .list:
+            return listView.selectedItemScreenRect()
+        case .icons:
+            return iconsView.selectedItemScreenRect()
+        case .columns:
+            return columnsView.selectedItemScreenRect()
+        case .gallery, .spatial:
+            return nil
+        }
+    }
 
     public func setTypographyTier(_ tier: TypographyTier) {
         guard typographyTier != tier else { return }
@@ -283,6 +297,7 @@ public final class FileBrowserView: NSView, NSTextFieldDelegate {
         listView.onCancelOrClearSelection = { [weak self] in self?.onCancelOrClearSelection?() }
         listView.onDropURLs = { [weak self] u, d, c in self?.onDropURLs?(u, d, c) }
         listView.onContextMenuRequested = { [weak self] targets in self?.onContextMenuRequested?(targets) ?? NSMenu() }
+        listView.onQuickActionsBarRequested = { [weak self] rect in self?.onQuickActionsBarRequested?(rect) }
         listView.onFocused = { [weak self] in self?.onFocused?() }
         listView.onRequestQuickFilter = { [weak self] in self?.openQuickFilter() }
         listView.onNavigateToSidebar = { [weak self] in self?.onNavigateToSidebar?() ?? false }
@@ -300,6 +315,7 @@ public final class FileBrowserView: NSView, NSTextFieldDelegate {
         iconsView.onRequestQuickFilter = { [weak self] in self?.openQuickFilter() }
         iconsView.onDropURLs = { [weak self] u, d, c in self?.onDropURLs?(u, d, c) }
         iconsView.onContextMenuRequested = { [weak self] targets in self?.onContextMenuRequested?(targets) ?? NSMenu() }
+        iconsView.onQuickActionsBarRequested = { [weak self] rect in self?.onQuickActionsBarRequested?(rect) }
         iconsView.onFocused = { [weak self] in self?.onFocused?() }
         iconsView.onNavigateToSidebar = { [weak self] in self?.onNavigateToSidebar?() ?? false }
 
@@ -337,6 +353,7 @@ public final class FileBrowserView: NSView, NSTextFieldDelegate {
         }
         columnsView.onRequestQuickFilter = { [weak self] in self?.openQuickFilter() }
         columnsView.onContextMenuRequested = { [weak self] targets in self?.onContextMenuRequested?(targets) ?? NSMenu() }
+        columnsView.onQuickActionsBarRequested = { [weak self] rect in self?.onQuickActionsBarRequested?(rect) }
         columnsView.onFocused = { [weak self] in self?.onFocused?() }
         columnsView.onDropURLs = { [weak self] u, d, c in self?.onDropURLs?(u, d, c) }
         columnsView.onNavigateToSidebar = { [weak self] in self?.onNavigateToSidebar?() ?? false }
