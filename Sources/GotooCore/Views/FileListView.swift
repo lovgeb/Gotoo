@@ -2572,6 +2572,11 @@ final class FileNameCellView: NSTableCellView, NSTextFieldDelegate {
     private let iconView = NSImageView()
     private let symlinkBadge = NSImageView()
     let nameField = NSTextField(frame: .zero)
+    private let folderNoteBadgeView = GotooCenteredSymbolView(
+        symbol: "note.text",
+        pointSize: 9.5,
+        weight: .medium
+    )
     private let cloudBadgeView = NSImageView()
     private let transferSpinner = NSProgressIndicator(frame: .zero)
     private let transferLabel = NSTextField(labelWithString: "")
@@ -2589,11 +2594,20 @@ final class FileNameCellView: NSTableCellView, NSTextFieldDelegate {
     private var hasSnippet: Bool = false
     private var currentEntryID: String = ""
     private var folderAppearanceTask: Task<Void, Never>?
+    private var folderNoteTask: Task<Void, Never>?
+
+    var isShowingFolderNoteBadgeForTesting: Bool {
+        !folderNoteBadgeView.isHidden
+    }
 
     override func prepareForReuse() {
         super.prepareForReuse()
         folderAppearanceTask?.cancel()
         folderAppearanceTask = nil
+        folderNoteTask?.cancel()
+        folderNoteTask = nil
+        folderNoteBadgeView.isHidden = true
+        folderNoteBadgeView.toolTip = nil
         currentEntryID = ""
     }
 
@@ -2666,6 +2680,13 @@ final class FileNameCellView: NSTableCellView, NSTextFieldDelegate {
         snippetField.focusRingType = .none
         snippetField.isHidden = true
 
+        let noteBadgeA11y = GotooL10n.text("folderNote.badge.a11y", defaultValue: "Has folder note")
+        folderNoteBadgeView.accessibilityLabel = noteBadgeA11y
+        folderNoteBadgeView.setAccessibilityElement(true)
+        folderNoteBadgeView.setAccessibilityRole(.image)
+        folderNoteBadgeView.setAccessibilityLabel(noteBadgeA11y)
+        folderNoteBadgeView.isHidden = true
+
         tagStack.orientation = .horizontal
         tagStack.alignment = .centerY
         tagStack.spacing = 4
@@ -2676,6 +2697,7 @@ final class FileNameCellView: NSTableCellView, NSTextFieldDelegate {
             iconView,
             symlinkBadge,
             nameField,
+            folderNoteBadgeView,
             snippetField,
             cloudBadgeView,
             transferSpinner,
@@ -2747,17 +2769,52 @@ final class FileNameCellView: NSTableCellView, NSTextFieldDelegate {
 
         let textX = rail + iconSz + 8
         let textW = max(30, rightX - textX - 4)
+        let showNoteBadge = !folderNoteBadgeView.isHidden && !nameField.isEditable
+        let noteW: CGFloat = 12
+        let noteGap: CGFloat = 4
         if hasSnippet {
             let s = DesignTokens.activeTextScale
             let snippetH: CGFloat = s <= 1.0 ? 15 : ceil(15 * s)
             let topH = max(16, h - snippetH - 4)
-            nameField.frame = NSRect(x: textX, y: snippetH + 2, width: textW, height: topH)
+            let topY = snippetH + 2
+            if showNoteBadge {
+                let maxNameW = max(24, textW - noteW - noteGap)
+                let fittedW = ceil(nameField.sizeThatFits(NSSize(width: 10_000, height: topH)).width)
+                let clampedW = min(maxNameW, max(24, fittedW))
+                nameField.frame = NSRect(x: textX, y: topY, width: clampedW, height: topH)
+                folderNoteBadgeView.frame = NSRect(x: textX + clampedW + noteGap, y: topY, width: noteW, height: topH)
+            } else {
+                nameField.frame = NSRect(x: textX, y: topY, width: textW, height: topH)
+                folderNoteBadgeView.frame = .zero
+            }
             snippetField.frame = NSRect(x: textX, y: 2, width: textW, height: snippetH)
         } else {
             let fieldH = max(16, h - 4)
-            nameField.frame = NSRect(x: textX, y: (h - fieldH) / 2, width: textW, height: fieldH)
+            let fieldY = (h - fieldH) / 2
+            if showNoteBadge {
+                let maxNameW = max(24, textW - noteW - noteGap)
+                let fittedW = ceil(nameField.sizeThatFits(NSSize(width: 10_000, height: fieldH)).width)
+                let clampedW = min(maxNameW, max(24, fittedW))
+                nameField.frame = NSRect(x: textX, y: fieldY, width: clampedW, height: fieldH)
+                folderNoteBadgeView.frame = NSRect(x: textX + clampedW + noteGap, y: fieldY, width: noteW, height: fieldH)
+            } else {
+                nameField.frame = NSRect(x: textX, y: fieldY, width: textW, height: fieldH)
+                folderNoteBadgeView.frame = .zero
+            }
             snippetField.frame = .zero
         }
+    }
+
+    private func applyFolderNoteBadge(_ badge: FolderNoteBadgeState, theme: ResolvedTheme) {
+        if badge.hasNote {
+            folderNoteBadgeView.tintColor = badge.color?.dotColor(for: theme) ?? theme.inkTertiary
+            folderNoteBadgeView.toolTip = GotooL10n.text("folderNote.badge.tooltip", defaultValue: "Folder has a note")
+            folderNoteBadgeView.isHidden = false
+        } else {
+            folderNoteBadgeView.isHidden = true
+            folderNoteBadgeView.toolTip = nil
+        }
+        needsLayout = true
     }
 
     func configure(
@@ -2774,6 +2831,10 @@ final class FileNameCellView: NSTableCellView, NSTextFieldDelegate {
     ) {
         folderAppearanceTask?.cancel()
         folderAppearanceTask = nil
+        folderNoteTask?.cancel()
+        folderNoteTask = nil
+        folderNoteBadgeView.isHidden = true
+        folderNoteBadgeView.toolTip = nil
         currentEntryID = entry.id
         let targetID = entry.id
         self.typographyTier = typographyTier
@@ -2791,6 +2852,17 @@ final class FileNameCellView: NSTableCellView, NSTextFieldDelegate {
                 }
                 guard !Task.isCancelled, let self, self.currentEntryID == targetID else { return }
                 self.iconView.image = ThumbnailService.shared.folderIcon(for: entry, size: iconSize, appearance: appearance)
+            }
+        }
+        if FolderNoteBadgeCache.isEligible(entry: entry) {
+            if let cachedBadge = FolderNoteBadgeCache.shared.cachedBadgeState(for: entry.url) {
+                applyFolderNoteBadge(cachedBadge, theme: theme)
+            } else {
+                folderNoteTask = Task { @MainActor [weak self] in
+                    let badge = await FolderNoteBadgeCache.shared.badgeState(for: entry)
+                    guard !Task.isCancelled, let self, self.currentEntryID == targetID else { return }
+                    self.applyFolderNoteBadge(badge, theme: AppState.shared.resolvedTheme)
+                }
             }
         }
         transferLabel.font = scale.microFont

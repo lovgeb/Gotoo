@@ -2217,10 +2217,15 @@ private final class MillerColumnView: NSView, NSTableViewDataSource, NSTableView
 }
 
 @MainActor
-private final class MillerCellView: NSTableCellView {
+final class MillerCellView: NSTableCellView {
     private let pillBg = BackgroundView(frame: .zero)
     private let icon = NSImageView()
     private let titleLabel = NSTextField(labelWithString: "")
+    private let folderNoteBadgeView = GotooCenteredSymbolView(
+        symbol: "note.text",
+        pointSize: 9.5,
+        weight: .medium
+    )
     private let tagBadge = GotooStatusBadge(frame: .zero)
     private let chevronView = NSImageView()
     private var tagBadgeWidth: CGFloat = 0
@@ -2228,11 +2233,20 @@ private final class MillerCellView: NSTableCellView {
     private var currentTypographyTier: TypographyTier = .standard
     private var currentEntryID: String = ""
     private var folderAppearanceTask: Task<Void, Never>?
+    private var folderNoteTask: Task<Void, Never>?
+
+    var isShowingFolderNoteBadgeForTesting: Bool {
+        !folderNoteBadgeView.isHidden
+    }
 
     override func prepareForReuse() {
         super.prepareForReuse()
         folderAppearanceTask?.cancel()
         folderAppearanceTask = nil
+        folderNoteTask?.cancel()
+        folderNoteTask = nil
+        folderNoteBadgeView.isHidden = true
+        folderNoteBadgeView.toolTip = nil
         currentEntryID = ""
     }
 
@@ -2250,6 +2264,12 @@ private final class MillerCellView: NSTableCellView {
         titleLabel.lineBreakMode = .byTruncatingMiddle
         titleLabel.usesSingleLineMode = true
         titleLabel.maximumNumberOfLines = 1
+        let noteBadgeA11y = GotooL10n.text("folderNote.badge.a11y", defaultValue: "Has folder note")
+        folderNoteBadgeView.accessibilityLabel = noteBadgeA11y
+        folderNoteBadgeView.setAccessibilityElement(true)
+        folderNoteBadgeView.setAccessibilityRole(.image)
+        folderNoteBadgeView.setAccessibilityLabel(noteBadgeA11y)
+        folderNoteBadgeView.isHidden = true
         tagBadge.isHidden = true
         if let sym = NSImage(systemSymbolName: "chevron.right", accessibilityDescription: nil) {
             let cfg = NSImage.SymbolConfiguration(pointSize: 10, weight: .semibold)
@@ -2258,7 +2278,7 @@ private final class MillerCellView: NSTableCellView {
             chevronView.image = styled
         }
         chevronView.imageScaling = .scaleProportionallyUpOrDown
-        for v: NSView in [pillBg, icon, titleLabel, tagBadge, chevronView] {
+        for v: NSView in [pillBg, icon, titleLabel, folderNoteBadgeView, tagBadge, chevronView] {
             addSubview(v)
         }
     }
@@ -2284,7 +2304,30 @@ private final class MillerCellView: NSTableCellView {
         }
         let textX = rail + 22
         let textW = max(20, bounds.width - textX - rail - chevReserve - tagReserve)
-        titleLabel.frame = NSRect(x: textX, y: 0, width: textW, height: h)
+        if !folderNoteBadgeView.isHidden {
+            let noteW: CGFloat = 12
+            let noteGap: CGFloat = 4
+            let maxTitleW = max(20, textW - noteW - noteGap)
+            let fittedW = ceil(titleLabel.sizeThatFits(NSSize(width: 10_000, height: h)).width)
+            let clampedW = min(maxTitleW, max(20, fittedW))
+            titleLabel.frame = NSRect(x: textX, y: 0, width: clampedW, height: h)
+            folderNoteBadgeView.frame = NSRect(x: textX + clampedW + noteGap, y: 0, width: noteW, height: h)
+        } else {
+            titleLabel.frame = NSRect(x: textX, y: 0, width: textW, height: h)
+            folderNoteBadgeView.frame = .zero
+        }
+    }
+
+    private func applyFolderNoteBadge(_ badge: FolderNoteBadgeState, theme: ResolvedTheme) {
+        if badge.hasNote {
+            folderNoteBadgeView.tintColor = badge.color?.dotColor(for: theme) ?? theme.inkTertiary
+            folderNoteBadgeView.toolTip = GotooL10n.text("folderNote.badge.tooltip", defaultValue: "Folder has a note")
+            folderNoteBadgeView.isHidden = false
+        } else {
+            folderNoteBadgeView.isHidden = true
+            folderNoteBadgeView.toolTip = nil
+        }
+        needsLayout = true
     }
 
     func configure(
@@ -2292,6 +2335,10 @@ private final class MillerCellView: NSTableCellView {
     ) {
         folderAppearanceTask?.cancel()
         folderAppearanceTask = nil
+        folderNoteTask?.cancel()
+        folderNoteTask = nil
+        folderNoteBadgeView.isHidden = true
+        folderNoteBadgeView.toolTip = nil
         currentEntryID = entry.id
         let targetID = entry.id
         currentTypographyTier = typographyTier
@@ -2305,6 +2352,18 @@ private final class MillerCellView: NSTableCellView {
                 }
                 guard !Task.isCancelled, let self, self.currentEntryID == targetID else { return }
                 self.icon.image = ThumbnailService.shared.folderIcon(for: entry, size: 15, appearance: appearance)
+            }
+        }
+        if FolderNoteBadgeCache.isEligible(entry: entry) {
+            let theme = AppState.shared.resolvedTheme
+            if let cachedBadge = FolderNoteBadgeCache.shared.cachedBadgeState(for: entry.url) {
+                applyFolderNoteBadge(cachedBadge, theme: theme)
+            } else {
+                folderNoteTask = Task { @MainActor [weak self] in
+                    let badge = await FolderNoteBadgeCache.shared.badgeState(for: entry)
+                    guard !Task.isCancelled, let self, self.currentEntryID == targetID else { return }
+                    self.applyFolderNoteBadge(badge, theme: AppState.shared.resolvedTheme)
+                }
             }
         }
         let displayName = entry.displayName(showExtension: AppState.shared.settings.showFileExtensions)
@@ -2356,7 +2415,8 @@ private final class MillerCellView: NSTableCellView {
 
     func isPointInBlankArea(_ pointInCell: NSPoint) -> Bool {
         let fitW = ceil(titleLabel.sizeThatFits(NSSize(width: 10_000, height: 24)).width)
-        let contentMaxX = min(titleLabel.frame.maxX, titleLabel.frame.minX + min(titleLabel.frame.width, fitW) + 8)
+        let titleMaxX = min(titleLabel.frame.maxX, titleLabel.frame.minX + min(titleLabel.frame.width, fitW) + 8)
+        let contentMaxX = folderNoteBadgeView.isHidden ? titleMaxX : max(titleMaxX, folderNoteBadgeView.frame.maxX + 4)
         return pointInCell.x < icon.frame.minX || pointInCell.x > contentMaxX
     }
 }

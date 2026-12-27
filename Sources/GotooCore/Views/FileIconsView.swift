@@ -887,14 +887,25 @@ public final class FileIconGridItem: NSCollectionViewItem {
     private let iconView = NSImageView()
     private let cloudBadgeBg = BackgroundView(frame: .zero)
     private let cloudBadgeIcon = NSImageView()
+    private let folderNoteBadgeBg = BackgroundView(frame: .zero)
+    private let folderNoteBadgeIcon = GotooCenteredSymbolView(
+        symbol: "note.text",
+        pointSize: 8.5,
+        weight: .medium
+    )
     private let titleLabel = NSTextField(labelWithString: "")
     private let subLabel = NSTextField(labelWithString: "")
     private var iconWidthConstraint: NSLayoutConstraint?
     private var iconHeightConstraint: NSLayoutConstraint?
     private var currentEntryID: String = ""
     private var folderAppearanceTask: Task<Void, Never>?
+    private var folderNoteTask: Task<Void, Never>?
     private var isDropHighlighted = false
     private var springLoadingHighlight: NSSpringLoadingHighlight = .none
+
+    public var isShowingFolderNoteBadgeForTesting: Bool {
+        !folderNoteBadgeBg.isHidden
+    }
 
     public override var isSelected: Bool {
         didSet {
@@ -926,6 +937,23 @@ public final class FileIconGridItem: NSCollectionViewItem {
             cloudBadgeIcon.heightAnchor.constraint(equalToConstant: 11),
         ])
 
+        let noteBadgeA11y = GotooL10n.text("folderNote.badge.a11y", defaultValue: "Has folder note")
+        folderNoteBadgeBg.cornerRadius = 8
+        folderNoteBadgeBg.borderWidth = DesignTokens.strokeHairline
+        folderNoteBadgeBg.isHidden = true
+        folderNoteBadgeBg.setAccessibilityElement(true)
+        folderNoteBadgeBg.setAccessibilityRole(.image)
+        folderNoteBadgeBg.setAccessibilityLabel(noteBadgeA11y)
+        folderNoteBadgeIcon.accessibilityLabel = noteBadgeA11y
+        folderNoteBadgeIcon.translatesAutoresizingMaskIntoConstraints = false
+        folderNoteBadgeBg.addSubview(folderNoteBadgeIcon)
+        NSLayoutConstraint.activate([
+            folderNoteBadgeIcon.leadingAnchor.constraint(equalTo: folderNoteBadgeBg.leadingAnchor),
+            folderNoteBadgeIcon.trailingAnchor.constraint(equalTo: folderNoteBadgeBg.trailingAnchor),
+            folderNoteBadgeIcon.topAnchor.constraint(equalTo: folderNoteBadgeBg.topAnchor),
+            folderNoteBadgeIcon.bottomAnchor.constraint(equalTo: folderNoteBadgeBg.bottomAnchor),
+        ])
+
         titleLabel.alignment = .center
         titleLabel.lineBreakMode = .byTruncatingMiddle
         titleLabel.maximumNumberOfLines = 2
@@ -933,7 +961,7 @@ public final class FileIconGridItem: NSCollectionViewItem {
         subLabel.lineBreakMode = .byTruncatingTail
         subLabel.font = DesignTokens.fontMonoDigits(10)
 
-        for v: NSView in [iconView, cloudBadgeBg, titleLabel, subLabel] {
+        for v: NSView in [iconView, cloudBadgeBg, folderNoteBadgeBg, titleLabel, subLabel] {
             v.translatesAutoresizingMaskIntoConstraints = false
             view.addSubview(v)
         }
@@ -952,6 +980,11 @@ public final class FileIconGridItem: NSCollectionViewItem {
             cloudBadgeBg.widthAnchor.constraint(equalToConstant: 18),
             cloudBadgeBg.heightAnchor.constraint(equalToConstant: 18),
 
+            folderNoteBadgeBg.bottomAnchor.constraint(equalTo: iconView.bottomAnchor, constant: 2),
+            folderNoteBadgeBg.trailingAnchor.constraint(equalTo: iconView.trailingAnchor, constant: 4),
+            folderNoteBadgeBg.widthAnchor.constraint(equalToConstant: 16),
+            folderNoteBadgeBg.heightAnchor.constraint(equalToConstant: 16),
+
             titleLabel.topAnchor.constraint(equalTo: iconView.bottomAnchor, constant: 5),
             titleLabel.leadingAnchor.constraint(equalTo: view.leadingAnchor, constant: 6),
             titleLabel.trailingAnchor.constraint(equalTo: view.trailingAnchor, constant: -6),
@@ -966,7 +999,28 @@ public final class FileIconGridItem: NSCollectionViewItem {
         super.prepareForReuse()
         folderAppearanceTask?.cancel()
         folderAppearanceTask = nil
+        folderNoteTask?.cancel()
+        folderNoteTask = nil
+        folderNoteBadgeBg.isHidden = true
+        folderNoteBadgeBg.toolTip = nil
         currentEntryID = ""
+    }
+
+    private func applyFolderNoteBadge(_ badge: FolderNoteBadgeState, theme: ResolvedTheme) {
+        if badge.hasNote {
+            let tip = GotooL10n.text("folderNote.badge.tooltip", defaultValue: "Folder has a note")
+            folderNoteBadgeBg.backgroundColor = theme.surfaceRaised
+            folderNoteBadgeBg.borderWidth = theme.isIncreasedContrast ? DesignTokens.strokeRegular : DesignTokens.strokeHairline
+            folderNoteBadgeBg.borderColor = theme.isIncreasedContrast ? theme.strokeStrong : theme.hairline
+            folderNoteBadgeBg.toolTip = tip
+            folderNoteBadgeIcon.tintColor = badge.color?.dotColor(for: theme) ?? theme.inkSecondary
+            folderNoteBadgeIcon.toolTip = tip
+            folderNoteBadgeBg.isHidden = false
+        } else {
+            folderNoteBadgeBg.isHidden = true
+            folderNoteBadgeBg.toolTip = nil
+            folderNoteBadgeIcon.toolTip = nil
+        }
     }
 
     public func configure(
@@ -979,6 +1033,11 @@ public final class FileIconGridItem: NSCollectionViewItem {
     ) {
         folderAppearanceTask?.cancel()
         folderAppearanceTask = nil
+        folderNoteTask?.cancel()
+        folderNoteTask = nil
+        folderNoteBadgeBg.isHidden = true
+        folderNoteBadgeBg.toolTip = nil
+        folderNoteBadgeIcon.toolTip = nil
         currentEntryID = entry.id
         let theme = AppState.shared.resolvedTheme
         let targetID = entry.id
@@ -1001,6 +1060,17 @@ public final class FileIconGridItem: NSCollectionViewItem {
             ThumbnailService.shared.thumbnail(for: entry, size: thumbTarget) { [weak self] img in
                 guard let self, self.currentEntryID == targetID else { return }
                 self.iconView.image = img
+            }
+        }
+        if FolderNoteBadgeCache.isEligible(entry: entry) {
+            if let cachedBadge = FolderNoteBadgeCache.shared.cachedBadgeState(for: entry.url) {
+                applyFolderNoteBadge(cachedBadge, theme: theme)
+            } else {
+                folderNoteTask = Task { @MainActor [weak self] in
+                    let badge = await FolderNoteBadgeCache.shared.badgeState(for: entry)
+                    guard !Task.isCancelled, let self, self.currentEntryID == targetID else { return }
+                    self.applyFolderNoteBadge(badge, theme: AppState.shared.resolvedTheme)
+                }
             }
         }
 

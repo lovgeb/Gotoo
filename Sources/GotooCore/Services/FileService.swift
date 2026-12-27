@@ -2769,6 +2769,7 @@ public enum FileService {
         let trimmed = comment.trimmingCharacters(in: .newlines)
         if trimmed.isEmpty {
             _ = POSIXExtendedAttributes.remove(named: finderCommentAttr, atPath: url.path)
+            FolderNoteBadgeCache.shared.invalidate(url: url)
             return .success(())
         }
         do {
@@ -2783,6 +2784,7 @@ public enum FileService {
                     )
                 )
             }
+            FolderNoteBadgeCache.shared.invalidate(url: url)
             return .success(())
         } catch {
             return .failure(FileOpError.from(error))
@@ -2803,14 +2805,32 @@ public enum FileService {
 
     private struct FolderNoteMetadata: Codable, Sendable {
         var color: TabTintColor?
+        var checklist: [FolderNoteChecklistItem]?
+        var isChecklistFallbackComment: Bool?
     }
 
     public static func readFolderNote(for url: URL) -> FolderNote? {
         guard url.isFileURL, !ArchiveLocationURL.isArchiveURL(url) else { return nil }
         let comment = readFinderComment(for: url)
-        guard !comment.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return nil }
-        let color = readFolderNoteColorMetadata(for: url)
-        return FolderNote(text: comment, color: color)
+        let metadata = readFolderNoteMetadata(for: url)
+        let checklist = (metadata?.checklist ?? []).filter { !$0.isEmpty }
+
+        let resolvedText: String
+        if metadata?.isChecklistFallbackComment == true && !checklist.isEmpty {
+            let expectedFallback = FolderNote(text: "", color: metadata?.color, checklist: checklist)
+                .finderCommentFallbackText
+                .trimmingCharacters(in: .newlines)
+            if comment.trimmingCharacters(in: .newlines) == expectedFallback {
+                resolvedText = ""
+            } else {
+                resolvedText = comment
+            }
+        } else {
+            resolvedText = comment
+        }
+
+        let note = FolderNote(text: resolvedText, color: metadata?.color, checklist: checklist)
+        return note.isEmpty ? nil : note
     }
 
     @discardableResult
@@ -2825,15 +2845,29 @@ public enum FileService {
         guard let note, !note.isEmpty else {
             let res = writeFinderComment("", for: url)
             _ = POSIXExtendedAttributes.remove(named: folderNoteAttr, atPath: url.path)
+            if case .success = res {
+                FolderNoteBadgeCache.shared.setCachedState(.none, for: url)
+            } else {
+                FolderNoteBadgeCache.shared.invalidate(url: url)
+            }
             return res
         }
-        switch writeFinderComment(note.text, for: url) {
+
+        let cleanedChecklist = note.nonEmptyChecklist
+        let hasPlainText = !note.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        let commentToWrite = hasPlainText ? note.text : note.finderCommentFallbackText
+
+        switch writeFinderComment(commentToWrite, for: url) {
         case .failure(let err):
             return .failure(err)
         case .success:
-            if let color = note.color {
+            if note.color != nil || !cleanedChecklist.isEmpty {
                 do {
-                    let payload = FolderNoteMetadata(color: color)
+                    let payload = FolderNoteMetadata(
+                        color: note.color,
+                        checklist: cleanedChecklist.isEmpty ? nil : cleanedChecklist,
+                        isChecklistFallbackComment: (!hasPlainText && !cleanedChecklist.isEmpty) ? true : nil
+                    )
                     let data = try JSONEncoder().encode(payload)
                     if case .failure(let error) = POSIXExtendedAttributes.write(data, named: folderNoteAttr, atPath: url.path) {
                         return .failure(
@@ -2854,18 +2888,44 @@ public enum FileService {
             } else {
                 _ = POSIXExtendedAttributes.remove(named: folderNoteAttr, atPath: url.path)
             }
+            FolderNoteBadgeCache.shared.setCachedState(FolderNoteBadgeState(hasNote: true, color: note.color), for: url)
             return .success(())
         }
     }
 
-    private static func readFolderNoteColorMetadata(for url: URL) -> TabTintColor? {
+    private static func readFolderNoteMetadata(for url: URL) -> FolderNoteMetadata? {
         guard let data = POSIXExtendedAttributes.read(named: folderNoteAttr, atPath: url.path),
             !data.isEmpty,
             let metadata = try? JSONDecoder().decode(FolderNoteMetadata.self, from: data)
         else {
             return nil
         }
-        return metadata.color
+        return metadata
+    }
+
+    /// Lightweight disk probe used by `FolderNoteBadgeCache` to check xattr presence without full deserialization on unannotated folders.
+    fileprivate static func probeFolderNoteBadgeState(for url: URL) -> FolderNoteBadgeState {
+        guard url.isFileURL, !ArchiveLocationURL.isArchiveURL(url) else { return .none }
+        let path = url.standardizedFileURL.path
+        guard !isSymbolicLinkPath(path) else { return .none }
+
+        let metaSize = POSIXExtendedAttributes.size(named: folderNoteAttr, atPath: path)
+        if metaSize > 0, let metadata = readFolderNoteMetadata(for: url) {
+            if metadata.checklist?.contains(where: { !$0.isEmpty }) == true {
+                return FolderNoteBadgeState(hasNote: true, color: metadata.color)
+            }
+            let commentSize = POSIXExtendedAttributes.size(named: finderCommentAttr, atPath: path)
+            if commentSize > 0, !readFinderComment(for: url).trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                return FolderNoteBadgeState(hasNote: true, color: metadata.color)
+            }
+            return .none
+        }
+
+        let commentSize = POSIXExtendedAttributes.size(named: finderCommentAttr, atPath: path)
+        if commentSize > 0, !readFinderComment(for: url).trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            return FolderNoteBadgeState(hasNote: true, color: nil)
+        }
+        return .none
     }
 
     private static func isSymbolicLinkPath(_ path: String) -> Bool {
@@ -4927,6 +4987,114 @@ private final class GlobRegexCache: @unchecked Sendable {
             }
         }
         return compiled
+    }
+}
+
+public struct FolderNoteBadgeState: Equatable, Hashable, Sendable {
+    public let hasNote: Bool
+    public let color: TabTintColor?
+
+    public static let none = FolderNoteBadgeState(hasNote: false, color: nil)
+
+    public init(hasNote: Bool, color: TabTintColor? = nil) {
+        self.hasNote = hasNote
+        self.color = color
+    }
+}
+
+/// Lightweight thread-safe cache for local folder note indicator badges across List, Icon, and Column views.
+public final class FolderNoteBadgeCache: @unchecked Sendable {
+    public static let shared = FolderNoteBadgeCache()
+
+    private let lock = NSLock()
+    private let maxEntries: Int
+    private var entries: [String: FolderNoteBadgeState] = [:]
+    private var order: [String] = []
+
+    public init(maxEntries: Int = 2048) {
+        self.maxEntries = max(1, maxEntries)
+    }
+
+    /// Fast zero-I/O eligibility check: local non-package, non-symlink, non-archive, non-cloud-only directories only.
+    public static func isEligible(entry: FileEntry) -> Bool {
+        FolderAppearanceService.isLocalFolderCandidate(entry) && !ArchiveLocationURL.isArchiveURL(entry.url)
+    }
+
+    public static func probeBadgeState(for url: URL) -> FolderNoteBadgeState {
+        FileService.probeFolderNoteBadgeState(for: url)
+    }
+
+    private static func cacheKey(for url: URL) -> String {
+        url.standardizedFileURL.path
+    }
+
+    public func cachedBadgeState(for url: URL) -> FolderNoteBadgeState? {
+        guard url.isFileURL, !ArchiveLocationURL.isArchiveURL(url) else { return .none }
+        let key = Self.cacheKey(for: url)
+        return lock.withLock { entries[key] }
+    }
+
+    public func badgeState(for entry: FileEntry) async -> FolderNoteBadgeState {
+        guard Self.isEligible(entry: entry) else { return .none }
+        return await badgeState(for: entry.url)
+    }
+
+    public func badgeState(for url: URL) async -> FolderNoteBadgeState {
+        guard url.isFileURL, !ArchiveLocationURL.isArchiveURL(url) else { return .none }
+        if let cached = cachedBadgeState(for: url) {
+            return cached
+        }
+        let targetURL = url.standardizedFileURL
+        let probed = await Task.detached(priority: .utility) {
+            Self.probeBadgeState(for: targetURL)
+        }.value
+        if !Task.isCancelled {
+            setCachedState(probed, for: targetURL)
+        }
+        return probed
+    }
+
+    public func setCachedState(_ state: FolderNoteBadgeState, for url: URL) {
+        guard url.isFileURL, !ArchiveLocationURL.isArchiveURL(url) else { return }
+        let key = Self.cacheKey(for: url)
+        lock.withLock {
+            if entries[key] == nil {
+                if order.count >= maxEntries, let oldest = order.first {
+                    order.removeFirst()
+                    entries.removeValue(forKey: oldest)
+                }
+                order.append(key)
+            }
+            entries[key] = state
+        }
+    }
+
+    public func invalidate(url: URL) {
+        guard url.isFileURL else { return }
+        let key = Self.cacheKey(for: url)
+        lock.withLock {
+            if entries.removeValue(forKey: key) != nil {
+                order.removeAll { $0 == key }
+            }
+        }
+    }
+
+    public func invalidate(urls: [URL]) {
+        let keys = Set(urls.filter(\.isFileURL).map(Self.cacheKey(for:)))
+        guard !keys.isEmpty else { return }
+        lock.withLock {
+            for key in keys {
+                entries.removeValue(forKey: key)
+            }
+            order.removeAll { keys.contains($0) }
+        }
+    }
+
+    public func clear() {
+        lock.withLock {
+            entries.removeAll(keepingCapacity: false)
+            order.removeAll(keepingCapacity: false)
+        }
     }
 }
 

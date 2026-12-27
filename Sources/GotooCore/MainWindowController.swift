@@ -8100,6 +8100,7 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
                 if self.state.activePane?.currentURL.standardizedFileURL == url.standardizedFileURL {
                     self.statusBar.setFolderNote(updatedNote, for: url)
                 }
+                self.reloadAllVisiblePanes()
             case .failure(let err):
                 self.state.setStatus(err.message, severity: .error)
             }
