@@ -350,6 +350,115 @@ public struct PluginSystemSettings: Codable, Sendable, Equatable {
     }
 }
 
+/// Background rendering mode for the opt-in Home start surface.
+public enum HomeBackgroundMode: String, Codable, CaseIterable, Equatable, Sendable {
+    case none
+    case gradient
+    case customImage
+}
+
+/// Built-in procedural CoreGraphics gradient presets for the Home start surface.
+public enum HomeBackgroundPreset: String, Codable, CaseIterable, Equatable, Sendable {
+    case aurora
+    case nordicMist
+    case duskHorizon
+    case coastalPine
+    case warmSand
+    case midnightIndigo
+
+    public var localizedTitle: String {
+        switch self {
+        case .aurora:
+            return GotooL10n.text("home.background.preset.aurora", defaultValue: "Aurora")
+        case .nordicMist:
+            return GotooL10n.text("home.background.preset.nordicMist", defaultValue: "Nordic Mist")
+        case .duskHorizon:
+            return GotooL10n.text("home.background.preset.duskHorizon", defaultValue: "Dusk Horizon")
+        case .coastalPine:
+            return GotooL10n.text("home.background.preset.coastalPine", defaultValue: "Coastal Pine")
+        case .warmSand:
+            return GotooL10n.text("home.background.preset.warmSand", defaultValue: "Warm Sand")
+        case .midnightIndigo:
+            return GotooL10n.text("home.background.preset.midnightIndigo", defaultValue: "Midnight Indigo")
+        }
+    }
+}
+
+/// Persisted background configuration for the Home start surface.
+public struct HomeBackgroundConfig: Codable, Equatable, Sendable {
+    public var mode: HomeBackgroundMode = .none
+    public var preset: HomeBackgroundPreset = .aurora
+    public var customImagePath: String = ""
+    public var blurRadius: Double = 0
+    public var tintOpacity: Double = 0.18
+
+    public static func clampBlurRadius(_ value: Double) -> Double {
+        guard value.isFinite else { return 0 }
+        return min(24, max(0, value))
+    }
+
+    public static func clampTintOpacity(_ value: Double) -> Double {
+        guard value.isFinite else { return 0.18 }
+        return min(0.65, max(0, value))
+    }
+
+    public init(
+        mode: HomeBackgroundMode = .none,
+        preset: HomeBackgroundPreset = .aurora,
+        customImagePath: String = "",
+        blurRadius: Double = 0,
+        tintOpacity: Double = 0.18
+    ) {
+        self.mode = mode
+        self.preset = preset
+        self.customImagePath = customImagePath.trimmingCharacters(in: .whitespacesAndNewlines)
+        self.blurRadius = Self.clampBlurRadius(blurRadius)
+        self.tintOpacity = Self.clampTintOpacity(tintOpacity)
+    }
+
+    private enum CodingKeys: String, CodingKey {
+        case mode, preset, customImagePath, blurRadius, tintOpacity
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        mode = (try? c.decodeIfPresent(HomeBackgroundMode.self, forKey: .mode)) ?? .none
+        preset = (try? c.decodeIfPresent(HomeBackgroundPreset.self, forKey: .preset)) ?? .aurora
+        customImagePath = (try c.decodeIfPresent(String.self, forKey: .customImagePath) ?? "")
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        blurRadius = Self.clampBlurRadius(try c.decodeIfPresent(Double.self, forKey: .blurRadius) ?? 0)
+        tintOpacity = Self.clampTintOpacity(try c.decodeIfPresent(Double.self, forKey: .tintOpacity) ?? 0.18)
+    }
+}
+
+/// Grouped Home customization model passed between UserSettings, HomeStartView, and HomeCustomizePopoverController.
+public struct HomeCustomizationSettings: Codable, Equatable, Sendable {
+    public var showSmartRecents: Bool = true
+    public var showDownloadsInbox: Bool = true
+    public var showDiskSpace: Bool = true
+    public var showPinnedFolder: Bool = true
+    public var pinnedFolderPath: String = ""
+    public var background: HomeBackgroundConfig = HomeBackgroundConfig()
+
+    public init(
+        showSmartRecents: Bool = true,
+        showDownloadsInbox: Bool = true,
+        showDiskSpace: Bool = true,
+        showPinnedFolder: Bool = true,
+        pinnedFolderPath: String = "",
+        background: HomeBackgroundConfig = HomeBackgroundConfig()
+    ) {
+        self.showSmartRecents = showSmartRecents
+        self.showDownloadsInbox = showDownloadsInbox
+        self.showDiskSpace = showDiskSpace
+        self.showPinnedFolder = showPinnedFolder
+        self.pinnedFolderPath = pinnedFolderPath.trimmingCharacters(in: .whitespacesAndNewlines)
+        self.background = background
+    }
+
+    public static let defaults = HomeCustomizationSettings()
+}
+
 /// 用户配置持久化（JSON 原子写入 ~/Library/Application Support/Gotoo/settings.json）。
 /// 远程服务器密码仅存系统 Keychain，不写入本文件。
 public struct UserSettings: Codable, Sendable {
@@ -416,6 +525,33 @@ public struct UserSettings: Codable, Sendable {
     public var defaultIconScaleLevel: Int = 0
     public var openHomeOnNewWindow: Bool = false
     public var openHomeOnNewTab: Bool = false
+    public var homeShowSmartRecents: Bool = true
+    public var homeShowDownloadsInbox: Bool = true
+    public var homeShowDiskSpace: Bool = true
+    public var homeShowPinnedFolder: Bool = true
+    public var homePinnedFolderPath: String = ""
+    public var homeBackground: HomeBackgroundConfig = HomeBackgroundConfig()
+
+    public var homeCustomization: HomeCustomizationSettings {
+        get {
+            HomeCustomizationSettings(
+                showSmartRecents: homeShowSmartRecents,
+                showDownloadsInbox: homeShowDownloadsInbox,
+                showDiskSpace: homeShowDiskSpace,
+                showPinnedFolder: homeShowPinnedFolder,
+                pinnedFolderPath: homePinnedFolderPath,
+                background: homeBackground
+            )
+        }
+        set {
+            homeShowSmartRecents = newValue.showSmartRecents
+            homeShowDownloadsInbox = newValue.showDownloadsInbox
+            homeShowDiskSpace = newValue.showDiskSpace
+            homeShowPinnedFolder = newValue.showPinnedFolder
+            homePinnedFolderPath = newValue.pinnedFolderPath.trimmingCharacters(in: .whitespacesAndNewlines)
+            homeBackground = newValue.background
+        }
+    }
     public var sidebarWidth: Double = Double(DesignTokens.sidebarDefaultWidth)
     public var sidebarCompactRail: Bool = false
     public var previewWidth: Double = Double(DesignTokens.previewDefaultWidth)
@@ -502,6 +638,7 @@ public struct UserSettings: Codable, Sendable {
             bottomAIPanelHeight,
             bottomAIPanelMode
         case openHomeOnNewWindow, openHomeOnNewTab
+        case homeShowSmartRecents, homeShowDownloadsInbox, homeShowDiskSpace, homeShowPinnedFolder, homePinnedFolderPath, homeBackground
         case bookmarks, bookmarkCollections, projectHubs, smartFolders, workspaces, activeWorkspaceID, tabGroups, recentLocations, lastPanePaths,
             savedServers, shortcutPreset,
             customShortcuts, ai
@@ -628,6 +765,13 @@ public struct UserSettings: Codable, Sendable {
         defaultIconScaleLevel = max(-2, min(4, decodedIconScale))
         openHomeOnNewWindow = try c.decodeIfPresent(Bool.self, forKey: .openHomeOnNewWindow) ?? false
         openHomeOnNewTab = try c.decodeIfPresent(Bool.self, forKey: .openHomeOnNewTab) ?? false
+        homeShowSmartRecents = try c.decodeIfPresent(Bool.self, forKey: .homeShowSmartRecents) ?? true
+        homeShowDownloadsInbox = try c.decodeIfPresent(Bool.self, forKey: .homeShowDownloadsInbox) ?? true
+        homeShowDiskSpace = try c.decodeIfPresent(Bool.self, forKey: .homeShowDiskSpace) ?? true
+        homeShowPinnedFolder = try c.decodeIfPresent(Bool.self, forKey: .homeShowPinnedFolder) ?? true
+        homePinnedFolderPath = (try c.decodeIfPresent(String.self, forKey: .homePinnedFolderPath) ?? "")
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        homeBackground = (try? c.decodeIfPresent(HomeBackgroundConfig.self, forKey: .homeBackground)) ?? HomeBackgroundConfig()
         sidebarWidth = try c.decodeIfPresent(Double.self, forKey: .sidebarWidth) ?? Double(DesignTokens.sidebarDefaultWidth)
         sidebarCompactRail = try c.decodeIfPresent(Bool.self, forKey: .sidebarCompactRail) ?? false
         previewWidth = try c.decodeIfPresent(Double.self, forKey: .previewWidth) ?? Double(DesignTokens.previewDefaultWidth)

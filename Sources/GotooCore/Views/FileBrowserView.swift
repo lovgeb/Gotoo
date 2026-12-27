@@ -51,6 +51,7 @@ public final class FileBrowserView: NSView, NSTextFieldDelegate {
     public var onHomeQuickLookEntry: ((FileEntry) -> Void)?
     public var onHomeTrashEntry: ((FileEntry) -> Void)?
     public var onHomePerformSearch: ((String) -> Void)?
+    public var onHomeCustomizationChanged: ((HomeCustomizationSettings) -> Void)?
     public var announcementService: AccessibilityAnnouncementService = .shared
 
     public let listView = FileListView(frame: .zero)
@@ -378,6 +379,7 @@ public final class FileBrowserView: NSView, NSTextFieldDelegate {
         homeStartView.onStashEntry = { [weak self] entry in self?.onStashEntries?([entry]) }
         homeStartView.onTrashEntry = { [weak self] entry in self?.onHomeTrashEntry?(entry) }
         homeStartView.onPerformSearch = { [weak self] query in self?.onHomePerformSearch?(query) }
+        homeStartView.onCustomizationChanged = { [weak self] settings in self?.onHomeCustomizationChanged?(settings) }
         homeStartView.onFocused = { [weak self] in self?.onFocused?() }
         homeStartView.onKeyViewLoopNeedsRebuild = { [weak self] in
             self?.notifyKeyViewLoopNeedsRebuild()

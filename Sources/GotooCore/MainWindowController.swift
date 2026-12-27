@@ -2376,6 +2376,23 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
             self.syncSearchUI(query: query, scope: .spotlight)
             self.performSearch(query: query, scope: .spotlight, paneID: pid)
         }
+        paneProxy.onHomeCustomizationChanged = { [weak self] pid, newCustomization in
+            guard let self else { return }
+            let previousPinnedPath = self.state.settings.homePinnedFolderPath
+            self.state.updateSettings { $0.homeCustomization = newCustomization }
+            if let tab = self.state.activeTab {
+                for pane in tab.visiblePanes where pane.isShowingHome && pane.id != pid {
+                    self.workspaceGrid.paneView(for: pane.id)?.browserView.homeStartView.applyCustomization(newCustomization)
+                }
+            }
+            if previousPinnedPath != newCustomization.pinnedFolderPath {
+                if let tab = self.state.activeTab {
+                    for pane in tab.visiblePanes where pane.isShowingHome {
+                        self.refreshHomeStartView(for: pane.id)
+                    }
+                }
+            }
+        }
         paneProxy.onEmptyStateAction = { [weak self] pid, action in self?.handlePaneEmptyAction(action, inPane: pid) }
         paneProxy.onKeyViewLoopNeedsRebuild = { [weak self] in self?.rebuildKeyViewLoop() }
         workspaceGrid.paneActionProxy = paneProxy
@@ -4214,9 +4231,14 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
     private func refreshHomeStartView(for paneID: UUID, onLoaded: (@MainActor () -> Void)? = nil) {
         homeLoadTaskByPane[paneID]?.cancel()
         let recentPaths = state.settings.recentLocations
+        let homeCustomization = state.settings.homeCustomization
+        workspaceGrid.paneView(for: paneID)?.browserView.homeStartView.applyCustomization(homeCustomization)
         let task = Task { @MainActor [weak self] in
             guard let self else { return }
-            let snapshot = await HomeStartDataService.loadLocalModules(recentLocationPaths: recentPaths)
+            let snapshot = await HomeStartDataService.loadLocalModules(
+                recentLocationPaths: recentPaths,
+                pinnedFolderPath: homeCustomization.pinnedFolderPath
+            )
             guard !Task.isCancelled else { return }
             guard let pane = self.state.activeTab?.panes.first(where: { $0.id == paneID }),
                 pane.isShowingHome
