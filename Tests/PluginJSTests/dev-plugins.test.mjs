@@ -97,3 +97,30 @@ test("dev-packages ui/app.js guards overlapping refreshes and disables #refresh-
   assert.match(js, /els\.refreshBtn\.disabled\s*=\s*true;/);
   assert.match(js, /finally\s*\{[\s\S]*?state\.loading\s*=\s*false;[\s\S]*?els\.refreshBtn\.disabled\s*=\s*false;/);
 });
+
+test("dev-packages UI surfaces manager scan errors with error chips, role=alert banners, and inline retry", () => {
+  const root = path.join(BUILTIN_DIR, "dev-packages");
+  const js = fs.readFileSync(path.join(root, "ui/app.js"), "utf8");
+  const css = fs.readFileSync(path.join(root, "ui/style.css"), "utf8");
+
+  assert.match(js, /status\s*===\s*"failed"/, "must check failed manager status");
+  assert.match(js, /status\s*===\s*"timed_out"/, "must check timed_out manager status");
+  assert.match(js, /setAttribute\(\s*"role",\s*"alert"\s*\)/, "must render role=alert error banners");
+  assert.match(js, /refreshPackages\(\)/, "must wire inline retry to refreshPackages()");
+  assert.match(css, /\.chip-btn\.is-error/, "must style error manager chips");
+  assert.match(css, /\.error-banner/, "must style inline error banners");
+  assert.match(css, /\.app-shell\.tier-icon-only\s+\.retry-btn/, "must adapt retry button in tier-icon-only");
+});
+
+test("ai-agents UI tracks bridge rejections via Promise.allSettled with per-section role=alert notes and retry", () => {
+  const root = path.join(BUILTIN_DIR, "ai-agents");
+  const js = fs.readFileSync(path.join(root, "ui/app.js"), "utf8");
+  const css = fs.readFileSync(path.join(root, "ui/style.css"), "utf8");
+
+  assert.match(js, /localhostError/, "must track localhostError state");
+  assert.match(js, /agentsError/, "must track agentsError state");
+  assert.match(js, /Promise\.allSettled\(/, "must use Promise.allSettled instead of swallowing rejections");
+  assert.match(js, /setAttribute\(\s*"role",\s*"alert"\s*\)/, "must render role=alert error notes");
+  assert.match(css, /\.count-pill\.is-error/, "must style error count pill");
+  assert.match(css, /\.error-note/, "must style inline error note");
+});

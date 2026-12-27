@@ -760,4 +760,207 @@ struct DeveloperPluginsAndBridgeTests {
         #expect(countAfterFollowUp == 4)
         #expect(followUp["scannedAt"] as? String == "2026-01-01T00:00:04Z")
     }
+
+    @Test("PackageManagerSummary serializes status and errorMessage and preserves default status inference")
+    func packageManagerSummaryBridgeSerialization() throws {
+        let okSummary = PackageManagerSummary(
+            manager: .homebrew,
+            available: true,
+            packageCount: 3,
+            totalSizeBytes: 2048
+        )
+        #expect(okSummary.status == .ok)
+        #expect(okSummary.errorMessage == nil)
+        let okDict = okSummary.toBridgeDictionary()
+        #expect(okDict["status"] as? String == "ok")
+        #expect(okDict["errorMessage"] is NSNull)
+
+        let unavailableSummary = PackageManagerSummary(
+            manager: .pipx,
+            available: false,
+            packageCount: 0,
+            totalSizeBytes: 0
+        )
+        #expect(unavailableSummary.status == .unavailable)
+        let unavailableDict = unavailableSummary.toBridgeDictionary()
+        #expect(unavailableDict["status"] as? String == "unavailable")
+        #expect(unavailableDict["errorMessage"] is NSNull)
+
+        let timedOutSummary = PackageManagerSummary(
+            manager: .npm,
+            available: true,
+            packageCount: 0,
+            totalSizeBytes: 0,
+            status: .timedOut,
+            errorMessage: "Command timed out"
+        )
+        let timedOutDict = timedOutSummary.toBridgeDictionary()
+        #expect(timedOutDict["status"] as? String == "timed_out")
+        #expect(timedOutDict["errorMessage"] as? String == "Command timed out")
+
+        let failedSummary = PackageManagerSummary(
+            manager: .cargo,
+            available: true,
+            packageCount: 0,
+            totalSizeBytes: 0,
+            status: .failed,
+            errorMessage: "permission denied"
+        )
+        let failedDict = failedSummary.toBridgeDictionary()
+        #expect(failedDict["status"] as? String == "failed")
+        #expect(failedDict["errorMessage"] as? String == "permission denied")
+    }
+
+    @Test("DeveloperPackageInspectorService classifies timeout, cancellation, launch errors, non-zero exits, and valid npm JSON")
+    func processFailureClassificationAndNPMJSONValidation() {
+        let timeoutResult = AsyncProcessResult(
+            terminationStatus: -1,
+            stdout: Data(),
+            stderr: Data(),
+            timedOut: true
+        )
+        let timeoutClass = DeveloperPackageInspectorService.classifyProcessFailure(timeoutResult)
+        #expect(timeoutClass.status == .timedOut)
+        #expect(timeoutClass.errorMessage == "Command timed out")
+
+        let cancelledResult = AsyncProcessResult(
+            terminationStatus: -1,
+            stdout: Data(),
+            stderr: Data(),
+            cancelled: true
+        )
+        let cancelledClass = DeveloperPackageInspectorService.classifyProcessFailure(cancelledResult)
+        #expect(cancelledClass.status == .failed)
+        #expect(cancelledClass.errorMessage == "Command cancelled")
+
+        let launchResult = AsyncProcessResult(
+            terminationStatus: -1,
+            stdout: Data(),
+            stderr: Data(),
+            launchError: NSError(
+                domain: NSPOSIXErrorDomain,
+                code: Int(EACCES),
+                userInfo: [NSLocalizedDescriptionKey: "Operation not permitted"]
+            )
+        )
+        let launchClass = DeveloperPackageInspectorService.classifyProcessFailure(launchResult)
+        #expect(launchClass.status == .failed)
+        #expect(launchClass.errorMessage == "Operation not permitted")
+
+        let stderrResult = AsyncProcessResult(
+            terminationStatus: 1,
+            stdout: Data(),
+            stderr: Data("\n  brew: database locked  \nsecond line".utf8)
+        )
+        let stderrClass = DeveloperPackageInspectorService.classifyProcessFailure(stderrResult)
+        #expect(stderrClass.status == .failed)
+        #expect(stderrClass.errorMessage == "brew: database locked")
+
+        let exitCodeResult = AsyncProcessResult(
+            terminationStatus: 2,
+            stdout: Data(),
+            stderr: Data()
+        )
+        let exitCodeClass = DeveloperPackageInspectorService.classifyProcessFailure(exitCodeResult)
+        #expect(exitCodeClass.status == .failed)
+        #expect(exitCodeClass.errorMessage == "Command exited with status 2")
+
+        let validPeerWarningJSON = Data(
+            #"{"dependencies":{"typescript":{"version":"5.8.2"}},"problems":["peer dep missing"]}"#.utf8
+        )
+        #expect(DeveloperPackageInspectorService.hasValidNPMListJSON(validPeerWarningJSON) == true)
+        #expect(DeveloperPackageInspectorService.hasValidNPMListJSON(Data("{}".utf8)) == true)
+        #expect(
+            DeveloperPackageInspectorService.hasValidNPMListJSON(
+                Data(#"{"error":{"code":"EACCES","summary":"permission denied"}}"#.utf8)
+            ) == false
+        )
+        #expect(DeveloperPackageInspectorService.hasValidNPMListJSON(Data()) == false)
+    }
+
+    @MainActor
+    @Test("PluginBridgeHandler packages.inspect propagates failed and timed_out manager status metadata")
+    func bridgePackagesInspectPropagatesFailedManagers() async throws {
+        let root = try Self.makeTempDir(prefix: "gotoo-bridge-pkg-errors")
+        defer { try? FileManager.default.removeItem(at: root) }
+
+        let host = MockHostContext()
+        let manifest = PluginManifest(
+            id: "com.gotoo.test-packages-errors",
+            name: "Packages Errors Test",
+            version: "1.0.0",
+            kind: [.widget],
+            slots: [.rightPanelTab],
+            widget: PluginWidgetConfig(entry: "ui/index.html"),
+            permissions: [.systemPackagesRead]
+        )
+        let plugin = LoadedPlugin(
+            manifest: manifest,
+            rootURL: root,
+            source: .builtIn,
+            isEnabled: true
+        )
+        let handler = PluginBridgeHandler(
+            plugin: plugin,
+            hostContext: host,
+            pluginDataDirectory: root.appendingPathComponent("data", isDirectory: true)
+        )
+        handler.packagesInspectorForTesting = { _ in
+            PackageInspectionReport(
+                scannedAt: "2026-01-01T00:00:00Z",
+                managers: [
+                    PackageManagerSummary(
+                        manager: .homebrew,
+                        available: true,
+                        packageCount: 1,
+                        totalSizeBytes: 1024,
+                        status: .ok,
+                        errorMessage: nil
+                    ),
+                    PackageManagerSummary(
+                        manager: .npm,
+                        available: true,
+                        packageCount: 0,
+                        totalSizeBytes: 0,
+                        status: .timedOut,
+                        errorMessage: "Command timed out"
+                    ),
+                    PackageManagerSummary(
+                        manager: .pip,
+                        available: true,
+                        packageCount: 0,
+                        totalSizeBytes: 0,
+                        status: .failed,
+                        errorMessage: "pip3: broken environment"
+                    ),
+                ],
+                packages: [
+                    DeveloperPackageItem(
+                        id: "homebrew:jq",
+                        name: "jq",
+                        manager: .homebrew,
+                        version: "1.7.1",
+                        sizeBytes: 1024,
+                        uninstallCommand: "brew uninstall jq"
+                    )
+                ]
+            )
+        }
+
+        let payload = try await handler.handleRequest(method: "packages.inspect", params: [:]).get()
+        let managers = try #require(payload["managers"] as? [[String: Any]])
+        #expect(managers.count == 3)
+
+        let brew = try #require(managers.first(where: { $0["id"] as? String == "homebrew" }))
+        #expect(brew["status"] as? String == "ok")
+        #expect(brew["errorMessage"] is NSNull)
+
+        let npm = try #require(managers.first(where: { $0["id"] as? String == "npm" }))
+        #expect(npm["status"] as? String == "timed_out")
+        #expect(npm["errorMessage"] as? String == "Command timed out")
+
+        let pip = try #require(managers.first(where: { $0["id"] as? String == "pip" }))
+        #expect(pip["status"] as? String == "failed")
+        #expect(pip["errorMessage"] as? String == "pip3: broken environment")
+    }
 }

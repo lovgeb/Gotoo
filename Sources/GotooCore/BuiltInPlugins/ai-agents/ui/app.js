@@ -23,6 +23,8 @@
 
   const state = {
     loading: false,
+    localhostError: null,
+    agentsError: null,
     servers: [],
     mcpServers: [],
     configs: [],
@@ -127,15 +129,83 @@
     }
   }
 
+  function extractErrorMessage(err) {
+    if (err && typeof err.message === "string" && err.message.trim()) {
+      return err.message.trim();
+    }
+    if (typeof err === "string" && err.trim()) {
+      return err.trim();
+    }
+    return t("error.unknown");
+  }
+
+  function updateCountPill(pillEl, count, errorMessage, errorTitleKey) {
+    if (!pillEl) return;
+    if (errorMessage) {
+      pillEl.textContent = "!";
+      pillEl.classList.add("is-error");
+      pillEl.title = t(errorTitleKey) + ": " + errorMessage;
+      pillEl.setAttribute("aria-label", pillEl.title);
+    } else {
+      pillEl.textContent = String(count);
+      pillEl.classList.remove("is-error");
+      pillEl.removeAttribute("title");
+      pillEl.removeAttribute("aria-label");
+    }
+  }
+
+  function createErrorNote(titleText, detailText) {
+    const note = document.createElement("div");
+    note.className = "error-note";
+    note.setAttribute("role", "alert");
+
+    const body = document.createElement("div");
+    body.className = "error-note-body";
+
+    const title = document.createElement("span");
+    title.className = "error-note-title";
+    title.textContent = titleText;
+    body.appendChild(title);
+
+    if (detailText) {
+      const detail = document.createElement("span");
+      detail.className = "error-note-detail";
+      detail.textContent = detailText;
+      body.appendChild(detail);
+    }
+
+    const retryBtn = document.createElement("button");
+    retryBtn.type = "button";
+    retryBtn.className = "mini-btn is-danger has-icon";
+    retryBtn.title = t("action.retryTitle");
+    retryBtn.setAttribute("aria-label", retryBtn.title);
+    retryBtn.appendChild(createIconSVG("M13 8a5 5 0 1 1-1.35-3.42M13 3.2v2.6h-2.6"));
+    const retryLbl = document.createElement("span");
+    retryLbl.className = "btn-label";
+    retryLbl.textContent = t("action.retry");
+    retryBtn.appendChild(retryLbl);
+    retryBtn.addEventListener("click", function () {
+      refreshAll();
+    });
+
+    note.appendChild(body);
+    note.appendChild(retryBtn);
+    return note;
+  }
+
   function renderLocalhostSection() {
     els.localhostList.replaceChildren();
-    els.localhostCount.textContent = String(state.servers.length);
+    updateCountPill(els.localhostCount, state.servers.length, state.localhostError, "localhost.errorTitle");
 
-    if (state.loading && state.servers.length === 0) {
+    if (state.loading && state.servers.length === 0 && !state.localhostError) {
       const note = document.createElement("div");
       note.className = "empty-note";
       note.textContent = t("state.loading");
       els.localhostList.appendChild(note);
+      return;
+    }
+    if (state.localhostError) {
+      els.localhostList.appendChild(createErrorNote(t("localhost.error"), state.localhostError));
       return;
     }
     if (state.servers.length === 0) {
@@ -268,8 +338,12 @@
 
   function renderMCPSection() {
     els.mcpList.replaceChildren();
-    els.mcpCount.textContent = String(state.mcpServers.length);
+    updateCountPill(els.mcpCount, state.mcpServers.length, state.agentsError, "mcp.errorTitle");
 
+    if (state.agentsError) {
+      els.mcpList.appendChild(createErrorNote(t("mcp.error"), state.agentsError));
+      return;
+    }
     if (state.mcpServers.length === 0) {
       const note = document.createElement("div");
       note.className = "empty-note";
@@ -357,8 +431,12 @@
 
   function renderConfigsSection() {
     els.configsList.replaceChildren();
-    els.configsCount.textContent = String(state.configs.length);
+    updateCountPill(els.configsCount, state.configs.length, state.agentsError, "configs.errorTitle");
 
+    if (state.agentsError) {
+      els.configsList.appendChild(createErrorNote(t("configs.error"), state.agentsError));
+      return;
+    }
     if (!state.workspacePath) {
       const note = document.createElement("div");
       note.className = "empty-note";
@@ -494,6 +572,8 @@
 
   async function refreshAll() {
     state.loading = true;
+    state.localhostError = null;
+    state.agentsError = null;
     renderAll();
 
     const bridge = getBridge();
@@ -505,29 +585,48 @@
 
     const localhostPromise =
       bridge.localhost && typeof bridge.localhost.list === "function"
-        ? bridge.localhost.list({}).catch(function () {
-            return { servers: [] };
-          })
+        ? bridge.localhost.list({})
         : Promise.resolve({ servers: [] });
 
     const agentsPromise =
       bridge.agents && typeof bridge.agents.inspect === "function"
-        ? bridge.agents.inspect({ includeGlobalMCP: true }).catch(function () {
-            return null;
-          })
+        ? bridge.agents.inspect({ includeGlobalMCP: true })
         : Promise.resolve(null);
 
-    const results = await Promise.all([localhostPromise, agentsPromise]);
-    const localhostRes = results[0];
-    const agentsRes = results[1];
+    const results = await Promise.allSettled([localhostPromise, agentsPromise]);
+    const localhostOutcome = results[0];
+    const agentsOutcome = results[1];
 
-    state.servers = Array.isArray(localhostRes && localhostRes.servers) ? localhostRes.servers : [];
-    if (agentsRes) {
-      state.workspacePath = agentsRes.workspacePath || null;
-      state.workspaceName = agentsRes.workspaceName || null;
-      state.configs = Array.isArray(agentsRes.configs) ? agentsRes.configs : [];
-      state.mcpServers = Array.isArray(agentsRes.mcpServers) ? agentsRes.mcpServers : [];
+    if (localhostOutcome.status === "fulfilled") {
+      const localhostRes = localhostOutcome.value;
+      state.servers = Array.isArray(localhostRes && localhostRes.servers) ? localhostRes.servers : [];
+      state.localhostError = null;
+    } else {
+      state.servers = [];
+      state.pendingStopKey = null;
+      state.localhostError = extractErrorMessage(localhostOutcome.reason);
     }
+
+    if (agentsOutcome.status === "fulfilled") {
+      const agentsRes = agentsOutcome.value;
+      state.agentsError = null;
+      if (agentsRes) {
+        state.workspacePath = agentsRes.workspacePath || null;
+        state.workspaceName = agentsRes.workspaceName || null;
+        state.configs = Array.isArray(agentsRes.configs) ? agentsRes.configs : [];
+        state.mcpServers = Array.isArray(agentsRes.mcpServers) ? agentsRes.mcpServers : [];
+      } else {
+        state.workspacePath = null;
+        state.workspaceName = null;
+        state.configs = [];
+        state.mcpServers = [];
+      }
+    } else {
+      state.configs = [];
+      state.mcpServers = [];
+      state.agentsError = extractErrorMessage(agentsOutcome.reason);
+    }
+
     state.loading = false;
     renderAll();
   }

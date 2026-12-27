@@ -22,6 +22,7 @@
   --pkg-accent-fg: var(--gotoo-accent-foreground, #ffffff);
   --pkg-accent-soft: color-mix(in srgb, var(--pkg-accent) 12%, transparent);
   --pkg-danger: var(--gotoo-danger, #c93b3b);
+  --pkg-danger-soft: color-mix(in srgb, var(--pkg-danger) 12%, transparent);
   --pkg-success: var(--gotoo-success, #168455);
   --pkg-border-width: 0.5px;
 }
@@ -42,6 +43,7 @@
     --pkg-accent-fg: var(--gotoo-accent-foreground, #081321);
     --pkg-accent-soft: color-mix(in srgb, var(--pkg-accent) 18%, transparent);
     --pkg-danger: var(--gotoo-danger, #ff7b7b);
+    --pkg-danger-soft: color-mix(in srgb, var(--pkg-danger) 18%, transparent);
     --pkg-success: var(--gotoo-success, #3fd1a5);
   }
 }
@@ -61,6 +63,7 @@
   --pkg-accent-fg: var(--gotoo-accent-foreground, #081321);
   --pkg-accent-soft: color-mix(in srgb, var(--pkg-accent) 18%, transparent);
   --pkg-danger: var(--gotoo-danger, #ff7b7b);
+  --pkg-danger-soft: color-mix(in srgb, var(--pkg-danger) 18%, transparent);
   --pkg-success: var(--gotoo-success, #3fd1a5);
 }
 
@@ -182,6 +185,7 @@ body {
 .tool-btn:focus-visible,
 .chip-btn:focus-visible,
 .row-action-btn:focus-visible,
+.retry-btn:focus-visible,
 .path-btn:focus-visible {
   outline: 1.5px solid var(--pkg-accent);
   outline-offset: 1px;
@@ -260,6 +264,45 @@ body {
   color: var(--pkg-accent);
   border-color: color-mix(in srgb, var(--pkg-accent) 32%, transparent);
   font-weight: 600;
+}
+
+.chip-btn.is-error {
+  background: var(--pkg-danger-soft);
+  color: var(--pkg-danger);
+  border-color: color-mix(in srgb, var(--pkg-danger) 35%, transparent);
+}
+
+.chip-btn.is-error:hover {
+  background: color-mix(in srgb, var(--pkg-danger) 20%, transparent);
+  color: var(--pkg-danger);
+}
+
+.chip-btn.is-error.is-active {
+  background: color-mix(in srgb, var(--pkg-danger) 22%, transparent);
+  color: var(--pkg-danger);
+  border-color: color-mix(in srgb, var(--pkg-danger) 50%, transparent);
+  font-weight: 600;
+}
+
+.chip-warn-dot {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 13px;
+  height: 13px;
+  border-radius: 999px;
+  background: var(--pkg-danger);
+  color: var(--pkg-accent-fg);
+  font-size: calc(9px * var(--pkg-text-scale));
+  font-weight: 700;
+  line-height: 1;
+  flex-shrink: 0;
+}
+
+.chip-label {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
 .cache-section {
@@ -434,6 +477,70 @@ body {
   border: 1px solid color-mix(in srgb, var(--pkg-danger) 40%, transparent);
   border-radius: 8px;
   background: color-mix(in srgb, var(--pkg-danger) 8%, transparent);
+}
+
+.error-banner {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 8px 9px;
+  border-radius: 8px;
+  border: 1px solid color-mix(in srgb, var(--pkg-danger) 40%, transparent);
+  background: var(--pkg-danger-soft);
+  color: var(--pkg-danger);
+  font-size: calc(10.5px * var(--pkg-text-scale));
+  line-height: 1.4;
+  min-width: 0;
+  flex-shrink: 0;
+}
+
+.error-banner-body {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+  flex: 1 1 auto;
+  overflow-wrap: anywhere;
+  word-break: break-word;
+}
+
+.error-banner-title {
+  font-weight: 600;
+}
+
+.error-banner-detail {
+  font-family: var(--pkg-font-mono);
+  font-size: calc(9.5px * var(--pkg-text-scale));
+  opacity: 0.9;
+}
+
+.retry-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 4px;
+  height: 24px;
+  padding: 0 7px;
+  border-radius: 5px;
+  border: var(--pkg-border-width) solid color-mix(in srgb, var(--pkg-danger) 40%, transparent);
+  background: var(--pkg-surface-raised);
+  color: var(--pkg-danger);
+  font-family: var(--pkg-font-ui);
+  font-size: calc(10px * var(--pkg-text-scale));
+  font-weight: 500;
+  cursor: pointer;
+  flex-shrink: 0;
+  white-space: nowrap;
+}
+
+.retry-btn:hover {
+  background: color-mix(in srgb, var(--pkg-danger) 14%, var(--pkg-surface-raised));
+}
+
+.app-shell.tier-icon-only .retry-btn {
+  width: 24px;
+  padding: 0;
 }
 
 .readonly-footer {

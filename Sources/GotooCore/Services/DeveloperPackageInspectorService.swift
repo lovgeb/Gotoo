@@ -99,10 +99,20 @@ public struct DeveloperPackageItem: Codable, Equatable, Hashable, Sendable {
     }
 }
 
-/// Per-manager summary including availability, counts, disk usage, and cache metadata.
+/// Outcome status for scanning a single developer package manager.
+public enum PackageManagerScanStatus: String, Codable, Hashable, Sendable {
+    case ok
+    case unavailable
+    case timedOut = "timed_out"
+    case failed
+}
+
+/// Per-manager summary including availability, scan status, counts, disk usage, and cache metadata.
 public struct PackageManagerSummary: Codable, Equatable, Hashable, Sendable {
     public let manager: PackageManagerKind
     public let available: Bool
+    public let status: PackageManagerScanStatus
+    public let errorMessage: String?
     public let packageCount: Int
     public let totalSizeBytes: Int64
     public let cachePath: String?
@@ -116,10 +126,14 @@ public struct PackageManagerSummary: Codable, Equatable, Hashable, Sendable {
         totalSizeBytes: Int64,
         cachePath: String? = nil,
         cacheSizeBytes: Int64? = nil,
-        cacheCleanupCommand: String? = nil
+        cacheCleanupCommand: String? = nil,
+        status: PackageManagerScanStatus? = nil,
+        errorMessage: String? = nil
     ) {
         self.manager = manager
         self.available = available
+        self.status = status ?? (available ? .ok : .unavailable)
+        self.errorMessage = errorMessage
         self.packageCount = packageCount
         self.totalSizeBytes = totalSizeBytes
         self.cachePath = cachePath
@@ -132,6 +146,8 @@ public struct PackageManagerSummary: Codable, Equatable, Hashable, Sendable {
             "id": manager.rawValue,
             "displayName": manager.displayName,
             "available": available,
+            "status": status.rawValue,
+            "errorMessage": errorMessage ?? NSNull(),
             "packageCount": packageCount,
             "totalSizeBytes": totalSizeBytes,
             "cachePath": cachePath ?? NSNull(),
@@ -300,7 +316,7 @@ public enum DeveloperPackageInspectorService {
             timeoutSeconds: timeoutSeconds
         )
         guard result.launchError == nil, !result.timedOut, !result.cancelled, result.terminationStatus == 0 else {
-            return await availableEmptyOutput(for: .homebrew, cacheURL: cacheURL)
+            return await failedOutput(for: .homebrew, cacheURL: cacheURL, result: result)
         }
         let cellarPath = brewURL.deletingLastPathComponent().deletingLastPathComponent().appendingPathComponent("Cellar").path
         var items = parseHomebrewJSON(result.stdout, cellarBasePath: cellarPath)
@@ -337,8 +353,11 @@ public enum DeveloperPackageInspectorService {
             maxStdoutBytes: maxStdoutBytes,
             timeoutSeconds: timeoutSeconds
         )
-        guard result.launchError == nil, !result.timedOut, !result.cancelled, !result.stdout.isEmpty else {
-            return await availableEmptyOutput(for: .npm, cacheURL: cacheURL)
+        guard result.launchError == nil, !result.timedOut, !result.cancelled else {
+            return await failedOutput(for: .npm, cacheURL: cacheURL, result: result)
+        }
+        guard hasValidNPMListJSON(result.stdout) else {
+            return await failedOutput(for: .npm, cacheURL: cacheURL, result: result)
         }
         var items = parseNPMJSON(result.stdout, globalRootPath: globalRoot?.isEmpty == true ? nil : globalRoot)
         items = await enrichInstallSizes(items)
@@ -369,7 +388,7 @@ public enum DeveloperPackageInspectorService {
             timeoutSeconds: timeoutSeconds
         )
         guard result.launchError == nil, !result.timedOut, !result.cancelled, result.terminationStatus == 0 else {
-            return await availableEmptyOutput(for: .pip, cacheURL: cacheURL)
+            return await failedOutput(for: .pip, cacheURL: cacheURL, result: result)
         }
         let items = parsePipJSON(result.stdout)
         return await buildOutput(for: .pip, items: items, cacheURL: cacheURL)
@@ -393,7 +412,7 @@ public enum DeveloperPackageInspectorService {
             timeoutSeconds: timeoutSeconds
         )
         guard result.launchError == nil, !result.timedOut, !result.cancelled, result.terminationStatus == 0 else {
-            return await availableEmptyOutput(for: .pipx, cacheURL: cacheURL)
+            return await failedOutput(for: .pipx, cacheURL: cacheURL, result: result)
         }
         var items = parsePipxJSON(result.stdout)
         items = await enrichInstallSizes(items)
@@ -418,7 +437,7 @@ public enum DeveloperPackageInspectorService {
             timeoutSeconds: timeoutSeconds
         )
         guard result.launchError == nil, !result.timedOut, !result.cancelled, result.terminationStatus == 0 else {
-            return await availableEmptyOutput(for: .cargo, cacheURL: cacheURL)
+            return await failedOutput(for: .cargo, cacheURL: cacheURL, result: result)
         }
         let text = String(data: result.stdout, encoding: .utf8) ?? ""
         let cargoBinPath = homeDirectory.appendingPathComponent(".cargo/bin", isDirectory: true).path
@@ -445,7 +464,7 @@ public enum DeveloperPackageInspectorService {
             timeoutSeconds: timeoutSeconds
         )
         guard result.launchError == nil, !result.timedOut, !result.cancelled, result.terminationStatus == 0 else {
-            return await availableEmptyOutput(for: .rubygems, cacheURL: cacheURL)
+            return await failedOutput(for: .rubygems, cacheURL: cacheURL, result: result)
         }
         let text = String(data: result.stdout, encoding: .utf8) ?? ""
         let items = parseRubyGemsList(text)
@@ -470,6 +489,9 @@ public enum DeveloperPackageInspectorService {
             maxStdoutBytes: 65_536,
             timeoutSeconds: min(timeoutSeconds, 4.0)
         )
+        guard envResult.launchError == nil, !envResult.timedOut, !envResult.cancelled, envResult.terminationStatus == 0 else {
+            return await failedOutput(for: .go, cacheURL: defaultCacheURL, result: envResult)
+        }
         let envLines = (String(data: envResult.stdout, encoding: .utf8) ?? "")
             .split(whereSeparator: \.isNewline)
             .map { String($0).trimmingCharacters(in: .whitespacesAndNewlines) }
@@ -483,16 +505,29 @@ public enum DeveloperPackageInspectorService {
         let cacheURL = URL(fileURLWithPath: modCachePath, isDirectory: true)
 
         let goBinURL = URL(fileURLWithPath: goPath, isDirectory: true).appendingPathComponent("bin", isDirectory: true)
-        let discoveredBins: [GoBinaryEntry]? = await BlockingIOExecutor.run(qos: .userInitiated) {
+        enum GoBinDiscovery: Sendable {
+            case missing
+            case failed(String)
+            case entries([GoBinaryEntry])
+        }
+        let discovery: GoBinDiscovery = await BlockingIOExecutor.run(qos: .userInitiated) {
             let fm = FileManager()
-            guard
-                let binEntries = try? fm.contentsOfDirectory(
+            var isDir: ObjCBool = false
+            guard fm.fileExists(atPath: goBinURL.path, isDirectory: &isDir) else {
+                return .missing
+            }
+            guard isDir.boolValue else {
+                return .failed("Go bin path is not a directory")
+            }
+            let binEntries: [URL]
+            do {
+                binEntries = try fm.contentsOfDirectory(
                     at: goBinURL,
                     includingPropertiesForKeys: [.isRegularFileKey, .fileSizeKey],
                     options: [.skipsHiddenFiles]
                 )
-            else {
-                return nil
+            } catch {
+                return .failed(conciseErrorMessage(error.localizedDescription) ?? "Unable to read Go bin directory")
             }
             let sortedBins = binEntries.sorted { $0.lastPathComponent < $1.lastPathComponent }.prefix(64)
             var entries: [GoBinaryEntry] = []
@@ -507,10 +542,21 @@ public enum DeveloperPackageInspectorService {
                     )
                 )
             }
-            return entries
+            return .entries(entries)
         }
-        guard let binaryEntries = discoveredBins else {
+        let binaryEntries: [GoBinaryEntry]
+        switch discovery {
+        case .missing:
             return await availableEmptyOutput(for: .go, cacheURL: cacheURL)
+        case .failed(let message):
+            return await failedOutput(
+                for: .go,
+                cacheURL: cacheURL,
+                status: .failed,
+                errorMessage: message
+            )
+        case .entries(let entries):
+            binaryEntries = entries
         }
 
         let probeTimeout = min(timeoutSeconds, 2.0)
@@ -901,6 +947,57 @@ public enum DeveloperPackageInspectorService {
 
     // MARK: - Helpers
 
+    /// Checks whether `npm list -g --depth=0 --json` produced usable JSON output
+    /// (allowing non-zero exits caused by peer-dependency warnings when valid JSON is present).
+    internal nonisolated static func hasValidNPMListJSON(_ data: Data) -> Bool {
+        guard !data.isEmpty,
+            let root = try? JSONSerialization.jsonObject(with: data) as? [String: Any]
+        else {
+            return false
+        }
+        if root["error"] != nil {
+            return false
+        }
+        return root["dependencies"] != nil || root["name"] != nil || root.isEmpty
+    }
+
+    /// Maps a failed `AsyncProcessResult` to a `PackageManagerScanStatus` and concise error message.
+    internal nonisolated static func classifyProcessFailure(
+        _ result: AsyncProcessResult
+    ) -> (status: PackageManagerScanStatus, errorMessage: String) {
+        if result.timedOut {
+            return (.timedOut, "Command timed out")
+        }
+        if result.cancelled {
+            return (.failed, "Command cancelled")
+        }
+        if let launchError = result.launchError {
+            return (.failed, conciseErrorMessage(launchError.localizedDescription) ?? "Failed to launch command")
+        }
+        let stderrText = String(data: result.stderr, encoding: .utf8)
+        if let stderrLine = conciseErrorMessage(stderrText) {
+            return (.failed, stderrLine)
+        }
+        if result.terminationStatus != 0 {
+            return (.failed, "Command exited with status \(result.terminationStatus)")
+        }
+        return (.failed, "Command returned invalid output")
+    }
+
+    private nonisolated static func conciseErrorMessage(_ raw: String?) -> String? {
+        guard let raw else { return nil }
+        for line in raw.split(whereSeparator: \.isNewline) {
+            let trimmed = String(line).trimmingCharacters(in: .whitespacesAndNewlines)
+            if !trimmed.isEmpty {
+                if trimmed.count > 160 {
+                    return String(trimmed.prefix(157)) + "..."
+                }
+                return trimmed
+            }
+        }
+        return nil
+    }
+
     private nonisolated static func unavailableOutput(for manager: PackageManagerKind, cacheURL: URL) -> ManagerScanOutput {
         ManagerScanOutput(
             summary: PackageManagerSummary(
@@ -909,7 +1006,9 @@ public enum DeveloperPackageInspectorService {
                 packageCount: 0,
                 totalSizeBytes: 0,
                 cachePath: nil,
-                cacheSizeBytes: nil
+                cacheSizeBytes: nil,
+                status: .unavailable,
+                errorMessage: nil
             ),
             packages: []
         )
@@ -926,7 +1025,47 @@ public enum DeveloperPackageInspectorService {
                 packageCount: 0,
                 totalSizeBytes: 0,
                 cachePath: cacheSize != nil ? cacheURL.path : nil,
-                cacheSizeBytes: cacheSize
+                cacheSizeBytes: cacheSize,
+                status: .ok,
+                errorMessage: nil
+            ),
+            packages: []
+        )
+    }
+
+    private nonisolated static func failedOutput(
+        for manager: PackageManagerKind,
+        cacheURL: URL,
+        result: AsyncProcessResult
+    ) async -> ManagerScanOutput {
+        let classification = classifyProcessFailure(result)
+        return await failedOutput(
+            for: manager,
+            cacheURL: cacheURL,
+            status: classification.status,
+            errorMessage: classification.errorMessage
+        )
+    }
+
+    private nonisolated static func failedOutput(
+        for manager: PackageManagerKind,
+        cacheURL: URL,
+        status: PackageManagerScanStatus,
+        errorMessage: String
+    ) async -> ManagerScanOutput {
+        let cacheSize = await BlockingIOExecutor.run(qos: .userInitiated) {
+            Self.estimateSizeBytes(at: cacheURL, maxEntries: 5000)
+        }
+        return ManagerScanOutput(
+            summary: PackageManagerSummary(
+                manager: manager,
+                available: true,
+                packageCount: 0,
+                totalSizeBytes: 0,
+                cachePath: cacheSize != nil ? cacheURL.path : nil,
+                cacheSizeBytes: cacheSize,
+                status: status,
+                errorMessage: errorMessage
             ),
             packages: []
         )

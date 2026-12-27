@@ -133,6 +133,27 @@
     });
   }
 
+  function isManagerError(mgr) {
+    return Boolean(mgr && (mgr.status === "failed" || mgr.status === "timed_out"));
+  }
+
+  function managerErrorDetail(mgr) {
+    if (mgr && typeof mgr.errorMessage === "string" && mgr.errorMessage.trim()) {
+      return mgr.errorMessage.trim();
+    }
+    if (mgr && mgr.status === "timed_out") {
+      return t("error.timedOutFallback");
+    }
+    return t("error.unknown");
+  }
+
+  function getFailedManagers() {
+    if (!state.report || !Array.isArray(state.report.managers)) return [];
+    return state.report.managers.filter(function (m) {
+      return m && m.available && isManagerError(m);
+    });
+  }
+
   function renderManagerChips() {
     els.managerChips.replaceChildren();
     if (!state.report || !Array.isArray(state.report.managers)) return;
@@ -152,10 +173,30 @@
     els.managerChips.appendChild(allBtn);
 
     available.forEach(function (mgr) {
+      const failed = isManagerError(mgr);
       const btn = document.createElement("button");
       btn.type = "button";
-      btn.className = "chip-btn" + (state.selectedManager === mgr.id ? " is-active" : "");
-      btn.textContent = mgr.displayName + " (" + (mgr.packageCount || 0) + ")";
+      btn.className =
+        "chip-btn" +
+        (state.selectedManager === mgr.id ? " is-active" : "") +
+        (failed ? " is-error" : "");
+      if (failed) {
+        const warnDot = document.createElement("span");
+        warnDot.className = "chip-warn-dot";
+        warnDot.setAttribute("aria-hidden", "true");
+        warnDot.textContent = "!";
+        const label = document.createElement("span");
+        label.className = "chip-label";
+        label.textContent = mgr.displayName || mgr.id || "";
+        btn.appendChild(warnDot);
+        btn.appendChild(label);
+        const detail = managerErrorDetail(mgr);
+        const titleKey = mgr.status === "timed_out" ? "manager.timedOutTitle" : "manager.failedTitle";
+        btn.title = t(titleKey, { name: mgr.displayName || mgr.id || "", detail: detail });
+        btn.setAttribute("aria-label", btn.title);
+      } else {
+        btn.textContent = mgr.displayName + " (" + (mgr.packageCount || 0) + ")";
+      }
       btn.addEventListener("click", function () {
         state.selectedManager = mgr.id;
         renderAll();
@@ -240,6 +281,61 @@
     return svg;
   }
 
+  function createRefreshIconSVG() {
+    const svg = document.createElementNS("http://www.w3.org/2000/svg", "svg");
+    svg.setAttribute("class", "icon-svg");
+    svg.setAttribute("viewBox", "0 0 16 16");
+    svg.setAttribute("aria-hidden", "true");
+    const path = document.createElementNS("http://www.w3.org/2000/svg", "path");
+    path.setAttribute("d", "M13 8a5 5 0 1 1-1.35-3.42M13 3.2v2.6h-2.6");
+    path.setAttribute("fill", "none");
+    path.setAttribute("stroke", "currentColor");
+    path.setAttribute("stroke-width", "1.4");
+    path.setAttribute("stroke-linecap", "round");
+    path.setAttribute("stroke-linejoin", "round");
+    svg.appendChild(path);
+    return svg;
+  }
+
+  function createErrorBanner(titleText, detailText) {
+    const banner = document.createElement("div");
+    banner.className = "error-banner";
+    banner.setAttribute("role", "alert");
+
+    const body = document.createElement("div");
+    body.className = "error-banner-body";
+
+    const title = document.createElement("span");
+    title.className = "error-banner-title";
+    title.textContent = titleText;
+    body.appendChild(title);
+
+    if (detailText) {
+      const detail = document.createElement("span");
+      detail.className = "error-banner-detail";
+      detail.textContent = detailText;
+      body.appendChild(detail);
+    }
+
+    const retryBtn = document.createElement("button");
+    retryBtn.type = "button";
+    retryBtn.className = "retry-btn";
+    retryBtn.title = t("action.retryTitle");
+    retryBtn.setAttribute("aria-label", retryBtn.title);
+    retryBtn.appendChild(createRefreshIconSVG());
+    const retryLbl = document.createElement("span");
+    retryLbl.className = "btn-label";
+    retryLbl.textContent = t("action.retry");
+    retryBtn.appendChild(retryLbl);
+    retryBtn.addEventListener("click", function () {
+      refreshPackages();
+    });
+
+    banner.appendChild(body);
+    banner.appendChild(retryBtn);
+    return banner;
+  }
+
   function renderPackageList() {
     els.packageList.replaceChildren();
     if (state.loading) {
@@ -250,23 +346,62 @@
       return;
     }
     if (state.error) {
-      const box = document.createElement("div");
-      box.className = "state-box is-error";
-      box.textContent = t("state.error", { detail: state.error });
-      els.packageList.appendChild(box);
+      els.packageList.appendChild(createErrorBanner(t("state.error", { detail: state.error }), null));
       return;
     }
+
+    const availableManagers =
+      state.report && Array.isArray(state.report.managers)
+        ? state.report.managers.filter(function (m) {
+            return m && m.available;
+          })
+        : [];
+    const selectedMgr =
+      state.selectedManager !== "all"
+        ? availableManagers.find(function (m) {
+            return m.id === state.selectedManager;
+          })
+        : null;
+
+    if (selectedMgr && isManagerError(selectedMgr)) {
+      const titleKey = selectedMgr.status === "timed_out" ? "banner.managerTimedOut" : "banner.managerFailed";
+      els.packageList.appendChild(
+        createErrorBanner(
+          t(titleKey, { name: selectedMgr.displayName || selectedMgr.id || "" }),
+          managerErrorDetail(selectedMgr)
+        )
+      );
+      return;
+    }
+
+    const failedManagers = getFailedManagers();
+    if (state.selectedManager === "all" && failedManagers.length > 0) {
+      const names = failedManagers
+        .map(function (m) {
+          return m.displayName || m.id || "";
+        })
+        .join(", ");
+      const detail =
+        failedManagers.length === 1
+          ? managerErrorDetail(failedManagers[0])
+          : failedManagers
+              .map(function (m) {
+                return (m.displayName || m.id || "") + ": " + managerErrorDetail(m);
+              })
+              .join(" · ");
+      els.packageList.appendChild(
+        createErrorBanner(t("banner.partialFailed", { managers: names }), detail)
+      );
+    }
+
     const items = filteredPackages();
     if (items.length === 0) {
+      if (state.selectedManager === "all" && availableManagers.length > 0 && failedManagers.length === availableManagers.length) {
+        return;
+      }
       const box = document.createElement("div");
       box.className = "state-box";
-      const hasAnyManager =
-        state.report &&
-        Array.isArray(state.report.managers) &&
-        state.report.managers.some(function (m) {
-          return m && m.available;
-        });
-      box.textContent = hasAnyManager ? t("state.empty") : t("state.noManagers");
+      box.textContent = availableManagers.length > 0 ? t("state.empty") : t("state.noManagers");
       els.packageList.appendChild(box);
       return;
     }
