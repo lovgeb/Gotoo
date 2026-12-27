@@ -506,7 +506,16 @@ public final class CommandPaletteView: AccessibleFloatingPanel, NSTextFieldDeleg
                 sc(.showInspector),
                 "showInspector"
             ),
-            ("转换图片格式与尺寸…", "PNG/JPEG/HEIC/TIFF/BMP 批量转换与缩放", "photo", "", "convertImages"),
+            (
+                GotooL10n.text("commandPalette.convertMedia.title", defaultValue: "Convert & Shrink…"),
+                GotooL10n.text(
+                    "commandPalette.convertMedia.subtitle",
+                    defaultValue: "Convert or shrink local images, PDFs, and videos with Undo"
+                ),
+                "wand.and.rays",
+                sc(.convertMedia),
+                "convertImages"
+            ),
             ("向左旋转选中图片 90°", "基于 ImageIO 重编码左转 90°", "rotate.left", "", "rotateLeft"),
             ("向右旋转选中图片 90°", "基于 ImageIO 重编码右转 90°", "rotate.right", "", "rotateRight"),
             ("显示/隐藏暂存架", "跨目录收集与批量传输文件", "tray.and.arrow.down", sc(.toggleStash), "toggleStash"),

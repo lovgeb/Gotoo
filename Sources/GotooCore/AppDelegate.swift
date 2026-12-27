@@ -638,6 +638,11 @@ public final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate,
         fileMenu.addItem(.separator())
         fileMenu.addItem(
             makeItem(
+                GotooL10n.text("menu.file.convertMedia", defaultValue: "Convert…", comment: "Convert media menu item"),
+                #selector(convertImages), key: "c", mods: [.control, .command], actionID: .convertMedia))
+        fileMenu.addItem(.separator())
+        fileMenu.addItem(
+            makeItem(
                 GotooL10n.text("menu.file.installToApplications", defaultValue: "Install to Applications", comment: "Install to Applications menu item"),
                 #selector(installSelectedPackages)))
         fileMenuItem.submenu = fileMenu
@@ -1247,7 +1252,7 @@ public final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate,
                 key: "h", mods: [.command, .option, .shift], actionID: .calcHash))
         toolsMenu.addItem(
             makeItem(
-                GotooL10n.text("menu.tools.convertImages", defaultValue: "Convert Image Format & Size…", comment: "Convert images menu item"),
+                GotooL10n.text("menu.tools.convertMedia", defaultValue: "Convert & Shrink…", comment: "Convert and shrink menu item"),
                 #selector(convertImages)))
         toolsMenu.addItem(
             makeItem(
@@ -1758,7 +1763,9 @@ public final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate,
             }
         case #selector(calcHash):
             return sel.count == 1 && !sel[0].isDirectory && !sel[0].isRemote
-        case #selector(convertImages), #selector(rotateImageLeft), #selector(rotateImageRight):
+        case #selector(convertImages):
+            return sel.contains(where: \.isConvertibleMedia)
+        case #selector(rotateImageLeft), #selector(rotateImageRight):
             return sel.contains { $0.isImage && !$0.isRemote }
         case #selector(moveHere):
             return currentState.clipboardService.hasItems

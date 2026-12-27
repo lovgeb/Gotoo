@@ -1413,6 +1413,18 @@ public struct FileEntry: Identifiable, Hashable, Sendable {
         ["jpg", "jpeg", "png", "gif", "webp", "tiff", "tif", "heic", "heif", "bmp", "svg", "icns"].contains(fileExtension)
     }
 
+    public var isPDF: Bool {
+        fileExtension == "pdf"
+    }
+
+    public var isVideo: Bool {
+        ["mp4", "m4v", "mov", "mkv", "webm", "avi", "ts", "mts", "m2ts", "flv", "wmv", "3gp", "mpg", "mpeg", "ogv"].contains(fileExtension)
+    }
+
+    public var isConvertibleMedia: Bool {
+        !isDirectory && !isRemote && !isArchiveMember && url.isFileURL && (isImage || isPDF || isVideo)
+    }
+
     public func tagColorIndex(for tagName: String) -> Int? {
         if let direct = tagColorIndices[tagName] {
             return direct

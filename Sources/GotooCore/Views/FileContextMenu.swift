@@ -637,6 +637,15 @@ public final class FileContextMenu: NSObject {
             if hasLocalMaterialized {
                 addQuickActionsSubmenu(to: menu, entries: localMaterializedEntries)
             }
+            if entries.contains(where: \.isConvertibleMedia) {
+                add(
+                    menu,
+                    GotooL10n.text("contextMenu.convertMedia", defaultValue: "Convert…"),
+                    #selector(actConvertImages),
+                    enabled: true,
+                    actionID: .convertMedia
+                )
+            }
 
             menu.addItem(.separator())
             let isTrashSelection =
@@ -1344,7 +1353,13 @@ public final class FileContextMenu: NSObject {
             )
             let imgSub = NSMenu()
             imgSub.autoenablesItems = false
-            add(imgSub, GotooL10n.text("contextMenu.convertImages", defaultValue: "Convert Format & Resize…"), #selector(actConvertImages), enabled: true)
+            add(
+                imgSub,
+                GotooL10n.text("contextMenu.convertMedia", defaultValue: "Convert…"),
+                #selector(actConvertImages),
+                enabled: true,
+                actionID: .convertMedia
+            )
             imgSub.addItem(.separator())
             for tr in ImageTransform.allCases {
                 let ti = NSMenuItem(title: tr.localizedTitle, action: #selector(actImageTransform(_:)), keyEquivalent: "")

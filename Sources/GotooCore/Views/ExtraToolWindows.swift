@@ -2013,51 +2013,120 @@ public final class ConflictResolutionWindowController: GotooAccessibleWindowCont
     @objc private func actOverwrite() { finish(with: .overwrite, returnCode: .OK) }
 }
 
-// MARK: - 3. 图像格式转换与缩放窗口
+// MARK: - 3. 统一媒体转换与压缩窗口
+
+public typealias ConvertImageWindowController = ConvertAndShrinkWindowController
 
 @MainActor
-public final class ConvertImageWindowController: GotooAccessibleWindowController, NSWindowDelegate, GotooThemeable, TextScaleResponsive {
+public final class ConvertAndShrinkWindowController: GotooAccessibleWindowController, NSWindowDelegate, GotooThemeable, TextScaleResponsive {
 
-    private let entries: [FileEntry]
+    private let allEntries: [FileEntry]
+    private let convertibleEntries: [FileEntry]
+    private let imageEntries: [FileEntry]
+    private let pdfEntries: [FileEntry]
+    private let videoEntries: [FileEntry]
+    private let skippedCount: Int
+    private var baseContentHeight: CGFloat = 420
+
     public var onFinished: ((Int, [String]) -> Void)?
+    public var onBatchFinished: ((MediaConversionBatchResult) -> Void)?
     public var announcementService: AccessibilityAnnouncementService = .shared {
         didSet {
             operationBar.announcementService = announcementService
         }
     }
 
-    private let formCard = GotooCardView(frame: .zero)
-    private let summaryLabel = NSTextField(labelWithString: "")
+    private let summaryLabel = NSTextField.gotooOpticallyCenteredLabel("")
+    private let skippedNoteLabel = NSTextField.gotooOpticallyCenteredLabel("")
+
+    // Image section
+    private let imageCard = GotooCardView(frame: .zero)
+    private let imageSectionTitle = NSTextField.gotooOpticallyCenteredLabel("")
     private let formatPopUp = GotooPopUpButton(frame: .zero)
-    private let qualityTitleLabel = NSTextField(labelWithString: "压缩质量")
-    private let qualitySlider = NSSlider(value: 88, minValue: 10, maxValue: 100, target: nil, action: nil)
-    private let qualityValueLabel = NSTextField(labelWithString: "88%")
-    private let qualityHintLabel = NSTextField(labelWithString: "无损格式")
+    private let qualityTitleLabel = NSTextField.gotooOpticallyCenteredLabel("")
+    private let qualitySlider = NSSlider(value: 85, minValue: 10, maxValue: 100, target: nil, action: nil)
+    private let qualityValueLabel = NSTextField.gotooOpticallyCenteredLabel("85%", alignment: .right)
+    private let qualityHintLabel = NSTextField.gotooOpticallyCenteredLabel("", alignment: .right)
     private let resizeSwitch = GotooToggleSwitch(isOn: false)
-    private let maxDimLbl = NSTextField(labelWithString: "最大边长 (px)")
+    private let maxDimLbl = NSTextField.gotooOpticallyCenteredLabel("")
     private let maxDimField = GotooCapsuleTextField(frame: .zero)
-    private let progressText = NSTextField(labelWithString: "")
-    private let operationBar = ToolOperationBar(frame: .zero)
-    private let convertBtn = GotooPillButton(title: "开始转换", style: .accent)
-    private let cancelBtn = GotooPillButton(title: "取消", style: .neutral)
+    private let stripMetadataSwitch = GotooToggleSwitch(isOn: true)
+    private let stripMetadataDescLabel = NSTextField.gotooOpticallyCenteredLabel("")
+
+    // PDF section
+    private let pdfCard = GotooCardView(frame: .zero)
+    private let pdfSectionTitle = NSTextField.gotooOpticallyCenteredLabel("")
+    private let pdfModeSegmented = GotooSegmentedPill(frame: .zero)
+    private let pdfPresetPopUp = GotooPopUpButton(frame: .zero)
+    private let includeImagesInPDFSwitch = GotooToggleSwitch(isOn: true)
+    private let includeImagesInPDFLbl = NSTextField.gotooOpticallyCenteredLabel("")
+
+    // Video section
+    private let videoCard = GotooCardView(frame: .zero)
+    private let videoSectionTitle = NSTextField.gotooOpticallyCenteredLabel("")
+    private let videoPresetPopUp = GotooPopUpButton(frame: .zero)
+    private let gifHintLabel = NSTextField.gotooOpticallyCenteredLabel("")
+
+    // Destination section
+    private let destinationCard = GotooCardView(frame: .zero)
+    private let destinationSectionTitle = NSTextField.gotooOpticallyCenteredLabel("")
+    private let destinationPopUp = GotooPopUpButton(frame: .zero)
+    private let noteLabel = NSTextField(wrappingLabelWithString: "")
+
+    // Footer
     private let footerDivider = HairlineView(frame: .zero)
-    private let noteLabel = NSTextField(wrappingLabelWithString: "转换后的文件将保存在原目录并自动避免重名覆盖。")
+    private let progressText = NSTextField.gotooOpticallyCenteredLabel("")
+    private let operationBar = ToolOperationBar(frame: .zero)
+    private let convertBtn = GotooPillButton(
+        title: GotooL10n.text("convert.action.start", defaultValue: "Convert"),
+        style: .accent
+    )
+    private let cancelBtn = GotooPillButton(
+        title: GotooL10n.text("common.cancel", defaultValue: "Cancel"),
+        style: .neutral
+    )
+
     private var formSecondaryLabels: [NSTextField] = []
+    private var sectionTitleLabels: [NSTextField] = []
+    private var allCards: [GotooCardView] = []
     private var convertTask: Task<Void, Never>?
     private var convertCancelToken: ToolOperationCancelToken?
     private var convertGeneration: UInt64 = 0
     private var isConverting = false
     private var appliedExtraFooterHeight: CGFloat = 0
 
+    private var showsImageSection: Bool {
+        !imageEntries.isEmpty || convertibleEntries.isEmpty
+    }
+
+    private var showsPDFSection: Bool {
+        !pdfEntries.isEmpty
+    }
+
+    private var showsVideoSection: Bool {
+        !videoEntries.isEmpty
+    }
+
+    private var showsIncludeImagesRow: Bool {
+        showsPDFSection && !imageEntries.isEmpty
+    }
+
     public init(entries: [FileEntry]) {
-        self.entries = entries.filter { $0.isImage && !$0.isRemote }
+        self.allEntries = entries
+        let supported = entries.filter(\.isConvertibleMedia)
+        self.convertibleEntries = supported
+        self.imageEntries = supported.filter(\.isImage)
+        self.pdfEntries = supported.filter(\.isPDF)
+        self.videoEntries = supported.filter(\.isVideo)
+        self.skippedCount = max(0, entries.count - supported.count)
+
         let win = NSWindow(
-            contentRect: NSRect(x: 0, y: 0, width: 460, height: 300),
+            contentRect: NSRect(x: 0, y: 0, width: 488, height: 420),
             styleMask: [.titled, .closable],
             backing: .buffered,
             defer: false
         )
-        win.title = "图像格式转换与缩放"
+        win.title = GotooL10n.text("convert.window.title", defaultValue: "Convert & Shrink")
         win.isReleasedWhenClosed = false
         super.init(window: win)
         win.delegate = self
@@ -2075,22 +2144,37 @@ public final class ConvertImageWindowController: GotooAccessibleWindowController
         window?.backgroundColor = theme.windowBackground
         window?.contentView?.layer?.backgroundColor = theme.windowBackground.cgColor
         summaryLabel.textColor = theme.inkPrimary
+        skippedNoteLabel.textColor = theme.inkTertiary
+        for label in sectionTitleLabels {
+            label.textColor = theme.inkPrimary
+        }
         for label in formSecondaryLabels {
             label.textColor = theme.inkSecondary
         }
-        qualityTitleLabel.textColor = selectedFormat.supportsQuality ? theme.inkSecondary : theme.inkTertiary
+        qualityTitleLabel.textColor = selectedImageFormat.supportsQuality ? theme.inkSecondary : theme.inkTertiary
         qualityValueLabel.textColor = theme.inkPrimary
         qualityHintLabel.textColor = theme.inkTertiary
         maxDimLbl.textColor = resizeSwitch.isOn ? theme.inkPrimary : theme.inkTertiary
+        stripMetadataDescLabel.textColor = stripMetadataSwitch.isOn ? theme.inkPrimary : theme.inkTertiary
+        includeImagesInPDFLbl.textColor = (selectedPDFMode == .combine && includeImagesInPDFSwitch.isOn) ? theme.inkPrimary : theme.inkTertiary
+        gifHintLabel.textColor = theme.inkTertiary
         noteLabel.textColor = theme.inkTertiary
         progressText.textColor = theme.inkTertiary
         footerDivider.lineColor = theme.hairline.scalingAlpha(by: theme.isDark ? 1.05 : 0.75)
         qualitySlider.trackFillColor = theme.accent
         qualitySlider.needsDisplay = true
         maxDimField.applyTheme()
-        formCard.needsDisplay = true
+        for card in allCards {
+            card.needsDisplay = true
+        }
         formatPopUp.needsDisplay = true
+        pdfModeSegmented.applyTheme()
+        pdfPresetPopUp.needsDisplay = true
+        videoPresetPopUp.needsDisplay = true
+        destinationPopUp.needsDisplay = true
         resizeSwitch.needsDisplay = true
+        stripMetadataSwitch.needsDisplay = true
+        includeImagesInPDFSwitch.needsDisplay = true
         cancelBtn.needsDisplay = true
         convertBtn.needsDisplay = true
         operationBar.applyTheme()
@@ -2122,7 +2206,7 @@ public final class ConvertImageWindowController: GotooAccessibleWindowController
             for subview in content.subviews where !footerViews.contains(ObjectIdentifier(subview)) {
                 subview.frame.origin.y += delta
             }
-            win.setContentSize(NSSize(width: width, height: 300 + extraFooter))
+            win.setContentSize(NSSize(width: width, height: baseContentHeight + extraFooter))
             appliedExtraFooterHeight = extraFooter
         }
 
@@ -2149,6 +2233,45 @@ public final class ConvertImageWindowController: GotooAccessibleWindowController
         content.needsDisplay = true
     }
 
+    private func buildSummaryText() -> String {
+        var parts: [String] = []
+        if !imageEntries.isEmpty {
+            parts.append(
+                String(
+                    format: GotooL10n.text("convert.summary.images", defaultValue: "%lld image(s)"),
+                    Int64(imageEntries.count)
+                )
+            )
+        }
+        if !pdfEntries.isEmpty {
+            parts.append(
+                String(
+                    format: GotooL10n.text("convert.summary.pdfs", defaultValue: "%lld PDF(s)"),
+                    Int64(pdfEntries.count)
+                )
+            )
+        }
+        if !videoEntries.isEmpty {
+            parts.append(
+                String(
+                    format: GotooL10n.text("convert.summary.videos", defaultValue: "%lld video(s)"),
+                    Int64(videoEntries.count)
+                )
+            )
+        }
+        if parts.isEmpty {
+            return GotooL10n.text("convert.summary.empty", defaultValue: "No supported local media files selected")
+        }
+        var summary = parts.joined(separator: " · ")
+        if imageEntries.count == 1, pdfEntries.isEmpty, videoEntries.isEmpty,
+            let first = imageEntries.first,
+            let meta = ImageToolsService.metadata(for: first.url)
+        {
+            summary += " · \(meta.formattedSummary)"
+        }
+        return summary
+    }
+
     private func buildUI() {
         guard let win = window, let content = win.contentView else { return }
         let theme = AppState.shared.resolvedTheme
@@ -2158,105 +2281,304 @@ public final class ConvertImageWindowController: GotooAccessibleWindowController
         content.wantsLayer = true
         content.layer?.backgroundColor = theme.windowBackground.cgColor
 
-        let W = content.bounds.width
-        var dimSuffix = ""
-        if let first = entries.first, let meta = ImageToolsService.metadata(for: first.url) {
-            dimSuffix = " · \(meta.formattedSummary)"
-        }
-        summaryLabel.stringValue = "已选择 \(entries.count) 张图片\(dimSuffix)"
+        let W: CGFloat = 488
+        let cardGap: CGFloat = 10
+        let footerH: CGFloat = 54
+        let headerH: CGFloat = skippedCount > 0 ? 52 : 34
+        let imageCardH: CGFloat = showsImageSection ? 174 : 0
+        let pdfCardH: CGFloat = showsPDFSection ? (showsIncludeImagesRow ? 132 : 100) : 0
+        let videoCardH: CGFloat = showsVideoSection ? 92 : 0
+        let destCardH: CGFloat = 106
+
+        var visibleCardHeights: [CGFloat] = []
+        if imageCardH > 0 { visibleCardHeights.append(imageCardH) }
+        if pdfCardH > 0 { visibleCardHeights.append(pdfCardH) }
+        if videoCardH > 0 { visibleCardHeights.append(videoCardH) }
+        visibleCardHeights.append(destCardH)
+
+        let totalCardsH = visibleCardHeights.reduce(0, +) + CGFloat(max(0, visibleCardHeights.count - 1)) * cardGap
+        let totalH = footerH + 14 + totalCardsH + 12 + headerH
+        baseContentHeight = totalH
+        win.setContentSize(NSSize(width: W, height: totalH))
+
+        var cursorY = totalH - 14
+
+        // Header summary
+        cursorY -= 18
+        summaryLabel.stringValue = buildSummaryText()
         summaryLabel.font = DesignTokens.fontMedium(12.5)
         summaryLabel.textColor = theme.inkPrimary
         summaryLabel.lineBreakMode = .byTruncatingMiddle
-        summaryLabel.frame = NSRect(x: 20, y: 260, width: W - 40, height: 18)
+        summaryLabel.frame = NSRect(x: 20, y: cursorY, width: W - 40, height: 18)
         content.addSubview(summaryLabel)
 
-        formCard.showsShadow = false
-        formCard.frame = NSRect(x: 16, y: 58, width: W - 32, height: 190)
-        content.addSubview(formCard)
+        if skippedCount > 0 {
+            cursorY -= 18
+            skippedNoteLabel.stringValue = String(
+                format: GotooL10n.text(
+                    "convert.summary.skipped",
+                    defaultValue: "%lld remote or unsupported item(s) will be skipped."
+                ),
+                Int64(skippedCount)
+            )
+            skippedNoteLabel.font = DesignTokens.fontSmall(11)
+            skippedNoteLabel.textColor = theme.inkTertiary
+            skippedNoteLabel.frame = NSRect(x: 20, y: cursorY, width: W - 40, height: 16)
+            content.addSubview(skippedNoteLabel)
+        }
 
-        func addLabel(_ label: NSTextField, y: CGFloat) {
-            label.font = DesignTokens.fontSmall(11.5)
-            label.textColor = theme.inkSecondary
-            label.alignment = .left
-            label.frame = NSRect(x: 28, y: y + 3, width: 72, height: 16)
+        cursorY -= 12
+
+        func addSectionHeader(_ label: NSTextField, title: String, topY: CGFloat) {
+            label.stringValue = title
+            label.font = DesignTokens.fontSemibold(11.5)
+            label.textColor = theme.inkPrimary
+            label.frame = NSRect(x: 28, y: topY - 22, width: W - 56, height: 16)
+            sectionTitleLabels.append(label)
             content.addSubview(label)
         }
 
-        let fmtLbl = NSTextField(labelWithString: "输出格式")
-        addLabel(fmtLbl, y: 210)
-        formSecondaryLabels.append(fmtLbl)
-        formatPopUp.setCases(ImageOutputFormat.allCases, selected: .png, title: \.rawValue)
-        formatPopUp.onSelect = { [weak self] _, _ in self?.formatChanged() }
-        formatPopUp.frame = NSRect(x: 108, y: 205, width: W - 136, height: 26)
-        GotooAccessibilityHelpers.associateLabel(fmtLbl, with: formatPopUp)
-        content.addSubview(formatPopUp)
-
-        addLabel(qualityTitleLabel, y: 170)
-        qualitySlider.cell = ConvertSliderCell()
-        qualitySlider.minValue = 10
-        qualitySlider.maxValue = 100
-        qualitySlider.doubleValue = 88
-        qualitySlider.trackFillColor = theme.accent
-        qualitySlider.target = self
-        qualitySlider.action = #selector(sliderChanged)
-        qualitySlider.frame = NSRect(x: 108, y: 168, width: W - 196, height: 20)
-        content.addSubview(qualitySlider)
-
-        qualityValueLabel.font = DesignTokens.fontMonoDigits(11.5)
-        qualityValueLabel.alignment = .right
-        qualityValueLabel.textColor = theme.inkPrimary
-        qualityValueLabel.frame = NSRect(x: W - 82, y: 170, width: 54, height: 16)
-        content.addSubview(qualityValueLabel)
-
-        qualityHintLabel.font = DesignTokens.fontSmall(10.5)
-        qualityHintLabel.alignment = .right
-        qualityHintLabel.textColor = theme.inkTertiary
-        qualityHintLabel.frame = NSRect(x: W - 110, y: 170, width: 82, height: 16)
-        content.addSubview(qualityHintLabel)
-
-        let resizeLbl = NSTextField(labelWithString: "限制尺寸")
-        addLabel(resizeLbl, y: 131)
-        formSecondaryLabels.append(resizeLbl)
-        resizeSwitch.frame = NSRect(x: 108, y: 131, width: 34, height: 19)
-        resizeSwitch.onToggle = { [weak self] on in
-            self?.maxDimField.isEnabled = on
-            let theme = AppState.shared.resolvedTheme
-            self?.maxDimLbl.textColor = on ? theme.inkPrimary : theme.inkTertiary
-            self?.rebuildKeyViewLoop()
+        func addRowLabel(_ label: NSTextField, title: String, y: CGFloat, width: CGFloat = 96) {
+            label.stringValue = title
+            label.font = DesignTokens.fontSmall(11.5)
+            label.textColor = theme.inkSecondary
+            label.alignment = .left
+            label.frame = NSRect(x: 28, y: y, width: width, height: 22)
+            formSecondaryLabels.append(label)
+            content.addSubview(label)
         }
-        content.addSubview(resizeSwitch)
 
-        maxDimLbl.font = DesignTokens.fontSmall(11.5)
-        maxDimLbl.textColor = theme.inkTertiary
-        maxDimLbl.frame = NSRect(x: 152, y: 132, width: 92, height: 16)
-        content.addSubview(maxDimLbl)
+        // 1. Images Section
+        if showsImageSection {
+            let cardY = cursorY - imageCardH
+            imageCard.showsShadow = false
+            imageCard.frame = NSRect(x: 16, y: cardY, width: W - 32, height: imageCardH)
+            allCards.append(imageCard)
+            content.addSubview(imageCard)
 
-        maxDimField.stringValue = "1920"
-        maxDimField.font = DesignTokens.fontMonoDigits(12)
-        maxDimField.isEnabled = false
-        maxDimField.frame = NSRect(x: W - 116, y: 128, width: 88, height: 25)
-        maxDimField.onSubmit = { [weak self] _ in self?.startConvert() }
-        GotooAccessibilityHelpers.associateLabel(maxDimLbl, with: maxDimField)
-        content.addSubview(maxDimField)
+            addSectionHeader(
+                imageSectionTitle,
+                title: GotooL10n.text("convert.section.images", defaultValue: "Images"),
+                topY: cursorY
+            )
+
+            let fmtY = cursorY - 54
+            let fmtLbl = NSTextField.gotooOpticallyCenteredLabel("")
+            addRowLabel(fmtLbl, title: GotooL10n.text("convert.images.format", defaultValue: "Format"), y: fmtY + 2)
+            formatPopUp.setCases(ImageOutputFormat.allCases, selected: .jpeg, title: \.rawValue)
+            formatPopUp.onSelect = { [weak self] _, _ in self?.formatChanged() }
+            formatPopUp.frame = NSRect(x: 130, y: fmtY, width: W - 158, height: 26)
+            GotooAccessibilityHelpers.associateLabel(fmtLbl, with: formatPopUp)
+            content.addSubview(formatPopUp)
+
+            let qualY = fmtY - 34
+            qualityTitleLabel.stringValue = GotooL10n.text("convert.images.quality", defaultValue: "Quality")
+            qualityTitleLabel.font = DesignTokens.fontSmall(11.5)
+            qualityTitleLabel.textColor = theme.inkSecondary
+            qualityTitleLabel.frame = NSRect(x: 28, y: qualY + 1, width: 96, height: 20)
+            content.addSubview(qualityTitleLabel)
+
+            qualitySlider.cell = ConvertSliderCell()
+            qualitySlider.minValue = 10
+            qualitySlider.maxValue = 100
+            qualitySlider.doubleValue = 85
+            qualitySlider.trackFillColor = theme.accent
+            qualitySlider.target = self
+            qualitySlider.action = #selector(sliderChanged)
+            qualitySlider.frame = NSRect(x: 130, y: qualY + 1, width: W - 216, height: 20)
+            GotooAccessibilityHelpers.associateLabel(qualityTitleLabel, with: qualitySlider)
+            content.addSubview(qualitySlider)
+
+            qualityValueLabel.font = DesignTokens.fontMonoDigits(11.5)
+            qualityValueLabel.textColor = theme.inkPrimary
+            qualityValueLabel.frame = NSRect(x: W - 82, y: qualY + 1, width: 54, height: 20)
+            content.addSubview(qualityValueLabel)
+
+            qualityHintLabel.stringValue = GotooL10n.text("convert.images.lossless", defaultValue: "Lossless")
+            qualityHintLabel.font = DesignTokens.fontSmall(10.5)
+            qualityHintLabel.textColor = theme.inkTertiary
+            qualityHintLabel.frame = NSRect(x: W - 110, y: qualY + 1, width: 82, height: 20)
+            content.addSubview(qualityHintLabel)
+
+            let resizeY = qualY - 36
+            let resizeLbl = NSTextField.gotooOpticallyCenteredLabel("")
+            addRowLabel(resizeLbl, title: GotooL10n.text("convert.images.resize", defaultValue: "Max Size"), y: resizeY + 2)
+            resizeSwitch.frame = NSRect(x: 130, y: resizeY + 3, width: 34, height: 19)
+            resizeSwitch.onToggle = { [weak self] on in
+                self?.maxDimField.isEnabled = on
+                let theme = AppState.shared.resolvedTheme
+                self?.maxDimLbl.textColor = on ? theme.inkPrimary : theme.inkTertiary
+                self?.rebuildKeyViewLoop()
+            }
+            GotooAccessibilityHelpers.associateLabel(resizeLbl, with: resizeSwitch)
+            content.addSubview(resizeSwitch)
+
+            maxDimLbl.stringValue = GotooL10n.text("convert.images.maxDimensionPx", defaultValue: "Longest edge (px)")
+            maxDimLbl.font = DesignTokens.fontSmall(11.5)
+            maxDimLbl.textColor = theme.inkTertiary
+            maxDimLbl.frame = NSRect(x: 172, y: resizeY + 2, width: 120, height: 22)
+            content.addSubview(maxDimLbl)
+
+            maxDimField.stringValue = "1920"
+            maxDimField.font = DesignTokens.fontMonoDigits(12)
+            maxDimField.isEnabled = false
+            maxDimField.frame = NSRect(x: W - 116, y: resizeY, width: 88, height: 25)
+            maxDimField.onSubmit = { [weak self] _ in self?.startConvert() }
+            GotooAccessibilityHelpers.associateLabel(maxDimLbl, with: maxDimField)
+            content.addSubview(maxDimField)
+
+            let stripY = resizeY - 34
+            let stripLbl = NSTextField.gotooOpticallyCenteredLabel("")
+            addRowLabel(stripLbl, title: GotooL10n.text("convert.images.privacy", defaultValue: "Privacy"), y: stripY + 1)
+            stripMetadataSwitch.frame = NSRect(x: 130, y: stripY + 2, width: 34, height: 19)
+            stripMetadataSwitch.onToggle = { [weak self] on in
+                let theme = AppState.shared.resolvedTheme
+                self?.stripMetadataDescLabel.textColor = on ? theme.inkPrimary : theme.inkTertiary
+            }
+            GotooAccessibilityHelpers.associateLabel(stripLbl, with: stripMetadataSwitch)
+            content.addSubview(stripMetadataSwitch)
+
+            stripMetadataDescLabel.stringValue = GotooL10n.text(
+                "convert.images.stripMetadata",
+                defaultValue: "Remove EXIF, GPS & camera metadata"
+            )
+            stripMetadataDescLabel.font = DesignTokens.fontSmall(11.5)
+            stripMetadataDescLabel.textColor = theme.inkPrimary
+            stripMetadataDescLabel.frame = NSRect(x: 172, y: stripY + 1, width: W - 200, height: 22)
+            content.addSubview(stripMetadataDescLabel)
+
+            cursorY = cardY - cardGap
+        }
+
+        // 2. PDF Section
+        if showsPDFSection {
+            let cardY = cursorY - pdfCardH
+            pdfCard.showsShadow = false
+            pdfCard.frame = NSRect(x: 16, y: cardY, width: W - 32, height: pdfCardH)
+            allCards.append(pdfCard)
+            content.addSubview(pdfCard)
+
+            addSectionHeader(
+                pdfSectionTitle,
+                title: GotooL10n.text("convert.section.pdf", defaultValue: "PDF Documents"),
+                topY: cursorY
+            )
+
+            let modeY = cursorY - 54
+            let modeLbl = NSTextField.gotooOpticallyCenteredLabel("")
+            addRowLabel(modeLbl, title: GotooL10n.text("convert.pdf.action", defaultValue: "Action"), y: modeY + 2)
+            pdfModeSegmented.configure(titles: PDFConversionMode.allCases.map(\.localizedTitle))
+            pdfModeSegmented.selectedIndex = pdfEntries.count > 1 ? 1 : 0
+            pdfModeSegmented.onSelect = { [weak self] _ in self?.pdfModeChanged() }
+            pdfModeSegmented.frame = NSRect(x: 130, y: modeY, width: W - 158, height: 26)
+            GotooAccessibilityHelpers.associateLabel(modeLbl, with: pdfModeSegmented)
+            content.addSubview(pdfModeSegmented)
+
+            let presetY = modeY - 34
+            let presetLbl = NSTextField.gotooOpticallyCenteredLabel("")
+            addRowLabel(presetLbl, title: GotooL10n.text("convert.pdf.compression", defaultValue: "Compression"), y: presetY + 2)
+            pdfPresetPopUp.setCases(PDFShrinkPreset.allCases, selected: .medium, title: \.localizedTitle)
+            pdfPresetPopUp.frame = NSRect(x: 130, y: presetY, width: W - 158, height: 26)
+            GotooAccessibilityHelpers.associateLabel(presetLbl, with: pdfPresetPopUp)
+            content.addSubview(pdfPresetPopUp)
+
+            if showsIncludeImagesRow {
+                let incY = presetY - 32
+                let incLbl = NSTextField.gotooOpticallyCenteredLabel("")
+                addRowLabel(incLbl, title: GotooL10n.text("convert.pdf.mergeImages", defaultValue: "Merge"), y: incY + 1)
+                includeImagesInPDFSwitch.frame = NSRect(x: 130, y: incY + 2, width: 34, height: 19)
+                includeImagesInPDFSwitch.onToggle = { [weak self] _ in self?.pdfModeChanged() }
+                GotooAccessibilityHelpers.associateLabel(incLbl, with: includeImagesInPDFSwitch)
+                content.addSubview(includeImagesInPDFSwitch)
+
+                includeImagesInPDFLbl.stringValue = GotooL10n.text(
+                    "convert.pdf.includeImages",
+                    defaultValue: "Include selected images in combined PDF"
+                )
+                includeImagesInPDFLbl.font = DesignTokens.fontSmall(11.5)
+                includeImagesInPDFLbl.frame = NSRect(x: 172, y: incY + 1, width: W - 200, height: 22)
+                content.addSubview(includeImagesInPDFLbl)
+            }
+
+            cursorY = cardY - cardGap
+        }
+
+        // 3. Video Section
+        if showsVideoSection {
+            let cardY = cursorY - videoCardH
+            videoCard.showsShadow = false
+            videoCard.frame = NSRect(x: 16, y: cardY, width: W - 32, height: videoCardH)
+            allCards.append(videoCard)
+            content.addSubview(videoCard)
+
+            addSectionHeader(
+                videoSectionTitle,
+                title: GotooL10n.text("convert.section.video", defaultValue: "Videos"),
+                topY: cursorY
+            )
+
+            let presetY = cursorY - 54
+            let videoLbl = NSTextField.gotooOpticallyCenteredLabel("")
+            addRowLabel(videoLbl, title: GotooL10n.text("convert.video.preset", defaultValue: "Output"), y: presetY + 2)
+            videoPresetPopUp.setCases(VideoConversionPreset.allCases, selected: .mp41080p, title: \.localizedTitle)
+            videoPresetPopUp.onSelect = { [weak self] _, _ in self?.videoPresetChanged() }
+            videoPresetPopUp.frame = NSRect(x: 130, y: presetY, width: W - 158, height: 26)
+            GotooAccessibilityHelpers.associateLabel(videoLbl, with: videoPresetPopUp)
+            content.addSubview(videoPresetPopUp)
+
+            gifHintLabel.stringValue = GotooL10n.text(
+                "convert.video.gifHint",
+                defaultValue: "Animated GIF caps at 10 fps and 640 px max width (up to 60s)."
+            )
+            gifHintLabel.font = DesignTokens.fontSmall(10.5)
+            gifHintLabel.textColor = theme.inkTertiary
+            gifHintLabel.frame = NSRect(x: 28, y: cardY + 10, width: W - 56, height: 18)
+            content.addSubview(gifHintLabel)
+
+            cursorY = cardY - cardGap
+        }
+
+        // 4. Destination Section
+        let destCardY = cursorY - destCardH
+        destinationCard.showsShadow = false
+        destinationCard.frame = NSRect(x: 16, y: destCardY, width: W - 32, height: destCardH)
+        allCards.append(destinationCard)
+        content.addSubview(destinationCard)
+
+        addSectionHeader(
+            destinationSectionTitle,
+            title: GotooL10n.text("convert.section.destination", defaultValue: "Destination"),
+            topY: cursorY
+        )
+
+        let destY = cursorY - 54
+        let destLbl = NSTextField.gotooOpticallyCenteredLabel("")
+        addRowLabel(destLbl, title: GotooL10n.text("convert.destination.saveTo", defaultValue: "Save To"), y: destY + 2)
+        destinationPopUp.setCases(ConversionDestinationMode.allCases, selected: .nextToOriginals, title: \.localizedTitle)
+        destinationPopUp.onSelect = { [weak self] _, _ in self?.destinationChanged() }
+        destinationPopUp.frame = NSRect(x: 130, y: destY, width: W - 158, height: 26)
+        GotooAccessibilityHelpers.associateLabel(destLbl, with: destinationPopUp)
+        content.addSubview(destinationPopUp)
 
         noteLabel.font = DesignTokens.fontSmall(11)
         noteLabel.textColor = theme.inkTertiary
-        noteLabel.frame = NSRect(x: 28, y: 74, width: W - 56, height: 32)
+        noteLabel.frame = NSRect(x: 28, y: destCardY + 10, width: W - 56, height: 32)
         content.addSubview(noteLabel)
 
-        footerDivider.frame = NSRect(x: 0, y: 50, width: W, height: 0.5)
+        // Footer
+        footerDivider.frame = NSRect(x: 0, y: footerH - 2, width: W, height: DesignTokens.strokeHairline)
         footerDivider.lineColor = theme.hairline.scalingAlpha(by: theme.isDark ? 1.05 : 0.75)
         content.addSubview(footerDivider)
 
         progressText.font = DesignTokens.fontSmall(11.5)
         progressText.textColor = theme.inkTertiary
-        progressText.frame = NSRect(x: 18, y: 20, width: W - 210, height: 16)
+        progressText.frame = NSRect(x: 18, y: 16, width: W - 216, height: 22)
         content.addSubview(progressText)
 
         operationBar.announcementService = announcementService
         operationBar.announcementChannel = .fileTools
         operationBar.announcementElementProvider = { [weak self] in self?.window }
-        operationBar.frame = NSRect(x: 16, y: 14, width: W - 128, height: 28)
+        operationBar.frame = NSRect(x: 16, y: 13, width: W - 128, height: 28)
         operationBar.onCancel = { [weak self] in
             self?.cancelActiveConversion()
         }
@@ -2264,21 +2586,25 @@ public final class ConvertImageWindowController: GotooAccessibleWindowController
 
         cancelBtn.target = self
         cancelBtn.action = #selector(cancel)
-        cancelBtn.frame = NSRect(x: W - 190, y: 14, width: 80, height: 28)
+        cancelBtn.frame = NSRect(x: W - 190, y: 13, width: 80, height: 28)
         content.addSubview(cancelBtn)
 
         convertBtn.keyEquivalent = "\r"
         convertBtn.target = self
         convertBtn.action = #selector(startConvert)
-        convertBtn.frame = NSRect(x: W - 102, y: 14, width: 86, height: 28)
+        convertBtn.isEnabled = !convertibleEntries.isEmpty
+        convertBtn.frame = NSRect(x: W - 102, y: 13, width: 86, height: 28)
         content.addSubview(convertBtn)
 
         formatChanged()
+        pdfModeChanged()
+        videoPresetChanged()
+        destinationChanged()
     }
 
     @objc private func formatChanged() {
         let theme = AppState.shared.resolvedTheme
-        let fmt = selectedFormat
+        let fmt = selectedImageFormat
         let enabled = fmt.supportsQuality
         qualitySlider.isEnabled = enabled
         qualitySlider.alphaValue = 1.0
@@ -2293,8 +2619,66 @@ public final class ConvertImageWindowController: GotooAccessibleWindowController
         qualityValueLabel.stringValue = "\(Int(qualitySlider.doubleValue.rounded()))%"
     }
 
-    private var selectedFormat: ImageOutputFormat {
-        formatPopUp.selectedCase(from: ImageOutputFormat.allCases) ?? .png
+    private func pdfModeChanged() {
+        guard showsPDFSection else { return }
+        let isCombine = selectedPDFMode == .combine
+        includeImagesInPDFSwitch.isEnabled = isCombine
+        let theme = AppState.shared.resolvedTheme
+        includeImagesInPDFLbl.textColor = (isCombine && includeImagesInPDFSwitch.isOn) ? theme.inkPrimary : theme.inkTertiary
+        rebuildKeyViewLoop()
+    }
+
+    private func videoPresetChanged() {
+        guard showsVideoSection else { return }
+        gifHintLabel.isHidden = selectedVideoPreset != .animatedGIF
+    }
+
+    private func destinationChanged() {
+        let undoKey = AppState.shared.binding(for: .undo).displayString
+        let undoHint = String(
+            format: GotooL10n.text("convert.destination.undoHint", defaultValue: "Press %@ to undo."),
+            undoKey
+        )
+        noteLabel.stringValue = "\(selectedDestinationMode.localizedDescription) \(undoHint)"
+    }
+
+    private var selectedImageFormat: ImageOutputFormat {
+        formatPopUp.selectedCase(from: ImageOutputFormat.allCases) ?? .jpeg
+    }
+
+    private var selectedPDFMode: PDFConversionMode {
+        let cases = PDFConversionMode.allCases
+        guard cases.indices.contains(pdfModeSegmented.selectedIndex) else { return .shrink }
+        return cases[pdfModeSegmented.selectedIndex]
+    }
+
+    private var selectedPDFShrinkPreset: PDFShrinkPreset {
+        pdfPresetPopUp.selectedCase(from: PDFShrinkPreset.allCases) ?? .medium
+    }
+
+    private var selectedVideoPreset: VideoConversionPreset {
+        videoPresetPopUp.selectedCase(from: VideoConversionPreset.allCases) ?? .mp41080p
+    }
+
+    private var selectedDestinationMode: ConversionDestinationMode {
+        destinationPopUp.selectedCase(from: ConversionDestinationMode.allCases) ?? .nextToOriginals
+    }
+
+    public func currentOptions() -> MediaConversionOptions {
+        MediaConversionOptions(
+            imageFormat: selectedImageFormat,
+            imageQuality: qualitySlider.doubleValue / 100.0,
+            imageMaxDimension: resizeSwitch.isOn ? max(16, Int(maxDimField.stringValue) ?? 1920) : nil,
+            stripImageMetadata: stripMetadataSwitch.isOn,
+            pdfMode: selectedPDFMode,
+            pdfShrinkPreset: selectedPDFShrinkPreset,
+            shrinkCombinedPDF: true,
+            includeImagesInCombinedPDF: showsIncludeImagesRow && selectedPDFMode == .combine && includeImagesInPDFSwitch.isOn,
+            videoPreset: selectedVideoPreset,
+            gifFrameRate: 10,
+            gifMaxWidth: 640,
+            destinationMode: selectedDestinationMode
+        )
     }
 
     public func windowWillClose(_ notification: Notification) {
@@ -2327,7 +2711,7 @@ public final class ConvertImageWindowController: GotooAccessibleWindowController
         isConverting = false
         operationBar.stop(hide: true)
         cancelBtn.isHidden = false
-        convertBtn.isEnabled = true
+        convertBtn.isEnabled = !convertibleEntries.isEmpty
         progressText.isHidden = false
     }
 
@@ -2338,13 +2722,12 @@ public final class ConvertImageWindowController: GotooAccessibleWindowController
     }
 
     internal var operationBarForTesting: ToolOperationBar { operationBar }
+    internal var isConvertingForTesting: Bool { isConverting }
 
     @objc private func startConvert() {
-        guard !entries.isEmpty, !isConverting else { return }
-        let fmt = selectedFormat
-        let quality = qualitySlider.doubleValue / 100.0
-        let maxDim: Int? = resizeSwitch.isOn ? max(16, Int(maxDimField.stringValue) ?? 1920) : nil
-        let targets = entries
+        guard !convertibleEntries.isEmpty, !isConverting else { return }
+        let options = currentOptions()
+        let targets = convertibleEntries
         let total = targets.count
 
         stopConversionTask()
@@ -2359,46 +2742,38 @@ public final class ConvertImageWindowController: GotooAccessibleWindowController
         operationBar.startDeterminate(status: "0 / \(total)", fraction: 0.0)
 
         convertTask = Task { @MainActor [weak self] in
-            let outcome: (okCount: Int, failures: [String], cancelled: Bool) = await BlockingIOExecutor.run(qos: .userInitiated) {
-                var okCount = 0
-                var failures: [String] = []
-                var wasCancelled = false
-                for (index, entry) in targets.enumerated() {
-                    if token.isCancelled || Task.isCancelled {
-                        wasCancelled = true
-                        break
-                    }
-                    let stem = entry.url.deletingPathExtension().lastPathComponent
-                    let dir = entry.url.deletingLastPathComponent()
-                    let outURL = FileService.uniqueTarget(dir, "\(stem).\(fmt.fileExtension)")
-                    switch ImageToolsService.convertImage(at: entry.url, to: outURL, format: fmt, maxDimension: maxDim, quality: quality) {
-                    case .success:
-                        okCount += 1
-                    case .failure(let err):
-                        failures.append(err.message)
-                    }
-                    let completed = index + 1
-                    let snapshot = ToolOperationProgress.determinate(
-                        completed: Int64(completed),
-                        total: Int64(total),
-                        message: "\(completed) / \(total)"
-                    )
+            let outcome: MediaConversionBatchResult = await Task.detached(priority: .userInitiated) {
+                await MediaConversionService.convertBatch(
+                    entries: targets,
+                    options: options,
+                    cancelToken: token
+                ) { snapshot in
                     throttler.emit(snapshot) { progress in
                         guard let self, !token.isCancelled, self.convertGeneration == generation else { return }
                         self.operationBar.update(progress: progress)
                     }
                 }
-                return (okCount, failures, wasCancelled || token.isCancelled || Task.isCancelled)
-            }
+            }.value
+
             guard let self, self.convertGeneration == generation else { return }
             self.convertTask = nil
             self.convertCancelToken = nil
             self.isConverting = false
             self.cancelBtn.isHidden = false
-            self.convertBtn.isEnabled = true
+            self.convertBtn.isEnabled = !self.convertibleEntries.isEmpty
             self.progressText.isHidden = false
-            if outcome.cancelled {
-                let cancelMsg = "已取消（已完成 \(outcome.okCount) / \(total) 张）"
+            if outcome.wasCancelled {
+                if let partialUndo = outcome.undoAction() {
+                    AppState.shared.undoService.record(partialUndo)
+                }
+                let cancelMsg = String(
+                    format: GotooL10n.text(
+                        "convert.progress.cancelled",
+                        defaultValue: "Cancelled (%lld of %lld completed)"
+                    ),
+                    Int64(outcome.processedCount),
+                    Int64(total)
+                )
                 self.progressText.stringValue = cancelMsg
                 self.operationBar.stop(hide: true, finalStatus: cancelMsg, priority: .medium)
                 return
@@ -2411,7 +2786,7 @@ public final class ConvertImageWindowController: GotooAccessibleWindowController
                         "convertImage.status.completed",
                         defaultValue: "Converted %d of %d images"
                     ),
-                    outcome.okCount,
+                    outcome.processedCount,
                     total
                 )
                 donePriority = .medium
@@ -2421,13 +2796,14 @@ public final class ConvertImageWindowController: GotooAccessibleWindowController
                         "convertImage.status.completedWithFailures",
                         defaultValue: "Converted %d images (%d failed)"
                     ),
-                    outcome.okCount,
+                    outcome.processedCount,
                     outcome.failures.count
                 )
                 donePriority = .high
             }
             self.operationBar.stop(hide: true, finalStatus: doneMsg, priority: donePriority)
-            self.onFinished?(outcome.okCount, outcome.failures)
+            self.onBatchFinished?(outcome)
+            self.onFinished?(outcome.processedCount, outcome.failures)
             self.window?.close()
         }
     }
