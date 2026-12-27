@@ -19805,6 +19805,7 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
         appEntries: [FileEntry],
         accompanyingNonAppEntries: [FileEntry],
         mode: AppUninstallMode,
+        includeTraces: Bool,
         targetPaneID: UUID?,
         onRemovablePlans:
             @escaping @MainActor (
@@ -19834,7 +19835,7 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
                 }
             }
             let plans = await Task.detached(priority: .userInitiated) {
-                service.scanPlans(for: appURLs, includeTraces: false)
+                service.scanPlans(for: appURLs, includeTraces: includeTraces)
             }.value
             guard let self else { return }
             if Task.isCancelled {
@@ -19875,6 +19876,7 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
             appEntries: entries,
             accompanyingNonAppEntries: accompanyingNonAppEntries,
             mode: mode,
+            includeTraces: true,
             targetPaneID: targetPaneID
         ) { controller, removablePlans, blockedPlans, resolvedPaneID, cancelAction in
             let decision = await AppUninstallSheetController.present(
@@ -19940,6 +19942,7 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
             appEntries: appEntries,
             accompanyingNonAppEntries: accompanyingNonAppEntries,
             mode: mode,
+            includeTraces: false,
             targetPaneID: targetPaneID
         ) { controller, removablePlans, blockedPlans, resolvedPaneID, cancelAction in
             await controller.executeUninstallPlans(

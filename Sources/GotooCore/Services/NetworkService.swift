@@ -1584,6 +1584,9 @@ public enum NetworkService {
 
         if remotePaths.count == 1 {
             let raw = remotePaths[0]
+            if case .failure(let err) = validatedSFTPPath(raw) {
+                return .failure(err)
+            }
             let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
             if trimmed.isEmpty || trimmed == "~" || trimmed == "~/" {
                 return runSFTPBatch(
@@ -1633,7 +1636,13 @@ public enum NetworkService {
         normalizedPaths.reserveCapacity(remotePaths.count)
 
         for raw in remotePaths {
+            if case .failure(let err) = validatedSFTPPath(raw) {
+                return .failure(err)
+            }
             let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+            if case .failure(let err) = validatedSFTPPath(trimmed) {
+                return .failure(err)
+            }
             let normalized = trimmed.hasPrefix("/") ? trimmed : "/\(trimmed)"
             switch validatedSFTPPath(normalized) {
             case .failure(let err):

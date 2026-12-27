@@ -29,10 +29,10 @@ public struct CloudBatchOpResult: Sendable {
 public final class CloudDriveService {
 
     public static let shared = CloudDriveService()
-    public static let googleBatchConcurrencyLimit = 6
-    public static let pan123MetadataConcurrencyLimit = 3
-    public static let pan123StagedCopyConcurrencyLimit = 2
-    public static let pan123BatchChunkSize = Pan123Client.maxBatchFileIDCount
+    public nonisolated static let googleBatchConcurrencyLimit = 6
+    public nonisolated static let pan123MetadataConcurrencyLimit = 3
+    public nonisolated static let pan123StagedCopyConcurrencyLimit = 2
+    public nonisolated static let pan123BatchChunkSize = Pan123Client.maxBatchFileIDCount
 
     nonisolated public static func metadataConcurrencyLimit(for provider: CloudProviderKind) -> Int {
         switch provider {

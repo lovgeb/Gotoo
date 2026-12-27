@@ -1,6 +1,7 @@
 import Dispatch
 import Foundation
 import Testing
+import os
 @testable import GotooCore
 
 private actor TestBoundedScanCache: BoundedScanCaching {
@@ -144,13 +145,13 @@ struct BoundedScanCacheTests {
     func fifoSlotOrdering() async {
         let cache = TestBoundedScanCache(maxConcurrentScans: 1, maxCachedEntries: 16)
         let recorder = LockedRecorder()
-        let holderStarted = DispatchSemaphore(value: 0)
+        let holderStarted = OSAllocatedUnfairLock(initialState: false)
         let releaseHolder = DispatchSemaphore(value: 0)
 
         let holderTask = Task {
             await cache.scan(key: "holder", expectedGeneration: 1) { _ in
                 recorder.recordStart("holder")
-                holderStarted.signal()
+                holderStarted.withLock { $0 = true }
                 releaseHolder.wait()
                 recorder.recordEnd()
                 return "holder"
@@ -158,7 +159,7 @@ struct BoundedScanCacheTests {
         }
 
         // Wait until holder occupies the single slot.
-        while holderStarted.wait(timeout: .now()) == .timedOut {
+        while !holderStarted.withLock({ $0 }) {
             try? await Task.sleep(for: .milliseconds(5))
         }
 
@@ -200,20 +201,20 @@ struct BoundedScanCacheTests {
     func waiterCancellationDuringQueueWait() async {
         let cache = TestBoundedScanCache(maxConcurrentScans: 1, maxCachedEntries: 16)
         let recorder = LockedRecorder()
-        let holderStarted = DispatchSemaphore(value: 0)
+        let holderStarted = OSAllocatedUnfairLock(initialState: false)
         let releaseHolder = DispatchSemaphore(value: 0)
 
         let holderTask = Task {
             await cache.scan(key: "holder", expectedGeneration: 1) { _ in
                 recorder.recordStart("holder")
-                holderStarted.signal()
+                holderStarted.withLock { $0 = true }
                 releaseHolder.wait()
                 recorder.recordEnd()
                 return "holder"
             }
         }
 
-        while holderStarted.wait(timeout: .now()) == .timedOut {
+        while !holderStarted.withLock({ $0 }) {
             try? await Task.sleep(for: .milliseconds(5))
         }
 
@@ -259,20 +260,20 @@ struct BoundedScanCacheTests {
     func doubleCheckedCacheHitAfterSlotAcquisition() async {
         let cache = TestBoundedScanCache(maxConcurrentScans: 1, maxCachedEntries: 16)
         let recorder = LockedRecorder()
-        let holderStarted = DispatchSemaphore(value: 0)
+        let holderStarted = OSAllocatedUnfairLock(initialState: false)
         let releaseHolder = DispatchSemaphore(value: 0)
 
         let firstTask = Task {
             await cache.scan(key: "shared-key", expectedGeneration: 1) { _ in
                 recorder.recordStart("first")
-                holderStarted.signal()
+                holderStarted.withLock { $0 = true }
                 releaseHolder.wait()
                 recorder.recordEnd()
                 return "computed-once"
             }
         }
 
-        while holderStarted.wait(timeout: .now()) == .timedOut {
+        while !holderStarted.withLock({ $0 }) {
             try? await Task.sleep(for: .milliseconds(5))
         }
 
@@ -299,12 +300,12 @@ struct BoundedScanCacheTests {
     @Test("Cancelling an active detached scan signals ScanCancellationFlag and does not cache")
     func inFlightScanCancellation() async {
         let cache = TestBoundedScanCache(maxConcurrentScans: 1, maxCachedEntries: 16)
-        let started = DispatchSemaphore(value: 0)
+        let started = OSAllocatedUnfairLock(initialState: false)
         let observedCancel = ScanCancellationFlag()
 
         let scanTask = Task {
             await cache.scan(key: "slow", expectedGeneration: 1) { isCancelled in
-                started.signal()
+                started.withLock { $0 = true }
                 while !isCancelled() {
                     Thread.sleep(forTimeInterval: 0.005)
                 }
@@ -313,7 +314,7 @@ struct BoundedScanCacheTests {
             }
         }
 
-        while started.wait(timeout: .now()) == .timedOut {
+        while !started.withLock({ $0 }) {
             try? await Task.sleep(for: .milliseconds(5))
         }
 
