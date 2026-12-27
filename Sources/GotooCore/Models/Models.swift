@@ -2385,7 +2385,8 @@ public struct FolderNote: Codable, Hashable, Sendable {
         if !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
             return text
         }
-        return nonEmptyChecklist
+        return
+            nonEmptyChecklist
             .map { ($0.isDone ? "[x] " : "[ ] ") + $0.trimmedText }
             .joined(separator: "\n")
     }
