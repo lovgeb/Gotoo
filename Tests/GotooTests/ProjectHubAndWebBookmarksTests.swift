@@ -692,4 +692,328 @@ struct ProjectHubAndWebBookmarksTests {
             : DesignTokens.strokeHairline
         #expect(view.cardBorderWidthForTesting == expectedBorder)
     }
+
+    // MARK: - 8. Backward-Compatible ProjectHub & ProjectHubItem Codable Fields
+
+    @Test("Legacy ProjectHub and ProjectHubItem JSON decode cleanly and new fields round-trip")
+    func projectHubAndItemNewFieldsBackwardCompatibility() throws {
+        let legacyJSON = """
+            {
+              "id": "22222222-3333-4444-5555-666666666666",
+              "name": "Legacy Hub",
+              "iconName": "folder.fill",
+              "items": [
+                {
+                  "id": "33333333-4444-5555-6666-777777777777",
+                  "kind": "folder",
+                  "title": "Docs",
+                  "target": "/tmp/Docs",
+                  "isDirectory": true,
+                  "isStarred": false,
+                  "tags": []
+                }
+              ],
+              "createdAt": 1000,
+              "updatedAt": 1000
+            }
+            """
+        let decodedLegacy = try JSONDecoder().decode(ProjectHub.self, from: Data(legacyJSON.utf8))
+        #expect(decodedLegacy.isArchived == false)
+        #expect(decodedLegacy.archivedAt == nil)
+        #expect(decodedLegacy.items.count == 1)
+        #expect(decodedLegacy.items[0].volumeUUID == nil)
+        #expect(decodedLegacy.items[0].volumeName == nil)
+        #expect(decodedLegacy.items[0].pinnedSlot == nil)
+        #expect(decodedLegacy.items[0].bookmarkData == nil)
+
+        let bookmark = Data([0x01, 0x02, 0x03, 0x04])
+        let archivedDate = Date(timeIntervalSince1970: 1_700_000_000)
+        let richItem = ProjectHubItem(
+            kind: .document,
+            title: "Spec.pdf",
+            target: "/Volumes/StudioSSD/Spec.pdf",
+            isDirectory: false,
+            volumeUUID: "VOL-UUID-1234",
+            volumeName: "StudioSSD",
+            pinnedSlot: 2,
+            bookmarkData: bookmark
+        )
+        let richHub = ProjectHub(
+            name: "Shipped Hub",
+            items: [richItem],
+            isArchived: true,
+            archivedAt: archivedDate
+        )
+        let encoded = try JSONEncoder().encode(richHub)
+        let decoded = try JSONDecoder().decode(ProjectHub.self, from: encoded)
+        #expect(decoded.isArchived == true)
+        #expect(decoded.archivedAt == archivedDate)
+        #expect(decoded.items[0].volumeUUID == "VOL-UUID-1234")
+        #expect(decoded.items[0].volumeName == "StudioSSD")
+        #expect(decoded.items[0].pinnedSlot == 2)
+        #expect(decoded.items[0].bookmarkData == bookmark)
+    }
+
+    // MARK: - 9. Three-State Availability Classification
+
+    @Test("ProjectHubItem distinguishes available, disconnected external drive, and moved file on mounted volume")
+    func threeStateAvailabilityClassification() {
+        let mountedInternal = ProjectHubMountedVolumeSnapshot(uuid: "INTERNAL-UUID", name: "Macintosh HD", path: "/")
+        let mountedExternal = ProjectHubMountedVolumeSnapshot(uuid: "EXTERNAL-UUID", name: "BackupSSD", path: "/Volumes/BackupSSD")
+
+        let externalItem = ProjectHubItem(
+            kind: .document,
+            title: "Budget.pdf",
+            target: "/Volumes/BackupSSD/Budget.pdf",
+            isDirectory: false,
+            volumeUUID: "EXTERNAL-UUID",
+            volumeName: "BackupSSD"
+        )
+
+        // 1. Present on disk -> .available
+        let availableState = externalItem.resolveAvailability(
+            mountedVolumes: [mountedInternal, mountedExternal],
+            fileExists: { $0 == "/Volumes/BackupSSD/Budget.pdf" }
+        )
+        #expect(availableState == .available)
+
+        // 2. Volume UUID not mounted -> .driveDisconnected(volumeName: "BackupSSD")
+        let disconnectedState = externalItem.resolveAvailability(
+            mountedVolumes: [mountedInternal],
+            fileExists: { _ in false }
+        )
+        #expect(disconnectedState == .driveDisconnected(volumeName: "BackupSSD"))
+
+        // 3. Volume UUID IS mounted, but file missing -> .missingMoved
+        let movedState = externalItem.resolveAvailability(
+            mountedVolumes: [mountedInternal, mountedExternal],
+            fileExists: { _ in false }
+        )
+        #expect(movedState == .missingMoved)
+
+        // 4. Web links always remain .available
+        let webItem = ProjectHubItem(kind: .webLink, title: "Docs", target: "https://swift.org", isDirectory: false)
+        #expect(webItem.resolveAvailability(mountedVolumes: [], fileExists: { _ in false }) == .available)
+    }
+
+    // MARK: - 10. Bounded ProjectHubActivityScanner
+
+    @Test("ProjectHubActivityScanner enumerates local folders newest-first with depth, skip-dir, and file-cap bounds")
+    func activityScannerBoundedEnumeration() async throws {
+        let root = try makeTempDir()
+        defer { try? FileManager.default.removeItem(at: root) }
+
+        let olderFile = root.appendingPathComponent("older.txt")
+        let newerFile = root.appendingPathComponent("nested/newer.md")
+        let tooDeepFile = root.appendingPathComponent("a/b/c/d/e/too-deep.txt")
+        let gitIgnoredFile = root.appendingPathComponent(".git/config")
+        let nodeModulesFile = root.appendingPathComponent("node_modules/pkg/index.js")
+        let buildDirFile = root.appendingPathComponent(".build/debug/artifact.txt")
+
+        let fm = FileManager.default
+        try fm.createDirectory(at: newerFile.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try fm.createDirectory(at: tooDeepFile.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try fm.createDirectory(at: gitIgnoredFile.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try fm.createDirectory(at: nodeModulesFile.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try fm.createDirectory(at: buildDirFile.deletingLastPathComponent(), withIntermediateDirectories: true)
+
+        try "old".write(to: olderFile, atomically: true, encoding: .utf8)
+        try "new".write(to: newerFile, atomically: true, encoding: .utf8)
+        try "deep".write(to: tooDeepFile, atomically: true, encoding: .utf8)
+        try "git".write(to: gitIgnoredFile, atomically: true, encoding: .utf8)
+        try "nm".write(to: nodeModulesFile, atomically: true, encoding: .utf8)
+        try "build".write(to: buildDirFile, atomically: true, encoding: .utf8)
+
+        let olderDate = Date(timeIntervalSinceNow: -600)
+        let newerDate = Date(timeIntervalSinceNow: -10)
+        try fm.setAttributes([.modificationDate: olderDate], ofItemAtPath: olderFile.path)
+        try fm.setAttributes([.modificationDate: newerDate], ofItemAtPath: newerFile.path)
+
+        let scanner = ProjectHubActivityScanner()
+        let webURL = try #require(URL(string: "https://example.com/ignored"))
+        let scanned = await scanner.scan(folderURLs: [root, webURL], maxDepth: 4, maxFilesPerFolder: 1_500, maxResults: 20)
+
+        let names = scanned.map(\.fileName)
+        #expect(names == ["newer.md", "older.txt"])
+        #expect(!names.contains("too-deep.txt"))
+        #expect(!names.contains("config"))
+        #expect(!names.contains("index.js"))
+        #expect(!names.contains("artifact.txt"))
+
+        // Verify per-folder file cap
+        let capped = await scanner.scan(folderURLs: [root], maxDepth: 4, maxFilesPerFolder: 1, maxResults: 20)
+        #expect(capped.count == 1)
+    }
+
+    // MARK: - 11. AppState Relink, Pin Slots, and Archive/Restore Mutations
+
+    @MainActor
+    @Test("AppState supports relinkItem, 6-slot pinning, and non-destructive archive/restore sidebar filtering")
+    func appStateRelinkPinAndArchiveRestore() throws {
+        let dir = try makeTempDir()
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        let fileA = dir.appendingPathComponent("alpha.txt")
+        let fileB = dir.appendingPathComponent("beta.txt")
+        let relocatedFile = dir.appendingPathComponent("alpha-renamed.txt")
+        try "a".write(to: fileA, atomically: true, encoding: .utf8)
+        try "b".write(to: fileB, atomically: true, encoding: .utf8)
+        try "a2".write(to: relocatedFile, atomically: true, encoding: .utf8)
+
+        let state = AppState.shared
+        let originalHubs = state.settings.projectHubs
+        defer {
+            state.updateSettings { $0.projectHubs = originalHubs }
+            state.rebuildSidebarNodes()
+        }
+
+        state.updateSettings { $0.projectHubs = [] }
+        state.rebuildSidebarNodes()
+
+        let hub = state.createProjectHub(name: "Release Hub")
+        let pinnedItems = state.pinURLs([fileA, fileB], toHub: hub.id)
+        #expect(pinnedItems.count == 2)
+        let itemA = pinnedItems[0]
+        let itemB = pinnedItems[1]
+
+        // Pin to top slots and swap
+        state.setPinnedSlot(1, forItemID: itemA.id, inHub: hub.id)
+        state.setPinnedSlot(2, forItemID: itemB.id, inHub: hub.id)
+        var updated = try #require(state.projectHub(id: hub.id))
+        #expect(updated.pinnedItem(forSlot: 1)?.id == itemA.id)
+        #expect(updated.pinnedItem(forSlot: 2)?.id == itemB.id)
+
+        state.setPinnedSlot(1, forItemID: itemB.id, inHub: hub.id)
+        updated = try #require(state.projectHub(id: hub.id))
+        #expect(updated.pinnedItem(forSlot: 1)?.id == itemB.id)
+        #expect(updated.pinnedItem(forSlot: 2)?.id == itemA.id)
+
+        // Relink itemA to relocatedFile
+        state.relinkItem(itemID: itemA.id, inHub: hub.id, to: relocatedFile)
+        updated = try #require(state.projectHub(id: hub.id))
+        let relinkedA = try #require(updated.items.first(where: { $0.id == itemA.id }))
+        #expect(relinkedA.target == relocatedFile.standardizedFileURL.path)
+        #expect(relinkedA.title == "alpha-renamed.txt")
+
+        // Archive hub -> moves from sec-hub to sec-hub-archived without deleting disk files
+        state.archiveProjectHub(id: hub.id)
+        let archivedHub = try #require(state.projectHub(id: hub.id))
+        #expect(archivedHub.isArchived == true)
+        #expect(archivedHub.archivedAt != nil)
+        #expect(FileManager.default.fileExists(atPath: relocatedFile.path) == true)
+        #expect(state.sidebarNodes.contains(where: { $0.id == "sec-hub" }) == false)
+        let archivedSection = try #require(state.sidebarNodes.first(where: { $0.id == "sec-hub-archived" }))
+        #expect(archivedSection.children.contains(where: { $0.projectHubID == hub.id }) == true)
+
+        // Restore hub -> returns to sec-hub with items & pinned slots intact
+        state.restoreProjectHub(id: hub.id)
+        let restoredHub = try #require(state.projectHub(id: hub.id))
+        #expect(restoredHub.isArchived == false)
+        #expect(restoredHub.archivedAt == nil)
+        #expect(restoredHub.pinnedItem(forSlot: 1)?.id == itemB.id)
+        #expect(restoredHub.pinnedItem(forSlot: 2)?.id == itemA.id)
+        #expect(state.sidebarNodes.contains(where: { $0.id == "sec-hub" }) == true)
+        #expect(state.sidebarNodes.contains(where: { $0.id == "sec-hub-archived" }) == false)
+    }
+
+    // MARK: - 12. ProjectHubView Pinned Strip, Contextual Shortcuts, Repair States, and Activity Rail
+
+    @MainActor
+    @Test("ProjectHubView renders repair states, pinned strip shortcuts with fallback, and responsive Changed Lately rail")
+    func projectHubViewRepairPinsAndActivityRail() throws {
+        _ = NSApplication.shared
+
+        let unpluggedItem = ProjectHubItem(
+            kind: .document,
+            title: "Archive.pdf",
+            target: "/Volumes/StudioSSD/Archive.pdf",
+            isDirectory: false,
+            volumeUUID: "UNPLUGGED-VOL-UUID",
+            volumeName: "StudioSSD"
+        )
+        let movedItem = ProjectHubItem(
+            kind: .document,
+            title: "Spec.md",
+            target: "/tmp/gotoo-nonexistent-\(UUID().uuidString)/Spec.md",
+            isDirectory: false,
+            volumeUUID: "MOUNTED-VOL-UUID",
+            volumeName: "Macintosh HD",
+            pinnedSlot: 1
+        )
+        let hub = ProjectHub(name: "Daily Work", items: [unpluggedItem, movedItem])
+
+        let view = ProjectHubView(frame: NSRect(x: 0, y: 0, width: 820, height: 540))
+        view.mountedVolumeSnapshotsOverrideForTesting = [
+            ProjectHubMountedVolumeSnapshot(uuid: "MOUNTED-VOL-UUID", name: "Macintosh HD", path: "/")
+        ]
+        var openedIDs: [UUID] = []
+        var locatedIDs: [UUID] = []
+        view.onOpenItem = { openedIDs.append($0.id) }
+        view.onLocateItem = { itemID, _ in locatedIDs.append(itemID) }
+
+        view.update(hub: hub)
+        view.layoutSubtreeIfNeeded()
+
+        // Docked rail at >= 720pt
+        #expect(view.isActivityRailDockedForTesting == true)
+        #expect(view.isActivityToggleButtonVisibleForTesting == false)
+
+        // Collapses to toggle button below 720pt
+        view.frame = NSRect(x: 0, y: 0, width: 640, height: 540)
+        view.layoutSubtreeIfNeeded()
+        #expect(view.isActivityRailDockedForTesting == false)
+        #expect(view.isActivityToggleButtonVisibleForTesting == true)
+
+        // Verify repair states on cards
+        let unpluggedCard = try #require(view.itemCardViewsForTesting.first(where: { $0.item.id == unpluggedItem.id }))
+        #expect(unpluggedCard.availabilityForTesting == .driveDisconnected(volumeName: "StudioSSD"))
+        #expect(unpluggedCard.offlineBadgeLabelForTesting.stringValue.contains("StudioSSD"))
+        #expect(unpluggedCard.locateButtonForTesting.isHidden == true)
+
+        let movedCard = try #require(view.itemCardViewsForTesting.first(where: { $0.item.id == movedItem.id }))
+        #expect(movedCard.availabilityForTesting == .missingMoved)
+        #expect(movedCard.locateButtonForTesting.isHidden == false)
+        movedCard.locateButtonForTesting.performClick(nil)
+        #expect(locatedIDs == [movedItem.id])
+
+        // Verify Pinned strip and contextual Ctrl+Opt+1..6 dispatch + empty slot fallback
+        #expect(view.pinnedChipViewsForTesting.count == 1)
+        #expect(view.pinnedChipViewsForTesting[0].shortcutBadgeLabelForTesting.stringValue == "⌃⌥1")
+
+        let slot1Event = try #require(
+            NSEvent.keyEvent(
+                with: .keyDown,
+                location: .zero,
+                modifierFlags: [.control, .option],
+                timestamp: 0,
+                windowNumber: 0,
+                context: nil,
+                characters: "1",
+                charactersIgnoringModifiers: "1",
+                isARepeat: false,
+                keyCode: 18
+            )
+        )
+        #expect(view.performKeyEquivalent(with: slot1Event) == true)
+        #expect(openedIDs == [movedItem.id])
+
+        let slot6Event = try #require(
+            NSEvent.keyEvent(
+                with: .keyDown,
+                location: .zero,
+                modifierFlags: [.control, .option],
+                timestamp: 0,
+                windowNumber: 0,
+                context: nil,
+                characters: "6",
+                charactersIgnoringModifiers: "6",
+                isARepeat: false,
+                keyCode: 22
+            )
+        )
+        #expect(view.performKeyEquivalent(with: slot6Event) == false)
+
+        view.stopActivityMonitoring()
+        #expect(view.activeFolderWatcherCountForTesting == 0)
+    }
 }

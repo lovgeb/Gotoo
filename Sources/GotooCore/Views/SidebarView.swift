@@ -12,6 +12,8 @@ public final class SidebarView: NSView, NSTextFieldDelegate {
     public var onDeleteWorkspace: ((UUID) -> Void)?
     public var onCreateProjectHub: (() -> Void)?
     public var onRenameProjectHub: ((UUID) -> Void)?
+    public var onArchiveProjectHub: ((UUID) -> Void)?
+    public var onRestoreProjectHub: ((UUID) -> Void)?
     public var onDeleteProjectHub: ((UUID) -> Void)?
     public var onDropToProjectHub: ((UUID, [URL]) -> Void)?
     public var onRemoveBookmark: ((UUID) -> Void)?
@@ -161,7 +163,7 @@ public final class SidebarView: NSView, NSTextFieldDelegate {
     private var lastPlaceholderText: String?
     private var lastPlaceholderFont: NSFont?
     private var lastPlaceholderColor: NSColor?
-    private var collapsedSectionIDs: Set<String> = ["sec-tag"]
+    private var collapsedSectionIDs: Set<String> = ["sec-tag", "sec-hub-archived"]
     private var hoverExpandedSectionID: String?
     private var pendingHoverExpandSectionID: String?
     private var hoverExpandTask: Task<Void, Never>?
@@ -2153,6 +2155,7 @@ extension SidebarView: NSMenuDelegate {
             }
         case .projectHub:
             if let hubID = node.projectHubID {
+                let isArchived = windowState.projectHub(id: hubID)?.isArchived ?? false
                 let rename = NSMenuItem(
                     title: GotooL10n.text("contextMenu.renameEllipsis", defaultValue: "Rename…"),
                     action: #selector(ctxRenameProjectHub(_:)),
@@ -2161,6 +2164,28 @@ extension SidebarView: NSMenuDelegate {
                 rename.target = self
                 rename.representedObject = hubID
                 menu.addItem(rename)
+
+                if isArchived {
+                    let restore = NSMenuItem(
+                        title: GotooL10n.text("sidebar.menu.restoreProjectHub", defaultValue: "Restore Project Hub"),
+                        action: #selector(ctxRestoreProjectHub(_:)),
+                        keyEquivalent: ""
+                    )
+                    restore.target = self
+                    restore.representedObject = hubID
+                    menu.addItem(restore)
+                } else {
+                    let archive = NSMenuItem(
+                        title: GotooL10n.text("sidebar.menu.archiveProjectHub", defaultValue: "Archive Project Hub"),
+                        action: #selector(ctxArchiveProjectHub(_:)),
+                        keyEquivalent: ""
+                    )
+                    archive.target = self
+                    archive.representedObject = hubID
+                    menu.addItem(archive)
+                }
+
+                menu.addItem(.separator())
 
                 let del = NSMenuItem(
                     title: GotooL10n.text("sidebar.menu.deleteProjectHub", defaultValue: "Delete Project Hub"),
@@ -2948,6 +2973,8 @@ extension SidebarView: NSMenuDelegate {
     @objc private func ctxSaveWorkspace() { onSaveWorkspace?() }
     @objc private func ctxCreateProjectHub() { onCreateProjectHub?() }
     @objc private func ctxRenameProjectHub(_ s: NSMenuItem) { if let id = s.representedObject as? UUID { onRenameProjectHub?(id) } }
+    @objc private func ctxArchiveProjectHub(_ s: NSMenuItem) { if let id = s.representedObject as? UUID { onArchiveProjectHub?(id) } }
+    @objc private func ctxRestoreProjectHub(_ s: NSMenuItem) { if let id = s.representedObject as? UUID { onRestoreProjectHub?(id) } }
     @objc private func ctxDeleteProjectHub(_ s: NSMenuItem) { if let id = s.representedObject as? UUID { onDeleteProjectHub?(id) } }
     @objc private func ctxToggleBookmarkStar(_ s: NSMenuItem) { if let id = s.representedObject as? UUID { onToggleBookmarkStar?(id) } }
     @objc private func ctxRemoveBookmark(_ s: NSMenuItem) { if let id = s.representedObject as? UUID { onRemoveBookmark?(id) } }
@@ -3449,6 +3476,7 @@ public final class SidebarCellView: NSTableCellView {
         case "sec-tag": return "tag.fill"
         case "sec-fav": return "star.fill"
         case "sec-hub": return "square.grid.2x2.fill"
+        case "sec-hub-archived": return "archivebox.fill"
         case "sec-ws": return "square.stack.3d.up.fill"
         case "sec-cloud": return "icloud.fill"
         case "sec-vol": return "internaldrive.fill"

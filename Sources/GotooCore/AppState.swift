@@ -112,6 +112,7 @@ public final class AppState {
 
     public static weak var focusedWindowState: AppState?
     public static var activeWindowState: AppState { focusedWindowState ?? shared }
+    public static let projectHubAvailabilityDidChangeNotification = Notification.Name("GotooProjectHubAvailabilityDidChange")
 
     public enum ChangeTopic: Hashable {
         case theme
@@ -1053,6 +1054,7 @@ public final class AppState {
                 self.isRefreshingVolumes = false
                 self.rebuildSidebarNodes()
                 self.emit(.tabs)
+                NotificationCenter.default.post(name: Self.projectHubAvailabilityDidChangeNotification, object: nil)
             }
         }
     }
@@ -3521,6 +3523,163 @@ public final class AppState {
         }
     }
 
+    public func relinkItem(itemID: UUID, inHub hubID: UUID, to url: URL) {
+        if let sharedParent {
+            sharedParent.relinkItem(itemID: itemID, inHub: hubID, to: url)
+            return
+        }
+        guard url.isFileURL else { return }
+        let std = url.standardizedFileURL
+        let newPath = std.path
+        var isDirObj: ObjCBool = false
+        let exists = FileManager.default.fileExists(atPath: newPath, isDirectory: &isDirObj)
+        let isDir = exists ? isDirObj.boolValue : std.hasDirectoryPath
+        let ext = std.pathExtension.lowercased()
+        let newKind: ProjectHubItemKind
+        if isDir {
+            newKind = .folder
+        } else if ProjectHubItem.imageExtensions.contains(ext) {
+            newKind = .image
+        } else if ProjectHubItem.documentExtensions.contains(ext) {
+            newKind = .document
+        } else {
+            newKind = .file
+        }
+        let volumeMeta = ProjectHubItem.extractVolumeMetadata(for: std)
+        var relinkedTitle: String?
+
+        updateSettings { s in
+            guard let hubIdx = s.projectHubs.firstIndex(where: { $0.id == hubID }),
+                let itemIdx = s.projectHubs[hubIdx].items.firstIndex(where: { $0.id == itemID })
+            else { return }
+            let oldLastName = (s.projectHubs[hubIdx].items[itemIdx].target as NSString).lastPathComponent
+            let newLastName = std.lastPathComponent.isEmpty ? newPath : std.lastPathComponent
+            if s.projectHubs[hubIdx].items[itemIdx].title.isEmpty
+                || s.projectHubs[hubIdx].items[itemIdx].title == oldLastName
+            {
+                s.projectHubs[hubIdx].items[itemIdx].title = newLastName
+            }
+            s.projectHubs[hubIdx].items[itemIdx].kind = newKind
+            s.projectHubs[hubIdx].items[itemIdx].target = newPath
+            s.projectHubs[hubIdx].items[itemIdx].isDirectory = isDir
+            s.projectHubs[hubIdx].items[itemIdx].volumeUUID = volumeMeta.volumeUUID
+            s.projectHubs[hubIdx].items[itemIdx].volumeName = volumeMeta.volumeName
+            s.projectHubs[hubIdx].items[itemIdx].bookmarkData = volumeMeta.bookmarkData
+            s.projectHubs[hubIdx].updatedAt = Date()
+            relinkedTitle = s.projectHubs[hubIdx].items[itemIdx].displayTitle
+        }
+        rebuildSidebarNodes()
+        if let relinkedTitle {
+            setStatus(
+                String(
+                    format: GotooL10n.text("hub.status.relinkedFormat", defaultValue: "Relinked: %@"),
+                    relinkedTitle
+                ),
+                severity: .success
+            )
+        }
+    }
+
+    public func setPinnedSlot(_ slot: Int?, forItemID itemID: UUID, inHub hubID: UUID) {
+        if let sharedParent {
+            sharedParent.setPinnedSlot(slot, forItemID: itemID, inHub: hubID)
+            return
+        }
+        if let slot, !(1...ProjectHubItem.maxPinnedSlots).contains(slot) {
+            return
+        }
+        updateSettings { s in
+            guard let hubIdx = s.projectHubs.firstIndex(where: { $0.id == hubID }),
+                let itemIdx = s.projectHubs[hubIdx].items.firstIndex(where: { $0.id == itemID })
+            else { return }
+            let previousSlot = s.projectHubs[hubIdx].items[itemIdx].pinnedSlot
+            if let targetSlot = slot {
+                if let occupantIdx = s.projectHubs[hubIdx].items.firstIndex(where: {
+                    $0.id != itemID && $0.pinnedSlot == targetSlot
+                }) {
+                    s.projectHubs[hubIdx].items[occupantIdx].pinnedSlot = previousSlot
+                }
+                s.projectHubs[hubIdx].items[itemIdx].pinnedSlot = targetSlot
+            } else {
+                s.projectHubs[hubIdx].items[itemIdx].pinnedSlot = nil
+            }
+            s.projectHubs[hubIdx].updatedAt = Date()
+        }
+    }
+
+    @discardableResult
+    public func pinItemToNextAvailableSlot(itemID: UUID, inHub hubID: UUID) -> Int? {
+        if let sharedParent {
+            return sharedParent.pinItemToNextAvailableSlot(itemID: itemID, inHub: hubID)
+        }
+        guard let hub = projectHub(id: hubID),
+            let item = hub.items.first(where: { $0.id == itemID })
+        else { return nil }
+        if let existing = ProjectHubItem.sanitizedPinnedSlot(item.pinnedSlot) {
+            return existing
+        }
+        let usedSlots = Set(hub.items.compactMap { ProjectHubItem.sanitizedPinnedSlot($0.pinnedSlot) })
+        guard let nextSlot = (1...ProjectHubItem.maxPinnedSlots).first(where: { !usedSlots.contains($0) }) else {
+            setStatus(
+                GotooL10n.text("hub.status.pinSlotsFull", defaultValue: "All 6 pinned slots are in use. Unpin an item first."),
+                severity: .info
+            )
+            return nil
+        }
+        setPinnedSlot(nextSlot, forItemID: itemID, inHub: hubID)
+        return nextSlot
+    }
+
+    public func archiveProjectHub(id: UUID) {
+        if let sharedParent {
+            sharedParent.archiveProjectHub(id: id)
+            return
+        }
+        var archivedName: String?
+        updateSettings { s in
+            guard let idx = s.projectHubs.firstIndex(where: { $0.id == id }) else { return }
+            s.projectHubs[idx].isArchived = true
+            s.projectHubs[idx].archivedAt = Date()
+            s.projectHubs[idx].updatedAt = Date()
+            archivedName = s.projectHubs[idx].name
+        }
+        rebuildSidebarNodes()
+        if let archivedName {
+            setStatus(
+                String(
+                    format: GotooL10n.text("hub.status.archivedFormat", defaultValue: "Archived project hub: %@"),
+                    archivedName
+                ),
+                severity: .success
+            )
+        }
+    }
+
+    public func restoreProjectHub(id: UUID) {
+        if let sharedParent {
+            sharedParent.restoreProjectHub(id: id)
+            return
+        }
+        var restoredName: String?
+        updateSettings { s in
+            guard let idx = s.projectHubs.firstIndex(where: { $0.id == id }) else { return }
+            s.projectHubs[idx].isArchived = false
+            s.projectHubs[idx].archivedAt = nil
+            s.projectHubs[idx].updatedAt = Date()
+            restoredName = s.projectHubs[idx].name
+        }
+        rebuildSidebarNodes()
+        if let restoredName {
+            setStatus(
+                String(
+                    format: GotooL10n.text("hub.status.restoredFormat", defaultValue: "Restored project hub: %@"),
+                    restoredName
+                ),
+                severity: .success
+            )
+        }
+    }
+
     public func linkHub(_ hubID: UUID?, toWorkspace workspaceID: UUID) {
         if let sharedParent {
             sharedParent.linkHub(hubID, toWorkspace: workspaceID)
@@ -4963,8 +5122,8 @@ public final class AppState {
                 || ($0.path.map { matches(URL(fileURLWithPath: $0).lastPathComponent) } ?? false)
         }
 
-        // 1.5 项目集线器（可选分节，无项目时不显示）
-        let hubChildren = settings.projectHubs.compactMap { hub -> SidebarNode? in
+        // 1.5 项目集线器（可选分节，无项目时不显示；已归档项目独立归入可折叠分组）
+        let makeHubNode: (ProjectHub) -> SidebarNode? = { hub in
             let itemMatch = hub.items.contains { matches($0.displayTitle) || matches($0.displaySubtitle) }
             guard matches(hub.name) || itemMatch else { return nil }
             return SidebarNode(
@@ -4977,6 +5136,8 @@ public final class AppState {
                 projectHubID: hub.id
             )
         }
+        let hubChildren = settings.projectHubs.filter { !$0.isArchived }.compactMap(makeHubNode)
+        let archivedHubChildren = settings.projectHubs.filter(\.isArchived).compactMap(makeHubNode)
 
         // 2. 工作区
         let wsChildren = settings.workspaces.compactMap { ws -> SidebarNode? in
@@ -5386,6 +5547,16 @@ public final class AppState {
                     kind: .section,
                     title: GotooL10n.text("sidebar.section.projects", defaultValue: "Projects"),
                     children: hubChildren
+                )
+            )
+        }
+        if !archivedHubChildren.isEmpty {
+            sections.append(
+                SidebarNode(
+                    id: "sec-hub-archived",
+                    kind: .section,
+                    title: GotooL10n.text("sidebar.section.archivedHubs", defaultValue: "Archived Hubs"),
+                    children: archivedHubChildren
                 )
             )
         }

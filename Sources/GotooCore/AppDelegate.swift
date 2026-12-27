@@ -1755,6 +1755,11 @@ public final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate,
         case #selector(nextWorkspace), #selector(previousWorkspace):
             return !currentState.settings.workspaces.isEmpty
         case #selector(switchWorkspaceBySlot(_:)):
+            if (0..<ProjectHubItem.maxPinnedSlots).contains(menuItem.tag),
+                activeController?.canOpenActiveHubPinnedSlot(menuItem.tag + 1) == true
+            {
+                return true
+            }
             return currentState.settings.workspaces.indices.contains(menuItem.tag)
         case #selector(closeTerminalSession):
             return activeController?.canCloseEmbeddedTerminalTab == true
@@ -1854,6 +1859,11 @@ public final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate,
     @objc private func nextWorkspace() { activeController?.switchToNextWorkspace() }
     @objc private func previousWorkspace() { activeController?.switchToPreviousWorkspace() }
     @objc private func switchWorkspaceBySlot(_ sender: NSMenuItem) {
+        if (0..<ProjectHubItem.maxPinnedSlots).contains(sender.tag),
+            activeController?.openActiveHubPinnedSlot(sender.tag + 1) == true
+        {
+            return
+        }
         activeController?.switchToWorkspace(atIndex: sender.tag)
     }
     @objc private func newFolder() { activeController?.newFolder() }

@@ -46,6 +46,10 @@ public final class FileBrowserView: NSView, NSTextFieldDelegate {
     public var onDropURLsToHub: ((UUID, [URL]) -> Void)?
     public var onRemoveHubItem: ((UUID, UUID) -> Void)?
     public var onToggleHubItemStar: ((UUID, UUID) -> Void)?
+    public var onLocateHubItem: ((UUID, UUID) -> Void)?
+    public var onSetHubItemPinnedSlot: ((UUID, UUID, Int?) -> Void)?
+    public var onPinHubItemToNextSlot: ((UUID, UUID) -> Void)?
+    public var onRevealHubActivityItem: ((ProjectHubActivityItem) -> Void)?
     public var onPasteLinkToHub: ((UUID) -> Void)?
     public var onHomeNavigateURL: ((URL) -> Void)?
     public var onHomeQuickLookEntry: ((FileEntry) -> Void)?
@@ -366,6 +370,10 @@ public final class FileBrowserView: NSView, NSTextFieldDelegate {
         projectHubView.onDropURLs = { [weak self] hubID, urls in self?.onDropURLsToHub?(hubID, urls) }
         projectHubView.onRemoveItem = { [weak self] itemID, hubID in self?.onRemoveHubItem?(hubID, itemID) }
         projectHubView.onToggleStar = { [weak self] itemID, hubID in self?.onToggleHubItemStar?(hubID, itemID) }
+        projectHubView.onLocateItem = { [weak self] itemID, hubID in self?.onLocateHubItem?(hubID, itemID) }
+        projectHubView.onSetPinnedSlot = { [weak self] itemID, hubID, slot in self?.onSetHubItemPinnedSlot?(hubID, itemID, slot) }
+        projectHubView.onPinItemToNextSlot = { [weak self] itemID, hubID in self?.onPinHubItemToNextSlot?(hubID, itemID) }
+        projectHubView.onRevealActivityItem = { [weak self] item in self?.onRevealHubActivityItem?(item) }
         projectHubView.onPasteLinkRequested = { [weak self] hubID in self?.onPasteLinkToHub?(hubID) }
         projectHubView.onFocused = { [weak self] in self?.onFocused?() }
         projectHubView.onKeyViewLoopNeedsRebuild = { [weak self] in
@@ -513,7 +521,11 @@ public final class FileBrowserView: NSView, NSTextFieldDelegate {
         let isCovered = hasLocalError || loadStateOverlay.isFullPaneOverlay
         let showingHome = isShowingHomeStartView
         let showingSpecial = isHub || showingHome
-        projectHubView.isHidden = isCovered || !isHub
+        let hideHub = isCovered || !isHub
+        projectHubView.isHidden = hideHub
+        if hideHub {
+            projectHubView.stopActivityMonitoring()
+        }
         homeStartView.isHidden = isCovered || isHub || !showingHome
         listView.isHidden = isCovered || showingSpecial || (mode != .list)
         iconsView.isHidden = isCovered || showingSpecial || (mode != .icons)

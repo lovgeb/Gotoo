@@ -5219,4 +5219,97 @@ struct ComprehensiveOptimizationTests {
         )
         #expect(footer.isCopyEnabledForTesting == false && footer.isMoveEnabledForTesting == false)
     }
+
+    @MainActor
+    @Test("ProjectHubView pinned chips and Changed Lately rows preserve Retina 2x optical centering")
+    func projectHubPinnedChipAndActivityRowRetina2xOpticalAlignment() throws {
+        let state = AppState.shared
+        let orig = state.settings
+        defer { state.replaceSettings(orig) }
+
+        let customUI =
+            SystemFontCatalog.isFamilyInstalled("PingFang SC") ? "PingFang SC" : "Helvetica Neue"
+        state.applyUIFontFamily(customUI)
+        state.applyTheme(preset: .classic, appearance: .light)
+
+        func verticalInkMidY2x(in rep: NSBitmapImageRep, frame: NSRect) throws -> Double {
+            let scale = Double(rep.pixelsHigh) / Double(rep.size.height)
+            let data = try #require(rep.bitmapData)
+            let bpr = rep.bytesPerRow
+            let spp = rep.samplesPerPixel
+
+            let bgX = min(rep.pixelsWide - 1, max(0, Int(round(2.0 * scale))))
+            let bgY = min(rep.pixelsHigh - 1, max(0, Int(round(2.0 * scale))))
+            let bgOff = bgY * bpr + bgX * spp
+            let bgR = Int(data[bgOff])
+            let bgG = Int(data[bgOff + 1])
+            let bgB = Int(data[bgOff + 2])
+
+            let xLo = max(0, Int(floor(frame.minX * scale)))
+            let xHi = min(rep.pixelsWide - 1, Int(ceil(frame.maxX * scale)))
+            let yLo = max(0, Int(floor(frame.minY * scale)))
+            let yHi = min(rep.pixelsHigh - 1, Int(ceil(frame.maxY * scale)))
+            var lo = Int.max
+            var hi = Int.min
+            for x in xLo...xHi {
+                for y in yLo...yHi {
+                    let off = y * bpr + x * spp
+                    let diff = abs(Int(data[off]) - bgR) + abs(Int(data[off + 1]) - bgG) + abs(Int(data[off + 2]) - bgB)
+                    if diff > 45 && data[off + 3] > 60 {
+                        lo = min(lo, y)
+                        hi = max(hi, y)
+                    }
+                }
+            }
+            #expect(lo <= hi)
+            let normLo = Double(lo) / (scale / 2.0)
+            let normHi = Double(hi) / (scale / 2.0)
+            return (normLo + normHi) / 2.0
+        }
+
+        // 1. Pinned chip: symbol, title, and shortcut badge share optical midline
+        let pinnedItem = ProjectHubItem(
+            kind: .document,
+            title: "Roadmap.md",
+            target: "/tmp/Roadmap.md",
+            isDirectory: false,
+            pinnedSlot: 1
+        )
+        let chip = ProjectHubPinnedChipView(item: pinnedItem, slot: 1)
+        chip.frame = NSRect(x: 0, y: 0, width: 170, height: 26)
+        let chipWin = NSWindow(contentRect: chip.bounds, styleMask: [.borderless], backing: .buffered, defer: false)
+        chipWin.appearance = state.resolvedTheme.appearance
+        chipWin.contentView = chip
+        chip.layoutSubtreeIfNeeded()
+
+        let chipRep = try #require(chip.bitmapImageRepForCachingDisplay(in: chip.bounds))
+        chipRep.size = chip.bounds.size
+        chip.cacheDisplay(in: chip.bounds, to: chipRep)
+
+        let chipIconMidY = try verticalInkMidY2x(in: chipRep, frame: chip.symbolViewForTesting.frame)
+        let chipTitleMidY = try verticalInkMidY2x(in: chipRep, frame: chip.titleLabelForTesting.frame)
+        let chipDelta = abs(chipIconMidY - chipTitleMidY)
+        #expect(chipDelta <= 1.0)
+
+        // 2. Changed Lately row: symbol and text stay within bounds with 0.5pt hairline border
+        let activityItem = ProjectHubActivityItem(
+            fileURL: URL(fileURLWithPath: "/tmp/Spec.md"),
+            parentFolderURL: URL(fileURLWithPath: "/tmp"),
+            fileName: "Spec.md",
+            sourceFolderName: "Docs",
+            modifiedAt: Date()
+        )
+        let row = ProjectHubActivityRowView(item: activityItem, relativeTimeText: "2m ago")
+        row.frame = NSRect(x: 0, y: 0, width: 220, height: 44)
+        let rowWin = NSWindow(contentRect: row.bounds, styleMask: [.borderless], backing: .buffered, defer: false)
+        rowWin.appearance = state.resolvedTheme.appearance
+        rowWin.contentView = row
+        row.layoutSubtreeIfNeeded()
+
+        let expectedBorder = state.resolvedTheme.isIncreasedContrast ? DesignTokens.strokeRegular : DesignTokens.strokeHairline
+        #expect(chip.layer?.borderWidth == expectedBorder)
+        #expect(row.layer?.borderWidth == expectedBorder)
+        #expect(row.nameLabelForTesting.frame.maxY <= row.metaLabelForTesting.frame.minY + 0.5)
+        #expect(row.metaLabelForTesting.frame.maxY <= row.bounds.height + 0.5)
+    }
 }
