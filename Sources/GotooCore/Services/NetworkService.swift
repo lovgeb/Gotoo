@@ -1091,6 +1091,21 @@ public enum NetworkService {
         return (env, askpassDir)
     }
 
+    internal struct SFTPBatchExecutionOutcome: Sendable {
+        let stdout: String
+        let stderr: String
+        let terminationStatus: Int32
+        let timedOut: Bool
+        let cancelled: Bool
+        let error: FileOpError?
+    }
+
+    internal struct SFTPBatchItemResults: Sendable {
+        let succeededIndices: Set<Int>
+        let failedErrors: [Int: FileOpError]
+        let cancelled: Bool
+    }
+
     internal static func runSFTPBatch(
         config: ServerConnectionConfig,
         commands: [String],
@@ -1101,14 +1116,71 @@ public enum NetworkService {
         executableURL: URL = URL(fileURLWithPath: "/usr/bin/sftp"),
         ignoreExitStatus: Bool = false,
         retryOnStaleSocket: Bool = true,
+        isCancelled: (@Sendable () -> Bool)? = nil,
         onStdoutLine: (@Sendable (String) -> Void)? = nil,
         onAskpassCreated: (@Sendable (URL) -> Void)? = nil,
         onProcessCreated: (@Sendable (Process) -> Void)? = nil
     ) -> Result<String, FileOpError> {
+        let outcome = runSFTPBatchDetailed(
+            config: config,
+            commands: commands,
+            password: password,
+            tailscaleRoute: tailscaleRoute,
+            bandwidthLimitKBps: bandwidthLimitKBps,
+            timeoutSeconds: timeoutSeconds,
+            executableURL: executableURL,
+            ignoreExitStatus: ignoreExitStatus,
+            retryOnStaleSocket: retryOnStaleSocket,
+            isCancelled: isCancelled,
+            onStdoutLine: onStdoutLine,
+            onAskpassCreated: onAskpassCreated,
+            onProcessCreated: onProcessCreated
+        )
+        if outcome.cancelled {
+            return .failure(
+                FileOpError(
+                    message: GotooL10n.text("fileOp.error.taskCancelled", defaultValue: "Task cancelled")
+                )
+            )
+        }
+        if let err = outcome.error {
+            return .failure(err)
+        }
+        return .success(outcome.stdout)
+    }
+
+    internal static func runSFTPBatchDetailed(
+        config: ServerConnectionConfig,
+        commands: [String],
+        password: String? = nil,
+        tailscaleRoute: TailscaleDialRoute? = nil,
+        bandwidthLimitKBps: Int? = nil,
+        timeoutSeconds: TimeInterval = 25,
+        executableURL: URL = URL(fileURLWithPath: "/usr/bin/sftp"),
+        ignoreExitStatus: Bool = false,
+        retryOnStaleSocket: Bool = true,
+        isCancelled: (@Sendable () -> Bool)? = nil,
+        onStdoutLine: (@Sendable (String) -> Void)? = nil,
+        onAskpassCreated: (@Sendable (URL) -> Void)? = nil,
+        onProcessCreated: (@Sendable (Process) -> Void)? = nil
+    ) -> SFTPBatchExecutionOutcome {
+        if isCancelled?() == true {
+            return SFTPBatchExecutionOutcome(
+                stdout: "",
+                stderr: "",
+                terminationStatus: -1,
+                timedOut: false,
+                cancelled: true,
+                error: FileOpError(
+                    message: GotooL10n.text("fileOp.error.taskCancelled", defaultValue: "Task cancelled")
+                )
+            )
+        }
         let targetSpec: String
         switch validateSSHHostAndUser(config: config) {
         case .success(let spec): targetSpec = spec
-        case .failure(let err): return .failure(err)
+        case .failure(let err):
+            return SFTPBatchExecutionOutcome(stdout: "", stderr: "", terminationStatus: -1, timedOut: false, cancelled: false, error: err)
         }
         let controlSocketPath = SSHControlMasterPool.shared.controlSocketPath(
             for: config,
@@ -1125,7 +1197,8 @@ public enum NetworkService {
             bandwidthLimitKBps: bandwidthLimitKBps
         ) {
         case .success(let built): args = built
-        case .failure(let err): return .failure(err)
+        case .failure(let err):
+            return SFTPBatchExecutionOutcome(stdout: "", stderr: "", terminationStatus: -1, timedOut: false, cancelled: false, error: err)
         }
 
         let (env, askpassDir) = makeAskpassEnvironment(password: password, onAskpassCreated: onAskpassCreated)
@@ -1164,11 +1237,31 @@ public enum NetworkService {
                         killGracePeriod: 0.5
                     ),
                     beforeRun: onProcessCreated,
-                    onStdoutChunk: stdoutChunkHandler
+                    onStdoutChunk: stdoutChunkHandler,
+                    shouldCancel: isCancelled
                 )
             )
+            if result.cancelled || isCancelled?() == true {
+                return SFTPBatchExecutionOutcome(
+                    stdout: String(data: result.stdout, encoding: .utf8) ?? "",
+                    stderr: String(data: result.stderr, encoding: .utf8) ?? "",
+                    terminationStatus: result.terminationStatus,
+                    timedOut: false,
+                    cancelled: true,
+                    error: FileOpError(
+                        message: GotooL10n.text("fileOp.error.taskCancelled", defaultValue: "Task cancelled")
+                    )
+                )
+            }
             if result.timedOut {
-                return .failure(FileOpError(message: "SFTP 操作超时，请检查网络连接或服务器响应"))
+                return SFTPBatchExecutionOutcome(
+                    stdout: String(data: result.stdout, encoding: .utf8) ?? "",
+                    stderr: String(data: result.stderr, encoding: .utf8) ?? "",
+                    terminationStatus: result.terminationStatus,
+                    timedOut: true,
+                    cancelled: false,
+                    error: FileOpError(message: "SFTP 操作超时，请检查网络连接或服务器响应")
+                )
             }
 
             if let lineBuffer, let onStdoutLine, let remainder = lineBuffer.flushRemaining() {
@@ -1180,7 +1273,7 @@ public enum NetworkService {
             if result.terminationStatus != 0 {
                 if let controlSocketPath, retryOnStaleSocket && SSHControlMasterPool.isStaleControlSocketError(errOut) {
                     SSHControlMasterPool.shared.evictStaleSocket(at: controlSocketPath)
-                    return runSFTPBatch(
+                    return runSFTPBatchDetailed(
                         config: config,
                         commands: commands,
                         password: password,
@@ -1190,25 +1283,53 @@ public enum NetworkService {
                         executableURL: executableURL,
                         ignoreExitStatus: ignoreExitStatus,
                         retryOnStaleSocket: false,
+                        isCancelled: isCancelled,
                         onStdoutLine: onStdoutLine,
                         onAskpassCreated: onAskpassCreated,
                         onProcessCreated: onProcessCreated
                     )
                 }
                 if ignoreExitStatus {
-                    return .success(output)
+                    return SFTPBatchExecutionOutcome(
+                        stdout: output,
+                        stderr: errOut,
+                        terminationStatus: result.terminationStatus,
+                        timedOut: false,
+                        cancelled: false,
+                        error: nil
+                    )
                 }
-                return .failure(
-                    FileOpError(
+                return SFTPBatchExecutionOutcome(
+                    stdout: output,
+                    stderr: errOut,
+                    terminationStatus: result.terminationStatus,
+                    timedOut: false,
+                    cancelled: false,
+                    error: FileOpError(
                         message: friendlySSHErrorMessage(
                             from: errOut,
                             fallback: "SFTP 操作失败（请确认密码、SSH 私钥或免密配置）"
                         )
-                    ))
+                    )
+                )
             }
-            return .success(output)
+            return SFTPBatchExecutionOutcome(
+                stdout: output,
+                stderr: errOut,
+                terminationStatus: result.terminationStatus,
+                timedOut: false,
+                cancelled: false,
+                error: nil
+            )
         } catch {
-            return .failure(FileOpError.from(error, action: "执行远程命令"))
+            return SFTPBatchExecutionOutcome(
+                stdout: "",
+                stderr: "",
+                terminationStatus: -1,
+                timedOut: false,
+                cancelled: false,
+                error: FileOpError.from(error, action: "执行远程命令")
+            )
         }
     }
 
@@ -1439,6 +1560,164 @@ public enum NetworkService {
         return nil
     }
 
+    internal static func listSFTPBatch(
+        config: ServerConnectionConfig,
+        remotePaths: [String],
+        password: String? = nil,
+        tailscaleRoute: TailscaleDialRoute? = nil,
+        timeoutSeconds: TimeInterval = 45,
+        executableURL: URL = URL(fileURLWithPath: "/usr/bin/sftp"),
+        isCancelled: (@Sendable () -> Bool)? = nil,
+        onAskpassCreated: (@Sendable (URL) -> Void)? = nil,
+        onProcessCreated: (@Sendable (Process) -> Void)? = nil
+    ) -> Result<[String: [FileEntry]], FileOpError> {
+        guard !remotePaths.isEmpty else {
+            return .success([:])
+        }
+        if isCancelled?() == true {
+            return .failure(
+                FileOpError(
+                    message: GotooL10n.text("fileOp.error.taskCancelled", defaultValue: "Task cancelled")
+                )
+            )
+        }
+
+        if remotePaths.count == 1 {
+            let raw = remotePaths[0]
+            let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+            if trimmed.isEmpty || trimmed == "~" || trimmed == "~/" {
+                return runSFTPBatch(
+                    config: config,
+                    commands: ["pwd", "ls -la"],
+                    password: password,
+                    tailscaleRoute: tailscaleRoute,
+                    timeoutSeconds: timeoutSeconds,
+                    executableURL: executableURL,
+                    isCancelled: isCancelled,
+                    onAskpassCreated: onAskpassCreated,
+                    onProcessCreated: onProcessCreated
+                ).map { output in
+                    let resolved = parseSFTPWorkingDirectory(output) ?? "/"
+                    return [raw: parseSFTPLongListing(output, config: config, parentPath: resolved)]
+                }
+            }
+            if trimmed.hasPrefix("~/") {
+                let rel = String(trimmed.dropFirst(2))
+                switch validatedSFTPPath(rel) {
+                case .failure(let err):
+                    return .failure(err)
+                case .success(let escapedRel):
+                    return runSFTPBatch(
+                        config: config,
+                        commands: ["pwd", "ls -la \(escapedRel)"],
+                        password: password,
+                        tailscaleRoute: tailscaleRoute,
+                        timeoutSeconds: timeoutSeconds,
+                        executableURL: executableURL,
+                        isCancelled: isCancelled,
+                        onAskpassCreated: onAskpassCreated,
+                        onProcessCreated: onProcessCreated
+                    ).map { output in
+                        let home = parseSFTPWorkingDirectory(output) ?? "/"
+                        let base = home == "/" ? "" : (home.hasSuffix("/") ? String(home.dropLast()) : home)
+                        let resolved = "\(base)/\(rel)"
+                        return [raw: parseSFTPLongListing(output, config: config, parentPath: resolved)]
+                    }
+                }
+            }
+        }
+
+        var commands: [String] = []
+        commands.reserveCapacity(remotePaths.count)
+        var normalizedPaths: [String] = []
+        normalizedPaths.reserveCapacity(remotePaths.count)
+
+        for raw in remotePaths {
+            let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+            let normalized = trimmed.hasPrefix("/") ? trimmed : "/\(trimmed)"
+            switch validatedSFTPPath(normalized) {
+            case .failure(let err):
+                return .failure(err)
+            case .success(let escaped):
+                commands.append("ls -la \(escaped)")
+                normalizedPaths.append(normalized)
+            }
+        }
+
+        let scaledTimeout = max(timeoutSeconds, 25.0 + Double(remotePaths.count) * 1.5)
+        return runSFTPBatch(
+            config: config,
+            commands: commands,
+            password: password,
+            tailscaleRoute: tailscaleRoute,
+            timeoutSeconds: scaledTimeout,
+            executableURL: executableURL,
+            isCancelled: isCancelled,
+            onAskpassCreated: onAskpassCreated,
+            onProcessCreated: onProcessCreated
+        ).map { output in
+            parseSFTPBatchListingOutput(
+                output,
+                requestedPaths: remotePaths,
+                normalizedPaths: normalizedPaths,
+                config: config
+            )
+        }
+    }
+
+    internal static func parseSFTPBatchListingOutput(
+        _ output: String,
+        requestedPaths: [String],
+        normalizedPaths: [String],
+        config: ServerConnectionConfig
+    ) -> [String: [FileEntry]] {
+        guard !requestedPaths.isEmpty, requestedPaths.count == normalizedPaths.count else {
+            return [:]
+        }
+        var buckets: [[String]] = Array(repeating: [], count: requestedPaths.count)
+        var currentIndex: Int?
+        var nextIndex = 0
+        var sawPrompt = false
+
+        for rawLine in output.components(separatedBy: .newlines) {
+            let trimmed = rawLine.trimmingCharacters(in: .whitespaces)
+            if trimmed.hasPrefix("sftp>") {
+                sawPrompt = true
+                let remainder = trimmed.dropFirst(5).trimmingCharacters(in: .whitespaces)
+                if remainder.hasPrefix("ls -la ") || remainder.hasPrefix("-ls -la ") {
+                    if nextIndex < requestedPaths.count {
+                        currentIndex = nextIndex
+                        nextIndex += 1
+                    } else {
+                        currentIndex = nil
+                    }
+                } else {
+                    currentIndex = nil
+                }
+                continue
+            }
+            if let idx = currentIndex {
+                buckets[idx].append(rawLine)
+            }
+        }
+
+        if !sawPrompt && requestedPaths.count == 1 {
+            buckets[0] = output.components(separatedBy: .newlines)
+        }
+
+        var parsed: [String: [FileEntry]] = [:]
+        parsed.reserveCapacity(requestedPaths.count)
+        for idx in 0..<requestedPaths.count {
+            let sectionText = buckets[idx].joined(separator: "\n")
+            parsed[requestedPaths[idx]] = parseSFTPLongListing(
+                sectionText,
+                config: config,
+                parentPath: normalizedPaths[idx]
+            )
+        }
+        return parsed
+    }
+
     public static func downloadSFTP(
         config: ServerConnectionConfig,
         remotePath: String,
@@ -1494,6 +1773,289 @@ public enum NetworkService {
             onProgress?(1.0, finalSize, finalSize)
         }
         return res
+    }
+
+    public struct SFTPDownloadItem: Sendable, Hashable {
+        public let remotePath: String
+        public let localURL: URL
+        public let byteSize: Int64
+
+        public init(remotePath: String, localURL: URL, byteSize: Int64 = 0) {
+            self.remotePath = remotePath
+            self.localURL = localURL
+            self.byteSize = max(0, byteSize)
+        }
+    }
+
+    internal struct SFTPBatchDownloadPlan: Sendable {
+        let commands: [String]
+        let totalBytes: Int64
+        let timeoutSeconds: TimeInterval
+    }
+
+    internal static func buildSFTPBatchDownloadPlan(items: [SFTPDownloadItem]) -> Result<SFTPBatchDownloadPlan, FileOpError> {
+        var commands: [String] = []
+        commands.reserveCapacity(items.count)
+        var totalBytes: Int64 = 0
+
+        for item in items {
+            let escRemote: String
+            switch validatedSFTPPath(item.remotePath) {
+            case .success(let escaped): escRemote = escaped
+            case .failure(let err): return .failure(err)
+            }
+            let escLocal: String
+            switch validatedSFTPPath(item.localURL.path) {
+            case .success(let escaped): escLocal = escaped
+            case .failure(let err): return .failure(err)
+            }
+            commands.append("get \(escRemote) \(escLocal)")
+            totalBytes += max(0, item.byteSize)
+        }
+
+        let perItemAllowance = Double(items.count) * 10.0
+        let byteTransferAllowance = Double(totalBytes) / (256.0 * 1024.0)
+        let scaledTimeout = min(7200.0, max(300.0, 300.0 + perItemAllowance + byteTransferAllowance))
+        return .success(
+            SFTPBatchDownloadPlan(
+                commands: commands,
+                totalBytes: totalBytes,
+                timeoutSeconds: scaledTimeout
+            )
+        )
+    }
+
+    public static func downloadSFTPBatch(
+        items: [SFTPDownloadItem],
+        config: ServerConnectionConfig,
+        password: String? = nil,
+        tailscaleRoute: TailscaleDialRoute? = nil,
+        bandwidthLimitKBps: Int? = nil,
+        isCancelled: (@Sendable () -> Bool)? = nil,
+        onProgress: (@Sendable (Double, Int64, Int64) -> Void)? = nil,
+        onProcessCreated: (@Sendable (Process) -> Void)? = nil
+    ) -> OpResult {
+        let results = downloadSFTPBatchPerItem(
+            items: items,
+            config: config,
+            password: password,
+            tailscaleRoute: tailscaleRoute,
+            bandwidthLimitKBps: bandwidthLimitKBps,
+            executableURL: URL(fileURLWithPath: "/usr/bin/sftp"),
+            isCancelled: isCancelled,
+            onAskpassCreated: nil,
+            onProgress: onProgress,
+            onItemCompleted: nil,
+            onProcessCreated: onProcessCreated
+        )
+        if results.cancelled {
+            return .failure(
+                FileOpError(
+                    message: GotooL10n.text("fileOp.error.taskCancelled", defaultValue: "Task cancelled")
+                )
+            )
+        }
+        if let firstErr = results.failedErrors.sorted(by: { $0.key < $1.key }).first?.value {
+            return .failure(firstErr)
+        }
+        return .success(())
+    }
+
+    internal static func downloadSFTPBatchPerItem(
+        items: [SFTPDownloadItem],
+        config: ServerConnectionConfig,
+        password: String? = nil,
+        tailscaleRoute: TailscaleDialRoute? = nil,
+        bandwidthLimitKBps: Int? = nil,
+        executableURL: URL = URL(fileURLWithPath: "/usr/bin/sftp"),
+        isCancelled: (@Sendable () -> Bool)? = nil,
+        onAskpassCreated: (@Sendable (URL) -> Void)? = nil,
+        onProgress: (@Sendable (Double, Int64, Int64) -> Void)? = nil,
+        onItemCompleted: (@Sendable (Int) -> Void)? = nil,
+        onProcessCreated: (@Sendable (Process) -> Void)? = nil
+    ) -> SFTPBatchItemResults {
+        guard !items.isEmpty else {
+            return SFTPBatchItemResults(succeededIndices: [], failedErrors: [:], cancelled: false)
+        }
+        if isCancelled?() == true {
+            return SFTPBatchItemResults(succeededIndices: [], failedErrors: [:], cancelled: true)
+        }
+
+        let plan: SFTPBatchDownloadPlan
+        switch buildSFTPBatchDownloadPlan(items: items) {
+        case .success(let built): plan = built
+        case .failure(let err):
+            var failed: [Int: FileOpError] = [:]
+            for idx in items.indices { failed[idx] = err }
+            return SFTPBatchItemResults(succeededIndices: [], failedErrors: failed, cancelled: false)
+        }
+
+        let fm = FileManager.default
+        for item in items {
+            do {
+                try fm.createDirectory(at: item.localURL.deletingLastPathComponent(), withIntermediateDirectories: true)
+            } catch {
+                let err = FileOpError.from(error, action: "mkdir")
+                var failed: [Int: FileOpError] = [:]
+                for idx in items.indices { failed[idx] = err }
+                return SFTPBatchItemResults(succeededIndices: [], failedErrors: failed, cancelled: false)
+            }
+        }
+
+        let tracker = SFTPBatchProgressTracker(
+            itemSizes: items.map { max(0, $0.byteSize) },
+            commandPrefix: "get",
+            transferPrefix: "Fetching",
+            onProgress: onProgress,
+            onItemCompleted: onItemCompleted
+        )
+        onProgress?(0.02, 0, plan.totalBytes)
+
+        let effectiveLimitKBps = bandwidthLimitKBps ?? TaskQueue.currentDownloadBandwidthLimitKBps
+        let outcome = runSFTPBatchDetailed(
+            config: config,
+            commands: plan.commands,
+            password: password,
+            tailscaleRoute: tailscaleRoute,
+            bandwidthLimitKBps: effectiveLimitKBps > 0 ? effectiveLimitKBps : nil,
+            timeoutSeconds: plan.timeoutSeconds,
+            executableURL: executableURL,
+            isCancelled: isCancelled,
+            onStdoutLine: { line in
+                tracker.consumeStdoutLine(line)
+            },
+            onAskpassCreated: onAskpassCreated,
+            onProcessCreated: onProcessCreated
+        )
+
+        if outcome.cancelled {
+            return SFTPBatchItemResults(succeededIndices: [], failedErrors: [:], cancelled: true)
+        }
+
+        var succeeded = Set<Int>()
+        var failed: [Int: FileOpError] = [:]
+
+        func finalizeDownloadedItem(_ idx: Int) {
+            let item = items[idx]
+            let sourceURL = buildSFTPURL(config: config, remotePath: item.remotePath)
+            if case .failure(let quarantineError) = FileQuarantine.apply(to: item.localURL, sourceURL: sourceURL) {
+                failed[idx] = quarantineError
+            } else {
+                succeeded.insert(idx)
+            }
+        }
+
+        if outcome.error == nil {
+            tracker.finish()
+            for idx in items.indices {
+                if fm.fileExists(atPath: items[idx].localURL.path) {
+                    finalizeDownloadedItem(idx)
+                } else {
+                    failed[idx] = FileOpError(message: "Downloaded file missing after SFTP transfer")
+                }
+            }
+            return SFTPBatchItemResults(succeededIndices: succeeded, failedErrors: failed, cancelled: false)
+        }
+
+        let batchError = outcome.error!
+        let perPathErrors = extractPerPathErrors(
+            stderr: outcome.stderr,
+            paths: items.map(\.remotePath)
+        )
+
+        if items.count == 1 {
+            try? fm.removeItem(at: items[0].localURL)
+            failed[0] = perPathErrors[0] ?? batchError
+            return SFTPBatchItemResults(succeededIndices: [], failedErrors: failed, cancelled: false)
+        }
+
+        for idx in items.indices {
+            if perPathErrors[idx] == nil, fm.fileExists(atPath: items[idx].localURL.path) {
+                finalizeDownloadedItem(idx)
+            }
+        }
+
+        if succeeded.isEmpty && isGlobalSFTPConnectionError(outcome.stderr) {
+            for idx in items.indices {
+                try? fm.removeItem(at: items[idx].localURL)
+                failed[idx] = batchError
+            }
+            return SFTPBatchItemResults(succeededIndices: [], failedErrors: failed, cancelled: false)
+        }
+
+        let attemptedCount = countAttemptedSFTPBatchCommands(stdout: outcome.stdout, commandPrefix: "get")
+        if attemptedCount > 0 && attemptedCount < items.count {
+            let abortedIdx = attemptedCount - 1
+            if !succeeded.contains(abortedIdx) {
+                try? fm.removeItem(at: items[abortedIdx].localURL)
+                failed[abortedIdx] = perPathErrors[abortedIdx] ?? batchError
+            }
+            let remainingIndices = Array(attemptedCount..<items.count).filter { !succeeded.contains($0) && failed[$0] == nil }
+            if !remainingIndices.isEmpty {
+                let tailItems = remainingIndices.map { items[$0] }
+                let tailResults = downloadSFTPBatchPerItem(
+                    items: tailItems,
+                    config: config,
+                    password: password,
+                    tailscaleRoute: tailscaleRoute,
+                    bandwidthLimitKBps: bandwidthLimitKBps,
+                    executableURL: executableURL,
+                    isCancelled: isCancelled,
+                    onAskpassCreated: onAskpassCreated,
+                    onProgress: nil,
+                    onItemCompleted: { localIdx in
+                        if localIdx < remainingIndices.count {
+                            onItemCompleted?(remainingIndices[localIdx])
+                        }
+                    },
+                    onProcessCreated: onProcessCreated
+                )
+                for localIdx in tailResults.succeededIndices {
+                    succeeded.insert(remainingIndices[localIdx])
+                }
+                for (localIdx, err) in tailResults.failedErrors {
+                    failed[remainingIndices[localIdx]] = err
+                }
+                return SFTPBatchItemResults(succeededIndices: succeeded, failedErrors: failed, cancelled: tailResults.cancelled)
+            }
+        }
+
+        for (idx, err) in perPathErrors where !succeeded.contains(idx) {
+            try? fm.removeItem(at: items[idx].localURL)
+            failed[idx] = err
+        }
+
+        let unresolvedIndices = items.indices.filter { !succeeded.contains($0) && failed[$0] == nil }
+        for idx in unresolvedIndices {
+            if isCancelled?() == true {
+                return SFTPBatchItemResults(succeededIndices: succeeded, failedErrors: failed, cancelled: true)
+            }
+            try? fm.removeItem(at: items[idx].localURL)
+            let singleResult = downloadSFTPBatchPerItem(
+                items: [items[idx]],
+                config: config,
+                password: password,
+                tailscaleRoute: tailscaleRoute,
+                bandwidthLimitKBps: bandwidthLimitKBps,
+                executableURL: executableURL,
+                isCancelled: isCancelled,
+                onAskpassCreated: onAskpassCreated,
+                onProgress: nil,
+                onItemCompleted: nil,
+                onProcessCreated: onProcessCreated
+            )
+            if singleResult.cancelled {
+                return SFTPBatchItemResults(succeededIndices: succeeded, failedErrors: failed, cancelled: true)
+            }
+            if singleResult.succeededIndices.contains(0) {
+                succeeded.insert(idx)
+                onItemCompleted?(idx)
+            } else {
+                failed[idx] = singleResult.failedErrors[0] ?? batchError
+            }
+        }
+
+        return SFTPBatchItemResults(succeededIndices: succeeded, failedErrors: failed, cancelled: false)
     }
 
     public struct SFTPUploadItem: Sendable, Hashable {
@@ -1629,8 +2191,10 @@ public enum NetworkService {
         tailscaleRoute: TailscaleDialRoute? = nil,
         bandwidthLimitKBps: Int? = nil,
         executableURL: URL,
+        isCancelled: (@Sendable () -> Bool)? = nil,
         onAskpassCreated: (@Sendable (URL) -> Void)? = nil,
         onProgress: (@Sendable (Double, Int64, Int64) -> Void)? = nil,
+        onItemCompleted: (@Sendable (Int) -> Void)? = nil,
         onProcessCreated: (@Sendable (Process) -> Void)? = nil
     ) -> OpResult {
         guard !items.isEmpty else {
@@ -1642,7 +2206,13 @@ public enum NetworkService {
         case .failure(let err): return .failure(err)
         }
 
-        let tracker = SFTPBatchProgressTracker(items: items, onProgress: onProgress)
+        let tracker = SFTPBatchProgressTracker(
+            itemSizes: items.map { max(0, $0.byteSize) },
+            commandPrefix: "put",
+            transferPrefix: "Uploading",
+            onProgress: onProgress,
+            onItemCompleted: onItemCompleted
+        )
         onProgress?(0.02, 0, plan.totalBytes)
 
         let effectiveLimitKBps = bandwidthLimitKBps ?? TaskQueue.currentUploadBandwidthLimitKBps
@@ -1654,6 +2224,7 @@ public enum NetworkService {
             bandwidthLimitKBps: effectiveLimitKBps > 0 ? effectiveLimitKBps : nil,
             timeoutSeconds: plan.timeoutSeconds,
             executableURL: executableURL,
+            isCancelled: isCancelled,
             onStdoutLine: { line in
                 tracker.consumeStdoutLine(line)
             },
@@ -1665,6 +2236,220 @@ public enum NetworkService {
             tracker.finish()
         }
         return res
+    }
+
+    internal static func uploadSFTPBatchPerItem(
+        items: [SFTPUploadItem],
+        config: ServerConnectionConfig,
+        password: String? = nil,
+        tailscaleRoute: TailscaleDialRoute? = nil,
+        bandwidthLimitKBps: Int? = nil,
+        executableURL: URL = URL(fileURLWithPath: "/usr/bin/sftp"),
+        isCancelled: (@Sendable () -> Bool)? = nil,
+        onAskpassCreated: (@Sendable (URL) -> Void)? = nil,
+        onProgress: (@Sendable (Double, Int64, Int64) -> Void)? = nil,
+        onItemCompleted: (@Sendable (Int) -> Void)? = nil,
+        onProcessCreated: (@Sendable (Process) -> Void)? = nil
+    ) -> SFTPBatchItemResults {
+        guard !items.isEmpty else {
+            return SFTPBatchItemResults(succeededIndices: [], failedErrors: [:], cancelled: false)
+        }
+        if isCancelled?() == true {
+            return SFTPBatchItemResults(succeededIndices: [], failedErrors: [:], cancelled: true)
+        }
+        let plan: SFTPBatchUploadPlan
+        switch buildSFTPBatchUploadPlan(items: items) {
+        case .success(let built): plan = built
+        case .failure(let err):
+            var failed: [Int: FileOpError] = [:]
+            for idx in items.indices { failed[idx] = err }
+            return SFTPBatchItemResults(succeededIndices: [], failedErrors: failed, cancelled: false)
+        }
+
+        let tracker = SFTPBatchProgressTracker(
+            itemSizes: items.map { max(0, $0.byteSize) },
+            commandPrefix: "put",
+            transferPrefix: "Uploading",
+            onProgress: onProgress,
+            onItemCompleted: onItemCompleted
+        )
+        onProgress?(0.02, 0, plan.totalBytes)
+
+        let effectiveLimitKBps = bandwidthLimitKBps ?? TaskQueue.currentUploadBandwidthLimitKBps
+        let outcome = runSFTPBatchDetailed(
+            config: config,
+            commands: plan.commands,
+            password: password,
+            tailscaleRoute: tailscaleRoute,
+            bandwidthLimitKBps: effectiveLimitKBps > 0 ? effectiveLimitKBps : nil,
+            timeoutSeconds: plan.timeoutSeconds,
+            executableURL: executableURL,
+            isCancelled: isCancelled,
+            onStdoutLine: { line in
+                tracker.consumeStdoutLine(line)
+            },
+            onAskpassCreated: onAskpassCreated,
+            onProcessCreated: onProcessCreated
+        )
+
+        if outcome.cancelled {
+            return SFTPBatchItemResults(succeededIndices: [], failedErrors: [:], cancelled: true)
+        }
+        if outcome.error == nil {
+            tracker.finish()
+            return SFTPBatchItemResults(
+                succeededIndices: Set(items.indices),
+                failedErrors: [:],
+                cancelled: false
+            )
+        }
+
+        let batchError = outcome.error!
+        var perPathErrors = extractPerPathErrors(stderr: outcome.stderr, paths: items.map(\.remotePath))
+        if perPathErrors.isEmpty {
+            perPathErrors = extractPerPathErrors(stderr: outcome.stderr, paths: items.map { $0.localURL.path })
+        }
+
+        if items.count == 1 {
+            return SFTPBatchItemResults(
+                succeededIndices: [],
+                failedErrors: [0: perPathErrors[0] ?? batchError],
+                cancelled: false
+            )
+        }
+
+        let attemptedCount = countAttemptedSFTPBatchCommands(stdout: outcome.stdout, commandPrefix: "put")
+        if attemptedCount == 0 && isGlobalSFTPConnectionError(outcome.stderr) {
+            var failed: [Int: FileOpError] = [:]
+            for idx in items.indices { failed[idx] = batchError }
+            return SFTPBatchItemResults(succeededIndices: [], failedErrors: failed, cancelled: false)
+        }
+
+        var succeeded = Set<Int>()
+        var failed: [Int: FileOpError] = [:]
+
+        if attemptedCount > 0 && attemptedCount < items.count {
+            let abortedIdx = attemptedCount - 1
+            for idx in 0..<abortedIdx {
+                if let err = perPathErrors[idx] {
+                    failed[idx] = err
+                } else {
+                    succeeded.insert(idx)
+                }
+            }
+            failed[abortedIdx] = perPathErrors[abortedIdx] ?? batchError
+            let remainingIndices = Array(attemptedCount..<items.count)
+            let tailResults = uploadSFTPBatchPerItem(
+                items: remainingIndices.map { items[$0] },
+                config: config,
+                password: password,
+                tailscaleRoute: tailscaleRoute,
+                bandwidthLimitKBps: bandwidthLimitKBps,
+                executableURL: executableURL,
+                isCancelled: isCancelled,
+                onAskpassCreated: onAskpassCreated,
+                onProgress: nil,
+                onItemCompleted: { localIdx in
+                    if localIdx < remainingIndices.count {
+                        onItemCompleted?(remainingIndices[localIdx])
+                    }
+                },
+                onProcessCreated: onProcessCreated
+            )
+            for localIdx in tailResults.succeededIndices {
+                succeeded.insert(remainingIndices[localIdx])
+            }
+            for (localIdx, err) in tailResults.failedErrors {
+                failed[remainingIndices[localIdx]] = err
+            }
+            return SFTPBatchItemResults(succeededIndices: succeeded, failedErrors: failed, cancelled: tailResults.cancelled)
+        }
+
+        if !perPathErrors.isEmpty && (attemptedCount >= items.count || attemptedCount == 0) {
+            for idx in items.indices {
+                if let err = perPathErrors[idx] {
+                    failed[idx] = err
+                } else {
+                    succeeded.insert(idx)
+                }
+            }
+            return SFTPBatchItemResults(succeededIndices: succeeded, failedErrors: failed, cancelled: false)
+        }
+
+        for idx in items.indices {
+            if isCancelled?() == true {
+                return SFTPBatchItemResults(succeededIndices: succeeded, failedErrors: failed, cancelled: true)
+            }
+            let single = uploadSFTPBatchPerItem(
+                items: [items[idx]],
+                config: config,
+                password: password,
+                tailscaleRoute: tailscaleRoute,
+                bandwidthLimitKBps: bandwidthLimitKBps,
+                executableURL: executableURL,
+                isCancelled: isCancelled,
+                onAskpassCreated: onAskpassCreated,
+                onProgress: nil,
+                onItemCompleted: nil,
+                onProcessCreated: onProcessCreated
+            )
+            if single.cancelled {
+                return SFTPBatchItemResults(succeededIndices: succeeded, failedErrors: failed, cancelled: true)
+            }
+            if single.succeededIndices.contains(0) {
+                succeeded.insert(idx)
+                onItemCompleted?(idx)
+            } else {
+                failed[idx] = single.failedErrors[0] ?? batchError
+            }
+        }
+        return SFTPBatchItemResults(succeededIndices: succeeded, failedErrors: failed, cancelled: false)
+    }
+
+    internal static func createSFTPDirectoriesBatch(
+        config: ServerConnectionConfig,
+        remotePaths: [String],
+        password: String? = nil,
+        tailscaleRoute: TailscaleDialRoute? = nil,
+        timeoutSeconds: TimeInterval = 30,
+        executableURL: URL = URL(fileURLWithPath: "/usr/bin/sftp"),
+        isCancelled: (@Sendable () -> Bool)? = nil,
+        onAskpassCreated: (@Sendable (URL) -> Void)? = nil,
+        onProcessCreated: (@Sendable (Process) -> Void)? = nil
+    ) -> OpResult {
+        guard !remotePaths.isEmpty else {
+            return .success(())
+        }
+        if isCancelled?() == true {
+            return .failure(
+                FileOpError(
+                    message: GotooL10n.text("fileOp.error.taskCancelled", defaultValue: "Task cancelled")
+                )
+            )
+        }
+        var commands: [String] = []
+        commands.reserveCapacity(remotePaths.count)
+        for path in remotePaths {
+            switch validatedSFTPPath(path) {
+            case .success(let escRemote):
+                commands.append("-mkdir \(escRemote)")
+            case .failure(let err):
+                return .failure(err)
+            }
+        }
+        let scaledTimeout = max(timeoutSeconds, 20.0 + Double(remotePaths.count) * 1.0)
+        return runSFTPBatch(
+            config: config,
+            commands: commands,
+            password: password,
+            tailscaleRoute: tailscaleRoute,
+            timeoutSeconds: scaledTimeout,
+            executableURL: executableURL,
+            ignoreExitStatus: true,
+            isCancelled: isCancelled,
+            onAskpassCreated: onAskpassCreated,
+            onProcessCreated: onProcessCreated
+        ).map { _ in () }
     }
 
     public static func createSFTPDirectory(
@@ -1815,6 +2600,256 @@ public enum NetworkService {
                 timeoutSeconds: 120
             ).map { _ in () }
         }
+    }
+
+    public static func deleteSFTPBatch(
+        config: ServerConnectionConfig,
+        remotePaths: [String],
+        password: String? = nil,
+        tailscaleRoute: TailscaleDialRoute? = nil,
+        isCancelled: (@Sendable () -> Bool)? = nil,
+        onProcessCreated: (@Sendable (Process) -> Void)? = nil
+    ) -> OpResult {
+        let results = deleteSFTPBatchPerItem(
+            config: config,
+            remotePaths: remotePaths,
+            password: password,
+            tailscaleRoute: tailscaleRoute,
+            executableURL: URL(fileURLWithPath: "/usr/bin/sftp"),
+            isCancelled: isCancelled,
+            onAskpassCreated: nil,
+            onItemCompleted: nil,
+            onProcessCreated: onProcessCreated
+        )
+        if results.cancelled {
+            return .failure(
+                FileOpError(
+                    message: GotooL10n.text("fileOp.error.taskCancelled", defaultValue: "Task cancelled")
+                )
+            )
+        }
+        if let firstErr = results.failedErrors.sorted(by: { $0.key < $1.key }).first?.value {
+            return .failure(firstErr)
+        }
+        return .success(())
+    }
+
+    internal static func deleteSFTPBatchPerItem(
+        config: ServerConnectionConfig,
+        remotePaths: [String],
+        password: String? = nil,
+        tailscaleRoute: TailscaleDialRoute? = nil,
+        executableURL: URL = URL(fileURLWithPath: "/usr/bin/sftp"),
+        isCancelled: (@Sendable () -> Bool)? = nil,
+        onAskpassCreated: (@Sendable (URL) -> Void)? = nil,
+        onItemCompleted: (@Sendable (Int) -> Void)? = nil,
+        onProcessCreated: (@Sendable (Process) -> Void)? = nil
+    ) -> SFTPBatchItemResults {
+        guard !remotePaths.isEmpty else {
+            return SFTPBatchItemResults(succeededIndices: [], failedErrors: [:], cancelled: false)
+        }
+        if isCancelled?() == true {
+            return SFTPBatchItemResults(succeededIndices: [], failedErrors: [:], cancelled: true)
+        }
+
+        var commands: [String] = []
+        commands.reserveCapacity(remotePaths.count)
+        for path in remotePaths {
+            switch validatedSFTPPath(path) {
+            case .success(let escRemote):
+                commands.append("rm \(escRemote)")
+            case .failure(let err):
+                var failed: [Int: FileOpError] = [:]
+                for idx in remotePaths.indices { failed[idx] = err }
+                return SFTPBatchItemResults(succeededIndices: [], failedErrors: failed, cancelled: false)
+            }
+        }
+
+        let tracker = SFTPBatchProgressTracker(
+            itemSizes: Array(repeating: 0, count: remotePaths.count),
+            commandPrefix: "rm",
+            transferPrefix: "Removing",
+            onProgress: nil,
+            onItemCompleted: onItemCompleted
+        )
+        let scaledTimeout = max(60.0, 25.0 + Double(remotePaths.count) * 2.0)
+        let outcome = runSFTPBatchDetailed(
+            config: config,
+            commands: commands,
+            password: password,
+            tailscaleRoute: tailscaleRoute,
+            timeoutSeconds: scaledTimeout,
+            executableURL: executableURL,
+            isCancelled: isCancelled,
+            onStdoutLine: { line in
+                tracker.consumeStdoutLine(line)
+            },
+            onAskpassCreated: onAskpassCreated,
+            onProcessCreated: onProcessCreated
+        )
+
+        if outcome.cancelled {
+            return SFTPBatchItemResults(succeededIndices: [], failedErrors: [:], cancelled: true)
+        }
+        if outcome.error == nil {
+            tracker.finish()
+            return SFTPBatchItemResults(
+                succeededIndices: Set(remotePaths.indices),
+                failedErrors: [:],
+                cancelled: false
+            )
+        }
+
+        let batchError = outcome.error!
+        let perPathErrors = extractPerPathErrors(stderr: outcome.stderr, paths: remotePaths)
+        if remotePaths.count == 1 {
+            return SFTPBatchItemResults(
+                succeededIndices: [],
+                failedErrors: [0: perPathErrors[0] ?? batchError],
+                cancelled: false
+            )
+        }
+
+        let attemptedCount = countAttemptedSFTPBatchCommands(stdout: outcome.stdout, commandPrefix: "rm")
+        if attemptedCount == 0 && isGlobalSFTPConnectionError(outcome.stderr) {
+            var failed: [Int: FileOpError] = [:]
+            for idx in remotePaths.indices { failed[idx] = batchError }
+            return SFTPBatchItemResults(succeededIndices: [], failedErrors: failed, cancelled: false)
+        }
+
+        var succeeded = Set<Int>()
+        var failed: [Int: FileOpError] = [:]
+
+        if attemptedCount > 0 && attemptedCount < remotePaths.count {
+            let abortedIdx = attemptedCount - 1
+            for idx in 0..<abortedIdx {
+                if let err = perPathErrors[idx] {
+                    failed[idx] = err
+                } else {
+                    succeeded.insert(idx)
+                }
+            }
+            failed[abortedIdx] = perPathErrors[abortedIdx] ?? batchError
+            let remainingIndices = Array(attemptedCount..<remotePaths.count)
+            let tailResults = deleteSFTPBatchPerItem(
+                config: config,
+                remotePaths: remainingIndices.map { remotePaths[$0] },
+                password: password,
+                tailscaleRoute: tailscaleRoute,
+                executableURL: executableURL,
+                isCancelled: isCancelled,
+                onAskpassCreated: onAskpassCreated,
+                onItemCompleted: { localIdx in
+                    if localIdx < remainingIndices.count {
+                        onItemCompleted?(remainingIndices[localIdx])
+                    }
+                },
+                onProcessCreated: onProcessCreated
+            )
+            for localIdx in tailResults.succeededIndices {
+                succeeded.insert(remainingIndices[localIdx])
+            }
+            for (localIdx, err) in tailResults.failedErrors {
+                failed[remainingIndices[localIdx]] = err
+            }
+            return SFTPBatchItemResults(succeededIndices: succeeded, failedErrors: failed, cancelled: tailResults.cancelled)
+        }
+
+        if !perPathErrors.isEmpty && (attemptedCount >= remotePaths.count || attemptedCount == 0) {
+            for idx in remotePaths.indices {
+                if let err = perPathErrors[idx] {
+                    failed[idx] = err
+                } else {
+                    succeeded.insert(idx)
+                }
+            }
+            return SFTPBatchItemResults(succeededIndices: succeeded, failedErrors: failed, cancelled: false)
+        }
+
+        for idx in remotePaths.indices {
+            if isCancelled?() == true {
+                return SFTPBatchItemResults(succeededIndices: succeeded, failedErrors: failed, cancelled: true)
+            }
+            let single = deleteSFTPBatchPerItem(
+                config: config,
+                remotePaths: [remotePaths[idx]],
+                password: password,
+                tailscaleRoute: tailscaleRoute,
+                executableURL: executableURL,
+                isCancelled: isCancelled,
+                onAskpassCreated: onAskpassCreated,
+                onItemCompleted: nil,
+                onProcessCreated: onProcessCreated
+            )
+            if single.cancelled {
+                return SFTPBatchItemResults(succeededIndices: succeeded, failedErrors: failed, cancelled: true)
+            }
+            if single.succeededIndices.contains(0) {
+                succeeded.insert(idx)
+                onItemCompleted?(idx)
+            } else {
+                failed[idx] = single.failedErrors[0] ?? batchError
+            }
+        }
+        return SFTPBatchItemResults(succeededIndices: succeeded, failedErrors: failed, cancelled: false)
+    }
+
+    internal static func countAttemptedSFTPBatchCommands(stdout: String, commandPrefix: String) -> Int {
+        let prefixWithSpace = "\(commandPrefix) "
+        let nonFatalPrefixWithSpace = "-\(commandPrefix) "
+        var count = 0
+        for rawLine in stdout.components(separatedBy: .newlines) {
+            let trimmed = rawLine.trimmingCharacters(in: .whitespaces)
+            guard trimmed.hasPrefix("sftp>") else { continue }
+            let remainder = trimmed.dropFirst(5).trimmingCharacters(in: .whitespaces)
+            if remainder.hasPrefix(prefixWithSpace) || remainder.hasPrefix(nonFatalPrefixWithSpace) {
+                count += 1
+            }
+        }
+        return count
+    }
+
+    internal static func extractPerPathErrors(stderr: String, paths: [String]) -> [Int: FileOpError] {
+        guard !stderr.isEmpty, !paths.isEmpty else { return [:] }
+        let orderedCandidates = paths.enumerated()
+            .filter { !$0.element.isEmpty && $0.element != "/" }
+            .sorted { $0.element.count > $1.element.count }
+        guard !orderedCandidates.isEmpty else { return [:] }
+
+        var errors: [Int: FileOpError] = [:]
+        for rawLine in stderr.components(separatedBy: .newlines) {
+            let trimmed = rawLine.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !trimmed.isEmpty else { continue }
+            for (idx, candidate) in orderedCandidates {
+                if trimmed.contains(candidate) {
+                    if errors[idx] == nil {
+                        errors[idx] = FileOpError(
+                            message: friendlySSHErrorMessage(from: trimmed, fallback: trimmed)
+                        )
+                    }
+                    break
+                }
+            }
+        }
+        return errors
+    }
+
+    internal static func isGlobalSFTPConnectionError(_ stderr: String) -> Bool {
+        let lower = stderr.lowercased()
+        let markers = [
+            "connection refused",
+            "could not resolve hostname",
+            "nodename nor servname provided",
+            "operation timed out",
+            "connection timed out",
+            "host key verification failed",
+            "unprotected private key file",
+            "authentication failed",
+            "connection closed",
+            "broken pipe",
+            "ssh_exchange_identification",
+        ]
+        return markers.contains { lower.contains($0) }
     }
 
     public static func renameSFTP(
@@ -3604,38 +4639,66 @@ internal final class SFTPBatchProgressTracker: Sendable {
         var usesPromptFraming: Bool = false
     }
 
-    private let items: [NetworkService.SFTPUploadItem]
+    private let itemSizes: [Int64]
+    private let commandPrefix: String
+    private let transferPrefix: String
     private let totalBytes: Int64
     private let onProgress: (@Sendable (Double, Int64, Int64) -> Void)?
+    private let onItemCompleted: (@Sendable (Int) -> Void)?
     private let state = OSAllocatedUnfairLock(initialState: State())
 
-    init(
+    convenience init(
         items: [NetworkService.SFTPUploadItem],
         onProgress: (@Sendable (Double, Int64, Int64) -> Void)?
     ) {
-        self.items = items
-        self.totalBytes = items.reduce(Int64(0)) { $0 + max(0, $1.byteSize) }
+        self.init(
+            itemSizes: items.map { max(0, $0.byteSize) },
+            commandPrefix: "put",
+            transferPrefix: "Uploading",
+            onProgress: onProgress,
+            onItemCompleted: nil
+        )
+    }
+
+    init(
+        itemSizes: [Int64],
+        commandPrefix: String,
+        transferPrefix: String,
+        onProgress: (@Sendable (Double, Int64, Int64) -> Void)?,
+        onItemCompleted: (@Sendable (Int) -> Void)? = nil
+    ) {
+        self.itemSizes = itemSizes.map { max(0, $0) }
+        self.commandPrefix = commandPrefix
+        self.transferPrefix = transferPrefix
+        self.totalBytes = itemSizes.reduce(Int64(0)) { $0 + max(0, $1) }
         self.onProgress = onProgress
+        self.onItemCompleted = onItemCompleted
     }
 
     func consumeStdoutLine(_ rawLine: String) {
         let trimmed = rawLine.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return }
 
-        let progressUpdate = state.withLock { state -> (Double, Int64, Int64)? in
+        let commandWithSpace = "\(commandPrefix) "
+        let nonFatalCommandWithSpace = "-\(commandPrefix) "
+        let transferWithSpace = "\(transferPrefix) "
+
+        let completion: (Int, Double, Int64, Int64)? = state.withLock { state in
             if trimmed.hasPrefix("sftp>") {
                 state.usesPromptFraming = true
                 let update = completeActiveItemLocked(&state)
                 let remainder = trimmed.dropFirst(5).trimmingCharacters(in: .whitespaces)
-                if remainder.hasPrefix("put ") && state.nextIndex < items.count {
+                if (remainder.hasPrefix(commandWithSpace) || remainder.hasPrefix(nonFatalCommandWithSpace))
+                    && state.nextIndex < itemSizes.count
+                {
                     state.activeIndex = state.nextIndex
                     state.nextIndex += 1
                 }
                 return update
             }
-            if !state.usesPromptFraming && trimmed.hasPrefix("Uploading ") {
+            if !state.usesPromptFraming && trimmed.hasPrefix(transferWithSpace) {
                 let update = completeActiveItemLocked(&state)
-                if state.nextIndex < items.count {
+                if state.nextIndex < itemSizes.count {
                     state.activeIndex = state.nextIndex
                     state.nextIndex += 1
                 }
@@ -3644,32 +4707,37 @@ internal final class SFTPBatchProgressTracker: Sendable {
             return nil
         }
 
-        if let (ratio, done, total) = progressUpdate {
+        if let (completedIdx, ratio, done, total) = completion {
+            onItemCompleted?(completedIdx)
             onProgress?(ratio, done, total)
         }
     }
 
     func finish() {
-        let finalBytes = state.withLock { state -> Int64 in
-            state.completedCount = items.count
-            state.completedBytes = totalBytes
+        let (remainingIdx, finalBytes): (Int?, Int64) = state.withLock { state in
+            let pending = state.activeIndex
             state.activeIndex = nil
-            return totalBytes
+            state.completedCount = itemSizes.count
+            state.completedBytes = totalBytes
+            return (pending, totalBytes)
+        }
+        if let remainingIdx {
+            onItemCompleted?(remainingIdx)
         }
         onProgress?(1.0, finalBytes, finalBytes)
     }
 
-    private func completeActiveItemLocked(_ state: inout State) -> (Double, Int64, Int64)? {
+    private func completeActiveItemLocked(_ state: inout State) -> (Int, Double, Int64, Int64)? {
         guard let idx = state.activeIndex else { return nil }
         state.activeIndex = nil
         state.completedCount += 1
-        state.completedBytes += max(0, items[idx].byteSize)
+        state.completedBytes += itemSizes[idx]
         let ratio: Double
         if totalBytes > 0 {
             ratio = min(0.99, Double(state.completedBytes) / Double(totalBytes))
         } else {
-            ratio = min(0.99, Double(state.completedCount) / Double(max(1, items.count)))
+            ratio = min(0.99, Double(state.completedCount) / Double(max(1, itemSizes.count)))
         }
-        return (ratio, state.completedBytes, totalBytes)
+        return (idx, ratio, state.completedBytes, totalBytes)
     }
 }

@@ -258,6 +258,16 @@ public actor SyncDirectoryCache {
 
     public init() {}
 
+    public func unverifiedPaths(from paths: [String]) -> [String] {
+        paths.filter { !verifiedPaths.contains($0) }
+    }
+
+    public func markVerified(_ paths: [String]) {
+        for path in paths {
+            verifiedPaths.insert(path)
+        }
+    }
+
     public func ensurePath(
         _ path: String,
         create: @escaping @Sendable () async throws -> Void
@@ -490,7 +500,7 @@ public struct LocalSyncEndpoint: SyncEndpoint {
         }
     }
 
-    private func validatedSourceURL(relativePath: String, isCancelled: () -> Bool) throws -> URL {
+    func validatedSourceURL(relativePath: String, isCancelled: () -> Bool) throws -> URL {
         if isCancelled() || Task.isCancelled {
             throw FileOpError(message: "同步已取消")
         }
@@ -850,11 +860,88 @@ public struct WebDAVSyncEndpoint: SyncEndpoint, PathBasedRemoteSyncEndpoint {
     }
 }
 
+internal struct SFTPSyncBatchOptions: Sendable {
+    let executableURL: URL
+    let listBatchSize: Int
+    let transferBatchSize: Int
+    let deleteBatchSize: Int
+    let resumableThresholdBytes: Int64
+    let onAskpassCreated: (@Sendable (URL) -> Void)?
+    let onProcessCreated: (@Sendable (Process) -> Void)?
+    let singleUploadHandler: (@Sendable (URL, ServerConnectionConfig, String, String?, TailscaleDialRoute?, @Sendable () -> Bool) -> OpResult)?
+    let singleDownloadHandler: (@Sendable (ServerConnectionConfig, String, URL, String?, TailscaleDialRoute?, @Sendable () -> Bool) -> OpResult)?
+
+    static let `default` = SFTPSyncBatchOptions(
+        executableURL: URL(fileURLWithPath: "/usr/bin/sftp"),
+        listBatchSize: 64,
+        transferBatchSize: 32,
+        deleteBatchSize: 32,
+        resumableThresholdBytes: 16 * 1024 * 1024,
+        onAskpassCreated: nil,
+        onProcessCreated: nil,
+        singleUploadHandler: nil,
+        singleDownloadHandler: nil
+    )
+
+    init(
+        executableURL: URL = URL(fileURLWithPath: "/usr/bin/sftp"),
+        listBatchSize: Int = 64,
+        transferBatchSize: Int = 32,
+        deleteBatchSize: Int = 32,
+        resumableThresholdBytes: Int64 = 16 * 1024 * 1024,
+        onAskpassCreated: (@Sendable (URL) -> Void)? = nil,
+        onProcessCreated: (@Sendable (Process) -> Void)? = nil,
+        singleUploadHandler: (@Sendable (URL, ServerConnectionConfig, String, String?, TailscaleDialRoute?, @Sendable () -> Bool) -> OpResult)? = nil,
+        singleDownloadHandler: (@Sendable (ServerConnectionConfig, String, URL, String?, TailscaleDialRoute?, @Sendable () -> Bool) -> OpResult)? = nil
+    ) {
+        self.executableURL = executableURL
+        self.listBatchSize = max(1, listBatchSize)
+        self.transferBatchSize = max(1, transferBatchSize)
+        self.deleteBatchSize = max(1, deleteBatchSize)
+        self.resumableThresholdBytes = max(0, resumableThresholdBytes)
+        self.onAskpassCreated = onAskpassCreated
+        self.onProcessCreated = onProcessCreated
+        self.singleUploadHandler = singleUploadHandler
+        self.singleDownloadHandler = singleDownloadHandler
+    }
+}
+
+private final class ActiveProcessBox: @unchecked Sendable {
+    private let lock = NSLock()
+    private var process: Process?
+    private var cancelled = false
+
+    func attach(_ proc: Process) {
+        let shouldTerminate: Bool = lock.withLock {
+            process = proc
+            return cancelled
+        }
+        if shouldTerminate {
+            proc.terminate()
+        }
+    }
+
+    func cancel() {
+        let proc: Process? = lock.withLock {
+            cancelled = true
+            return process
+        }
+        if let proc, proc.isRunning {
+            proc.terminate()
+        }
+    }
+
+    var isCancelled: Bool {
+        lock.withLock { cancelled }
+    }
+}
+
 public struct SFTPSyncEndpoint: SyncEndpoint, PathBasedRemoteSyncEndpoint {
     public let config: ServerConnectionConfig
     public let basePath: String
     public let password: String?
     public let tailscaleRoute: TailscaleDialRoute?
+    internal let batchOptions: SFTPSyncBatchOptions
 
     public init(
         config: ServerConnectionConfig,
@@ -862,11 +949,28 @@ public struct SFTPSyncEndpoint: SyncEndpoint, PathBasedRemoteSyncEndpoint {
         password: String?,
         tailscaleRoute: TailscaleDialRoute? = nil
     ) {
+        self.init(
+            config: config,
+            basePath: basePath,
+            password: password,
+            tailscaleRoute: tailscaleRoute,
+            batchOptions: .default
+        )
+    }
+
+    internal init(
+        config: ServerConnectionConfig,
+        basePath: String,
+        password: String?,
+        tailscaleRoute: TailscaleDialRoute? = nil,
+        batchOptions: SFTPSyncBatchOptions
+    ) {
         self.config = config
         let trimmed = basePath.trimmingCharacters(in: .whitespacesAndNewlines)
         self.basePath = trimmed.isEmpty ? "/" : trimmed
         self.password = password
         self.tailscaleRoute = tailscaleRoute
+        self.batchOptions = batchOptions
     }
 
     public var maxConcurrentOperations: Int { 3 }
@@ -875,45 +979,178 @@ public struct SFTPSyncEndpoint: SyncEndpoint, PathBasedRemoteSyncEndpoint {
     var tempDirPrefix: String { "gotoo-sftp-sync-" }
     var skipSymlinks: Bool { true }
 
-    func listRemoteDirectory(remotePath: String) async throws -> [FileEntry] {
+    public func listSnapshots(options: FolderSyncOptions, isCancelled: @escaping @Sendable () -> Bool) async throws -> [String: SyncFileSnapshot] {
+        let endpoint = self
+        return try await FolderSyncService.collectRemoteSnapshotsBFSBatched(
+            rootKey: basePath,
+            batchSize: batchOptions.listBatchSize,
+            options: options,
+            skipSymlinks: skipSymlinks,
+            isCancelled: isCancelled,
+            listDirectoriesBatch: { remotePaths in
+                try await endpoint.listRemoteDirectoriesBatch(remotePaths: remotePaths, isCancelled: isCancelled)
+            },
+            childDirectoryKey: { _, rel in
+                endpoint.remotePath(for: rel)
+            },
+            makeSnapshot: { entry in
+                SyncFileSnapshot(
+                    size: max(0, entry.fileSize ?? 0),
+                    modified: entry.modificationDate ?? Date.distantPast
+                )
+            }
+        )
+    }
+
+    internal func listRemoteDirectoriesBatch(
+        remotePaths: [String],
+        isCancelled: @escaping @Sendable () -> Bool
+    ) async throws -> [String: [FileEntry]] {
         let cfg = config
         let pwd = password
         let route = tailscaleRoute
-        return try await Task.detached(priority: .userInitiated) {
-            try NetworkService.listSFTP(
-                config: cfg,
-                remotePath: remotePath,
-                password: pwd,
-                tailscaleRoute: route
-            ).get()
-        }.value
+        let opts = batchOptions
+        let processBox = ActiveProcessBox()
+        return try await withTaskCancellationHandler {
+            try await Task.detached(priority: .userInitiated) {
+                try NetworkService.listSFTPBatch(
+                    config: cfg,
+                    remotePaths: remotePaths,
+                    password: pwd,
+                    tailscaleRoute: route,
+                    executableURL: opts.executableURL,
+                    isCancelled: { isCancelled() || processBox.isCancelled },
+                    onAskpassCreated: opts.onAskpassCreated,
+                    onProcessCreated: { proc in
+                        processBox.attach(proc)
+                        opts.onProcessCreated?(proc)
+                    }
+                ).get()
+            }.value
+        } onCancel: {
+            processBox.cancel()
+        }
+    }
+
+    internal func collectUncachedAncestorDirectories(
+        for relativePaths: [String],
+        directoryCache: SyncDirectoryCache
+    ) async -> [String] {
+        var uniqueDirs = Set<String>()
+        for relativePath in relativePaths {
+            guard case .success(let segments) = FolderSyncService.validatedRelativeSegments(for: relativePath),
+                segments.count > 1
+            else {
+                continue
+            }
+            var accum = ""
+            for dirSeg in segments.dropLast() {
+                accum = accum.isEmpty ? dirSeg : "\(accum)/\(dirSeg)"
+                uniqueDirs.insert(remotePath(for: accum))
+            }
+        }
+        guard !uniqueDirs.isEmpty else { return [] }
+        let uncached = await directoryCache.unverifiedPaths(from: Array(uniqueDirs))
+        return uncached.sorted { lhs, rhs in
+            let lDepth = lhs.split(separator: "/").count
+            let rDepth = rhs.split(separator: "/").count
+            if lDepth != rDepth { return lDepth < rDepth }
+            return lhs < rhs
+        }
+    }
+
+    internal func ensureDirectoriesBatch(
+        for relativePaths: [String],
+        directoryCache: SyncDirectoryCache,
+        isCancelled: @escaping @Sendable () -> Bool
+    ) async -> Bool {
+        if isCancelled() || Task.isCancelled { return false }
+        let dirsToCreate = await collectUncachedAncestorDirectories(for: relativePaths, directoryCache: directoryCache)
+        guard !dirsToCreate.isEmpty else { return true }
+
+        let cfg = config
+        let pwd = password
+        let route = tailscaleRoute
+        let opts = batchOptions
+        let processBox = ActiveProcessBox()
+        let result: OpResult = await withTaskCancellationHandler {
+            await Task.detached(priority: .userInitiated) {
+                NetworkService.createSFTPDirectoriesBatch(
+                    config: cfg,
+                    remotePaths: dirsToCreate,
+                    password: pwd,
+                    tailscaleRoute: route,
+                    executableURL: opts.executableURL,
+                    isCancelled: { isCancelled() || processBox.isCancelled },
+                    onAskpassCreated: opts.onAskpassCreated,
+                    onProcessCreated: { proc in
+                        processBox.attach(proc)
+                        opts.onProcessCreated?(proc)
+                    }
+                )
+            }.value
+        } onCancel: {
+            processBox.cancel()
+        }
+
+        if isCancelled() || Task.isCancelled || processBox.isCancelled {
+            return false
+        }
+        if case .success = result {
+            await directoryCache.markVerified(dirsToCreate)
+        }
+        return true
+    }
+
+    func listRemoteDirectory(remotePath: String) async throws -> [FileEntry] {
+        let grouped = try await listRemoteDirectoriesBatch(remotePaths: [remotePath], isCancelled: { false })
+        return grouped[remotePath] ?? []
     }
 
     func downloadRemoteFile(remotePath: String, to destinationURL: URL) async throws {
         let cfg = config
         let pwd = password
         let route = tailscaleRoute
-        try await Task.detached(priority: .userInitiated) {
-            try NetworkService.downloadSFTP(
-                config: cfg,
-                remotePath: remotePath,
-                to: destinationURL,
-                password: pwd,
-                tailscaleRoute: route
-            ).get()
-        }.value
+        let opts = batchOptions
+        let processBox = ActiveProcessBox()
+        try await withTaskCancellationHandler {
+            try await Task.detached(priority: .userInitiated) {
+                if let customHandler = opts.singleDownloadHandler {
+                    try customHandler(cfg, remotePath, destinationURL, pwd, route, { processBox.isCancelled }).get()
+                } else {
+                    try NetworkService.downloadSFTP(
+                        config: cfg,
+                        remotePath: remotePath,
+                        to: destinationURL,
+                        password: pwd,
+                        tailscaleRoute: route,
+                        isCancelled: { processBox.isCancelled },
+                        onProcessCreated: { proc in
+                            processBox.attach(proc)
+                            opts.onProcessCreated?(proc)
+                        }
+                    ).get()
+                }
+            }.value
+        } onCancel: {
+            processBox.cancel()
+        }
     }
 
     func createRemoteDirectory(remotePath: String) async {
         let cfg = config
         let pwd = password
         let route = tailscaleRoute
+        let opts = batchOptions
         _ = await Task.detached(priority: .userInitiated) {
-            NetworkService.createSFTPDirectory(
+            NetworkService.createSFTPDirectoriesBatch(
                 config: cfg,
-                remotePath: remotePath,
+                remotePaths: [remotePath],
                 password: pwd,
-                tailscaleRoute: route
+                tailscaleRoute: route,
+                executableURL: opts.executableURL,
+                onAskpassCreated: opts.onAskpassCreated,
+                onProcessCreated: opts.onProcessCreated
             )
         }.value
     }
@@ -922,31 +1159,63 @@ public struct SFTPSyncEndpoint: SyncEndpoint, PathBasedRemoteSyncEndpoint {
         let cfg = config
         let pwd = password
         let route = tailscaleRoute
-        try await Task.detached(priority: .userInitiated) {
-            try NetworkService.uploadSFTP(
-                localURL: localURL,
-                config: cfg,
-                remotePath: remotePath,
-                password: pwd,
-                tailscaleRoute: route
-            ).get()
-        }.value
+        let opts = batchOptions
+        let processBox = ActiveProcessBox()
+        try await withTaskCancellationHandler {
+            try await Task.detached(priority: .userInitiated) {
+                if let customHandler = opts.singleUploadHandler {
+                    try customHandler(localURL, cfg, remotePath, pwd, route, { processBox.isCancelled }).get()
+                } else {
+                    try NetworkService.uploadSFTP(
+                        localURL: localURL,
+                        config: cfg,
+                        remotePath: remotePath,
+                        password: pwd,
+                        tailscaleRoute: route,
+                        isCancelled: { processBox.isCancelled },
+                        onProcessCreated: { proc in
+                            processBox.attach(proc)
+                            opts.onProcessCreated?(proc)
+                        }
+                    ).get()
+                }
+            }.value
+        } onCancel: {
+            processBox.cancel()
+        }
     }
 
     func deleteRemoteFile(remotePath: String, isCancelled: @escaping @Sendable () -> Bool) async throws {
         let cfg = config
         let pwd = password
         let route = tailscaleRoute
-        try await Task.detached(priority: .userInitiated) {
-            try NetworkService.deleteSFTP(
-                config: cfg,
-                remotePath: remotePath,
-                isDirectory: false,
-                password: pwd,
-                tailscaleRoute: route,
-                isCancelled: isCancelled
-            ).get()
-        }.value
+        let opts = batchOptions
+        let processBox = ActiveProcessBox()
+        try await withTaskCancellationHandler {
+            try await Task.detached(priority: .userInitiated) {
+                let res = NetworkService.deleteSFTPBatchPerItem(
+                    config: cfg,
+                    remotePaths: [remotePath],
+                    password: pwd,
+                    tailscaleRoute: route,
+                    executableURL: opts.executableURL,
+                    isCancelled: { isCancelled() || processBox.isCancelled },
+                    onAskpassCreated: opts.onAskpassCreated,
+                    onProcessCreated: { proc in
+                        processBox.attach(proc)
+                        opts.onProcessCreated?(proc)
+                    }
+                )
+                if res.cancelled {
+                    throw CancellationError()
+                }
+                if let err = res.failedErrors[0] {
+                    throw err
+                }
+            }.value
+        } onCancel: {
+            processBox.cancel()
+        }
     }
 }
 
@@ -1791,70 +2060,46 @@ public enum FolderSyncService {
         let rightDirectoryCache = SyncDirectoryCache()
         let concurrencyLimit = max(1, min(left.maxConcurrentOperations, right.maxConcurrentOperations))
 
-        let (rawOutcomes, groupCancelled) = await withTaskGroup(
-            of: (Int, ItemExecutionOutcome, Int64, String).self
-        ) { group -> ([(Int, ItemExecutionOutcome)], Bool) in
-            var nextIndex = 0
-            var inFlight = 0
-            var completedCount = 0
-            var transferredBytes: Int64 = 0
-            var collected: [(Int, ItemExecutionOutcome)] = []
-            collected.reserveCapacity(active.count)
-            var cancelledFlag = false
+        let rawOutcomes: [(Int, ItemExecutionOutcome)]
+        let groupCancelled: Bool
 
-            while nextIndex < active.count && inFlight < concurrencyLimit {
-                if isCancelled() || Task.isCancelled {
-                    cancelledFlag = true
-                    break
-                }
-                let idx = nextIndex
-                let item = active[idx]
-                nextIndex += 1
-                inFlight += 1
-                let leftSnap = item.leftSnapshot ?? leftSnapshots[item.relativePath] ?? leftFallbackSnaps[item.relativePath]
-                let rightSnap = item.rightSnapshot ?? rightSnapshots[item.relativePath] ?? rightFallbackSnaps[item.relativePath]
-                let itemBytes = estimatedTransferBytes(for: item, leftSnapshot: leftSnap, rightSnapshot: rightSnap)
-                group.addTask {
-                    let outcome = await executeSingleItem(
-                        item,
-                        left: left,
-                        right: right,
-                        leftSnapshot: leftSnap,
-                        rightSnapshot: rightSnap,
-                        leftDirectoryCache: leftDirectoryCache,
-                        rightDirectoryCache: rightDirectoryCache,
-                        isCancelled: isCancelled
-                    )
-                    return (idx, outcome, itemBytes, item.relativePath)
-                }
-            }
+        if (left is SFTPSyncEndpoint) || (right is SFTPSyncEndpoint) {
+            let progressTracker = SyncExecutionProgressTracker(
+                totalCount: active.count,
+                totalBytes: totalBytes,
+                onProgress: onProgress
+            )
+            (rawOutcomes, groupCancelled) = await executeWithSFTPBatching(
+                active: active,
+                left: left,
+                right: right,
+                leftSnapshots: leftSnapshots,
+                rightSnapshots: rightSnapshots,
+                leftFallbackSnaps: leftFallbackSnaps,
+                rightFallbackSnaps: rightFallbackSnaps,
+                leftDirectoryCache: leftDirectoryCache,
+                rightDirectoryCache: rightDirectoryCache,
+                concurrencyLimit: concurrencyLimit,
+                progressTracker: progressTracker,
+                isCancelled: isCancelled
+            )
+        } else {
+            (rawOutcomes, groupCancelled) = await withTaskGroup(
+                of: (Int, ItemExecutionOutcome, Int64, String).self
+            ) { group -> ([(Int, ItemExecutionOutcome)], Bool) in
+                var nextIndex = 0
+                var inFlight = 0
+                var completedCount = 0
+                var transferredBytes: Int64 = 0
+                var collected: [(Int, ItemExecutionOutcome)] = []
+                collected.reserveCapacity(active.count)
+                var cancelledFlag = false
 
-            while let result = await group.next() {
-                inFlight -= 1
-                collected.append((result.0, result.1))
-                switch result.1 {
-                case .succeeded:
-                    completedCount += 1
-                    transferredBytes += result.2
-                case .failed:
-                    completedCount += 1
-                case .cancelled:
-                    cancelledFlag = true
-                case .skipped:
-                    completedCount += 1
-                }
-                onProgress?(
-                    FolderSyncProgress(
-                        completedCount: completedCount,
-                        totalCount: active.count,
-                        activePath: result.3,
-                        transferredBytes: transferredBytes,
-                        totalBytes: totalBytes
-                    ))
-                if isCancelled() || Task.isCancelled {
-                    cancelledFlag = true
-                }
-                if !cancelledFlag && nextIndex < active.count {
+                while nextIndex < active.count && inFlight < concurrencyLimit {
+                    if isCancelled() || Task.isCancelled {
+                        cancelledFlag = true
+                        break
+                    }
                     let idx = nextIndex
                     let item = active[idx]
                     nextIndex += 1
@@ -1876,9 +2121,58 @@ public enum FolderSyncService {
                         return (idx, outcome, itemBytes, item.relativePath)
                     }
                 }
-            }
 
-            return (collected, cancelledFlag)
+                while let result = await group.next() {
+                    inFlight -= 1
+                    collected.append((result.0, result.1))
+                    switch result.1 {
+                    case .succeeded:
+                        completedCount += 1
+                        transferredBytes += result.2
+                    case .failed:
+                        completedCount += 1
+                    case .cancelled:
+                        cancelledFlag = true
+                    case .skipped:
+                        completedCount += 1
+                    }
+                    onProgress?(
+                        FolderSyncProgress(
+                            completedCount: completedCount,
+                            totalCount: active.count,
+                            activePath: result.3,
+                            transferredBytes: transferredBytes,
+                            totalBytes: totalBytes
+                        ))
+                    if isCancelled() || Task.isCancelled {
+                        cancelledFlag = true
+                    }
+                    if !cancelledFlag && nextIndex < active.count {
+                        let idx = nextIndex
+                        let item = active[idx]
+                        nextIndex += 1
+                        inFlight += 1
+                        let leftSnap = item.leftSnapshot ?? leftSnapshots[item.relativePath] ?? leftFallbackSnaps[item.relativePath]
+                        let rightSnap = item.rightSnapshot ?? rightSnapshots[item.relativePath] ?? rightFallbackSnaps[item.relativePath]
+                        let itemBytes = estimatedTransferBytes(for: item, leftSnapshot: leftSnap, rightSnapshot: rightSnap)
+                        group.addTask {
+                            let outcome = await executeSingleItem(
+                                item,
+                                left: left,
+                                right: right,
+                                leftSnapshot: leftSnap,
+                                rightSnapshot: rightSnap,
+                                leftDirectoryCache: leftDirectoryCache,
+                                rightDirectoryCache: rightDirectoryCache,
+                                isCancelled: isCancelled
+                            )
+                            return (idx, outcome, itemBytes, item.relativePath)
+                        }
+                    }
+                }
+
+                return (collected, cancelledFlag)
+            }
         }
 
         let txID = UUID()
@@ -1943,6 +2237,719 @@ public enum FolderSyncService {
             transactionID: recordedID,
             failedPaths: failedPaths
         )
+    }
+
+    private struct IndexedSyncWorkItem: Sendable {
+        let index: Int
+        let item: FolderSyncItem
+        let leftSnapshot: SyncFileSnapshot?
+        let rightSnapshot: SyncFileSnapshot?
+        let estimatedBytes: Int64
+    }
+
+    private final class SyncExecutionProgressTracker: @unchecked Sendable {
+        private let lock = NSLock()
+        private let totalCount: Int
+        private let totalBytes: Int64
+        private let onProgress: (@Sendable (FolderSyncProgress) -> Void)?
+        private var completedCount: Int = 0
+        private var transferredBytes: Int64 = 0
+        private var reportedIndices: Set<Int> = []
+
+        init(totalCount: Int, totalBytes: Int64, onProgress: (@Sendable (FolderSyncProgress) -> Void)?) {
+            self.totalCount = totalCount
+            self.totalBytes = totalBytes
+            self.onProgress = onProgress
+        }
+
+        func recordItem(index: Int, path: String, bytes: Int64, addBytes: Bool) {
+            let progress: FolderSyncProgress? = lock.withLock {
+                guard reportedIndices.insert(index).inserted else { return nil }
+                completedCount += 1
+                if addBytes {
+                    transferredBytes += max(0, bytes)
+                }
+                return FolderSyncProgress(
+                    completedCount: completedCount,
+                    totalCount: totalCount,
+                    activePath: path,
+                    transferredBytes: transferredBytes,
+                    totalBytes: totalBytes
+                )
+            }
+            if let progress {
+                onProgress?(progress)
+            }
+        }
+    }
+
+    private static func executeWithSFTPBatching(
+        active: [FolderSyncItem],
+        left: any SyncEndpoint,
+        right: any SyncEndpoint,
+        leftSnapshots: [String: SyncFileSnapshot],
+        rightSnapshots: [String: SyncFileSnapshot],
+        leftFallbackSnaps: [String: SyncFileSnapshot],
+        rightFallbackSnaps: [String: SyncFileSnapshot],
+        leftDirectoryCache: SyncDirectoryCache,
+        rightDirectoryCache: SyncDirectoryCache,
+        concurrencyLimit: Int,
+        progressTracker: SyncExecutionProgressTracker,
+        isCancelled: @escaping @Sendable () -> Bool
+    ) async -> ([(Int, ItemExecutionOutcome)], Bool) {
+        let leftSFTP = left as? SFTPSyncEndpoint
+        let rightSFTP = right as? SFTPSyncEndpoint
+
+        var uploadToRight: [IndexedSyncWorkItem] = []
+        var uploadToLeft: [IndexedSyncWorkItem] = []
+        var downloadFromRight: [IndexedSyncWorkItem] = []
+        var downloadFromLeft: [IndexedSyncWorkItem] = []
+        var deleteRight: [IndexedSyncWorkItem] = []
+        var deleteLeft: [IndexedSyncWorkItem] = []
+        var remaining: [IndexedSyncWorkItem] = []
+
+        for (idx, item) in active.enumerated() {
+            let leftSnap = item.leftSnapshot ?? leftSnapshots[item.relativePath] ?? leftFallbackSnaps[item.relativePath]
+            let rightSnap = item.rightSnapshot ?? rightSnapshots[item.relativePath] ?? rightFallbackSnaps[item.relativePath]
+            let bytes = estimatedTransferBytes(for: item, leftSnapshot: leftSnap, rightSnapshot: rightSnap)
+            let work = IndexedSyncWorkItem(
+                index: idx,
+                item: item,
+                leftSnapshot: leftSnap,
+                rightSnapshot: rightSnap,
+                estimatedBytes: bytes
+            )
+
+            switch item.action {
+            case .copyToRight:
+                if let rightSFTP, leftSFTP == nil {
+                    if bytes > rightSFTP.batchOptions.resumableThresholdBytes {
+                        remaining.append(work)
+                    } else {
+                        uploadToRight.append(work)
+                    }
+                } else if let leftSFTP, rightSFTP == nil {
+                    if bytes > leftSFTP.batchOptions.resumableThresholdBytes {
+                        remaining.append(work)
+                    } else {
+                        downloadFromLeft.append(work)
+                    }
+                } else {
+                    remaining.append(work)
+                }
+            case .copyToLeft:
+                if let leftSFTP, rightSFTP == nil {
+                    if bytes > leftSFTP.batchOptions.resumableThresholdBytes {
+                        remaining.append(work)
+                    } else {
+                        uploadToLeft.append(work)
+                    }
+                } else if let rightSFTP, leftSFTP == nil {
+                    if bytes > rightSFTP.batchOptions.resumableThresholdBytes {
+                        remaining.append(work)
+                    } else {
+                        downloadFromRight.append(work)
+                    }
+                } else {
+                    remaining.append(work)
+                }
+            case .trashRight:
+                if rightSFTP != nil {
+                    deleteRight.append(work)
+                } else {
+                    remaining.append(work)
+                }
+            case .trashLeft:
+                if leftSFTP != nil {
+                    deleteLeft.append(work)
+                } else {
+                    remaining.append(work)
+                }
+            case .skip:
+                remaining.append(work)
+            }
+        }
+
+        if uploadToRight.count == 1 {
+            remaining.append(contentsOf: uploadToRight)
+            uploadToRight.removeAll()
+        }
+        if uploadToLeft.count == 1 {
+            remaining.append(contentsOf: uploadToLeft)
+            uploadToLeft.removeAll()
+        }
+        if downloadFromRight.count == 1 {
+            remaining.append(contentsOf: downloadFromRight)
+            downloadFromRight.removeAll()
+        }
+        if downloadFromLeft.count == 1 {
+            remaining.append(contentsOf: downloadFromLeft)
+            downloadFromLeft.removeAll()
+        }
+
+        var collected: [(Int, ItemExecutionOutcome)] = []
+        collected.reserveCapacity(active.count)
+        var cancelledFlag = false
+
+        if !cancelledFlag, let rightSFTP, !uploadToRight.isEmpty {
+            let (outcomes, wasCancelled) = await executeBatchedSFTPUploads(
+                workItems: uploadToRight,
+                source: left,
+                destination: rightSFTP,
+                destDirectoryCache: rightDirectoryCache,
+                sourceSnapshot: { $0.leftSnapshot },
+                progressTracker: progressTracker,
+                isCancelled: isCancelled
+            )
+            collected.append(contentsOf: outcomes)
+            if wasCancelled { cancelledFlag = true }
+        }
+
+        if !cancelledFlag, let leftSFTP, !uploadToLeft.isEmpty {
+            let (outcomes, wasCancelled) = await executeBatchedSFTPUploads(
+                workItems: uploadToLeft,
+                source: right,
+                destination: leftSFTP,
+                destDirectoryCache: leftDirectoryCache,
+                sourceSnapshot: { $0.rightSnapshot },
+                progressTracker: progressTracker,
+                isCancelled: isCancelled
+            )
+            collected.append(contentsOf: outcomes)
+            if wasCancelled { cancelledFlag = true }
+        }
+
+        if !cancelledFlag, let rightSFTP, !downloadFromRight.isEmpty {
+            let (outcomes, wasCancelled) = await executeBatchedSFTPDownloads(
+                workItems: downloadFromRight,
+                source: rightSFTP,
+                destination: left,
+                destDirectoryCache: leftDirectoryCache,
+                destSnapshot: { $0.leftSnapshot },
+                progressTracker: progressTracker,
+                isCancelled: isCancelled
+            )
+            collected.append(contentsOf: outcomes)
+            if wasCancelled { cancelledFlag = true }
+        }
+
+        if !cancelledFlag, let leftSFTP, !downloadFromLeft.isEmpty {
+            let (outcomes, wasCancelled) = await executeBatchedSFTPDownloads(
+                workItems: downloadFromLeft,
+                source: leftSFTP,
+                destination: right,
+                destDirectoryCache: rightDirectoryCache,
+                destSnapshot: { $0.rightSnapshot },
+                progressTracker: progressTracker,
+                isCancelled: isCancelled
+            )
+            collected.append(contentsOf: outcomes)
+            if wasCancelled { cancelledFlag = true }
+        }
+
+        if !cancelledFlag, let rightSFTP, !deleteRight.isEmpty {
+            let (outcomes, wasCancelled) = await executeBatchedSFTPDeletes(
+                workItems: deleteRight,
+                endpoint: rightSFTP,
+                progressTracker: progressTracker,
+                isCancelled: isCancelled
+            )
+            collected.append(contentsOf: outcomes)
+            if wasCancelled { cancelledFlag = true }
+        }
+
+        if !cancelledFlag, let leftSFTP, !deleteLeft.isEmpty {
+            let (outcomes, wasCancelled) = await executeBatchedSFTPDeletes(
+                workItems: deleteLeft,
+                endpoint: leftSFTP,
+                progressTracker: progressTracker,
+                isCancelled: isCancelled
+            )
+            collected.append(contentsOf: outcomes)
+            if wasCancelled { cancelledFlag = true }
+        }
+
+        if !cancelledFlag, !remaining.isEmpty {
+            let (singleOutcomes, singleCancelled) = await withTaskGroup(
+                of: (Int, ItemExecutionOutcome, Int64, String).self
+            ) { group -> ([(Int, ItemExecutionOutcome)], Bool) in
+                var nextIndex = 0
+                var inFlight = 0
+                var singleCollected: [(Int, ItemExecutionOutcome)] = []
+                singleCollected.reserveCapacity(remaining.count)
+                var localCancelled = false
+
+                while nextIndex < remaining.count && inFlight < concurrencyLimit {
+                    if isCancelled() || Task.isCancelled {
+                        localCancelled = true
+                        break
+                    }
+                    let work = remaining[nextIndex]
+                    nextIndex += 1
+                    inFlight += 1
+                    group.addTask {
+                        let outcome = await executeSingleItem(
+                            work.item,
+                            left: left,
+                            right: right,
+                            leftSnapshot: work.leftSnapshot,
+                            rightSnapshot: work.rightSnapshot,
+                            leftDirectoryCache: leftDirectoryCache,
+                            rightDirectoryCache: rightDirectoryCache,
+                            isCancelled: isCancelled
+                        )
+                        return (work.index, outcome, work.estimatedBytes, work.item.relativePath)
+                    }
+                }
+
+                while let result = await group.next() {
+                    inFlight -= 1
+                    singleCollected.append((result.0, result.1))
+                    switch result.1 {
+                    case .succeeded:
+                        progressTracker.recordItem(index: result.0, path: result.3, bytes: result.2, addBytes: true)
+                    case .failed, .skipped:
+                        progressTracker.recordItem(index: result.0, path: result.3, bytes: 0, addBytes: false)
+                    case .cancelled:
+                        localCancelled = true
+                    }
+                    if isCancelled() || Task.isCancelled {
+                        localCancelled = true
+                    }
+                    if !localCancelled && nextIndex < remaining.count {
+                        let work = remaining[nextIndex]
+                        nextIndex += 1
+                        inFlight += 1
+                        group.addTask {
+                            let outcome = await executeSingleItem(
+                                work.item,
+                                left: left,
+                                right: right,
+                                leftSnapshot: work.leftSnapshot,
+                                rightSnapshot: work.rightSnapshot,
+                                leftDirectoryCache: leftDirectoryCache,
+                                rightDirectoryCache: rightDirectoryCache,
+                                isCancelled: isCancelled
+                            )
+                            return (work.index, outcome, work.estimatedBytes, work.item.relativePath)
+                        }
+                    }
+                }
+                return (singleCollected, localCancelled)
+            }
+            collected.append(contentsOf: singleOutcomes)
+            if singleCancelled { cancelledFlag = true }
+        }
+
+        return (collected, cancelledFlag)
+    }
+
+    private static func executeBatchedSFTPUploads(
+        workItems: [IndexedSyncWorkItem],
+        source: any SyncEndpoint,
+        destination: SFTPSyncEndpoint,
+        destDirectoryCache: SyncDirectoryCache,
+        sourceSnapshot: (IndexedSyncWorkItem) -> SyncFileSnapshot?,
+        progressTracker: SyncExecutionProgressTracker,
+        isCancelled: @escaping @Sendable () -> Bool
+    ) async -> ([(Int, ItemExecutionOutcome)], Bool) {
+        let chunkSize = max(1, destination.batchOptions.transferBatchSize)
+        var outcomes: [(Int, ItemExecutionOutcome)] = []
+        outcomes.reserveCapacity(workItems.count)
+        let localSource = source as? LocalSyncEndpoint
+
+        var start = 0
+        while start < workItems.count {
+            if isCancelled() || Task.isCancelled {
+                return (outcomes, true)
+            }
+            let end = min(start + chunkSize, workItems.count)
+            let chunk = Array(workItems[start..<end])
+            start = end
+
+            var stagedWork: [IndexedSyncWorkItem] = []
+            var uploadItems: [NetworkService.SFTPUploadItem] = []
+            var tempCleanupDirs: [URL] = []
+            defer {
+                for dir in tempCleanupDirs {
+                    try? FileManager.default.removeItem(at: dir)
+                }
+            }
+
+            for work in chunk {
+                if isCancelled() || Task.isCancelled {
+                    return (outcomes, true)
+                }
+                let rel = work.item.relativePath
+                if case .failure(let err) = validatedRelativeSegments(for: rel) {
+                    outcomes.append((work.index, .failed(error: err.message, path: rel)))
+                    progressTracker.recordItem(index: work.index, path: rel, bytes: 0, addBytes: false)
+                    continue
+                }
+                do {
+                    let localURL: URL
+                    if let localSource {
+                        localURL = try localSource.validatedSourceURL(relativePath: rel, isCancelled: isCancelled)
+                    } else {
+                        let tempFile = try await source.readToLocalTempFile(
+                            relativePath: rel,
+                            snapshot: sourceSnapshot(work),
+                            isCancelled: isCancelled
+                        )
+                        let parentDir = tempFile.deletingLastPathComponent().resolvingSymlinksInPath().standardizedFileURL
+                        let tmpRoot = FileManager.default.temporaryDirectory.resolvingSymlinksInPath().standardizedFileURL
+                        tempCleanupDirs.append(parentDir != tmpRoot ? parentDir : tempFile)
+                        localURL = tempFile
+                    }
+                    let remotePath = destination.remotePath(for: rel)
+                    stagedWork.append(work)
+                    uploadItems.append(
+                        NetworkService.SFTPUploadItem(
+                            localURL: localURL,
+                            remotePath: remotePath,
+                            byteSize: work.estimatedBytes
+                        )
+                    )
+                } catch is CancellationError {
+                    return (outcomes, true)
+                } catch let err as FileOpError {
+                    if isCancelled() || Task.isCancelled { return (outcomes, true) }
+                    outcomes.append((work.index, .failed(error: "\(rel): \(err.message)", path: rel)))
+                    progressTracker.recordItem(index: work.index, path: rel, bytes: 0, addBytes: false)
+                } catch {
+                    if isCancelled() || Task.isCancelled { return (outcomes, true) }
+                    let mapped = UserFacingErrorMapper.map(error)
+                    outcomes.append((work.index, .failed(error: "\(rel): \(mapped.inlineSummary)", path: rel)))
+                    progressTracker.recordItem(index: work.index, path: rel, bytes: 0, addBytes: false)
+                }
+            }
+
+            guard !stagedWork.isEmpty else { continue }
+
+            let dirsReady = await destination.ensureDirectoriesBatch(
+                for: stagedWork.map(\.item.relativePath),
+                directoryCache: destDirectoryCache,
+                isCancelled: isCancelled
+            )
+            if !dirsReady || isCancelled() || Task.isCancelled {
+                return (outcomes, true)
+            }
+
+            let cfg = destination.config
+            let pwd = destination.password
+            let route = destination.tailscaleRoute
+            let opts = destination.batchOptions
+            let processBox = ActiveProcessBox()
+            let immutableStaged = stagedWork
+            let immutableUploads = uploadItems
+
+            let batchResults: NetworkService.SFTPBatchItemResults = await withTaskCancellationHandler {
+                await Task.detached(priority: .userInitiated) {
+                    NetworkService.uploadSFTPBatchPerItem(
+                        items: immutableUploads,
+                        config: cfg,
+                        password: pwd,
+                        tailscaleRoute: route,
+                        executableURL: opts.executableURL,
+                        isCancelled: { isCancelled() || processBox.isCancelled },
+                        onAskpassCreated: opts.onAskpassCreated,
+                        onItemCompleted: { localIdx in
+                            guard localIdx < immutableStaged.count else { return }
+                            let work = immutableStaged[localIdx]
+                            progressTracker.recordItem(
+                                index: work.index,
+                                path: work.item.relativePath,
+                                bytes: work.estimatedBytes,
+                                addBytes: true
+                            )
+                        },
+                        onProcessCreated: { proc in
+                            processBox.attach(proc)
+                            opts.onProcessCreated?(proc)
+                        }
+                    )
+                }.value
+            } onCancel: {
+                processBox.cancel()
+            }
+
+            for (localIdx, work) in stagedWork.enumerated() {
+                if batchResults.succeededIndices.contains(localIdx) {
+                    outcomes.append((work.index, .succeeded(trashRecord: nil)))
+                    progressTracker.recordItem(
+                        index: work.index,
+                        path: work.item.relativePath,
+                        bytes: work.estimatedBytes,
+                        addBytes: true
+                    )
+                } else if let err = batchResults.failedErrors[localIdx] {
+                    outcomes.append((work.index, .failed(error: "\(work.item.relativePath): \(err.message)", path: work.item.relativePath)))
+                    progressTracker.recordItem(
+                        index: work.index,
+                        path: work.item.relativePath,
+                        bytes: 0,
+                        addBytes: false
+                    )
+                }
+            }
+
+            if batchResults.cancelled || isCancelled() || Task.isCancelled {
+                return (outcomes, true)
+            }
+        }
+
+        return (outcomes, false)
+    }
+
+    private static func executeBatchedSFTPDownloads(
+        workItems: [IndexedSyncWorkItem],
+        source: SFTPSyncEndpoint,
+        destination: any SyncEndpoint,
+        destDirectoryCache: SyncDirectoryCache,
+        destSnapshot: (IndexedSyncWorkItem) -> SyncFileSnapshot?,
+        progressTracker: SyncExecutionProgressTracker,
+        isCancelled: @escaping @Sendable () -> Bool
+    ) async -> ([(Int, ItemExecutionOutcome)], Bool) {
+        let chunkSize = max(1, source.batchOptions.transferBatchSize)
+        var outcomes: [(Int, ItemExecutionOutcome)] = []
+        outcomes.reserveCapacity(workItems.count)
+        let localDest = destination as? LocalSyncEndpoint
+
+        var start = 0
+        while start < workItems.count {
+            if isCancelled() || Task.isCancelled {
+                return (outcomes, true)
+            }
+            let end = min(start + chunkSize, workItems.count)
+            let chunk = Array(workItems[start..<end])
+            start = end
+
+            let chunkTempDir = FileManager.default.temporaryDirectory
+                .appendingPathComponent("gotoo-sftp-sync-batch-\(UUID().uuidString)", isDirectory: true)
+            do {
+                try FileManager.default.createDirectory(at: chunkTempDir, withIntermediateDirectories: true)
+            } catch {
+                let mapped = UserFacingErrorMapper.map(error)
+                for work in chunk {
+                    outcomes.append((work.index, .failed(error: "\(work.item.relativePath): \(mapped.inlineSummary)", path: work.item.relativePath)))
+                    progressTracker.recordItem(index: work.index, path: work.item.relativePath, bytes: 0, addBytes: false)
+                }
+                continue
+            }
+            defer {
+                try? FileManager.default.removeItem(at: chunkTempDir)
+            }
+
+            var stagedWork: [IndexedSyncWorkItem] = []
+            var downloadItems: [NetworkService.SFTPDownloadItem] = []
+
+            for (offset, work) in chunk.enumerated() {
+                let rel = work.item.relativePath
+                if case .failure(let err) = validatedRelativeSegments(for: rel) {
+                    outcomes.append((work.index, .failed(error: err.message, path: rel)))
+                    progressTracker.recordItem(index: work.index, path: rel, bytes: 0, addBytes: false)
+                    continue
+                }
+                let filename = (rel as NSString).lastPathComponent
+                let safeName = filename.isEmpty ? "file" : filename
+                let tempFile = chunkTempDir.appendingPathComponent("\(offset)-\(safeName)")
+                stagedWork.append(work)
+                downloadItems.append(
+                    NetworkService.SFTPDownloadItem(
+                        remotePath: source.remotePath(for: rel),
+                        localURL: tempFile,
+                        byteSize: work.estimatedBytes
+                    )
+                )
+            }
+
+            guard !stagedWork.isEmpty else { continue }
+
+            let cfg = source.config
+            let pwd = source.password
+            let route = source.tailscaleRoute
+            let opts = source.batchOptions
+            let processBox = ActiveProcessBox()
+            let immutableStaged = stagedWork
+            let immutableDownloads = downloadItems
+
+            let batchResults: NetworkService.SFTPBatchItemResults = await withTaskCancellationHandler {
+                await Task.detached(priority: .userInitiated) {
+                    NetworkService.downloadSFTPBatchPerItem(
+                        items: immutableDownloads,
+                        config: cfg,
+                        password: pwd,
+                        tailscaleRoute: route,
+                        executableURL: opts.executableURL,
+                        isCancelled: { isCancelled() || processBox.isCancelled },
+                        onAskpassCreated: opts.onAskpassCreated,
+                        onItemCompleted: { localIdx in
+                            guard localIdx < immutableStaged.count else { return }
+                            let work = immutableStaged[localIdx]
+                            progressTracker.recordItem(
+                                index: work.index,
+                                path: work.item.relativePath,
+                                bytes: work.estimatedBytes,
+                                addBytes: true
+                            )
+                        },
+                        onProcessCreated: { proc in
+                            processBox.attach(proc)
+                            opts.onProcessCreated?(proc)
+                        }
+                    )
+                }.value
+            } onCancel: {
+                processBox.cancel()
+            }
+
+            for (localIdx, work) in stagedWork.enumerated() {
+                let rel = work.item.relativePath
+                if batchResults.succeededIndices.contains(localIdx) {
+                    if isCancelled() || Task.isCancelled {
+                        return (outcomes, true)
+                    }
+                    let tempFile = downloadItems[localIdx].localURL
+                    let remotePath = downloadItems[localIdx].remotePath
+                    do {
+                        let trashRecord: LocalSyncTrashRecord?
+                        if let localDest {
+                            trashRecord = try await localDest.writeFromLocalFileReturningTrashRecord(
+                                tempFile,
+                                relativePath: rel,
+                                snapshot: destSnapshot(work),
+                                isCancelled: isCancelled
+                            )
+                            if let finalURL = try? localDest.validatedSourceURL(relativePath: rel, isCancelled: { false }) {
+                                let sourceURL = NetworkService.buildSFTPURL(config: cfg, remotePath: remotePath)
+                                _ = FileQuarantine.apply(to: finalURL, sourceURL: sourceURL)
+                            }
+                        } else {
+                            try await destination.writeFromLocalFile(
+                                tempFile,
+                                relativePath: rel,
+                                snapshot: destSnapshot(work),
+                                directoryCache: destDirectoryCache,
+                                isCancelled: isCancelled
+                            )
+                            trashRecord = nil
+                        }
+                        outcomes.append((work.index, .succeeded(trashRecord: trashRecord)))
+                        progressTracker.recordItem(index: work.index, path: rel, bytes: work.estimatedBytes, addBytes: true)
+                    } catch is CancellationError {
+                        return (outcomes, true)
+                    } catch let err as FileOpError {
+                        if isCancelled() || Task.isCancelled { return (outcomes, true) }
+                        outcomes.append((work.index, .failed(error: "\(rel): \(err.message)", path: rel)))
+                        progressTracker.recordItem(index: work.index, path: rel, bytes: 0, addBytes: false)
+                    } catch {
+                        if isCancelled() || Task.isCancelled { return (outcomes, true) }
+                        let mapped = UserFacingErrorMapper.map(error)
+                        outcomes.append((work.index, .failed(error: "\(rel): \(mapped.inlineSummary)", path: rel)))
+                        progressTracker.recordItem(index: work.index, path: rel, bytes: 0, addBytes: false)
+                    }
+                } else if let err = batchResults.failedErrors[localIdx] {
+                    outcomes.append((work.index, .failed(error: "\(rel): \(err.message)", path: rel)))
+                    progressTracker.recordItem(index: work.index, path: rel, bytes: 0, addBytes: false)
+                }
+            }
+
+            if batchResults.cancelled || isCancelled() || Task.isCancelled {
+                return (outcomes, true)
+            }
+        }
+
+        return (outcomes, false)
+    }
+
+    private static func executeBatchedSFTPDeletes(
+        workItems: [IndexedSyncWorkItem],
+        endpoint: SFTPSyncEndpoint,
+        progressTracker: SyncExecutionProgressTracker,
+        isCancelled: @escaping @Sendable () -> Bool
+    ) async -> ([(Int, ItemExecutionOutcome)], Bool) {
+        let chunkSize = max(1, endpoint.batchOptions.deleteBatchSize)
+        var outcomes: [(Int, ItemExecutionOutcome)] = []
+        outcomes.reserveCapacity(workItems.count)
+
+        var start = 0
+        while start < workItems.count {
+            if isCancelled() || Task.isCancelled {
+                return (outcomes, true)
+            }
+            let end = min(start + chunkSize, workItems.count)
+            let chunk = Array(workItems[start..<end])
+            start = end
+
+            var validWork: [IndexedSyncWorkItem] = []
+            var remotePaths: [String] = []
+            for work in chunk {
+                let rel = work.item.relativePath
+                if case .failure(let err) = validatedRelativeSegments(for: rel) {
+                    outcomes.append((work.index, .failed(error: err.message, path: rel)))
+                    progressTracker.recordItem(index: work.index, path: rel, bytes: 0, addBytes: false)
+                    continue
+                }
+                validWork.append(work)
+                remotePaths.append(endpoint.remotePath(for: rel))
+            }
+
+            guard !validWork.isEmpty else { continue }
+
+            let cfg = endpoint.config
+            let pwd = endpoint.password
+            let route = endpoint.tailscaleRoute
+            let opts = endpoint.batchOptions
+            let processBox = ActiveProcessBox()
+            let immutableValid = validWork
+            let immutablePaths = remotePaths
+
+            let batchResults: NetworkService.SFTPBatchItemResults = await withTaskCancellationHandler {
+                await Task.detached(priority: .userInitiated) {
+                    NetworkService.deleteSFTPBatchPerItem(
+                        config: cfg,
+                        remotePaths: immutablePaths,
+                        password: pwd,
+                        tailscaleRoute: route,
+                        executableURL: opts.executableURL,
+                        isCancelled: { isCancelled() || processBox.isCancelled },
+                        onAskpassCreated: opts.onAskpassCreated,
+                        onItemCompleted: { localIdx in
+                            guard localIdx < immutableValid.count else { return }
+                            let work = immutableValid[localIdx]
+                            progressTracker.recordItem(
+                                index: work.index,
+                                path: work.item.relativePath,
+                                bytes: 0,
+                                addBytes: false
+                            )
+                        },
+                        onProcessCreated: { proc in
+                            processBox.attach(proc)
+                            opts.onProcessCreated?(proc)
+                        }
+                    )
+                }.value
+            } onCancel: {
+                processBox.cancel()
+            }
+
+            for (localIdx, work) in validWork.enumerated() {
+                if batchResults.succeededIndices.contains(localIdx) {
+                    outcomes.append((work.index, .succeeded(trashRecord: nil)))
+                    progressTracker.recordItem(index: work.index, path: work.item.relativePath, bytes: 0, addBytes: false)
+                } else if let err = batchResults.failedErrors[localIdx] {
+                    outcomes.append((work.index, .failed(error: "\(work.item.relativePath): \(err.message)", path: work.item.relativePath)))
+                    progressTracker.recordItem(index: work.index, path: work.item.relativePath, bytes: 0, addBytes: false)
+                }
+            }
+
+            if batchResults.cancelled || isCancelled() || Task.isCancelled {
+                return (outcomes, true)
+            }
+        }
+
+        return (outcomes, false)
     }
 
     private static func executeSingleItem(
@@ -2069,6 +3076,65 @@ public enum FolderSyncService {
             let mapped = UserFacingErrorMapper.map(error)
             return .failed(error: "\(item.relativePath): \(mapped.inlineSummary)", path: item.relativePath)
         }
+    }
+
+    static func collectRemoteSnapshotsBFSBatched(
+        rootKey: String,
+        batchSize: Int,
+        options: FolderSyncOptions,
+        skipSymlinks: Bool = false,
+        isCancelled: @escaping @Sendable () -> Bool,
+        listDirectoriesBatch: @escaping @Sendable ([String]) async throws -> [String: [FileEntry]],
+        childDirectoryKey: @escaping @Sendable (FileEntry, String) -> String?,
+        makeSnapshot: @escaping @Sendable (FileEntry) -> SyncFileSnapshot
+    ) async throws -> [String: SyncFileSnapshot] {
+        let effectiveBatchSize = max(1, batchSize)
+        var map: [String: SyncFileSnapshot] = [:]
+        var visited: Set<String> = [rootKey]
+        var frontier: [(key: String, relativePrefix: String)] = [(rootKey, "")]
+
+        while !frontier.isEmpty {
+            if isCancelled() || Task.isCancelled { return [:] }
+            let currentLevel = frontier
+            frontier = []
+
+            var start = 0
+            while start < currentLevel.count {
+                if isCancelled() || Task.isCancelled { return [:] }
+                let end = min(start + effectiveBatchSize, currentLevel.count)
+                let chunk = Array(currentLevel[start..<end])
+                start = end
+
+                let listedByKey = try await listDirectoriesBatch(chunk.map(\.key))
+                if isCancelled() || Task.isCancelled { return [:] }
+
+                for node in chunk {
+                    let entries = listedByKey[node.key] ?? []
+                    for entry in entries {
+                        if isCancelled() || Task.isCancelled { return [:] }
+                        if skipSymlinks && entry.isSymlink { continue }
+                        let name = entry.name
+                        if name.isEmpty || name == "." || name == ".." { continue }
+                        if !options.includeHidden && name.hasPrefix(".") { continue }
+                        let rel = node.relativePrefix.isEmpty ? name : "\(node.relativePrefix)/\(name)"
+                        if options.excludePatterns.contains(where: {
+                            FileService.matchesGlob(name, pattern: $0) || FileService.matchesGlob(rel, pattern: $0)
+                        }) {
+                            continue
+                        }
+                        if entry.isDirectory {
+                            if let childKey = childDirectoryKey(entry, rel), visited.insert(childKey).inserted {
+                                frontier.append((childKey, rel))
+                            }
+                        } else {
+                            map[rel] = makeSnapshot(entry)
+                        }
+                    }
+                }
+            }
+        }
+
+        return map
     }
 
     static func collectRemoteSnapshotsBFS(
