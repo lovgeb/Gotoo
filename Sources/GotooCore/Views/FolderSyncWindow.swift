@@ -47,6 +47,7 @@ public final class FolderSyncWindowController: GotooAccessibleWindowController, 
     private var includeHidden = false
     private var deleteExtraneous = false
     private var compareContentByHash = false
+    private var useGlobalSkipRules = true
     private var excludePatterns: [String] = [".DS_Store", "*.tmp"]
 
     public var lastExecutionSummaryText: String { summaryLabel.stringValue }
@@ -81,6 +82,10 @@ public final class FolderSyncWindowController: GotooAccessibleWindowController, 
     private let compareContentSwitch = GotooToggleSwitch(isOn: false)
     private let compareContentLabel = NSTextField(
         labelWithString: GotooL10n.text("folderSync.option.compareContent", defaultValue: "Compare Content (SHA-256)")
+    )
+    private let globalSkipSwitch = GotooToggleSwitch(isOn: true)
+    private let globalSkipLabel = NSTextField(
+        labelWithString: GotooL10n.text("folderSync.option.useGlobalSkipRules", defaultValue: "Global Skip Rules")
     )
     private let excludeLabel = NSTextField(labelWithString: "忽略:")
     private let excludeField = GotooCapsuleTextField(frame: .zero)
@@ -163,7 +168,8 @@ public final class FolderSyncWindowController: GotooAccessibleWindowController, 
             includeHidden: includeHidden,
             deleteExtraneous: (mode == .twoWay) ? false : deleteExtraneous,
             excludePatterns: excludePatterns,
-            compareContentByHash: compareContentByHash
+            compareContentByHash: compareContentByHash,
+            useGlobalSkipRules: useGlobalSkipRules
         )
         let left = leftEndpoint
         let right = rightEndpoint
@@ -418,6 +424,7 @@ public final class FolderSyncWindowController: GotooAccessibleWindowController, 
         hiddenLabel.textColor = theme.inkSecondary
         deleteLabel.textColor = (mode == .twoWay) ? theme.inkTertiary : theme.inkSecondary
         compareContentLabel.textColor = theme.inkSecondary
+        globalSkipLabel.textColor = theme.inkSecondary
         excludeLabel.textColor = theme.inkSecondary
         summaryLabel.textColor = theme.inkTertiary
         footerDivider.lineColor = theme.hairline.scalingAlpha(by: theme.isDark ? 1.05 : 0.75)
@@ -427,7 +434,7 @@ public final class FolderSyncWindowController: GotooAccessibleWindowController, 
         listCard.needsDisplay = true
         for view: NSView in [
             presetPopUp, savePresetBtn, deletePresetBtn,
-            chooseLeftBtn, swapBtn, chooseRightBtn, modeSeg, hiddenSwitch, deleteSwitch, compareContentSwitch,
+            chooseLeftBtn, swapBtn, chooseRightBtn, modeSeg, hiddenSwitch, deleteSwitch, compareContentSwitch, globalSkipSwitch,
             rescanBtn, selectAllBtn, deselectAllBtn, closeBtn, executeBtn,
         ] {
             view.needsDisplay = true
@@ -542,6 +549,19 @@ public final class FolderSyncWindowController: GotooAccessibleWindowController, 
         }
         GotooAccessibilityHelpers.associateLabel(compareContentLabel, with: compareContentSwitch)
 
+        globalSkipLabel.font = DesignTokens.fontSmall(11.5)
+        globalSkipLabel.textColor = theme.inkSecondary
+        globalSkipLabel.setContentHuggingPriority(.required, for: .horizontal)
+        globalSkipSwitch.toolTip = GotooL10n.text(
+            "folderSync.option.useGlobalSkipRulesTooltip",
+            defaultValue: "Apply global transfer skip rules and per-server overrides in addition to preset exclusions"
+        )
+        globalSkipSwitch.onToggle = { [weak self] on in
+            self?.useGlobalSkipRules = on
+            self?.rescan()
+        }
+        GotooAccessibilityHelpers.associateLabel(globalSkipLabel, with: globalSkipSwitch)
+
         excludeLabel.font = DesignTokens.fontSmall(11.5)
         excludeLabel.textColor = theme.inkSecondary
         excludeLabel.setContentHuggingPriority(.required, for: .horizontal)
@@ -566,7 +586,7 @@ public final class FolderSyncWindowController: GotooAccessibleWindowController, 
             presetLabel, presetPopUp, savePresetBtn, deletePresetBtn,
             chooseLeftBtn, leftPathLabel, swapBtn, chooseRightBtn, rightPathLabel,
             modeSeg, hiddenSwitch, hiddenLabel, deleteSwitch, deleteLabel, rescanBtn,
-            compareContentSwitch, compareContentLabel, excludeLabel, excludeField,
+            compareContentSwitch, compareContentLabel, globalSkipSwitch, globalSkipLabel, excludeLabel, excludeField,
         ] {
             v.translatesAutoresizingMaskIntoConstraints = false
             hc.addSubview(v)
@@ -652,8 +672,13 @@ public final class FolderSyncWindowController: GotooAccessibleWindowController, 
             compareContentLabel.centerYAnchor.constraint(equalTo: compareContentSwitch.centerYAnchor),
             compareContentLabel.leadingAnchor.constraint(equalTo: compareContentSwitch.trailingAnchor, constant: 5),
 
+            globalSkipSwitch.centerYAnchor.constraint(equalTo: compareContentSwitch.centerYAnchor),
+            globalSkipSwitch.leadingAnchor.constraint(equalTo: compareContentLabel.trailingAnchor, constant: 12),
+            globalSkipLabel.centerYAnchor.constraint(equalTo: compareContentSwitch.centerYAnchor),
+            globalSkipLabel.leadingAnchor.constraint(equalTo: globalSkipSwitch.trailingAnchor, constant: 5),
+
             excludeLabel.centerYAnchor.constraint(equalTo: compareContentSwitch.centerYAnchor),
-            excludeLabel.leadingAnchor.constraint(equalTo: compareContentLabel.trailingAnchor, constant: 14),
+            excludeLabel.leadingAnchor.constraint(equalTo: globalSkipLabel.trailingAnchor, constant: 12),
 
             excludeField.centerYAnchor.constraint(equalTo: compareContentSwitch.centerYAnchor),
             excludeField.leadingAnchor.constraint(equalTo: excludeLabel.trailingAnchor, constant: 5),
@@ -862,13 +887,18 @@ public final class FolderSyncWindowController: GotooAccessibleWindowController, 
     private func updateSummary(preservingSummary: String? = nil, announce: Bool = true) {
         let activeCount = items.filter { $0.isIncluded && $0.action != .skip }.count
         let skipCount = items.count - activeCount
+        let filteredSkippedCount = lastPlan?.skippedCount ?? 0
         if let preservingSummary {
             summaryLabel.stringValue = preservingSummary
         } else {
+            let skippedSuffix =
+                filteredSkippedCount > 0
+                ? " · \(String(format: GotooL10n.text("folderSync.summary.ruleSkippedFormat", defaultValue: "Skipped by rules: %lld"), Int64(filteredSkippedCount)))"
+                : ""
             let summaryText =
                 items.isEmpty
-                ? "两侧文件夹内容一致，无需同步"
-                : "共发现 \(items.count) 项差异 · 将执行 \(activeCount) 项 · 跳过 \(skipCount) 项"
+                ? "两侧文件夹内容一致，无需同步\(skippedSuffix)"
+                : "共发现 \(items.count) 项差异 · 将执行 \(activeCount) 项 · 跳过 \(skipCount) 项\(skippedSuffix)"
             summaryLabel.setAccessibleStatus(
                 summaryText,
                 priority: .medium,
@@ -999,6 +1029,8 @@ public final class FolderSyncWindowController: GotooAccessibleWindowController, 
         deleteLabel.textColor = (preset.mode == .twoWay) ? AppState.shared.resolvedTheme.inkTertiary : AppState.shared.resolvedTheme.inkSecondary
         compareContentByHash = preset.compareContentByHash
         compareContentSwitch.isOn = preset.compareContentByHash
+        useGlobalSkipRules = preset.useGlobalSkipRules
+        globalSkipSwitch.isOn = preset.useGlobalSkipRules
         excludePatterns = preset.excludePatterns
         excludeField.stringValue = preset.excludePatterns.joined(separator: ", ")
         rebuildKeyViewLoop()
@@ -1044,7 +1076,8 @@ public final class FolderSyncWindowController: GotooAccessibleWindowController, 
                 includeHidden: self.includeHidden,
                 deleteExtraneous: (self.mode == .twoWay) ? false : self.deleteExtraneous,
                 compareContentByHash: self.compareContentByHash,
-                excludePatterns: patterns
+                excludePatterns: patterns,
+                useGlobalSkipRules: self.useGlobalSkipRules
             )
             if SyncPresetStore.save(preset, to: self.presetFileURL) {
                 self.reloadPresets()

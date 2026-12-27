@@ -462,6 +462,8 @@ public struct UserSettings: Codable, Sendable {
     public var fileColoringEnabled: Bool = false
     public var fileColoringIgnoreSelected: Bool = true
     public var fileColorRules: [FileColorRule] = FileColoringService.defaultPresetRules
+    public var transferSkipRulesEnabled: Bool = true
+    public var transferSkipRules: [TransferSkipRule] = TransferSkipRuleEngine.defaultPresetRules
 
     public var autoInstallAppPackages: Bool = false
     public var autoEjectAfterAppInstall: Bool = true
@@ -511,6 +513,7 @@ public struct UserSettings: Codable, Sendable {
         case visibleListColumns, autoCloseListColumns, calculateAllFolderSizes, automaticFolderSymbolsEnabled
         case newFileTemplates, customEditorApp, diffToolPreset, customDiffToolCommand, quickLaunchItems
         case fileColoringEnabled, fileColoringIgnoreSelected, fileColorRules
+        case transferSkipRulesEnabled, transferSkipRules
         case autoInstallAppPackages, autoEjectAfterAppInstall
         case autoStashNewItems, autoStashDirectories
         case stashAutoHideSeconds, stashAutoExpireMinutes, stashSmartClassifyScope
@@ -678,6 +681,8 @@ public struct UserSettings: Codable, Sendable {
         fileColoringEnabled = try c.decodeIfPresent(Bool.self, forKey: .fileColoringEnabled) ?? false
         fileColoringIgnoreSelected = try c.decodeIfPresent(Bool.self, forKey: .fileColoringIgnoreSelected) ?? true
         fileColorRules = try c.decodeIfPresent([FileColorRule].self, forKey: .fileColorRules) ?? FileColoringService.defaultPresetRules
+        transferSkipRulesEnabled = try c.decodeIfPresent(Bool.self, forKey: .transferSkipRulesEnabled) ?? true
+        transferSkipRules = try c.decodeIfPresent([TransferSkipRule].self, forKey: .transferSkipRules) ?? TransferSkipRuleEngine.defaultPresetRules
         autoInstallAppPackages = try c.decodeIfPresent(Bool.self, forKey: .autoInstallAppPackages) ?? false
         autoEjectAfterAppInstall = try c.decodeIfPresent(Bool.self, forKey: .autoEjectAfterAppInstall) ?? true
         autoStashNewItems = try c.decodeIfPresent(Bool.self, forKey: .autoStashNewItems) ?? true

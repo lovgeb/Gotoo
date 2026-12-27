@@ -107,6 +107,7 @@ public struct SyncPreset: Codable, Identifiable, Equatable, Hashable, Sendable {
     public var deleteExtraneous: Bool
     public var compareContentByHash: Bool
     public var excludePatterns: [String]
+    public var useGlobalSkipRules: Bool
     public var createdAt: Date
 
     public init(
@@ -119,6 +120,7 @@ public struct SyncPreset: Codable, Identifiable, Equatable, Hashable, Sendable {
         deleteExtraneous: Bool = false,
         compareContentByHash: Bool = false,
         excludePatterns: [String] = [".DS_Store", "*.tmp"],
+        useGlobalSkipRules: Bool = true,
         createdAt: Date = Date()
     ) {
         self.id = id
@@ -130,6 +132,7 @@ public struct SyncPreset: Codable, Identifiable, Equatable, Hashable, Sendable {
         self.deleteExtraneous = deleteExtraneous
         self.compareContentByHash = compareContentByHash
         self.excludePatterns = excludePatterns
+        self.useGlobalSkipRules = useGlobalSkipRules
         self.createdAt = createdAt
     }
 
@@ -143,6 +146,7 @@ public struct SyncPreset: Codable, Identifiable, Equatable, Hashable, Sendable {
         case deleteExtraneous
         case compareContentByHash
         case excludePatterns
+        case useGlobalSkipRules
         case createdAt
     }
 
@@ -157,6 +161,7 @@ public struct SyncPreset: Codable, Identifiable, Equatable, Hashable, Sendable {
         deleteExtraneous = try c.decodeIfPresent(Bool.self, forKey: .deleteExtraneous) ?? false
         compareContentByHash = try c.decodeIfPresent(Bool.self, forKey: .compareContentByHash) ?? false
         excludePatterns = try c.decodeIfPresent([String].self, forKey: .excludePatterns) ?? [".DS_Store", "*.tmp"]
+        useGlobalSkipRules = try c.decodeIfPresent(Bool.self, forKey: .useGlobalSkipRules) ?? true
         createdAt = try c.decodeIfPresent(Date.self, forKey: .createdAt) ?? Date()
     }
 }

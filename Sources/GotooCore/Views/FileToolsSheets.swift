@@ -810,6 +810,18 @@ public final class ConnectServerWindowController: GotooAccessibleWindowControlle
     private let pathField = GotooCapsuleTextField(frame: .zero)
     private let proxyJumpLabel = NSTextField.gotooOpticallyCenteredLabel("跳板机", font: DesignTokens.fontSmall(11.5), alignment: .right)
     private let proxyJumpField = GotooCapsuleTextField(frame: .zero)
+    private let skipModeLabel = NSTextField.gotooOpticallyCenteredLabel(
+        GotooL10n.text("connectServer.skipRulesLabel", defaultValue: "Skip Rules"),
+        font: DesignTokens.fontSmall(11.5),
+        alignment: .right
+    )
+    private let skipModePopUp = GotooPopUpButton(frame: .zero)
+    private let skipCustomLabel = NSTextField.gotooOpticallyCenteredLabel(
+        GotooL10n.text("connectServer.customSkipLabel", defaultValue: "Extra Skip"),
+        font: DesignTokens.fontSmall(11.5),
+        alignment: .right
+    )
+    private let skipCustomField = GotooCapsuleTextField(frame: .zero)
     private let tlsCheck = GotooCheckBox(title: "使用 TLS / HTTPS", isChecked: true)
     let allowInsecureTLSCheck = GotooCheckBox(title: "允许自签名证书", isChecked: false)
     private let tsSSHCheck = GotooCheckBox(title: "使用 Tailscale SSH", isChecked: false)
@@ -837,6 +849,8 @@ public final class ConnectServerWindowController: GotooAccessibleWindowControlle
     private var bookmarkImportController: BookmarkImportWindowController?
     private var tailscaleNodes: [TailscaleNode] = []
     private var editingServerID: UUID?
+    private var editingDisabledSkipPresetKeys: [String] = []
+    private var editingCustomSkipRules: [TransferSkipRule] = []
     private var sshCandidates: [NetworkService.SSHIdentityCandidate] = []
     private var selectedSSHKeyPath: String?
     private var isTestingConnection = false
@@ -848,7 +862,7 @@ public final class ConnectServerWindowController: GotooAccessibleWindowControlle
 
     public init() {
         let win = NSWindow(
-            contentRect: NSRect(x: 0, y: 0, width: 516, height: 582),
+            contentRect: NSRect(x: 0, y: 0, width: 516, height: 654),
             styleMask: [.titled, .closable],
             backing: .buffered,
             defer: false
@@ -880,10 +894,12 @@ public final class ConnectServerWindowController: GotooAccessibleWindowControlle
         }
         sshKeyLabel.textColor = theme.inkSecondary
         proxyJumpLabel.textColor = theme.inkSecondary
+        skipModeLabel.textColor = theme.inkSecondary
+        skipCustomLabel.textColor = theme.inkSecondary
         let dividerColor = theme.hairline.scalingAlpha(by: theme.isDark ? 1.05 : 0.75)
         savedDivider.lineColor = dividerColor
         footerDivider.lineColor = dividerColor
-        for field in [nameField, groupField, hostField, portField, userField, passField, pathField, proxyJumpField] {
+        for field in [nameField, groupField, hostField, portField, userField, passField, pathField, proxyJumpField, skipCustomField] {
             field.applyTheme()
         }
         formCard.needsDisplay = true
@@ -971,26 +987,32 @@ public final class ConnectServerWindowController: GotooAccessibleWindowControlle
         pathField.stringValue = "/"
         pathField.placeholderString = "例如：/ 或 /srv/data"
         proxyJumpField.placeholderString = "可选，例如：bastion 或 user@jump:22"
+        skipModePopUp.setCases(ServerSkipRuleOverrideMode.allCases, selected: .inherit, title: \.localizedTitle)
+        skipModePopUp.onSelect = { [weak self] _, _ in self?.updateSkipOverrideControls() }
+        skipCustomField.placeholderString = GotooL10n.text(
+            "connectServer.customSkipPlaceholder",
+            defaultValue: "Optional server glob patterns, e.g. *.log, .env"
+        )
 
         hostField.onTextChanged = { [weak self] _ in self?.refreshLocalityStatusHint() }
         portField.onTextChanged = { [weak self] _ in self?.refreshLocalityStatusHint() }
         proxyJumpField.onTextChanged = { [weak self] _ in self?.refreshLocalityStatusHint() }
 
-        savedDivider.frame = NSRect(x: 28, y: 430, width: W - 56, height: 0.5)
+        savedDivider.frame = NSRect(x: 28, y: 502, width: W - 56, height: 0.5)
         savedDivider.lineColor = theme.hairline.scalingAlpha(by: theme.isDark ? 1.05 : 0.75)
         savedDivider.autoresizingMask = [.width, .minYMargin]
         content.addSubview(savedDivider)
 
         let rows: [(String, NSView, CGFloat, CGFloat)] = [
-            ("已存配置", savedPopUp, 478, W - 234),
-            ("Tailscale", tailscalePopUp, 442, W - 234),
-            ("连接名称", nameField, 392, W - 138),
-            (GotooL10n.text("connectServer.groupLabel", defaultValue: "Group"), groupField, 356, W - 138),
-            ("协议", kindPopUp, 320, 232),
-            ("主机地址", hostField, 284, W - 246),
-            ("用户名", userField, 248, W - 138),
-            ("密码", passField, 212, W - 138),
-            ("根路径", pathField, 176, W - 138),
+            ("已存配置", savedPopUp, 550, W - 234),
+            ("Tailscale", tailscalePopUp, 514, W - 234),
+            ("连接名称", nameField, 464, W - 138),
+            (GotooL10n.text("connectServer.groupLabel", defaultValue: "Group"), groupField, 428, W - 138),
+            ("协议", kindPopUp, 392, 232),
+            ("主机地址", hostField, 356, W - 246),
+            ("用户名", userField, 320, W - 138),
+            ("密码", passField, 284, W - 138),
+            ("根路径", pathField, 248, W - 138),
         ]
         for (title, control, y, w) in rows {
             let l = NSTextField.gotooOpticallyCenteredLabel(title, font: DesignTokens.fontSmall(11.5), alignment: .right)
@@ -1008,62 +1030,80 @@ public final class ConnectServerWindowController: GotooAccessibleWindowControlle
 
         let portLbl = NSTextField.gotooOpticallyCenteredLabel("端口", font: DesignTokens.fontSmall(11.5), alignment: .right)
         portLbl.textColor = theme.inkSecondary
-        portLbl.frame = NSRect(x: W - 132, y: 284, width: 32, height: 26)
+        portLbl.frame = NSRect(x: W - 132, y: 356, width: 32, height: 26)
         portLbl.autoresizingMask = [.minYMargin]
         formLabels.append(portLbl)
         content.addSubview(portLbl)
 
-        portField.frame = NSRect(x: W - 94, y: 284, width: 64, height: 26)
+        portField.frame = NSRect(x: W - 94, y: 356, width: 64, height: 26)
         portField.autoresizingMask = [.minYMargin]
         GotooAccessibilityHelpers.associateLabel(portLbl, with: portField)
         content.addSubview(portField)
 
-        deleteServerBtn.frame = NSRect(x: W - 118, y: 478, width: 88, height: 26)
+        deleteServerBtn.frame = NSRect(x: W - 118, y: 550, width: 88, height: 26)
         deleteServerBtn.autoresizingMask = [.minYMargin]
         content.addSubview(deleteServerBtn)
 
-        tailscaleSettingsBtn.frame = NSRect(x: W - 118, y: 442, width: 88, height: 26)
+        tailscaleSettingsBtn.frame = NSRect(x: W - 118, y: 514, width: 88, height: 26)
         tailscaleSettingsBtn.autoresizingMask = [.minYMargin]
         content.addSubview(tailscaleSettingsBtn)
 
-        tlsCheck.frame = NSRect(x: 348, y: 323, width: max(128, W - 368), height: 20)
+        tlsCheck.frame = NSRect(x: 348, y: 395, width: max(128, W - 368), height: 20)
         tlsCheck.autoresizingMask = [.minYMargin]
         content.addSubview(tlsCheck)
 
-        tsSSHCheck.frame = NSRect(x: 348, y: 323, width: max(128, W - 368), height: 20)
+        tsSSHCheck.frame = NSRect(x: 348, y: 395, width: max(128, W - 368), height: 20)
         tsSSHCheck.autoresizingMask = [.minYMargin]
         tsSSHCheck.isHidden = true
         content.addSubview(tsSSHCheck)
 
         sshKeyLabel.textColor = theme.inkSecondary
-        sshKeyLabel.frame = NSRect(x: 24, y: 140, width: 76, height: 26)
+        sshKeyLabel.frame = NSRect(x: 24, y: 212, width: 76, height: 26)
         sshKeyLabel.autoresizingMask = [.minYMargin]
         content.addSubview(sshKeyLabel)
-        sshKeyPopUp.frame = NSRect(x: 108, y: 140, width: W - 138, height: 26)
+        sshKeyPopUp.frame = NSRect(x: 108, y: 212, width: W - 138, height: 26)
         sshKeyPopUp.autoresizingMask = [.minYMargin]
         GotooAccessibilityHelpers.associateLabel(sshKeyLabel, with: sshKeyPopUp)
         content.addSubview(sshKeyPopUp)
 
-        allowInsecureTLSCheck.frame = NSRect(x: 108, y: 143, width: 180, height: 20)
+        allowInsecureTLSCheck.frame = NSRect(x: 108, y: 215, width: 180, height: 20)
         allowInsecureTLSCheck.autoresizingMask = [.minYMargin]
         allowInsecureTLSCheck.isHidden = true
         content.addSubview(allowInsecureTLSCheck)
 
-        sshPermLabel.frame = NSRect(x: 108, y: 116, width: W - 234, height: 18)
+        sshPermLabel.frame = NSRect(x: 108, y: 188, width: W - 234, height: 18)
         sshPermLabel.autoresizingMask = [.minYMargin]
-        sshFixPermBtn.frame = NSRect(x: W - 118, y: 114, width: 88, height: 22)
+        sshFixPermBtn.frame = NSRect(x: W - 118, y: 186, width: 88, height: 22)
         sshFixPermBtn.autoresizingMask = [.minYMargin]
         content.addSubview(sshPermLabel)
         content.addSubview(sshFixPermBtn)
 
         proxyJumpLabel.textColor = theme.inkSecondary
-        proxyJumpLabel.frame = NSRect(x: 24, y: 80, width: 76, height: 26)
+        proxyJumpLabel.frame = NSRect(x: 24, y: 152, width: 76, height: 26)
         proxyJumpLabel.autoresizingMask = [.minYMargin]
         content.addSubview(proxyJumpLabel)
-        proxyJumpField.frame = NSRect(x: 108, y: 80, width: W - 138, height: 26)
+        proxyJumpField.frame = NSRect(x: 108, y: 152, width: W - 138, height: 26)
         proxyJumpField.autoresizingMask = [.minYMargin]
         GotooAccessibilityHelpers.associateLabel(proxyJumpLabel, with: proxyJumpField)
         content.addSubview(proxyJumpField)
+
+        skipModeLabel.textColor = theme.inkSecondary
+        skipModeLabel.frame = NSRect(x: 24, y: 116, width: 76, height: 26)
+        skipModeLabel.autoresizingMask = [.minYMargin]
+        content.addSubview(skipModeLabel)
+        skipModePopUp.frame = NSRect(x: 108, y: 116, width: W - 138, height: 26)
+        skipModePopUp.autoresizingMask = [.minYMargin]
+        GotooAccessibilityHelpers.associateLabel(skipModeLabel, with: skipModePopUp)
+        content.addSubview(skipModePopUp)
+
+        skipCustomLabel.textColor = theme.inkSecondary
+        skipCustomLabel.frame = NSRect(x: 24, y: 80, width: 76, height: 26)
+        skipCustomLabel.autoresizingMask = [.minYMargin]
+        content.addSubview(skipCustomLabel)
+        skipCustomField.frame = NSRect(x: 108, y: 80, width: W - 138, height: 26)
+        skipCustomField.autoresizingMask = [.minYMargin]
+        GotooAccessibilityHelpers.associateLabel(skipCustomLabel, with: skipCustomField)
+        content.addSubview(skipCustomField)
 
         statusLabel.textColor = theme.inkSecondary
         statusLabel.lineBreakMode = .byTruncatingTail
@@ -1406,6 +1446,30 @@ public final class ConnectServerWindowController: GotooAccessibleWindowControlle
         let cleanJump = proxyJumpField.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
         let rawPath = pathField.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
         let basePath = rawPath.isEmpty ? (kind == .ssh ? "" : "/") : rawPath
+        let skipMode = skipModePopUp.selectedCase(from: ServerSkipRuleOverrideMode.allCases) ?? .inherit
+        let customPatterns = skipCustomField.stringValue
+            .split(separator: ",")
+            .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
+            .filter { !$0.isEmpty }
+        let resolvedCustomRules: [TransferSkipRule]
+        if customPatterns.isEmpty {
+            resolvedCustomRules = []
+        } else if editingCustomSkipRules.count == 1,
+            editingCustomSkipRules[0].patterns == customPatterns
+        {
+            resolvedCustomRules = editingCustomSkipRules
+        } else {
+            resolvedCustomRules = [
+                TransferSkipRule(
+                    name: GotooL10n.text("connectServer.customSkipRuleName", defaultValue: "Server Custom Skip"),
+                    isEnabled: true,
+                    target: .any,
+                    matchField: .name,
+                    matchMode: .glob,
+                    patterns: customPatterns
+                )
+            ]
+        }
         let cfg = ServerConnectionConfig(
             id: editingServerID ?? UUID(),
             name: name.isEmpty ? host : name,
@@ -1419,7 +1483,10 @@ public final class ConnectServerWindowController: GotooAccessibleWindowControlle
             sshIdentityFile: usesSSH ? selectedSSHKeyPath : nil,
             proxyJump: (usesSSH && !cleanJump.isEmpty) ? cleanJump : nil,
             useTailscaleSSH: (kind == .ssh) && tsSSHCheck.isChecked,
-            groupPath: ServerConnectionConfig.parseGroupPath(groupField.stringValue)
+            groupPath: ServerConnectionConfig.parseGroupPath(groupField.stringValue),
+            skipRuleOverrideMode: skipMode,
+            disabledSkipPresetKeys: editingDisabledSkipPresetKeys,
+            customSkipRules: resolvedCustomRules
         )
         let pwd = passField.stringValue.isEmpty ? nil : passField.stringValue
         return .success((cfg, pwd))
@@ -1463,15 +1530,29 @@ public final class ConnectServerWindowController: GotooAccessibleWindowControlle
         }
     }
 
+    private func updateSkipOverrideControls() {
+        let mode = skipModePopUp.selectedCase(from: ServerSkipRuleOverrideMode.allCases) ?? .inherit
+        let enabled = (mode != .disableAll)
+        skipCustomField.textField.isEnabled = enabled
+        skipCustomField.alphaValue = enabled ? 1.0 : 0.5
+    }
+
     @objc private func pickSaved() {
         let idx = savedPopUp.indexOfSelectedItem
         guard idx >= 0, let entry = savedPopUpEntries[safe: idx], let cfg = entry else {
             editingServerID = nil
+            editingDisabledSkipPresetKeys = []
+            editingCustomSkipRules = []
             groupField.stringValue = ""
+            skipModePopUp.selectCase(.inherit, in: ServerSkipRuleOverrideMode.allCases)
+            skipCustomField.stringValue = ""
+            updateSkipOverrideControls()
             deleteServerBtn.isEnabled = false
             return
         }
         editingServerID = cfg.id
+        editingDisabledSkipPresetKeys = cfg.disabledSkipPresetKeys
+        editingCustomSkipRules = cfg.customSkipRules
         deleteServerBtn.isEnabled = true
         nameField.stringValue = cfg.name
         groupField.stringValue = cfg.groupPathDisplayString
@@ -1481,6 +1562,9 @@ public final class ConnectServerWindowController: GotooAccessibleWindowControlle
         userField.stringValue = cfg.username
         pathField.stringValue = cfg.basePath
         proxyJumpField.stringValue = cfg.proxyJump ?? ""
+        skipModePopUp.selectCase(cfg.skipRuleOverrideMode, in: ServerSkipRuleOverrideMode.allCases)
+        skipCustomField.stringValue = cfg.customSkipRules.flatMap(\.patterns).joined(separator: ", ")
+        updateSkipOverrideControls()
         tlsCheck.isChecked = cfg.useTLS
         allowInsecureTLSCheck.isChecked = cfg.allowInsecureTLS
         tsSSHCheck.isChecked = cfg.useTailscaleSSH
@@ -1493,12 +1577,17 @@ public final class ConnectServerWindowController: GotooAccessibleWindowControlle
         guard let id = editingServerID else { return }
         AppState.shared.deleteServer(id: id)
         editingServerID = nil
+        editingDisabledSkipPresetKeys = []
+        editingCustomSkipRules = []
         nameField.stringValue = ""
         groupField.stringValue = ""
         hostField.stringValue = ""
         userField.stringValue = ""
         passField.stringValue = ""
         pathField.stringValue = "/"
+        skipModePopUp.selectCase(.inherit, in: ServerSkipRuleOverrideMode.allCases)
+        skipCustomField.stringValue = ""
+        updateSkipOverrideControls()
         allowInsecureTLSCheck.isChecked = false
         reloadSaved()
         refreshLocalityStatusHint()

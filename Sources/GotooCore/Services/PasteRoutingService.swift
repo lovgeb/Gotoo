@@ -648,12 +648,20 @@ public enum PasteRoutingService {
         if !taskItem.pauseGate.waitIfPaused() || taskItem.isCancelled || Task.isCancelled {
             return .failure(FileOpError(message: GotooL10n.text("paste.error.taskCancelled", defaultValue: "Task cancelled")))
         }
+        let activeSkipRules = TransferSkipRuleEngine.resolveActiveRules(for: config)
         switch config.kind {
         case .webdav:
             var directoriesToCreate: [String] = []
             var seenDirectories: Set<String> = []
             var uploadItems: [NetworkService.WebDAVUploadItem] = []
-            if case .success(let plan) = LocalDirectoryUploadPlanner.plan(localURL: localURL, remoteRootPath: remotePath) {
+            if case .success(let plan) = LocalDirectoryUploadPlanner.plan(
+                localURL: localURL,
+                remoteRootPath: remotePath,
+                skipRules: activeSkipRules
+            ) {
+                if plan.skippedCount > 0 {
+                    taskItem.incrementSkippedCount(by: plan.skippedCount)
+                }
                 for dir in plan.directories where seenDirectories.insert(dir).inserted {
                     directoriesToCreate.append(dir)
                 }
@@ -694,7 +702,14 @@ public enum PasteRoutingService {
                 onProgress: onProgress
             )
         case .ftp:
-            if case .success(let plan) = LocalDirectoryUploadPlanner.plan(localURL: localURL, remoteRootPath: remotePath) {
+            if case .success(let plan) = LocalDirectoryUploadPlanner.plan(
+                localURL: localURL,
+                remoteRootPath: remotePath,
+                skipRules: activeSkipRules
+            ) {
+                if plan.skippedCount > 0 {
+                    taskItem.incrementSkippedCount(by: plan.skippedCount)
+                }
                 for remoteDir in plan.directories {
                     if !taskItem.pauseGate.waitIfPaused() || taskItem.isCancelled || Task.isCancelled {
                         return .failure(FileOpError(message: GotooL10n.text("paste.error.taskCancelled", defaultValue: "Task cancelled")))
@@ -755,6 +770,33 @@ public enum PasteRoutingService {
                 )
             }.value
         case .sftp:
+            if !activeSkipRules.isEmpty {
+                let rootCandidate = TransferSkipCandidate(localURL: localURL, relativePath: localURL.lastPathComponent)
+                if TransferSkipRuleEngine.shouldSkip(rootCandidate, rules: activeSkipRules) {
+                    taskItem.incrementSkippedCount()
+                    onProgress(1.0, 0, 0)
+                    return .success(())
+                }
+                if FileService.isRealDirectory(localURL)
+                    && TransferSkipRuleEngine.directoryContainsSkippedItem(at: localURL, rules: activeSkipRules)
+                {
+                    let sftpItem = NetworkService.SFTPUploadItem(localURL: localURL, remotePath: remotePath)
+                    return await Task.detached(priority: .userInitiated) {
+                        NetworkService.uploadSFTPBatch(
+                            items: [sftpItem],
+                            config: config,
+                            password: password,
+                            tailscaleRoute: tailscaleRoute,
+                            taskItem: taskItem,
+                            skipRules: activeSkipRules,
+                            onProgress: onProgress,
+                            onProcessCreated: { proc in
+                                taskItem.bindSubprocess(proc, pauseMode: .cancelAndResume)
+                            }
+                        )
+                    }.value
+                }
+            }
             return await Task.detached(priority: .userInitiated) {
                 NetworkService.uploadSFTP(
                     localURL: localURL,
@@ -803,6 +845,7 @@ public enum PasteRoutingService {
                 )
             )
         }
+        let activeSkipRules = TransferSkipRuleEngine.resolveActiveRules(for: config)
         var visitedPaths: Set<String> = []
         func walk(remoteDir: String, relativeSegments: [String]) async -> FileOpError? {
             if Task.isCancelled || taskItem.isCancelled {
@@ -834,6 +877,13 @@ public enum PasteRoutingService {
                     )
                 }
                 let nextSegments = relativeSegments + [item.name]
+                if !activeSkipRules.isEmpty {
+                    let candidate = TransferSkipCandidate(entry: item, relativePath: nextSegments.joined(separator: "/"))
+                    if TransferSkipRuleEngine.shouldSkip(candidate, rules: activeSkipRules) {
+                        taskItem.incrementSkippedCount()
+                        continue
+                    }
+                }
                 guard
                     let localTarget = CloudDriveService.sanitizedRelativeURL(
                         under: destinationDir,

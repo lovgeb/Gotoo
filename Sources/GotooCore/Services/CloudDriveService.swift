@@ -668,8 +668,11 @@ public final class CloudDriveService {
         account: CloudDriveAccount,
         entries: [FileEntry],
         destinationRoot: URL,
+        skipRules: [TransferSkipRule]? = nil,
+        onItemSkipped: (@Sendable () -> Void)? = nil,
         isCancelled: @Sendable () -> Bool = { false }
     ) async -> Result<CloudDownloadPlan, FileOpError> {
+        let effectiveSkipRules = skipRules ?? TransferSkipRuleEngine.resolveActiveRules()
         var directories: [URL] = []
         var files: [(entry: FileEntry, destination: URL)] = []
         var visitedFolderIDs: Set<String> = []
@@ -678,6 +681,14 @@ public final class CloudDriveService {
             for entry in items {
                 if Task.isCancelled || isCancelled() {
                     return FileOpError(message: "下载扫描已取消")
+                }
+                if !effectiveSkipRules.isEmpty {
+                    let relPath = (parentSegments + [entry.name]).joined(separator: "/")
+                    let candidate = TransferSkipCandidate(entry: entry, relativePath: relPath)
+                    if TransferSkipRuleEngine.shouldSkip(candidate, rules: effectiveSkipRules) {
+                        onItemSkipped?()
+                        continue
+                    }
                 }
                 if entry.isDirectory {
                     let folderID = entry.remoteID ?? CloudLocationURL.parse(entry.url)?.remoteID ?? ""
@@ -720,24 +731,42 @@ public final class CloudDriveService {
         localURLs: [URL],
         parentFolderID: String,
         taskQueue: TaskQueue = .shared,
+        skipRules: [TransferSkipRule]? = nil,
+        onItemSkipped: (@Sendable () -> Void)? = nil,
         isCancelled: @Sendable () -> Bool = { false }
     ) async -> Result<(foldersCreated: Int, filesEnqueued: Int), FileOpError> {
         let fm = FileManager.default
         let rootTargetID = parentFolderID.isEmpty ? account.rootFolderID : parentFolderID
+        let effectiveSkipRules = skipRules ?? TransferSkipRuleEngine.resolveActiveRules()
         var foldersCreated = 0
         var filesEnqueued = 0
 
-        func walkLocal(url: URL, remoteParentID: String) async -> FileOpError? {
+        func walkLocal(url: URL, remoteParentID: String, relativePrefix: String) async -> FileOpError? {
             if Task.isCancelled || isCancelled() {
                 return FileOpError(message: "上传操作已取消")
             }
             guard url.isFileURL else { return nil }
-            let rv = try? url.resourceValues(forKeys: [.isDirectoryKey, .isSymbolicLinkKey])
+            let rv = try? url.resourceValues(forKeys: [.isDirectoryKey, .isSymbolicLinkKey, .fileSizeKey, .contentModificationDateKey])
             if rv?.isSymbolicLink == true {
                 return nil
             }
             var isDir: ObjCBool = false
             guard fm.fileExists(atPath: url.path, isDirectory: &isDir) else { return nil }
+            let itemName = url.lastPathComponent
+            let itemRel = relativePrefix.isEmpty ? itemName : "\(relativePrefix)/\(itemName)"
+            if !effectiveSkipRules.isEmpty {
+                let candidate = TransferSkipCandidate(
+                    name: itemName,
+                    relativePath: itemRel,
+                    isDirectory: isDir.boolValue,
+                    fileSize: isDir.boolValue ? nil : rv?.fileSize.map { Int64(max(0, $0)) },
+                    modificationDate: rv?.contentModificationDate
+                )
+                if TransferSkipRuleEngine.shouldSkip(candidate, rules: effectiveSkipRules) {
+                    onItemSkipped?()
+                    return nil
+                }
+            }
             if !isDir.boolValue {
                 uploadWithTaskQueue(
                     account: account,
@@ -749,7 +778,7 @@ public final class CloudDriveService {
                 return nil
             }
             let createdFolder: FileEntry
-            switch await createFolder(account: account, parentFolderID: remoteParentID, name: url.lastPathComponent) {
+            switch await createFolder(account: account, parentFolderID: remoteParentID, name: itemName) {
             case .success(let folder):
                 createdFolder = folder
             case .failure(let err):
@@ -758,13 +787,13 @@ public final class CloudDriveService {
             foldersCreated += 1
             let createdID = createdFolder.remoteID ?? CloudLocationURL.parse(createdFolder.url)?.remoteID ?? ""
             guard !createdID.isEmpty else {
-                return FileOpError(message: "创建云端目录失败：\(url.lastPathComponent)")
+                return FileOpError(message: "创建云端目录失败：\(itemName)")
             }
             let children: [URL]
             do {
                 children = try fm.contentsOfDirectory(
                     at: url,
-                    includingPropertiesForKeys: [.isDirectoryKey, .isSymbolicLinkKey],
+                    includingPropertiesForKeys: [.isDirectoryKey, .isSymbolicLinkKey, .fileSizeKey, .contentModificationDateKey],
                     options: []
                 )
             } catch {
@@ -772,12 +801,12 @@ public final class CloudDriveService {
                     from: error,
                     action: String(
                         format: GotooL10n.text("cloud.action.readLocalDirFormat", defaultValue: "Read local folder %@"),
-                        url.lastPathComponent
+                        itemName
                     )
                 )
             }
             for child in children {
-                if let err = await walkLocal(url: child, remoteParentID: createdID) {
+                if let err = await walkLocal(url: child, remoteParentID: createdID, relativePrefix: itemRel) {
                     return err
                 }
             }
@@ -785,7 +814,7 @@ public final class CloudDriveService {
         }
 
         for url in localURLs {
-            if let err = await walkLocal(url: url, remoteParentID: rootTargetID) {
+            if let err = await walkLocal(url: url, remoteParentID: rootTargetID, relativePrefix: "") {
                 return .failure(err)
             }
         }

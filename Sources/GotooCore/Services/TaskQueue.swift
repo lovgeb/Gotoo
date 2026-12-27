@@ -116,7 +116,7 @@ public final class TaskQueue {
             conflictPolicy: ConflictPolicy,
             archiveFormat: ArchiveFormat,
             archiveName: String?,
-            excludePatterns: [String],
+            excludePatterns: [String]?,
             password: String?
         )
         case remoteSync(work: @Sendable (TaskItem, @escaping @Sendable (Double, Int64, Int64) -> Void) -> OpResult)
@@ -295,6 +295,7 @@ public final class TaskQueue {
         private var _completedPairs: [(from: URL, to: URL)] = []
         private var _failedSourceURLs: [URL] = []
         private var _stagedErrorEntries: [TaskErrorEntry] = []
+        private var _skippedItemCount: Int = 0
         private var _transferDescriptor: TransferDescriptor?
         private var _accumulator: TransferAccumulator?
         fileprivate var hasRunningSlot: Bool = false
@@ -339,6 +340,18 @@ public final class TaskQueue {
         public var completedPairs: [(from: URL, to: URL)] {
             get { lock.withLock { _completedPairs } }
             set { lock.withLock { _completedPairs = newValue } }
+        }
+
+        public var skippedItemCount: Int {
+            get { lock.withLock { _skippedItemCount } }
+            set { lock.withLock { _skippedItemCount = max(0, newValue) } }
+        }
+
+        public func incrementSkippedCount(by delta: Int = 1) {
+            guard delta > 0 else { return }
+            lock.withLock {
+                _skippedItemCount += delta
+            }
         }
 
         public var failedSourceURLs: [URL] {
@@ -610,7 +623,7 @@ public final class TaskQueue {
         conflictPolicy: ConflictPolicy = .keepBoth,
         archiveFormat: ArchiveFormat = .zip,
         archiveName: String? = nil,
-        excludePatterns: [String] = [".DS_Store", "__MACOSX", "*/.DS_Store"],
+        excludePatterns: [String]? = nil,
         password: String? = nil
     ) -> TaskItem {
         let title = "\(kind.rawValue) \(items.count) 项 → \(destination.lastPathComponent)"
@@ -827,12 +840,26 @@ public final class TaskQueue {
         return (name as NSString).deletingPathExtension
     }
 
-    private nonisolated static func runPerItemTransfer(
+    private final class LockedSkipCounter: @unchecked Sendable {
+        private let lock = NSLock()
+        private var value: Int = 0
+
+        func increment() {
+            lock.withLock { value += 1 }
+        }
+
+        var count: Int {
+            lock.withLock { value }
+        }
+    }
+
+    internal nonisolated static func runPerItemTransfer(
         urls: [URL],
         destination: URL,
         isMove: Bool,
         conflictPolicy: ConflictPolicy,
-        task: TaskItem?
+        task: TaskItem?,
+        skipRules: [TransferSkipRule]? = nil
     ) -> OpResult {
         guard !urls.isEmpty else { return .success(()) }
         let fm = FileManager.default
@@ -840,6 +867,7 @@ public final class TaskQueue {
             return .failure(FileOpError(message: "目标目录不存在：\(destination.path)"))
         }
 
+        let activeSkipRules = skipRules ?? TransferSkipRuleEngine.resolveActiveRules()
         let sameVolumeFlags = urls.map { url -> Bool in
             guard isMove && FileService.areOnSameVolume(url, destination) else { return false }
             if conflictPolicy == .merge {
@@ -847,6 +875,11 @@ public final class TaskQueue {
                 if FileService.isRealDirectory(url) && FileService.isRealDirectory(candidate) {
                     return false
                 }
+            }
+            if !activeSkipRules.isEmpty && FileService.isRealDirectory(url)
+                && TransferSkipRuleEngine.directoryContainsSkippedItem(at: url, rules: activeSkipRules)
+            {
+                return false
             }
             return true
         }
@@ -877,6 +910,25 @@ public final class TaskQueue {
                 return .failure(FileOpError(message: "任务已取消"))
             }
             let fileName = src.lastPathComponent
+            if !activeSkipRules.isEmpty {
+                let candidate = TransferSkipCandidate(localURL: src, relativePath: fileName)
+                if TransferSkipRuleEngine.shouldSkip(candidate, rules: activeSkipRules) {
+                    task?.incrementSkippedCount()
+                    let prog = Double(index + 1) / totalCount
+                    let skippedTotal = task?.skippedItemCount ?? 1
+                    DispatchQueue.main.async {
+                        guard let task, case .running = task.state else { return }
+                        task.progress = prog
+                        let skippedLabel = String(
+                            format: GotooL10n.text("taskQueue.skippedCountFormat", defaultValue: "Skipped %lld"),
+                            Int64(skippedTotal)
+                        )
+                        task.detailText = "\(index + 1)/\(urls.count) · \(skippedLabel)"
+                        TaskQueue.shared.emitChange()
+                    }
+                    continue
+                }
+            }
             if FileService.isSelfOrDescendant(source: src, destination: destination) {
                 let msg = "不能将文件夹\(isMove ? "移动" : "复制")到自身或子目录内"
                 failures.append("\(fileName)：\(msg)")
@@ -966,6 +1018,11 @@ public final class TaskQueue {
                         }
                     }
                 }
+                let itemSkipCounter = LockedSkipCounter()
+                let onItemSkipped: @Sendable () -> Void = {
+                    itemSkipCounter.increment()
+                    task?.incrementSkippedCount()
+                }
                 let copyRes: OpResult
                 if shouldMergeDirectories {
                     copyRes = FileService.mergeDirectoryStreaming(
@@ -974,6 +1031,8 @@ public final class TaskQueue {
                         fileConflictPolicy: .keepBoth,
                         isCancelled: { task?.isCancelled ?? false },
                         waitIfPaused: { task?.pauseGate.waitIfPaused() ?? true },
+                        skipRules: activeSkipRules,
+                        onItemSkipped: onItemSkipped,
                         onBytesCopied: onBytesCopied
                     )
                 } else {
@@ -982,6 +1041,8 @@ public final class TaskQueue {
                         to: target,
                         isCancelled: { task?.isCancelled ?? false },
                         waitIfPaused: { task?.pauseGate.waitIfPaused() ?? true },
+                        skipRules: activeSkipRules,
+                        onItemSkipped: onItemSkipped,
                         onBytesCopied: onBytesCopied
                     )
                 }
@@ -989,7 +1050,11 @@ public final class TaskQueue {
                 case .success:
                     if isMove {
                         do {
-                            try fm.removeItem(at: src)
+                            if itemSkipCounter.count > 0 && FileService.isRealDirectory(src) {
+                                _ = try FileService.removeNonSkippedItems(in: src, skipRules: activeSkipRules)
+                            } else {
+                                try fm.removeItem(at: src)
+                            }
                         } catch {
                             let msg = "无法移除源文件：\(UserFacingErrorMapper.map(error).message)"
                             failures.append("\(fileName) \(msg)")
@@ -1001,13 +1066,19 @@ public final class TaskQueue {
                     transferred.append((from: src, to: target))
                     let snap = acc.snapshot(totalBytes: totalBytes)
                     let prog = totalBytes > 0 ? min(1.0, Double(snap.bytesCompleted) / Double(totalBytes)) : Double(index + 1) / totalCount
+                    let skippedTotal = task?.skippedItemCount ?? 0
+                    let skippedSuffix =
+                        skippedTotal > 0
+                        ? " (\(String(format: GotooL10n.text("taskQueue.skippedCountFormat", defaultValue: "Skipped %lld"), Int64(skippedTotal))))"
+                        : ""
+                    let progressDetail = "\(index + 1)/\(urls.count) · \(fileName)\(skippedSuffix)"
                     DispatchQueue.main.async {
                         guard let task, case .running = task.state else { return }
                         task.bytesCompleted = snap.bytesCompleted
                         task.bytesPerSecond = snap.speed
                         task.etaSeconds = snap.etaSeconds
                         task.progress = prog
-                        task.detailText = "\(index + 1)/\(urls.count) · \(fileName)"
+                        task.detailText = progressDetail
                         TaskQueue.shared.emitChange()
                     }
                 case .failure(let err):
@@ -1116,7 +1187,15 @@ public final class TaskQueue {
             case .success:
                 task.progress = 1
                 task.state = .finished
-                task.detailText = "已完成"
+                let skipped = task.skippedItemCount
+                if skipped > 0 {
+                    task.detailText = String(
+                        format: GotooL10n.text("taskQueue.completedWithSkippedFormat", defaultValue: "Completed · Skipped %lld"),
+                        Int64(skipped)
+                    )
+                } else {
+                    task.detailText = "已完成"
+                }
                 let pairs = task.completedPairs
                 task.completedPairs = []
                 if !pairs.isEmpty && (task.kind == .move || task.kind == .copy || task.kind == .compress || task.kind == .extract) {

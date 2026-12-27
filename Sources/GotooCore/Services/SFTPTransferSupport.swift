@@ -272,16 +272,23 @@ public enum LocalDirectoryUploadPlanner {
         public let directories: [String]
         public let files: [PlannedFile]
         public let totalBytes: Int64
+        public let skippedCount: Int
 
-        public init(directories: [String], files: [PlannedFile], totalBytes: Int64) {
+        public init(directories: [String], files: [PlannedFile], totalBytes: Int64, skippedCount: Int = 0) {
             self.directories = directories
             self.files = files
             self.totalBytes = totalBytes
+            self.skippedCount = skippedCount
         }
     }
 
     /// 递归扫描本地文件或文件夹，生成自顶向下的远程目录创建列表、待上传文件列表与总字节数。
-    public static func plan(localURL: URL, remoteRootPath: String) -> Result<UploadPlan, FileOpError> {
+    public static func plan(
+        localURL: URL,
+        remoteRootPath: String,
+        skipRules: [TransferSkipRule] = [],
+        onItemSkipped: (() -> Void)? = nil
+    ) -> Result<UploadPlan, FileOpError> {
         let fm = FileManager.default
         var isDir: ObjCBool = false
         guard fm.fileExists(atPath: localURL.path, isDirectory: &isDir) else {
@@ -289,18 +296,34 @@ public enum LocalDirectoryUploadPlanner {
         }
 
         let normalizedRemoteRoot = normalizeRemotePath(remoteRootPath)
+        if !skipRules.isEmpty {
+            let rootCandidate = TransferSkipCandidate(
+                localURL: localURL,
+                relativePath: localURL.lastPathComponent,
+                isDirectory: isDir.boolValue
+            )
+            if TransferSkipRuleEngine.shouldSkip(rootCandidate, rules: skipRules) {
+                onItemSkipped?()
+                return .success(UploadPlan(directories: [], files: [], totalBytes: 0, skippedCount: 1))
+            }
+        }
         if !isDir.boolValue {
             let size = (try? fm.attributesOfItem(atPath: localURL.path)[.size] as? Int64) ?? 0
             let file = PlannedFile(localURL: localURL, remotePath: normalizedRemoteRoot, size: max(0, size))
-            return .success(UploadPlan(directories: [], files: [file], totalBytes: file.size))
+            return .success(UploadPlan(directories: [], files: [file], totalBytes: file.size, skippedCount: 0))
         }
 
         var directories: [String] = [normalizedRemoteRoot]
         var files: [PlannedFile] = []
         var totalBytes: Int64 = 0
+        var skippedCount = 0
         var visitedDirs = Set<String>()
+        let resourceKeys: [URLResourceKey] =
+            skipRules.isEmpty
+            ? [.isDirectoryKey, .isSymbolicLinkKey, .fileSizeKey]
+            : [.isDirectoryKey, .isSymbolicLinkKey, .fileSizeKey, .contentModificationDateKey]
 
-        func walk(localDir: URL, remoteDir: String) -> FileOpError? {
+        func walk(localDir: URL, remoteDir: String, relativePrefix: String) -> FileOpError? {
             let canonical = localDir.resolvingSymlinksInPath().standardizedFileURL.path
             guard visitedDirs.insert(canonical).inserted else { return nil }
 
@@ -308,7 +331,7 @@ public enum LocalDirectoryUploadPlanner {
             do {
                 children = try fm.contentsOfDirectory(
                     at: localDir,
-                    includingPropertiesForKeys: [.isDirectoryKey, .isSymbolicLinkKey, .fileSizeKey],
+                    includingPropertiesForKeys: resourceKeys,
                     options: []
                 )
             } catch {
@@ -319,15 +342,31 @@ public enum LocalDirectoryUploadPlanner {
                 lhs.lastPathComponent.localizedStandardCompare(rhs.lastPathComponent) == .orderedAscending
             }
             for child in sortedChildren {
-                let values = try? child.resourceValues(forKeys: [.isDirectoryKey, .isSymbolicLinkKey, .fileSizeKey])
+                let values = try? child.resourceValues(forKeys: Set(resourceKeys))
                 if values?.isSymbolicLink == true {
                     continue
                 }
                 let childName = child.lastPathComponent
+                let childRel = relativePrefix.isEmpty ? childName : "\(relativePrefix)/\(childName)"
+                let childIsDir = values?.isDirectory == true
+                if !skipRules.isEmpty {
+                    let candidate = TransferSkipCandidate(
+                        name: childName,
+                        relativePath: childRel,
+                        isDirectory: childIsDir,
+                        fileSize: childIsDir ? nil : values?.fileSize.map { Int64(max(0, $0)) },
+                        modificationDate: values?.contentModificationDate
+                    )
+                    if TransferSkipRuleEngine.shouldSkip(candidate, rules: skipRules) {
+                        skippedCount += 1
+                        onItemSkipped?()
+                        continue
+                    }
+                }
                 let childRemote = joinRemotePath(parent: remoteDir, child: childName)
-                if values?.isDirectory == true {
+                if childIsDir {
                     directories.append(childRemote)
-                    if let err = walk(localDir: child, remoteDir: childRemote) {
+                    if let err = walk(localDir: child, remoteDir: childRemote, relativePrefix: childRel) {
                         return err
                     }
                 } else {
@@ -340,10 +379,10 @@ public enum LocalDirectoryUploadPlanner {
             return nil
         }
 
-        if let err = walk(localDir: localURL, remoteDir: normalizedRemoteRoot) {
+        if let err = walk(localDir: localURL, remoteDir: normalizedRemoteRoot, relativePrefix: "") {
             return .failure(err)
         }
-        return .success(UploadPlan(directories: directories, files: files, totalBytes: totalBytes))
+        return .success(UploadPlan(directories: directories, files: files, totalBytes: totalBytes, skippedCount: skippedCount))
     }
 
     private static func normalizeRemotePath(_ raw: String) -> String {

@@ -432,6 +432,7 @@ public enum NetworkService {
         tailscaleRoute: TailscaleDialRoute? = nil,
         maxConcurrency: Int = 4,
         taskItem: TaskQueue.TaskItem? = nil,
+        skipRules: [TransferSkipRule]? = nil,
         onProgress: (@Sendable (Double, Int64, Int64) -> Void)? = nil
     ) async -> OpResult {
         await uploadWebDAVBatch(
@@ -442,6 +443,7 @@ public enum NetworkService {
             maxConcurrency: maxConcurrency,
             taskItem: taskItem,
             sessionPool: .shared,
+            skipRules: skipRules,
             onProgress: onProgress
         )
     }
@@ -454,6 +456,7 @@ public enum NetworkService {
         maxConcurrency: Int = 4,
         taskItem: TaskQueue.TaskItem? = nil,
         sessionPool: WebDAVSessionPool,
+        skipRules: [TransferSkipRule]? = nil,
         onProgress: (@Sendable (Double, Int64, Int64) -> Void)? = nil
     ) async -> OpResult {
         guard !items.isEmpty else {
@@ -462,6 +465,33 @@ public enum NetworkService {
         if Task.isCancelled || taskItem?.isCancelled == true {
             return .failure(FileOpError(message: "任务已取消"))
         }
+
+        let effectiveSkipRules = skipRules ?? TransferSkipRuleEngine.resolveActiveRules(for: config)
+        let filteredItems: [WebDAVUploadItem]
+        if effectiveSkipRules.isEmpty {
+            filteredItems = items
+        } else {
+            var kept: [WebDAVUploadItem] = []
+            kept.reserveCapacity(items.count)
+            var skipped = 0
+            for item in items {
+                let candidate = TransferSkipCandidate(localURL: item.localURL, relativePath: item.remotePath)
+                if TransferSkipRuleEngine.shouldSkip(candidate, rules: effectiveSkipRules) {
+                    skipped += 1
+                    continue
+                }
+                kept.append(item)
+            }
+            if skipped > 0 {
+                taskItem?.incrementSkippedCount(by: skipped)
+            }
+            filteredItems = kept
+        }
+        guard !filteredItems.isEmpty else {
+            onProgress?(1.0, 0, 0)
+            return .success(())
+        }
+        let items = filteredItems
 
         let concurrencyLimit = max(1, min(maxConcurrency, items.count))
         let aggregator = BatchTransferProgressAggregator(itemSizes: items.map(\.byteSize), onProgress: onProgress)
@@ -1366,31 +1396,83 @@ public enum NetworkService {
         let commands: [String]
         let totalBytes: Int64
         let timeoutSeconds: TimeInterval
+        let plannedItems: [SFTPUploadItem]
+        let skippedCount: Int
     }
 
-    internal static func buildSFTPBatchUploadPlan(items: [SFTPUploadItem]) -> Result<SFTPBatchUploadPlan, FileOpError> {
+    internal static func buildSFTPBatchUploadPlan(
+        items: [SFTPUploadItem],
+        skipRules: [TransferSkipRule] = [],
+        onItemSkipped: (() -> Void)? = nil
+    ) -> Result<SFTPBatchUploadPlan, FileOpError> {
         var commands: [String] = []
         commands.reserveCapacity(items.count)
+        var plannedItems: [SFTPUploadItem] = []
+        plannedItems.reserveCapacity(items.count)
         var totalBytes: Int64 = 0
+        var skippedCount = 0
 
         for item in items {
+            if !skipRules.isEmpty {
+                let candidate = TransferSkipCandidate(localURL: item.localURL, relativePath: item.remotePath)
+                if TransferSkipRuleEngine.shouldSkip(candidate, rules: skipRules) {
+                    skippedCount += 1
+                    onItemSkipped?()
+                    continue
+                }
+                if FileService.isRealDirectory(item.localURL)
+                    && TransferSkipRuleEngine.directoryContainsSkippedItem(at: item.localURL, rules: skipRules)
+                {
+                    switch LocalDirectoryUploadPlanner.plan(
+                        localURL: item.localURL,
+                        remoteRootPath: item.remotePath,
+                        skipRules: skipRules,
+                        onItemSkipped: onItemSkipped
+                    ) {
+                    case .success(let dirPlan):
+                        skippedCount += dirPlan.skippedCount
+                        for dir in dirPlan.directories {
+                            guard case .success(let escDir) = validatedSFTPPath(dir) else {
+                                return .failure(FileOpError(message: "SFTP 路径不安全或包含非法字符"))
+                            }
+                            commands.append("-mkdir \(escDir)")
+                        }
+                        for file in dirPlan.files {
+                            guard case .success(let escLocal) = validatedSFTPPath(file.localURL.path),
+                                case .success(let escRemote) = validatedSFTPPath(file.remotePath)
+                            else {
+                                return .failure(FileOpError(message: "SFTP 路径不安全或包含非法字符"))
+                            }
+                            commands.append("put \(escLocal) \(escRemote)")
+                            plannedItems.append(SFTPUploadItem(localURL: file.localURL, remotePath: file.remotePath, byteSize: file.size))
+                            totalBytes += max(0, file.size)
+                        }
+                        continue
+                    case .failure(let err):
+                        return .failure(err)
+                    }
+                }
+            }
             guard case .success(let escLocal) = validatedSFTPPath(item.localURL.path),
                 case .success(let escRemote) = validatedSFTPPath(item.remotePath)
             else {
                 return .failure(FileOpError(message: "SFTP 路径不安全或包含非法字符"))
             }
             commands.append("put -r \(escLocal) \(escRemote)")
+            plannedItems.append(item)
             totalBytes += max(0, item.byteSize)
         }
 
-        let perItemAllowance = Double(items.count) * 10.0
+        let perItemAllowance = Double(max(1, plannedItems.count)) * 10.0
         let byteTransferAllowance = Double(totalBytes) / (256.0 * 1024.0)
         let scaledTimeout = min(7200.0, max(300.0, 300.0 + perItemAllowance + byteTransferAllowance))
         return .success(
             SFTPBatchUploadPlan(
                 commands: commands,
                 totalBytes: totalBytes,
-                timeoutSeconds: scaledTimeout
+                timeoutSeconds: scaledTimeout,
+                plannedItems: plannedItems,
+                skippedCount: skippedCount
             ))
     }
 
@@ -1456,6 +1538,8 @@ public enum NetworkService {
         password: String? = nil,
         tailscaleRoute: TailscaleDialRoute? = nil,
         bandwidthLimitKBps: Int? = nil,
+        taskItem: TaskQueue.TaskItem? = nil,
+        skipRules: [TransferSkipRule]? = nil,
         onProgress: (@Sendable (Double, Int64, Int64) -> Void)? = nil,
         onProcessCreated: (@Sendable (Process) -> Void)? = nil
     ) -> OpResult {
@@ -1466,6 +1550,8 @@ public enum NetworkService {
             tailscaleRoute: tailscaleRoute,
             bandwidthLimitKBps: bandwidthLimitKBps,
             executableURL: URL(fileURLWithPath: "/usr/bin/sftp"),
+            taskItem: taskItem,
+            skipRules: skipRules,
             onAskpassCreated: nil,
             onProgress: onProgress,
             onProcessCreated: onProcessCreated
@@ -1479,6 +1565,8 @@ public enum NetworkService {
         tailscaleRoute: TailscaleDialRoute? = nil,
         bandwidthLimitKBps: Int? = nil,
         executableURL: URL,
+        taskItem: TaskQueue.TaskItem? = nil,
+        skipRules: [TransferSkipRule]? = nil,
         onAskpassCreated: (@Sendable (URL) -> Void)? = nil,
         onProgress: (@Sendable (Double, Int64, Int64) -> Void)? = nil,
         onProcessCreated: (@Sendable (Process) -> Void)? = nil
@@ -1486,13 +1574,21 @@ public enum NetworkService {
         guard !items.isEmpty else {
             return .success(())
         }
+        let effectiveSkipRules = skipRules ?? TransferSkipRuleEngine.resolveActiveRules(for: config)
         let plan: SFTPBatchUploadPlan
-        switch buildSFTPBatchUploadPlan(items: items) {
+        switch buildSFTPBatchUploadPlan(items: items, skipRules: effectiveSkipRules) {
         case .success(let built): plan = built
         case .failure(let err): return .failure(err)
         }
+        if plan.skippedCount > 0 {
+            taskItem?.incrementSkippedCount(by: plan.skippedCount)
+        }
+        guard !plan.commands.isEmpty else {
+            onProgress?(1.0, 0, 0)
+            return .success(())
+        }
 
-        let tracker = SFTPBatchProgressTracker(items: items, onProgress: onProgress)
+        let tracker = SFTPBatchProgressTracker(items: plan.plannedItems, onProgress: onProgress)
         onProgress?(0.02, 0, plan.totalBytes)
 
         let effectiveLimitKBps = bandwidthLimitKBps ?? TaskQueue.currentUploadBandwidthLimitKBps

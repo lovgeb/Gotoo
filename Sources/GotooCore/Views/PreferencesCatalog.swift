@@ -246,6 +246,21 @@ public enum PreferenceSearchIndex {
         ),
         PreferenceSearchEntry(
             pageID: .general,
+            sectionTitle: GotooL10n.text("prefs.section.general.skipRules", defaultValue: "Transfer Skip Rules"),
+            itemTitle: GotooL10n.text("prefs.search.general.skipRules.title", defaultValue: "Transfer Skip Rules & Presets"),
+            subtitle: GotooL10n.text(
+                "prefs.search.general.skipRules.subtitle",
+                defaultValue: "Skip temporary files, build artifacts, metadata, or large files during local copy/move, remote transfers, archiving, and sync"
+            ),
+            keywords: splitKeywords(
+                GotooL10n.text(
+                    "prefs.search.general.skipRules.keywords",
+                    defaultValue: "skip,ignore,exclude,filter,transfer,glob,regex,DS_Store,node_modules,git"
+                )
+            )
+        ),
+        PreferenceSearchEntry(
+            pageID: .general,
             sectionTitle: GotooL10n.text("prefs.section.general.operations", defaultValue: "Operations & Conflict Policy"),
             itemTitle: GotooL10n.text("prefs.search.general.hoverMenus.title", defaultValue: "Auto-Expand Toolbar & Status Bar Menus on Hover"),
             subtitle: GotooL10n.text(

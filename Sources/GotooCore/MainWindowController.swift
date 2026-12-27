@@ -14171,12 +14171,19 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
                         destination: FileManager.default.temporaryDirectory
                     ) { [weak self] taskItem, onProgress in
                         defer { PasteRoutingService.cleanupStagingDirectory(cleanupStagingDir) }
+                        let activeSkipRules = TransferSkipRuleEngine.resolveActiveRules(for: cfg)
                         var directoriesToCreate: [String] = []
                         var seenDirectories: Set<String> = []
                         var uploadItems: [NetworkService.WebDAVUploadItem] = []
-
                         for (localURL, remoteTarget, _) in targets {
-                            if case .success(let plan) = LocalDirectoryUploadPlanner.plan(localURL: localURL, remoteRootPath: remoteTarget) {
+                            if case .success(let plan) = LocalDirectoryUploadPlanner.plan(
+                                localURL: localURL,
+                                remoteRootPath: remoteTarget,
+                                skipRules: activeSkipRules
+                            ) {
+                                if plan.skippedCount > 0 {
+                                    taskItem.incrementSkippedCount(by: plan.skippedCount)
+                                }
                                 for dir in plan.directories where seenDirectories.insert(dir).inserted {
                                     directoriesToCreate.append(dir)
                                 }
@@ -14274,11 +14281,43 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
                     destination: FileManager.default.temporaryDirectory
                 ) { [weak self] taskItem, onProgress in
                     defer { PasteRoutingService.cleanupStagingDirectory(cleanupStagingDir) }
+                    let activeSkipRules = TransferSkipRuleEngine.resolveActiveRules(for: cfg)
                     var uploadPlans: [(localURL: URL, remoteTarget: String, resumeExisting: Bool, plan: LocalDirectoryUploadPlanner.UploadPlan?)] = []
                     var totalBytesAll: Int64 = 0
                     for (localURL, remoteTarget, resumeExisting) in targets {
                         if cfg.kind == .ftp {
-                            if case .success(let plan) = LocalDirectoryUploadPlanner.plan(localURL: localURL, remoteRootPath: remoteTarget) {
+                            if case .success(let plan) = LocalDirectoryUploadPlanner.plan(
+                                localURL: localURL,
+                                remoteRootPath: remoteTarget,
+                                skipRules: activeSkipRules
+                            ) {
+                                if plan.skippedCount > 0 {
+                                    taskItem.incrementSkippedCount(by: plan.skippedCount)
+                                }
+                                uploadPlans.append((localURL, remoteTarget, resumeExisting, plan))
+                                totalBytesAll += plan.totalBytes
+                            } else {
+                                let sz = FileService.totalByteSize(of: [localURL])
+                                uploadPlans.append((localURL, remoteTarget, resumeExisting, nil))
+                                totalBytesAll += max(0, sz)
+                            }
+                        } else if !activeSkipRules.isEmpty {
+                            let rootCandidate = TransferSkipCandidate(localURL: localURL, relativePath: localURL.lastPathComponent)
+                            if TransferSkipRuleEngine.shouldSkip(rootCandidate, rules: activeSkipRules) {
+                                taskItem.incrementSkippedCount()
+                                continue
+                            }
+                            if FileService.isRealDirectory(localURL)
+                                && TransferSkipRuleEngine.directoryContainsSkippedItem(at: localURL, rules: activeSkipRules),
+                                case .success(let plan) = LocalDirectoryUploadPlanner.plan(
+                                    localURL: localURL,
+                                    remoteRootPath: remoteTarget,
+                                    skipRules: activeSkipRules
+                                )
+                            {
+                                if plan.skippedCount > 0 {
+                                    taskItem.incrementSkippedCount(by: plan.skippedCount)
+                                }
                                 uploadPlans.append((localURL, remoteTarget, resumeExisting, plan))
                                 totalBytesAll += plan.totalBytes
                             } else {
@@ -14384,9 +14423,46 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
                             return .failure(FileOpError(message: failureMessages.joined(separator: "\n")))
                         }
                     } else {
-                        for (localURL, remoteTarget, resumeExisting, _) in uploadPlans {
+                        for (localURL, remoteTarget, resumeExisting, maybePlan) in uploadPlans {
                             if !taskItem.pauseGate.waitIfPaused() || taskItem.isCancelled || Task.isCancelled {
                                 return .failure(FileOpError(message: "任务已取消"))
+                            }
+
+                            if let plan = maybePlan {
+                                let sftpItems = [NetworkService.SFTPUploadItem(localURL: localURL, remotePath: remoteTarget, byteSize: plan.totalBytes)]
+                                let baseBytes = completedBefore
+                                let itemSize = max(0, plan.totalBytes)
+                                let itemProgress: @Sendable (Double, Int64, Int64) -> Void = { _, itemDone, _ in
+                                    let overallDone = baseBytes + min(itemSize, itemDone)
+                                    let ratio = min(0.99, Double(overallDone) / Double(effectiveTotalBytes))
+                                    onProgress(ratio, overallDone, effectiveTotalBytes)
+                                }
+                                let res = await Task.detached(priority: .userInitiated) {
+                                    NetworkService.uploadSFTPBatch(
+                                        items: sftpItems,
+                                        config: cfg,
+                                        password: pwd,
+                                        tailscaleRoute: tailscaleRoute,
+                                        skipRules: activeSkipRules,
+                                        onProgress: itemProgress,
+                                        onProcessCreated: { proc in
+                                            taskItem.bindSubprocess(proc, pauseMode: .cancelAndResume)
+                                        }
+                                    )
+                                }.value
+                                if case .failure(let err) = res {
+                                    failures.append("\(localURL.lastPathComponent)：\(err.message)")
+                                    errorEntries.append(
+                                        TaskQueue.TaskErrorEntry(
+                                            itemName: localURL.lastPathComponent,
+                                            sourcePath: localURL.path,
+                                            message: err.message
+                                        )
+                                    )
+                                    continue
+                                }
+                                completedBefore += itemSize
+                                continue
                             }
 
                             let itemSize = max(0, FileService.totalByteSize(of: [localURL]))
