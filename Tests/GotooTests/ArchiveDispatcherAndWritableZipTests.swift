@@ -24,7 +24,7 @@ struct ArchiveDispatcherAndWritableZipTests {
         try process.run()
         process.waitUntilExit()
         if process.terminationStatus != 0 {
-            let errText = String(data: errPipe.fileHandleForReading.readDataToEndOfFile(), encoding: .utf8) ?? ""
+            let errText = String(data: (try? errPipe.fileHandleForReading.readToEnd()) ?? Data(), encoding: .utf8) ?? ""
             throw FileOpError(message: "\(executable) failed (\(process.terminationStatus)): \(errText)")
         }
     }
