@@ -1667,7 +1667,7 @@ public final class AppUninstallService: Sendable {
         return .none
     }
 
-    private static func isSystemIntegrityProtected(at url: URL) -> Bool {
+    internal static func isSystemIntegrityProtected(at url: URL) -> Bool {
         let canonical = canonicalPath(for: url)
         if canonical == "/System" || canonical.hasPrefix("/System/") {
             return true

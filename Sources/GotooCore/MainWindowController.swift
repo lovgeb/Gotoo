@@ -17290,6 +17290,11 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
         ctrl.onEmptyTrash = { [weak self] in
             self?.emptyTrash(confirm: true)
         }
+        ctrl.onUninstallApp = { [weak self] appURL in
+            guard let self else { return }
+            let entry = FileService.makeEntry(for: appURL)
+            self.uninstallApps(entries: [entry], mode: .moveToTrash)
+        }
         ctrl.onCleanCompleted = { [weak self] result in
             guard let self else { return }
             if let err = result.errorMessage {

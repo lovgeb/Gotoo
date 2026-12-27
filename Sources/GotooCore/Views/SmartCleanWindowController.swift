@@ -1,5 +1,6 @@
 import AppKit
 import GotooAI
+@preconcurrency import Quartz
 
 /// Segmented horizontal disk usage bar displaying System & Apps, Safe to clear, Your call, and Available space.
 @MainActor
@@ -176,6 +177,8 @@ public final class SmartCleanStorageBarView: NSView, GotooThemeable {
 public final class SmartCleanWindowController: NSWindowController, GotooThemeable, TextScaleResponsive, NSWindowDelegate {
 
     public var onRevealURL: ((URL) -> Void)?
+    public var onQuickLookURL: ((URL) -> Void)?
+    public var onUninstallApp: ((URL) -> Void)?
     public var onEmptyTrash: (() -> Void)?
     public var onCleanCompleted: ((SmartCleanCleanupResult) -> Void)?
     public var onRequestClose: (() -> Void)?
@@ -185,6 +188,7 @@ public final class SmartCleanWindowController: NSWindowController, GotooThemeabl
     private let undoService: UndoService?
     private let environment: SmartCleanEnvironment
     private let autoScanOnInit: Bool
+    private var quickLookPreviewURL: URL?
 
     private var breakdown = SmartCleanVolumeBreakdown(
         volumeURL: FileManager.default.homeDirectoryForCurrentUser,
@@ -249,6 +253,8 @@ public final class SmartCleanWindowController: NSWindowController, GotooThemeabl
     public var listCardBorderWidthForTesting: CGFloat { listCard.layer?.borderWidth ?? 0 }
     public var statusTextForTesting: String { statusLabel.stringValue }
     public var volumeSummaryTextForTesting: String { volumeSummaryLabel.stringValue }
+    public var quickLookPreviewURLForTesting: URL? { quickLookPreviewURL }
+    public var tableForTesting: NSTableView { table }
 
     private var announcementElement: Any { window ?? rootView }
 
@@ -827,11 +833,27 @@ public final class SmartCleanWindowController: NSWindowController, GotooThemeabl
     }
 
     public func toggleCategorySelectionForTesting(at categoryIndex: Int, selected: Bool) {
-        guard categories.indices.contains(categoryIndex) else { return }
-        for idx in categories[categoryIndex].items.indices {
-            categories[categoryIndex].items[idx].isSelected = selected
+        setCategorySelected(selected, at: categoryIndex)
+    }
+
+    public func setItemSelectedForTesting(_ selected: Bool, categoryIndex: Int, itemIndex: Int) {
+        setItemSelected(selected, categoryIndex: categoryIndex, itemIndex: itemIndex)
+    }
+
+    public func previewItemWithQuickLook(_ url: URL) {
+        let standardized = url.standardizedFileURL
+        quickLookPreviewURL = standardized
+        onQuickLookURL?(standardized)
+        if let panel = QLPreviewPanel.shared() {
+            window?.makeKeyAndOrderFront(nil)
+            if QLPreviewPanel.sharedPreviewPanelExists() && panel.isVisible {
+                panel.reloadData()
+                panel.orderFront(nil)
+            } else {
+                panel.makeKeyAndOrderFront(nil)
+                panel.reloadData()
+            }
         }
-        rebuildRows(reloadTable: true, announce: false)
     }
 
     @objc private func tableClicked() {
@@ -852,6 +874,9 @@ public final class SmartCleanWindowController: NSWindowController, GotooThemeabl
     private func setCategorySelected(_ selected: Bool, at catIdx: Int) {
         guard categories.indices.contains(catIdx) else { return }
         for itemIdx in categories[catIdx].items.indices {
+            if selected, categories[catIdx].items[itemIdx].isHeldApart {
+                continue
+            }
             categories[catIdx].items[itemIdx].isSelected = selected
         }
         rebuildRows(reloadTable: true, announce: false)
@@ -870,6 +895,12 @@ public final class SmartCleanWindowController: NSWindowController, GotooThemeabl
     public func windowWillClose(_ notification: Notification) {
         cancelActiveScan()
         announcementService.cancelPending(for: .smartClean)
+        if QLPreviewPanel.sharedPreviewPanelExists(),
+            let panel = QLPreviewPanel.shared(),
+            panel.dataSource === self
+        {
+            panel.orderOut(nil)
+        }
     }
 
     public override func cancelOperation(_ sender: Any?) {
@@ -917,15 +948,25 @@ extension SmartCleanWindowController: NSTableViewDataSource, NSTableViewDelegate
 
         case .item(let catIdx, let itemIdx, let item):
             let cell = Reuse.cell(tableView, SmartCleanItemCell.self)
+            let uninstallHandler: (() -> Void)? =
+                (item.categoryKind == .unusedApps && onUninstallApp != nil)
+                ? { [weak self] in
+                    self?.onUninstallApp?(item.url)
+                }
+                : nil
             cell.configure(
                 item: item,
                 theme: theme,
                 onToggleSelection: { [weak self] checked in
                     self?.setItemSelected(checked, categoryIndex: catIdx, itemIndex: itemIdx)
                 },
+                onQuickLook: { [weak self] in
+                    self?.previewItemWithQuickLook(item.url)
+                },
                 onReveal: { [weak self] in
                     self?.onRevealURL?(item.url)
-                }
+                },
+                onUninstall: uninstallHandler
             )
             return cell
 
@@ -935,24 +976,60 @@ extension SmartCleanWindowController: NSTableViewDataSource, NSTableViewDelegate
     }
 }
 
+// MARK: - Quick Look Preview Panel
+
+extension SmartCleanWindowController: @preconcurrency QLPreviewPanelDataSource, @preconcurrency QLPreviewPanelDelegate {
+
+    public override func acceptsPreviewPanelControl(_ panel: QLPreviewPanel!) -> Bool {
+        quickLookPreviewURL != nil
+    }
+
+    public override func beginPreviewPanelControl(_ panel: QLPreviewPanel!) {
+        MainActor.assumeIsolated {
+            panel.dataSource = self
+            panel.delegate = self
+        }
+    }
+
+    public override func endPreviewPanelControl(_ panel: QLPreviewPanel!) {
+        MainActor.assumeIsolated {
+            panel.dataSource = nil
+            panel.delegate = nil
+        }
+    }
+
+    public func numberOfPreviewItems(in panel: QLPreviewPanel!) -> Int {
+        quickLookPreviewURL == nil ? 0 : 1
+    }
+
+    public func previewPanel(_ panel: QLPreviewPanel!, previewItemAt index: Int) -> (any QLPreviewItem)! {
+        guard index == 0, let url = quickLookPreviewURL else { return nil }
+        return url as NSURL
+    }
+}
+
 // MARK: - Table Cells
 
 @MainActor
-private final class SmartCleanTierHeaderCell: NSTableCellView {
+internal final class SmartCleanTierHeaderCell: NSTableCellView {
     private let badgeDot = NSView(frame: .zero)
+    private let warningIcon = GotooCenteredSymbolView(symbol: "exclamationmark.triangle.fill", pointSize: 12, weight: .semibold)
     private let titleLabel = NSTextField.gotooOpticallyCenteredLabel("", font: DesignTokens.fontMedium(11.5))
     private let subtitleLabel = NSTextField.gotooOpticallyCenteredLabel("", font: DesignTokens.fontSmall(10.5))
     private let sizeLabel = NSTextField.gotooOpticallyCenteredLabel("", font: DesignTokens.fontMonoDigits(11), alignment: .right)
     private let bottomHairline = HairlineView(frame: .zero)
+
+    internal var isShowingWarningTriangleForTesting: Bool { !warningIcon.isHidden }
 
     override init(frame frameRect: NSRect) {
         super.init(frame: frameRect)
         wantsLayer = true
         badgeDot.wantsLayer = true
         badgeDot.layer?.cornerRadius = 4
+        warningIcon.isHidden = true
         subtitleLabel.lineBreakMode = .byTruncatingTail
 
-        for view: NSView in [badgeDot, titleLabel, subtitleLabel, sizeLabel, bottomHairline] {
+        for view: NSView in [badgeDot, warningIcon, titleLabel, subtitleLabel, sizeLabel, bottomHairline] {
             view.translatesAutoresizingMaskIntoConstraints = false
             addSubview(view)
         }
@@ -963,7 +1040,12 @@ private final class SmartCleanTierHeaderCell: NSTableCellView {
             badgeDot.widthAnchor.constraint(equalToConstant: 8),
             badgeDot.heightAnchor.constraint(equalToConstant: 8),
 
-            titleLabel.leadingAnchor.constraint(equalTo: badgeDot.trailingAnchor, constant: 8),
+            warningIcon.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 10),
+            warningIcon.centerYAnchor.constraint(equalTo: centerYAnchor),
+            warningIcon.widthAnchor.constraint(equalToConstant: 14),
+            warningIcon.heightAnchor.constraint(equalToConstant: 16),
+
+            titleLabel.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 28),
             titleLabel.centerYAnchor.constraint(equalTo: centerYAnchor),
             titleLabel.heightAnchor.constraint(equalToConstant: 20),
 
@@ -987,7 +1069,11 @@ private final class SmartCleanTierHeaderCell: NSTableCellView {
 
     func configure(tier: SmartCleanTier, totalBytes: Int64, theme: ResolvedTheme) {
         layer?.backgroundColor = theme.controlBg.withAlphaComponent(theme.isDark ? 0.45 : 0.65).cgColor
-        badgeDot.layer?.backgroundColor = (tier == .safeToClear ? theme.success : theme.warning).cgColor
+        let isYourCall = tier == .yourCall
+        badgeDot.isHidden = isYourCall
+        warningIcon.isHidden = !isYourCall
+        badgeDot.layer?.backgroundColor = theme.success.cgColor
+        warningIcon.tintColor = theme.warning
         titleLabel.stringValue = tier.localizedTitle
         titleLabel.textColor = theme.inkPrimary
         subtitleLabel.stringValue = tier.localizedSubtitle
@@ -1105,25 +1191,77 @@ private final class SmartCleanCategoryCell: NSTableCellView {
 }
 
 @MainActor
-private final class SmartCleanItemCell: NSTableCellView {
+internal final class SmartCleanItemCell: NSTableCellView {
     private let checkBox = GotooCheckBox(title: "", isChecked: false)
+    private let heldApartIcon = GotooCenteredSymbolView(symbol: "exclamationmark.triangle.fill", pointSize: 11, weight: .semibold)
     private let nameLabel = NSTextField.gotooOpticallyCenteredLabel("", font: DesignTokens.fontSmall(11.5))
+    private let nameStack = NSStackView(frame: .zero)
     private let detailLabel = NSTextField.gotooOpticallyCenteredLabel("", font: DesignTokens.fontMicro(10))
     private let sizeLabel = NSTextField.gotooOpticallyCenteredLabel("", font: DesignTokens.fontMonoDigits(11), alignment: .right)
+    private let uninstallButton = GotooPillButton(
+        title: GotooL10n.text("smartClean.action.uninstallApp", defaultValue: "Uninstall…"),
+        symbol: "trash.circle",
+        style: .ghost
+    )
+    private let quickLookButton = GotooPillButton(
+        title: "",
+        symbol: "eye",
+        style: .ghost,
+        compactIconOnly: true
+    )
     private let revealButton = GotooPillButton(
         title: GotooL10n.text("smartClean.action.revealInPane", defaultValue: "Reveal"),
         symbol: "arrow.up.right.square",
         style: .ghost
     )
+    private let actionStack = NSStackView(frame: .zero)
     private let bottomHairline = HairlineView(frame: .zero)
 
+    private var onQuickLook: (() -> Void)?
     private var onReveal: (() -> Void)?
+    private var onUninstall: (() -> Void)?
+
+    internal var quickLookButtonForTesting: GotooPillButton { quickLookButton }
+    internal var revealButtonForTesting: GotooPillButton { revealButton }
+    internal var uninstallButtonForTesting: GotooPillButton { uninstallButton }
+    internal var isShowingHeldApartWarningForTesting: Bool { !heldApartIcon.isHidden }
 
     override init(frame frameRect: NSRect) {
         super.init(frame: frameRect)
         wantsLayer = true
         nameLabel.lineBreakMode = .byTruncatingMiddle
         detailLabel.lineBreakMode = .byTruncatingMiddle
+        heldApartIcon.isHidden = true
+
+        nameStack.orientation = .horizontal
+        nameStack.alignment = .centerY
+        nameStack.spacing = 4
+        nameStack.addArrangedSubview(heldApartIcon)
+        nameStack.addArrangedSubview(nameLabel)
+
+        uninstallButton.font = DesignTokens.fontMicro(10.5)
+        uninstallButton.cornerRadius = DesignTokens.radiusControl
+        uninstallButton.horizontalPadding = 7
+        uninstallButton.verticalPadding = 2
+        uninstallButton.symbolPointSize = 10
+        uninstallButton.target = self
+        uninstallButton.action = #selector(uninstallClicked)
+        uninstallButton.toolTip = GotooL10n.text(
+            "smartClean.action.uninstallApp.tooltip",
+            defaultValue: "Open App Uninstaller to remove app and its leftover traces"
+        )
+        uninstallButton.isHidden = true
+
+        quickLookButton.cornerRadius = DesignTokens.radiusControl
+        quickLookButton.horizontalPadding = 5
+        quickLookButton.verticalPadding = 2
+        quickLookButton.symbolPointSize = 11
+        quickLookButton.target = self
+        quickLookButton.action = #selector(quickLookClicked)
+        quickLookButton.toolTip = GotooL10n.text(
+            "smartClean.action.quickLook.tooltip",
+            defaultValue: "Preview with Quick Look"
+        )
 
         revealButton.font = DesignTokens.fontMicro(10.5)
         revealButton.cornerRadius = DesignTokens.radiusControl
@@ -1137,7 +1275,14 @@ private final class SmartCleanItemCell: NSTableCellView {
             defaultValue: "Reveal this item in the active file pane"
         )
 
-        for view: NSView in [checkBox, nameLabel, detailLabel, sizeLabel, revealButton, bottomHairline] {
+        actionStack.orientation = .horizontal
+        actionStack.alignment = .centerY
+        actionStack.spacing = 4
+        actionStack.addArrangedSubview(uninstallButton)
+        actionStack.addArrangedSubview(quickLookButton)
+        actionStack.addArrangedSubview(revealButton)
+
+        for view: NSView in [checkBox, nameStack, detailLabel, sizeLabel, actionStack, bottomHairline] {
             view.translatesAutoresizingMaskIntoConstraints = false
             addSubview(view)
         }
@@ -1148,23 +1293,32 @@ private final class SmartCleanItemCell: NSTableCellView {
             checkBox.widthAnchor.constraint(equalToConstant: 24),
             checkBox.heightAnchor.constraint(equalToConstant: 24),
 
-            nameLabel.leadingAnchor.constraint(equalTo: checkBox.trailingAnchor, constant: 6),
-            nameLabel.topAnchor.constraint(equalTo: topAnchor, constant: 4),
-            nameLabel.trailingAnchor.constraint(lessThanOrEqualTo: sizeLabel.leadingAnchor, constant: -10),
+            heldApartIcon.widthAnchor.constraint(equalToConstant: 13),
+            heldApartIcon.heightAnchor.constraint(equalToConstant: 16),
             nameLabel.heightAnchor.constraint(equalToConstant: 16),
 
-            detailLabel.leadingAnchor.constraint(equalTo: nameLabel.leadingAnchor),
-            detailLabel.topAnchor.constraint(equalTo: nameLabel.bottomAnchor, constant: 1),
+            nameStack.leadingAnchor.constraint(equalTo: checkBox.trailingAnchor, constant: 6),
+            nameStack.topAnchor.constraint(equalTo: topAnchor, constant: 4),
+            nameStack.trailingAnchor.constraint(lessThanOrEqualTo: sizeLabel.leadingAnchor, constant: -10),
+            nameStack.heightAnchor.constraint(equalToConstant: 16),
+
+            detailLabel.leadingAnchor.constraint(equalTo: nameStack.leadingAnchor),
+            detailLabel.topAnchor.constraint(equalTo: nameStack.bottomAnchor, constant: 1),
             detailLabel.trailingAnchor.constraint(lessThanOrEqualTo: sizeLabel.leadingAnchor, constant: -10),
             detailLabel.heightAnchor.constraint(equalToConstant: 14),
 
-            sizeLabel.trailingAnchor.constraint(equalTo: revealButton.leadingAnchor, constant: -8),
+            sizeLabel.trailingAnchor.constraint(equalTo: actionStack.leadingAnchor, constant: -8),
             sizeLabel.centerYAnchor.constraint(equalTo: centerYAnchor),
             sizeLabel.heightAnchor.constraint(equalToConstant: 20),
 
-            revealButton.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -12),
-            revealButton.centerYAnchor.constraint(equalTo: centerYAnchor),
+            uninstallButton.heightAnchor.constraint(equalToConstant: 24),
+            quickLookButton.widthAnchor.constraint(equalToConstant: 26),
+            quickLookButton.heightAnchor.constraint(equalToConstant: 24),
             revealButton.heightAnchor.constraint(equalToConstant: 24),
+
+            actionStack.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -12),
+            actionStack.centerYAnchor.constraint(equalTo: centerYAnchor),
+            actionStack.heightAnchor.constraint(equalToConstant: 24),
 
             bottomHairline.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 38),
             bottomHairline.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -12),
@@ -1179,24 +1333,44 @@ private final class SmartCleanItemCell: NSTableCellView {
         item: SmartCleanItem,
         theme: ResolvedTheme,
         onToggleSelection: @escaping (Bool) -> Void,
-        onReveal: @escaping () -> Void
+        onQuickLook: @escaping () -> Void,
+        onReveal: @escaping () -> Void,
+        onUninstall: (() -> Void)? = nil
     ) {
+        self.onQuickLook = onQuickLook
         self.onReveal = onReveal
+        self.onUninstall = onUninstall
         checkBox.onToggle = nil
         checkBox.isChecked = item.isSelected
         checkBox.onToggle = onToggleSelection
 
+        heldApartIcon.isHidden = !item.isHeldApart
+        heldApartIcon.tintColor = theme.warning
+        heldApartIcon.toolTip = item.heldApartReason
+
         nameLabel.stringValue = item.displayName
         nameLabel.textColor = theme.inkPrimary
         detailLabel.stringValue = item.detail
-        detailLabel.textColor = theme.inkTertiary
+        detailLabel.textColor = item.isHeldApart ? theme.warning : theme.inkTertiary
         sizeLabel.stringValue = FileSizeFormatter.formatSystem(item.sizeBytes)
         sizeLabel.textColor = theme.inkSecondary
+
+        uninstallButton.isHidden = (onUninstall == nil)
+        uninstallButton.applyTheme()
+        quickLookButton.applyTheme()
         revealButton.applyTheme()
         bottomHairline.lineColor = theme.hairline.scalingAlpha(by: 0.45)
     }
 
+    @objc private func quickLookClicked() {
+        onQuickLook?()
+    }
+
     @objc private func revealClicked() {
         onReveal?()
+    }
+
+    @objc private func uninstallClicked() {
+        onUninstall?()
     }
 }
