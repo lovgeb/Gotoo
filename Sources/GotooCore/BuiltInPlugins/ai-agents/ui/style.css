@@ -259,6 +259,13 @@ body {
   flex-shrink: 0;
 }
 
+.count-pill.is-error {
+  color: var(--agent-danger);
+  background: var(--agent-danger-soft);
+  border-color: color-mix(in srgb, var(--agent-danger) 40%, transparent);
+  font-weight: 700;
+}
+
 .card-stack {
   display: flex;
   flex-direction: column;
@@ -447,6 +454,41 @@ body {
   color: var(--agent-ink-tertiary);
   font-size: calc(11px * var(--agent-text-scale));
   line-height: 1.4;
+}
+
+.error-note {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 8px 9px;
+  border-radius: 8px;
+  border: 1px solid color-mix(in srgb, var(--agent-danger) 40%, transparent);
+  background: var(--agent-danger-soft);
+  color: var(--agent-danger);
+  font-size: calc(10.5px * var(--agent-text-scale));
+  line-height: 1.4;
+  min-width: 0;
+}
+
+.error-note-body {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+  flex: 1 1 auto;
+  overflow-wrap: anywhere;
+  word-break: break-word;
+}
+
+.error-note-title {
+  font-weight: 600;
+}
+
+.error-note-detail {
+  font-family: var(--agent-font-mono);
+  font-size: calc(9.5px * var(--agent-text-scale));
+  opacity: 0.9;
 }
 
 .toast {
