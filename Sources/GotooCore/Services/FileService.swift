@@ -1765,10 +1765,37 @@ public enum FileService {
         return failures.isEmpty ? .success(()) : .failure(FileOpError(message: failures.joined(separator: "\n")))
     }
 
-    public static func trashURLsReturningTrashed(_ urls: [URL]) -> Result<[(original: URL, trashed: URL)], FileOpError> {
+    public struct PartialTrashFailure: Sendable, Equatable {
+        public let url: URL
+        public let message: String
+
+        public init(url: URL, message: String) {
+            self.url = url
+            self.message = message
+        }
+    }
+
+    public struct PartialTrashResult: Sendable {
+        public let trashed: [(original: URL, trashed: URL)]
+        public let failures: [PartialTrashFailure]
+
+        public var errorMessage: String? {
+            failures.isEmpty ? nil : failures.map(\.message).joined(separator: "\n")
+        }
+
+        public init(
+            trashed: [(original: URL, trashed: URL)],
+            failures: [PartialTrashFailure] = []
+        ) {
+            self.trashed = trashed
+            self.failures = failures
+        }
+    }
+
+    public static func trashURLsReturningPartialResult(_ urls: [URL]) -> PartialTrashResult {
         let fm = FileManager.default
         var trashed: [(original: URL, trashed: URL)] = []
-        var failures: [String] = []
+        var failures: [PartialTrashFailure] = []
         for url in urls {
             do {
                 var resulting: NSURL?
@@ -1777,13 +1804,19 @@ public enum FileService {
                     trashed.append((url, res))
                 }
             } catch {
-                failures.append("\(url.lastPathComponent)：\(UserFacingErrorMapper.map(error).message)")
+                let message = "\(url.lastPathComponent)：\(UserFacingErrorMapper.map(error).message)"
+                failures.append(PartialTrashFailure(url: url, message: message))
             }
         }
-        if failures.isEmpty {
-            return .success(trashed)
+        return PartialTrashResult(trashed: trashed, failures: failures)
+    }
+
+    public static func trashURLsReturningTrashed(_ urls: [URL]) -> Result<[(original: URL, trashed: URL)], FileOpError> {
+        let partial = trashURLsReturningPartialResult(urls)
+        if let errorMessage = partial.errorMessage {
+            return .failure(FileOpError(message: errorMessage))
         }
-        return .failure(FileOpError(message: failures.joined(separator: "\n")))
+        return .success(partial.trashed)
     }
 
     public static func copy(
