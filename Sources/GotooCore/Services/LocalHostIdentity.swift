@@ -1,6 +1,7 @@
 import Darwin
 import Foundation
 import SystemConfiguration
+import os
 
 public enum LocalHostMatchReason: Equatable, Hashable, Sendable {
     case loopback
@@ -340,39 +341,49 @@ public enum LocalHostIdentity {
         }
     }
 
-    private static let baseCacheLock = NSLock()
+    private struct BaseCacheState: Sendable {
+        var cachedBaseIdentity: BaseSystemIdentity?
+        var isRefreshingBaseIdentity = false
+        var cacheGeneration: UInt64 = 0
+        var baseIdentityResolverForTesting: (@Sendable () -> ResolvedBaseValues)?
+    }
+
+    private struct BaseCacheReadOutcome: Sendable {
+        let result: BaseSystemIdentity
+        let shouldStartRefresh: Bool
+        let generation: UInt64
+        let customResolver: (@Sendable () -> ResolvedBaseValues)?
+    }
+
+    private static let baseCache = OSAllocatedUnfairLock(initialState: BaseCacheState())
     private static let baseCacheTTL: TimeInterval = 30.0
-    private nonisolated(unsafe) static var cachedBaseIdentity: BaseSystemIdentity?
-    private nonisolated(unsafe) static var isRefreshingBaseIdentity = false
-    private nonisolated(unsafe) static var cacheGeneration: UInt64 = 0
-    private nonisolated(unsafe) static var baseIdentityResolverForTesting: (@Sendable () -> ResolvedBaseValues)?
 
     /// 清除本机主机名与网卡 IP 的短时缓存（用于网络或系统主机名变更后强制刷新）。
     public static func invalidateCache() {
-        baseCacheLock.lock()
-        cachedBaseIdentity = nil
-        isRefreshingBaseIdentity = false
-        cacheGeneration &+= 1
-        baseCacheLock.unlock()
+        baseCache.withLock { state in
+            state.cachedBaseIdentity = nil
+            state.isRefreshingBaseIdentity = false
+            state.cacheGeneration &+= 1
+        }
     }
 
     internal static func setBaseIdentityResolverForTesting(_ resolver: (@Sendable () -> ResolvedBaseValues)?) {
-        baseCacheLock.lock()
-        baseIdentityResolverForTesting = resolver
-        baseCacheLock.unlock()
+        baseCache.withLock { state in
+            state.baseIdentityResolverForTesting = resolver
+        }
     }
 
     internal static func expireCacheForTesting() {
-        baseCacheLock.lock()
-        if let cached = cachedBaseIdentity {
-            cachedBaseIdentity = BaseSystemIdentity(
-                hostNames: cached.hostNames,
-                localDNSLabel: cached.localDNSLabel,
-                interfaceIPs: cached.interfaceIPs,
-                fetchedAt: .distantPast
-            )
+        baseCache.withLock { state in
+            if let cached = state.cachedBaseIdentity {
+                state.cachedBaseIdentity = BaseSystemIdentity(
+                    hostNames: cached.hostNames,
+                    localDNSLabel: cached.localDNSLabel,
+                    interfaceIPs: cached.interfaceIPs,
+                    fetchedAt: .distantPast
+                )
+            }
         }
-        baseCacheLock.unlock()
     }
 
     private static func makeFallbackBaseIdentity() -> BaseSystemIdentity {
@@ -448,35 +459,46 @@ public enum LocalHostIdentity {
 
     private static func resolveBaseSystemIdentity() -> BaseSystemIdentity {
         let now = Date()
-        var shouldStartRefresh = false
-        var generation: UInt64 = 0
-        var customResolver: (@Sendable () -> ResolvedBaseValues)?
-        let result: BaseSystemIdentity
-
-        baseCacheLock.lock()
-        if let cached = cachedBaseIdentity {
-            result = cached
-            if now.timeIntervalSince(cached.fetchedAt) >= baseCacheTTL && !isRefreshingBaseIdentity {
-                isRefreshingBaseIdentity = true
-                generation = cacheGeneration
-                customResolver = baseIdentityResolverForTesting
-                shouldStartRefresh = true
+        let outcome = baseCache.withLock { state -> BaseCacheReadOutcome in
+            if let cached = state.cachedBaseIdentity {
+                if now.timeIntervalSince(cached.fetchedAt) >= baseCacheTTL && !state.isRefreshingBaseIdentity {
+                    state.isRefreshingBaseIdentity = true
+                    return BaseCacheReadOutcome(
+                        result: cached,
+                        shouldStartRefresh: true,
+                        generation: state.cacheGeneration,
+                        customResolver: state.baseIdentityResolverForTesting
+                    )
+                }
+                return BaseCacheReadOutcome(
+                    result: cached,
+                    shouldStartRefresh: false,
+                    generation: 0,
+                    customResolver: nil
+                )
             }
-        } else {
-            result = makeFallbackBaseIdentity()
-            if !isRefreshingBaseIdentity {
-                isRefreshingBaseIdentity = true
-                generation = cacheGeneration
-                customResolver = baseIdentityResolverForTesting
-                shouldStartRefresh = true
+            let fallback = makeFallbackBaseIdentity()
+            if !state.isRefreshingBaseIdentity {
+                state.isRefreshingBaseIdentity = true
+                return BaseCacheReadOutcome(
+                    result: fallback,
+                    shouldStartRefresh: true,
+                    generation: state.cacheGeneration,
+                    customResolver: state.baseIdentityResolverForTesting
+                )
             }
+            return BaseCacheReadOutcome(
+                result: fallback,
+                shouldStartRefresh: false,
+                generation: 0,
+                customResolver: nil
+            )
         }
-        baseCacheLock.unlock()
 
-        if shouldStartRefresh {
-            let baseline = result
-            let capturedGeneration = generation
-            let capturedResolver = customResolver
+        if outcome.shouldStartRefresh {
+            let baseline = outcome.result
+            let capturedGeneration = outcome.generation
+            let capturedResolver = outcome.customResolver
             DispatchQueue.global(qos: .utility).async {
                 let values = capturedResolver?() ?? resolveBaseSystemIdentityUncached()
                 let resolved = BaseSystemIdentity(
@@ -485,15 +507,14 @@ public enum LocalHostIdentity {
                     interfaceIPs: values.interfaceIPs,
                     fetchedAt: Date()
                 )
-                var didChange = false
-                baseCacheLock.lock()
-                if capturedGeneration == cacheGeneration {
-                    let previous = cachedBaseIdentity ?? baseline
-                    didChange = !previous.hasSameIdentity(as: resolved)
-                    cachedBaseIdentity = resolved
-                    isRefreshingBaseIdentity = false
+                let didChange = baseCache.withLock { state -> Bool in
+                    guard capturedGeneration == state.cacheGeneration else { return false }
+                    let previous = state.cachedBaseIdentity ?? baseline
+                    let changed = !previous.hasSameIdentity(as: resolved)
+                    state.cachedBaseIdentity = resolved
+                    state.isRefreshingBaseIdentity = false
+                    return changed
                 }
-                baseCacheLock.unlock()
 
                 if didChange {
                     DispatchQueue.main.async {
@@ -503,7 +524,7 @@ public enum LocalHostIdentity {
             }
         }
 
-        return result
+        return outcome.result
     }
 
     public static func current(

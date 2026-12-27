@@ -1,5 +1,6 @@
 import Foundation
 import GotooAI
+import os
 
 /// 基于 macOS 系统 `/usr/bin/curl` 的应用内 FTP / FTPS 客户端服务（零第三方依赖），
 /// 支持目录列表解析、流式下载/上传、断点续传（`-C -`）、无活动看门狗、暂停/恢复与目录管理。
@@ -2190,128 +2191,121 @@ public enum FTPService {
     }
 }
 
-private final class LockedIntSet: @unchecked Sendable {
-    private let lock = NSLock()
-    private var values = Set<Int>()
+private final class LockedIntSet: Sendable {
+    private let values = OSAllocatedUnfairLock(initialState: Set<Int>())
 
     func insert(_ value: Int) {
-        lock.withLock { _ = values.insert(value) }
+        values.withLock { _ = $0.insert(value) }
     }
 
     func contains(_ value: Int) -> Bool {
-        lock.withLock { values.contains(value) }
+        values.withLock { $0.contains(value) }
     }
 
     var count: Int {
-        lock.withLock { values.count }
+        values.withLock { $0.count }
     }
 }
 
-private final class LockedFailureArray: @unchecked Sendable {
-    private let lock = NSLock()
-    private var items: [FTPService.FTPUploadFailure] = []
+private final class LockedFailureArray: Sendable {
+    private let items = OSAllocatedUnfairLock(initialState: [FTPService.FTPUploadFailure]())
 
     func append(_ failure: FTPService.FTPUploadFailure) {
-        lock.withLock { items.append(failure) }
+        items.withLock { $0.append(failure) }
     }
 
     func snapshot() -> [FTPService.FTPUploadFailure] {
-        lock.withLock { items }
+        items.withLock { $0 }
     }
 }
 
-private final class LockedUploadRetryQueue: @unchecked Sendable {
-    private let lock = NSLock()
-    private var items: [(index: Int, item: FTPService.FTPUploadItem)] = []
+private final class LockedUploadRetryQueue: Sendable {
+    private let items = OSAllocatedUnfairLock(initialState: [(index: Int, item: FTPService.FTPUploadItem)]())
 
     func append(contentsOf newItems: [(index: Int, item: FTPService.FTPUploadItem)]) {
-        lock.withLock { items.append(contentsOf: newItems) }
+        items.withLock { $0.append(contentsOf: newItems) }
     }
 
     func drain() -> [(index: Int, item: FTPService.FTPUploadItem)] {
-        lock.withLock {
-            let out = items
-            items.removeAll()
+        items.withLock { state in
+            let out = state
+            state.removeAll()
             return out
         }
     }
 }
 
-private final class LockedIntValue: @unchecked Sendable {
-    private let lock = NSLock()
-    private var _value: Int
+private final class LockedIntValue: Sendable {
+    private let storage: OSAllocatedUnfairLock<Int>
 
     init(_ initial: Int) {
-        self._value = initial
+        self.storage = OSAllocatedUnfairLock(initialState: initial)
     }
 
     var value: Int {
-        lock.withLock { _value }
+        storage.withLock { $0 }
     }
 
     func set(_ newValue: Int) {
-        lock.withLock { _value = newValue }
+        storage.withLock { $0 = newValue }
     }
 
     func setMax(_ candidate: Int) {
-        lock.withLock {
-            if candidate > _value {
-                _value = candidate
+        storage.withLock { state in
+            if candidate > state {
+                state = candidate
             }
         }
     }
 }
 
-private final class LockedInt64Value: @unchecked Sendable {
-    private let lock = NSLock()
-    private var _value: Int64
+private final class LockedInt64Value: Sendable {
+    private let storage: OSAllocatedUnfairLock<Int64>
 
     init(_ initial: Int64) {
-        self._value = initial
+        self.storage = OSAllocatedUnfairLock(initialState: initial)
     }
 
     var value: Int64 {
-        lock.withLock { _value }
+        storage.withLock { $0 }
     }
 
     @discardableResult
     func add(_ delta: Int64) -> Int64 {
-        lock.withLock {
-            _value += delta
-            return _value
+        storage.withLock { state in
+            state += delta
+            return state
         }
     }
 }
 
-private final class LockedStatusMap: @unchecked Sendable {
-    private let lock = NSLock()
-    private var map: [Int: FTPService.BatchUploadItemStatus] = [:]
+private final class LockedStatusMap: Sendable {
+    private let map = OSAllocatedUnfairLock(initialState: [Int: FTPService.BatchUploadItemStatus]())
 
     func set(index: Int, status: FTPService.BatchUploadItemStatus) {
-        lock.withLock { map[index] = status }
+        map.withLock { $0[index] = status }
     }
 
     func snapshot() -> [Int: FTPService.BatchUploadItemStatus] {
-        lock.withLock { map }
+        map.withLock { $0 }
     }
 }
 
-private final class LockedBatchListResults: @unchecked Sendable {
-    private let lock = NSLock()
-    private var results: [[Result<[FileEntry], FileOpError>]]
+private final class LockedBatchListResults: Sendable {
+    private let results: OSAllocatedUnfairLock<[[Result<[FileEntry], FileOpError>]]>
 
     init(count: Int) {
-        self.results = Array(repeating: [], count: count)
+        self.results = OSAllocatedUnfairLock(initialState: Array(repeating: [], count: count))
     }
 
     func set(index: Int, value: [Result<[FileEntry], FileOpError>]) {
-        lock.withLock {
-            guard index >= 0 && index < results.count else { return }
-            results[index] = value
+        results.withLock { state in
+            guard index >= 0 && index < state.count else { return }
+            state[index] = value
         }
     }
 
     func snapshot() -> [[Result<[FileEntry], FileOpError>]] {
-        lock.withLock { results }
+        results.withLock { $0 }
     }
 }

@@ -2,6 +2,7 @@ import AppKit
 import GotooAI
 @preconcurrency import Quartz
 import UniformTypeIdentifiers
+import os
 
 /// 主窗口控制器：统一布局编排、窗格导航、文件操作、同步浏览、Quick Look、命令面板与工具窗口。
 @MainActor
@@ -11997,18 +11998,17 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
         }
     }
 
-    private final class QuickLookTransferContinuationBox: @unchecked Sendable {
-        private let lock = NSLock()
-        private var continuation: CheckedContinuation<OpResult, Never>?
+    private final class QuickLookTransferContinuationBox: Sendable {
+        private let continuation: OSAllocatedUnfairLock<CheckedContinuation<OpResult, Never>?>
 
         init(_ continuation: CheckedContinuation<OpResult, Never>) {
-            self.continuation = continuation
+            self.continuation = OSAllocatedUnfairLock(initialState: continuation)
         }
 
         func resume(returning result: OpResult) {
-            let cont: CheckedContinuation<OpResult, Never>? = lock.withLock {
-                let current = continuation
-                continuation = nil
+            let cont = continuation.withLock { state -> CheckedContinuation<OpResult, Never>? in
+                let current = state
+                state = nil
                 return current
             }
             cont?.resume(returning: result)
