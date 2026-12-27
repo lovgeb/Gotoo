@@ -8913,52 +8913,131 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
                 title: queuedStatus,
                 destination: destination
             ) { [weak self] taskItem, onProgress in
+                enum DownloadOutcome: Sendable {
+                    case succeeded(DownloadItem)
+                    case failed(message: String, errorEntry: TaskQueue.TaskErrorEntry?)
+                    case cancelled
+                }
+
+                let outerLimit =
+                    planned.map { PasteRoutingService.defaultBatchConcurrency(for: $0.item.config.kind) }.min()
+                    ?? FTPService.defaultMaxConcurrency
+                let effectiveOuterConcurrency = max(1, min(outerLimit, planned.count))
+                let innerFolderConcurrency: Int? = effectiveOuterConcurrency > 1 ? 1 : nil
+                let processRegistry = ActiveTransferRegistry<ObjectIdentifier, Process>.makeSubprocessRegistry()
+                let urlTaskRegistry = ActiveTransferRegistry<Int, URLSessionTask>.makeURLSessionTaskRegistry()
+                processRegistry.bind(to: taskItem)
+                urlTaskRegistry.bind(to: taskItem)
+                let progressAggregator = ConcurrentRatioProgressAggregator(itemCount: planned.count, onProgress: onProgress)
+
+                var outcomes: [(index: Int, outcome: DownloadOutcome)] = []
+                outcomes.reserveCapacity(planned.count)
+                var nextIndex = 0
+                var cancelled = false
+
+                await withTaskGroup(of: (Int, DownloadOutcome).self) { group in
+                    func waitWhilePaused() async -> Bool {
+                        while taskItem.isPaused && !taskItem.isCancelled && !Task.isCancelled {
+                            try? await Task.sleep(for: .milliseconds(50))
+                        }
+                        return !taskItem.isCancelled && !Task.isCancelled
+                    }
+
+                    func enqueueOne(into group: inout TaskGroup<(Int, DownloadOutcome)>, index idx: Int) {
+                        let plan = planned[idx]
+                        group.addTask {
+                            if taskItem.isCancelled || Task.isCancelled {
+                                return (idx, .cancelled)
+                            }
+                            let localTarget = destination.appendingPathComponent(plan.resolvedName)
+                            guard localTarget.deletingLastPathComponent().standardizedFileURL == destination.standardizedFileURL else {
+                                let msg = String(
+                                    format: GotooL10n.text("paste.error.unsafeTargetPath", defaultValue: "%@: unsafe target path"),
+                                    plan.item.entry.name
+                                )
+                                return (idx, .failed(message: msg, errorEntry: nil))
+                            }
+                            let itemProgress: @Sendable (Double, Int64, Int64) -> Void = { ratio, done, bytes in
+                                progressAggregator.update(index: idx, ratio: ratio, bytesCompleted: done, bytesTotal: bytes)
+                            }
+                            let res = await PasteRoutingService.downloadRemoteItem(
+                                config: plan.item.config,
+                                remotePath: plan.item.source.remotePath,
+                                isDirectory: plan.item.entry.isDirectory,
+                                password: plan.item.password,
+                                tailscaleRoute: plan.item.tailscaleRoute,
+                                to: localTarget,
+                                taskItem: taskItem,
+                                maxConcurrency: innerFolderConcurrency,
+                                processRegistry: processRegistry,
+                                urlTaskRegistry: urlTaskRegistry,
+                                onProgress: itemProgress
+                            )
+                            if taskItem.isCancelled || Task.isCancelled {
+                                return (idx, .cancelled)
+                            }
+                            switch res {
+                            case .success:
+                                progressAggregator.markCompleted(index: idx)
+                                return (idx, .succeeded(plan.item))
+                            case .failure(let err):
+                                let entry = TaskQueue.TaskErrorEntry(
+                                    itemName: plan.item.entry.name,
+                                    sourcePath: plan.item.source.remotePath,
+                                    message: err.message
+                                )
+                                return (idx, .failed(message: "\(plan.item.entry.name): \(err.message)", errorEntry: entry))
+                            }
+                        }
+                    }
+
+                    while nextIndex < effectiveOuterConcurrency && !taskItem.isCancelled && !Task.isCancelled {
+                        guard await waitWhilePaused() else {
+                            cancelled = true
+                            break
+                        }
+                        enqueueOne(into: &group, index: nextIndex)
+                        nextIndex += 1
+                    }
+
+                    while let pair = await group.next() {
+                        outcomes.append(pair)
+                        if taskItem.isCancelled || Task.isCancelled {
+                            cancelled = true
+                            group.cancelAll()
+                            continue
+                        }
+                        if nextIndex < planned.count {
+                            if await waitWhilePaused() {
+                                enqueueOne(into: &group, index: nextIndex)
+                                nextIndex += 1
+                            } else {
+                                cancelled = true
+                                group.cancelAll()
+                            }
+                        }
+                    }
+                }
+
+                if cancelled || taskItem.isCancelled || Task.isCancelled {
+                    return .failure(FileOpError(message: GotooL10n.text("paste.error.taskCancelled", defaultValue: "Task cancelled")))
+                }
+
+                outcomes.sort { $0.index < $1.index }
                 var succeededItems: [DownloadItem] = []
                 var failures: [String] = []
                 var errorEntries: [TaskQueue.TaskErrorEntry] = []
-                let total = max(1, planned.count)
-
-                for (index, plan) in planned.enumerated() {
-                    if !taskItem.pauseGate.waitIfPaused() || taskItem.isCancelled || Task.isCancelled {
+                for entry in outcomes {
+                    switch entry.outcome {
+                    case .succeeded(let item):
+                        succeededItems.append(item)
+                    case .failed(let message, let errorEntry):
+                        failures.append(message)
+                        if let errorEntry {
+                            errorEntries.append(errorEntry)
+                        }
+                    case .cancelled:
                         return .failure(FileOpError(message: GotooL10n.text("paste.error.taskCancelled", defaultValue: "Task cancelled")))
-                    }
-                    let localTarget = destination.appendingPathComponent(plan.resolvedName)
-                    guard localTarget.deletingLastPathComponent().standardizedFileURL == destination.standardizedFileURL else {
-                        failures.append(
-                            String(
-                                format: GotooL10n.text("paste.error.unsafeTargetPath", defaultValue: "%@: unsafe target path"),
-                                plan.item.entry.name
-                            )
-                        )
-                        continue
-                    }
-                    let baseRatio = Double(index) / Double(total)
-                    let itemProgress: @Sendable (Double, Int64, Int64) -> Void = { ratio, done, bytes in
-                        let overall = min(0.99, baseRatio + ratio / Double(total))
-                        onProgress(overall, done, bytes)
-                    }
-                    let res = await PasteRoutingService.downloadRemoteItem(
-                        config: plan.item.config,
-                        remotePath: plan.item.source.remotePath,
-                        isDirectory: plan.item.entry.isDirectory,
-                        password: plan.item.password,
-                        tailscaleRoute: plan.item.tailscaleRoute,
-                        to: localTarget,
-                        taskItem: taskItem,
-                        onProgress: itemProgress
-                    )
-                    switch res {
-                    case .success:
-                        succeededItems.append(plan.item)
-                    case .failure(let err):
-                        failures.append("\(plan.item.entry.name): \(err.message)")
-                        errorEntries.append(
-                            TaskQueue.TaskErrorEntry(
-                                itemName: plan.item.entry.name,
-                                sourcePath: plan.item.source.remotePath,
-                                message: err.message
-                            )
-                        )
                     }
                 }
 
@@ -8979,19 +9058,37 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
                 }
 
                 if deleteSourceOnSuccess && !taskItem.isCancelled && !Task.isCancelled {
-                    var deleteFailures: [String] = []
+                    var serverOrder: [UUID] = []
+                    var groupedByServer: [UUID: [DownloadItem]] = [:]
                     for item in succeededItems {
-                        let delRes = await PasteRoutingService.deleteRemoteItem(
-                            config: item.config,
-                            remotePath: item.source.remotePath,
-                            isDirectory: item.entry.isDirectory,
-                            isSymlink: item.entry.isSymlink,
-                            password: item.password,
-                            tailscaleRoute: item.tailscaleRoute,
+                        if groupedByServer[item.config.id] == nil {
+                            serverOrder.append(item.config.id)
+                        }
+                        groupedByServer[item.config.id, default: []].append(item)
+                    }
+                    var deleteFailures: [String] = []
+                    for serverID in serverOrder {
+                        guard let groupItems = groupedByServer[serverID], let first = groupItems.first else { continue }
+                        let targets = groupItems.map {
+                            PasteRoutingService.RemoteDeleteTarget(
+                                remotePath: $0.source.remotePath,
+                                isDirectory: $0.entry.isDirectory,
+                                isSymlink: $0.entry.isSymlink,
+                                name: $0.entry.name
+                            )
+                        }
+                        let delRes = await PasteRoutingService.deleteRemoteItemsBatch(
+                            config: first.config,
+                            targets: targets,
+                            password: first.password,
+                            tailscaleRoute: first.tailscaleRoute,
                             isCancelled: { taskItem.isCancelled }
                         )
-                        if case .failure(let err) = delRes {
-                            deleteFailures.append("\(item.entry.name): \(err.message)")
+                        if delRes.wasCancelled || taskItem.isCancelled || Task.isCancelled {
+                            return .failure(FileOpError(message: GotooL10n.text("paste.error.taskCancelled", defaultValue: "Task cancelled")))
+                        }
+                        for failure in delRes.failures {
+                            deleteFailures.append("\(failure.name): \(failure.error.message)")
                         }
                     }
                     if !deleteFailures.isEmpty {
@@ -9012,7 +9109,7 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
                     }
                 }
 
-                onProgress(1.0, Int64(planned.count), Int64(planned.count))
+                progressAggregator.finishAll()
                 await MainActor.run { [weak self] in
                     guard let self, !taskItem.isCancelled else { return }
                     if deleteSourceOnSuccess {
@@ -9124,36 +9221,24 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
                     title: moveTitle,
                     destination: FileManager.default.temporaryDirectory
                 ) { [weak self] taskItem, onProgress in
-                    var completed = 0
-                    var failures: [String] = []
-                    var errorEntries: [TaskQueue.TaskErrorEntry] = []
-                    let total = max(1, moveTargets.count)
-                    for target in moveTargets {
-                        if !taskItem.pauseGate.waitIfPaused() || taskItem.isCancelled || Task.isCancelled {
-                            return .failure(FileOpError(message: GotooL10n.text("paste.error.taskCancelled", defaultValue: "Task cancelled")))
-                        }
-                        if target.fromPath == target.toPath {
-                            completed += 1
-                            onProgress(Double(completed) / Double(total), Int64(completed), Int64(total))
-                            continue
-                        }
-                        let res = await PasteRoutingService.moveRemoteItem(
-                            config: cfg,
-                            fromPath: target.fromPath,
-                            toPath: target.toPath,
-                            password: pwd,
-                            tailscaleRoute: tailscaleRoute
-                        )
-                        switch res {
-                        case .success:
-                            completed += 1
-                            onProgress(Double(completed) / Double(total), Int64(completed), Int64(total))
-                        case .failure(let err):
-                            failures.append("\(target.name): \(err.message)")
-                            errorEntries.append(
-                                TaskQueue.TaskErrorEntry(itemName: target.name, sourcePath: target.fromPath, message: err.message)
-                            )
-                        }
+                    let batchTargets = moveTargets.map {
+                        PasteRoutingService.RemoteMoveTarget(fromPath: $0.fromPath, toPath: $0.toPath, name: $0.name)
+                    }
+                    let batchResult = await PasteRoutingService.moveRemoteItemsBatch(
+                        config: cfg,
+                        targets: batchTargets,
+                        password: pwd,
+                        tailscaleRoute: tailscaleRoute,
+                        taskItem: taskItem,
+                        onProgress: onProgress
+                    )
+                    if batchResult.wasCancelled || taskItem.isCancelled || Task.isCancelled {
+                        return .failure(FileOpError(message: GotooL10n.text("paste.error.taskCancelled", defaultValue: "Task cancelled")))
+                    }
+                    let completed = batchResult.succeededCount
+                    let failures = batchResult.failures.map { "\($0.name): \($0.error.message)" }
+                    let errorEntries = batchResult.failures.map {
+                        TaskQueue.TaskErrorEntry(itemName: $0.name, sourcePath: $0.sourcePath, message: $0.error.message)
                     }
                     if !failures.isEmpty {
                         taskItem.stagedErrorEntries = errorEntries
@@ -9218,6 +9303,14 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
         let trackStagedErrorEntries: Bool
         let reloadPaneOnPartialFailure: Bool
         let reportDeleteFailures: Bool
+        let maxConcurrency: Int
+    }
+
+    private struct StagedTransferWorkerContext: Sendable {
+        let taskItem: TaskQueue.TaskItem
+        let innerConcurrency: Int?
+        let processRegistry: ActiveTransferRegistry<ObjectIdentifier, Process>
+        let urlTaskRegistry: ActiveTransferRegistry<Int, URLSessionTask>
     }
 
     private func planRemoteStagedTransfer<Item: Sendable>(
@@ -9286,9 +9379,10 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
         stagedFilename: @escaping @Sendable (Item) -> String,
         itemName: @escaping @Sendable (Item) -> String,
         sourcePath: (@Sendable (Item) -> String)? = nil,
-        download: @escaping @Sendable (Item, URL, TaskQueue.TaskItem, @escaping @Sendable (Double, Int64, Int64) -> Void) async -> OpResult,
-        upload: @escaping @Sendable (Item, URL, TaskQueue.TaskItem, @escaping @Sendable (Double, Int64, Int64) -> Void) async -> OpResult,
-        deleteSource: (@Sendable (Item, TaskQueue.TaskItem) async -> OpResult)? = nil
+        download: @escaping @Sendable (Item, URL, StagedTransferWorkerContext, @escaping @Sendable (Double, Int64, Int64) -> Void) async -> OpResult,
+        upload: @escaping @Sendable (Item, URL, StagedTransferWorkerContext, @escaping @Sendable (Double, Int64, Int64) -> Void) async -> OpResult,
+        deleteSource: (@Sendable (Item, TaskQueue.TaskItem) async -> OpResult)? = nil,
+        deleteSourcesBatch: (@Sendable ([Item], TaskQueue.TaskItem) async -> (failures: [String], wasCancelled: Bool))? = nil
     ) {
         let transferTitle = String(
             format: GotooL10n.text("paste.task.stagedRemoteTransfer", defaultValue: "Transfer %lld items to %@"),
@@ -9302,6 +9396,12 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
             title: transferTitle,
             destination: configuration.destinationURL
         ) { [weak self] taskItem, onProgress in
+            enum StagedOutcome: Sendable {
+                case succeeded(Item)
+                case failed(message: String, errorEntry: TaskQueue.TaskErrorEntry?)
+                case cancelled
+            }
+
             let stagingDir: URL
             do {
                 stagingDir = try PasteRoutingService.makeTemporaryStagingDirectory(prefix: configuration.stagingDirectoryPrefix)
@@ -9311,81 +9411,155 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
             }
             defer { PasteRoutingService.cleanupStagingDirectory(stagingDir) }
 
+            let effectiveOuterConcurrency = max(1, min(configuration.maxConcurrency, items.count))
+            let innerConcurrency: Int? = effectiveOuterConcurrency > 1 ? 1 : nil
+            let processRegistry = ActiveTransferRegistry<ObjectIdentifier, Process>.makeSubprocessRegistry()
+            let urlTaskRegistry = ActiveTransferRegistry<Int, URLSessionTask>.makeURLSessionTaskRegistry()
+            processRegistry.bind(to: taskItem)
+            urlTaskRegistry.bind(to: taskItem)
+            let workerContext = StagedTransferWorkerContext(
+                taskItem: taskItem,
+                innerConcurrency: innerConcurrency,
+                processRegistry: processRegistry,
+                urlTaskRegistry: urlTaskRegistry
+            )
+            let progressAggregator = ConcurrentRatioProgressAggregator(itemCount: items.count, onProgress: onProgress)
+
+            var outcomes: [(index: Int, outcome: StagedOutcome)] = []
+            outcomes.reserveCapacity(items.count)
+            var nextIndex = 0
+            var cancelled = false
+
+            await withTaskGroup(of: (Int, StagedOutcome).self) { group in
+                func waitWhilePaused() async -> Bool {
+                    while taskItem.isPaused && !taskItem.isCancelled && !Task.isCancelled {
+                        try? await Task.sleep(for: .milliseconds(50))
+                    }
+                    return !taskItem.isCancelled && !Task.isCancelled
+                }
+
+                func enqueueOne(into group: inout TaskGroup<(Int, StagedOutcome)>, index idx: Int) {
+                    let item = items[idx]
+                    group.addTask {
+                        if taskItem.isCancelled || Task.isCancelled {
+                            return (idx, .cancelled)
+                        }
+                        let itemStagingDir = stagingDir.appendingPathComponent("item-\(idx)", isDirectory: true)
+                        do {
+                            try FileManager.default.createDirectory(at: itemStagingDir, withIntermediateDirectories: true)
+                        } catch {
+                            let name = itemName(item)
+                            let action = GotooL10n.text("paste.action.createStagingDir", defaultValue: "Create temporary staging folder")
+                            let err = UserFacingErrorMapper.fileOpError(from: error, action: action)
+                            let entry =
+                                configuration.trackStagedErrorEntries
+                                ? TaskQueue.TaskErrorEntry(itemName: name, sourcePath: sourcePath?(item) ?? "", message: err.message)
+                                : nil
+                            return (idx, .failed(message: "\(name): \(err.message)", errorEntry: entry))
+                        }
+                        defer { try? FileManager.default.removeItem(at: itemStagingDir) }
+
+                        guard
+                            let stagedURL = MainWindowController.stagedTransferTargetURL(
+                                in: itemStagingDir,
+                                rawFilename: stagedFilename(item)
+                            )
+                        else {
+                            let name = itemName(item)
+                            let message = GotooL10n.text("paste.error.stagedTransferFailed", defaultValue: "Staged transfer failed")
+                            let entry =
+                                configuration.trackStagedErrorEntries
+                                ? TaskQueue.TaskErrorEntry(itemName: name, sourcePath: sourcePath?(item) ?? "", message: message)
+                                : nil
+                            return (idx, .failed(message: "\(name): \(message)", errorEntry: entry))
+                        }
+
+                        let downProgress: @Sendable (Double, Int64, Int64) -> Void = { ratio, done, bytes in
+                            progressAggregator.update(index: idx, ratio: ratio * 0.5, bytesCompleted: done, bytesTotal: bytes)
+                        }
+                        let upProgress: @Sendable (Double, Int64, Int64) -> Void = { ratio, done, bytes in
+                            progressAggregator.update(index: idx, ratio: 0.5 + ratio * 0.5, bytesCompleted: done, bytesTotal: bytes)
+                        }
+
+                        let downRes = await download(item, stagedURL, workerContext, downProgress)
+                        if taskItem.isCancelled || Task.isCancelled {
+                            return (idx, .cancelled)
+                        }
+                        if case .failure(let err) = downRes {
+                            let name = itemName(item)
+                            let entry =
+                                configuration.trackStagedErrorEntries
+                                ? TaskQueue.TaskErrorEntry(itemName: name, sourcePath: sourcePath?(item) ?? "", message: err.message)
+                                : nil
+                            return (idx, .failed(message: "\(name): \(err.message)", errorEntry: entry))
+                        }
+
+                        let upRes = await upload(item, stagedURL, workerContext, upProgress)
+                        if taskItem.isCancelled || Task.isCancelled {
+                            return (idx, .cancelled)
+                        }
+                        if case .failure(let err) = upRes {
+                            let name = itemName(item)
+                            let entry =
+                                configuration.trackStagedErrorEntries
+                                ? TaskQueue.TaskErrorEntry(itemName: name, sourcePath: sourcePath?(item) ?? "", message: err.message)
+                                : nil
+                            return (idx, .failed(message: "\(name): \(err.message)", errorEntry: entry))
+                        }
+
+                        progressAggregator.markCompleted(index: idx)
+                        return (idx, .succeeded(item))
+                    }
+                }
+
+                while nextIndex < effectiveOuterConcurrency && !taskItem.isCancelled && !Task.isCancelled {
+                    guard await waitWhilePaused() else {
+                        cancelled = true
+                        break
+                    }
+                    enqueueOne(into: &group, index: nextIndex)
+                    nextIndex += 1
+                }
+
+                while let pair = await group.next() {
+                    outcomes.append(pair)
+                    if taskItem.isCancelled || Task.isCancelled {
+                        cancelled = true
+                        group.cancelAll()
+                        continue
+                    }
+                    if nextIndex < items.count {
+                        if await waitWhilePaused() {
+                            enqueueOne(into: &group, index: nextIndex)
+                            nextIndex += 1
+                        } else {
+                            cancelled = true
+                            group.cancelAll()
+                        }
+                    }
+                }
+            }
+
+            if cancelled || taskItem.isCancelled || Task.isCancelled {
+                return .failure(FileOpError(message: GotooL10n.text("paste.error.taskCancelled", defaultValue: "Task cancelled")))
+            }
+
+            outcomes.sort { $0.index < $1.index }
             var succeededItems: [Item] = []
             var failures: [String] = []
             var errorEntries: [TaskQueue.TaskErrorEntry] = []
-            let total = max(1, items.count)
-
-            for (index, item) in items.enumerated() {
-                if !taskItem.pauseGate.waitIfPaused() || taskItem.isCancelled || Task.isCancelled {
+            for entry in outcomes {
+                switch entry.outcome {
+                case .succeeded(let item):
+                    succeededItems.append(item)
+                case .failed(let message, let errorEntry):
+                    failures.append(message)
+                    if let errorEntry {
+                        errorEntries.append(errorEntry)
+                    }
+                case .cancelled:
                     return .failure(FileOpError(message: GotooL10n.text("paste.error.taskCancelled", defaultValue: "Task cancelled")))
                 }
-                guard
-                    let stagedURL = MainWindowController.stagedTransferTargetURL(
-                        in: stagingDir,
-                        rawFilename: stagedFilename(item)
-                    )
-                else {
-                    let name = itemName(item)
-                    let message = GotooL10n.text("paste.error.stagedTransferFailed", defaultValue: "Staged transfer failed")
-                    failures.append("\(name): \(message)")
-                    if configuration.trackStagedErrorEntries {
-                        errorEntries.append(
-                            TaskQueue.TaskErrorEntry(
-                                itemName: name,
-                                sourcePath: sourcePath?(item) ?? "",
-                                message: message
-                            )
-                        )
-                    }
-                    continue
-                }
-                let downProgress: @Sendable (Double, Int64, Int64) -> Void
-                let upProgress: @Sendable (Double, Int64, Int64) -> Void
-                switch configuration.progressMode {
-                case .direct:
-                    downProgress = onProgress
-                    upProgress = onProgress
-                case .weightedTwoPhase:
-                    let baseRatio = Double(index) / Double(total)
-                    downProgress = { ratio, done, bytes in
-                        onProgress(min(0.99, baseRatio + (ratio * 0.5) / Double(total)), done, bytes)
-                    }
-                    upProgress = { ratio, done, bytes in
-                        onProgress(min(0.99, baseRatio + (0.5 + ratio * 0.5) / Double(total)), done, bytes)
-                    }
-                }
-                let downRes = await download(item, stagedURL, taskItem, downProgress)
-                if case .failure(let err) = downRes {
-                    let name = itemName(item)
-                    failures.append("\(name): \(err.message)")
-                    if configuration.trackStagedErrorEntries {
-                        errorEntries.append(
-                            TaskQueue.TaskErrorEntry(
-                                itemName: name,
-                                sourcePath: sourcePath?(item) ?? "",
-                                message: err.message
-                            )
-                        )
-                    }
-                    continue
-                }
-                let upRes = await upload(item, stagedURL, taskItem, upProgress)
-                if case .failure(let err) = upRes {
-                    let name = itemName(item)
-                    failures.append("\(name): \(err.message)")
-                    if configuration.trackStagedErrorEntries {
-                        errorEntries.append(
-                            TaskQueue.TaskErrorEntry(
-                                itemName: name,
-                                sourcePath: sourcePath?(item) ?? "",
-                                message: err.message
-                            )
-                        )
-                    }
-                    continue
-                }
-                succeededItems.append(item)
             }
 
             if !failures.isEmpty {
@@ -9408,12 +9582,56 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
                 return .failure(FileOpError(message: failures.joined(separator: "\n")))
             }
 
-            if configuration.deleteSourceOnSuccess, let deleteSource, !taskItem.isCancelled && !Task.isCancelled {
+            if configuration.deleteSourceOnSuccess && !taskItem.isCancelled && !Task.isCancelled {
                 var deleteFailures: [String] = []
-                for item in succeededItems {
-                    let delRes = await deleteSource(item, taskItem)
-                    if configuration.reportDeleteFailures, case .failure(let err) = delRes {
-                        deleteFailures.append("\(itemName(item)): \(err.message)")
+                if let deleteSourcesBatch {
+                    let batchDelete = await deleteSourcesBatch(succeededItems, taskItem)
+                    if batchDelete.wasCancelled || taskItem.isCancelled || Task.isCancelled {
+                        return .failure(FileOpError(message: GotooL10n.text("paste.error.taskCancelled", defaultValue: "Task cancelled")))
+                    }
+                    if configuration.reportDeleteFailures {
+                        deleteFailures = batchDelete.failures
+                    }
+                } else if let deleteSource {
+                    let deleteLimit = max(1, min(configuration.maxConcurrency, succeededItems.count))
+                    var deleteOutcomes: [(index: Int, result: OpResult)] = []
+                    deleteOutcomes.reserveCapacity(succeededItems.count)
+                    var nextDeleteIndex = 0
+                    await withTaskGroup(of: (Int, OpResult).self) { group in
+                        while nextDeleteIndex < deleteLimit && !taskItem.isCancelled && !Task.isCancelled {
+                            let idx = nextDeleteIndex
+                            let item = succeededItems[idx]
+                            nextDeleteIndex += 1
+                            group.addTask {
+                                (idx, await deleteSource(item, taskItem))
+                            }
+                        }
+                        while let pair = await group.next() {
+                            deleteOutcomes.append(pair)
+                            if taskItem.isCancelled || Task.isCancelled {
+                                group.cancelAll()
+                                continue
+                            }
+                            if nextDeleteIndex < succeededItems.count {
+                                let idx = nextDeleteIndex
+                                let item = succeededItems[idx]
+                                nextDeleteIndex += 1
+                                group.addTask {
+                                    (idx, await deleteSource(item, taskItem))
+                                }
+                            }
+                        }
+                    }
+                    if taskItem.isCancelled || Task.isCancelled {
+                        return .failure(FileOpError(message: GotooL10n.text("paste.error.taskCancelled", defaultValue: "Task cancelled")))
+                    }
+                    if configuration.reportDeleteFailures {
+                        deleteOutcomes.sort { $0.index < $1.index }
+                        for entry in deleteOutcomes {
+                            if case .failure(let err) = entry.result {
+                                deleteFailures.append("\(itemName(succeededItems[entry.index])): \(err.message)")
+                            }
+                        }
                     }
                 }
                 if configuration.reportDeleteFailures && !deleteFailures.isEmpty {
@@ -9435,9 +9653,7 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
                 }
             }
 
-            if configuration.progressMode == .weightedTwoPhase {
-                onProgress(1.0, Int64(items.count), Int64(items.count))
-            }
+            progressAggregator.finishAll()
             let succeededCount = succeededItems.count
             let totalCount = items.count
             await MainActor.run { [weak self] in
@@ -9503,6 +9719,10 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
 
         let destPassword = KeychainHelper.loadPassword(account: destCfg.id.uuidString)
         let destRoute = TailscaleService.resolveDialRoute(forHost: destCfg.host, snapshot: state.tailscaleStatus)
+        let destConcurrency = PasteRoutingService.defaultBatchConcurrency(for: destCfg.kind)
+        let sourceConcurrency = resolved.map { PasteRoutingService.defaultBatchConcurrency(for: $0.sourceConfig.kind) }.min() ?? destConcurrency
+        let outerConcurrency = min(destConcurrency, sourceConcurrency)
+
         planRemoteStagedTransfer(
             items: resolved,
             entryForItem: { $0.entry },
@@ -9525,12 +9745,13 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
                     progressMode: .weightedTwoPhase,
                     trackStagedErrorEntries: true,
                     reloadPaneOnPartialFailure: true,
-                    reportDeleteFailures: true
+                    reportDeleteFailures: true,
+                    maxConcurrency: outerConcurrency
                 ),
                 stagedFilename: { $0.stagedName },
                 itemName: { $0.item.entry.name },
                 sourcePath: { $0.item.source.remotePath },
-                download: { target, stagedURL, taskItem, onProgress in
+                download: { target, stagedURL, context, onProgress in
                     await PasteRoutingService.downloadRemoteItem(
                         config: target.item.sourceConfig,
                         remotePath: target.item.source.remotePath,
@@ -9538,31 +9759,62 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
                         password: target.item.sourcePassword,
                         tailscaleRoute: target.item.sourceRoute,
                         to: stagedURL,
-                        taskItem: taskItem,
+                        taskItem: context.taskItem,
+                        maxConcurrency: context.innerConcurrency,
+                        processRegistry: context.processRegistry,
+                        urlTaskRegistry: context.urlTaskRegistry,
                         onProgress: onProgress
                     )
                 },
-                upload: { target, stagedURL, taskItem, onProgress in
+                upload: { target, stagedURL, context, onProgress in
                     await PasteRoutingService.uploadLocalItemToRemote(
                         localURL: stagedURL,
                         config: destCfg,
                         remotePath: target.remoteTarget,
                         password: destPassword,
                         tailscaleRoute: destRoute,
-                        taskItem: taskItem,
+                        taskItem: context.taskItem,
+                        maxConcurrency: context.innerConcurrency,
+                        processRegistry: context.processRegistry,
                         onProgress: onProgress
                     )
                 },
-                deleteSource: { target, taskItem in
-                    await PasteRoutingService.deleteRemoteItem(
-                        config: target.item.sourceConfig,
-                        remotePath: target.item.source.remotePath,
-                        isDirectory: target.item.entry.isDirectory,
-                        isSymlink: target.item.entry.isSymlink,
-                        password: target.item.sourcePassword,
-                        tailscaleRoute: target.item.sourceRoute,
-                        isCancelled: { taskItem.isCancelled }
-                    )
+                deleteSourcesBatch: { targets, taskItem in
+                    var serverOrder: [UUID] = []
+                    var groupedByServer: [UUID: [PlannedRemoteStagedTarget<StagedRemoteItem>]] = [:]
+                    for target in targets {
+                        let serverID = target.item.sourceConfig.id
+                        if groupedByServer[serverID] == nil {
+                            serverOrder.append(serverID)
+                        }
+                        groupedByServer[serverID, default: []].append(target)
+                    }
+                    var deleteFailures: [String] = []
+                    for serverID in serverOrder {
+                        guard let groupTargets = groupedByServer[serverID], let first = groupTargets.first else { continue }
+                        let remoteTargets = groupTargets.map {
+                            PasteRoutingService.RemoteDeleteTarget(
+                                remotePath: $0.item.source.remotePath,
+                                isDirectory: $0.item.entry.isDirectory,
+                                isSymlink: $0.item.entry.isSymlink,
+                                name: $0.item.entry.name
+                            )
+                        }
+                        let res = await PasteRoutingService.deleteRemoteItemsBatch(
+                            config: first.item.sourceConfig,
+                            targets: remoteTargets,
+                            password: first.item.sourcePassword,
+                            tailscaleRoute: first.item.sourceRoute,
+                            isCancelled: { taskItem.isCancelled }
+                        )
+                        if res.wasCancelled || taskItem.isCancelled || Task.isCancelled {
+                            return (deleteFailures, true)
+                        }
+                        for failure in res.failures {
+                            deleteFailures.append("\(failure.name): \(failure.error.message)")
+                        }
+                    }
+                    return (deleteFailures, false)
                 }
             )
         }
@@ -9599,6 +9851,11 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
         let service = state.cloudDriveService
         let targetFolderID = folderID.isEmpty ? account.rootFolderID : folderID
         let destURL = CloudLocationURL.make(provider: account.provider, accountID: account.id, remoteID: targetFolderID)
+        let sourceConcurrency =
+            resolved.map { PasteRoutingService.defaultBatchConcurrency(for: $0.config.kind) }.min()
+            ?? PasteRoutingService.defaultCloudBatchConcurrency
+        let outerConcurrency = min(PasteRoutingService.defaultCloudBatchConcurrency, sourceConcurrency)
+
         enqueueStagedTransfer(
             items: resolved,
             configuration: StagedTransferConfiguration(
@@ -9612,11 +9869,12 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
                 progressMode: .direct,
                 trackStagedErrorEntries: false,
                 reloadPaneOnPartialFailure: false,
-                reportDeleteFailures: false
+                reportDeleteFailures: false,
+                maxConcurrency: outerConcurrency
             ),
             stagedFilename: { $0.source.filename },
             itemName: { $0.entry.name },
-            download: { item, stagedURL, taskItem, onProgress in
+            download: { item, stagedURL, context, onProgress in
                 await PasteRoutingService.downloadRemoteItem(
                     config: item.config,
                     remotePath: item.source.remotePath,
@@ -9624,11 +9882,14 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
                     password: item.password,
                     tailscaleRoute: item.route,
                     to: stagedURL,
-                    taskItem: taskItem,
+                    taskItem: context.taskItem,
+                    maxConcurrency: context.innerConcurrency,
+                    processRegistry: context.processRegistry,
+                    urlTaskRegistry: context.urlTaskRegistry,
                     onProgress: onProgress
                 )
             },
-            upload: { item, stagedURL, taskItem, onProgress in
+            upload: { item, stagedURL, context, onProgress in
                 if item.entry.isDirectory {
                     return await service.uploadDirectoryTree(
                         account: account,
@@ -9636,27 +9897,61 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
                         parentFolderID: targetFolderID
                     ).map { _ in () }
                 }
-                return await service.uploadFile(
+                let registeredID = StagedTaskIDBox()
+                let res = await service.uploadFile(
                     account: account,
                     localURL: stagedURL,
                     parentFolderID: targetFolderID,
                     filename: item.entry.name,
                     onProgress: onProgress,
                     onTaskCreated: { urlTask in
-                        taskItem.bindURLSessionTask(urlTask)
+                        let key = urlTask.taskIdentifier
+                        if let prev = registeredID.replace(with: key) {
+                            context.urlTaskRegistry.unregister(key: prev)
+                        }
+                        context.urlTaskRegistry.register(urlTask, key: key)
                     }
                 ).map { _ in () }
+                if let key = registeredID.value {
+                    context.urlTaskRegistry.unregister(key: key)
+                }
+                return res
             },
-            deleteSource: { item, taskItem in
-                await PasteRoutingService.deleteRemoteItem(
-                    config: item.config,
-                    remotePath: item.source.remotePath,
-                    isDirectory: item.entry.isDirectory,
-                    isSymlink: item.entry.isSymlink,
-                    password: item.password,
-                    tailscaleRoute: item.route,
-                    isCancelled: { taskItem.isCancelled }
-                )
+            deleteSourcesBatch: { items, taskItem in
+                var serverOrder: [UUID] = []
+                var groupedByServer: [UUID: [RemoteToCloudItem]] = [:]
+                for item in items {
+                    if groupedByServer[item.config.id] == nil {
+                        serverOrder.append(item.config.id)
+                    }
+                    groupedByServer[item.config.id, default: []].append(item)
+                }
+                var deleteFailures: [String] = []
+                for serverID in serverOrder {
+                    guard let groupItems = groupedByServer[serverID], let first = groupItems.first else { continue }
+                    let remoteTargets = groupItems.map {
+                        PasteRoutingService.RemoteDeleteTarget(
+                            remotePath: $0.source.remotePath,
+                            isDirectory: $0.entry.isDirectory,
+                            isSymlink: $0.entry.isSymlink,
+                            name: $0.entry.name
+                        )
+                    }
+                    let res = await PasteRoutingService.deleteRemoteItemsBatch(
+                        config: first.config,
+                        targets: remoteTargets,
+                        password: first.password,
+                        tailscaleRoute: first.route,
+                        isCancelled: { taskItem.isCancelled }
+                    )
+                    if res.wasCancelled || taskItem.isCancelled || Task.isCancelled {
+                        return (deleteFailures, true)
+                    }
+                    for failure in res.failures {
+                        deleteFailures.append("\(failure.name): \(failure.error.message)")
+                    }
+                }
+                return (deleteFailures, false)
             }
         )
     }
@@ -9684,6 +9979,10 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
         let service = state.cloudDriveService
         let pwd = KeychainHelper.loadPassword(account: cfg.id.uuidString)
         let tailscaleRoute = TailscaleService.resolveDialRoute(forHost: cfg.host, snapshot: state.tailscaleStatus)
+        let outerConcurrency = min(
+            PasteRoutingService.defaultCloudBatchConcurrency,
+            PasteRoutingService.defaultBatchConcurrency(for: cfg.kind)
+        )
         planRemoteStagedTransfer(
             items: resolved,
             entryForItem: { $0.entry },
@@ -9706,12 +10005,14 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
                     progressMode: .direct,
                     trackStagedErrorEntries: false,
                     reloadPaneOnPartialFailure: false,
-                    reportDeleteFailures: false
+                    reportDeleteFailures: false,
+                    maxConcurrency: outerConcurrency
                 ),
                 stagedFilename: { $0.stagedName },
                 itemName: { $0.item.entry.name },
-                download: { target, stagedURL, taskItem, onProgress in
-                    await service.downloadFile(
+                download: { target, stagedURL, context, onProgress in
+                    let registeredID = StagedTaskIDBox()
+                    let res = await service.downloadFile(
                         account: target.item.account,
                         fileID: target.item.source.remoteID,
                         filename: target.item.entry.name,
@@ -9719,18 +10020,28 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
                         to: stagedURL,
                         onProgress: onProgress,
                         onTaskCreated: { urlTask in
-                            taskItem.bindURLSessionTask(urlTask)
+                            let key = urlTask.taskIdentifier
+                            if let prev = registeredID.replace(with: key) {
+                                context.urlTaskRegistry.unregister(key: prev)
+                            }
+                            context.urlTaskRegistry.register(urlTask, key: key)
                         }
                     )
+                    if let key = registeredID.value {
+                        context.urlTaskRegistry.unregister(key: key)
+                    }
+                    return res
                 },
-                upload: { target, stagedURL, taskItem, onProgress in
+                upload: { target, stagedURL, context, onProgress in
                     await PasteRoutingService.uploadLocalItemToRemote(
                         localURL: stagedURL,
                         config: cfg,
                         remotePath: target.remoteTarget,
                         password: pwd,
                         tailscaleRoute: tailscaleRoute,
-                        taskItem: taskItem,
+                        taskItem: context.taskItem,
+                        maxConcurrency: context.innerConcurrency,
+                        processRegistry: context.processRegistry,
                         onProgress: onProgress
                     )
                 },
@@ -9777,12 +10088,14 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
                 progressMode: .direct,
                 trackStagedErrorEntries: false,
                 reloadPaneOnPartialFailure: false,
-                reportDeleteFailures: false
+                reportDeleteFailures: false,
+                maxConcurrency: PasteRoutingService.defaultCloudBatchConcurrency
             ),
             stagedFilename: { $0.entry.name },
             itemName: { $0.entry.name },
-            download: { item, stagedURL, taskItem, onProgress in
-                await service.downloadFile(
+            download: { item, stagedURL, context, onProgress in
+                let registeredID = StagedTaskIDBox()
+                let res = await service.downloadFile(
                     account: item.sourceAccount,
                     fileID: item.source.remoteID,
                     filename: item.entry.name,
@@ -9790,26 +10103,60 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
                     to: stagedURL,
                     onProgress: onProgress,
                     onTaskCreated: { urlTask in
-                        taskItem.bindURLSessionTask(urlTask)
+                        let key = urlTask.taskIdentifier
+                        if let prev = registeredID.replace(with: key) {
+                            context.urlTaskRegistry.unregister(key: prev)
+                        }
+                        context.urlTaskRegistry.register(urlTask, key: key)
                     }
                 )
+                if let key = registeredID.value {
+                    context.urlTaskRegistry.unregister(key: key)
+                }
+                return res
             },
-            upload: { item, stagedURL, taskItem, onProgress in
-                await service.uploadFile(
+            upload: { item, stagedURL, context, onProgress in
+                let registeredID = StagedTaskIDBox()
+                let res = await service.uploadFile(
                     account: destinationAccount,
                     localURL: stagedURL,
                     parentFolderID: targetFolderID,
                     filename: item.entry.name,
                     onProgress: onProgress,
                     onTaskCreated: { urlTask in
-                        taskItem.bindURLSessionTask(urlTask)
+                        let key = urlTask.taskIdentifier
+                        if let prev = registeredID.replace(with: key) {
+                            context.urlTaskRegistry.unregister(key: prev)
+                        }
+                        context.urlTaskRegistry.register(urlTask, key: key)
                     }
                 ).map { _ in () }
+                if let key = registeredID.value {
+                    context.urlTaskRegistry.unregister(key: key)
+                }
+                return res
             },
             deleteSource: { item, _ in
                 await service.trash(account: item.sourceAccount, fileID: item.source.remoteID)
             }
         )
+    }
+
+    private final class StagedTaskIDBox: @unchecked Sendable {
+        private let lock = NSLock()
+        private var current: Int?
+
+        func replace(with next: Int) -> Int? {
+            lock.withLock {
+                let prev = current
+                current = next
+                return prev
+            }
+        }
+
+        var value: Int? {
+            lock.withLock { current }
+        }
     }
 
     private func downloadCloudSourcesToLocal(

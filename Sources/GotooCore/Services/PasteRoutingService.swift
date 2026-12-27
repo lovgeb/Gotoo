@@ -409,6 +409,132 @@ public enum PasteRoutingService {
 
     // MARK: - 远程传输执行原语（供 MainWindowController 复用）
 
+    public struct RemoteMoveTarget: Sendable, Equatable {
+        public let fromPath: String
+        public let toPath: String
+        public let name: String
+
+        public init(fromPath: String, toPath: String, name: String) {
+            self.fromPath = fromPath
+            self.toPath = toPath
+            self.name = name
+        }
+    }
+
+    public struct RemoteDeleteTarget: Sendable, Equatable {
+        public let remotePath: String
+        public let isDirectory: Bool
+        public let isSymlink: Bool
+        public let name: String
+
+        public init(remotePath: String, isDirectory: Bool, isSymlink: Bool = false, name: String) {
+            self.remotePath = remotePath
+            self.isDirectory = isDirectory
+            self.isSymlink = isSymlink
+            self.name = name
+        }
+    }
+
+    public struct RemoteBatchOperationFailure: Sendable, Equatable {
+        public let name: String
+        public let sourcePath: String
+        public let error: FileOpError
+
+        public init(name: String, sourcePath: String, error: FileOpError) {
+            self.name = name
+            self.sourcePath = sourcePath
+            self.error = error
+        }
+
+        public static func == (lhs: RemoteBatchOperationFailure, rhs: RemoteBatchOperationFailure) -> Bool {
+            lhs.name == rhs.name
+                && lhs.sourcePath == rhs.sourcePath
+                && lhs.error.message == rhs.error.message
+                && lhs.error.recoverySuggestion == rhs.error.recoverySuggestion
+                && lhs.error.technicalDetail == rhs.error.technicalDetail
+                && lhs.error.archiveErrorKind == rhs.error.archiveErrorKind
+        }
+    }
+
+    public struct RemoteBatchOperationResult: Sendable, Equatable {
+        public let succeededCount: Int
+        public let failures: [RemoteBatchOperationFailure]
+        public let wasCancelled: Bool
+
+        public init(succeededCount: Int, failures: [RemoteBatchOperationFailure], wasCancelled: Bool) {
+            self.succeededCount = succeededCount
+            self.failures = failures
+            self.wasCancelled = wasCancelled
+        }
+    }
+
+    public static let defaultCloudBatchConcurrency = 4
+
+    public static func defaultBatchConcurrency(for kind: ServerProtocolKind) -> Int {
+        switch kind {
+        case .webdav:
+            return 4
+        case .ftp, .sftp:
+            return 3
+        default:
+            return 2
+        }
+    }
+
+    private final class LockedObjectIDBox: @unchecked Sendable {
+        private let lock = NSLock()
+        private var current: ObjectIdentifier?
+
+        func replace(with next: ObjectIdentifier) -> ObjectIdentifier? {
+            lock.withLock {
+                let prev = current
+                current = next
+                return prev
+            }
+        }
+
+        var value: ObjectIdentifier? {
+            lock.withLock { current }
+        }
+    }
+
+    private final class LockedTaskIDBox: @unchecked Sendable {
+        private let lock = NSLock()
+        private var current: Int?
+
+        func replace(with next: Int) -> Int? {
+            lock.withLock {
+                let prev = current
+                current = next
+                return prev
+            }
+        }
+
+        var value: Int? {
+            lock.withLock { current }
+        }
+    }
+
+    private final class LockedCompletedCounter: @unchecked Sendable {
+        private let lock = NSLock()
+        private var count = 0
+
+        func add(_ delta: Int) -> Int {
+            lock.withLock {
+                count += delta
+                return count
+            }
+        }
+    }
+
+    private static func waitWhilePaused(taskItem: TaskQueue.TaskItem?) async -> Bool {
+        guard let taskItem else { return !Task.isCancelled }
+        while taskItem.isPaused && !taskItem.isCancelled && !Task.isCancelled {
+            try? await Task.sleep(for: .milliseconds(50))
+        }
+        return !taskItem.isCancelled && !Task.isCancelled
+    }
+
     public static func listRemoteEntries(
         config: ServerConnectionConfig,
         remotePath: String,
@@ -425,24 +551,24 @@ public enum PasteRoutingService {
             )
             return (try? res.get()) ?? []
         case .sftp:
-            let res = await Task.detached(priority: .userInitiated) {
+            let res = await BlockingIOExecutor.run {
                 NetworkService.listSFTP(
                     config: config,
                     remotePath: remotePath,
                     password: password,
                     tailscaleRoute: tailscaleRoute
                 )
-            }.value
+            }
             return (try? res.get()) ?? []
         case .ftp:
-            let res = await Task.detached(priority: .userInitiated) {
+            let res = await BlockingIOExecutor.run {
                 NetworkService.listFTP(
                     config: config,
                     remotePath: remotePath,
                     password: password,
                     tailscaleRoute: tailscaleRoute
                 )
-            }.value
+            }
             return (try? res.get()) ?? []
         default:
             return []
@@ -466,7 +592,7 @@ public enum PasteRoutingService {
                 tailscaleRoute: tailscaleRoute
             )
         case .sftp:
-            return await Task.detached(priority: .userInitiated) {
+            return await BlockingIOExecutor.run {
                 NetworkService.renameSFTP(
                     config: config,
                     fromPath: fromPath,
@@ -474,9 +600,9 @@ public enum PasteRoutingService {
                     password: password,
                     tailscaleRoute: tailscaleRoute
                 )
-            }.value
+            }
         case .ftp:
-            return await Task.detached(priority: .userInitiated) {
+            return await BlockingIOExecutor.run {
                 NetworkService.renameFTP(
                     config: config,
                     fromPath: fromPath,
@@ -484,7 +610,7 @@ public enum PasteRoutingService {
                     password: password,
                     tailscaleRoute: tailscaleRoute
                 )
-            }.value
+            }
         default:
             return .failure(
                 FileOpError(
@@ -494,6 +620,187 @@ public enum PasteRoutingService {
                     )
                 )
             )
+        }
+    }
+
+    public static func moveRemoteItemsBatch(
+        config: ServerConnectionConfig,
+        targets: [RemoteMoveTarget],
+        password: String?,
+        tailscaleRoute: TailscaleDialRoute?,
+        maxConcurrency: Int? = nil,
+        taskItem: TaskQueue.TaskItem? = nil,
+        onProgress: (@Sendable (Double, Int64, Int64) -> Void)? = nil
+    ) async -> RemoteBatchOperationResult {
+        guard !targets.isEmpty else {
+            return RemoteBatchOperationResult(succeededCount: 0, failures: [], wasCancelled: false)
+        }
+        if Task.isCancelled || taskItem?.isCancelled == true {
+            return RemoteBatchOperationResult(succeededCount: 0, failures: [], wasCancelled: true)
+        }
+
+        let total = targets.count
+        switch config.kind {
+        case .ftp:
+            guard await waitWhilePaused(taskItem: taskItem) else {
+                return RemoteBatchOperationResult(succeededCount: 0, failures: [], wasCancelled: true)
+            }
+            let processRegistry = ActiveTransferRegistry<ObjectIdentifier, Process>.makeSubprocessRegistry()
+            if let taskItem {
+                processRegistry.bind(to: taskItem)
+            }
+            let procIDBox = LockedObjectIDBox()
+            let completedCounter = LockedCompletedCounter()
+            let ftpTargets = targets.map { FTPService.FTPRenameTarget(fromPath: $0.fromPath, toPath: $0.toPath) }
+            let result = await BlockingIOExecutor.run {
+                NetworkService.renameFTPBatch(
+                    config: config,
+                    targets: ftpTargets,
+                    password: password,
+                    tailscaleRoute: tailscaleRoute,
+                    isCancelled: { taskItem?.isCancelled == true },
+                    onProcessCreated: { proc in
+                        let key = ObjectIdentifier(proc)
+                        if let prev = procIDBox.replace(with: key) {
+                            processRegistry.unregister(key: prev)
+                        }
+                        processRegistry.register(proc, key: key)
+                    },
+                    onChunkCompleted: { chunkDone in
+                        let done = min(total, completedCounter.add(chunkDone))
+                        onProgress?(Double(done) / Double(max(1, total)), Int64(done), Int64(total))
+                    }
+                )
+            }
+            if let key = procIDBox.value {
+                processRegistry.unregister(key: key)
+            }
+            if result.wasCancelled || Task.isCancelled || taskItem?.isCancelled == true {
+                return RemoteBatchOperationResult(succeededCount: result.succeededCount, failures: [], wasCancelled: true)
+            }
+            if result.failedCount > 0 {
+                let err =
+                    result.lastError
+                    ?? FileOpError(message: GotooL10n.text("paste.error.remoteMoveFailed", defaultValue: "Remote move failed"))
+                let failedSlice = targets.dropFirst(min(result.succeededCount, targets.count))
+                let failures: [RemoteBatchOperationFailure]
+                if failedSlice.isEmpty {
+                    let first = targets[0]
+                    failures = [RemoteBatchOperationFailure(name: first.name, sourcePath: first.fromPath, error: err)]
+                } else {
+                    failures = failedSlice.map {
+                        RemoteBatchOperationFailure(name: $0.name, sourcePath: $0.fromPath, error: err)
+                    }
+                }
+                return RemoteBatchOperationResult(
+                    succeededCount: result.succeededCount,
+                    failures: failures,
+                    wasCancelled: false
+                )
+            }
+            onProgress?(1.0, Int64(total), Int64(total))
+            return RemoteBatchOperationResult(succeededCount: result.succeededCount, failures: [], wasCancelled: false)
+
+        case .webdav, .sftp:
+            let limit = max(1, min(maxConcurrency ?? defaultBatchConcurrency(for: config.kind), targets.count))
+            let completedCounter = LockedCompletedCounter()
+            var outcomes: [(index: Int, result: OpResult)] = []
+            outcomes.reserveCapacity(targets.count)
+            var nextIndex = 0
+            var cancelled = false
+
+            await withTaskGroup(of: (Int, OpResult).self) { group in
+                func enqueueOne(into group: inout TaskGroup<(Int, OpResult)>, index idx: Int) {
+                    let target = targets[idx]
+                    group.addTask {
+                        if Task.isCancelled || taskItem?.isCancelled == true {
+                            return (
+                                idx,
+                                .failure(FileOpError(message: GotooL10n.text("paste.error.taskCancelled", defaultValue: "Task cancelled")))
+                            )
+                        }
+                        if target.fromPath == target.toPath {
+                            let done = completedCounter.add(1)
+                            onProgress?(Double(done) / Double(max(1, total)), Int64(done), Int64(total))
+                            return (idx, .success(()))
+                        }
+                        let res = await moveRemoteItem(
+                            config: config,
+                            fromPath: target.fromPath,
+                            toPath: target.toPath,
+                            password: password,
+                            tailscaleRoute: tailscaleRoute
+                        )
+                        if case .success = res {
+                            let done = completedCounter.add(1)
+                            onProgress?(Double(done) / Double(max(1, total)), Int64(done), Int64(total))
+                        }
+                        return (idx, res)
+                    }
+                }
+
+                while nextIndex < limit && !Task.isCancelled && taskItem?.isCancelled != true {
+                    guard await waitWhilePaused(taskItem: taskItem) else {
+                        cancelled = true
+                        break
+                    }
+                    enqueueOne(into: &group, index: nextIndex)
+                    nextIndex += 1
+                }
+
+                while let pair = await group.next() {
+                    outcomes.append(pair)
+                    if Task.isCancelled || taskItem?.isCancelled == true {
+                        cancelled = true
+                        group.cancelAll()
+                        continue
+                    }
+                    if nextIndex < targets.count {
+                        if await waitWhilePaused(taskItem: taskItem) {
+                            enqueueOne(into: &group, index: nextIndex)
+                            nextIndex += 1
+                        } else {
+                            cancelled = true
+                            group.cancelAll()
+                        }
+                    }
+                }
+            }
+
+            if cancelled || Task.isCancelled || taskItem?.isCancelled == true {
+                let succeeded = outcomes.filter {
+                    if case .success = $0.result { return true }
+                    return false
+                }.count
+                return RemoteBatchOperationResult(succeededCount: succeeded, failures: [], wasCancelled: true)
+            }
+
+            outcomes.sort { $0.index < $1.index }
+            var succeeded = 0
+            var failures: [RemoteBatchOperationFailure] = []
+            for entry in outcomes {
+                switch entry.result {
+                case .success:
+                    succeeded += 1
+                case .failure(let err):
+                    let target = targets[entry.index]
+                    failures.append(RemoteBatchOperationFailure(name: target.name, sourcePath: target.fromPath, error: err))
+                }
+            }
+            if failures.isEmpty {
+                onProgress?(1.0, Int64(total), Int64(total))
+            }
+            return RemoteBatchOperationResult(succeededCount: succeeded, failures: failures, wasCancelled: false)
+
+        default:
+            let err = FileOpError(
+                message: GotooL10n.text(
+                    "paste.error.remoteMoveUnsupported",
+                    defaultValue: "Remote move is not supported for this protocol"
+                )
+            )
+            let failures = targets.map { RemoteBatchOperationFailure(name: $0.name, sourcePath: $0.fromPath, error: err) }
+            return RemoteBatchOperationResult(succeededCount: 0, failures: failures, wasCancelled: false)
         }
     }
 
@@ -515,7 +822,7 @@ public enum PasteRoutingService {
                 tailscaleRoute: tailscaleRoute
             )
         case .sftp:
-            return await Task.detached(priority: .userInitiated) {
+            return await BlockingIOExecutor.run {
                 NetworkService.deleteSFTP(
                     config: config,
                     remotePath: remotePath,
@@ -525,9 +832,9 @@ public enum PasteRoutingService {
                     tailscaleRoute: tailscaleRoute,
                     isCancelled: isCancelled
                 )
-            }.value
+            }
         case .ftp:
-            return await Task.detached(priority: .userInitiated) {
+            return await BlockingIOExecutor.run {
                 NetworkService.deleteFTP(
                     config: config,
                     remotePath: remotePath,
@@ -537,7 +844,7 @@ public enum PasteRoutingService {
                     tailscaleRoute: tailscaleRoute,
                     isCancelled: isCancelled
                 )
-            }.value
+            }
         default:
             return .failure(
                 FileOpError(
@@ -550,6 +857,145 @@ public enum PasteRoutingService {
         }
     }
 
+    public static func deleteRemoteItemsBatch(
+        config: ServerConnectionConfig,
+        targets: [RemoteDeleteTarget],
+        password: String?,
+        tailscaleRoute: TailscaleDialRoute?,
+        maxConcurrency: Int? = nil,
+        isCancelled: @escaping @Sendable () -> Bool = { false }
+    ) async -> RemoteBatchOperationResult {
+        guard !targets.isEmpty else {
+            return RemoteBatchOperationResult(succeededCount: 0, failures: [], wasCancelled: false)
+        }
+        if Task.isCancelled || isCancelled() {
+            return RemoteBatchOperationResult(succeededCount: 0, failures: [], wasCancelled: true)
+        }
+
+        switch config.kind {
+        case .ftp:
+            let ftpTargets = targets.map {
+                FTPService.FTPDeleteTarget(
+                    remotePath: $0.remotePath,
+                    isDirectory: $0.isDirectory,
+                    isSymlink: $0.isSymlink
+                )
+            }
+            let concurrency = maxConcurrency ?? FTPService.defaultMaxConcurrency
+            let result = await BlockingIOExecutor.run {
+                NetworkService.deleteFTPBatch(
+                    config: config,
+                    targets: ftpTargets,
+                    password: password,
+                    tailscaleRoute: tailscaleRoute,
+                    maxConcurrency: concurrency,
+                    isCancelled: isCancelled
+                )
+            }
+            if Task.isCancelled || isCancelled() {
+                return RemoteBatchOperationResult(succeededCount: result.succeededCount, failures: [], wasCancelled: true)
+            }
+            if result.failedCount > 0 || result.lastError != nil {
+                let err =
+                    result.lastError
+                    ?? FileOpError(
+                        message: GotooL10n.text(
+                            "paste.error.remoteDeleteUnsupported",
+                            defaultValue: "Remote deletion is not supported for this protocol"
+                        )
+                    )
+                let failedTarget = targets[0]
+                return RemoteBatchOperationResult(
+                    succeededCount: result.succeededCount,
+                    failures: [RemoteBatchOperationFailure(name: failedTarget.name, sourcePath: failedTarget.remotePath, error: err)],
+                    wasCancelled: false
+                )
+            }
+            return RemoteBatchOperationResult(succeededCount: result.succeededCount, failures: [], wasCancelled: false)
+
+        case .webdav, .sftp:
+            let limit = max(1, min(maxConcurrency ?? defaultBatchConcurrency(for: config.kind), targets.count))
+            var outcomes: [(index: Int, result: OpResult)] = []
+            outcomes.reserveCapacity(targets.count)
+            var nextIndex = 0
+            var cancelled = false
+
+            await withTaskGroup(of: (Int, OpResult).self) { group in
+                func enqueueOne(into group: inout TaskGroup<(Int, OpResult)>, index idx: Int) {
+                    let target = targets[idx]
+                    group.addTask {
+                        if Task.isCancelled || isCancelled() {
+                            return (
+                                idx,
+                                .failure(FileOpError(message: GotooL10n.text("paste.error.taskCancelled", defaultValue: "Task cancelled")))
+                            )
+                        }
+                        let res = await deleteRemoteItem(
+                            config: config,
+                            remotePath: target.remotePath,
+                            isDirectory: target.isDirectory,
+                            isSymlink: target.isSymlink,
+                            password: password,
+                            tailscaleRoute: tailscaleRoute,
+                            isCancelled: isCancelled
+                        )
+                        return (idx, res)
+                    }
+                }
+
+                while nextIndex < limit && !Task.isCancelled && !isCancelled() {
+                    enqueueOne(into: &group, index: nextIndex)
+                    nextIndex += 1
+                }
+
+                while let pair = await group.next() {
+                    outcomes.append(pair)
+                    if Task.isCancelled || isCancelled() {
+                        cancelled = true
+                        group.cancelAll()
+                        continue
+                    }
+                    if nextIndex < targets.count {
+                        enqueueOne(into: &group, index: nextIndex)
+                        nextIndex += 1
+                    }
+                }
+            }
+
+            if cancelled || Task.isCancelled || isCancelled() {
+                let succeeded = outcomes.filter {
+                    if case .success = $0.result { return true }
+                    return false
+                }.count
+                return RemoteBatchOperationResult(succeededCount: succeeded, failures: [], wasCancelled: true)
+            }
+
+            outcomes.sort { $0.index < $1.index }
+            var succeeded = 0
+            var failures: [RemoteBatchOperationFailure] = []
+            for entry in outcomes {
+                switch entry.result {
+                case .success:
+                    succeeded += 1
+                case .failure(let err):
+                    let target = targets[entry.index]
+                    failures.append(RemoteBatchOperationFailure(name: target.name, sourcePath: target.remotePath, error: err))
+                }
+            }
+            return RemoteBatchOperationResult(succeededCount: succeeded, failures: failures, wasCancelled: false)
+
+        default:
+            let err = FileOpError(
+                message: GotooL10n.text(
+                    "paste.error.remoteDeleteUnsupported",
+                    defaultValue: "Remote deletion is not supported for this protocol"
+                )
+            )
+            let failures = targets.map { RemoteBatchOperationFailure(name: $0.name, sourcePath: $0.remotePath, error: err) }
+            return RemoteBatchOperationResult(succeededCount: 0, failures: failures, wasCancelled: false)
+        }
+    }
+
     public static func downloadRemoteItem(
         config: ServerConnectionConfig,
         remotePath: String,
@@ -558,6 +1004,37 @@ public enum PasteRoutingService {
         tailscaleRoute: TailscaleDialRoute?,
         to destination: URL,
         taskItem: TaskQueue.TaskItem,
+        maxConcurrency: Int? = nil,
+        onProgress: @escaping @Sendable (Double, Int64, Int64) -> Void
+    ) async -> OpResult {
+        await downloadRemoteItem(
+            config: config,
+            remotePath: remotePath,
+            isDirectory: isDirectory,
+            password: password,
+            tailscaleRoute: tailscaleRoute,
+            to: destination,
+            taskItem: taskItem,
+            maxConcurrency: maxConcurrency,
+            processRegistry: nil,
+            urlTaskRegistry: nil,
+            sessionPool: .shared,
+            onProgress: onProgress
+        )
+    }
+
+    internal static func downloadRemoteItem(
+        config: ServerConnectionConfig,
+        remotePath: String,
+        isDirectory: Bool,
+        password: String?,
+        tailscaleRoute: TailscaleDialRoute?,
+        to destination: URL,
+        taskItem: TaskQueue.TaskItem,
+        maxConcurrency: Int? = nil,
+        processRegistry: ActiveTransferRegistry<ObjectIdentifier, Process>?,
+        urlTaskRegistry: ActiveTransferRegistry<Int, URLSessionTask>?,
+        sessionPool: WebDAVSessionPool = .shared,
         onProgress: @escaping @Sendable (Double, Int64, Int64) -> Void
     ) async -> OpResult {
         if taskItem.isCancelled || Task.isCancelled {
@@ -572,28 +1049,41 @@ public enum PasteRoutingService {
                     password: password,
                     to: destination,
                     tailscaleRoute: tailscaleRoute,
+                    sessionPool: sessionPool,
+                    maxConcurrency: maxConcurrency ?? 4,
+                    taskItem: taskItem,
                     isCancelled: { taskItem.isCancelled },
-                    onProgress: onProgress,
-                    onTaskCreated: { urlTask in
-                        taskItem.bindURLSessionTask(urlTask)
-                    }
+                    onProgress: onProgress
                 )
             }
-            return await Task.detached(priority: .userInitiated) {
-                NetworkService.downloadWebDAVStreaming(
-                    config: config,
-                    remotePath: remotePath,
-                    password: password,
-                    to: destination,
-                    tailscaleRoute: tailscaleRoute,
-                    onProgress: onProgress,
-                    onTaskCreated: { urlTask in
+            let taskIDBox = LockedTaskIDBox()
+            let res = await NetworkService.downloadWebDAVStreamingAsync(
+                config: config,
+                remotePath: remotePath,
+                password: password,
+                to: destination,
+                tailscaleRoute: tailscaleRoute,
+                sessionPool: sessionPool,
+                onProgress: onProgress,
+                onTaskCreated: { urlTask in
+                    if let urlTaskRegistry {
+                        let key = urlTask.taskIdentifier
+                        if let prev = taskIDBox.replace(with: key) {
+                            urlTaskRegistry.unregister(key: prev)
+                        }
+                        urlTaskRegistry.register(urlTask, key: key)
+                    } else {
                         taskItem.bindURLSessionTask(urlTask)
                     }
-                )
-            }.value
+                }
+            )
+            if let urlTaskRegistry, let key = taskIDBox.value {
+                urlTaskRegistry.unregister(key: key)
+            }
+            return res
         case .sftp:
-            return await Task.detached(priority: .userInitiated) {
+            let procIDBox = LockedObjectIDBox()
+            let res = await BlockingIOExecutor.run {
                 NetworkService.downloadSFTP(
                     config: config,
                     remotePath: remotePath,
@@ -606,12 +1096,25 @@ public enum PasteRoutingService {
                     waitIfPaused: { taskItem.pauseGate.waitIfPaused() },
                     onProgress: onProgress,
                     onProcessCreated: { proc in
-                        taskItem.bindSubprocess(proc, pauseMode: .cancelAndResume)
+                        if let processRegistry {
+                            let key = ObjectIdentifier(proc)
+                            if let prev = procIDBox.replace(with: key) {
+                                processRegistry.unregister(key: prev)
+                            }
+                            processRegistry.register(proc, key: key)
+                        } else {
+                            taskItem.bindSubprocess(proc, pauseMode: .cancelAndResume)
+                        }
                     }
                 )
-            }.value
+            }
+            if let processRegistry, let key = procIDBox.value {
+                processRegistry.unregister(key: key)
+            }
+            return res
         case .ftp:
-            return await Task.detached(priority: .userInitiated) {
+            let procIDBox = LockedObjectIDBox()
+            let res = await BlockingIOExecutor.run {
                 NetworkService.downloadFTP(
                     config: config,
                     remotePath: remotePath,
@@ -623,10 +1126,22 @@ public enum PasteRoutingService {
                     waitIfPaused: { taskItem.pauseGate.waitIfPaused() },
                     onProgress: onProgress,
                     onProcessCreated: { proc in
-                        taskItem.bindSubprocess(proc, pauseMode: .cancelAndResume)
+                        if let processRegistry {
+                            let key = ObjectIdentifier(proc)
+                            if let prev = procIDBox.replace(with: key) {
+                                processRegistry.unregister(key: prev)
+                            }
+                            processRegistry.register(proc, key: key)
+                        } else {
+                            taskItem.bindSubprocess(proc, pauseMode: .cancelAndResume)
+                        }
                     }
                 )
-            }.value
+            }
+            if let processRegistry, let key = procIDBox.value {
+                processRegistry.unregister(key: key)
+            }
+            return res
         default:
             return .failure(
                 FileOpError(
@@ -646,9 +1161,36 @@ public enum PasteRoutingService {
         password: String?,
         tailscaleRoute: TailscaleDialRoute?,
         taskItem: TaskQueue.TaskItem,
+        maxConcurrency: Int? = nil,
         onProgress: @escaping @Sendable (Double, Int64, Int64) -> Void
     ) async -> OpResult {
-        if !taskItem.pauseGate.waitIfPaused() || taskItem.isCancelled || Task.isCancelled {
+        await uploadLocalItemToRemote(
+            localURL: localURL,
+            config: config,
+            remotePath: remotePath,
+            password: password,
+            tailscaleRoute: tailscaleRoute,
+            taskItem: taskItem,
+            maxConcurrency: maxConcurrency,
+            processRegistry: nil,
+            sessionPool: .shared,
+            onProgress: onProgress
+        )
+    }
+
+    internal static func uploadLocalItemToRemote(
+        localURL: URL,
+        config: ServerConnectionConfig,
+        remotePath: String,
+        password: String?,
+        tailscaleRoute: TailscaleDialRoute?,
+        taskItem: TaskQueue.TaskItem,
+        maxConcurrency: Int? = nil,
+        processRegistry: ActiveTransferRegistry<ObjectIdentifier, Process>?,
+        sessionPool: WebDAVSessionPool = .shared,
+        onProgress: @escaping @Sendable (Double, Int64, Int64) -> Void
+    ) async -> OpResult {
+        if !(await waitWhilePaused(taskItem: taskItem)) || taskItem.isCancelled || Task.isCancelled {
             return .failure(FileOpError(message: GotooL10n.text("paste.error.taskCancelled", defaultValue: "Task cancelled")))
         }
         switch config.kind {
@@ -673,7 +1215,7 @@ public enum PasteRoutingService {
                 uploadItems.append(NetworkService.WebDAVUploadItem(localURL: localURL, remotePath: remotePath))
             }
             for remoteDir in directoriesToCreate {
-                if !taskItem.pauseGate.waitIfPaused() || taskItem.isCancelled || Task.isCancelled {
+                if !(await waitWhilePaused(taskItem: taskItem)) || taskItem.isCancelled || Task.isCancelled {
                     return .failure(FileOpError(message: GotooL10n.text("paste.error.taskCancelled", defaultValue: "Task cancelled")))
                 }
                 let mkRes = await NetworkService.createWebDAVDirectory(
@@ -692,56 +1234,66 @@ public enum PasteRoutingService {
                 config: config,
                 password: password,
                 tailscaleRoute: tailscaleRoute,
-                maxConcurrency: 4,
+                maxConcurrency: maxConcurrency ?? 4,
                 taskItem: taskItem,
+                sessionPool: sessionPool,
                 onProgress: onProgress
             )
         case .ftp:
             if case .success(let plan) = LocalDirectoryUploadPlanner.plan(localURL: localURL, remoteRootPath: remotePath) {
-                for remoteDir in plan.directories {
-                    if !taskItem.pauseGate.waitIfPaused() || taskItem.isCancelled || Task.isCancelled {
+                if !plan.directories.isEmpty {
+                    if !(await waitWhilePaused(taskItem: taskItem)) || taskItem.isCancelled || Task.isCancelled {
                         return .failure(FileOpError(message: GotooL10n.text("paste.error.taskCancelled", defaultValue: "Task cancelled")))
                     }
-                    let mkRes = await Task.detached(priority: .userInitiated) {
-                        NetworkService.createFTPDirectory(
+                    let directoriesToCreate = plan.directories
+                    let mkRes = await BlockingIOExecutor.run {
+                        NetworkService.createFTPDirectoriesBatch(
                             config: config,
-                            remotePath: remoteDir,
+                            remotePaths: directoriesToCreate,
                             password: password,
                             tailscaleRoute: tailscaleRoute,
-                            allowExisting: true
+                            allowExisting: true,
+                            isCancelled: { taskItem.isCancelled }
                         )
-                    }.value
+                    }
                     if case .failure(let err) = mkRes {
+                        if taskItem.isCancelled || Task.isCancelled {
+                            return .failure(FileOpError(message: GotooL10n.text("paste.error.taskCancelled", defaultValue: "Task cancelled")))
+                        }
                         return .failure(err)
                     }
                 }
-                for file in plan.files {
-                    if !taskItem.pauseGate.waitIfPaused() || taskItem.isCancelled || Task.isCancelled {
+                let uploadItems = plan.files.map { file in
+                    FTPService.FTPUploadItem(
+                        localURL: file.localURL,
+                        remotePath: file.remotePath,
+                        byteSize: file.size
+                    )
+                }
+                if !uploadItems.isEmpty {
+                    let batchResult = await NetworkService.uploadFTPBatch(
+                        items: uploadItems,
+                        config: config,
+                        password: password,
+                        tailscaleRoute: tailscaleRoute,
+                        maxConcurrency: maxConcurrency ?? FTPService.defaultMaxConcurrency,
+                        taskItem: taskItem,
+                        onProgress: onProgress
+                    )
+                    if batchResult.wasCancelled || taskItem.isCancelled || Task.isCancelled {
                         return .failure(FileOpError(message: GotooL10n.text("paste.error.taskCancelled", defaultValue: "Task cancelled")))
                     }
-                    let res = await Task.detached(priority: .userInitiated) {
-                        NetworkService.uploadFTP(
-                            localURL: file.localURL,
-                            config: config,
-                            remotePath: file.remotePath,
-                            password: password,
-                            tailscaleRoute: tailscaleRoute,
-                            isCancelled: { taskItem.isCancelled },
-                            isPaused: { taskItem.isPaused },
-                            waitIfPaused: { taskItem.pauseGate.waitIfPaused() },
-                            onProgress: onProgress,
-                            onProcessCreated: { proc in
-                                taskItem.bindSubprocess(proc, pauseMode: .cancelAndResume)
-                            }
-                        )
-                    }.value
-                    if case .failure(let err) = res {
-                        return .failure(err)
+                    if !batchResult.failures.isEmpty {
+                        let failureMessages = batchResult.failures.map {
+                            "\($0.item.localURL.lastPathComponent): \($0.error.message)"
+                        }
+                        return .failure(FileOpError(message: failureMessages.joined(separator: "\n")))
                     }
                 }
                 return .success(())
             }
-            return await Task.detached(priority: .userInitiated) {
+            let procIDBox = LockedObjectIDBox()
+            let res = await BlockingIOExecutor.run {
                 NetworkService.uploadFTP(
                     localURL: localURL,
                     config: config,
@@ -753,12 +1305,25 @@ public enum PasteRoutingService {
                     waitIfPaused: { taskItem.pauseGate.waitIfPaused() },
                     onProgress: onProgress,
                     onProcessCreated: { proc in
-                        taskItem.bindSubprocess(proc, pauseMode: .cancelAndResume)
+                        if let processRegistry {
+                            let key = ObjectIdentifier(proc)
+                            if let prev = procIDBox.replace(with: key) {
+                                processRegistry.unregister(key: prev)
+                            }
+                            processRegistry.register(proc, key: key)
+                        } else {
+                            taskItem.bindSubprocess(proc, pauseMode: .cancelAndResume)
+                        }
                     }
                 )
-            }.value
+            }
+            if let processRegistry, let key = procIDBox.value {
+                processRegistry.unregister(key: key)
+            }
+            return res
         case .sftp:
-            return await Task.detached(priority: .userInitiated) {
+            let procIDBox = LockedObjectIDBox()
+            let res = await BlockingIOExecutor.run {
                 NetworkService.uploadSFTP(
                     localURL: localURL,
                     config: config,
@@ -770,10 +1335,22 @@ public enum PasteRoutingService {
                     waitIfPaused: { taskItem.pauseGate.waitIfPaused() },
                     onProgress: onProgress,
                     onProcessCreated: { proc in
-                        taskItem.bindSubprocess(proc, pauseMode: .cancelAndResume)
+                        if let processRegistry {
+                            let key = ObjectIdentifier(proc)
+                            if let prev = procIDBox.replace(with: key) {
+                                processRegistry.unregister(key: prev)
+                            }
+                            processRegistry.register(proc, key: key)
+                        } else {
+                            taskItem.bindSubprocess(proc, pauseMode: .cancelAndResume)
+                        }
                     }
                 )
-            }.value
+            }
+            if let processRegistry, let key = procIDBox.value {
+                processRegistry.unregister(key: key)
+            }
+            return res
         default:
             return .failure(
                 FileOpError(
@@ -784,5 +1361,29 @@ public enum PasteRoutingService {
                 )
             )
         }
+    }
+    internal static func downloadWebDAVDirectory(
+        config: ServerConnectionConfig,
+        remotePath: String,
+        password: String?,
+        tailscaleRoute: TailscaleDialRoute?,
+        destinationDir: URL,
+        taskItem: TaskQueue.TaskItem,
+        maxConcurrency: Int = 4,
+        sessionPool: WebDAVSessionPool = .shared,
+        onProgress: @escaping @Sendable (Double, Int64, Int64) -> Void
+    ) async -> OpResult {
+        await NetworkService.downloadWebDAVDirectory(
+            config: config,
+            remotePath: remotePath,
+            password: password,
+            to: destinationDir,
+            tailscaleRoute: tailscaleRoute,
+            sessionPool: sessionPool,
+            maxConcurrency: maxConcurrency,
+            taskItem: taskItem,
+            isCancelled: { taskItem.isCancelled },
+            onProgress: onProgress
+        )
     }
 }
