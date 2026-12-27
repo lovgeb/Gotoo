@@ -30,7 +30,34 @@ public final class CloudDriveService {
 
     public static let shared = CloudDriveService()
     public static let googleBatchConcurrencyLimit = 6
+    public static let pan123MetadataConcurrencyLimit = 3
+    public static let pan123StagedCopyConcurrencyLimit = 2
     public static let pan123BatchChunkSize = Pan123Client.maxBatchFileIDCount
+
+    nonisolated public static func metadataConcurrencyLimit(for provider: CloudProviderKind) -> Int {
+        switch provider {
+        case .googleDrive:
+            return googleBatchConcurrencyLimit
+        case .cloud123:
+            return pan123MetadataConcurrencyLimit
+        }
+    }
+
+    nonisolated public static func fileCopyConcurrencyLimit(for provider: CloudProviderKind) -> Int {
+        switch provider {
+        case .googleDrive:
+            return googleBatchConcurrencyLimit
+        case .cloud123:
+            return pan123StagedCopyConcurrencyLimit
+        }
+    }
+
+    private nonisolated static let copyCancelledMessage = "复制操作已取消"
+    private nonisolated static let downloadScanCancelledMessage = "下载扫描已取消"
+    private nonisolated static let uploadCancelledMessage = "上传操作已取消"
+    private nonisolated static let missingCreatedFolderIDMessage = "创建目标云端文件夹失败：缺少目录 ID"
+    private nonisolated static let listDirectoryAction = "读取云盘目录"
+    private nonisolated static let createFolderAction = "新建云端文件夹"
 
     public let transport: any CloudHTTPTransport
     public let secretStore: any CloudSecretStore
@@ -234,15 +261,17 @@ public final class CloudDriveService {
         guard !sourceID.isEmpty else {
             return .failure(FileOpError(message: "无法识别云端项目 ID：\(entry.name)"))
         }
-        var visited: Set<String> = []
-        return await copyRecursive(
+        let resolvedParentID = toParentID.isEmpty ? account.rootFolderID : toParentID
+        return await Self.copyTree(
             account: account,
             entry: entry,
             sourceID: sourceID,
-            toParentID: toParentID.isEmpty ? account.rootFolderID : toParentID,
+            toParentID: resolvedParentID,
             newName: newName,
-            isCancelled: isCancelled,
-            visitedFolderIDs: &visited
+            googleClient: googleClient,
+            pan123Client: pan123Client,
+            cacheManager: cacheManager,
+            isCancelled: isCancelled
         )
     }
 
@@ -274,66 +303,72 @@ public final class CloudDriveService {
         )
     }
 
-    private func copyRecursive(
+    private nonisolated static func listDirectoryDirect(
+        account: CloudDriveAccount,
+        folderID: String,
+        googleClient: GoogleDriveClient,
+        pan123Client: Pan123Client,
+        cacheManager: CloudCacheManager
+    ) async -> Result<[FileEntry], FileOpError> {
+        let targetID = folderID.isEmpty ? account.rootFolderID : folderID
+        do {
+            switch account.provider {
+            case .googleDrive:
+                let items = try await googleClient.listDirectory(
+                    account: account,
+                    folderID: targetID,
+                    cacheManager: cacheManager
+                )
+                return .success(items)
+            case .cloud123:
+                let items = try await pan123Client.listDirectory(
+                    account: account,
+                    parentID: targetID,
+                    cacheManager: cacheManager
+                )
+                return .success(items)
+            }
+        } catch let err as FileOpError {
+            return .failure(err)
+        } catch {
+            return .failure(FileOpError.from(error, action: Self.listDirectoryAction))
+        }
+    }
+
+    private nonisolated static func createFolderDirect(
+        account: CloudDriveAccount,
+        parentFolderID: String,
+        name: String,
+        googleClient: GoogleDriveClient,
+        pan123Client: Pan123Client
+    ) async -> Result<FileEntry, FileOpError> {
+        do {
+            switch account.provider {
+            case .googleDrive:
+                return .success(try await googleClient.createFolder(account: account, parentFolderID: parentFolderID, name: name))
+            case .cloud123:
+                return .success(try await pan123Client.createFolder(account: account, parentID: parentFolderID, name: name))
+            }
+        } catch let err as FileOpError {
+            return .failure(err)
+        } catch {
+            return .failure(FileOpError.from(error, action: Self.createFolderAction))
+        }
+    }
+
+    private nonisolated static func copySingleFileDirect(
         account: CloudDriveAccount,
         entry: FileEntry,
         sourceID: String,
         toParentID: String,
         newName: String?,
-        isCancelled: @Sendable () -> Bool,
-        visitedFolderIDs: inout Set<String>
+        targetName: String,
+        googleClient: GoogleDriveClient,
+        pan123Client: Pan123Client
     ) async -> Result<FileEntry, FileOpError> {
-        if Task.isCancelled || isCancelled() {
-            return .failure(FileOpError(message: "复制操作已取消"))
+        if Task.isCancelled {
+            return .failure(FileOpError(message: Self.copyCancelledMessage))
         }
-        let targetName =
-            (newName?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty == false)
-            ? newName!.trimmingCharacters(in: .whitespacesAndNewlines)
-            : entry.name
-
-        if entry.isDirectory {
-            guard visitedFolderIDs.insert(sourceID).inserted else {
-                return .failure(FileOpError(message: "检测到循环文件夹引用：\(entry.name)"))
-            }
-            let createdFolder: FileEntry
-            switch await createFolder(account: account, parentFolderID: toParentID, name: targetName) {
-            case .success(let folder):
-                createdFolder = folder
-            case .failure(let err):
-                return .failure(err)
-            }
-            let newFolderID = createdFolder.remoteID ?? CloudLocationURL.parse(createdFolder.url)?.remoteID ?? ""
-            guard !newFolderID.isEmpty else {
-                return .failure(FileOpError(message: "创建目标云端文件夹失败：缺少目录 ID"))
-            }
-            let children: [FileEntry]
-            switch await listDirectory(account: account, folderID: sourceID) {
-            case .success(let list):
-                children = list
-            case .failure(let err):
-                return .failure(err)
-            }
-            for child in children {
-                if Task.isCancelled || isCancelled() {
-                    return .failure(FileOpError(message: "复制操作已取消"))
-                }
-                let childID = child.remoteID ?? CloudLocationURL.parse(child.url)?.remoteID ?? ""
-                guard !childID.isEmpty else { continue }
-                if case .failure(let err) = await copyRecursive(
-                    account: account,
-                    entry: child,
-                    sourceID: childID,
-                    toParentID: newFolderID,
-                    newName: nil,
-                    isCancelled: isCancelled,
-                    visitedFolderIDs: &visitedFolderIDs
-                ) {
-                    return .failure(err)
-                }
-            }
-            return .success(createdFolder)
-        }
-
         switch account.provider {
         case .googleDrive:
             do {
@@ -369,29 +404,361 @@ public final class CloudDriveService {
                 )
             }
             defer { try? FileManager.default.removeItem(at: tempDir) }
+            if Task.isCancelled {
+                return .failure(FileOpError(message: Self.copyCancelledMessage))
+            }
             let safeName = Self.sanitizeDownloadFilename(targetName)
             let stagingFile = tempDir.appendingPathComponent(safeName, isDirectory: false)
-            let downloadRes = await downloadFile(
+            let downloadRes = await pan123Client.downloadFile(
                 account: account,
                 fileID: sourceID,
                 filename: entry.name,
-                mimeType: entry.mimeType,
-                to: stagingFile
+                to: stagingFile,
+                onProgress: { _, _, _ in },
+                onTaskCreated: { _ in }
             )
             if case .failure(let err) = downloadRes {
                 return .failure(err)
             }
-            if Task.isCancelled || isCancelled() {
-                return .failure(FileOpError(message: "复制操作已取消"))
+            if Task.isCancelled {
+                return .failure(FileOpError(message: Self.copyCancelledMessage))
             }
-            return await uploadFile(
+            return await pan123Client.uploadFile(
                 account: account,
                 localURL: stagingFile,
                 parentFolderID: toParentID,
                 filename: targetName,
-                mimeType: entry.mimeType
+                onProgress: { _, _, _ in },
+                onTaskCreated: { _ in }
             )
         }
+    }
+
+    private struct PendingFolderListItem: Sendable {
+        let sourceID: String
+        let destinationParentID: String
+    }
+
+    private struct PendingFolderCreateItem: Sendable {
+        let sourceID: String
+        let name: String
+        let destinationParentID: String
+    }
+
+    private struct PendingFileCopyItem: Sendable {
+        let entry: FileEntry
+        let sourceID: String
+        let destinationParentID: String
+    }
+
+    private nonisolated static func copyTree(
+        account: CloudDriveAccount,
+        entry: FileEntry,
+        sourceID: String,
+        toParentID: String,
+        newName: String?,
+        googleClient: GoogleDriveClient,
+        pan123Client: Pan123Client,
+        cacheManager: CloudCacheManager,
+        isCancelled: @Sendable () -> Bool
+    ) async -> Result<FileEntry, FileOpError> {
+        if Task.isCancelled || isCancelled() {
+            return .failure(FileOpError(message: Self.copyCancelledMessage))
+        }
+        let targetName =
+            (newName?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty == false)
+            ? newName!.trimmingCharacters(in: .whitespacesAndNewlines)
+            : entry.name
+
+        if !entry.isDirectory {
+            return await copySingleFileDirect(
+                account: account,
+                entry: entry,
+                sourceID: sourceID,
+                toParentID: toParentID,
+                newName: newName,
+                targetName: targetName,
+                googleClient: googleClient,
+                pan123Client: pan123Client
+            )
+        }
+
+        var visitedFolderIDs: Set<String> = [sourceID]
+        let rootCreatedFolder: FileEntry
+        switch await createFolderDirect(
+            account: account,
+            parentFolderID: toParentID,
+            name: targetName,
+            googleClient: googleClient,
+            pan123Client: pan123Client
+        ) {
+        case .success(let folder):
+            rootCreatedFolder = folder
+        case .failure(let err):
+            return .failure(err)
+        }
+        let rootCreatedID = rootCreatedFolder.remoteID ?? CloudLocationURL.parse(rootCreatedFolder.url)?.remoteID ?? ""
+        guard !rootCreatedID.isEmpty else {
+            return .failure(FileOpError(message: Self.missingCreatedFolderIDMessage))
+        }
+
+        let metadataLimit = Self.metadataConcurrencyLimit(for: account.provider)
+        let fileCopyLimit = Self.fileCopyConcurrencyLimit(for: account.provider)
+        var pendingToList: [PendingFolderListItem] = [
+            PendingFolderListItem(sourceID: sourceID, destinationParentID: rootCreatedID)
+        ]
+        var pendingFileCopies: [PendingFileCopyItem] = []
+
+        while !pendingToList.isEmpty {
+            if Task.isCancelled || isCancelled() {
+                return .failure(FileOpError(message: Self.copyCancelledMessage))
+            }
+
+            let listItems = pendingToList
+            let listWorkerCap = max(1, min(metadataLimit, listItems.count))
+            let listOutcome: Result<[(Int, PendingFolderListItem, [FileEntry])], FileOpError> = await withTaskGroup(
+                of: (Int, PendingFolderListItem, Result<[FileEntry], FileOpError>).self
+            ) { group in
+                var nextIndex = 0
+                var inFlight = 0
+                var collected: [(Int, PendingFolderListItem, [FileEntry])] = []
+                collected.reserveCapacity(listItems.count)
+
+                while true {
+                    while inFlight < listWorkerCap,
+                        nextIndex < listItems.count,
+                        !Task.isCancelled,
+                        !isCancelled()
+                    {
+                        let idx = nextIndex
+                        let item = listItems[idx]
+                        nextIndex += 1
+                        inFlight += 1
+                        group.addTask {
+                            if Task.isCancelled {
+                                return (idx, item, .failure(FileOpError(message: Self.copyCancelledMessage)))
+                            }
+                            let res = await Self.listDirectoryDirect(
+                                account: account,
+                                folderID: item.sourceID,
+                                googleClient: googleClient,
+                                pan123Client: pan123Client,
+                                cacheManager: cacheManager
+                            )
+                            return (idx, item, res)
+                        }
+                    }
+
+                    if Task.isCancelled || isCancelled() {
+                        group.cancelAll()
+                        return .failure(FileOpError(message: Self.copyCancelledMessage))
+                    }
+
+                    guard let (idx, item, res) = await group.next() else {
+                        break
+                    }
+                    inFlight -= 1
+
+                    if Task.isCancelled || isCancelled() {
+                        group.cancelAll()
+                        return .failure(FileOpError(message: Self.copyCancelledMessage))
+                    }
+
+                    switch res {
+                    case .success(let children):
+                        collected.append((idx, item, children))
+                    case .failure(let err):
+                        group.cancelAll()
+                        return .failure(err)
+                    }
+                }
+
+                collected.sort { $0.0 < $1.0 }
+                return .success(collected)
+            }
+
+            let listedBatches: [(Int, PendingFolderListItem, [FileEntry])]
+            switch listOutcome {
+            case .success(let batches):
+                listedBatches = batches
+            case .failure(let err):
+                return .failure(err)
+            }
+
+            var foldersToCreate: [PendingFolderCreateItem] = []
+            for (_, parentItem, children) in listedBatches {
+                for child in children {
+                    if Task.isCancelled || isCancelled() {
+                        return .failure(FileOpError(message: Self.copyCancelledMessage))
+                    }
+                    let childID = child.remoteID ?? CloudLocationURL.parse(child.url)?.remoteID ?? ""
+                    guard !childID.isEmpty else { continue }
+                    if child.isDirectory {
+                        guard visitedFolderIDs.insert(childID).inserted else {
+                            return .failure(FileOpError(message: "检测到循环文件夹引用：\(child.name)"))
+                        }
+                        foldersToCreate.append(
+                            PendingFolderCreateItem(
+                                sourceID: childID,
+                                name: child.name,
+                                destinationParentID: parentItem.destinationParentID
+                            )
+                        )
+                    } else {
+                        pendingFileCopies.append(
+                            PendingFileCopyItem(
+                                entry: child,
+                                sourceID: childID,
+                                destinationParentID: parentItem.destinationParentID
+                            )
+                        )
+                    }
+                }
+            }
+
+            if foldersToCreate.isEmpty {
+                pendingToList = []
+                continue
+            }
+
+            let createItems = foldersToCreate
+            let createWorkerCap = max(1, min(metadataLimit, createItems.count))
+            let createOutcome: Result<[PendingFolderListItem], FileOpError> = await withTaskGroup(
+                of: (Int, PendingFolderCreateItem, Result<FileEntry, FileOpError>).self
+            ) { group in
+                var nextIndex = 0
+                var inFlight = 0
+                var created: [(Int, PendingFolderListItem)] = []
+                created.reserveCapacity(createItems.count)
+
+                while true {
+                    while inFlight < createWorkerCap,
+                        nextIndex < createItems.count,
+                        !Task.isCancelled,
+                        !isCancelled()
+                    {
+                        let idx = nextIndex
+                        let item = createItems[idx]
+                        nextIndex += 1
+                        inFlight += 1
+                        group.addTask {
+                            if Task.isCancelled {
+                                return (idx, item, .failure(FileOpError(message: Self.copyCancelledMessage)))
+                            }
+                            let res = await Self.createFolderDirect(
+                                account: account,
+                                parentFolderID: item.destinationParentID,
+                                name: item.name,
+                                googleClient: googleClient,
+                                pan123Client: pan123Client
+                            )
+                            return (idx, item, res)
+                        }
+                    }
+
+                    if Task.isCancelled || isCancelled() {
+                        group.cancelAll()
+                        return .failure(FileOpError(message: Self.copyCancelledMessage))
+                    }
+
+                    guard let (idx, item, res) = await group.next() else {
+                        break
+                    }
+                    inFlight -= 1
+
+                    if Task.isCancelled || isCancelled() {
+                        group.cancelAll()
+                        return .failure(FileOpError(message: Self.copyCancelledMessage))
+                    }
+
+                    switch res {
+                    case .success(let folder):
+                        let createdID = folder.remoteID ?? CloudLocationURL.parse(folder.url)?.remoteID ?? ""
+                        guard !createdID.isEmpty else {
+                            group.cancelAll()
+                            return .failure(FileOpError(message: Self.missingCreatedFolderIDMessage))
+                        }
+                        created.append((idx, PendingFolderListItem(sourceID: item.sourceID, destinationParentID: createdID)))
+                    case .failure(let err):
+                        group.cancelAll()
+                        return .failure(err)
+                    }
+                }
+
+                created.sort { $0.0 < $1.0 }
+                return .success(created.map(\.1))
+            }
+
+            switch createOutcome {
+            case .success(let nextLevel):
+                pendingToList = nextLevel
+            case .failure(let err):
+                return .failure(err)
+            }
+        }
+
+        if !pendingFileCopies.isEmpty {
+            let fileItems = pendingFileCopies
+            let fileWorkerCap = max(1, min(fileCopyLimit, fileItems.count))
+            let copyError: FileOpError? = await withTaskGroup(of: Result<FileEntry, FileOpError>.self) { group in
+                var nextIndex = 0
+                var inFlight = 0
+
+                while true {
+                    while inFlight < fileWorkerCap,
+                        nextIndex < fileItems.count,
+                        !Task.isCancelled,
+                        !isCancelled()
+                    {
+                        let item = fileItems[nextIndex]
+                        nextIndex += 1
+                        inFlight += 1
+                        group.addTask {
+                            if Task.isCancelled {
+                                return .failure(FileOpError(message: Self.copyCancelledMessage))
+                            }
+                            return await Self.copySingleFileDirect(
+                                account: account,
+                                entry: item.entry,
+                                sourceID: item.sourceID,
+                                toParentID: item.destinationParentID,
+                                newName: nil,
+                                targetName: item.entry.name,
+                                googleClient: googleClient,
+                                pan123Client: pan123Client
+                            )
+                        }
+                    }
+
+                    if Task.isCancelled || isCancelled() {
+                        group.cancelAll()
+                        return FileOpError(message: Self.copyCancelledMessage)
+                    }
+
+                    guard let res = await group.next() else {
+                        break
+                    }
+                    inFlight -= 1
+
+                    if Task.isCancelled || isCancelled() {
+                        group.cancelAll()
+                        return FileOpError(message: Self.copyCancelledMessage)
+                    }
+
+                    if case .failure(let err) = res {
+                        group.cancelAll()
+                        return err
+                    }
+                }
+
+                return nil
+            }
+            if let copyError {
+                return .failure(copyError)
+            }
+        }
+
+        return .success(rootCreatedFolder)
     }
 
     public func move(
@@ -611,9 +978,13 @@ public final class CloudDriveService {
     // MARK: - 下载 / 上传 / 本地物化缓存
 
     public func resolvedDownloadFilename(account: CloudDriveAccount, entry: FileEntry) -> String {
+        Self.resolvedDownloadFilename(provider: account.provider, entry: entry)
+    }
+
+    private nonisolated static func resolvedDownloadFilename(provider: CloudProviderKind, entry: FileEntry) -> String {
         let safeBase = Self.sanitizeDownloadFilename(entry.name)
         let resolved: String
-        switch account.provider {
+        switch provider {
         case .googleDrive:
             resolved = GoogleDriveClient.resolvedExportFilename(name: safeBase, mimeType: entry.mimeType)
         case .cloud123:
@@ -622,7 +993,7 @@ public final class CloudDriveService {
         return Self.sanitizeDownloadFilename(resolved)
     }
 
-    private static func sanitizeDownloadFilename(_ raw: String) -> String {
+    private nonisolated static func sanitizeDownloadFilename(_ raw: String) -> String {
         let cleaned =
             raw
             .replacingOccurrences(of: "\0", with: "")
@@ -664,21 +1035,83 @@ public final class CloudDriveService {
         return target
     }
 
+    private struct DownloadPlanQueueItem: Sendable {
+        let folderID: String
+        let parentSegments: [String]
+        let pathKey: [Int]
+    }
+
+    private struct DownloadPlanListResult: Sendable {
+        let parentSegments: [String]
+        let pathKey: [Int]
+        let listing: Result<[FileEntry], FileOpError>
+    }
+
+    internal struct LocalUploadFolderSpec: Sendable {
+        let nodeID: Int
+        let parentNodeID: Int?
+        let name: String
+        let directFiles: [URL]
+    }
+
+    internal struct LocalUploadTreeSnapshot: Sendable {
+        let rootFiles: [URL]
+        let levels: [[LocalUploadFolderSpec]]
+    }
+
+    private struct LocalDirectoryScanError: Error, Sendable {
+        let folderName: String
+        let underlyingError: any Error
+    }
+
+    private nonisolated static func isPathKeyLess(_ lhs: [Int], _ rhs: [Int]) -> Bool {
+        let count = min(lhs.count, rhs.count)
+        for idx in 0..<count {
+            if lhs[idx] != rhs[idx] {
+                return lhs[idx] < rhs[idx]
+            }
+        }
+        return lhs.count < rhs.count
+    }
+
     public func collectRecursiveDownloadPlan(
         account: CloudDriveAccount,
         entries: [FileEntry],
         destinationRoot: URL,
         isCancelled: @Sendable () -> Bool = { false }
     ) async -> Result<CloudDownloadPlan, FileOpError> {
-        var directories: [URL] = []
-        var files: [(entry: FileEntry, destination: URL)] = []
-        var visitedFolderIDs: Set<String> = []
+        await Self.collectRecursiveDownloadPlanConcurrent(
+            account: account,
+            entries: entries,
+            destinationRoot: destinationRoot,
+            googleClient: googleClient,
+            pan123Client: pan123Client,
+            cacheManager: cacheManager,
+            isCancelled: isCancelled
+        )
+    }
 
-        func walk(items: [FileEntry], parentSegments: [String]) async -> FileOpError? {
-            for entry in items {
+    private nonisolated static func collectRecursiveDownloadPlanConcurrent(
+        account: CloudDriveAccount,
+        entries: [FileEntry],
+        destinationRoot: URL,
+        googleClient: GoogleDriveClient,
+        pan123Client: Pan123Client,
+        cacheManager: CloudCacheManager,
+        isCancelled: @Sendable () -> Bool
+    ) async -> Result<CloudDownloadPlan, FileOpError> {
+        var directoryRecords: [(pathKey: [Int], url: URL)] = []
+        var fileRecords: [(pathKey: [Int], entry: FileEntry, destination: URL)] = []
+        var visitedFolderIDs: Set<String> = []
+        var queue: [DownloadPlanQueueItem] = []
+        var headIndex = 0
+
+        func enqueueItems(_ items: [FileEntry], parentSegments: [String], parentPathKey: [Int]) -> FileOpError? {
+            for (idx, entry) in items.enumerated() {
                 if Task.isCancelled || isCancelled() {
-                    return FileOpError(message: "下载扫描已取消")
+                    return FileOpError(message: Self.downloadScanCancelledMessage)
                 }
+                let childKey = parentPathKey + [idx]
                 if entry.isDirectory {
                     let folderID = entry.remoteID ?? CloudLocationURL.parse(entry.url)?.remoteID ?? ""
                     guard !folderID.isEmpty else { continue }
@@ -688,31 +1121,205 @@ public final class CloudDriveService {
                     guard let localDir = Self.sanitizedRelativeURL(under: destinationRoot, relativeSegments: nextSegments) else {
                         return FileOpError(message: "检测到不安全的云端目录名：\(entry.name)")
                     }
-                    directories.append(localDir)
-                    switch await listDirectory(account: account, folderID: folderID) {
-                    case .success(let children):
-                        if let err = await walk(items: children, parentSegments: nextSegments) {
-                            return err
-                        }
-                    case .failure(let err):
-                        return err
-                    }
+                    directoryRecords.append((pathKey: childKey, url: localDir))
+                    queue.append(DownloadPlanQueueItem(folderID: folderID, parentSegments: nextSegments, pathKey: childKey))
                 } else {
-                    let safeFileName = resolvedDownloadFilename(account: account, entry: entry)
+                    let safeFileName = Self.resolvedDownloadFilename(provider: account.provider, entry: entry)
                     let nextSegments = parentSegments + [safeFileName]
                     guard let localFile = Self.sanitizedRelativeURL(under: destinationRoot, relativeSegments: nextSegments) else {
                         return FileOpError(message: "检测到不安全的云端文件名：\(entry.name)")
                     }
-                    files.append((entry: entry, destination: localFile))
+                    fileRecords.append((pathKey: childKey, entry: entry, destination: localFile))
                 }
             }
             return nil
         }
 
-        if let err = await walk(items: entries, parentSegments: []) {
-            return .failure(err)
+        if let initialError = enqueueItems(entries, parentSegments: [], parentPathKey: []) {
+            return .failure(initialError)
         }
-        return .success(CloudDownloadPlan(directoriesToCreate: directories, files: files))
+
+        if headIndex < queue.count {
+            let workerLimit = max(1, Self.metadataConcurrencyLimit(for: account.provider))
+            let scanError: FileOpError? = await withTaskGroup(of: DownloadPlanListResult.self) { group in
+                var inFlight = 0
+
+                while true {
+                    while inFlight < workerLimit,
+                        headIndex < queue.count,
+                        !Task.isCancelled,
+                        !isCancelled()
+                    {
+                        let next = queue[headIndex]
+                        headIndex += 1
+                        if headIndex >= 256 && headIndex * 2 >= queue.count {
+                            queue.removeFirst(headIndex)
+                            headIndex = 0
+                        }
+                        inFlight += 1
+                        group.addTask {
+                            if Task.isCancelled {
+                                return DownloadPlanListResult(
+                                    parentSegments: next.parentSegments,
+                                    pathKey: next.pathKey,
+                                    listing: .failure(FileOpError(message: Self.downloadScanCancelledMessage))
+                                )
+                            }
+                            let listing = await Self.listDirectoryDirect(
+                                account: account,
+                                folderID: next.folderID,
+                                googleClient: googleClient,
+                                pan123Client: pan123Client,
+                                cacheManager: cacheManager
+                            )
+                            return DownloadPlanListResult(
+                                parentSegments: next.parentSegments,
+                                pathKey: next.pathKey,
+                                listing: listing
+                            )
+                        }
+                    }
+
+                    if Task.isCancelled || isCancelled() {
+                        group.cancelAll()
+                        return FileOpError(message: Self.downloadScanCancelledMessage)
+                    }
+
+                    guard let taskResult = await group.next() else {
+                        break
+                    }
+                    inFlight -= 1
+
+                    if Task.isCancelled || isCancelled() {
+                        group.cancelAll()
+                        return FileOpError(message: Self.downloadScanCancelledMessage)
+                    }
+
+                    switch taskResult.listing {
+                    case .failure(let err):
+                        group.cancelAll()
+                        return err
+                    case .success(let children):
+                        if let err = enqueueItems(
+                            children,
+                            parentSegments: taskResult.parentSegments,
+                            parentPathKey: taskResult.pathKey
+                        ) {
+                            group.cancelAll()
+                            return err
+                        }
+                    }
+                }
+
+                return nil
+            }
+            if let scanError {
+                return .failure(scanError)
+            }
+        }
+
+        directoryRecords.sort { Self.isPathKeyLess($0.pathKey, $1.pathKey) }
+        fileRecords.sort { Self.isPathKeyLess($0.pathKey, $1.pathKey) }
+        return .success(
+            CloudDownloadPlan(
+                directoriesToCreate: directoryRecords.map(\.url),
+                files: fileRecords.map { (entry: $0.entry, destination: $0.destination) }
+            )
+        )
+    }
+
+    nonisolated internal static func scanLocalUploadTree(
+        localURLs: [URL],
+        onDirectoryEnumerated: (@Sendable (URL, Bool) -> Void)? = nil
+    ) async throws -> LocalUploadTreeSnapshot {
+        let cancelFlag = LockedCancelFlag()
+        return try await withTaskCancellationHandler {
+            try await BlockingIOExecutor.runThrowing {
+                let fm = FileManager.default
+                var rootFiles: [URL] = []
+                var levels: [[LocalUploadFolderSpec]] = []
+                var pendingDirs: [(url: URL, parentNodeID: Int?, depth: Int)] = []
+                var nextNodeID = 0
+
+                for url in localURLs {
+                    if cancelFlag.isCancelled {
+                        throw CancellationError()
+                    }
+                    guard url.isFileURL else { continue }
+                    let rv = try? url.resourceValues(forKeys: [.isDirectoryKey, .isSymbolicLinkKey])
+                    if rv?.isSymbolicLink == true {
+                        continue
+                    }
+                    var isDir: ObjCBool = false
+                    guard fm.fileExists(atPath: url.path, isDirectory: &isDir) else { continue }
+                    if !isDir.boolValue {
+                        rootFiles.append(url)
+                    } else {
+                        pendingDirs.append((url: url, parentNodeID: nil, depth: 0))
+                    }
+                }
+
+                var headIndex = 0
+                while headIndex < pendingDirs.count {
+                    if cancelFlag.isCancelled {
+                        throw CancellationError()
+                    }
+                    let current = pendingDirs[headIndex]
+                    headIndex += 1
+                    onDirectoryEnumerated?(current.url, Thread.isMainThread)
+
+                    let myNodeID = nextNodeID
+                    nextNodeID += 1
+
+                    let children: [URL]
+                    do {
+                        children = try fm.contentsOfDirectory(
+                            at: current.url,
+                            includingPropertiesForKeys: [.isDirectoryKey, .isSymbolicLinkKey],
+                            options: []
+                        )
+                    } catch {
+                        throw LocalDirectoryScanError(folderName: current.url.lastPathComponent, underlyingError: error)
+                    }
+
+                    let sortedChildren = children.sorted { $0.lastPathComponent < $1.lastPathComponent }
+                    var directFiles: [URL] = []
+                    for child in sortedChildren {
+                        if cancelFlag.isCancelled {
+                            throw CancellationError()
+                        }
+                        guard child.isFileURL else { continue }
+                        let childRV = try? child.resourceValues(forKeys: [.isDirectoryKey, .isSymbolicLinkKey])
+                        if childRV?.isSymbolicLink == true {
+                            continue
+                        }
+                        var childIsDir: ObjCBool = false
+                        guard fm.fileExists(atPath: child.path, isDirectory: &childIsDir) else { continue }
+                        if !childIsDir.boolValue {
+                            directFiles.append(child)
+                        } else {
+                            pendingDirs.append((url: child, parentNodeID: myNodeID, depth: current.depth + 1))
+                        }
+                    }
+
+                    while levels.count <= current.depth {
+                        levels.append([])
+                    }
+                    levels[current.depth].append(
+                        LocalUploadFolderSpec(
+                            nodeID: myNodeID,
+                            parentNodeID: current.parentNodeID,
+                            name: current.url.lastPathComponent,
+                            directFiles: directFiles
+                        )
+                    )
+                }
+
+                return LocalUploadTreeSnapshot(rootFiles: rootFiles, levels: levels)
+            }
+        } onCancel: {
+            cancelFlag.cancel()
+        }
     }
 
     public func uploadDirectoryTree(
@@ -722,73 +1329,153 @@ public final class CloudDriveService {
         taskQueue: TaskQueue = .shared,
         isCancelled: @Sendable () -> Bool = { false }
     ) async -> Result<(foldersCreated: Int, filesEnqueued: Int), FileOpError> {
-        let fm = FileManager.default
-        let rootTargetID = parentFolderID.isEmpty ? account.rootFolderID : parentFolderID
-        var foldersCreated = 0
-        var filesEnqueued = 0
+        if Task.isCancelled || isCancelled() {
+            return .failure(FileOpError(message: Self.uploadCancelledMessage))
+        }
 
-        func walkLocal(url: URL, remoteParentID: String) async -> FileOpError? {
-            if Task.isCancelled || isCancelled() {
-                return FileOpError(message: "上传操作已取消")
-            }
-            guard url.isFileURL else { return nil }
-            let rv = try? url.resourceValues(forKeys: [.isDirectoryKey, .isSymbolicLinkKey])
-            if rv?.isSymbolicLink == true {
-                return nil
-            }
-            var isDir: ObjCBool = false
-            guard fm.fileExists(atPath: url.path, isDirectory: &isDir) else { return nil }
-            if !isDir.boolValue {
-                uploadWithTaskQueue(
-                    account: account,
-                    localURL: url,
-                    parentFolderID: remoteParentID,
-                    taskQueue: taskQueue
+        let rootTargetID = parentFolderID.isEmpty ? account.rootFolderID : parentFolderID
+        let snapshot: LocalUploadTreeSnapshot
+        do {
+            snapshot = try await Self.scanLocalUploadTree(localURLs: localURLs)
+        } catch is CancellationError {
+            return .failure(FileOpError(message: Self.uploadCancelledMessage))
+        } catch let scanErr as LocalDirectoryScanError {
+            return .failure(
+                UserFacingErrorMapper.fileOpError(
+                    from: scanErr.underlyingError,
+                    action: String(
+                        format: GotooL10n.text("cloud.action.readLocalDirFormat", defaultValue: "Read local folder %@"),
+                        scanErr.folderName
+                    )
                 )
-                filesEnqueued += 1
-                return nil
-            }
-            let createdFolder: FileEntry
-            switch await createFolder(account: account, parentFolderID: remoteParentID, name: url.lastPathComponent) {
-            case .success(let folder):
-                createdFolder = folder
-            case .failure(let err):
-                return err
-            }
-            foldersCreated += 1
-            let createdID = createdFolder.remoteID ?? CloudLocationURL.parse(createdFolder.url)?.remoteID ?? ""
-            guard !createdID.isEmpty else {
-                return FileOpError(message: "创建云端目录失败：\(url.lastPathComponent)")
-            }
-            let children: [URL]
-            do {
-                children = try fm.contentsOfDirectory(
-                    at: url,
-                    includingPropertiesForKeys: [.isDirectoryKey, .isSymbolicLinkKey],
-                    options: []
-                )
-            } catch {
-                return UserFacingErrorMapper.fileOpError(
+            )
+        } catch {
+            return .failure(
+                UserFacingErrorMapper.fileOpError(
                     from: error,
                     action: String(
                         format: GotooL10n.text("cloud.action.readLocalDirFormat", defaultValue: "Read local folder %@"),
-                        url.lastPathComponent
+                        ""
                     )
                 )
-            }
-            for child in children {
-                if let err = await walkLocal(url: child, remoteParentID: createdID) {
-                    return err
-                }
-            }
-            return nil
+            )
         }
 
-        for url in localURLs {
-            if let err = await walkLocal(url: url, remoteParentID: rootTargetID) {
-                return .failure(err)
+        if Task.isCancelled || isCancelled() {
+            return .failure(FileOpError(message: Self.uploadCancelledMessage))
+        }
+
+        var foldersCreated = 0
+        var filesEnqueued = 0
+
+        for fileURL in snapshot.rootFiles {
+            if Task.isCancelled || isCancelled() {
+                return .failure(FileOpError(message: Self.uploadCancelledMessage))
+            }
+            uploadWithTaskQueue(
+                account: account,
+                localURL: fileURL,
+                parentFolderID: rootTargetID,
+                taskQueue: taskQueue
+            )
+            filesEnqueued += 1
+        }
+
+        var remoteIDByNodeID: [Int: String] = [:]
+        let metadataLimit = Self.metadataConcurrencyLimit(for: account.provider)
+        let gClient = googleClient
+        let pClient = pan123Client
+
+        for level in snapshot.levels {
+            if Task.isCancelled || isCancelled() {
+                return .failure(FileOpError(message: Self.uploadCancelledMessage))
+            }
+            guard !level.isEmpty else { continue }
+
+            let workerCap = max(1, min(metadataLimit, level.count))
+            let resolvedParentIDs = remoteIDByNodeID
+            let levelError: FileOpError? = await withTaskGroup(
+                of: (LocalUploadFolderSpec, Result<FileEntry, FileOpError>).self
+            ) { group in
+                var nextIndex = 0
+                var inFlight = 0
+
+                while true {
+                    while inFlight < workerCap,
+                        nextIndex < level.count,
+                        !Task.isCancelled,
+                        !isCancelled()
+                    {
+                        let spec = level[nextIndex]
+                        nextIndex += 1
+                        let remoteParentID = spec.parentNodeID.flatMap { resolvedParentIDs[$0] } ?? rootTargetID
+                        inFlight += 1
+                        group.addTask {
+                            if Task.isCancelled {
+                                return (spec, .failure(FileOpError(message: Self.uploadCancelledMessage)))
+                            }
+                            let res = await Self.createFolderDirect(
+                                account: account,
+                                parentFolderID: remoteParentID,
+                                name: spec.name,
+                                googleClient: gClient,
+                                pan123Client: pClient
+                            )
+                            return (spec, res)
+                        }
+                    }
+
+                    if Task.isCancelled || isCancelled() {
+                        group.cancelAll()
+                        return FileOpError(message: Self.uploadCancelledMessage)
+                    }
+
+                    guard let (spec, res) = await group.next() else {
+                        break
+                    }
+                    inFlight -= 1
+
+                    if Task.isCancelled || isCancelled() {
+                        group.cancelAll()
+                        return FileOpError(message: Self.uploadCancelledMessage)
+                    }
+
+                    switch res {
+                    case .failure(let err):
+                        group.cancelAll()
+                        return err
+                    case .success(let createdFolder):
+                        let createdID = createdFolder.remoteID ?? CloudLocationURL.parse(createdFolder.url)?.remoteID ?? ""
+                        guard !createdID.isEmpty else {
+                            group.cancelAll()
+                            return FileOpError(message: "创建云端目录失败：\(spec.name)")
+                        }
+                        remoteIDByNodeID[spec.nodeID] = createdID
+                        foldersCreated += 1
+                        for fileURL in spec.directFiles {
+                            if Task.isCancelled || isCancelled() {
+                                group.cancelAll()
+                                return FileOpError(message: Self.uploadCancelledMessage)
+                            }
+                            uploadWithTaskQueue(
+                                account: account,
+                                localURL: fileURL,
+                                parentFolderID: createdID,
+                                taskQueue: taskQueue
+                            )
+                            filesEnqueued += 1
+                        }
+                    }
+                }
+
+                return nil
+            }
+
+            if let levelError {
+                return .failure(levelError)
             }
         }
+
         return .success((foldersCreated: foldersCreated, filesEnqueued: filesEnqueued))
     }
 
@@ -1211,6 +1898,19 @@ public final class CloudDriveService {
             pan123Client.deleteCredentials(accountID: account.id)
         }
         try? cacheManager.evictAll(accountID: account.id)
+    }
+}
+
+private final class LockedCancelFlag: @unchecked Sendable {
+    private let lock = NSLock()
+    private var cancelled = false
+
+    var isCancelled: Bool {
+        lock.withLock { cancelled }
+    }
+
+    func cancel() {
+        lock.withLock { cancelled = true }
     }
 }
 
