@@ -4696,7 +4696,7 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
                 title: GotooL10n.text("prefs.quickActions.pinned.headerTitle", defaultValue: "Quick Actions Bar & Menu Strip"),
                 subtitle: pinnedCountSub,
                 buttons: [resetBtn]
-            ),
+            )
         ]
 
         let canAddMore = pinnedIDs.count < UserSettings.maxPinnedQuickActions && !unpinnedOptions.isEmpty

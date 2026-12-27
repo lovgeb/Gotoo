@@ -166,7 +166,10 @@ class FileBrowserCollectionView: NSCollectionView {
                         self.selectionIndexPaths = [ip]
                         self.delegate?.collectionView?(self, didSelectItemsAt: [ip])
                     }
-                    let itemRect = self.layoutAttributesForItem(at: ip)?.frame ?? self.item(at: ip)?.view.frame ?? NSRect(origin: pt, size: NSSize(width: 24, height: 24))
+                    let itemRect =
+                        self.layoutAttributesForItem(at: ip)?.frame
+                        ?? self.item(at: ip)?.view.frame
+                        ?? NSRect(origin: pt, size: NSSize(width: 24, height: 24))
                     let winRect = self.convert(itemRect, to: nil)
                     let screenRect = self.window?.convertToScreen(winRect) ?? winRect
                     self.onPressAndHoldItem?(ip, screenRect)
