@@ -384,6 +384,7 @@ public final class PaneView: GotooFocusableView {
     public var onSearchFilterMatchContentChanged: ((UUID, Bool) -> Void)?
     public var onSearchFilterMenuDidClose: ((UUID) -> Void)?
     public var onSaveSmartFolderRequested: ((UUID) -> Void)?
+    public var onEditSearchCriteriaRequested: ((UUID) -> Void)?
     public var onRetryRemoteLoad: ((UUID) -> Void)?
     public var onReconnectRemote: ((UUID) -> Void)?
     public var onLoadStateAction: ((UUID, PaneLoadAction) -> Void)?
@@ -653,6 +654,10 @@ public final class PaneView: GotooFocusableView {
         browserView.onSaveSmartFolderRequested = { [weak self] in
             guard let self else { return }
             self.onSaveSmartFolderRequested?(self.paneID)
+        }
+        browserView.onEditSearchCriteriaRequested = { [weak self] in
+            guard let self else { return }
+            self.onEditSearchCriteriaRequested?(self.paneID)
         }
         browserView.onDownloadsGroupBySelected = { [weak self] groupBy in
             guard let self else { return }
@@ -3424,6 +3429,7 @@ public final class WorkspaceGridView: NSView, NSSplitViewDelegate {
             self?.paneActionProxy?.onSearchFilterMatchContentChanged?(pid, matchContent)
         }
         pv.onSaveSmartFolderRequested = { [weak self] pid in self?.paneActionProxy?.onSaveSmartFolderRequested?(pid) }
+        pv.onEditSearchCriteriaRequested = { [weak self] pid in self?.paneActionProxy?.onEditSearchCriteriaRequested?(pid) }
         pv.onDownloadsGroupBySelected = { [weak self] pid, groupBy in
             self?.paneActionProxy?.onDownloadsGroupBySelected?(pid, groupBy)
         }
@@ -3543,6 +3549,7 @@ public final class PaneViewActionProxy {
     public var onSearchFilterMatchContentChanged: ((UUID, Bool) -> Void)?
     public var onSearchFilterMenuDidClose: ((UUID) -> Void)?
     public var onSaveSmartFolderRequested: ((UUID) -> Void)?
+    public var onEditSearchCriteriaRequested: ((UUID) -> Void)?
     public var onDownloadsGroupBySelected: ((UUID, GroupByKey) -> Void)?
     public var onDownloadsTidyRequested: ((UUID) -> Void)?
     public var onDownloadsTidyBarDismissed: ((UUID) -> Void)?

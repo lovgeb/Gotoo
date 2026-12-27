@@ -2355,6 +2355,9 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
         paneProxy.onSaveSmartFolderRequested = { [weak self] pid in
             self?.promptSaveSmartFolder(paneID: pid)
         }
+        paneProxy.onEditSearchCriteriaRequested = { [weak self] pid in
+            self?.promptEditSearchCriteria(paneID: pid)
+        }
         paneProxy.onRetryRemoteLoad = { [weak self] pid in self?.retryRemoteLoad(inPane: pid) }
         paneProxy.onReconnectRemote = { [weak self] pid in self?.reconnectRemote(inPane: pid) }
         paneProxy.onLoadStateAction = { [weak self] pid, action in self?.handlePaneLoadAction(action, inPane: pid) }
@@ -6444,6 +6447,7 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
         scope: SearchScope,
         matchContent: Bool? = nil,
         smartFolder: SmartFolder? = nil,
+        ruleGroup: SearchRuleGroup? = nil,
         paneID: UUID? = nil,
         limitOverride: Int? = nil,
         maxDepthOverride: Int? = nil
@@ -6456,11 +6460,19 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
         }
         guard let pane = targetPane else { return }
         let pid = pane.id
-        let trimmed = query.trimmingCharacters(in: .whitespacesAndNewlines)
+        let effectiveRuleGroup = ruleGroup ?? smartFolder?.ruleGroup
+        let rawTrimmed = query.trimmingCharacters(in: .whitespacesAndNewlines)
+        let parsed: SearchQuery
+        if let effectiveRuleGroup {
+            parsed = SearchQuery(ruleGroup: effectiveRuleGroup, rawQuery: rawTrimmed.isEmpty ? nil : rawTrimmed)
+        } else {
+            parsed = SearchQuery(rawQuery: rawTrimmed)
+        }
+        let trimmed = rawTrimmed.isEmpty ? parsed.serializedQueryString() : rawTrimmed
         let effectiveScope = pane.searchBackend.normalizedScope(scope)
         let effectiveMatchContent = matchContent ?? pane.searchMatchContent
 
-        if trimmed.isEmpty {
+        if trimmed.isEmpty && parsed.isEmpty {
             let keepFilterBar = (pid == state.activePane?.id && isSearchInputFocused) || effectiveMatchContent
             spotlightSession.stop()
             directorySearchCancellation?.cancel()
@@ -6474,6 +6486,7 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
                 p.isSearchFilterBarVisible = keepFilterBar
                 p.activeSmartFolderID = nil
                 p.activeSmartFolderName = nil
+                p.activeSearchRuleGroup = nil
                 p.activeRawSpotlightPredicate = nil
                 p.activeRawSpotlightScopes = nil
                 p.loadState = .idle
@@ -6511,13 +6524,13 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
             p.hiddenItemCount = 0
             p.activeSmartFolderID = resolvedSmartFolderID
             p.activeSmartFolderName = resolvedSmartFolderName
+            p.activeSearchRuleGroup = effectiveRuleGroup
             p.activeRawSpotlightPredicate = resolvedRawSpotlightPredicate
             p.activeRawSpotlightScopes = resolvedRawSpotlightScopes
             p.loadState = .idle
         }
 
         if let cloudID = pane.activeCloudAccountID {
-            let parsed = SearchQuery(rawQuery: trimmed)
             let cloudQuery = parsed.cloudSearchQuery
             let cloudFolderID = pane.cloudFolderID
             let token = UUID()
@@ -6606,7 +6619,6 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
             let cfg = resolveServerConfig(id: serverID),
             cfg.kind == .sftp || cfg.kind == .webdav || cfg.kind == .ftp
         {
-            let parsed = SearchQuery(rawQuery: trimmed)
             let activeLimit = min(
                 max(1, limitOverride ?? SearchPaginationDefaults.remoteInitialLimit),
                 SearchPaginationDefaults.remoteMaxLimit
@@ -6681,7 +6693,6 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
         }
 
         if let archiveURL = pane.activeArchiveURL {
-            let parsed = SearchQuery(rawQuery: trimmed)
             let token = UUID()
             directorySearchToken = token
             directorySearchCancellation?.cancel()
@@ -6837,7 +6848,6 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
         }
 
         if effectiveScope == .spotlight {
-            let parsed = SearchQuery(rawQuery: trimmed)
             let activeLimit = min(
                 max(1, limitOverride ?? SearchPaginationDefaults.spotlightInitialLimit),
                 SearchPaginationDefaults.spotlightMaxLimit
@@ -6922,7 +6932,6 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
                 }
             }
         } else if effectiveMatchContent {
-            let parsed = SearchQuery(rawQuery: trimmed)
             let localRootURL = resolvedLocalSearchRootURL(for: pane)
             let activeLimit = min(
                 max(1, limitOverride ?? SearchPaginationDefaults.spotlightInitialLimit),
@@ -6970,7 +6979,6 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
                 }
             }
         } else {
-            let parsed = SearchQuery(rawQuery: trimmed)
             let activeLimit = min(
                 max(1, limitOverride ?? SearchPaginationDefaults.localInitialLimit),
                 SearchPaginationDefaults.localMaxLimit
@@ -7121,6 +7129,7 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
             scope: smartFolder.scope,
             matchContent: smartFolder.matchContent,
             smartFolder: smartFolder,
+            ruleGroup: smartFolder.ruleGroup,
             paneID: paneID,
             limitOverride: limitOverride
         )
@@ -7206,6 +7215,7 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
         let searchScope = pane.searchScope
         let scopePath: String? = (pane.searchScope == .currentFolder && pane.currentURL.isFileURL) ? pane.currentURL.path : nil
         let matchContent = pane.searchMatchContent
+        let activeRuleGroup = pane.activeSearchRuleGroup
         let rawSpotlightScopes = pane.activeRawSpotlightScopes
         Task { @MainActor [weak self] in
             guard let self else { return }
@@ -7221,6 +7231,7 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
             let folder = SmartFolder(
                 name: trimmedName,
                 query: query,
+                ruleGroup: activeRuleGroup,
                 scope: searchScope,
                 scopePath: scopePath,
                 matchContent: matchContent,
@@ -7262,25 +7273,73 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
         }
     }
 
-    private func promptEditSmartFolder(id: UUID) {
+    internal func promptEditSmartFolder(id: UUID) {
         guard var sf = state.settings.smartFolders.first(where: { $0.id == id }) else { return }
         Task { @MainActor [weak self] in
             guard let self else { return }
-            guard
-                let newQuery = await self.promptTextSheet(
-                    title: "编辑智能文件夹条件",
-                    message: "修改搜索语法条件（例如 ext:pdf modified:7d size:>1MB）：",
-                    initial: sf.query
-                )
-            else { return }
-            let trimmed = newQuery.trimmingCharacters(in: .whitespacesAndNewlines)
-            guard !trimmed.isEmpty else { return }
-            sf.query = trimmed
-            sf.rawSpotlightPredicate = nil
+            let decision = await SmartFolderPredicateSheetController.present(
+                smartFolder: sf,
+                isRemoteBackend: false,
+                in: self.window
+            )
+            guard case .save(let draft) = decision else { return }
+            let trimmedName = draft.name.trimmingCharacters(in: .whitespacesAndNewlines)
+            if !trimmedName.isEmpty {
+                sf.name = trimmedName
+            }
+            sf.scope = draft.scope
+            sf.scopePath = draft.scopePath
+            sf.matchContent = draft.matchContent
+            if let preservedRaw = draft.rawSpotlightPredicate, !preservedRaw.isEmpty, !draft.didReplaceRawSpotlightPredicate {
+                sf.rawSpotlightPredicate = preservedRaw
+                sf.rawSpotlightScopes = draft.rawSpotlightScopes
+            } else {
+                sf.rawSpotlightPredicate = nil
+                sf.rawSpotlightScopes = nil
+                sf.ruleGroup = draft.ruleGroup
+                let trimmedQuery = draft.serializedQuery.trimmingCharacters(in: .whitespacesAndNewlines)
+                if !trimmedQuery.isEmpty {
+                    sf.query = trimmedQuery
+                }
+            }
             self.state.updateSmartFolder(sf)
             if let activePane = self.state.activePane, activePane.activeSmartFolderID == id {
                 self.openSmartFolder(sf, in: activePane.id)
             }
+        }
+    }
+
+    internal func promptEditSearchCriteria(paneID: UUID) {
+        guard let pane = state.tabs.flatMap(\.panes).first(where: { $0.id == paneID }) else { return }
+        let isRemote = pane.searchBackend != .local
+        let initialScopePath: String? = (pane.searchScope == .currentFolder && pane.currentURL.isFileURL) ? pane.currentURL.path : nil
+        Task { @MainActor [weak self] in
+            guard let self else { return }
+            let decision = await SmartFolderPredicateSheetController.presentForSearch(
+                query: pane.searchQuery,
+                ruleGroup: pane.activeSearchRuleGroup,
+                scope: pane.searchScope,
+                scopePath: initialScopePath,
+                matchContent: pane.searchMatchContent,
+                isRemoteBackend: isRemote,
+                in: self.window
+            )
+            guard case .save(let draft) = decision else { return }
+            if !isRemote, draft.scope == .currentFolder, let scopePath = draft.scopePath, !scopePath.isEmpty {
+                let scopeURL = URL(fileURLWithPath: (scopePath as NSString).expandingTildeInPath)
+                var isDir: ObjCBool = false
+                if FileManager.default.fileExists(atPath: scopeURL.path, isDirectory: &isDir), isDir.boolValue {
+                    self.state.updatePane(id: paneID) { $0.currentURL = scopeURL }
+                }
+            }
+            self.syncSearchUI(query: draft.serializedQuery, scope: draft.scope)
+            self.performSearch(
+                query: draft.serializedQuery,
+                scope: draft.scope,
+                matchContent: draft.matchContent,
+                ruleGroup: draft.ruleGroup,
+                paneID: paneID
+            )
         }
     }
 

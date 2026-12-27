@@ -3671,6 +3671,7 @@ public final class AppState {
             id: UUID(),
             name: copyName,
             query: source.query,
+            ruleGroup: source.ruleGroup,
             scope: source.scope,
             scopePath: source.scopePath,
             matchContent: source.matchContent,

@@ -1233,4 +1233,401 @@ struct SearchAndSmartFoldersTests {
         ).get()
         #expect(partialPage.entries.map(\.name) == ["found.txt"])
     }
+
+    // MARK: - Smart Folder Predicate Builder & Extended SearchQuery
+
+    @Test("SearchQuery parses and serializes created dates, absolute date ranges, custom sizes, and name prefix/suffix/exact operators")
+    func searchQueryExtendedOperatorsParseAndSerialize() throws {
+        let query = SearchQuery(
+            rawQuery: "name:^report name:$final name:=invoice.pdf created:<=7d created:>2026-01-15 modified:2026-01-01..2026-03-31 size:>250MB"
+        )
+        let terms = try #require(query.orGroups.first)
+        #expect(terms.count == 7)
+        #expect(terms.contains(.name(op: .beginsWith, value: "report", negated: false)))
+        #expect(terms.contains(.name(op: .endsWith, value: "final", negated: false)))
+        #expect(terms.contains(.name(op: .exact, value: "invoice.pdf", negated: false)))
+        #expect(terms.contains(.createdDate(.withinDays(7), negated: false)))
+        #expect(terms.contains(.size(op: .greaterThan, bytes: 250 * 1024 * 1024, negated: false)))
+
+        let jan15 = try #require(SearchQuery.parseISODate("2026-01-15"))
+        let jan01 = try #require(SearchQuery.parseISODate("2026-01-01"))
+        let mar31 = try #require(SearchQuery.parseISODate("2026-03-31", endOfDay: true))
+        #expect(terms.contains(.createdDate(.after(jan15), negated: false)))
+        #expect(terms.contains(.modifiedDate(.between(start: jan01, end: mar31), negated: false)))
+
+        // Round-trip serialization preserves all extended tokens.
+        let serialized = query.serializedQueryString()
+        let reparsed = SearchQuery(rawQuery: serialized)
+        #expect(reparsed.orGroups == query.orGroups)
+        #expect(reparsed.requiredResourceKeys.contains(.creationDateKey))
+        #expect(reparsed.requiredResourceKeys.contains(.contentModificationDateKey))
+        #expect(reparsed.requiredResourceKeys.contains(.fileSizeKey))
+    }
+
+    @Test("SearchQuery evaluates nested All/Any/None SearchRuleGroup locally and compiles matching Spotlight NSPredicate")
+    func searchQueryCompoundRuleGroupLocalMatchingAndSpotlightPredicate() throws {
+        let jan01 = try #require(SearchQuery.parseISODate("2026-01-01"))
+        let jun01 = try #require(SearchQuery.parseISODate("2026-06-01"))
+        let mar15 = try #require(SearchQuery.parseISODate("2026-03-15"))
+        let dec01 = try #require(SearchQuery.parseISODate("2025-12-01"))
+
+        let group = SearchRuleGroup(
+            match: .all,
+            nodes: [
+                .group(
+                    SearchRuleGroup(
+                        match: .any,
+                        nodes: [
+                            .term(.name(op: .beginsWith, value: "report", negated: false)),
+                            .term(.name(op: .endsWith, value: "_final", negated: false)),
+                        ]
+                    )
+                ),
+                .group(
+                    SearchRuleGroup(
+                        match: .none,
+                        nodes: [
+                            .term(.ext("tmp", negated: false)),
+                            .term(.name(op: .exact, value: "report.bak", negated: false)),
+                        ]
+                    )
+                ),
+                .term(.createdDate(.between(start: jan01, end: jun01), negated: false)),
+            ]
+        )
+
+        let query = SearchQuery(ruleGroup: group)
+        #expect(query.hasCompoundGroups == true)
+        #expect(query.compoundSummaryLabel != nil)
+        #expect(query.requiredResourceKeys.contains(.creationDateKey))
+
+        let makeEntry: (String, Date) -> FileEntry = { name, created in
+            FileEntry(
+                url: URL(fileURLWithPath: "/tmp/\(name)"),
+                name: name,
+                isDirectory: false,
+                fileSize: 2048,
+                modificationDate: created,
+                creationDate: created
+            )
+        }
+
+        // Matches: begins with "report", not .tmp / report.bak, created in range.
+        #expect(query.matches(makeEntry("report-q1.pdf", mar15), now: jun01) == true)
+        // Matches: ends with "_final" (stem or full name), created in range.
+        #expect(query.matches(makeEntry("budget_final", mar15), now: jun01) == true)
+        // Rejected by None subgroup (.tmp extension).
+        #expect(query.matches(makeEntry("report-q1.tmp", mar15), now: jun01) == false)
+        // Rejected by None subgroup (exact name).
+        #expect(query.matches(makeEntry("report.bak", mar15), now: jun01) == false)
+        // Rejected by createdDate range.
+        #expect(query.matches(makeEntry("report-q1.pdf", dec01), now: jun01) == false)
+        // Rejected by Any subgroup (neither prefix nor suffix).
+        #expect(query.matches(makeEntry("notes.pdf", mar15), now: jun01) == false)
+
+        // Spotlight predicate compilation covers compound AND/OR/NOT, BEGINSWITH/ENDSWITH/==, and kMDItemFSCreationDate.
+        let predicate = try #require(query.spotlightPredicate(matchContent: false, now: jun01))
+        let format = predicate.predicateFormat
+        #expect(format.contains("BEGINSWITH[cd]"))
+        #expect(format.contains("ENDSWITH[cd]"))
+        #expect(format.contains("kMDItemFSCreationDate"))
+        #expect(format.contains("OR"))
+        #expect(format.contains("NOT"))
+    }
+
+    @Test("SmartFolder Codable round-trips structured ruleGroup and decodes legacy JSON without ruleGroup")
+    func smartFolderCodableRuleGroupAndLegacyBackwardCompatibility() throws {
+        let group = SearchRuleGroup(
+            match: .any,
+            nodes: [
+                .term(.ext("pdf", negated: false)),
+                .term(.size(op: .greaterThan, bytes: 10 * 1024 * 1024, negated: false)),
+            ]
+        )
+        let folder = SmartFolder(
+            name: "Large or PDF",
+            query: SearchQuery(ruleGroup: group).serializedQueryString(),
+            ruleGroup: group,
+            scope: .spotlight,
+            scopePath: nil,
+            matchContent: true
+        )
+        let encoded = try JSONEncoder().encode(folder)
+        let decoded = try JSONDecoder().decode(SmartFolder.self, from: encoded)
+        #expect(decoded.name == "Large or PDF")
+        #expect(decoded.ruleGroup == group)
+        #expect(decoded.effectiveSearchQuery.hasCompoundGroups == true)
+        #expect(decoded.matchContent == true)
+
+        // Legacy JSON without `ruleGroup` key must still decode cleanly.
+        let legacyJSON = """
+            {
+              "id": "11111111-1111-1111-1111-111111111111",
+              "name": "Legacy Folder",
+              "query": "ext:png size:>1MB",
+              "scope": "currentFolder",
+              "scopePath": "/tmp",
+              "matchContent": false,
+              "isReadOnly": false
+            }
+            """
+        let legacyData = try #require(legacyJSON.data(using: .utf8))
+        let legacyDecoded = try JSONDecoder().decode(SmartFolder.self, from: legacyData)
+        #expect(legacyDecoded.name == "Legacy Folder")
+        #expect(legacyDecoded.ruleGroup == nil)
+        #expect(legacyDecoded.effectiveSearchQuery.orGroups.first?.count == 2)
+    }
+
+    @MainActor
+    @Test("SmartFolderPredicateSheetController edits rules, supports nested groups, respects remote backend, and protects raw Spotlight predicates")
+    func smartFolderPredicateSheetControllerBehavior() async throws {
+        // 1. Pre-fill, add rule, add subgroup, reorder, remove, and build draft.
+        let controller = SmartFolderPredicateSheetController(
+            mode: .editSmartFolder,
+            name: "Reports",
+            query: "ext:pdf",
+            ruleGroup: nil,
+            scope: .currentFolder,
+            scopePath: "/tmp",
+            matchContent: true,
+            rawSpotlightPredicate: nil,
+            rawSpotlightScopes: nil,
+            isRemoteBackend: false
+        )
+        let rootID = controller.rootGroupModel.id
+        #expect(controller.rootGroupModel.nodes.count == 1)
+        let firstNodeID = try #require(controller.rootGroupModel.nodes.first?.id)
+
+        let addedRowID = controller.addRule(
+            toGroupID: rootID,
+            row: .init(attribute: .name, textValue: "invoice", nameOperator: .beginsWith)
+        )
+        let subgroupID = try #require(controller.addSubgroup(toGroupID: rootID, match: .none))
+        #expect(controller.rootGroupModel.nodes.count == 3)
+
+        // Reorder newly added rule up before the first rule.
+        controller.moveNode(id: addedRowID, delta: -1)
+        #expect(controller.rootGroupModel.nodes.first?.id == addedRowID)
+
+        // Remove original first rule.
+        controller.removeNode(id: firstNodeID)
+        #expect(controller.rootGroupModel.nodes.count == 2)
+
+        let draft = controller.buildDraft()
+        #expect(draft.name == "Reports")
+        #expect(draft.scope == .currentFolder)
+        #expect(draft.scopePath == "/tmp")
+        #expect(draft.matchContent == true)
+        #expect(draft.ruleGroup?.nodes.count == 2)
+        #expect(draft.ruleGroup?.hasCompoundSemantics == true)
+        #expect(subgroupID != rootID)
+
+        // 2. Remote backend forces .remote scope and disables matchContent.
+        let remoteController = SmartFolderPredicateSheetController(
+            mode: .editSearchCriteria,
+            name: "",
+            query: "ext:txt",
+            ruleGroup: nil,
+            scope: .spotlight,
+            scopePath: nil,
+            matchContent: true,
+            rawSpotlightPredicate: nil,
+            rawSpotlightScopes: nil,
+            isRemoteBackend: true
+        )
+        let remoteDraft = remoteController.buildDraft()
+        #expect(remoteDraft.scope == .remote)
+        #expect(remoteDraft.matchContent == false)
+
+        // 3. Imported raw Spotlight predicate is preserved on metadata-only edit and cleared only after confirmation.
+        let importedController = SmartFolderPredicateSheetController(
+            mode: .editSmartFolder,
+            name: "Imported PDF",
+            query: "",
+            ruleGroup: nil,
+            scope: .spotlight,
+            scopePath: nil,
+            matchContent: false,
+            rawSpotlightPredicate: "kMDItemContentTypeTree == 'com.adobe.pdf'",
+            rawSpotlightScopes: ["kMDQueryScopeHome"],
+            isRemoteBackend: false
+        )
+        #expect(importedController.isPreservingRawSpotlightPredicate == true)
+        let preservedDraft = importedController.buildDraft()
+        #expect(preservedDraft.rawSpotlightPredicate == "kMDItemContentTypeTree == 'com.adobe.pdf'")
+        #expect(preservedDraft.rawSpotlightScopes == ["kMDQueryScopeHome"])
+        #expect(preservedDraft.didReplaceRawSpotlightPredicate == false)
+
+        let origConfirmHook = WindowSheetCoordinator.confirmHandlerForTesting
+        defer { WindowSheetCoordinator.confirmHandlerForTesting = origConfirmHook }
+
+        // Declining confirmation keeps raw predicate intact.
+        WindowSheetCoordinator.confirmHandlerForTesting = { _, _, _, _, _, _ in false }
+        let declined = await importedController.requestReplaceRawSpotlightPredicate()
+        #expect(declined == false)
+        #expect(importedController.isPreservingRawSpotlightPredicate == true)
+
+        // Confirming clears raw predicate and switches to visual rules.
+        WindowSheetCoordinator.confirmHandlerForTesting = { _, _, _, _, _, _ in true }
+        let confirmed = await importedController.requestReplaceRawSpotlightPredicate()
+        #expect(confirmed == true)
+        #expect(importedController.isPreservingRawSpotlightPredicate == false)
+        let replacedDraft = importedController.buildDraft()
+        #expect(replacedDraft.rawSpotlightPredicate == nil)
+        #expect(replacedDraft.rawSpotlightScopes == nil)
+        #expect(replacedDraft.didReplaceRawSpotlightPredicate == true)
+        #expect(replacedDraft.ruleGroup != nil)
+    }
+
+    @MainActor
+    @Test("MainWindowController.promptEditSmartFolder persists edited ruleGroup and reloads active pane")
+    func mainWindowControllerPromptEditSmartFolderPersistsAndReloads() async throws {
+        let dir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("gotoo-smart-edit-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        try Data("a".utf8).write(to: dir.appendingPathComponent("alpha.pdf"))
+        try Data("b".utf8).write(to: dir.appendingPathComponent("beta.txt"))
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        let state = AppState.shared
+        let origSettings = state.settings
+        let origTabs = state.currentWorkspaceTabsSnapshot()
+        let origActiveIdx = state.activeTabIndex ?? 0
+        let origSheetHook = SmartFolderPredicateSheetController.presentationHandlerForTesting
+
+        let controller = MainWindowController()
+        controller.screenVisibleWidthOverrideForTesting = 1728
+        controller.previewPanel.disableLiveQuickLookView = true
+        let win = try #require(controller.window)
+        defer {
+            SmartFolderPredicateSheetController.presentationHandlerForTesting = origSheetHook
+            controller.terminalPanel.terminateSession()
+            win.orderOut(nil)
+            state.updateSettings { $0 = origSettings }
+            if !origTabs.isEmpty {
+                state.revertToWorkspaceSnapshot(tabs: origTabs, activeTabIndex: origActiveIdx)
+            }
+        }
+
+        controller.bootstrap()
+        let tab = state.addTab(url: dir, layout: .single, activate: true)
+        let paneID = try #require(tab.panes.first?.id)
+        controller.navigatePane(paneID, to: dir, recordHistory: false)
+
+        let folder = SmartFolder(
+            name: "Initial Smart",
+            query: "ext:txt",
+            scope: .currentFolder,
+            scopePath: dir.path,
+            matchContent: false
+        )
+        state.addSmartFolder(folder)
+        controller.openSmartFolder(folder, in: paneID)
+
+        let editedGroup = SearchRuleGroup(
+            match: .any,
+            nodes: [
+                .term(.ext("pdf", negated: false)),
+                .term(.name(op: .beginsWith, value: "alpha", negated: false)),
+            ]
+        )
+        SmartFolderPredicateSheetController.presentationHandlerForTesting = { _, initialDraft, _ in
+            var updated = initialDraft
+            updated.name = "Updated Smart"
+            updated.ruleGroup = editedGroup
+            updated.serializedQuery = SearchQuery(ruleGroup: editedGroup).serializedQueryString()
+            return .save(updated)
+        }
+
+        controller.promptEditSmartFolder(id: folder.id)
+        for _ in 0..<50 {
+            if state.smartFolders.first(where: { $0.id == folder.id })?.name == "Updated Smart"
+                && state.activePane?.entries.map(\.name) == ["alpha.pdf"]
+            {
+                break
+            }
+            try await Task.sleep(for: .milliseconds(20))
+        }
+
+        let updatedFolder = try #require(state.smartFolders.first(where: { $0.id == folder.id }))
+        #expect(updatedFolder.name == "Updated Smart")
+        #expect(updatedFolder.ruleGroup == editedGroup)
+        #expect(state.activePane?.activeSearchRuleGroup == editedGroup)
+        #expect(state.activePane?.entries.map(\.name) == ["alpha.pdf"])
+    }
+
+    @MainActor
+    @Test(
+        "SearchFilterBarView populates Tag catalog, Created Date, Custom Size/Date, Edit Criteria, disables remote Spotlight items, and renders compound chip"
+    )
+    func searchFilterBarMenuCatalogRemoteRestrictionsAndCompoundChip() throws {
+        let state = AppState.shared
+        let origDiscovered = state.discoveredCustomTags
+        let origRecent = state.recentCustomTags
+        defer { state.setDiscoveredCustomTagsForTesting(origDiscovered, recent: origRecent) }
+
+        let customTagName = "Sprint-Q4"
+        state.setDiscoveredCustomTagsForTesting([customTagName], recent: [])
+
+        let bar = SearchFilterBarView(frame: NSRect(x: 0, y: 0, width: 760, height: SearchFilterBarView.barHeight))
+        var capturedMenu: NSMenu?
+        bar.presentAddFilterMenuOverrideForTesting = { menu in
+            capturedMenu = menu
+        }
+
+        // 1. Local pane menu includes Tag catalog (with custom tag), Created Date, Custom Size/Date, and Edit Criteria.
+        bar.update(queryText: "ext:pdf", scope: .currentFolder, matchContent: false, searchBackend: .local)
+        bar.triggerAddFilterMenuForTesting()
+        let localMenu = try #require(capturedMenu)
+
+        let createdTitle = GotooL10n.text("search.filterBar.createdDate", defaultValue: "Created Date")
+        let editCriteriaTitle = GotooL10n.text("search.filterBar.editCriteria", defaultValue: "Edit Criteria…")
+        let customSizeTitle = GotooL10n.text("search.filterBar.customSize", defaultValue: "Custom Size…")
+        let customDateTitle = GotooL10n.text("search.filterBar.customDateRange", defaultValue: "Custom Date / Range…")
+
+        let tagMenuItem = try #require(localMenu.items.first(where: { $0.title == "标签 (Tag)" }))
+        #expect(tagMenuItem.isEnabled == true)
+        let tagRepresentedNames = tagMenuItem.submenu?.items.compactMap { $0.representedObject as? String } ?? []
+        #expect(tagRepresentedNames.contains(customTagName))
+
+        let createdMenuItem = try #require(localMenu.items.first(where: { $0.title == createdTitle }))
+        let createdSubmenuTitles = createdMenuItem.submenu?.items.map(\.title) ?? []
+        #expect(createdSubmenuTitles.contains(customDateTitle))
+
+        let sizeMenuItem = try #require(localMenu.items.first(where: { $0.title == "文件大小 (Size)" }))
+        let sizeSubmenuTitles = sizeMenuItem.submenu?.items.map(\.title) ?? []
+        #expect(sizeSubmenuTitles.contains(customSizeTitle))
+
+        let hasEditCriteria = localMenu.items.contains(where: { $0.title == editCriteriaTitle })
+        #expect(hasEditCriteria == true)
+
+        // 2. Remote pane disables Tag and Match Content menu items.
+        bar.update(queryText: "ext:pdf", scope: .remote, matchContent: false, searchBackend: .remote)
+        bar.triggerAddFilterMenuForTesting()
+        let remoteMenu = try #require(capturedMenu)
+        let remoteTagItem = try #require(remoteMenu.items.first(where: { $0.title == "标签 (Tag)" }))
+        #expect(remoteTagItem.isEnabled == false)
+        let remoteContentItem = try #require(remoteMenu.items.first(where: { $0.title == "同时匹配文件内容 (Name & Content)" }))
+        #expect(remoteContentItem.isEnabled == false)
+
+        // 3. Compound ruleGroup displays a compound summary chip.
+        let compoundGroup = SearchRuleGroup(
+            match: .any,
+            nodes: [
+                .term(.ext("pdf", negated: false)),
+                .term(.ext("docx", negated: false)),
+            ]
+        )
+        bar.update(
+            queryText: SearchQuery(ruleGroup: compoundGroup).serializedQueryString(),
+            scope: .currentFolder,
+            matchContent: false,
+            searchBackend: .local,
+            ruleGroup: compoundGroup
+        )
+        let expectedSummary = SearchQuery(ruleGroup: compoundGroup).compoundSummaryLabel
+        #expect(expectedSummary != nil)
+        let hasCompoundChip = bar.currentChipLabelsForTesting.contains(where: { $0 == expectedSummary })
+        #expect(hasCompoundChip == true)
+    }
 }

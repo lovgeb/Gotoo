@@ -2047,6 +2047,7 @@ public struct SmartFolder: Codable, Identifiable, Hashable, Sendable {
     public var id: UUID
     public var name: String
     public var query: String
+    public var ruleGroup: SearchRuleGroup?
     public var scope: SearchScope
     public var scopePath: String?
     public var matchContent: Bool
@@ -2061,6 +2062,7 @@ public struct SmartFolder: Codable, Identifiable, Hashable, Sendable {
         id: UUID = UUID(),
         name: String,
         query: String,
+        ruleGroup: SearchRuleGroup? = nil,
         scope: SearchScope = .spotlight,
         scopePath: String? = nil,
         matchContent: Bool = false,
@@ -2074,6 +2076,7 @@ public struct SmartFolder: Codable, Identifiable, Hashable, Sendable {
         self.id = id
         self.name = name
         self.query = query
+        self.ruleGroup = ruleGroup
         self.scope = scope
         self.scopePath = scopePath
         self.matchContent = matchContent
@@ -2089,6 +2092,7 @@ public struct SmartFolder: Codable, Identifiable, Hashable, Sendable {
         case id
         case name
         case query
+        case ruleGroup
         case scope
         case scopePath
         case matchContent
@@ -2105,6 +2109,7 @@ public struct SmartFolder: Codable, Identifiable, Hashable, Sendable {
         id = try c.decodeIfPresent(UUID.self, forKey: .id) ?? UUID()
         name = try c.decodeIfPresent(String.self, forKey: .name) ?? "智能文件夹"
         query = try c.decodeIfPresent(String.self, forKey: .query) ?? ""
+        ruleGroup = try c.decodeIfPresent(SearchRuleGroup.self, forKey: .ruleGroup)
         scope = try c.decodeIfPresent(SearchScope.self, forKey: .scope) ?? .spotlight
         scopePath = try c.decodeIfPresent(String.self, forKey: .scopePath)
         matchContent = try c.decodeIfPresent(Bool.self, forKey: .matchContent) ?? false
@@ -2115,6 +2120,14 @@ public struct SmartFolder: Codable, Identifiable, Hashable, Sendable {
         let decodedIcon = try c.decodeIfPresent(String.self, forKey: .iconName)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
         iconName = decodedIcon.isEmpty ? Self.defaultIconName : decodedIcon
         updatedAt = try c.decodeIfPresent(Date.self, forKey: .updatedAt) ?? Date()
+    }
+
+    /// Returns the effective structured `SearchQuery`, preferring persisted `ruleGroup` and falling back to `query`.
+    public var effectiveSearchQuery: SearchQuery {
+        if let ruleGroup {
+            return SearchQuery(ruleGroup: ruleGroup, rawQuery: query.isEmpty ? nil : query)
+        }
+        return SearchQuery(rawQuery: query)
     }
 }
 
@@ -3403,6 +3416,7 @@ public struct PaneState: Identifiable, Sendable {
     public var isSearchFilterBarVisible: Bool = false
     public var activeSmartFolderID: UUID? = nil
     public var activeSmartFolderName: String? = nil
+    public var activeSearchRuleGroup: SearchRuleGroup? = nil
     public var activeRawSpotlightPredicate: String? = nil
     public var activeRawSpotlightScopes: [String]? = nil
     public var entries: [FileEntry] = []
@@ -3560,6 +3574,7 @@ public struct PaneState: Identifiable, Sendable {
         isSearchFilterBarVisible = false
         activeSmartFolderID = nil
         activeSmartFolderName = nil
+        activeSearchRuleGroup = nil
         activeRawSpotlightPredicate = nil
         activeRawSpotlightScopes = nil
         if !preserveScope {
