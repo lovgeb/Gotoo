@@ -2295,17 +2295,73 @@ public enum TabTintColor: String, CaseIterable, Codable, Hashable, Sendable {
     }
 }
 
-public struct FolderNote: Codable, Hashable, Sendable {
+public struct FolderNoteChecklistItem: Codable, Hashable, Identifiable, Sendable {
+    public var id: UUID
     public var text: String
-    public var color: TabTintColor?
+    public var isDone: Bool
 
-    public init(text: String, color: TabTintColor? = nil) {
+    public init(id: UUID = UUID(), text: String, isDone: Bool = false) {
+        self.id = id
         self.text = text
-        self.color = color
+        self.isDone = isDone
+    }
+
+    public var trimmedText: String {
+        text.trimmingCharacters(in: .whitespacesAndNewlines)
     }
 
     public var isEmpty: Bool {
-        text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        trimmedText.isEmpty
+    }
+}
+
+public struct FolderNote: Codable, Hashable, Sendable {
+    public var text: String
+    public var color: TabTintColor?
+    public var checklist: [FolderNoteChecklistItem]
+
+    private enum CodingKeys: String, CodingKey {
+        case text
+        case color
+        case checklist
+    }
+
+    public init(text: String, color: TabTintColor? = nil, checklist: [FolderNoteChecklistItem] = []) {
+        self.text = text
+        self.color = color
+        self.checklist = checklist
+    }
+
+    public init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        self.text = try container.decode(String.self, forKey: .text)
+        self.color = try container.decodeIfPresent(TabTintColor.self, forKey: .color)
+        self.checklist = try container.decodeIfPresent([FolderNoteChecklistItem].self, forKey: .checklist) ?? []
+    }
+
+    public var nonEmptyChecklist: [FolderNoteChecklistItem] {
+        checklist.filter { !$0.isEmpty }
+    }
+
+    public var totalCount: Int {
+        nonEmptyChecklist.count
+    }
+
+    public var completedCount: Int {
+        nonEmptyChecklist.reduce(0) { $0 + ($1.isDone ? 1 : 0) }
+    }
+
+    public var hasChecklist: Bool {
+        totalCount > 0
+    }
+
+    public var progressBadgeText: String? {
+        guard hasChecklist else { return nil }
+        return "\(completedCount)/\(totalCount)"
+    }
+
+    public var isEmpty: Bool {
+        text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && !hasChecklist
     }
 
     public var firstLine: String {
@@ -2315,7 +2371,23 @@ public struct FolderNote: Codable, Hashable, Sendable {
                 return trimmed
             }
         }
+        let items = nonEmptyChecklist
+        if let firstUnchecked = items.first(where: { !$0.isDone }) {
+            return firstUnchecked.trimmedText
+        }
+        if let firstAny = items.first {
+            return firstAny.trimmedText
+        }
         return ""
+    }
+
+    public var finderCommentFallbackText: String {
+        if !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            return text
+        }
+        return nonEmptyChecklist
+            .map { ($0.isDone ? "[x] " : "[ ] ") + $0.trimmedText }
+            .joined(separator: "\n")
     }
 }
 

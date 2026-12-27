@@ -285,4 +285,186 @@ struct TabRenameTintAndFolderNoteTests {
         #expect(localItem != nil)
         #expect(localItem?.isEnabled == true)
     }
+
+    @Test("FolderNote checklist xattr round-trips, supports checklist-only Finder fallback, and decodes legacy color-only xattr")
+    func folderNoteChecklistXattrRoundTripAndLegacyDecoding() throws {
+        let fm = FileManager.default
+        let baseDir = fm.temporaryDirectory.appendingPathComponent("gotoo-note-checklist-\(UUID().uuidString)", isDirectory: true)
+        let folder = baseDir.appendingPathComponent("sprint-plan", isDirectory: true)
+        let legacyFolder = baseDir.appendingPathComponent("legacy-note", isDirectory: true)
+        try fm.createDirectory(at: folder, withIntermediateDirectories: true)
+        try fm.createDirectory(at: legacyFolder, withIntermediateDirectories: true)
+        defer { try? fm.removeItem(at: baseDir) }
+
+        // 1. Legacy FolderNote JSON without checklist key decodes cleanly
+        let legacyModelJSON = #"{"text":"Legacy body","color":"orange"}"#
+        let decodedModel = try JSONDecoder().decode(FolderNote.self, from: Data(legacyModelJSON.utf8))
+        #expect(decodedModel.text == "Legacy body")
+        #expect(decodedModel.color == .orange)
+        #expect(decodedModel.checklist.isEmpty)
+        #expect(decodedModel.progressBadgeText == nil)
+
+        // 2. Legacy color-only com.gotoo.folderNote.v1 xattr + Finder comment decodes cleanly
+        _ = FileService.writeFinderComment("Legacy Finder comment", for: legacyFolder)
+        let legacyXattrData = Data(#"{"color":"purple"}"#.utf8)
+        if case .failure(let err) = POSIXExtendedAttributes.write(legacyXattrData, named: FileService.folderNoteAttr, atPath: legacyFolder.path) {
+            Issue.record("Failed to seed legacy folderNote xattr: \(err.description)")
+        }
+        let decodedLegacy = try #require(FileService.readFolderNote(for: legacyFolder))
+        #expect(decodedLegacy.text == "Legacy Finder comment")
+        #expect(decodedLegacy.color == .purple)
+        #expect(decodedLegacy.checklist.isEmpty)
+
+        // 3. Checklist-only note is not empty, falls back firstLine to first unchecked item, and writes Finder comment fallback
+        let item1 = FolderNoteChecklistItem(text: "Sign DMG", isDone: true)
+        let item2 = FolderNoteChecklistItem(text: "Upload release notes", isDone: false)
+        let checklistOnly = FolderNote(text: "", color: .blue, checklist: [item1, item2])
+        #expect(!checklistOnly.isEmpty)
+        #expect(checklistOnly.completedCount == 1)
+        #expect(checklistOnly.totalCount == 2)
+        #expect(checklistOnly.progressBadgeText == "1/2")
+        #expect(checklistOnly.firstLine == "Upload release notes")
+
+        switch FileService.writeFolderNote(checklistOnly, for: folder) {
+        case .success:
+            break
+        case .failure(let err):
+            Issue.record("Unexpected checklist-only writeFolderNote failure: \(err.message)")
+        }
+        let finderFallback = FileService.readFinderComment(for: folder)
+        #expect(finderFallback.contains("[x] Sign DMG"))
+        #expect(finderFallback.contains("[ ] Upload release notes"))
+        let readChecklistOnly = FileService.readFolderNote(for: folder)
+        #expect(readChecklistOnly == checklistOnly)
+
+        // 4. Combined text + checklist round-trip
+        let combined = FolderNote(text: "Release v2.1\nChecksums verified", color: .green, checklist: [item1, item2])
+        #expect(combined.firstLine == "Release v2.1")
+        _ = FileService.writeFolderNote(combined, for: folder)
+        #expect(FileService.readFolderNote(for: folder) == combined)
+        #expect(FileService.readFinderComment(for: folder) == "Release v2.1\nChecksums verified")
+
+        // 5. Clearing removes both xattrs
+        _ = FileService.writeFolderNote(nil, for: folder)
+        #expect(FileService.readFolderNote(for: folder) == nil)
+        #expect(FileService.readFinderComment(for: folder).isEmpty)
+    }
+
+    @Test("FolderNoteChipButton displays done/total progress pill and FolderNotePopoverController edits checklists")
+    func folderNoteChipProgressPillAndPopoverChecklistEditing() throws {
+        let items = [
+            FolderNoteChecklistItem(text: "Draft changelog", isDone: true),
+            FolderNoteChecklistItem(text: "Run notarization", isDone: false),
+            FolderNoteChecklistItem(text: "Publish tag", isDone: false),
+        ]
+        let note = FolderNote(text: "VeryLongFolderNoteTitleThatShouldTruncateBeforeClippingPill", color: .green, checklist: items)
+
+        let chip = FolderNoteChipButton(frame: NSRect(x: 0, y: 0, width: 120, height: 22))
+        chip.configure(note: note)
+        #expect(chip.displayProgressText == "1/3")
+        #expect(chip.idealWidth(maxWidth: 260) > 100)
+        #expect(chip.accessibilityLabel()?.contains("1") == true)
+        #expect(chip.accessibilityLabel()?.contains("3") == true)
+        #expect(chip.toolTip?.contains("1/3") == true)
+
+        // Narrow width keeps progress pill inside bounds without clipping
+        let narrowFrame = NSRect(x: 0, y: 0, width: 96, height: 22)
+        let pillFrame = chip.progressPillFrame(in: narrowFrame)
+        #expect(pillFrame.width > 16)
+        #expect(pillFrame.minX >= narrowFrame.minX + 18)
+        #expect(pillFrame.maxX <= narrowFrame.maxX)
+
+        // Popover opens in Checklist mode for checklist-only notes and persists edits
+        let checklistOnly = FolderNote(text: "", color: nil, checklist: [items[1]])
+        let popover = FolderNotePopoverController(folderURL: URL(fileURLWithPath: "/tmp"), note: checklistOnly)
+        _ = popover.view
+        #expect(popover.activeModeIndexForTesting == 1)
+        #expect(popover.checklistItemsForTesting.count == 1)
+
+        var savedNote: FolderNote?
+        popover.onSave = { savedNote = $0 }
+        popover.addChecklistItemForTesting("Verify checksums")
+        popover.toggleChecklistItemForTesting(at: 0)
+        #expect(popover.checklistItemsForTesting.count == 2)
+        #expect(popover.checklistItemsForTesting[0].isDone == true)
+
+        popover.removeChecklistItemForTesting(at: 1)
+        popover.commitSaveForTesting()
+        let result = try #require(savedNote)
+        #expect(result.totalCount == 1)
+        #expect(result.completedCount == 1)
+        #expect(result.firstLine == "Run notarization")
+    }
+
+    @Test("FolderNoteBadgeCache invalidates on writeFolderNote and List, Icon, and Column cells render folder note indicators")
+    func folderNoteBadgeCacheAndViewIndicators() async throws {
+        let fm = FileManager.default
+        let baseDir = fm.temporaryDirectory.appendingPathComponent("gotoo-note-badge-\(UUID().uuidString)", isDirectory: true)
+        let notedFolder = baseDir.appendingPathComponent("Annotated", isDirectory: true)
+        let plainFolder = baseDir.appendingPathComponent("Plain", isDirectory: true)
+        let symlinkFolder = baseDir.appendingPathComponent("LinkToAnnotated", isDirectory: true)
+        try fm.createDirectory(at: notedFolder, withIntermediateDirectories: true)
+        try fm.createDirectory(at: plainFolder, withIntermediateDirectories: true)
+        try fm.createSymbolicLink(at: symlinkFolder, withDestinationURL: notedFolder)
+        defer {
+            FolderNoteBadgeCache.shared.invalidate(urls: [notedFolder, plainFolder, symlinkFolder])
+            try? fm.removeItem(at: baseDir)
+        }
+
+        FolderNoteBadgeCache.shared.invalidate(urls: [notedFolder, plainFolder, symlinkFolder])
+
+        let notedEntry = FileEntry(url: notedFolder, isDirectory: true)
+        let plainEntry = FileEntry(url: plainFolder, isDirectory: true)
+        let symlinkEntry = FileEntry(url: symlinkFolder, isDirectory: true, isSymlink: true)
+        let packageEntry = FileEntry(url: notedFolder, isDirectory: true, isPackage: true)
+        let remoteEntry = FileEntry(url: URL(string: "sftp://example.com/folder")!, isDirectory: true, isRemote: true)
+
+        #expect(FolderNoteBadgeCache.isEligible(entry: notedEntry))
+        #expect(!FolderNoteBadgeCache.isEligible(entry: symlinkEntry))
+        #expect(!FolderNoteBadgeCache.isEligible(entry: packageEntry))
+        #expect(!FolderNoteBadgeCache.isEligible(entry: remoteEntry))
+
+        let before = await FolderNoteBadgeCache.shared.badgeState(for: notedEntry)
+        #expect(!before.hasNote)
+
+        // Writing a note synchronously updates/invalidates cache
+        let note = FolderNote(text: "", color: .purple, checklist: [FolderNoteChecklistItem(text: "Review PR")])
+        _ = FileService.writeFolderNote(note, for: notedFolder)
+        let cachedAfterWrite = FolderNoteBadgeCache.shared.cachedBadgeState(for: notedFolder)
+        #expect(cachedAfterWrite == FolderNoteBadgeState(hasNote: true, color: .purple))
+
+        // List cell renders badge for annotated folder and hides for plain / ineligible folder
+        let listCell = FileNameCellView(frame: NSRect(x: 0, y: 0, width: 280, height: 26))
+        listCell.configure(entry: notedEntry, selected: false, showExtension: true)
+        listCell.layoutSubtreeIfNeeded()
+        #expect(listCell.isShowingFolderNoteBadgeForTesting)
+
+        listCell.configure(entry: plainEntry, selected: false, showExtension: true)
+        #expect(!listCell.isShowingFolderNoteBadgeForTesting)
+
+        listCell.configure(entry: symlinkEntry, selected: false, showExtension: true)
+        #expect(!listCell.isShowingFolderNoteBadgeForTesting)
+
+        // Icon item renders badge for annotated folder and hides for plain folder
+        let iconItem = FileIconGridItem()
+        _ = iconItem.view
+        iconItem.view.frame = NSRect(x: 0, y: 0, width: 100, height: 100)
+        iconItem.configure(entry: notedEntry, selected: false, showExtension: true)
+        #expect(iconItem.isShowingFolderNoteBadgeForTesting)
+        iconItem.configure(entry: plainEntry, selected: false, showExtension: true)
+        #expect(!iconItem.isShowingFolderNoteBadgeForTesting)
+
+        // Column cell renders badge for annotated folder and hides for plain folder
+        let colCell = MillerCellView(frame: NSRect(x: 0, y: 0, width: 220, height: 24))
+        colCell.configure(entry: notedEntry, selected: false, isActiveColumn: true)
+        colCell.layoutSubtreeIfNeeded()
+        #expect(colCell.isShowingFolderNoteBadgeForTesting)
+        colCell.configure(entry: plainEntry, selected: false, isActiveColumn: true)
+        #expect(!colCell.isShowingFolderNoteBadgeForTesting)
+
+        // Clearing note updates cache to .none
+        _ = FileService.writeFolderNote(nil, for: notedFolder)
+        let afterClear = await FolderNoteBadgeCache.shared.badgeState(for: notedEntry)
+        #expect(!afterClear.hasNote)
+    }
 }

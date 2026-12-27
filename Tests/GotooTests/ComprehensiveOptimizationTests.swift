@@ -5219,4 +5219,103 @@ struct ComprehensiveOptimizationTests {
         )
         #expect(footer.isCopyEnabledForTesting == false && footer.isMoveEnabledForTesting == false)
     }
+
+    @MainActor
+    @Test("FolderNoteChipButton with checklist progress pill maintains 2x Retina optical midline alignment")
+    func folderNoteChipProgressPillRetina2xAlignment() throws {
+        func verticalInkSpan2x(
+            in rep: NSBitmapImageRep,
+            xMinPt: CGFloat,
+            xMaxPt: CGFloat,
+            bgPt: NSPoint
+        ) throws -> (minY: Int, maxY: Int, midY: Double) {
+            let data = try #require(rep.bitmapData)
+            let pw = rep.pixelsWide
+            let ph = rep.pixelsHigh
+            let bpr = rep.bytesPerRow
+            let spp = rep.samplesPerPixel
+            let bgX = max(0, min(pw - 1, Int(round(bgPt.x * 2.0))))
+            let bgY = max(0, min(ph - 1, Int(round(bgPt.y * 2.0))))
+            let bgOff = bgY * bpr + bgX * spp
+            let bgR = Int(data[bgOff])
+            let bgG = Int(data[bgOff + 1])
+            let bgB = Int(data[bgOff + 2])
+            let xStart = max(0, min(pw - 1, Int(floor(xMinPt * 2.0))))
+            let xEnd = max(xStart, min(pw - 1, Int(ceil(xMaxPt * 2.0))))
+            var lo = Int.max
+            var hi = Int.min
+            for x in xStart...xEnd {
+                for y in 4...(ph - 5) {
+                    let off = y * bpr + x * spp
+                    let diff = abs(Int(data[off]) - bgR) + abs(Int(data[off + 1]) - bgG) + abs(Int(data[off + 2]) - bgB)
+                    if diff > 45 && data[off + 3] > 60 {
+                        lo = min(lo, y)
+                        hi = max(hi, y)
+                    }
+                }
+            }
+            #expect(lo <= hi)
+            return (lo, hi, Double(lo + hi) / 2.0)
+        }
+
+        let cases: [FolderNote] = [
+            FolderNote(
+                text: "Release Checklist",
+                color: nil,
+                checklist: [
+                    FolderNoteChecklistItem(text: "Build", isDone: true),
+                    FolderNoteChecklistItem(text: "Sign", isDone: false),
+                    FolderNoteChecklistItem(text: "Ship", isDone: false),
+                ]
+            ),
+            FolderNote(
+                text: "Sprint QA",
+                color: .blue,
+                checklist: [
+                    FolderNoteChecklistItem(text: "Smoke", isDone: true),
+                    FolderNoteChecklistItem(text: "Verify", isDone: true),
+                ]
+            ),
+        ]
+
+        for note in cases {
+            let chip = FolderNoteChipButton(frame: NSRect(x: 0, y: 0, width: 176, height: 22))
+            chip.configure(note: note)
+
+            let rep = try #require(
+                NSBitmapImageRep(
+                    bitmapDataPlanes: nil,
+                    pixelsWide: Int(chip.bounds.width * 2),
+                    pixelsHigh: Int(chip.bounds.height * 2),
+                    bitsPerSample: 8,
+                    samplesPerPixel: 4,
+                    hasAlpha: true,
+                    isPlanar: false,
+                    colorSpaceName: .deviceRGB,
+                    bytesPerRow: 0,
+                    bitsPerPixel: 0
+                )
+            )
+            rep.size = chip.bounds.size
+
+            NSGraphicsContext.saveGraphicsState()
+            NSGraphicsContext.current = NSGraphicsContext(bitmapImageRep: rep)
+            AppState.shared.resolvedTheme.surfaceRaised.setFill()
+            chip.bounds.fill()
+            chip.draw(chip.bounds)
+            NSGraphicsContext.restoreGraphicsState()
+
+            let pillFrame = chip.lastProgressPillFrameForTesting
+            #expect(pillFrame.width > 16)
+            #expect(pillFrame.maxX <= chip.bounds.maxX)
+
+            let bgPt = NSPoint(x: max(20, pillFrame.minX - 2.5), y: chip.bounds.midY)
+            let leadingSpan = try verticalInkSpan2x(in: rep, xMinPt: 6, xMaxPt: 18, bgPt: bgPt)
+            let titleSpan = try verticalInkSpan2x(in: rep, xMinPt: 22, xMaxPt: pillFrame.minX - 4, bgPt: bgPt)
+            let pillSpan = try verticalInkSpan2x(in: rep, xMinPt: pillFrame.minX + 1, xMaxPt: pillFrame.maxX - 1, bgPt: bgPt)
+
+            #expect(abs(leadingSpan.midY - titleSpan.midY) <= 1.0)
+            #expect(abs(titleSpan.midY - pillSpan.midY) <= 1.0)
+        }
+    }
 }
