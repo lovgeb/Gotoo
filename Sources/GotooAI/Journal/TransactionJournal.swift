@@ -387,23 +387,21 @@ public final class TransactionJournal: @unchecked Sendable {
                 let attrName = "com.apple.metadata:kMDItemFinderComment"
                 let prevComment = op.prevMetadataJSON ?? ""
                 if prevComment.isEmpty {
-                    let rc = removexattr(targetPath, attrName, XATTR_NOFOLLOW)
-                    if rc == 0 || errno == ENOATTR {
+                    switch POSIXExtendedAttributes.remove(named: attrName, atPath: targetPath, ignoreMissing: true) {
+                    case .success:
                         markOpRolledBack(op.id)
                         undoneCount += 1
-                    } else {
-                        let mapped = UserFacingErrorCore.mapPOSIXCode(errno)
+                    case .failure(let error):
+                        let mapped = UserFacingErrorCore.mapPOSIXCode(error.code)
                         failures.append("清除备注失败 \(url.lastPathComponent)：\(mapped.message)")
                     }
                 } else if let plist = try? PropertyListSerialization.data(fromPropertyList: prevComment, format: .binary, options: 0) {
-                    let rc = plist.withUnsafeBytes { ptr in
-                        setxattr(targetPath, attrName, ptr.baseAddress, plist.count, 0, XATTR_NOFOLLOW)
-                    }
-                    if rc == 0 {
+                    switch POSIXExtendedAttributes.write(plist, named: attrName, atPath: targetPath) {
+                    case .success:
                         markOpRolledBack(op.id)
                         undoneCount += 1
-                    } else {
-                        failures.append("恢复备注失败 \(url.lastPathComponent)：errno \(errno)")
+                    case .failure(let error):
+                        failures.append("恢复备注失败 \(url.lastPathComponent)：errno \(error.code)")
                     }
                 }
             }

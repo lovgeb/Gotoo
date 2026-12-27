@@ -609,15 +609,9 @@ public enum ContentExtractor {
     }
 
     public static func readFinderComment(for url: URL) -> String {
-        let len = getxattr(url.path, finderCommentAttr, nil, 0, 0, 0)
-        guard len > 0 else { return "" }
-        var buf = Data(count: len)
-        let readLen = buf.withUnsafeMutableBytes { ptr -> Int in
-            guard let base = ptr.baseAddress else { return -1 }
-            return getxattr(url.path, finderCommentAttr, base, len, 0, 0)
-        }
-        guard readLen > 0,
-            let plist = try? PropertyListSerialization.propertyList(from: buf.prefix(readLen), options: [], format: nil),
+        guard let data = POSIXExtendedAttributes.read(named: finderCommentAttr, atPath: url.path, options: 0),
+            !data.isEmpty,
+            let plist = try? PropertyListSerialization.propertyList(from: data, options: [], format: nil),
             let str = plist as? String
         else {
             return ""

@@ -1,6 +1,7 @@
 import AppKit
 import Darwin
 import Foundation
+import GotooAI
 import Security
 
 /// Category of an associated application leftover located under user or system `Library`.
@@ -1675,7 +1676,7 @@ public final class AppUninstallService: Sendable {
         if lstat(url.path, &statBuf) == 0, (statBuf.st_flags & sfRestrictedFlag) != 0 {
             return true
         }
-        if getxattr(url.path, "com.apple.rootless", nil, 0, 0, XATTR_NOFOLLOW) >= 0 {
+        if POSIXExtendedAttributes.size(named: "com.apple.rootless", atPath: url.path) >= 0 {
             return true
         }
         return false

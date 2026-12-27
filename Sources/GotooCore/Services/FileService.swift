@@ -2565,15 +2565,9 @@ public enum FileService {
     private static let finderCommentAttr = "com.apple.metadata:kMDItemFinderComment"
 
     public static func readFinderComment(for url: URL) -> String {
-        let len = getxattr(url.path, finderCommentAttr, nil, 0, 0, XATTR_NOFOLLOW)
-        guard len > 0 else { return "" }
-        var buf = Data(count: len)
-        let readLen = buf.withUnsafeMutableBytes { ptr -> Int in
-            guard let base = ptr.baseAddress else { return -1 }
-            return getxattr(url.path, finderCommentAttr, base, len, 0, XATTR_NOFOLLOW)
-        }
-        guard readLen > 0,
-            let plist = try? PropertyListSerialization.propertyList(from: buf.prefix(readLen), options: [], format: nil),
+        guard let data = POSIXExtendedAttributes.read(named: finderCommentAttr, atPath: url.path),
+            !data.isEmpty,
+            let plist = try? PropertyListSerialization.propertyList(from: data, options: [], format: nil),
             let str = plist as? String
         else {
             return ""
@@ -2584,21 +2578,17 @@ public enum FileService {
     public static func writeFinderComment(_ comment: String, for url: URL) -> OpResult {
         let trimmed = comment.trimmingCharacters(in: .newlines)
         if trimmed.isEmpty {
-            _ = removexattr(url.path, finderCommentAttr, XATTR_NOFOLLOW)
+            _ = POSIXExtendedAttributes.remove(named: finderCommentAttr, atPath: url.path)
             return .success(())
         }
         do {
             let data = try PropertyListSerialization.data(fromPropertyList: trimmed, format: .binary, options: 0)
-            let rc = data.withUnsafeBytes { ptr -> Int32 in
-                guard let base = ptr.baseAddress else { return -1 }
-                return setxattr(url.path, finderCommentAttr, base, data.count, 0, XATTR_NOFOLLOW)
-            }
-            if rc != 0 {
+            if case .failure(let error) = POSIXExtendedAttributes.write(data, named: finderCommentAttr, atPath: url.path) {
                 return .failure(
                     FileOpError(
                         message: String(
                             format: GotooL10n.text("fileOp.error.saveFinderCommentFailed", defaultValue: "Failed to save Finder comment (errno %d)"),
-                            errno
+                            error.code
                         )
                     )
                 )
@@ -2634,7 +2624,7 @@ public enum FileService {
         }
         guard let note, !note.isEmpty else {
             let res = writeFinderComment("", for: url)
-            _ = removexattr(url.path, folderNoteAttr, XATTR_NOFOLLOW)
+            _ = POSIXExtendedAttributes.remove(named: folderNoteAttr, atPath: url.path)
             return res
         }
         switch writeFinderComment(note.text, for: url) {
@@ -2645,11 +2635,7 @@ public enum FileService {
                 do {
                     let payload = FolderNoteMetadata(color: color)
                     let data = try JSONEncoder().encode(payload)
-                    let rc = data.withUnsafeBytes { ptr -> Int32 in
-                        guard let base = ptr.baseAddress else { return -1 }
-                        return setxattr(url.path, folderNoteAttr, base, data.count, 0, XATTR_NOFOLLOW)
-                    }
-                    if rc != 0 {
+                    if case .failure(let error) = POSIXExtendedAttributes.write(data, named: folderNoteAttr, atPath: url.path) {
                         return .failure(
                             FileOpError(
                                 message: String(
@@ -2657,7 +2643,7 @@ public enum FileService {
                                         "fileOp.error.saveFolderNoteFailed",
                                         defaultValue: "Failed to save folder note metadata (errno %d)"
                                     ),
-                                    errno
+                                    error.code
                                 )
                             )
                         )
@@ -2666,22 +2652,16 @@ public enum FileService {
                     return .failure(FileOpError.from(error))
                 }
             } else {
-                _ = removexattr(url.path, folderNoteAttr, XATTR_NOFOLLOW)
+                _ = POSIXExtendedAttributes.remove(named: folderNoteAttr, atPath: url.path)
             }
             return .success(())
         }
     }
 
     private static func readFolderNoteColorMetadata(for url: URL) -> TabTintColor? {
-        let len = getxattr(url.path, folderNoteAttr, nil, 0, 0, XATTR_NOFOLLOW)
-        guard len > 0 else { return nil }
-        var buf = Data(count: len)
-        let readLen = buf.withUnsafeMutableBytes { ptr -> Int in
-            guard let base = ptr.baseAddress else { return -1 }
-            return getxattr(url.path, folderNoteAttr, base, len, 0, XATTR_NOFOLLOW)
-        }
-        guard readLen > 0,
-            let metadata = try? JSONDecoder().decode(FolderNoteMetadata.self, from: buf.prefix(readLen))
+        guard let data = POSIXExtendedAttributes.read(named: folderNoteAttr, atPath: url.path),
+            !data.isEmpty,
+            let metadata = try? JSONDecoder().decode(FolderNoteMetadata.self, from: data)
         else {
             return nil
         }
@@ -3292,19 +3272,12 @@ public enum FileService {
 
     public static func readFinderTagMetadata(for url: URL) -> (names: [String], colorIndices: [String: Int]) {
         guard url.isFileURL else { return ([], [:]) }
-        let len = getxattr(url.path, finderUserTagsAttr, nil, 0, 0, XATTR_NOFOLLOW)
-        if len > 0 {
-            var buf = Data(count: len)
-            let readLen = buf.withUnsafeMutableBytes { ptr -> Int in
-                guard let base = ptr.baseAddress else { return -1 }
-                return getxattr(url.path, finderUserTagsAttr, base, len, 0, XATTR_NOFOLLOW)
-            }
-            if readLen > 0,
-                let plist = try? PropertyListSerialization.propertyList(from: buf.prefix(readLen), options: [], format: nil),
-                let rawEntries = plist as? [String]
-            {
-                return parseFinderTagXattrEntries(rawEntries)
-            }
+        if let data = POSIXExtendedAttributes.read(named: finderUserTagsAttr, atPath: url.path),
+            !data.isEmpty,
+            let plist = try? PropertyListSerialization.propertyList(from: data, options: [], format: nil),
+            let rawEntries = plist as? [String]
+        {
+            return parseFinderTagXattrEntries(rawEntries)
         }
         let fallbackNames = (try? url.resourceValues(forKeys: [.tagNamesKey]).tagNames) ?? []
         return (fallbackNames, [:])
@@ -3313,18 +3286,14 @@ public enum FileService {
     public static func writeFinderTagMetadata(names: [String], colorIndices: [String: Int], for url: URL) throws {
         guard url.isFileURL else { return }
         if names.isEmpty {
-            _ = removexattr(url.path, finderUserTagsAttr, XATTR_NOFOLLOW)
+            _ = POSIXExtendedAttributes.remove(named: finderUserTagsAttr, atPath: url.path)
             try (url as NSURL).setResourceValue([], forKey: .tagNamesKey)
             return
         }
         let encoded = encodeFinderTagXattrEntries(names: names, colorIndices: colorIndices)
         let data = try PropertyListSerialization.data(fromPropertyList: encoded, format: .binary, options: 0)
-        let rc = data.withUnsafeBytes { ptr -> Int32 in
-            guard let base = ptr.baseAddress else { return -1 }
-            return setxattr(url.path, finderUserTagsAttr, base, data.count, 0, XATTR_NOFOLLOW)
-        }
-        if rc != 0 {
-            throw NSError(domain: NSPOSIXErrorDomain, code: Int(errno))
+        if case .failure(let error) = POSIXExtendedAttributes.write(data, named: finderUserTagsAttr, atPath: url.path) {
+            throw NSError(domain: NSPOSIXErrorDomain, code: Int(error.code))
         }
     }
 

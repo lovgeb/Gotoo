@@ -1,5 +1,6 @@
 import Darwin
 import Foundation
+import GotooAI
 
 /// Persisted custom symbol and/or color override stored in a folder's `com.gotoo.folder.appearance` xattr.
 public struct FolderAppearanceOverride: Codable, Hashable, Sendable {
@@ -356,15 +357,10 @@ public actor FolderAppearanceService {
     public nonisolated static func readOverride(for url: URL) -> FolderAppearanceOverride? {
         guard url.isFileURL else { return nil }
         let path = url.standardizedFileURL.path
-        let len = getxattr(path, xattrName, nil, 0, 0, XATTR_NOFOLLOW)
-        guard len > 0 else { return nil }
-        var buf = Data(count: len)
-        let readLen = buf.withUnsafeMutableBytes { ptr -> Int in
-            guard let base = ptr.baseAddress else { return -1 }
-            return getxattr(path, xattrName, base, len, 0, XATTR_NOFOLLOW)
-        }
-        guard readLen > 0 else { return nil }
-        guard let decoded = try? JSONDecoder().decode(FolderAppearanceOverride.self, from: buf.prefix(readLen)) else {
+        guard let data = POSIXExtendedAttributes.read(named: xattrName, atPath: path),
+            !data.isEmpty,
+            let decoded = try? JSONDecoder().decode(FolderAppearanceOverride.self, from: data)
+        else {
             return nil
         }
         return decoded.isEmpty ? nil : decoded
@@ -383,13 +379,7 @@ public actor FolderAppearanceService {
         let path = url.standardizedFileURL.path
         if let override, !override.isEmpty {
             let data = try JSONEncoder().encode(override)
-            let rc = data.withUnsafeBytes { ptr -> Int32 in
-                guard let base = ptr.baseAddress else { return -1 }
-                return setxattr(path, xattrName, base, data.count, 0, XATTR_NOFOLLOW)
-            }
-            if rc != 0 {
-                let code = errno
-                let reason = String(cString: strerror(code))
+            if case .failure(let error) = POSIXExtendedAttributes.write(data, named: xattrName, atPath: path) {
                 throw FileOpError(
                     message: String(
                         format: GotooL10n.text(
@@ -397,26 +387,21 @@ public actor FolderAppearanceService {
                             defaultValue: "Could not save folder appearance for \"%@\": %@"
                         ),
                         url.lastPathComponent,
-                        reason
+                        error.description
                     )
                 )
             }
-        } else {
-            let rc = removexattr(path, xattrName, XATTR_NOFOLLOW)
-            if rc != 0 && errno != ENOATTR {
-                let code = errno
-                let reason = String(cString: strerror(code))
-                throw FileOpError(
-                    message: String(
-                        format: GotooL10n.text(
-                            "folderAppearance.error.clearFailed",
-                            defaultValue: "Could not reset folder appearance for \"%@\": %@"
-                        ),
-                        url.lastPathComponent,
-                        reason
-                    )
+        } else if case .failure(let error) = POSIXExtendedAttributes.remove(named: xattrName, atPath: path, ignoreMissing: true) {
+            throw FileOpError(
+                message: String(
+                    format: GotooL10n.text(
+                        "folderAppearance.error.clearFailed",
+                        defaultValue: "Could not reset folder appearance for \"%@\": %@"
+                    ),
+                    url.lastPathComponent,
+                    error.description
                 )
-            }
+            )
         }
     }
 

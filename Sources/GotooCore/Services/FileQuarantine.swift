@@ -1,6 +1,7 @@
 import CoreServices
 import Darwin
 import Foundation
+import GotooAI
 
 /// 远程与云端下载文件的 macOS Gatekeeper 隔离属性（`com.apple.quarantine`）共享助手。
 ///
@@ -49,20 +50,15 @@ public enum FileQuarantine {
 
     /// 检查文件是否已带有非空的 `com.apple.quarantine` 扩展属性（不跟随符号链接）。
     public static func hasQuarantineAttribute(at url: URL) -> Bool {
-        getxattr(url.path, attributeName, nil, 0, 0, XATTR_NOFOLLOW) > 0
+        POSIXExtendedAttributes.size(named: attributeName, atPath: url.path) > 0
     }
 
     /// 读取 `com.apple.quarantine` 扩展属性文本值（不跟随符号链接）。
     public static func readQuarantineAttribute(at url: URL) -> String? {
-        let len = getxattr(url.path, attributeName, nil, 0, 0, XATTR_NOFOLLOW)
-        guard len > 0 else { return nil }
-        var buffer = Data(count: len)
-        let readLen = buffer.withUnsafeMutableBytes { ptr -> Int in
-            guard let base = ptr.baseAddress else { return -1 }
-            return getxattr(url.path, attributeName, base, len, 0, XATTR_NOFOLLOW)
+        guard let data = POSIXExtendedAttributes.read(named: attributeName, atPath: url.path), !data.isEmpty else {
+            return nil
         }
-        guard readLen > 0 else { return nil }
-        return String(data: buffer.prefix(readLen), encoding: .utf8)
+        return String(data: data, encoding: .utf8)
     }
 
     /// 对单个常规文件或目录树（递归遍历所有常规文件）应用 `com.apple.quarantine`。
@@ -208,13 +204,8 @@ public enum FileQuarantine {
 
     private static func writeRawQuarantineAttribute(_ value: String, to url: URL) -> OpResult {
         let data = Data(value.utf8)
-        let rc = data.withUnsafeBytes { ptr -> Int32 in
-            guard let base = ptr.baseAddress else { return -1 }
-            return setxattr(url.path, attributeName, base, data.count, 0, XATTR_NOFOLLOW)
-        }
-        guard rc == 0 else {
-            let errCode = errno
-            return .failure(FileOpError(message: "写入安全隔离属性失败 (errno \(errCode)：\(String(cString: strerror(errCode))))"))
+        if case .failure(let error) = POSIXExtendedAttributes.write(data, named: attributeName, atPath: url.path) {
+            return .failure(FileOpError(message: "写入安全隔离属性失败 (errno \(error.code)：\(error.description))"))
         }
         return .success(())
     }
@@ -334,11 +325,7 @@ public enum FileQuarantine {
                     parts[2] = agentName
                     let patched = parts.joined(separator: ";")
                     let patchedData = Data(patched.utf8)
-                    let rc = patchedData.withUnsafeBytes { ptr -> Int32 in
-                        guard let base = ptr.baseAddress else { return -1 }
-                        return setxattr(url.path, attributeName, base, patchedData.count, 0, XATTR_NOFOLLOW)
-                    }
-                    if rc == 0 {
+                    if case .success = POSIXExtendedAttributes.write(patchedData, named: attributeName, atPath: url.path) {
                         return .success(())
                     }
                 }
@@ -354,12 +341,8 @@ public enum FileQuarantine {
         let timestampHex = String(format: "%08llx", Int64(Date().timeIntervalSince1970))
         let value = "\(quarantineFlags);\(timestampHex);\(agentName);"
         let data = Data(value.utf8)
-        let rc = data.withUnsafeBytes { ptr -> Int32 in
-            guard let base = ptr.baseAddress else { return -1 }
-            return setxattr(url.path, attributeName, base, data.count, 0, XATTR_NOFOLLOW)
-        }
-        guard rc == 0 else {
-            return .failure(FileOpError(message: "写入安全隔离属性失败 (errno \(errno)：\(String(cString: strerror(errno))))"))
+        if case .failure(let error) = POSIXExtendedAttributes.write(data, named: attributeName, atPath: url.path) {
+            return .failure(FileOpError(message: "写入安全隔离属性失败 (errno \(error.code)：\(error.description))"))
         }
         return .success(())
     }
