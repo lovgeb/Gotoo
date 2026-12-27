@@ -5,6 +5,34 @@ import Testing
 
 @testable import GotooCore
 
+private final class LockedBox<Value>: @unchecked Sendable {
+    private let lock = NSLock()
+    private var storage: Value
+
+    init(_ value: Value) {
+        self.storage = value
+    }
+
+    func get() -> Value {
+        lock.lock()
+        defer { lock.unlock() }
+        return storage
+    }
+
+    func set(_ newValue: Value) {
+        lock.lock()
+        storage = newValue
+        lock.unlock()
+    }
+
+    @discardableResult
+    func modify<Result>(_ body: (inout Value) -> Result) -> Result {
+        lock.lock()
+        defer { lock.unlock() }
+        return body(&storage)
+    }
+}
+
 @Suite("SmartCleanService & SmartCleanWindowController")
 struct SmartCleanTests {
 
@@ -178,16 +206,17 @@ struct SmartCleanTests {
             trashExecutor: { urls in
                 let fm = FileManager.default
                 var pairs: [(original: URL, trashed: URL)] = []
+                var failures: [FileService.PartialTrashFailure] = []
                 for url in urls {
                     let dst = fakeTrash.appendingPathComponent("\(UUID().uuidString)-\(url.lastPathComponent)")
                     do {
                         try fm.moveItem(at: url, to: dst)
                         pairs.append((original: url, trashed: dst))
                     } catch {
-                        return .failure(FileOpError(message: error.localizedDescription))
+                        failures.append(FileService.PartialTrashFailure(url: url, message: error.localizedDescription))
                     }
                 }
-                return .success(pairs)
+                return FileService.PartialTrashResult(trashed: pairs, failures: failures)
             }
         )
 
@@ -290,5 +319,407 @@ struct SmartCleanTests {
         bar.onOpenSmartClean = { smartCleanOpened = true }
         bar.freeSpaceButtonForTesting.performClick(nil)
         #expect(smartCleanOpened)
+    }
+
+    @MainActor
+    @Test("Partial failure records Undo batch for succeeded items, invalidates trashed directory cache, removes trashed rows, and keeps failed row")
+    func partialFailureRecordsUndoAndUpdatesUI() async throws {
+        let root = try makeTempDir()
+        defer { try? FileManager.default.removeItem(at: root) }
+
+        let home = root.appendingPathComponent("Home", isDirectory: true)
+        let fakeTrash = root.appendingPathComponent("SimulatedTrash", isDirectory: true)
+        try FileManager.default.createDirectory(at: fakeTrash, withIntermediateDirectories: true)
+
+        let dirA = home.appendingPathComponent("Library/Caches/Homebrew", isDirectory: true)
+        let dirB = home.appendingPathComponent("Library/Caches/pip", isDirectory: true)
+        let lockedDir = home.appendingPathComponent("Library/Caches/LockedCache", isDirectory: true)
+        try writeBytes(1024, to: dirA.appendingPathComponent("a.bin"))
+        try writeBytes(2048, to: dirB.appendingPathComponent("b.bin"))
+        try writeBytes(4096, to: lockedDir.appendingPathComponent("c.bin"))
+
+        let calcCounts = LockedBox<[String: Int]>([:])
+        let sizeCache = DirectorySizeCache(maxConcurrentScans: 2) { url, _ in
+            let path = url.standardizedFileURL.path
+            calcCounts.modify { $0[path, default: 0] += 1 }
+            return (bytes: 1024, itemCount: 1)
+        }
+        _ = await sizeCache.size(for: dirA, allowPackageRoot: true)
+        _ = await sizeCache.size(for: dirB, allowPackageRoot: true)
+        _ = await sizeCache.size(for: lockedDir, allowPackageRoot: true)
+        #expect(calcCounts.get()[dirA.standardizedFileURL.path] == 1)
+        #expect(calcCounts.get()[dirB.standardizedFileURL.path] == 1)
+        #expect(calcCounts.get()[lockedDir.standardizedFileURL.path] == 1)
+
+        let lockedPath = lockedDir.standardizedFileURL.path
+        let env = SmartCleanEnvironment(
+            homeDirectory: home,
+            downloadsDirectory: home.appendingPathComponent("Downloads", isDirectory: true),
+            managedApplicationsDirectories: [],
+            volumeTargetURL: root,
+            duplicateScanDirectories: [],
+            volumeCapacityProvider: { _ in (available: 100_000_000, total: 500_000_000) },
+            directorySizeCache: sizeCache,
+            trashExecutor: { urls in
+                let fm = FileManager.default
+                var pairs: [(original: URL, trashed: URL)] = []
+                var failures: [FileService.PartialTrashFailure] = []
+                for url in urls {
+                    if url.standardizedFileURL.path == lockedPath {
+                        failures.append(
+                            FileService.PartialTrashFailure(
+                                url: url,
+                                message: "\(url.lastPathComponent)：Operation not permitted"
+                            )
+                        )
+                        continue
+                    }
+                    let dst = fakeTrash.appendingPathComponent("\(UUID().uuidString)-\(url.lastPathComponent)")
+                    do {
+                        try fm.moveItem(at: url, to: dst)
+                        pairs.append((original: url, trashed: dst))
+                    } catch {
+                        failures.append(FileService.PartialTrashFailure(url: url, message: error.localizedDescription))
+                    }
+                }
+                return FileService.PartialTrashResult(trashed: pairs, failures: failures)
+            }
+        )
+
+        let items = [
+            SmartCleanItem(
+                url: dirA,
+                displayName: "Homebrew Cache",
+                detail: "~/Library/Caches/Homebrew",
+                sizeBytes: 1024,
+                isDirectory: true,
+                allowPackageRoot: true,
+                tier: .safeToClear,
+                categoryKind: .developerCaches,
+                isSelected: true
+            ),
+            SmartCleanItem(
+                url: dirB,
+                displayName: "pip Cache",
+                detail: "~/Library/Caches/pip",
+                sizeBytes: 2048,
+                isDirectory: true,
+                allowPackageRoot: true,
+                tier: .safeToClear,
+                categoryKind: .developerCaches,
+                isSelected: true
+            ),
+            SmartCleanItem(
+                url: lockedDir,
+                displayName: "LockedCache",
+                detail: "~/Library/Caches/LockedCache",
+                sizeBytes: 4096,
+                isDirectory: true,
+                allowPackageRoot: true,
+                tier: .safeToClear,
+                categoryKind: .developerCaches,
+                isSelected: true
+            ),
+        ]
+
+        let scan = SmartCleanScanResult(
+            volume: SmartCleanVolumeBreakdown(
+                volumeURL: root,
+                totalBytes: 500_000_000,
+                availableBytes: 100_000_000,
+                safeReclaimableBytes: 7168,
+                yourCallReclaimableBytes: 0
+            ),
+            categories: [SmartCleanCategory(kind: .developerCaches, items: items, isExpanded: true)]
+        )
+
+        let undoService = UndoService()
+        let controller = SmartCleanWindowController(undoService: undoService, environment: env, autoScan: false)
+        controller.loadScanResultForTesting(scan)
+
+        let cleanup = await controller.performCleanForTesting()
+        #expect(!cleanup.didSucceed)
+        #expect(cleanup.trashedPairs.count == 2)
+        #expect(cleanup.failures.count == 1)
+        #expect(cleanup.reclaimedBytes == 3072)
+        #expect(undoService.canUndo)
+
+        // Only the 1 failed row remains in the UI table; the 2 trashed rows disappeared.
+        let remainingItems = controller.categoriesForTesting.flatMap(\.items)
+        #expect(remainingItems.count == 1)
+        #expect(remainingItems[0].url == lockedDir.standardizedFileURL)
+
+        // Status label reports both moved count and the failed item error.
+        let status = controller.statusTextForTesting
+        #expect(status.contains("2"))
+        #expect(status.contains("LockedCache"))
+        #expect(status.contains("Operation not permitted"))
+
+        // Undo restores both succeeded items back to their original paths.
+        let undoResult = undoService.undo()
+        if case .failure(let err) = undoResult {
+            Issue.record("Expected Undo to restore 2 trashed items from partial failure batch, got error: \(err.message)")
+        }
+        #expect(FileManager.default.fileExists(atPath: dirA.path))
+        #expect(FileManager.default.fileExists(atPath: dirB.path))
+
+        // DirectorySizeCache was invalidated for dirA and dirB (re-computed on next query),
+        // while lockedDir remained cached.
+        _ = await sizeCache.size(for: dirA, allowPackageRoot: true)
+        _ = await sizeCache.size(for: dirB, allowPackageRoot: true)
+        _ = await sizeCache.size(for: lockedDir, allowPackageRoot: true)
+        #expect(calcCounts.get()[dirA.standardizedFileURL.path] == 2)
+        #expect(calcCounts.get()[dirB.standardizedFileURL.path] == 2)
+        #expect(calcCounts.get()[lockedDir.standardizedFileURL.path] == 1)
+    }
+
+    @MainActor
+    @Test("Moving items to Trash keeps truthful volume capacity and Empty Trash refresh updates storageBar and volumeSummaryLabel")
+    func truthfulVolumeCapacityAndEmptyTrashRefresh() async throws {
+        let root = try makeTempDir()
+        defer { try? FileManager.default.removeItem(at: root) }
+
+        let home = root.appendingPathComponent("Home", isDirectory: true)
+        let fakeTrash = root.appendingPathComponent("SimulatedTrash", isDirectory: true)
+        try FileManager.default.createDirectory(at: fakeTrash, withIntermediateDirectories: true)
+
+        let npmCache = home.appendingPathComponent(".npm", isDirectory: true)
+        try writeBytes(4096, to: npmCache.appendingPathComponent("pkg.tgz"))
+
+        let capacityBox = LockedBox<(available: Int64, total: Int64)>((available: 100_000_000, total: 500_000_000))
+        let env = SmartCleanEnvironment(
+            homeDirectory: home,
+            downloadsDirectory: home.appendingPathComponent("Downloads", isDirectory: true),
+            managedApplicationsDirectories: [],
+            volumeTargetURL: root,
+            duplicateScanDirectories: [],
+            volumeCapacityProvider: { _ in capacityBox.get() },
+            directorySizeCache: DirectorySizeCache(maxConcurrentScans: 2),
+            trashExecutor: { urls in
+                let fm = FileManager.default
+                var pairs: [(original: URL, trashed: URL)] = []
+                for url in urls {
+                    let dst = fakeTrash.appendingPathComponent("\(UUID().uuidString)-\(url.lastPathComponent)")
+                    if (try? fm.moveItem(at: url, to: dst)) != nil {
+                        pairs.append((original: url, trashed: dst))
+                    }
+                }
+                return FileService.PartialTrashResult(trashed: pairs)
+            }
+        )
+
+        let declaredBytes: Int64 = 20_000_000
+        let item = SmartCleanItem(
+            url: npmCache,
+            displayName: "npm Cache",
+            detail: "~/.npm",
+            sizeBytes: declaredBytes,
+            isDirectory: true,
+            allowPackageRoot: true,
+            tier: .safeToClear,
+            categoryKind: .npmCache,
+            isSelected: true
+        )
+        let scan = SmartCleanScanResult(
+            volume: SmartCleanVolumeBreakdown(
+                volumeURL: root,
+                totalBytes: 500_000_000,
+                availableBytes: 100_000_000,
+                safeReclaimableBytes: declaredBytes,
+                yourCallReclaimableBytes: 0
+            ),
+            categories: [SmartCleanCategory(kind: .npmCache, items: [item], isExpanded: false)]
+        )
+
+        let controller = SmartCleanWindowController(undoService: UndoService(), environment: env, autoScan: false)
+        controller.loadScanResultForTesting(scan)
+
+        let cleanup = await controller.performCleanForTesting()
+        #expect(cleanup.didSucceed)
+        #expect(cleanup.trashedPairs.count == 1)
+        #expect(cleanup.reclaimedBytes == declaredBytes)
+
+        // Available bytes must remain at the live OS value (100 MB), NOT synthetically inflated to 120 MB.
+        #expect(controller.storageBarForTesting.breakdown.availableBytes == 100_000_000)
+        let expectedInitialSummary = String(
+            format: GotooL10n.text("smartClean.volume.summary", defaultValue: "%@ available of %@"),
+            FileSizeFormatter.formatSystem(100_000_000),
+            FileSizeFormatter.formatSystem(500_000_000)
+        )
+        #expect(controller.volumeSummaryTextForTesting == expectedInitialSummary)
+
+        let expectedCleanStatus = String(
+            format: GotooL10n.text(
+                "smartClean.status.cleanedSummary",
+                defaultValue: "Moved %d items (%@) to Trash · Empty Trash to free space (⌘Z to Undo)"
+            ),
+            1,
+            FileSizeFormatter.formatSystem(declaredBytes)
+        )
+        #expect(controller.statusTextForTesting == expectedCleanStatus)
+
+        // Simulating Empty Trash completion updates live volume capacity and refreshes storageBar + volumeSummaryLabel.
+        capacityBox.set((available: 120_000_000, total: 500_000_000))
+        await controller.refreshVolumeCapacityNow()
+        #expect(controller.storageBarForTesting.breakdown.availableBytes == 120_000_000)
+        let expectedRefreshedSummary = String(
+            format: GotooL10n.text("smartClean.volume.summary", defaultValue: "%@ available of %@"),
+            FileSizeFormatter.formatSystem(120_000_000),
+            FileSizeFormatter.formatSystem(500_000_000)
+        )
+        #expect(controller.volumeSummaryTextForTesting == expectedRefreshedSummary)
+    }
+
+    @Test("Package-flagged cache roots pass clean re-validation with allowPackageRoot while symlinks remain rejected")
+    func packageFlaggedCacheRootPassesCleanAndSymlinkRejected() async throws {
+        let root = try makeTempDir()
+        defer { try? FileManager.default.removeItem(at: root) }
+
+        let home = root.appendingPathComponent("Home", isDirectory: true)
+        let fakeTrash = root.appendingPathComponent("SimulatedTrash", isDirectory: true)
+        try FileManager.default.createDirectory(at: fakeTrash, withIntermediateDirectories: true)
+
+        // Verify scanDeveloperCaches marks non-expanded cache roots with allowPackageRoot = true
+        // and expanded DerivedData children with allowPackageRoot = false.
+        let npmCache = home.appendingPathComponent(".npm", isDirectory: true)
+        let derivedChild = home.appendingPathComponent("Library/Developer/Xcode/DerivedData/SampleApp-xyz", isDirectory: true)
+        try writeBytes(1024, to: npmCache.appendingPathComponent("cache.tgz"))
+        try writeBytes(2048, to: derivedChild.appendingPathComponent("Build.o"))
+
+        // Create a package-flagged directory (.bundle) and a symlinked directory.
+        let packageCacheRoot = home.appendingPathComponent("Library/Caches/PackageCache.bundle", isDirectory: true)
+        try writeBytes(3072, to: packageCacheRoot.appendingPathComponent("payload.bin"))
+
+        let externalTarget = root.appendingPathComponent("ExternalTarget", isDirectory: true)
+        try writeBytes(4096, to: externalTarget.appendingPathComponent("secret.bin"))
+        let symlinkCache = home.appendingPathComponent("Library/Caches/LinkedCache")
+        try FileManager.default.createSymbolicLink(at: symlinkCache, withDestinationURL: externalTarget)
+
+        let env = SmartCleanEnvironment(
+            homeDirectory: home,
+            downloadsDirectory: home.appendingPathComponent("Downloads", isDirectory: true),
+            managedApplicationsDirectories: [],
+            volumeTargetURL: root,
+            duplicateScanDirectories: [],
+            volumeCapacityProvider: { _ in (available: 100_000_000, total: 500_000_000) },
+            directorySizeCache: DirectorySizeCache(maxConcurrentScans: 2),
+            trashExecutor: { urls in
+                let fm = FileManager.default
+                var pairs: [(original: URL, trashed: URL)] = []
+                for url in urls {
+                    let dst = fakeTrash.appendingPathComponent("\(UUID().uuidString)-\(url.lastPathComponent)")
+                    if (try? fm.moveItem(at: url, to: dst)) != nil {
+                        pairs.append((original: url, trashed: dst))
+                    }
+                }
+                return FileService.PartialTrashResult(trashed: pairs)
+            }
+        )
+
+        let scanResult = await SmartCleanService.scan(environment: env)
+        let npmItem = try #require(scanResult.categories.first(where: { $0.kind == .npmCache })?.items.first)
+        #expect(npmItem.allowPackageRoot == true)
+        let derivedItem = try #require(scanResult.categories.first(where: { $0.kind == .xcodeDerivedData })?.items.first)
+        #expect(derivedItem.allowPackageRoot == false)
+
+        // Package-flagged cache root with allowPackageRoot: true moves to Trash normally,
+        // while a symlink even with allowPackageRoot: true is rejected and reported in skippedPaths.
+        let packageItem = SmartCleanItem(
+            url: packageCacheRoot,
+            displayName: "PackageCache.bundle",
+            detail: "~/Library/Caches/PackageCache.bundle",
+            sizeBytes: 3072,
+            isDirectory: true,
+            allowPackageRoot: true,
+            tier: .safeToClear,
+            categoryKind: .developerCaches,
+            isSelected: true
+        )
+        let symlinkItem = SmartCleanItem(
+            url: symlinkCache,
+            displayName: "LinkedCache",
+            detail: "~/Library/Caches/LinkedCache",
+            sizeBytes: 4096,
+            isDirectory: true,
+            allowPackageRoot: true,
+            tier: .safeToClear,
+            categoryKind: .developerCaches,
+            isSelected: true
+        )
+
+        let cleanup = await SmartCleanService.clean(
+            items: [packageItem, symlinkItem],
+            undoService: UndoService(),
+            environment: env
+        )
+        #expect(cleanup.didSucceed)
+        #expect(cleanup.trashedPairs.count == 1)
+        #expect(cleanup.trashedPairs[0].original == packageCacheRoot.standardizedFileURL)
+        #expect(cleanup.skippedPaths == [symlinkCache.standardizedFileURL.path])
+        #expect(!FileManager.default.fileExists(atPath: packageCacheRoot.path))
+        #expect(FileManager.default.fileExists(atPath: externalTarget.path))
+    }
+
+    @MainActor
+    @Test("Vanished selected items are removed from SmartCleanWindowController and announce localized status")
+    func vanishedSelectedItemsRemoveRowsAndShowStatus() async throws {
+        let root = try makeTempDir()
+        defer { try? FileManager.default.removeItem(at: root) }
+
+        let home = root.appendingPathComponent("Home", isDirectory: true)
+        let vanishedDmg = home.appendingPathComponent("Downloads/OldApp.dmg")
+        try writeBytes(4096, to: vanishedDmg)
+
+        let env = SmartCleanEnvironment(
+            homeDirectory: home,
+            downloadsDirectory: home.appendingPathComponent("Downloads", isDirectory: true),
+            managedApplicationsDirectories: [],
+            volumeTargetURL: root,
+            duplicateScanDirectories: [],
+            volumeCapacityProvider: { _ in (available: 100_000_000, total: 500_000_000) },
+            directorySizeCache: DirectorySizeCache(maxConcurrentScans: 2)
+        )
+
+        let item = SmartCleanItem(
+            url: vanishedDmg,
+            displayName: "OldApp.dmg",
+            detail: "Already installed",
+            sizeBytes: 4096,
+            isDirectory: false,
+            tier: .yourCall,
+            categoryKind: .redundantInstallers,
+            isSelected: true
+        )
+        let scan = SmartCleanScanResult(
+            volume: SmartCleanVolumeBreakdown(
+                volumeURL: root,
+                totalBytes: 500_000_000,
+                availableBytes: 100_000_000,
+                safeReclaimableBytes: 0,
+                yourCallReclaimableBytes: 4096
+            ),
+            categories: [SmartCleanCategory(kind: .redundantInstallers, items: [item], isExpanded: true)]
+        )
+
+        let controller = SmartCleanWindowController(undoService: UndoService(), environment: env, autoScan: false)
+        controller.loadScanResultForTesting(scan)
+
+        // Delete the file externally before the user clicks Clean.
+        try FileManager.default.removeItem(at: vanishedDmg)
+
+        let cleanup = await controller.performCleanForTesting()
+        #expect(cleanup.didSucceed)
+        #expect(cleanup.trashedPairs.isEmpty)
+        #expect(cleanup.skippedPaths == [vanishedDmg.standardizedFileURL.path])
+        #expect(controller.categoriesForTesting.isEmpty)
+
+        let expectedStatus = String(
+            format: GotooL10n.text(
+                "smartClean.status.skippedOnlySummary",
+                defaultValue: "%d selected items were already removed or unavailable — nothing moved to Trash"
+            ),
+            1
+        )
+        #expect(controller.statusTextForTesting == expectedStatus)
     }
 }

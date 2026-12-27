@@ -42549,13 +42549,29 @@
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "Moved %d items (%@) to Trash · Press ⌘Z to Undo"
+            "value": "Moved %d items (%@) to Trash · Empty Trash to free space (⌘Z to Undo)"
           }
         },
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "已将 %d 项（%@）移到废纸篓 · 按 ⌘Z 可撤销恢复"
+            "value": "已将 %d 项（%@）移到废纸篓 · 清倒废纸篓后释放空间（⌘Z 可撤销）"
+          }
+        }
+      }
+    },
+    "smartClean.status.cleanedWithSkippedSummary": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Moved %d items (%@) to Trash · %d already removed · Empty Trash to free space (⌘Z to Undo)"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "已将 %d 项（%@）移到废纸篓 · %d 项已不存在 · 清倒废纸篓后释放空间（⌘Z 可撤销）"
           }
         }
       }
@@ -42592,6 +42608,22 @@
         }
       }
     },
+    "smartClean.status.nothingMoved": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "No items were moved to Trash"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "未将任何项目移到废纸篓"
+          }
+        }
+      }
+    },
     "smartClean.status.nothingToClean": {
       "localizations": {
         "en": {
@@ -42604,6 +42636,22 @@
           "stringUnit": {
             "state": "translated",
             "value": "暂无可清理项"
+          }
+        }
+      }
+    },
+    "smartClean.status.partialCleanSummary": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Moved %d items (%@) to Trash (⌘Z to Undo; Empty Trash to free space) · Failed: %@"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "已将 %d 项（%@）移到废纸篓（⌘Z 可撤销，清倒废纸篓后释放空间）· 失败：%@"
           }
         }
       }
@@ -42636,6 +42684,22 @@
           "stringUnit": {
             "state": "translated",
             "value": "已选 %d 项（%@）· 移到废纸篓（⌘Z 可撤销）"
+          }
+        }
+      }
+    },
+    "smartClean.status.skippedOnlySummary": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%d selected items were already removed or unavailable — nothing moved to Trash"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "选中的 %d 项已不存在或不可清理，未移动任何项目到废纸篓"
           }
         }
       }

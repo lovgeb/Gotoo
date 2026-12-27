@@ -129,6 +129,7 @@ public struct SmartCleanItem: Identifiable, Sendable, Equatable {
     public let sizeBytes: Int64
     public let itemCount: Int
     public let isDirectory: Bool
+    public let allowPackageRoot: Bool
     public let tier: SmartCleanTier
     public let categoryKind: SmartCleanCategoryKind
     public var isSelected: Bool
@@ -141,6 +142,7 @@ public struct SmartCleanItem: Identifiable, Sendable, Equatable {
         sizeBytes: Int64,
         itemCount: Int = 1,
         isDirectory: Bool,
+        allowPackageRoot: Bool = false,
         tier: SmartCleanTier,
         categoryKind: SmartCleanCategoryKind,
         isSelected: Bool,
@@ -154,6 +156,7 @@ public struct SmartCleanItem: Identifiable, Sendable, Equatable {
         self.sizeBytes = max(0, sizeBytes)
         self.itemCount = max(1, itemCount)
         self.isDirectory = isDirectory
+        self.allowPackageRoot = allowPackageRoot
         self.tier = tier
         self.categoryKind = categoryKind
         self.isSelected = isSelected
@@ -265,25 +268,37 @@ public struct SmartCleanTrashedPair: Sendable, Equatable {
 public struct SmartCleanCleanupResult: Sendable, Equatable {
     public let trashedPairs: [SmartCleanTrashedPair]
     public let reclaimedBytes: Int64
+    public let skippedPaths: [String]
+    public let failures: [FileService.PartialTrashFailure]
     public let errorMessage: String?
 
-    public var didSucceed: Bool { errorMessage == nil }
+    public var didSucceed: Bool { errorMessage == nil && failures.isEmpty }
 
     public init(
         trashedPairs: [SmartCleanTrashedPair],
         reclaimedBytes: Int64,
+        skippedPaths: [String] = [],
+        failures: [FileService.PartialTrashFailure] = [],
         errorMessage: String? = nil
     ) {
         self.trashedPairs = trashedPairs
         self.reclaimedBytes = max(0, reclaimedBytes)
-        self.errorMessage = errorMessage
+        self.skippedPaths = skippedPaths
+        self.failures = failures
+        if let errorMessage, !errorMessage.isEmpty {
+            self.errorMessage = errorMessage
+        } else if !failures.isEmpty {
+            self.errorMessage = failures.map(\.message).joined(separator: "\n")
+        } else {
+            self.errorMessage = nil
+        }
     }
 }
 
 /// Injectable filesystem and sizing environment so unit tests never mutate user caches or `/Applications`.
 public struct SmartCleanEnvironment: Sendable {
     public typealias VolumeCapacityProvider = @Sendable (URL) -> (available: Int64, total: Int64)?
-    public typealias TrashExecutor = @Sendable ([URL]) -> Result<[(original: URL, trashed: URL)], FileOpError>
+    public typealias TrashExecutor = @Sendable ([URL]) -> FileService.PartialTrashResult
 
     public let homeDirectory: URL
     public let downloadsDirectory: URL
@@ -309,7 +324,7 @@ public struct SmartCleanEnvironment: Sendable {
             duplicateScanDirectories: [downloads],
             volumeCapacityProvider: { url in FileService.volumeCapacityInfo(for: url) },
             directorySizeCache: .shared,
-            trashExecutor: { urls in FileService.trashURLsReturningTrashed(urls) }
+            trashExecutor: { urls in FileService.trashURLsReturningPartialResult(urls) }
         )
     }
 
@@ -321,7 +336,7 @@ public struct SmartCleanEnvironment: Sendable {
         duplicateScanDirectories: [URL]? = nil,
         volumeCapacityProvider: @escaping VolumeCapacityProvider = { url in FileService.volumeCapacityInfo(for: url) },
         directorySizeCache: DirectorySizeCache = .shared,
-        trashExecutor: @escaping TrashExecutor = { urls in FileService.trashURLsReturningTrashed(urls) }
+        trashExecutor: @escaping TrashExecutor = { urls in FileService.trashURLsReturningPartialResult(urls) }
     ) {
         let stdHome = homeDirectory.standardizedFileURL
         let stdDownloads = (downloadsDirectory ?? stdHome.appendingPathComponent("Downloads", isDirectory: true)).standardizedFileURL
@@ -579,8 +594,8 @@ public enum SmartCleanService {
         )
     }
 
-    /// Moves all checked items to Trash using `FileService.trashURLsReturningTrashed` and records
-    /// a single `.trashed` batch in `UndoService` so `⌘Z` restores every removed item.
+    /// Moves all checked items to Trash using `FileService.trashURLsReturningPartialResult` and records
+    /// a single `.trashed` batch in `UndoService` whenever at least one item moves to Trash so `⌘Z` restores every removed item.
     public static func clean(
         items: [SmartCleanItem],
         undoService: UndoService?,
@@ -591,50 +606,80 @@ public enum SmartCleanService {
             return SmartCleanCleanupResult(trashedPairs: [], reclaimedBytes: 0)
         }
 
-        // Re-verify eligibility before trashing; never follow symlinks or touch remote URLs.
-        let eligible: [SmartCleanItem] = await BlockingIOExecutor.run(qos: .userInitiated) {
-            selected.filter { item in
+        // Re-verify eligibility before trashing; never follow symlinks, archive URLs, or cloud-only placeholders.
+        let validation: (eligible: [SmartCleanItem], skippedPaths: [String]) = await BlockingIOExecutor.run(qos: .userInitiated) {
+            var eligibleItems: [SmartCleanItem] = []
+            var skipped: [String] = []
+            for item in selected {
+                let isEligible: Bool
                 if item.isDirectory {
-                    return DirectorySizeCache.isEligibleDirectory(at: item.url)
+                    isEligible = DirectorySizeCache.isEligibleDirectory(
+                        at: item.url,
+                        allowPackageRoot: item.allowPackageRoot
+                    )
+                } else {
+                    isEligible = isEligibleFile(at: item.url)
                 }
-                return isEligibleFile(at: item.url)
+                if isEligible {
+                    eligibleItems.append(item)
+                } else {
+                    skipped.append(item.url.standardizedFileURL.path)
+                }
             }
+            return (eligibleItems, skipped)
         }
+        let eligible = validation.eligible
+        let skippedPaths = validation.skippedPaths
         guard !eligible.isEmpty else {
-            return SmartCleanCleanupResult(trashedPairs: [], reclaimedBytes: 0)
+            return SmartCleanCleanupResult(
+                trashedPairs: [],
+                reclaimedBytes: 0,
+                skippedPaths: skippedPaths
+            )
         }
 
         let urls = eligible.map(\.url)
-        let bytesByPath = Dictionary(uniqueKeysWithValues: eligible.map { ($0.url.standardizedFileURL.path, $0.sizeBytes) })
+        let bytesByPath = Dictionary(
+            eligible.map { ($0.url.standardizedFileURL.path, $0.sizeBytes) },
+            uniquingKeysWith: { first, _ in first }
+        )
+        let directoryPaths = Set(eligible.filter(\.isDirectory).map { $0.url.standardizedFileURL.path })
         let trashOutcome = await BlockingIOExecutor.run(qos: .userInitiated) {
             environment.trashExecutor(urls)
         }
 
-        switch trashOutcome {
-        case .success(let rawPairs):
-            let pairs = rawPairs.map { SmartCleanTrashedPair(original: $0.original, trashed: $0.trashed) }
-            let reclaimed = rawPairs.reduce(Int64(0)) { acc, pair in
-                acc + (bytesByPath[pair.original.standardizedFileURL.path] ?? 0)
-            }
-            for item in eligible where item.isDirectory {
-                await environment.directorySizeCache.invalidate(url: item.url)
-                await environment.directorySizeCache.invalidate(url: item.url.deletingLastPathComponent())
-            }
-            if !rawPairs.isEmpty, let undoService {
-                let label = String(
-                    format: GotooL10n.text(
-                        "smartClean.undo.batchLabel",
-                        defaultValue: "Smart Clean (%d items)"
-                    ),
-                    rawPairs.count
-                )
-                undoService.record(.trashed(rawPairs, label: label))
-            }
-            return SmartCleanCleanupResult(trashedPairs: pairs, reclaimedBytes: reclaimed)
-
-        case .failure(let error):
-            return SmartCleanCleanupResult(trashedPairs: [], reclaimedBytes: 0, errorMessage: error.message)
+        let rawPairs = trashOutcome.trashed
+        let pairs = rawPairs.map { SmartCleanTrashedPair(original: $0.original, trashed: $0.trashed) }
+        let reclaimed = rawPairs.reduce(Int64(0)) { acc, pair in
+            acc + (bytesByPath[pair.original.standardizedFileURL.path] ?? 0)
         }
+
+        for pair in rawPairs {
+            let standardizedPath = pair.original.standardizedFileURL.path
+            if directoryPaths.contains(standardizedPath) {
+                await environment.directorySizeCache.invalidate(url: pair.original)
+                await environment.directorySizeCache.invalidate(url: pair.original.deletingLastPathComponent())
+            }
+        }
+
+        if !rawPairs.isEmpty, let undoService {
+            let label = String(
+                format: GotooL10n.text(
+                    "smartClean.undo.batchLabel",
+                    defaultValue: "Smart Clean (%d items)"
+                ),
+                rawPairs.count
+            )
+            undoService.record(.trashed(rawPairs, label: label))
+        }
+
+        return SmartCleanCleanupResult(
+            trashedPairs: pairs,
+            reclaimedBytes: reclaimed,
+            skippedPaths: skippedPaths,
+            failures: trashOutcome.failures,
+            errorMessage: trashOutcome.errorMessage
+        )
     }
 
     // MARK: - Private Scanners
@@ -712,6 +757,7 @@ public enum SmartCleanService {
                     sizeBytes: sized.bytes,
                     itemCount: max(1, sized.itemCount),
                     isDirectory: true,
+                    allowPackageRoot: true,
                     tier: spec.categoryKind.tier,
                     categoryKind: spec.categoryKind,
                     isSelected: spec.categoryKind.tier.isSelectedByDefault

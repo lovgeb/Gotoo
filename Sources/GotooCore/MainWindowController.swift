@@ -10429,6 +10429,7 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
             state.setStatus("已清倒废纸篓（移除 \(count) 项）", severity: .success)
             reloadVisiblePanesMatching(url: trashURL ?? FileService.defaultTrashURL())
             state.rebuildSidebarNodes()
+            smartCleanWindow?.refreshVolumeCapacity()
         case .failure(let err):
             state.setStatus(err.inlineSummary, severity: .error)
         }
@@ -17292,17 +17293,40 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
         ctrl.onCleanCompleted = { [weak self] result in
             guard let self else { return }
             if let err = result.errorMessage {
-                self.state.setStatus(err, severity: .error)
+                let inlineError = err.replacingOccurrences(of: "\n", with: "; ")
+                if !result.trashedPairs.isEmpty {
+                    let msg = String(
+                        format: GotooL10n.text(
+                            "smartClean.status.partialCleanSummary",
+                            defaultValue: "Moved %d items (%@) to Trash (⌘Z to Undo; Empty Trash to free space) · Failed: %@"
+                        ),
+                        result.trashedPairs.count,
+                        FileSizeFormatter.formatSystem(result.reclaimedBytes),
+                        inlineError
+                    )
+                    self.state.setStatus(msg, severity: .error)
+                } else {
+                    self.state.setStatus(inlineError, severity: .error)
+                }
             } else if !result.trashedPairs.isEmpty {
                 let msg = String(
                     format: GotooL10n.text(
                         "smartClean.status.cleanedSummary",
-                        defaultValue: "Moved %d items (%@) to Trash · Press ⌘Z to Undo"
+                        defaultValue: "Moved %d items (%@) to Trash · Empty Trash to free space (⌘Z to Undo)"
                     ),
                     result.trashedPairs.count,
                     FileSizeFormatter.formatSystem(result.reclaimedBytes)
                 )
                 self.state.setStatus(msg, severity: .success)
+            } else if !result.skippedPaths.isEmpty {
+                let msg = String(
+                    format: GotooL10n.text(
+                        "smartClean.status.skippedOnlySummary",
+                        defaultValue: "%d selected items were already removed or unavailable — nothing moved to Trash"
+                    ),
+                    result.skippedPaths.count
+                )
+                self.state.setStatus(msg, severity: .info)
             }
             self.timelineWindow?.reload()
             self.refresh()

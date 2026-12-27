@@ -247,6 +247,8 @@ public final class SmartCleanWindowController: NSWindowController, GotooThemeabl
     public var operationBarForTesting: ToolOperationBar { operationBar }
     public var storageCardBorderWidthForTesting: CGFloat { storageCard.layer?.borderWidth ?? 0 }
     public var listCardBorderWidthForTesting: CGFloat { listCard.layer?.borderWidth ?? 0 }
+    public var statusTextForTesting: String { statusLabel.stringValue }
+    public var volumeSummaryTextForTesting: String { volumeSummaryLabel.stringValue }
 
     private var announcementElement: Any { window ?? rootView }
 
@@ -580,6 +582,37 @@ public final class SmartCleanWindowController: NSWindowController, GotooThemeabl
         rebuildRows(announce: true)
     }
 
+    /// Re-queries live volume capacity from `environment.volumeCapacityProvider` and updates
+    /// the storage bar and volume summary without running a full scan.
+    public func refreshVolumeCapacity() {
+        let env = environment
+        Task { @MainActor [weak self] in
+            await self?.refreshVolumeCapacityNow(using: env)
+        }
+    }
+
+    /// Async variant of `refreshVolumeCapacity()` that awaits the live volume capacity query
+    /// and updates the storage bar and summary label.
+    public func refreshVolumeCapacityNow() async {
+        await refreshVolumeCapacityNow(using: environment)
+    }
+
+    private func refreshVolumeCapacityNow(using env: SmartCleanEnvironment) async {
+        let cap = await BlockingIOExecutor.run(qos: .userInitiated) {
+            env.volumeCapacityProvider(env.volumeTargetURL)
+        }
+        if let cap {
+            breakdown = SmartCleanVolumeBreakdown(
+                volumeURL: breakdown.volumeURL,
+                totalBytes: cap.total,
+                availableBytes: cap.available,
+                safeReclaimableBytes: breakdown.safeReclaimableBytes,
+                yourCallReclaimableBytes: breakdown.yourCallReclaimableBytes
+            )
+        }
+        refreshVolumeSummary()
+    }
+
     private func refreshVolumeSummary() {
         let safeBytes = categories.filter { $0.tier == .safeToClear }.reduce(Int64(0)) { $0 + $1.totalBytes }
         let yourCallBytes = categories.filter { $0.tier == .yourCall }.reduce(Int64(0)) { $0 + $1.totalBytes }
@@ -708,49 +741,86 @@ public final class SmartCleanWindowController: NSWindowController, GotooThemeabl
         operationBar.stop(hide: true)
         rescanButton.isEnabled = true
 
-        if !result.trashedPairs.isEmpty {
-            let removedPaths = Set(result.trashedPairs.map { $0.original.standardizedFileURL.path })
+        let removedPaths = Set(
+            result.trashedPairs.map { $0.original.standardizedFileURL.path } + result.skippedPaths
+        )
+        if !removedPaths.isEmpty {
             for idx in categories.indices {
                 categories[idx].items.removeAll { removedPaths.contains($0.url.standardizedFileURL.path) }
             }
             categories.removeAll { $0.items.isEmpty }
-            let updatedAvail = min(breakdown.totalBytes, breakdown.availableBytes + result.reclaimedBytes)
-            breakdown = SmartCleanVolumeBreakdown(
-                volumeURL: breakdown.volumeURL,
-                totalBytes: breakdown.totalBytes,
-                availableBytes: updatedAvail,
-                safeReclaimableBytes: 0,
-                yourCallReclaimableBytes: 0
-            )
-            refreshVolumeSummary()
         }
+        await refreshVolumeCapacityNow(using: environment)
         rebuildRows(reloadTable: true, announce: false)
 
+        let trashedCount = result.trashedPairs.count
+        let skippedCount = result.skippedPaths.count
+        let formattedSize = FileSizeFormatter.formatSystem(result.reclaimedBytes)
+
+        let statusText: String
+        let statusPriority: NSAccessibilityPriorityLevel
         if let error = result.errorMessage {
-            statusLabel.setAccessibleStatus(
-                error,
-                priority: .high,
-                channel: .smartClean,
-                service: announcementService,
-                element: announcementElement
-            )
-        } else if !result.trashedPairs.isEmpty {
-            let msg = String(
+            let inlineError = error.replacingOccurrences(of: "\n", with: "; ")
+            statusPriority = .high
+            if trashedCount > 0 {
+                statusText = String(
+                    format: GotooL10n.text(
+                        "smartClean.status.partialCleanSummary",
+                        defaultValue: "Moved %d items (%@) to Trash (⌘Z to Undo; Empty Trash to free space) · Failed: %@"
+                    ),
+                    trashedCount,
+                    formattedSize,
+                    inlineError
+                )
+            } else {
+                statusText = inlineError
+            }
+        } else if trashedCount > 0 {
+            statusPriority = .medium
+            if skippedCount > 0 {
+                statusText = String(
+                    format: GotooL10n.text(
+                        "smartClean.status.cleanedWithSkippedSummary",
+                        defaultValue: "Moved %d items (%@) to Trash · %d already removed · Empty Trash to free space (⌘Z to Undo)"
+                    ),
+                    trashedCount,
+                    formattedSize,
+                    skippedCount
+                )
+            } else {
+                statusText = String(
+                    format: GotooL10n.text(
+                        "smartClean.status.cleanedSummary",
+                        defaultValue: "Moved %d items (%@) to Trash · Empty Trash to free space (⌘Z to Undo)"
+                    ),
+                    trashedCount,
+                    formattedSize
+                )
+            }
+        } else if skippedCount > 0 {
+            statusPriority = .medium
+            statusText = String(
                 format: GotooL10n.text(
-                    "smartClean.status.cleanedSummary",
-                    defaultValue: "Moved %d items (%@) to Trash · Press ⌘Z to Undo"
+                    "smartClean.status.skippedOnlySummary",
+                    defaultValue: "%d selected items were already removed or unavailable — nothing moved to Trash"
                 ),
-                result.trashedPairs.count,
-                FileSizeFormatter.formatSystem(result.reclaimedBytes)
+                skippedCount
             )
-            statusLabel.setAccessibleStatus(
-                msg,
-                priority: .medium,
-                channel: .smartClean,
-                service: announcementService,
-                element: announcementElement
+        } else {
+            statusPriority = .medium
+            statusText = GotooL10n.text(
+                "smartClean.status.nothingMoved",
+                defaultValue: "No items were moved to Trash"
             )
         }
+
+        statusLabel.setAccessibleStatus(
+            statusText,
+            priority: statusPriority,
+            channel: .smartClean,
+            service: announcementService,
+            element: announcementElement
+        )
 
         onCleanCompleted?(result)
         return result
