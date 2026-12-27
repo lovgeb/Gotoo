@@ -151,6 +151,7 @@ public final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate,
         controller.window?.makeKeyAndOrderFront(nil)
         PluginManager.shared.triggerReloadAllAsync()
         controller.bootstrap()
+        TaskQueue.shared.restoreFromJournal()
 
         buildMainMenu()
         NSApplication.shared.registerServicesMenuSendTypes([.fileURL, .string], returnTypes: [])
@@ -227,6 +228,7 @@ public final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate,
         }
         menuBarController?.teardown()
         menuBarController = nil
+        TaskQueue.shared.persistJournalSync()
         RemoteEditSessionWatcher.shared.stopAll()
         RemotePreviewCache.shared.clearAll()
         ArchivePreviewCache.shared.clearAll()

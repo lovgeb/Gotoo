@@ -388,6 +388,8 @@ public struct UserSettings: Codable, Sendable {
     public var maxConcurrentTasks: Int = 2
     public var uploadBandwidthLimitKBps: Int = 0
     public var downloadBandwidthLimitKBps: Int = 0
+    public var autoRetryMaxAttempts: Int = 3
+    public var autoRetryBaseDelaySeconds: Double = 2.0
     public var customHiddenPatterns: [String] = []
     public static let defaultCustomTerminalApp = "/System/Applications/Utilities/Terminal.app"
     public var customTerminalApp: String = UserSettings.defaultCustomTerminalApp
@@ -495,6 +497,8 @@ public struct UserSettings: Codable, Sendable {
         case defaultConflictPolicy, maxConcurrentTasks, customHiddenPatterns, customTerminalApp
         case uploadBandwidthLimitKBps
         case downloadBandwidthLimitKBps
+        case autoRetryMaxAttempts
+        case autoRetryBaseDelaySeconds
         case terminalLaunchMode, customTerminalCommand, embeddedTerminalShell, embeddedTerminalFollowFolder, embeddedTerminalFontSize
         case embeddedTerminalAutocompleteEnabled, embeddedTerminalShowSuggestionPopup, embeddedTerminalImportShellHistory, embeddedTerminalCursorBlink
         case showTailscaleInSidebar, showSSHConfigHosts, sshDefaultUsername, sshPreferredUsernames, customTailscaleCLIPath
@@ -597,6 +601,9 @@ public struct UserSettings: Codable, Sendable {
         maxConcurrentTasks = max(1, min(6, try c.decodeIfPresent(Int.self, forKey: .maxConcurrentTasks) ?? 2))
         uploadBandwidthLimitKBps = max(0, try c.decodeIfPresent(Int.self, forKey: .uploadBandwidthLimitKBps) ?? 0)
         downloadBandwidthLimitKBps = max(0, try c.decodeIfPresent(Int.self, forKey: .downloadBandwidthLimitKBps) ?? 0)
+        autoRetryMaxAttempts = max(0, min(10, try c.decodeIfPresent(Int.self, forKey: .autoRetryMaxAttempts) ?? 3))
+        let decodedRetryBaseDelay = try c.decodeIfPresent(Double.self, forKey: .autoRetryBaseDelaySeconds) ?? 2.0
+        autoRetryBaseDelaySeconds = min(60.0, max(0.5, decodedRetryBaseDelay.isFinite ? decodedRetryBaseDelay : 2.0))
         customHiddenPatterns = try c.decodeIfPresent([String].self, forKey: .customHiddenPatterns) ?? []
         customTerminalApp = try c.decodeIfPresent(String.self, forKey: .customTerminalApp) ?? Self.defaultCustomTerminalApp
         terminalLaunchMode = try c.decodeIfPresent(TerminalLaunchMode.self, forKey: .terminalLaunchMode) ?? .embedded
@@ -1161,6 +1168,11 @@ public enum SettingsStore {
         sanitized.maxConcurrentTasks = max(1, min(6, sanitized.maxConcurrentTasks))
         sanitized.uploadBandwidthLimitKBps = max(0, sanitized.uploadBandwidthLimitKBps)
         sanitized.downloadBandwidthLimitKBps = max(0, sanitized.downloadBandwidthLimitKBps)
+        sanitized.autoRetryMaxAttempts = max(0, min(10, sanitized.autoRetryMaxAttempts))
+        sanitized.autoRetryBaseDelaySeconds = min(
+            60.0,
+            max(0.5, sanitized.autoRetryBaseDelaySeconds.isFinite ? sanitized.autoRetryBaseDelaySeconds : 2.0)
+        )
         sanitized.textScale = UserSettings.clampTextScale(sanitized.textScale)
         sanitized.uiFontFamily = sanitized.uiFontFamily.trimmingCharacters(in: .whitespacesAndNewlines)
         sanitized.terminalFontFamily = sanitized.terminalFontFamily.trimmingCharacters(in: .whitespacesAndNewlines)

@@ -1,6 +1,7 @@
 import AppKit
 import Darwin
 import Foundation
+import UniformTypeIdentifiers
 
 /// 协作式暂停门控：供本地流式拷贝与批量远程子任务在块/文件边界安全暂停，取消时立即唤醒避免死锁。
 public final class TransferPauseGate: @unchecked Sendable {
@@ -59,7 +60,7 @@ public final class TransferPauseGate: @unchecked Sendable {
 @MainActor
 public final class TaskQueue {
 
-    public static let shared = TaskQueue()
+    public static let shared = TaskQueue(journalURL: TransferJournalStore.defaultFileURL)
 
     public enum Kind: String, Sendable {
         case copy = "复制"
@@ -86,7 +87,7 @@ public final class TaskQueue {
         }
     }
 
-    public struct TaskErrorEntry: Sendable, Equatable, Identifiable {
+    public struct TaskErrorEntry: Codable, Sendable, Equatable, Identifiable {
         public let id: UUID
         public let itemName: String
         public let sourcePath: String?
@@ -259,13 +260,14 @@ public final class TaskQueue {
     }
 
     public final class TaskItem: Identifiable, @unchecked Sendable {
-        public let id = UUID()
+        public let id: UUID
         public let kind: Kind
         public let title: String
         public let destination: URL
         public let sourceDirectories: [URL]
         public let isRemoteTransfer: Bool
         public let isSilentAutoSaveBack: Bool
+        public let isSessionOnly: Bool
         public var state: State = .waiting
         public var progress: Double = 0
         public var detailText: String = "等待队列"
@@ -276,6 +278,9 @@ public final class TaskQueue {
         public var activeDurationSeconds: TimeInterval?
         public var startedAt: Date?
         public var finishedAt: Date?
+        public var retryCount: Int = 0
+        public var isPendingAutoRetry: Bool = false
+        public var persistedSpec: PersistedTransferSpec?
         public var errorEntries: [TaskErrorEntry] = []
         public let pauseGate = TransferPauseGate()
 
@@ -385,19 +390,23 @@ public final class TaskQueue {
         }
 
         public init(
+            id: UUID = UUID(),
             kind: Kind,
             title: String,
             destination: URL,
             sourceDirectories: [URL] = [],
             isRemoteTransfer: Bool = false,
-            isSilentAutoSaveBack: Bool = false
+            isSilentAutoSaveBack: Bool = false,
+            isSessionOnly: Bool = false
         ) {
+            self.id = id
             self.kind = kind
             self.title = title
             self.destination = destination
             self.sourceDirectories = sourceDirectories
             self.isRemoteTransfer = isRemoteTransfer
             self.isSilentAutoSaveBack = isSilentAutoSaveBack
+            self.isSessionOnly = isSessionOnly
         }
 
         /// 将 `URLSessionTask` 的暂停、继续与取消生命周期安全绑定到当前任务项。
@@ -559,6 +568,32 @@ public final class TaskQueue {
         }
     }
 
+    public var autoRetryMaxAttempts: Int = 3 {
+        didSet {
+            let clamped = max(0, min(10, autoRetryMaxAttempts))
+            if autoRetryMaxAttempts != clamped {
+                autoRetryMaxAttempts = clamped
+            }
+        }
+    }
+
+    public var autoRetryBaseDelaySeconds: Double = 2.0 {
+        didSet {
+            let clamped = min(60.0, max(0.1, autoRetryBaseDelaySeconds.isFinite ? autoRetryBaseDelaySeconds : 2.0))
+            if autoRetryBaseDelaySeconds != clamped {
+                autoRetryBaseDelaySeconds = clamped
+            }
+        }
+    }
+
+    public let journalURL: URL?
+
+    public var serverLookup: ((UUID) -> ServerConnectionConfig?)?
+    public var cloudAccountLookup: ((UUID) -> CloudDriveAccount?)?
+    public var passwordLookup: (@Sendable (String) -> String?)?
+    public var cloudServiceLookup: (() -> CloudDriveService)?
+    public var tailscaleStatusLookup: (() -> TailscaleStatusSnapshot)?
+
     nonisolated private static let sharedBandwidthLimits = LockedBandwidthLimits()
 
     nonisolated public static var currentUploadBandwidthLimitKBps: Int {
@@ -571,12 +606,21 @@ public final class TaskQueue {
 
     private var runningCount = 0
     private var changeListeners: [UUID: () -> Void] = [:]
+    private var pendingRetryTasks: [UUID: Task<Void, Never>] = [:]
     public var onDestinationUpdated: ((URL) -> Void)?
     public var onTransferCompleted: ((Kind, [(from: URL, to: URL)]) -> Void)?
     public var onTaskFailed: ((TaskItem, String) -> Void)?
     public var onRemoteTransferFinished: ((TaskItem, Bool) -> Void)?
 
-    public init() {}
+    public init(journalURL: URL? = nil) {
+        self.journalURL = journalURL
+    }
+
+    public var hasPendingAutoRetryForTesting: Bool { !pendingRetryTasks.isEmpty }
+
+    public func hasPendingAutoRetry(for taskID: UUID) -> Bool {
+        pendingRetryTasks[taskID] != nil
+    }
 
     @discardableResult
     public func addChangeListener(_ listener: @escaping () -> Void) -> UUID {
@@ -613,6 +657,13 @@ public final class TaskQueue {
         }.count
     }
 
+    public var retryableFailedCount: Int {
+        tasks.filter {
+            if case .failed = $0.state, $0.canRetry { return true }
+            return false
+        }.count
+    }
+
     // MARK: - 入队
 
     @discardableResult
@@ -637,7 +688,14 @@ public final class TaskQueue {
                 sourceDirs.append(parent)
             }
         }
-        let task = TaskItem(kind: kind, title: title, destination: destination, sourceDirectories: sourceDirs)
+        let hasArchivePassword = !(password?.isEmpty ?? true)
+        let task = TaskItem(
+            kind: kind,
+            title: title,
+            destination: destination,
+            sourceDirectories: sourceDirs,
+            isSessionOnly: hasArchivePassword
+        )
         task.transferDescriptor = .localTransfer(
             items: items,
             kind: kind,
@@ -648,9 +706,24 @@ public final class TaskQueue {
             excludePatterns: excludePatterns,
             password: password
         )
+        if !hasArchivePassword {
+            task.persistedSpec = PersistedTransferSpec(
+                id: task.id,
+                kind: PersistedTransferKind(kind: kind),
+                title: title,
+                sourcePaths: items.map(\.url.path),
+                destinationPath: destination.path,
+                conflictPolicy: PersistedConflictPolicy(policy: conflictPolicy),
+                archiveFormat: kind == .compress ? PersistedArchiveFormat(format: archiveFormat) : nil,
+                archiveName: archiveName,
+                excludePatterns: excludePatterns,
+                state: .waiting
+            )
+        }
         prepareExecutionClosures(for: task, overrideLocalURLs: nil)
 
         tasks.append(task)
+        persistJournalAsync()
         emitChange()
         pump()
         return task
@@ -663,6 +736,7 @@ public final class TaskQueue {
         title: String,
         destination: URL,
         isSilentAutoSaveBack: Bool = false,
+        persistedSpec: PersistedTransferSpec? = nil,
         work: @escaping @Sendable (TaskItem, @escaping @Sendable (Double, Int64, Int64) -> Void) -> OpResult
     ) -> TaskItem {
         let task = TaskItem(
@@ -670,11 +744,20 @@ public final class TaskQueue {
             title: title,
             destination: destination,
             isRemoteTransfer: true,
-            isSilentAutoSaveBack: isSilentAutoSaveBack
+            isSilentAutoSaveBack: isSilentAutoSaveBack,
+            isSessionOnly: persistedSpec == nil || isSilentAutoSaveBack
         )
+        if var spec = persistedSpec, !isSilentAutoSaveBack {
+            spec.id = task.id
+            spec.kind = PersistedTransferKind(kind: kind)
+            spec.title = title
+            spec.state = .waiting
+            task.persistedSpec = spec
+        }
         task.transferDescriptor = .remoteSync(work: work)
         prepareExecutionClosures(for: task, overrideLocalURLs: nil)
         tasks.append(task)
+        persistJournalAsync()
         emitChange()
         pump()
         return task
@@ -687,6 +770,7 @@ public final class TaskQueue {
         title: String,
         destination: URL,
         isSilentAutoSaveBack: Bool = false,
+        persistedSpec: PersistedTransferSpec? = nil,
         work: @escaping @Sendable (TaskItem, @escaping @Sendable (Double, Int64, Int64) -> Void) async -> OpResult
     ) -> TaskItem {
         let task = TaskItem(
@@ -694,11 +778,20 @@ public final class TaskQueue {
             title: title,
             destination: destination,
             isRemoteTransfer: true,
-            isSilentAutoSaveBack: isSilentAutoSaveBack
+            isSilentAutoSaveBack: isSilentAutoSaveBack,
+            isSessionOnly: persistedSpec == nil || isSilentAutoSaveBack
         )
+        if var spec = persistedSpec, !isSilentAutoSaveBack {
+            spec.id = task.id
+            spec.kind = PersistedTransferKind(kind: kind)
+            spec.title = title
+            spec.state = .waiting
+            task.persistedSpec = spec
+        }
         task.transferDescriptor = .remoteAsync(work: work)
         prepareExecutionClosures(for: task, overrideLocalURLs: nil)
         tasks.append(task)
+        persistJournalAsync()
         emitChange()
         pump()
         return task
@@ -712,7 +805,7 @@ public final class TaskQueue {
         destination: URL,
         work: @escaping @Sendable () -> OpResult
     ) -> TaskItem {
-        let task = TaskItem(kind: kind, title: title, destination: destination)
+        let task = TaskItem(kind: kind, title: title, destination: destination, isSessionOnly: true)
         task.transferDescriptor = .custom(work: work)
         prepareExecutionClosures(for: task, overrideLocalURLs: nil)
         tasks.append(task)
@@ -743,6 +836,15 @@ public final class TaskQueue {
                 case .move:
                     return Self.runPerItemTransfer(urls: urls, destination: destination, isMove: true, conflictPolicy: conflictPolicy, task: taskItem)
                 case .compress:
+                    let missingItems = items.filter { !FileManager.default.fileExists(atPath: $0.url.path) }
+                    if !missingItems.isEmpty {
+                        let names = missingItems.map(\.name).joined(separator: ", ")
+                        let msg = String(
+                            format: GotooL10n.text("taskQueue.error.missingSourceFile", defaultValue: "Source path no longer exists: %@"),
+                            names
+                        )
+                        return .failure(FileOpError(message: msg))
+                    }
                     let baseName = archiveName ?? (items.count == 1 ? items[0].name : "GotooArchive")
                     let ext = archiveFormat.fileExtension
                     let rawFileName = baseName.hasSuffix(".\(ext)") ? baseName : "\(baseName).\(ext)"
@@ -769,6 +871,13 @@ public final class TaskQueue {
                     return res
                 case .extract:
                     guard let first = items.first else { return .success(()) }
+                    guard FileManager.default.fileExists(atPath: first.url.path) else {
+                        let msg = String(
+                            format: GotooL10n.text("taskQueue.error.missingSourceFile", defaultValue: "Source path no longer exists: %@"),
+                            first.name
+                        )
+                        return .failure(FileOpError(message: msg))
+                    }
                     let stem = Self.stripArchiveExtensions(first.name)
                     let targetDir = FileService.uniqueTarget(destination, stem)
                     let res = FileService.extract(
@@ -1119,6 +1228,7 @@ public final class TaskQueue {
             task.state = .running
             task.startedAt = now
             task.detailText = "执行中…"
+            persistJournalAsync()
             emitChange()
 
             let report = Self.makeProgressReporter(queue: self, task: task)
@@ -1152,6 +1262,7 @@ public final class TaskQueue {
         task.state = .running
         task.startedAt = now
         task.detailText = "执行中…"
+        persistJournalAsync()
         emitChange()
 
         DispatchQueue.global(qos: .userInitiated).async { [weak self] in
@@ -1180,11 +1291,13 @@ public final class TaskQueue {
         task.finishedAt = now
 
         if task.isCancelled {
+            cancelPendingAutoRetry(for: task.id)
             task.state = .cancelled
             task.detailText = "已取消"
         } else {
             switch result {
             case .success:
+                cancelPendingAutoRetry(for: task.id)
                 task.progress = 1
                 task.state = .finished
                 let skipped = task.skippedItemCount
@@ -1202,6 +1315,7 @@ public final class TaskQueue {
                     onTransferCompleted?(task.kind, pairs)
                 }
                 task.transferDescriptor = nil
+                task.persistedSpec = nil
                 let elapsed = task.activeDurationSeconds ?? task.startedAt.map { max(0, now.timeIntervalSince($0)) }
                 if task.isRemoteTransfer || task.kind == .download || task.kind == .upload {
                     onRemoteTransferFinished?(task, true)
@@ -1230,20 +1344,23 @@ public final class TaskQueue {
                 task.stagedErrorEntries = []
                 task.state = .failed(err.message)
                 task.detailText = err.message
+                let scheduledAutoRetry = scheduleAutoRetryIfEligible(for: task, errorMessage: err.message)
                 onTaskFailed?(task, err.message)
                 let elapsed = task.activeDurationSeconds ?? task.startedAt.map { max(0, now.timeIntervalSince($0)) }
-                if task.isRemoteTransfer || task.kind == .download || task.kind == .upload {
-                    onRemoteTransferFinished?(task, false)
+                if !scheduledAutoRetry {
+                    if task.isRemoteTransfer || task.kind == .download || task.kind == .upload {
+                        onRemoteTransferFinished?(task, false)
+                    }
+                    notificationService.notifyTaskFinished(
+                        kind: task.kind,
+                        title: task.title,
+                        destination: task.destination,
+                        errorMessage: err.message,
+                        isRemoteTransfer: task.isRemoteTransfer,
+                        isSilentAutoSaveBack: task.isSilentAutoSaveBack,
+                        durationSeconds: elapsed
+                    )
                 }
-                notificationService.notifyTaskFinished(
-                    kind: task.kind,
-                    title: task.title,
-                    destination: task.destination,
-                    errorMessage: err.message,
-                    isRemoteTransfer: task.isRemoteTransfer,
-                    isSilentAutoSaveBack: task.isSilentAutoSaveBack,
-                    durationSeconds: elapsed
-                )
             }
         }
         if task.hasRunningSlot {
@@ -1251,6 +1368,7 @@ public final class TaskQueue {
             runningCount = max(0, runningCount - 1)
         }
         pruneCompletedIfNeeded()
+        persistJournalAsync()
         emitChange()
         onDestinationUpdated?(task.destination)
         if task.kind == .move {
@@ -1274,9 +1392,616 @@ public final class TaskQueue {
         }
     }
 
+    // MARK: - Journal Persistence, Restoration & Auto-Retry
+
+    public func currentPersistedSpecs(now: Date = Date()) -> [PersistedTransferSpec] {
+        var specs: [PersistedTransferSpec] = []
+        for task in tasks where !task.isSessionOnly {
+            guard var spec = task.persistedSpec else { continue }
+            switch task.state {
+            case .waiting:
+                spec.state = .waiting
+                spec.failureMessage = nil
+            case .running:
+                spec.state = .running
+                spec.failureMessage = nil
+            case .paused:
+                spec.state = .paused
+                spec.failureMessage = nil
+            case .failed(let message):
+                spec.state = .failed
+                spec.failureMessage = message
+                let failedURLs = task.failedSourceURLs
+                if !spec.isRemote && !failedURLs.isEmpty {
+                    spec.sourcePaths = failedURLs.map(\.path)
+                }
+            case .finished, .cancelled:
+                continue
+            }
+            spec.retryCount = task.retryCount
+            spec.errorEntries = task.errorEntries
+            spec.bytesCompleted = task.bytesCompleted
+            spec.bytesTotal = task.bytesTotal
+            spec.updatedAt = now
+            specs.append(spec)
+        }
+        return specs
+    }
+
+    public func persistJournalAsync() {
+        guard let journalURL else { return }
+        let specs = currentPersistedSpecs()
+        TransferJournalStore.saveAsync(specs, to: journalURL)
+    }
+
+    @discardableResult
+    public func persistJournalSync() -> Bool {
+        guard let journalURL else { return true }
+        let specs = currentPersistedSpecs()
+        return TransferJournalStore.saveSync(specs, to: journalURL)
+    }
+
+    @discardableResult
+    public func restoreFromJournal(from url: URL? = nil, now: Date = Date()) -> TransferJournalLoadResult {
+        guard let targetURL = url ?? journalURL else {
+            return TransferJournalLoadResult(entries: [])
+        }
+        let loadResult = TransferJournalStore.loadWithStatus(from: targetURL, now: now)
+        guard !loadResult.entries.isEmpty else {
+            return loadResult
+        }
+        let existingIDs = Set(tasks.map(\.id))
+        var addedAny = false
+        for spec in loadResult.entries where !existingIDs.contains(spec.id) {
+            let destURL: URL
+            if spec.destinationPath.contains("://"), let parsed = URL(string: spec.destinationPath) {
+                destURL = parsed
+            } else {
+                destURL = URL(fileURLWithPath: spec.destinationPath)
+            }
+            var seenDirs = Set<String>()
+            var sourceDirs: [URL] = []
+            for path in spec.sourcePaths where !path.isEmpty {
+                let parent = URL(fileURLWithPath: path).deletingLastPathComponent()
+                let key = parent.standardizedFileURL.path
+                if seenDirs.insert(key).inserted {
+                    sourceDirs.append(parent)
+                }
+            }
+            let task = TaskItem(
+                id: spec.id,
+                kind: spec.kind.taskKind,
+                title: spec.title,
+                destination: destURL,
+                sourceDirectories: sourceDirs,
+                isRemoteTransfer: spec.isRemote,
+                isSilentAutoSaveBack: false,
+                isSessionOnly: false
+            )
+            task.persistedSpec = spec
+            task.retryCount = spec.retryCount
+            task.bytesCompleted = spec.bytesCompleted
+            task.bytesTotal = spec.bytesTotal
+            task.errorEntries = spec.errorEntries
+            if spec.bytesTotal > 0 {
+                task.progress = min(1.0, max(0, Double(spec.bytesCompleted) / Double(spec.bytesTotal)))
+            }
+            if spec.state == .failed {
+                let message =
+                    spec.failureMessage
+                    ?? spec.errorEntries.first?.message
+                    ?? GotooL10n.text("taskQueue.error.transferFailed", defaultValue: "Transfer failed")
+                task.state = .failed(message)
+                task.detailText = message
+            } else {
+                // Restored unfinished transfers always start paused so nothing runs without user consent.
+                task.state = .paused
+                task.isPaused = true
+                task.pauseGate.pause()
+                task.detailText = GotooL10n.text("taskQueue.state.restoredPaused", defaultValue: "Paused (Restored)")
+            }
+            task.transferDescriptor = rehydrateDescriptor(for: spec)
+            prepareExecutionClosures(for: task, overrideLocalURLs: nil)
+            tasks.append(task)
+            addedAny = true
+        }
+        if addedAny {
+            emitChange()
+        }
+        return loadResult
+    }
+
+    private func resolveServerConfig(id: UUID) -> ServerConnectionConfig? {
+        if let serverLookup {
+            return serverLookup(id)
+        }
+        return AppState.shared.settings.savedServers.first { $0.id == id }
+    }
+
+    private func resolveCloudAccount(id: UUID) -> CloudDriveAccount? {
+        if let cloudAccountLookup {
+            return cloudAccountLookup(id)
+        }
+        return AppState.shared.settings.cloudAccounts.first { $0.id == id }
+    }
+
+    private func resolveCloudService() -> CloudDriveService {
+        if let cloudServiceLookup {
+            return cloudServiceLookup()
+        }
+        return AppState.shared.cloudDriveService
+    }
+
+    private func resolveTailscaleStatus() -> TailscaleStatusSnapshot {
+        if let tailscaleStatusLookup {
+            return tailscaleStatusLookup()
+        }
+        return AppState.shared.tailscaleStatus
+    }
+
+    private func rehydrateDescriptor(for spec: PersistedTransferSpec) -> TransferDescriptor {
+        if !spec.isRemote {
+            let entries: [FileEntry] = spec.sourcePaths.map { path in
+                let url = URL(fileURLWithPath: path)
+                if FileManager.default.fileExists(atPath: path) {
+                    return FileService.makeEntry(for: url)
+                }
+                return FileEntry(url: url, name: url.lastPathComponent, isDirectory: false)
+            }
+            return .localTransfer(
+                items: entries,
+                kind: spec.kind.taskKind,
+                destination: URL(fileURLWithPath: spec.destinationPath),
+                conflictPolicy: spec.conflictPolicy.conflictPolicy,
+                archiveFormat: spec.archiveFormat?.archiveFormat ?? .zip,
+                archiveName: spec.archiveName,
+                excludePatterns: spec.excludePatterns,
+                password: nil
+            )
+        }
+
+        let passwordResolver: @Sendable (String) -> String? =
+            passwordLookup ?? { account in
+                KeychainHelper.loadPassword(account: account)
+            }
+        return .remoteAsync { [weak self] taskItem, report in
+            guard let self else {
+                return .failure(
+                    FileOpError(message: GotooL10n.text("taskQueue.error.queueUnavailable", defaultValue: "Transfer queue is no longer available.")))
+            }
+            guard let targetKind = spec.remoteTargetKind else {
+                return .failure(
+                    FileOpError(
+                        message: GotooL10n.text("taskQueue.error.unsupportedRestoredRemote", defaultValue: "Unsupported persisted remote transfer metadata.")))
+            }
+
+            switch targetKind {
+            case .serverDownload, .serverUpload:
+                guard let serverID = spec.remoteServerID else {
+                    return .failure(
+                        FileOpError(message: GotooL10n.text("taskQueue.error.missingServerConfig", defaultValue: "Saved server configuration was not found.")))
+                }
+                let resolvedServer: (config: ServerConnectionConfig?, tailscale: TailscaleStatusSnapshot) = await MainActor.run {
+                    (self.resolveServerConfig(id: serverID), self.resolveTailscaleStatus())
+                }
+                guard let config = resolvedServer.config else {
+                    return .failure(
+                        FileOpError(message: GotooL10n.text("taskQueue.error.missingServerConfig", defaultValue: "Saved server configuration was not found.")))
+                }
+                let password = passwordResolver(config.id.uuidString)
+                if spec.requiresKeychainPassword && password == nil {
+                    return .failure(
+                        FileOpError(
+                            message: GotooL10n.text(
+                                "taskQueue.error.missingKeychainCredentials",
+                                defaultValue: "Server credentials are unavailable in Keychain."
+                            )))
+                }
+                let tailscaleRoute = TailscaleService.resolveDialRoute(forHost: config.host, snapshot: resolvedServer.tailscale)
+                return Self.executeRehydratedServerTransfer(
+                    spec: spec,
+                    targetKind: targetKind,
+                    config: config,
+                    password: password,
+                    tailscaleRoute: tailscaleRoute,
+                    taskItem: taskItem,
+                    report: report
+                )
+
+            case .cloudDownload, .cloudUpload:
+                guard let accountID = spec.cloudAccountID else {
+                    return .failure(
+                        FileOpError(
+                            message: GotooL10n.text("taskQueue.error.missingCloudAccount", defaultValue: "Cloud drive account was not found or is disabled.")))
+                }
+                let resolvedCloud: (account: CloudDriveAccount?, service: CloudDriveService) = await MainActor.run {
+                    (self.resolveCloudAccount(id: accountID), self.resolveCloudService())
+                }
+                guard let account = resolvedCloud.account, account.isEnabled else {
+                    return .failure(
+                        FileOpError(
+                            message: GotooL10n.text("taskQueue.error.missingCloudAccount", defaultValue: "Cloud drive account was not found or is disabled.")))
+                }
+                let cloudService = resolvedCloud.service
+                if targetKind == .cloudDownload {
+                    guard let fileID = spec.remoteSourcePaths.first, !fileID.isEmpty else {
+                        return .failure(
+                            FileOpError(message: GotooL10n.text("taskQueue.error.missingRemoteSource", defaultValue: "Remote source path is missing.")))
+                    }
+                    let destination = URL(fileURLWithPath: spec.destinationPath)
+                    let filename = spec.remoteFilename ?? destination.lastPathComponent
+                    let onTask: @Sendable (URLSessionTask) -> Void = { urlTask in
+                        taskItem.bindURLSessionTask(urlTask)
+                    }
+                    switch account.provider {
+                    case .googleDrive:
+                        return await cloudService.googleClient.downloadFile(
+                            account: account,
+                            fileID: fileID,
+                            filename: filename,
+                            mimeType: spec.remoteMimeType,
+                            to: destination,
+                            onProgress: report,
+                            onTaskCreated: onTask
+                        )
+                    case .cloud123:
+                        return await cloudService.pan123Client.downloadFile(
+                            account: account,
+                            fileID: fileID,
+                            filename: filename,
+                            to: destination,
+                            onProgress: report,
+                            onTaskCreated: onTask
+                        )
+                    }
+                } else {
+                    guard let localPath = spec.sourcePaths.first, !localPath.isEmpty else {
+                        return .failure(
+                            FileOpError(message: GotooL10n.text("taskQueue.error.missingSourcePaths", defaultValue: "Source file paths are missing.")))
+                    }
+                    let localURL = URL(fileURLWithPath: localPath)
+                    guard FileManager.default.fileExists(atPath: localURL.path) else {
+                        let msg = String(
+                            format: GotooL10n.text("taskQueue.error.missingSourceFile", defaultValue: "Source path no longer exists: %@"),
+                            localURL.lastPathComponent
+                        )
+                        return .failure(FileOpError(message: msg))
+                    }
+                    let parentFolderID = spec.remoteDestinationPath ?? account.rootFolderID
+                    let onTask: @Sendable (URLSessionTask) -> Void = { urlTask in
+                        taskItem.bindURLSessionTask(urlTask)
+                    }
+                    switch account.provider {
+                    case .googleDrive:
+                        let res = await cloudService.googleClient.uploadFile(
+                            account: account,
+                            localURL: localURL,
+                            parentFolderID: parentFolderID,
+                            filename: spec.remoteFilename,
+                            onProgress: report,
+                            onTaskCreated: onTask
+                        )
+                        return res.map { _ in () }
+                    case .cloud123:
+                        let res = await cloudService.pan123Client.uploadFile(
+                            account: account,
+                            localURL: localURL,
+                            parentFolderID: parentFolderID,
+                            filename: spec.remoteFilename,
+                            onProgress: report,
+                            onTaskCreated: onTask
+                        )
+                        return res.map { _ in () }
+                    }
+                }
+            }
+        }
+    }
+
+    private nonisolated static func executeRehydratedServerTransfer(
+        spec: PersistedTransferSpec,
+        targetKind: PersistedRemoteTargetKind,
+        config: ServerConnectionConfig,
+        password: String?,
+        tailscaleRoute: TailscaleDialRoute?,
+        taskItem: TaskItem,
+        report: @escaping @Sendable (Double, Int64, Int64) -> Void
+    ) -> OpResult {
+        if targetKind == .serverDownload {
+            guard let remotePath = spec.remoteSourcePaths.first, !remotePath.isEmpty else {
+                return .failure(FileOpError(message: GotooL10n.text("taskQueue.error.missingRemoteSource", defaultValue: "Remote source path is missing.")))
+            }
+            let localDest = URL(fileURLWithPath: spec.destinationPath)
+            switch config.kind {
+            case .webdav:
+                return NetworkService.downloadWebDAVStreaming(
+                    config: config,
+                    remotePath: remotePath,
+                    password: password,
+                    to: localDest,
+                    tailscaleRoute: tailscaleRoute,
+                    onProgress: report,
+                    onTaskCreated: { urlTask in
+                        taskItem.bindURLSessionTask(urlTask)
+                    }
+                )
+            case .sftp:
+                return NetworkService.downloadSFTP(
+                    config: config,
+                    remotePath: remotePath,
+                    to: localDest,
+                    isDirectory: spec.isRemoteDirectory,
+                    password: password,
+                    tailscaleRoute: tailscaleRoute,
+                    resumeExisting: spec.resumeExisting && !spec.isRemoteDirectory,
+                    isCancelled: { taskItem.isCancelled },
+                    isPaused: { taskItem.isPaused },
+                    waitIfPaused: { taskItem.pauseGate.waitIfPaused() },
+                    onProgress: report,
+                    onProcessCreated: { proc in
+                        taskItem.bindSubprocess(proc, pauseMode: .cancelAndResume)
+                    }
+                )
+            case .ftp:
+                if spec.isRemoteDirectory {
+                    return NetworkService.downloadFTPDirectory(
+                        config: config,
+                        remotePath: remotePath,
+                        to: localDest,
+                        password: password,
+                        tailscaleRoute: tailscaleRoute,
+                        isCancelled: { taskItem.isCancelled },
+                        isPaused: { taskItem.isPaused },
+                        waitIfPaused: { taskItem.pauseGate.waitIfPaused() },
+                        onProgress: report,
+                        onProcessCreated: { proc in
+                            taskItem.bindSubprocess(proc, pauseMode: .cancelAndResume)
+                        }
+                    )
+                }
+                return NetworkService.downloadFTP(
+                    config: config,
+                    remotePath: remotePath,
+                    to: localDest,
+                    password: password,
+                    tailscaleRoute: tailscaleRoute,
+                    resumeExisting: spec.resumeExisting,
+                    isCancelled: { taskItem.isCancelled },
+                    isPaused: { taskItem.isPaused },
+                    waitIfPaused: { taskItem.pauseGate.waitIfPaused() },
+                    onProgress: report,
+                    onProcessCreated: { proc in
+                        taskItem.bindSubprocess(proc, pauseMode: .cancelAndResume)
+                    }
+                )
+            case .smb:
+                return .failure(
+                    FileOpError(
+                        message: GotooL10n.text(
+                            "taskQueue.error.smbRehydrationUnsupported",
+                            defaultValue: "SMB mount must be reconnected manually before resuming."
+                        )))
+            }
+        }
+
+        // Server upload
+        let localURLs = spec.sourcePaths.map { URL(fileURLWithPath: $0) }
+        guard !localURLs.isEmpty else {
+            return .failure(FileOpError(message: GotooL10n.text("taskQueue.error.missingSourcePaths", defaultValue: "Source file paths are missing.")))
+        }
+        let remoteParent = spec.remoteDestinationPath ?? config.basePath
+        var failures: [String] = []
+        var entries: [TaskErrorEntry] = []
+        for (idx, localURL) in localURLs.enumerated() {
+            if !taskItem.pauseGate.waitIfPaused() || taskItem.isCancelled {
+                return .failure(FileOpError(message: GotooL10n.text("taskQueue.state.cancelled", defaultValue: "Cancelled")))
+            }
+            guard FileManager.default.fileExists(atPath: localURL.path) else {
+                let msg = String(
+                    format: GotooL10n.text("taskQueue.error.missingSourceFile", defaultValue: "Source path no longer exists: %@"),
+                    localURL.lastPathComponent
+                )
+                failures.append(msg)
+                entries.append(TaskErrorEntry(itemName: localURL.lastPathComponent, sourcePath: localURL.path, message: msg))
+                continue
+            }
+            let targetRemotePath: String
+            if idx < spec.remoteSourcePaths.count, !spec.remoteSourcePaths[idx].isEmpty {
+                targetRemotePath = spec.remoteSourcePaths[idx]
+            } else {
+                let trimmedParent = remoteParent.hasSuffix("/") ? String(remoteParent.dropLast()) : remoteParent
+                targetRemotePath = "\(trimmedParent)/\(localURL.lastPathComponent)"
+            }
+            let res: OpResult
+            switch config.kind {
+            case .sftp:
+                res = NetworkService.uploadSFTP(
+                    localURL: localURL,
+                    config: config,
+                    remotePath: targetRemotePath,
+                    password: password,
+                    tailscaleRoute: tailscaleRoute,
+                    resumeExisting: spec.resumeExisting,
+                    isCancelled: { taskItem.isCancelled },
+                    isPaused: { taskItem.isPaused },
+                    waitIfPaused: { taskItem.pauseGate.waitIfPaused() },
+                    onProgress: report,
+                    onProcessCreated: { proc in
+                        taskItem.bindSubprocess(proc, pauseMode: .cancelAndResume)
+                    }
+                )
+            case .webdav:
+                res = NetworkService.uploadWebDAVStreaming(
+                    localURL: localURL,
+                    config: config,
+                    remotePath: targetRemotePath,
+                    password: password,
+                    tailscaleRoute: tailscaleRoute,
+                    onProgress: report,
+                    onTaskCreated: { urlTask in
+                        taskItem.bindURLSessionTask(urlTask)
+                    }
+                )
+            case .ftp:
+                res = NetworkService.uploadFTP(
+                    localURL: localURL,
+                    config: config,
+                    remotePath: targetRemotePath,
+                    password: password,
+                    tailscaleRoute: tailscaleRoute,
+                    resumeExisting: spec.resumeExisting,
+                    isCancelled: { taskItem.isCancelled },
+                    isPaused: { taskItem.isPaused },
+                    waitIfPaused: { taskItem.pauseGate.waitIfPaused() },
+                    onProgress: report,
+                    onProcessCreated: { proc in
+                        taskItem.bindSubprocess(proc, pauseMode: .cancelAndResume)
+                    }
+                )
+            case .smb:
+                res = .failure(
+                    FileOpError(
+                        message: GotooL10n.text(
+                            "taskQueue.error.smbRehydrationUnsupported",
+                            defaultValue: "SMB mount must be reconnected manually before resuming."
+                        )))
+            }
+            if case .failure(let err) = res {
+                failures.append("\(localURL.lastPathComponent): \(err.message)")
+                entries.append(TaskErrorEntry(itemName: localURL.lastPathComponent, sourcePath: localURL.path, message: err.message))
+            }
+        }
+        taskItem.stagedErrorEntries = entries
+        return failures.isEmpty ? .success(()) : .failure(FileOpError(message: failures.joined(separator: "\n")))
+    }
+
+    public nonisolated static func retryDelay(attempt: Int, baseDelaySeconds: Double) -> TimeInterval {
+        let clampedBase = min(60.0, max(0.1, baseDelaySeconds.isFinite ? baseDelaySeconds : 2.0))
+        let exponent = max(0, min(10, attempt - 1))
+        return min(300.0, clampedBase * pow(2.0, Double(exponent)))
+    }
+
+    public nonisolated static func isTransientRemoteError(_ message: String) -> Bool {
+        let lower = message.lowercased()
+        let nonTransientIndicators = [
+            "permission denied",
+            "authentication failed",
+            "unauthorized",
+            "forbidden",
+            "401",
+            "403",
+            "404",
+            "no such file",
+            "not found",
+            "disk full",
+            "no space left",
+            "cancelled",
+            "canceled",
+            "keychain",
+            // Localized non-transient keywords (permission, auth, password, disk full, missing, cancelled)
+            "\u{6743}\u{9650}\u{4E0D}\u{8DB3}",
+            "\u{8BA4}\u{8BC1}\u{5931}\u{8D25}",
+            "\u{5BC6}\u{7801}\u{9519}\u{8BEF}",
+            "\u{78C1}\u{76D8}\u{5DF2}\u{6EE1}",
+            "\u{4E0D}\u{5B58}\u{5728}",
+            "\u{4EFB}\u{52A1}\u{5DF2}\u{53D6}\u{6D88}",
+        ]
+        if nonTransientIndicators.contains(where: { lower.contains($0) }) {
+            return false
+        }
+        let transientIndicators = [
+            "timed out",
+            "timeout",
+            "connection reset",
+            "connection refused",
+            "connection closed",
+            "broken pipe",
+            "network is unreachable",
+            "network connection was lost",
+            "temporarily unavailable",
+            "temporary failure",
+            "try again",
+            "could not connect",
+            "host unreachable",
+            "eof",
+            "502",
+            "503",
+            "504",
+            "429",
+            "too many requests",
+            "rate limit",
+            "ssl handshake",
+            "transport endpoint",
+            "socket",
+            // Localized transient network keywords (timeout, reset, disconnect, network, temporary, retry, unreachable, rate limit)
+            "\u{8D85}\u{65F6}",
+            "\u{8FDE}\u{63A5}\u{91CD}\u{7F6E}",
+            "\u{8FDE}\u{63A5}\u{4E2D}\u{65AD}",
+            "\u{8FDE}\u{63A5}\u{65AD}\u{5F00}",
+            "\u{7F51}\u{7EDC}",
+            "\u{6682}\u{65F6}",
+            "\u{7A0D}\u{540E}\u{91CD}\u{8BD5}",
+            "\u{65E0}\u{6CD5}\u{8FDE}\u{63A5}",
+            "\u{4E0D}\u{53EF}\u{8FBE}",
+            "\u{9650}\u{6D41}",
+            "\u{9891}\u{7387}\u{9650}\u{5236}",
+        ]
+        return transientIndicators.contains(where: { lower.contains($0) })
+    }
+
+    @discardableResult
+    private func scheduleAutoRetryIfEligible(for task: TaskItem, errorMessage: String) -> Bool {
+        cancelPendingAutoRetry(for: task.id)
+        guard task.isRemoteTransfer || task.kind == .download || task.kind == .upload else { return false }
+        guard task.canRetry, !task.isCancelled else { return false }
+        guard autoRetryMaxAttempts > 0, task.retryCount < autoRetryMaxAttempts else { return false }
+        guard Self.isTransientRemoteError(errorMessage) else { return false }
+
+        let nextAttempt = task.retryCount + 1
+        let maxAttempts = autoRetryMaxAttempts
+        let delay = Self.retryDelay(attempt: nextAttempt, baseDelaySeconds: autoRetryBaseDelaySeconds)
+        task.isPendingAutoRetry = true
+        task.detailText = String(
+            format: GotooL10n.text(
+                "taskQueue.state.autoRetryScheduled",
+                defaultValue: "Retrying in %.1fs (%lld/%lld)…"
+            ),
+            delay,
+            Int64(nextAttempt),
+            Int64(maxAttempts)
+        )
+
+        let retryTask = Task { @MainActor [weak self, weak task] in
+            do {
+                try await Task.sleep(for: .seconds(delay))
+            } catch {
+                return
+            }
+            guard !Task.isCancelled, let self, let task else { return }
+            guard self.pendingRetryTasks[task.id] != nil else { return }
+            self.pendingRetryTasks.removeValue(forKey: task.id)
+            task.isPendingAutoRetry = false
+            guard !task.isCancelled, case .failed = task.state, task.canRetry else { return }
+            task.retryCount += 1
+            _ = self.retry(task, resetRetryCount: false)
+        }
+        pendingRetryTasks[task.id] = retryTask
+        return true
+    }
+
+    private func cancelPendingAutoRetry(for taskID: UUID) {
+        if let existing = pendingRetryTasks.removeValue(forKey: taskID) {
+            existing.cancel()
+        }
+        if let task = tasks.first(where: { $0.id == taskID }) {
+            task.isPendingAutoRetry = false
+        }
+    }
+
     // MARK: - 暂停 / 继续 / 重试 / 取消
 
     public func pause(_ task: TaskItem) {
+        cancelPendingAutoRetry(for: task.id)
         switch task.state {
         case .running:
             task.isPaused = true
@@ -1293,12 +2018,14 @@ public final class TaskQueue {
                     proc.terminate()
                 }
             }
+            persistJournalAsync()
             emitChange()
         case .waiting:
             task.isPaused = true
             task.pauseGate.pause()
             task.state = .paused
             task.detailText = "已暂停"
+            persistJournalAsync()
             emitChange()
         default:
             break
@@ -1317,10 +2044,12 @@ public final class TaskQueue {
                 _ = kill(proc.processIdentifier, SIGCONT)
             }
             task.resumeHook?()
+            persistJournalAsync()
             emitChange()
         } else {
             task.state = .waiting
             task.detailText = "等待队列"
+            persistJournalAsync()
             emitChange()
             pump()
         }
@@ -1347,7 +2076,16 @@ public final class TaskQueue {
 
     @discardableResult
     public func retry(_ task: TaskItem) -> Bool {
+        retry(task, resetRetryCount: true)
+    }
+
+    @discardableResult
+    private func retry(_ task: TaskItem, resetRetryCount: Bool) -> Bool {
         guard task.canRetry else { return false }
+        cancelPendingAutoRetry(for: task.id)
+        if resetRetryCount {
+            task.retryCount = 0
+        }
         let retryURLs = task.failedSourceURLs
         task.isCancelled = false
         task.isPaused = false
@@ -1366,12 +2104,30 @@ public final class TaskQueue {
         task.detailText = "等待重试"
         task.state = .waiting
         prepareExecutionClosures(for: task, overrideLocalURLs: retryURLs.isEmpty ? nil : retryURLs)
+        persistJournalAsync()
         emitChange()
         pump()
         return true
     }
 
+    @discardableResult
+    public func retryAllFailed() -> Int {
+        let targets = tasks.filter {
+            if case .failed = $0.state, $0.canRetry { return true }
+            return false
+        }
+        var retriedCount = 0
+        for task in targets {
+            if retry(task, resetRetryCount: true) {
+                retriedCount += 1
+            }
+        }
+        return retriedCount
+    }
+
     public func cancel(_ task: TaskItem) {
+        let hadPendingAutoRetry = pendingRetryTasks[task.id] != nil
+        cancelPendingAutoRetry(for: task.id)
         task.isCancelled = true
         task.isPaused = false
         task.pauseGate.cancel()
@@ -1380,6 +2136,7 @@ public final class TaskQueue {
             task.state = .cancelled
             task.finishedAt = Date()
             task.detailText = "已取消"
+            persistJournalAsync()
             emitChange()
             pump()
         case .paused:
@@ -1392,11 +2149,13 @@ public final class TaskQueue {
                 }
                 task.cancelHook?()
                 task.detailText = "正在取消…"
+                persistJournalAsync()
                 emitChange()
             } else {
                 task.state = .cancelled
                 task.finishedAt = Date()
                 task.detailText = "已取消"
+                persistJournalAsync()
                 emitChange()
                 pump()
             }
@@ -1409,23 +2168,34 @@ public final class TaskQueue {
             }
             task.cancelHook?()
             task.detailText = "正在取消…"
+            persistJournalAsync()
             emitChange()
+        case .failed:
+            if hadPendingAutoRetry {
+                task.state = .cancelled
+                task.finishedAt = Date()
+                task.detailText = GotooL10n.text("taskQueue.state.cancelled", defaultValue: "Cancelled")
+                persistJournalAsync()
+                emitChange()
+            }
         default:
             break
         }
     }
 
     public func cancelAll() {
-        for task in tasks where task.state.isActive {
+        for task in tasks where task.state.isActive || pendingRetryTasks[task.id] != nil {
             cancel(task)
         }
     }
 
     public func clearFinished() {
         for task in tasks where !task.state.isActive {
+            cancelPendingAutoRetry(for: task.id)
             task.releaseRetainedPayloads()
         }
         tasks.removeAll { !$0.state.isActive }
+        persistJournalAsync()
         emitChange()
     }
 }
@@ -1444,16 +2214,26 @@ public final class TaskListWindowController: GotooAccessibleWindowController, Go
     private let errorScrollView = NSScrollView(frame: .zero)
     private let errorTextView = NSTextView(frame: .zero)
     private let summaryLabel = NSTextField(labelWithString: "")
+    private let exportLogsButton = GotooPillButton(
+        title: GotooL10n.text("taskQueue.button.exportLogs", defaultValue: "Export Logs"),
+        style: .neutral
+    )
+    private let retryFailedButton = GotooPillButton(
+        title: GotooL10n.text("taskQueue.button.retryAllFailed", defaultValue: "Retry All Failed"),
+        style: .neutral
+    )
     private let pauseAllButton = GotooPillButton(title: "全部暂停", style: .neutral)
     private let stopAllButton = GotooPillButton(title: "全部停止", style: .destructive)
     private let clearButton = GotooPillButton(title: "清除已完成", style: .neutral)
+    private var activeExportPanel: NSSavePanel?
+    private var selectedExportFormat: TransferLogExportFormat = .log
     private var listenerID: UUID?
     private var isErrorDrawerVisible = false
     private var selectedTaskID: UUID?
 
     public init() {
         let window = NSWindow(
-            contentRect: NSRect(x: 0, y: 0, width: 780, height: 440),
+            contentRect: NSRect(x: 0, y: 0, width: 840, height: 440),
             styleMask: [.titled, .closable, .resizable],
             backing: .buffered,
             defer: false
@@ -1464,7 +2244,7 @@ public final class TaskListWindowController: GotooAccessibleWindowController, Go
         window.appearance = theme.appearance
         window.titlebarAppearsTransparent = true
         window.backgroundColor = theme.windowBackground
-        window.minSize = NSSize(width: 640, height: 300)
+        window.minSize = NSSize(width: 740, height: 300)
         super.init(window: window)
         buildUI()
         registerForThemeUpdates()
@@ -1487,6 +2267,17 @@ public final class TaskListWindowController: GotooAccessibleWindowController, Go
     public var isErrorDrawerVisibleForTesting: Bool { isErrorDrawerVisible }
     public var selectedErrorDrawerTextForTesting: String { errorTextView.string }
     public var tableColumnIdentifiersForTesting: [String] { table.tableColumns.map(\.identifier.rawValue) }
+    public var isRetryAllFailedEnabledForTesting: Bool { retryFailedButton.isEnabled }
+    public var isExportLogsEnabledForTesting: Bool { exportLogsButton.isEnabled }
+
+    public func triggerRetryAllFailedForTesting() {
+        retryAllFailedClicked()
+    }
+
+    public func exportQueueLogs(to url: URL, format: TransferLogExportFormat) throws {
+        let records = TransferLogExporter.makeRecords(from: queue.tasks)
+        try TransferLogExporter.export(records: records, to: url, format: format)
+    }
 
     public func selectAndRevealTask(_ taskID: UUID) {
         selectedTaskID = taskID
@@ -1583,25 +2374,38 @@ public final class TaskListWindowController: GotooAccessibleWindowController, Go
 
         summaryLabel.font = DesignTokens.fontSmall()
         summaryLabel.textColor = theme.inkSecondary
-        summaryLabel.frame = NSRect(x: 16, y: 17, width: 340, height: 16)
-        summaryLabel.autoresizingMask = [.maxXMargin, .maxYMargin]
+        summaryLabel.lineBreakMode = .byTruncatingTail
+        summaryLabel.frame = NSRect(x: 16, y: 17, width: max(140, content.bounds.width - 530), height: 16)
+        summaryLabel.autoresizingMask = [.width, .maxYMargin]
         content.addSubview(summaryLabel)
+
+        exportLogsButton.target = self
+        exportLogsButton.action = #selector(exportLogsClicked)
+        exportLogsButton.frame = NSRect(x: content.bounds.width - 516, y: 11, width: 88, height: 26)
+        exportLogsButton.autoresizingMask = [.minXMargin, .maxYMargin]
+        content.addSubview(exportLogsButton)
+
+        retryFailedButton.target = self
+        retryFailedButton.action = #selector(retryAllFailedClicked)
+        retryFailedButton.frame = NSRect(x: content.bounds.width - 420, y: 11, width: 100, height: 26)
+        retryFailedButton.autoresizingMask = [.minXMargin, .maxYMargin]
+        content.addSubview(retryFailedButton)
 
         pauseAllButton.target = self
         pauseAllButton.action = #selector(togglePauseAll)
-        pauseAllButton.frame = NSRect(x: content.bounds.width - 316, y: 11, width: 92, height: 26)
+        pauseAllButton.frame = NSRect(x: content.bounds.width - 312, y: 11, width: 88, height: 26)
         pauseAllButton.autoresizingMask = [.minXMargin, .maxYMargin]
         content.addSubview(pauseAllButton)
 
         stopAllButton.target = self
         stopAllButton.action = #selector(stopAll)
-        stopAllButton.frame = NSRect(x: content.bounds.width - 216, y: 11, width: 92, height: 26)
+        stopAllButton.frame = NSRect(x: content.bounds.width - 216, y: 11, width: 88, height: 26)
         stopAllButton.autoresizingMask = [.minXMargin, .maxYMargin]
         content.addSubview(stopAllButton)
 
         clearButton.target = self
         clearButton.action = #selector(clear)
-        clearButton.frame = NSRect(x: content.bounds.width - 116, y: 11, width: 102, height: 26)
+        clearButton.frame = NSRect(x: content.bounds.width - 120, y: 11, width: 106, height: 26)
         clearButton.autoresizingMask = [.minXMargin, .maxYMargin]
         content.addSubview(clearButton)
 
@@ -1678,6 +2482,8 @@ public final class TaskListWindowController: GotooAccessibleWindowController, Go
         pauseAllButton.title = allActivePaused ? "全部继续" : "全部暂停"
         pauseAllButton.isEnabled = active > 0
         stopAllButton.isEnabled = active > 0
+        retryFailedButton.isEnabled = queue.retryableFailedCount > 0
+        exportLogsButton.isEnabled = !queue.tasks.isEmpty
     }
 
     public func applyTheme() {
@@ -1694,6 +2500,8 @@ public final class TaskListWindowController: GotooAccessibleWindowController, Go
         copyErrorsButton.applyTheme()
         closeDrawerButton.applyTheme()
         summaryLabel.textColor = theme.inkSecondary
+        exportLogsButton.applyTheme()
+        retryFailedButton.applyTheme()
         pauseAllButton.applyTheme()
         stopAllButton.applyTheme()
         clearButton.applyTheme()
@@ -1702,11 +2510,90 @@ public final class TaskListWindowController: GotooAccessibleWindowController, Go
 
     @objc private func clear() { queue.clearFinished() }
     @objc private func stopAll() { queue.cancelAll() }
+    @objc private func retryAllFailedClicked() { _ = queue.retryAllFailed() }
     @objc private func copyErrors() { copySelectedErrorsToPasteboard() }
     @objc private func closeErrorDrawer() {
         isErrorDrawerVisible = false
         layoutPanels()
         rebuildKeyViewLoop()
+    }
+
+    @objc private func exportLogsClicked() {
+        guard !queue.tasks.isEmpty else { return }
+        selectedExportFormat = .log
+        let panel = NSSavePanel()
+        panel.title = GotooL10n.text("taskQueue.exportLogs.panelTitle", defaultValue: "Export Transfer Logs")
+        panel.nameFieldStringValue = TransferLogExporter.defaultFilename(format: selectedExportFormat)
+        panel.canCreateDirectories = true
+        if let logType = UTType(filenameExtension: "log") {
+            panel.allowedContentTypes = [logType, .plainText]
+        } else {
+            panel.allowedContentTypes = [.plainText]
+        }
+
+        let accessory = NSView(frame: NSRect(x: 0, y: 0, width: 280, height: 34))
+        let formatLabel = NSTextField(labelWithString: GotooL10n.text("taskQueue.exportLogs.formatLabel", defaultValue: "Format:"))
+        formatLabel.font = DesignTokens.fontSmall()
+        formatLabel.frame = NSRect(x: 8, y: 8, width: 64, height: 18)
+        accessory.addSubview(formatLabel)
+
+        let popup = NSPopUpButton(frame: NSRect(x: 74, y: 4, width: 196, height: 26), pullsDown: false)
+        popup.addItems(withTitles: [
+            GotooL10n.text("taskQueue.exportLogs.formatLog", defaultValue: "Plain Text (.log)"),
+            GotooL10n.text("taskQueue.exportLogs.formatJSON", defaultValue: "Structured JSON (.json)"),
+        ])
+        popup.selectItem(at: 0)
+        popup.target = self
+        popup.action = #selector(exportFormatChanged(_:))
+        accessory.addSubview(popup)
+        panel.accessoryView = accessory
+        activeExportPanel = panel
+
+        let hostWindow = window
+        let records = TransferLogExporter.makeRecords(from: queue.tasks)
+        Task { @MainActor [weak self] in
+            guard let self else { return }
+            let destinationURL = await WindowSheetCoordinator.presentSavePanel(panel, in: hostWindow)
+            let chosenFormat = self.selectedExportFormat
+            self.activeExportPanel = nil
+            guard let destinationURL else { return }
+            do {
+                try TransferLogExporter.export(records: records, to: destinationURL, format: chosenFormat)
+                AppState.shared.setStatus(
+                    String(
+                        format: GotooL10n.text("taskQueue.exportLogs.successStatus", defaultValue: "Exported transfer logs: %@"),
+                        destinationURL.lastPathComponent
+                    ),
+                    severity: .success
+                )
+            } catch {
+                let mapped = UserFacingErrorMapper.map(
+                    error,
+                    action: GotooL10n.text("taskQueue.exportLogs.actionName", defaultValue: "Export transfer logs")
+                )
+                AppState.shared.setStatus(mapped.inlineSummary, severity: .error)
+            }
+        }
+    }
+
+    @objc private func exportFormatChanged(_ sender: NSPopUpButton) {
+        let format: TransferLogExportFormat = sender.indexOfSelectedItem == 1 ? .json : .log
+        selectedExportFormat = format
+        guard let panel = activeExportPanel else { return }
+        switch format {
+        case .log:
+            if let logType = UTType(filenameExtension: "log") {
+                panel.allowedContentTypes = [logType, .plainText]
+            } else {
+                panel.allowedContentTypes = [.plainText]
+            }
+        case .json:
+            panel.allowedContentTypes = [.json]
+        }
+        let currentName = panel.nameFieldStringValue
+        let stem = (currentName as NSString).deletingPathExtension
+        let base = stem.isEmpty ? "gotoo-transfer-log" : stem
+        panel.nameFieldStringValue = "\(base).\(format.fileExtension)"
     }
 
     @objc private func togglePauseAll() {
@@ -1841,7 +2728,7 @@ extension TaskListWindowController: NSTableViewDataSource, NSTableViewDelegate {
                 primaryBtn.image = NSImage(systemSymbolName: "arrow.clockwise.circle.fill", accessibilityDescription: "重试")
                 primaryBtn.toolTip = "重试任务"
                 primaryBtn.isHidden = !task.canRetry
-                cancelBtn.isHidden = true
+                cancelBtn.isHidden = !task.isPendingAutoRetry
             case .finished:
                 primaryBtn.isHidden = true
                 cancelBtn.isHidden = true

@@ -1670,10 +1670,22 @@ public final class CloudDriveService {
         let gClient = googleClient
         let pClient = pan123Client
 
+        let taskTitle = "云端下载 \(filename)"
+        let spec = PersistedTransferSpec(
+            kind: .download,
+            title: taskTitle,
+            destinationPath: destination.path,
+            cloudAccountID: account.id,
+            remoteTargetKind: .cloudDownload,
+            remoteSourcePaths: [remoteID],
+            remoteFilename: filename,
+            remoteMimeType: mimeType
+        )
         return taskQueue.enqueueAsyncRemoteTransfer(
             kind: .download,
-            title: "云端下载 \(filename)",
-            destination: destination
+            title: taskTitle,
+            destination: destination,
+            persistedSpec: spec
         ) { taskItem, report in
             let onTask = Self.makeTaskCancelBridge(for: taskItem)
             switch account.provider {
@@ -1757,10 +1769,22 @@ public final class CloudDriveService {
         let gClient = googleClient
         let pClient = pan123Client
 
+        let taskTitle = "上传到 \(account.displayName)：\(displayName)"
+        let spec = PersistedTransferSpec(
+            kind: .upload,
+            title: taskTitle,
+            sourcePaths: [localURL.path],
+            destinationPath: destVirtualURL.absoluteString,
+            cloudAccountID: account.id,
+            remoteTargetKind: .cloudUpload,
+            remoteDestinationPath: parentFolderID,
+            remoteFilename: filename
+        )
         return taskQueue.enqueueAsyncRemoteTransfer(
             kind: .upload,
-            title: "上传到 \(account.displayName)：\(displayName)",
-            destination: destVirtualURL
+            title: taskTitle,
+            destination: destVirtualURL,
+            persistedSpec: spec
         ) { taskItem, report in
             let onTask = Self.makeTaskCancelBridge(for: taskItem)
             switch account.provider {

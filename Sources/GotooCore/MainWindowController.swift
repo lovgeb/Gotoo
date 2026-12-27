@@ -14179,10 +14179,21 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
         destinationDir: URL,
         title: String
     ) {
+        let spec = PersistedTransferSpec(
+            kind: .download,
+            title: title,
+            destinationPath: destinationDir.path,
+            remoteServerID: config.id,
+            remoteTargetKind: .serverDownload,
+            remoteSourcePaths: [remotePath],
+            isRemoteDirectory: true,
+            requiresKeychainPassword: !(password?.isEmpty ?? true)
+        )
         _ = TaskQueue.shared.enqueueAsyncRemoteTransfer(
             kind: .download,
             title: title,
-            destination: destinationDir
+            destination: destinationDir,
+            persistedSpec: spec
         ) { [weak self] taskItem, report in
             let res = await NetworkService.downloadWebDAVDirectory(
                 config: config,
@@ -14217,10 +14228,21 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
         destinationDir: URL,
         title: String
     ) {
+        let spec = PersistedTransferSpec(
+            kind: .download,
+            title: title,
+            destinationPath: destinationDir.path,
+            remoteServerID: config.id,
+            remoteTargetKind: .serverDownload,
+            remoteSourcePaths: [remotePath],
+            isRemoteDirectory: true,
+            requiresKeychainPassword: !(password?.isEmpty ?? true)
+        )
         _ = TaskQueue.shared.enqueueRemoteTransfer(
             kind: .download,
             title: title,
-            destination: destinationDir
+            destination: destinationDir,
+            persistedSpec: spec
         ) { [weak self] taskItem, onProgress in
             let res = NetworkService.downloadFTPDirectory(
                 config: config,
@@ -14269,10 +14291,22 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
         onComplete: @MainActor @Sendable @escaping (OpResult) -> Void
     ) {
         let tailscaleRoute = TailscaleService.resolveDialRoute(forHost: config.host, snapshot: state.tailscaleStatus)
+        let spec = PersistedTransferSpec(
+            kind: .download,
+            title: title,
+            destinationPath: destination.path,
+            remoteServerID: config.id,
+            remoteTargetKind: .serverDownload,
+            remoteSourcePaths: [remotePath],
+            isRemoteDirectory: isDirectory,
+            resumeExisting: resumeExisting && !isDirectory,
+            requiresKeychainPassword: !(password?.isEmpty ?? true)
+        )
         _ = TaskQueue.shared.enqueueRemoteTransfer(
             kind: .download,
             title: title,
-            destination: destination
+            destination: destination,
+            persistedSpec: spec
         ) { taskItem, onProgress in
             let res: OpResult
             switch config.kind {
@@ -14437,10 +14471,23 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
                 self.state.setStatus("已加入任务队列上传 \(targets.count) 个项目…", severity: .info)
 
                 if cfg.kind == .webdav {
+                    let uploadTitle = "上传 \(targets.count) 项 → \(cfg.name)"
+                    let webdavSpec = PersistedTransferSpec(
+                        kind: .upload,
+                        title: uploadTitle,
+                        sourcePaths: targets.map(\.localURL.path),
+                        destinationPath: FileManager.default.temporaryDirectory.path,
+                        remoteServerID: cfg.id,
+                        remoteTargetKind: .serverUpload,
+                        remoteSourcePaths: targets.map(\.remoteTarget),
+                        remoteDestinationPath: parentPath,
+                        requiresKeychainPassword: !(pwd?.isEmpty ?? true)
+                    )
                     _ = TaskQueue.shared.enqueueAsyncRemoteTransfer(
                         kind: .upload,
-                        title: "上传 \(targets.count) 项 → \(cfg.name)",
-                        destination: FileManager.default.temporaryDirectory
+                        title: uploadTitle,
+                        destination: FileManager.default.temporaryDirectory,
+                        persistedSpec: webdavSpec
                     ) { [weak self] taskItem, onProgress in
                         defer { PasteRoutingService.cleanupStagingDirectory(cleanupStagingDir) }
                         let activeSkipRules = TransferSkipRuleEngine.resolveActiveRules(for: cfg)
@@ -14547,10 +14594,24 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
                     return
                 }
 
+                let uploadTitle = "上传 \(targets.count) 项 → \(cfg.name)"
+                let remoteUploadSpec = PersistedTransferSpec(
+                    kind: .upload,
+                    title: uploadTitle,
+                    sourcePaths: targets.map(\.localURL.path),
+                    destinationPath: FileManager.default.temporaryDirectory.path,
+                    remoteServerID: cfg.id,
+                    remoteTargetKind: .serverUpload,
+                    remoteSourcePaths: targets.map(\.remoteTarget),
+                    remoteDestinationPath: parentPath,
+                    resumeExisting: targets.contains(where: \.resumeExisting),
+                    requiresKeychainPassword: !(pwd?.isEmpty ?? true)
+                )
                 _ = TaskQueue.shared.enqueueAsyncRemoteTransfer(
                     kind: .upload,
-                    title: "上传 \(targets.count) 项 → \(cfg.name)",
-                    destination: FileManager.default.temporaryDirectory
+                    title: uploadTitle,
+                    destination: FileManager.default.temporaryDirectory,
+                    persistedSpec: remoteUploadSpec
                 ) { [weak self] taskItem, onProgress in
                     defer { PasteRoutingService.cleanupStagingDirectory(cleanupStagingDir) }
                     let activeSkipRules = TransferSkipRuleEngine.resolveActiveRules(for: cfg)

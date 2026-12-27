@@ -429,6 +429,8 @@ public final class AppState {
         TaskQueue.shared.uploadBandwidthLimitKBps = max(0, loaded.uploadBandwidthLimitKBps)
         TaskQueue.shared.downloadBandwidthLimitKBps = max(0, loaded.downloadBandwidthLimitKBps)
         TransferSkipRuleEngine.configureGlobal(enabled: loaded.transferSkipRulesEnabled, rules: loaded.transferSkipRules)
+        TaskQueue.shared.autoRetryMaxAttempts = max(0, min(10, loaded.autoRetryMaxAttempts))
+        TaskQueue.shared.autoRetryBaseDelaySeconds = min(60.0, max(0.5, loaded.autoRetryBaseDelaySeconds))
         // 同步填充轻量默认根目录，并异步刷新挂载卷与云盘容量避免主线程阻塞
         let startupURL = URL(fileURLWithPath: "/")
         self.cachedPathExists[startupURL.path] = true
@@ -1782,6 +1784,8 @@ public final class AppState {
         TaskQueue.shared.uploadBandwidthLimitKBps = max(0, sanitized.uploadBandwidthLimitKBps)
         TaskQueue.shared.downloadBandwidthLimitKBps = max(0, sanitized.downloadBandwidthLimitKBps)
         TransferSkipRuleEngine.configureGlobal(enabled: sanitized.transferSkipRulesEnabled, rules: sanitized.transferSkipRules)
+        TaskQueue.shared.autoRetryMaxAttempts = max(0, min(10, sanitized.autoRetryMaxAttempts))
+        TaskQueue.shared.autoRetryBaseDelaySeconds = min(60.0, max(0.5, sanitized.autoRetryBaseDelaySeconds))
         DesignTokens.configureFonts(
             uiFontFamily: sanitized.uiFontFamily,
             terminalFontFamily: sanitized.terminalFontFamily
