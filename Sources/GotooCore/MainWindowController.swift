@@ -92,6 +92,7 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
     public private(set) var currentWindowSplitClassification: WindowSplitClassification = .standard
     public private(set) var currentTypographyTier: TypographyTier = .standard
     private var workspacePopover: WorkspacePopoverController?
+    private var toolbarCustomizerPopover: ToolbarCustomizerPopoverController?
     private var stashSmartClassifyRequestGeneration: Int = 0
     nonisolated(unsafe) private var stashExpiryTask: Task<Void, Never>?
     private var stashOpenedByAutoDetect = false
@@ -1788,6 +1789,25 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
         toolbarView.onToggleDarkMode = { [weak self] in self?.state.toggleDarkMode() }
         toolbarView.onSelectAppearance = { [weak self] mode in self?.state.applyTheme(appearance: mode) }
         toolbarView.onSelectThemePreset = { [weak self] preset in self?.state.applyTheme(preset: preset) }
+        toolbarView.onNewFolder = { [weak self] in self?.newFolder() }
+        toolbarView.onMoveToTrash = { [weak self] in _ = self?.moveToTrash() }
+        toolbarView.onRename = { [weak self] in self?.renameSelected() }
+        toolbarView.onCompress = { [weak self] in
+            guard let self else { return }
+            self.compressEntries(self.activeSelection)
+        }
+        toolbarView.onQuickLook = { [weak self] in self?.toggleQuickLookPanel() }
+        toolbarView.onGetInfo = { [weak self] in self?.showInfoDialog() }
+        toolbarView.onConnectServer = { [weak self] in self?.showConnectServer() }
+        toolbarView.onToggleHiddenFiles = { [weak self] in self?.state.toggleShowHiddenFiles() }
+        toolbarView.onNewTab = { [weak self] in self?.newTab() }
+        toolbarView.onCustomizeToolbar = { [weak self] anchor in
+            self?.showToolbarCustomizer(relativeTo: anchor)
+        }
+        toolbarView.onResetToolbarToDefault = {
+            AppState.shared.updateSettings { $0.resetToolbarActionsToDefault() }
+        }
+        toolbarView.setConfiguredActionIDs(state.settings.toolbarActionIDs)
 
         tabBarView.onSelectTab = { [weak self] id in
             self?.state.selectTab(id: id)
@@ -3128,7 +3148,7 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
         let activePane = state.activePane
         let resolvedSuppress = suppressVisualPreviewForGallery ?? (activePane?.viewMode == .gallery)
         let resolvedEntries = entries ?? activePane?.selectedEntries ?? []
-        toolbarView.setCanShareSelection(!QuickActionsService.localMaterializedURLs(from: resolvedEntries).isEmpty)
+        toolbarView.setSelectionState(makeToolbarSelectionState(entries: resolvedEntries))
         previewPanel.setSuppressVisualPreviewForGallery(resolvedSuppress)
         if isPreviewPanelActive {
             if !previewPanel.isPanelActive {
@@ -3397,10 +3417,28 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
         }
     }
 
+    private func makeToolbarSelectionState(entries: [FileEntry]? = nil) -> ToolbarSelectionState {
+        let pane = state.activePane
+        let selection = entries ?? pane?.selectedEntries ?? []
+        let isReadOnly = (pane == nil) || (pane?.isShowingHome == true) || (pane?.isBrowsingArchive == true)
+        return ToolbarSelectionState(
+            canCreateFolder: !isReadOnly,
+            canTrashSelection: !isReadOnly && !selection.isEmpty,
+            canRenameSelection: !isReadOnly && selection.count == 1,
+            canCompressSelection: !isReadOnly && !selection.isEmpty,
+            canQuickLookSelection: !selection.isEmpty,
+            canGetInfoSelection: !selection.isEmpty || (pane != nil && pane?.isShowingHome == false),
+            canShareSelection: !QuickActionsService.localMaterializedURLs(from: selection).isEmpty,
+            showHiddenFiles: state.settings.showHiddenFiles
+        )
+    }
+
     private func syncToolbarAndStatus() {
         let pane = state.activePane
         let tab = state.activeTab
+        let selectionState = makeToolbarSelectionState()
         toolbarView.setSidebarVisible(sidebarVisible)
+        toolbarView.setConfiguredActionIDs(state.settings.toolbarActionIDs)
         statusBar.setSidebarVisible(sidebarVisible)
         toolbarView.sync(
             pane: pane,
@@ -3412,7 +3450,8 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
             rightPanelMode: rightPanelMode,
             rightPanelPlugins: PluginManager.shared.enabledRightPanelPlugins,
             activeRightPanelPluginID: rightPanelContainer.activePluginID ?? state.settings.pluginSystem.activeRightPanelPluginID,
-            canShareSelection: !QuickActionsService.localMaterializedURLs(from: activeSelection).isEmpty
+            canShareSelection: selectionState.canShareSelection,
+            selectionState: selectionState
         )
         if let pane {
             let searchBackend = pane.searchBackend
@@ -18662,11 +18701,30 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
     private func syncHoverBarMenusEnabled() {
         let enabled = state.settings.hoverBarMenusEnabled
         toolbarView.hoverMenusEnabled = enabled
+        toolbarView.setConfiguredActionIDs(state.settings.toolbarActionIDs)
         statusBar.hoverMenusEnabled = enabled
         workspaceSwitcher.suppressesHoverTooltip = enabled
         if !enabled {
             workspacePopover?.closePopover()
         }
+    }
+
+    public func showToolbarCustomizer(relativeTo anchorView: NSView? = nil) {
+        toolbarView.dismissHoverMenus()
+        if let existing = toolbarCustomizerPopover, existing.isShown {
+            existing.closePopover()
+            return
+        }
+        let popover = toolbarCustomizerPopover ?? ToolbarCustomizerPopoverController()
+        toolbarCustomizerPopover = popover
+        let targetView = anchorView ?? toolbarView
+        let anchorRect: NSRect
+        if targetView === toolbarView {
+            anchorRect = NSRect(x: max(12, targetView.bounds.midX - 16), y: 2, width: 32, height: max(12, targetView.bounds.height - 4))
+        } else {
+            anchorRect = targetView.bounds
+        }
+        popover.show(relativeTo: anchorRect, of: targetView, preferredEdge: .minY)
     }
 
     internal func ensureWorkspacePopoverForTesting() -> WorkspacePopoverController {

@@ -71,6 +71,17 @@ public final class ToolbarView: NSView {
     public var onToggleDarkMode: (() -> Void)?
     public var onSelectAppearance: ((AppearanceMode) -> Void)?
     public var onSelectThemePreset: ((ThemePreset) -> Void)?
+    public var onNewFolder: (() -> Void)?
+    public var onMoveToTrash: (() -> Void)?
+    public var onRename: (() -> Void)?
+    public var onCompress: (() -> Void)?
+    public var onQuickLook: (() -> Void)?
+    public var onGetInfo: (() -> Void)?
+    public var onConnectServer: (() -> Void)?
+    public var onToggleHiddenFiles: (() -> Void)?
+    public var onNewTab: (() -> Void)?
+    public var onCustomizeToolbar: ((NSView?) -> Void)?
+    public var onResetToolbarToDefault: (() -> Void)?
 
     private let navGroupBg = BackgroundView(frame: .zero)
     private let backBtn = IconToolButton(symbol: "chevron.left", tooltip: "后退 (⌘[)")
@@ -92,6 +103,42 @@ public final class ToolbarView: NSView {
         tooltip: GotooL10n.text("toolbar.share", defaultValue: "Share")
     )
     private let appearanceBtn = IconToolButton(symbol: "moon", tooltip: "深色模式")
+    private let newFolderBtn = IconToolButton(
+        symbol: ToolbarActionID.newFolder.symbolName,
+        tooltip: ToolbarActionID.newFolder.localizedTitle
+    )
+    private let moveToTrashBtn = IconToolButton(
+        symbol: ToolbarActionID.moveToTrash.symbolName,
+        tooltip: ToolbarActionID.moveToTrash.localizedTitle
+    )
+    private let renameBtn = IconToolButton(
+        symbol: ToolbarActionID.rename.symbolName,
+        tooltip: ToolbarActionID.rename.localizedTitle
+    )
+    private let compressBtn = IconToolButton(
+        symbol: ToolbarActionID.compress.symbolName,
+        tooltip: ToolbarActionID.compress.localizedTitle
+    )
+    private let quickLookBtn = IconToolButton(
+        symbol: ToolbarActionID.quickLook.symbolName,
+        tooltip: ToolbarActionID.quickLook.localizedTitle
+    )
+    private let getInfoBtn = IconToolButton(
+        symbol: ToolbarActionID.getInfo.symbolName,
+        tooltip: ToolbarActionID.getInfo.localizedTitle
+    )
+    private let connectServerBtn = IconToolButton(
+        symbol: ToolbarActionID.connectServer.symbolName,
+        tooltip: ToolbarActionID.connectServer.localizedTitle
+    )
+    private let showHiddenFilesBtn = IconToolButton(
+        symbol: ToolbarActionID.showHiddenFiles.symbolName,
+        tooltip: ToolbarActionID.showHiddenFiles.localizedTitle
+    )
+    private let newTabBtn = IconToolButton(
+        symbol: ToolbarActionID.newTab.symbolName,
+        tooltip: ToolbarActionID.newTab.localizedTitle
+    )
     private let overflowBtn = IconToolButton(symbol: "ellipsis", tooltip: "更多工具")
     private let groupSep2 = HairlineView(frame: .zero)
     private let pluginBtn = IconToolButton(symbol: "puzzlepiece.extension", tooltip: "右栏插件 (⌥⌘P)")
@@ -99,6 +146,10 @@ public final class ToolbarView: NSView {
     private let previewBtn = IconToolButton(symbol: "sidebar.right", tooltip: "检查器 (⇧⌘P)")
 
     private let neuralPulse = NeuralHairlinePulseView(frame: .zero)
+    public private(set) var configuredActionIDs: [ToolbarActionID] = AppState.shared.settings.toolbarActionIDs
+    private var currentVisibleActionIDs: [ToolbarActionID] = []
+    private var currentOverflowActionIDs: [ToolbarActionID] = []
+    private var currentSelectionState = ToolbarSelectionState()
     private var currentViewMode: ViewMode = .list
     private var currentLayoutTier: Int = 1
     private var isSidebarVisible: Bool = true
@@ -232,6 +283,15 @@ public final class ToolbarView: NSView {
             guard let self else { return }
             self.onShare?(self.shareBtn)
         }
+        newFolderBtn.onClick = { [weak self] in self?.onNewFolder?() }
+        moveToTrashBtn.onClick = { [weak self] in self?.onMoveToTrash?() }
+        renameBtn.onClick = { [weak self] in self?.onRename?() }
+        compressBtn.onClick = { [weak self] in self?.onCompress?() }
+        quickLookBtn.onClick = { [weak self] in self?.onQuickLook?() }
+        getInfoBtn.onClick = { [weak self] in self?.onGetInfo?() }
+        connectServerBtn.onClick = { [weak self] in self?.onConnectServer?() }
+        showHiddenFilesBtn.onClick = { [weak self] in self?.onToggleHiddenFiles?() }
+        newTabBtn.onClick = { [weak self] in self?.onNewTab?() }
 
         pluginBtn.isHidden = true
         pluginBtn.onClick = { [weak self] in
@@ -358,14 +418,59 @@ public final class ToolbarView: NSView {
         for v: NSView in [
             navGroupBg, backBtn, navSep1, forwardBtn, navSep2, upBtn,
             viewModeSeg, viewModeCompactBtn, sortBtn, groupSep1,
-            layoutBtn, syncBtn, stashBtn, shareBtn, appearanceBtn, overflowBtn, groupSep2,
+            layoutBtn, syncBtn, stashBtn, shareBtn, appearanceBtn,
+            newFolderBtn, moveToTrashBtn, renameBtn, compressBtn,
+            quickLookBtn, getInfoBtn, connectServerBtn, showHiddenFilesBtn, newTabBtn,
+            overflowBtn, groupSep2,
             pluginBtn, terminalBtn, previewBtn,
             neuralPulse,
         ] {
             addSubview(v)
         }
+        applySelectionState()
         refreshShortcutTooltips()
         applyTheme()
+    }
+
+    private func actionButton(for action: ToolbarActionID) -> IconToolButton {
+        switch action {
+        case .layout: return layoutBtn
+        case .syncBrowsing: return syncBtn
+        case .stash: return stashBtn
+        case .share: return shareBtn
+        case .appearance: return appearanceBtn
+        case .newFolder: return newFolderBtn
+        case .moveToTrash: return moveToTrashBtn
+        case .rename: return renameBtn
+        case .compress: return compressBtn
+        case .quickLook: return quickLookBtn
+        case .getInfo: return getInfoBtn
+        case .connectServer: return connectServerBtn
+        case .showHiddenFiles: return showHiddenFilesBtn
+        case .newTab: return newTabBtn
+        }
+    }
+
+    public func setConfiguredActionIDs(_ ids: [ToolbarActionID]) {
+        let normalized = ToolbarActionID.deduplicated(ids)
+        guard configuredActionIDs != normalized else { return }
+        configuredActionIDs = normalized
+        if let active = hoverCoordinator.activeTrigger {
+            if (active == .layout && !configuredActionIDs.contains(.layout))
+                || (active == .appearance && !configuredActionIDs.contains(.appearance))
+            {
+                hoverCoordinator.dismiss()
+            }
+        }
+        applySelectionState()
+        needsLayout = true
+    }
+
+    private func tooltipText(for action: ToolbarActionID) -> String {
+        if let shortcut = action.shortcutActionID {
+            return GotooTooltipController.tooltipText(action.localizedTitle, action: shortcut)
+        }
+        return action.localizedTitle
     }
 
     public func refreshShortcutTooltips() {
@@ -383,6 +488,9 @@ public final class ToolbarView: NSView {
         syncBtn.toolTip = GotooTooltipController.tooltipText("同步浏览", action: .toggleSyncBrowsing)
         stashBtn.toolTip = GotooTooltipController.tooltipText("暂存架", action: .toggleStash)
         shareBtn.toolTip = GotooL10n.text("toolbar.share", defaultValue: "Share")
+        for action in ToolbarActionID.allCases where !action.isWorkspaceTool {
+            actionButton(for: action).toolTip = tooltipText(for: action)
+        }
         previewBtn.toolTip = GotooTooltipController.tooltipText("检查器", action: .togglePreview)
         updateAppearanceButton()
         updatePluginButtonPresentation()
@@ -471,7 +579,44 @@ public final class ToolbarView: NSView {
     }
 
     public override func rightMouseDown(with event: NSEvent) {
-        // 阻止空白工具栏区域的右键事件冒泡到系统 NSToolbarView 默认的「自定工具栏…」菜单
+        hoverCoordinator.dismiss()
+        GotooTooltipController.shared.hide()
+        let menu = makeToolbarContextMenu()
+        NSMenu.popUpContextMenu(menu, with: event, for: self)
+    }
+
+    private func makeToolbarContextMenu() -> NSMenu {
+        let menu = NSMenu(title: GotooL10n.text("toolbar.context.menuTitle", defaultValue: "Toolbar"))
+        menu.autoenablesItems = false
+
+        let customizeItem = NSMenuItem(
+            title: GotooL10n.text("toolbar.context.customize", defaultValue: "Customize Toolbar…"),
+            action: #selector(customizeToolbarMenuItemClicked),
+            keyEquivalent: ""
+        )
+        customizeItem.target = self
+        customizeItem.image = NSImage(systemSymbolName: "slider.horizontal.3", accessibilityDescription: nil)
+        menu.addItem(customizeItem)
+
+        let resetItem = NSMenuItem(
+            title: GotooL10n.text("toolbar.context.resetDefault", defaultValue: "Reset Default Toolbar"),
+            action: #selector(resetToolbarMenuItemClicked),
+            keyEquivalent: ""
+        )
+        resetItem.target = self
+        resetItem.image = NSImage(systemSymbolName: "arrow.counterclockwise", accessibilityDescription: nil)
+        resetItem.isEnabled = configuredActionIDs != ToolbarActionID.defaultOrder
+        menu.addItem(resetItem)
+
+        return menu
+    }
+
+    @objc private func customizeToolbarMenuItemClicked() {
+        onCustomizeToolbar?(self)
+    }
+
+    @objc private func resetToolbarMenuItemClicked() {
+        onResetToolbarToDefault?()
     }
 
     public func setAIActivity(_ active: Bool) {
@@ -493,7 +638,9 @@ public final class ToolbarView: NSView {
         viewModeSeg.needsDisplay = true
         updateAppearanceButton()
         for b in [
-            backBtn, forwardBtn, upBtn, viewModeCompactBtn, sortBtn, layoutBtn, syncBtn, stashBtn, shareBtn, appearanceBtn, overflowBtn, pluginBtn,
+            backBtn, forwardBtn, upBtn, viewModeCompactBtn, sortBtn, layoutBtn, syncBtn, stashBtn, shareBtn, appearanceBtn,
+            newFolderBtn, moveToTrashBtn, renameBtn, compressBtn, quickLookBtn, getInfoBtn, connectServerBtn, showHiddenFilesBtn, newTabBtn,
+            overflowBtn, pluginBtn,
             terminalBtn,
             previewBtn,
         ] {
@@ -620,8 +767,9 @@ public final class ToolbarView: NSView {
 
         let segW = viewModeSeg.intrinsicContentSize.width
         let sepWidth: CGFloat = 13  // 6 + 1 + 6
-        let fullGroupBCount = isSyncButtonVisible ? 5 : 4
-        let fullGroupBWidth = CGFloat(fullGroupBCount) * 26 + CGFloat(fullGroupBCount - 1) * 3
+        let eligibleActionIDs = configuredActionIDs.filter { action in
+            action != .syncBrowsing || isSyncButtonVisible
+        }
 
         if let m = columnSplitMetrics, m.hasRightColumn, let rightMaxX = m.rightMaxX {
             // 三栏严格分区模式：中栏排布导航/视图/排序/工作区，右栏仅排布右对齐的右侧栏功能按钮，预留顶部按钮空间避免拥挤重叠
@@ -637,71 +785,23 @@ public final class ToolbarView: NSView {
             let trailingStartMinX = navGroupBg.frame.maxX + 8
 
             let centerAvail = centerEndX - trailingStartMinX
-            let tier1CenterTrailing = fullGroupBWidth + sepWidth + (segW + 4 + 26)
-            let tier2CenterTrailing = fullGroupBWidth + sepWidth + (26 + 4 + 26)
-            let tier3CenterTrailing = (26 + 3 + 26) + sepWidth + (26 + 4 + 26)
-
-            let tier: Int
-            if centerAvail >= tier1CenterTrailing {
-                tier = 1
-            } else if centerAvail >= tier2CenterTrailing {
-                tier = 2
-            } else if centerAvail >= tier3CenterTrailing {
-                tier = 3
-            } else {
-                tier = 4
-            }
-            currentLayoutTier = tier
-
-            viewModeSeg.isHidden = (tier != 1)
-            viewModeCompactBtn.isHidden = (tier == 1)
-            let showFullGroupB = (tier <= 2)
-            layoutBtn.isHidden = (tier == 4)
-            syncBtn.isHidden = !(showFullGroupB && isSyncButtonVisible)
-            stashBtn.isHidden = !showFullGroupB
-            shareBtn.isHidden = !showFullGroupB
-            appearanceBtn.isHidden = !showFullGroupB
-            overflowBtn.isHidden = showFullGroupB
+            let plan = ToolbarActionLayoutPlan.compute(
+                availableWidth: centerAvail,
+                eligibleActionIDs: eligibleActionIDs,
+                viewModeSegWidth: segW,
+                separatorWidth: sepWidth,
+                rightClusterReservedWidth: 0
+            )
+            applyActionLayoutPlan(plan)
 
             // 8pt 窗格间隙已自然隔开中栏与右栏，隐藏中栏右侧冗余分割线
             groupSep2.isHidden = true
             groupSep2.frame = .zero
 
             var rx = centerEndX
-            let groupBButtons: [IconToolButton]
-            if tier == 4 {
-                groupBButtons = [overflowBtn]
-            } else if tier == 3 {
-                groupBButtons = [overflowBtn, layoutBtn]
-            } else if isSyncButtonVisible {
-                groupBButtons = [appearanceBtn, shareBtn, stashBtn, syncBtn, layoutBtn]
-            } else {
-                groupBButtons = [appearanceBtn, shareBtn, stashBtn, layoutBtn]
-            }
-            for (idx, btn) in groupBButtons.enumerated() {
-                rx -= 26
-                btn.frame = NSRect(x: rx, y: midY, width: 26, height: 26)
-                if idx < groupBButtons.count - 1 {
-                    rx -= 3
-                }
-            }
+            layoutGroupBAndGroupA(plan: plan, rightEdgeX: &rx, midY: midY, segWidth: segW)
 
-            rx -= 6 + 1
-            groupSep1.frame = NSRect(x: rx, y: midY + 6, width: 1, height: 14)
-            rx -= 6
-
-            rx -= 26
-            sortBtn.frame = NSRect(x: rx, y: midY, width: 26, height: 26)
-            rx -= 4
-            if tier == 1 {
-                rx -= segW
-                viewModeSeg.frame = NSRect(x: rx, y: midY, width: segW, height: 26)
-            } else {
-                rx -= 26
-                viewModeCompactBtn.frame = NSRect(x: rx, y: midY, width: 26, height: 26)
-            }
-
-            // 右栏区域：仅右对齐放置插件 / 终端 / 检查器按钮
+            // 右栏区域：仅右对齐放置插件 / 终端 / 检查器按钮（永久锁定，不可移除）
             let rightEndX = floor(rightMaxX)
             previewBtn.frame = NSRect(x: rightEndX - 26, y: midY, width: 26, height: 26)
             terminalBtn.frame = NSRect(x: previewBtn.frame.minX - 3 - 26, y: midY, width: 26, height: 26)
@@ -732,36 +832,19 @@ public final class ToolbarView: NSView {
         let rightEdge = floor(columnSplitMetrics?.centerMaxX ?? (bounds.width - DesignTokens.windowEdgeMargin))
         let groupCWidth: CGFloat = isPluginButtonVisible ? 84 : 55  // [pluginBtn(26) + 3 +] terminalBtn(26) + 3 + previewBtn(26)
 
-        let tier1Trailing = groupCWidth + sepWidth + fullGroupBWidth + sepWidth + (segW + 4 + 26)
-        let tier2Trailing = groupCWidth + sepWidth + fullGroupBWidth + sepWidth + (26 + 4 + 26)
-        let tier3Trailing = groupCWidth + sepWidth + (26 + 3 + 26) + sepWidth + (26 + 4 + 26)
-
         let avail = rightEdge - trailingStartMinX
-        let tier: Int
-        if avail >= tier1Trailing {
-            tier = 1
-        } else if avail >= tier2Trailing {
-            tier = 2
-        } else if avail >= tier3Trailing {
-            tier = 3
-        } else {
-            tier = 4
-        }
-        currentLayoutTier = tier
-
-        viewModeSeg.isHidden = (tier != 1)
-        viewModeCompactBtn.isHidden = (tier == 1)
-        let showFullGroupB = (tier <= 2)
-        layoutBtn.isHidden = (tier == 4)
-        syncBtn.isHidden = !(showFullGroupB && isSyncButtonVisible)
-        stashBtn.isHidden = !showFullGroupB
-        shareBtn.isHidden = !showFullGroupB
-        appearanceBtn.isHidden = !showFullGroupB
-        overflowBtn.isHidden = showFullGroupB
+        let plan = ToolbarActionLayoutPlan.compute(
+            availableWidth: avail,
+            eligibleActionIDs: eligibleActionIDs,
+            viewModeSegWidth: segW,
+            separatorWidth: sepWidth,
+            rightClusterReservedWidth: groupCWidth + sepWidth
+        )
+        applyActionLayoutPlan(plan)
 
         var rx = rightEdge
 
-        // Group C: 右侧栏控制（紧邻右侧检查器/终端/插件上方）
+        // Group C: 右侧栏控制（紧邻右侧检查器/终端/插件上方，永久锁定）
         rx -= 26
         previewBtn.frame = NSRect(x: rx, y: midY, width: 26, height: 26)
         rx -= 3 + 26
@@ -780,37 +863,71 @@ public final class ToolbarView: NSView {
         groupSep2.frame = NSRect(x: rx, y: midY + 6, width: 1, height: 14)
         rx -= 6
 
-        // Group B: 工作区与工具组
-        let groupBButtons: [IconToolButton]
-        if tier == 4 {
-            groupBButtons = [overflowBtn]
-        } else if tier == 3 {
-            groupBButtons = [overflowBtn, layoutBtn]
-        } else if isSyncButtonVisible {
-            groupBButtons = [appearanceBtn, shareBtn, stashBtn, syncBtn, layoutBtn]
-        } else {
-            groupBButtons = [appearanceBtn, shareBtn, stashBtn, layoutBtn]
-        }
-        for (idx, btn) in groupBButtons.enumerated() {
-            rx -= 26
-            btn.frame = NSRect(x: rx, y: midY, width: 26, height: 26)
-            if idx < groupBButtons.count - 1 {
-                rx -= 3
+        layoutGroupBAndGroupA(plan: plan, rightEdgeX: &rx, midY: midY, segWidth: segW)
+    }
+
+    private func applyActionLayoutPlan(_ plan: ToolbarActionLayoutPlan) {
+        currentLayoutTier = plan.tier
+        currentVisibleActionIDs = plan.visibleActionIDs
+        currentOverflowActionIDs = plan.overflowActionIDs
+
+        viewModeSeg.isHidden = plan.usesCompactViewMode
+        viewModeCompactBtn.isHidden = !plan.usesCompactViewMode
+
+        let visibleSet = Set(plan.visibleActionIDs)
+        for action in ToolbarActionID.allCases {
+            let btn = actionButton(for: action)
+            let isVisible = visibleSet.contains(action)
+            btn.isHidden = !isVisible
+            if !isVisible {
+                btn.frame = .zero
             }
         }
+        overflowBtn.isHidden = !plan.showsOverflowButton
+        if !plan.showsOverflowButton {
+            overflowBtn.frame = .zero
+        }
+        overflowBtn.badgeCount = plan.overflowActionIDs.contains(.stash) ? currentStashCount : 0
+    }
 
-        // groupSep1
-        rx -= 6 + 1
-        groupSep1.frame = NSRect(x: rx, y: midY + 6, width: 1, height: 14)
-        rx -= 6
+    private func layoutGroupBAndGroupA(
+        plan: ToolbarActionLayoutPlan,
+        rightEdgeX rx: inout CGFloat,
+        midY: CGFloat,
+        segWidth: CGFloat
+    ) {
+        if plan.hasGroupBContent {
+            var groupBButtons: [IconToolButton] = []
+            if plan.showsOverflowButton {
+                groupBButtons.append(overflowBtn)
+            }
+            for action in plan.visibleActionIDs.reversed() {
+                groupBButtons.append(actionButton(for: action))
+            }
+            for (idx, btn) in groupBButtons.enumerated() {
+                rx -= 26
+                btn.frame = NSRect(x: rx, y: midY, width: 26, height: 26)
+                if idx < groupBButtons.count - 1 {
+                    rx -= 3
+                }
+            }
+
+            groupSep1.isHidden = false
+            rx -= 6 + 1
+            groupSep1.frame = NSRect(x: rx, y: midY + 6, width: 1, height: 14)
+            rx -= 6
+        } else {
+            groupSep1.isHidden = true
+            groupSep1.frame = .zero
+        }
 
         // Group A: 视图模式与排序
         rx -= 26
         sortBtn.frame = NSRect(x: rx, y: midY, width: 26, height: 26)
         rx -= 4
-        if tier == 1 {
-            rx -= segW
-            viewModeSeg.frame = NSRect(x: rx, y: midY, width: segW, height: 26)
+        if !plan.usesCompactViewMode {
+            rx -= segWidth
+            viewModeSeg.frame = NSRect(x: rx, y: midY, width: segWidth, height: 26)
         } else {
             rx -= 26
             viewModeCompactBtn.frame = NSRect(x: rx, y: midY, width: 26, height: 26)
@@ -825,6 +942,14 @@ public final class ToolbarView: NSView {
     internal var stashButtonForTesting: IconToolButton { stashBtn }
     internal var shareButtonForTesting: IconToolButton { shareBtn }
     internal var overflowButtonForTesting: IconToolButton { overflowBtn }
+    internal var sortButtonForTesting: IconToolButton { sortBtn }
+    internal var viewModeSegForTesting: GotooSegmentedPill { viewModeSeg }
+    internal var viewModeCompactButtonForTesting: IconToolButton { viewModeCompactBtn }
+    internal var visibleActionIDsForTesting: [ToolbarActionID] { currentVisibleActionIDs }
+    internal var overflowActionIDsForTesting: [ToolbarActionID] { currentOverflowActionIDs }
+    internal var currentLayoutTierForTesting: Int { currentLayoutTier }
+    internal func buttonForTesting(_ action: ToolbarActionID) -> IconToolButton { actionButton(for: action) }
+    internal func makeContextMenuForTesting() -> NSMenu { makeToolbarContextMenu() }
 
     // MARK: - 状态同步
 
@@ -832,7 +957,29 @@ public final class ToolbarView: NSView {
 
     public func setCanShareSelection(_ canShare: Bool) {
         canShareSelection = canShare
+        currentSelectionState.canShareSelection = canShare
         shareBtn.isEnabled = canShare
+    }
+
+    public func setSelectionState(_ selectionState: ToolbarSelectionState) {
+        currentSelectionState = selectionState
+        canShareSelection = selectionState.canShareSelection
+        applySelectionState()
+    }
+
+    private func applySelectionState() {
+        shareBtn.isEnabled = currentSelectionState.canShareSelection
+        newFolderBtn.isEnabled = currentSelectionState.canCreateFolder
+        moveToTrashBtn.isEnabled = currentSelectionState.canTrashSelection
+        renameBtn.isEnabled = currentSelectionState.canRenameSelection
+        compressBtn.isEnabled = currentSelectionState.canCompressSelection
+        quickLookBtn.isEnabled = currentSelectionState.canQuickLookSelection
+        getInfoBtn.isEnabled = currentSelectionState.canGetInfoSelection
+        connectServerBtn.isEnabled = true
+        showHiddenFilesBtn.isEnabled = true
+        showHiddenFilesBtn.isToggledOn = currentSelectionState.showHiddenFiles
+        showHiddenFilesBtn.symbolName = currentSelectionState.showHiddenFiles ? "eye" : "eye.slash"
+        newTabBtn.isEnabled = true
     }
 
     public func sync(
@@ -840,7 +987,8 @@ public final class ToolbarView: NSView {
         rightPanelMode: RightPanelMode = .preview,
         rightPanelPlugins: [LoadedPlugin] = [],
         activeRightPanelPluginID: String? = nil,
-        canShareSelection: Bool = false
+        canShareSelection: Bool = false,
+        selectionState: ToolbarSelectionState? = nil
     ) {
         if let pane {
             viewModeSeg.selectedIndex = ViewMode.allCases.firstIndex(of: pane.viewMode) ?? 0
@@ -878,11 +1026,17 @@ public final class ToolbarView: NSView {
         syncNotificationIndicators()
         currentStashVisible = stashVisible
         currentStashCount = stashCount
-        self.canShareSelection = canShareSelection
-        shareBtn.isEnabled = canShareSelection
+        if let selectionState {
+            currentSelectionState = selectionState
+            self.canShareSelection = selectionState.canShareSelection
+        } else {
+            self.canShareSelection = canShareSelection
+            currentSelectionState.canShareSelection = canShareSelection
+        }
+        applySelectionState()
         stashBtn.isToggledOn = stashVisible
         stashBtn.badgeCount = stashCount
-        overflowBtn.badgeCount = stashCount
+        overflowBtn.badgeCount = currentOverflowActionIDs.contains(.stash) ? stashCount : 0
         updateAppearanceButton()
         if let tab {
             layoutBtn.symbolName = tab.layout.symbol
@@ -1501,8 +1655,9 @@ public final class ToolbarView: NSView {
 
     private func makeOverflowMenuController() -> HoverActionMenuController {
         var sections: [HoverMenuActionSection] = []
+        let overflowIDs = currentOverflowActionIDs
 
-        if currentLayoutTier == 4 {
+        if overflowIDs.contains(.layout) {
             let activeTab = windowState.activeTab
             let currentLayout = activeTab?.customSplitTree == nil ? activeTab?.layout : nil
             var layoutItems = PaneLayout.allCases.map { layout in
@@ -1530,85 +1685,219 @@ public final class ToolbarView: NSView {
         }
 
         var toolItems: [HoverMenuActionItem] = []
-        if isSyncButtonVisible {
-            toolItems.append(
-                HoverMenuActionItem(
-                    id: "overflow-sync",
-                    title: "双窗格同步浏览",
-                    symbol: "arrow.left.arrow.right",
-                    shortcut: shortcutDisplay(.toggleSyncBrowsing),
-                    isToggledOn: currentSyncBrowsing,
-                    showsCheckmark: true
-                ) { [weak self] in
-                    self?.onToggleSyncBrowsing?()
+        for action in overflowIDs {
+            switch action {
+            case .layout, .appearance:
+                continue
+            case .syncBrowsing:
+                if isSyncButtonVisible {
+                    toolItems.append(
+                        HoverMenuActionItem(
+                            id: "overflow-sync",
+                            title: "双窗格同步浏览",
+                            symbol: "arrow.left.arrow.right",
+                            shortcut: shortcutDisplay(.toggleSyncBrowsing),
+                            isToggledOn: currentSyncBrowsing,
+                            showsCheckmark: true
+                        ) { [weak self] in
+                            self?.onToggleSyncBrowsing?()
+                        }
+                    )
                 }
-            )
+            case .stash:
+                toolItems.append(
+                    HoverMenuActionItem(
+                        id: "overflow-stash",
+                        title: "暂存架",
+                        symbol: "tray.and.arrow.down",
+                        shortcut: currentStashCount > 0 ? nil : shortcutDisplay(.toggleStash),
+                        badgeText: currentStashCount > 0 ? "\(currentStashCount)" : nil,
+                        isToggledOn: currentStashVisible,
+                        showsCheckmark: currentStashVisible
+                    ) { [weak self] in
+                        self?.onToggleStash?()
+                    }
+                )
+            case .share:
+                toolItems.append(
+                    HoverMenuActionItem(
+                        id: "overflow-share",
+                        title: GotooL10n.text("toolbar.shareEllipsis", defaultValue: "Share…"),
+                        symbol: "square.and.arrow.up",
+                        isEnabled: canShareSelection
+                    ) { [weak self] in
+                        guard let self else { return }
+                        self.onShare?(self.overflowBtn)
+                    }
+                )
+            case .newFolder:
+                toolItems.append(
+                    HoverMenuActionItem(
+                        id: "overflow-newFolder",
+                        title: action.localizedTitle,
+                        symbol: action.symbolName,
+                        shortcut: shortcutDisplay(.newFolder),
+                        isEnabled: currentSelectionState.canCreateFolder
+                    ) { [weak self] in
+                        self?.onNewFolder?()
+                    }
+                )
+            case .moveToTrash:
+                toolItems.append(
+                    HoverMenuActionItem(
+                        id: "overflow-moveToTrash",
+                        title: action.localizedTitle,
+                        symbol: action.symbolName,
+                        shortcut: shortcutDisplay(.moveToTrash),
+                        isEnabled: currentSelectionState.canTrashSelection
+                    ) { [weak self] in
+                        self?.onMoveToTrash?()
+                    }
+                )
+            case .rename:
+                toolItems.append(
+                    HoverMenuActionItem(
+                        id: "overflow-rename",
+                        title: action.localizedTitle,
+                        symbol: action.symbolName,
+                        shortcut: shortcutDisplay(.rename),
+                        isEnabled: currentSelectionState.canRenameSelection
+                    ) { [weak self] in
+                        self?.onRename?()
+                    }
+                )
+            case .compress:
+                toolItems.append(
+                    HoverMenuActionItem(
+                        id: "overflow-compress",
+                        title: action.localizedTitle,
+                        symbol: action.symbolName,
+                        isEnabled: currentSelectionState.canCompressSelection
+                    ) { [weak self] in
+                        self?.onCompress?()
+                    }
+                )
+            case .quickLook:
+                toolItems.append(
+                    HoverMenuActionItem(
+                        id: "overflow-quickLook",
+                        title: action.localizedTitle,
+                        symbol: action.symbolName,
+                        shortcut: shortcutDisplay(.quickLook),
+                        isEnabled: currentSelectionState.canQuickLookSelection
+                    ) { [weak self] in
+                        self?.onQuickLook?()
+                    }
+                )
+            case .getInfo:
+                toolItems.append(
+                    HoverMenuActionItem(
+                        id: "overflow-getInfo",
+                        title: action.localizedTitle,
+                        symbol: action.symbolName,
+                        shortcut: shortcutDisplay(.showInfo),
+                        isEnabled: currentSelectionState.canGetInfoSelection
+                    ) { [weak self] in
+                        self?.onGetInfo?()
+                    }
+                )
+            case .connectServer:
+                toolItems.append(
+                    HoverMenuActionItem(
+                        id: "overflow-connectServer",
+                        title: action.localizedTitle,
+                        symbol: action.symbolName,
+                        shortcut: shortcutDisplay(.connectServer)
+                    ) { [weak self] in
+                        self?.onConnectServer?()
+                    }
+                )
+            case .showHiddenFiles:
+                toolItems.append(
+                    HoverMenuActionItem(
+                        id: "overflow-showHiddenFiles",
+                        title: action.localizedTitle,
+                        symbol: currentSelectionState.showHiddenFiles ? "eye" : "eye.slash",
+                        shortcut: shortcutDisplay(.toggleHidden),
+                        isToggledOn: currentSelectionState.showHiddenFiles,
+                        showsCheckmark: true
+                    ) { [weak self] in
+                        self?.onToggleHiddenFiles?()
+                    }
+                )
+            case .newTab:
+                toolItems.append(
+                    HoverMenuActionItem(
+                        id: "overflow-newTab",
+                        title: action.localizedTitle,
+                        symbol: action.symbolName,
+                        shortcut: shortcutDisplay(.newTab)
+                    ) { [weak self] in
+                        self?.onNewTab?()
+                    }
+                )
+            }
         }
-        toolItems.append(
-            HoverMenuActionItem(
-                id: "overflow-stash",
-                title: "暂存架",
-                symbol: "tray.and.arrow.down",
-                shortcut: currentStashCount > 0 ? nil : shortcutDisplay(.toggleStash),
-                badgeText: currentStashCount > 0 ? "\(currentStashCount)" : nil,
-                isToggledOn: currentStashVisible,
-                showsCheckmark: currentStashVisible
-            ) { [weak self] in
-                self?.onToggleStash?()
-            }
-        )
-        toolItems.append(
-            HoverMenuActionItem(
-                id: "overflow-share",
-                title: GotooL10n.text("toolbar.shareEllipsis", defaultValue: "Share…"),
-                symbol: "square.and.arrow.up",
-                isEnabled: canShareSelection
-            ) { [weak self] in
-                guard let self else { return }
-                self.onShare?(self.overflowBtn)
-            }
-        )
-        sections.append(HoverMenuActionSection(title: "工具与面板", items: toolItems))
+        if !toolItems.isEmpty {
+            sections.append(HoverMenuActionSection(title: "工具与面板", items: toolItems))
+        }
 
-        let isDark = AppState.shared.resolvedTheme.isDark
-        let settings = AppState.shared.settings
-        var themeItems: [HoverMenuActionItem] = [
-            HoverMenuActionItem(
-                id: "overflow-toggle-dark",
-                title: isDark ? "切换浅色模式" : "切换深色模式",
-                symbol: isDark ? "sun.max" : "moon",
-                shortcut: shortcutDisplay(.toggleDarkMode)
-            ) { [weak self] in
-                self?.onToggleDarkMode?()
-            }
-        ]
-        for mode in AppearanceMode.allCases {
-            themeItems.append(
+        if overflowIDs.contains(.appearance) {
+            let isDark = AppState.shared.resolvedTheme.isDark
+            let settings = AppState.shared.settings
+            var themeItems: [HoverMenuActionItem] = [
                 HoverMenuActionItem(
-                    id: "overflow-appearance-\(mode.rawValue)",
-                    title: "外观：\(mode.localizedTitle)",
+                    id: "overflow-toggle-dark",
+                    title: isDark ? "切换浅色模式" : "切换深色模式",
+                    symbol: isDark ? "sun.max" : "moon",
+                    shortcut: shortcutDisplay(.toggleDarkMode)
+                ) { [weak self] in
+                    self?.onToggleDarkMode?()
+                }
+            ]
+            for mode in AppearanceMode.allCases {
+                themeItems.append(
+                    HoverMenuActionItem(
+                        id: "overflow-appearance-\(mode.rawValue)",
+                        title: "外观：\(mode.localizedTitle)",
+                        symbol: "",
+                        isToggledOn: settings.appearanceMode == mode,
+                        showsCheckmark: true
+                    ) { [weak self] in
+                        self?.onSelectAppearance?(mode)
+                    }
+                )
+            }
+            sections.append(HoverMenuActionSection(title: "外观模式", items: themeItems))
+
+            let presetItems = ThemePreset.allCases.map { preset in
+                HoverMenuActionItem(
+                    id: "overflow-preset-\(preset.rawValue)",
+                    title: preset.localizedTitle,
                     symbol: "",
-                    isToggledOn: settings.appearanceMode == mode,
+                    isToggledOn: settings.themePreset == preset,
                     showsCheckmark: true
                 ) { [weak self] in
-                    self?.onSelectAppearance?(mode)
+                    self?.onSelectThemePreset?(preset)
                 }
-            )
-        }
-        sections.append(HoverMenuActionSection(title: "外观模式", items: themeItems))
-
-        let presetItems = ThemePreset.allCases.map { preset in
-            HoverMenuActionItem(
-                id: "overflow-preset-\(preset.rawValue)",
-                title: preset.localizedTitle,
-                symbol: "",
-                isToggledOn: settings.themePreset == preset,
-                showsCheckmark: true
-            ) { [weak self] in
-                self?.onSelectThemePreset?(preset)
             }
+            sections.append(HoverMenuActionSection(title: "主题预设", items: presetItems))
         }
-        sections.append(HoverMenuActionSection(title: "主题预设", items: presetItems))
+
+        sections.append(
+            HoverMenuActionSection(
+                items: [
+                    HoverMenuActionItem(
+                        id: "overflow-customize-toolbar",
+                        title: GotooL10n.text("toolbar.context.customize", defaultValue: "Customize Toolbar…"),
+                        symbol: "slider.horizontal.3"
+                    ) { [weak self] in
+                        guard let self else { return }
+                        self.onCustomizeToolbar?(self.overflowBtn)
+                    }
+                ]
+            )
+        )
 
         return HoverActionMenuController(
             sections: sections,

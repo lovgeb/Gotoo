@@ -475,6 +475,7 @@ public struct UserSettings: Codable, Sendable {
     public var stashAutoExpireMinutes: Int = 30
     public var stashSmartClassifyScope: StashClassifyScope = .systemFolders
     public var hoverBarMenusEnabled: Bool = false
+    public var toolbarActionIDs: [ToolbarActionID] = ToolbarActionID.defaultOrder
     public var enableBackgroundAccessibilityAnnouncements: Bool = true
     public var pluginSystem: PluginSystemSettings = PluginSystemSettings()
     public var notifications: NotificationSettings = NotificationSettings()
@@ -521,7 +522,7 @@ public struct UserSettings: Codable, Sendable {
         case autoInstallAppPackages, autoEjectAfterAppInstall
         case autoStashNewItems, autoStashDirectories
         case stashAutoHideSeconds, stashAutoExpireMinutes, stashSmartClassifyScope
-        case hoverBarMenusEnabled, enableBackgroundAccessibilityAnnouncements
+        case hoverBarMenusEnabled, toolbarActionIDs, enableBackgroundAccessibilityAnnouncements
         case pluginSystem, notifications
         case hasCompletedPermissionOnboarding
         case menuBarEnabled, menuBarQuickAccessFolders, menuBarPinnedWorkspaceIDs
@@ -700,6 +701,11 @@ public struct UserSettings: Codable, Sendable {
         stashAutoExpireMinutes = max(0, min(1440, decodedExpireMin))
         stashSmartClassifyScope = try c.decodeIfPresent(StashClassifyScope.self, forKey: .stashSmartClassifyScope) ?? .systemFolders
         hoverBarMenusEnabled = try c.decodeIfPresent(Bool.self, forKey: .hoverBarMenusEnabled) ?? true
+        if let rawToolbarActionIDs = try c.decodeIfPresent([String].self, forKey: .toolbarActionIDs) {
+            toolbarActionIDs = ToolbarActionID.normalize(rawIDs: rawToolbarActionIDs)
+        } else {
+            toolbarActionIDs = ToolbarActionID.defaultOrder
+        }
         enableBackgroundAccessibilityAnnouncements = try c.decodeIfPresent(Bool.self, forKey: .enableBackgroundAccessibilityAnnouncements) ?? true
         pluginSystem = try c.decodeIfPresent(PluginSystemSettings.self, forKey: .pluginSystem) ?? PluginSystemSettings()
         notifications = try c.decodeIfPresent(NotificationSettings.self, forKey: .notifications) ?? NotificationSettings()
@@ -836,6 +842,33 @@ public struct UserSettings: Codable, Sendable {
         } else {
             menuBarPinnedWorkspaceIDs.removeAll { $0 == id }
         }
+    }
+
+    public mutating func addToolbarAction(_ action: ToolbarActionID, at index: Int? = nil) {
+        toolbarActionIDs = ToolbarActionID.deduplicated(toolbarActionIDs)
+        guard !toolbarActionIDs.contains(action) else { return }
+        if let index, index >= 0, index <= toolbarActionIDs.count {
+            toolbarActionIDs.insert(action, at: index)
+        } else {
+            toolbarActionIDs.append(action)
+        }
+    }
+
+    public mutating func removeToolbarAction(_ action: ToolbarActionID) {
+        toolbarActionIDs.removeAll { $0 == action }
+    }
+
+    public mutating func moveToolbarAction(from sourceIndex: Int, to destinationIndex: Int) {
+        guard toolbarActionIDs.indices.contains(sourceIndex),
+            toolbarActionIDs.indices.contains(destinationIndex),
+            sourceIndex != destinationIndex
+        else { return }
+        let moved = toolbarActionIDs.remove(at: sourceIndex)
+        toolbarActionIDs.insert(moved, at: destinationIndex)
+    }
+
+    public mutating func resetToolbarActionsToDefault() {
+        toolbarActionIDs = ToolbarActionID.defaultOrder
     }
 
     public static func sortLocationKey(for url: URL) -> String {

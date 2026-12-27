@@ -1593,12 +1593,14 @@ public final class AppState {
         let prevAutoStash = settings.autoStashNewItems
         let prevAutoStashDirs = settings.autoStashDirectories
         let prevHoverBarMenus = settings.hoverBarMenusEnabled
+        let prevToolbarActionIDs = settings.toolbarActionIDs
         let prevShowSSHConfigHosts = settings.showSSHConfigHosts
         let prevMenuBarEnabled = settings.menuBarEnabled
         let prevMenuBarFolders = settings.menuBarQuickAccessFolders
         let prevMenuBarWorkspaces = settings.menuBarPinnedWorkspaceIDs
         mutate(&settings)
         TransferSkipRuleEngine.configureGlobal(enabled: settings.transferSkipRulesEnabled, rules: settings.transferSkipRules)
+        settings.toolbarActionIDs = ToolbarActionID.deduplicated(settings.toolbarActionIDs)
         deferredSettingsSaveWork?.cancel()
         deferredSettingsSaveWork = nil
         SettingsStore.save(settings, to: settingsURL)
@@ -1609,7 +1611,9 @@ public final class AppState {
         {
             emit(.automationSettings)
         }
-        if settings.hoverBarMenusEnabled != prevHoverBarMenus {
+        if settings.hoverBarMenusEnabled != prevHoverBarMenus
+            || settings.toolbarActionIDs != prevToolbarActionIDs
+        {
             emit(.interactionSettings)
         }
         if settings.menuBarEnabled != prevMenuBarEnabled
