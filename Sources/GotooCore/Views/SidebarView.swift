@@ -57,6 +57,7 @@ public final class SidebarView: NSView, NSTextFieldDelegate {
     public var onSearchFocusChanged: ((Bool) -> Void)?
     public var onSearchScopeChanged: ((SearchScope) -> Void)?
     public var onSearchMatchContentChanged: ((Bool) -> Void)?
+    public var onOpenAboutThisMac: (() -> Void)?
     public var onKeyViewLoopNeedsRebuild: (() -> Void)?
     public var isResponderInCompositeSearchRegion: ((NSResponder?) -> Bool)?
 
@@ -142,6 +143,7 @@ public final class SidebarView: NSView, NSTextFieldDelegate {
     private let scrollView = GotooScrollView(frame: .zero)
     private let outline = SidebarOutlineView(frame: .zero)
     private let bottomFadeScrim = BottomFadeScrimView(frame: .zero)
+    private let macStatusRow = SidebarMacRowView(frame: .zero)
 
     private var nodes: [SidebarNode] = []
     private var selectedPath: String?
@@ -218,6 +220,8 @@ public final class SidebarView: NSView, NSTextFieldDelegate {
     internal var searchIconForTesting: NSView { searchIcon }
     internal var searchClearButtonForTesting: SidebarSearchClearButton { searchClearBtn }
     internal var searchTriggerButtonForTesting: GotooPillButton { searchTriggerBtn }
+    internal var macStatusRowForTesting: SidebarMacRowView { macStatusRow }
+    internal var scrollViewForTesting: GotooScrollView { scrollView }
     internal var addIntegrationButtonForTesting: NSView { addIntegrationBtn }
     internal var compactSearchClearButtonForTesting: SidebarSearchClearButton { compactSearchClearBtn }
     internal var compactSearchPopoverForTesting: CompactSearchPopoverController? { compactSearchHost.popover }
@@ -461,7 +465,10 @@ public final class SidebarView: NSView, NSTextFieldDelegate {
             guard let self, self.outline.numberOfRows > 0 else { return nil }
             return self.outline.rect(ofRow: self.outline.numberOfRows - 1).maxY + 12
         }
-        for v: NSView in [scrollView, bottomFadeScrim, searchTriggerBtn, addIntegrationBtn, compactSearchClearBtn, searchContainer] {
+        macStatusRow.onOpenAboutThisMac = { [weak self] in
+            self?.onOpenAboutThisMac?()
+        }
+        for v: NSView in [scrollView, bottomFadeScrim, macStatusRow, searchTriggerBtn, addIntegrationBtn, compactSearchClearBtn, searchContainer] {
             addSubview(v)
         }
         applyTheme()
@@ -952,6 +959,8 @@ public final class SidebarView: NSView, NSTextFieldDelegate {
         updateSearchPlaceholder(forFieldWidth: max(80, searchField.bounds.width), force: true)
         searchTriggerBtn.applyTheme()
         addIntegrationBtn.applyTheme()
+        macStatusRow.typographyTier = typographyTier
+        macStatusRow.applyTheme(theme)
         compactSearchHost.applyThemeAndRefreshFonts()
         refreshSearchUIState()
         scrollView.applyThemeToScrollers()
@@ -1067,6 +1076,7 @@ public final class SidebarView: NSView, NSTextFieldDelegate {
         super.viewWillMove(toWindow: newWindow)
         compactSearchHost.handleViewWillMove(toWindow: newWindow)
         if newWindow == nil {
+            macStatusRow.dismissSummaryPopover()
             cancelHoverTimers()
             pendingHoverExpandSectionID = nil
             if hoverExpandedSectionID != nil {
@@ -1078,6 +1088,15 @@ public final class SidebarView: NSView, NSTextFieldDelegate {
     public override func viewDidHide() {
         super.viewDidHide()
         compactSearchHost.handleViewDidHide()
+        macStatusRow.dismissSummaryPopover()
+    }
+
+    public func updateMacSummary(_ summary: SidebarMacSummary) {
+        macStatusRow.applySummary(summary)
+    }
+
+    public func setAboutMacSelected(_ selected: Bool) {
+        macStatusRow.isSelectedLocation = selected
     }
 
     public override func layout() {
@@ -1166,7 +1185,21 @@ public final class SidebarView: NSView, NSTextFieldDelegate {
             }
         }
 
-        let scrollBottom = footerH + 4
+        let macRowCompact = usesCompactSearchChrome
+        macStatusRow.isCompactMode = macRowCompact
+        let macRowH = macRowCompact ? SidebarMacRowView.compactHeight : SidebarMacRowView.expandedHeight
+        let macRowY = footerH + 2
+        let macRowPadX: CGFloat = macRowCompact ? 4 : DesignTokens.sidebarPillInset
+        macStatusRow.frame = NSRect(
+            x: macRowPadX,
+            y: macRowY,
+            width: max(24, w - macRowPadX * 2),
+            height: macRowH
+        )
+        macStatusRow.needsLayout = true
+        macStatusRow.layoutSubtreeIfNeeded()
+
+        let scrollBottom = macRowY + macRowH + 4
         let scrollFrame = NSRect(x: 0, y: scrollBottom, width: w, height: max(40, h - headerH - scrollBottom))
         scrollView.frame = scrollFrame
         scrollView.layoutSubtreeIfNeeded()

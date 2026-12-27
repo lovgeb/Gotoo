@@ -759,6 +759,23 @@ public final class PathBarView: GotooFocusableView, NSTextFieldDelegate {
             return
         }
 
+        if AboutMacLocationURL.isAboutMacURL(url) {
+            let btn = SegmentButton(
+                title: AboutMacLocationURL.localizedTitle,
+                url: AboutMacLocationURL.overviewURL,
+                isLast: true,
+                hasSiblingMenu: false,
+                leadingSymbol: "desktopcomputer",
+                leadingSymbolTint: AppState.shared.resolvedTheme.accent
+            )
+            btn.typographyTier = typographyTier
+            btn.onClick = { [weak self] target in self?.onNavigate?(target) }
+            scrollContainer.addSubview(btn)
+            segmentViews.append(btn)
+            layoutSegments()
+            return
+        }
+
         if let parsedArchive = ArchiveLocationURL.parse(url) {
             let parentDir = parsedArchive.archiveURL.deletingLastPathComponent().standardizedFileURL
             let home = FileManager.default.homeDirectoryForCurrentUser.standardizedFileURL

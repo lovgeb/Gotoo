@@ -51,6 +51,9 @@ public final class FileBrowserView: NSView, NSTextFieldDelegate {
     public var onHomeQuickLookEntry: ((FileEntry) -> Void)?
     public var onHomeTrashEntry: ((FileEntry) -> Void)?
     public var onHomePerformSearch: ((String) -> Void)?
+    public var onOpenSmartClean: (() -> Void)?
+    public var onAboutMacRefreshRequested: (() -> Void)?
+    public var onAboutMacCopiedText: ((String) -> Void)?
     public var announcementService: AccessibilityAnnouncementService = .shared
 
     public let listView = FileListView(frame: .zero)
@@ -60,6 +63,7 @@ public final class FileBrowserView: NSView, NSTextFieldDelegate {
     public let spatialView = SpatialCanvasView(frame: .zero)
     public let projectHubView = ProjectHubView(frame: .zero)
     public let homeStartView = HomeStartView(frame: .zero)
+    public let aboutThisMacView = AboutThisMacView(frame: .zero)
     public var disableLiveQuickLookView: Bool = false {
         didSet {
             galleryView.disableLiveQuickLookView = disableLiveQuickLookView
@@ -143,6 +147,7 @@ public final class FileBrowserView: NSView, NSTextFieldDelegate {
         downloadsTidyBar.setTypographyTier(tier)
         loadStateOverlay.setTypographyTier(tier)
         homeStartView.setTypographyTier(tier)
+        aboutThisMacView.setTypographyTier(tier)
         needsLayout = true
     }
 
@@ -155,7 +160,7 @@ public final class FileBrowserView: NSView, NSTextFieldDelegate {
 
     private func setup() {
         clipsToBounds = true
-        for v: NSView in [listView, iconsView, galleryView, columnsView, spatialView, projectHubView, homeStartView] {
+        for v: NSView in [listView, iconsView, galleryView, columnsView, spatialView, projectHubView, homeStartView, aboutThisMacView] {
             v.isHidden = true
             addSubview(v)
         }
@@ -383,6 +388,11 @@ public final class FileBrowserView: NSView, NSTextFieldDelegate {
             self?.notifyKeyViewLoopNeedsRebuild()
         }
 
+        aboutThisMacView.onOpenSmartClean = { [weak self] in self?.onOpenSmartClean?() }
+        aboutThisMacView.onRefreshRequested = { [weak self] in self?.onAboutMacRefreshRequested?() }
+        aboutThisMacView.onCopiedText = { [weak self] text in self?.onAboutMacCopiedText?(text) }
+        aboutThisMacView.onFocused = { [weak self] in self?.onFocused?() }
+
         let handleEmptyStateAction: (PaneEmptyAction) -> Void = { [weak self] action in
             guard let self else { return }
             if action == .clearFilter {
@@ -489,11 +499,17 @@ public final class FileBrowserView: NSView, NSTextFieldDelegate {
     }
 
     private var fileViews: [NSView] {
-        [listView, iconsView, galleryView, columnsView, spatialView, projectHubView, homeStartView]
+        [listView, iconsView, galleryView, columnsView, spatialView, projectHubView, homeStartView, aboutThisMacView]
     }
 
     public var isShowingHomeStartView: Bool {
         lastPane?.isShowingHome == true
+            && lastPane?.isSearching != true
+            && lastPane?.activeSmartFolderID == nil
+    }
+
+    public var isShowingAboutThisMacView: Bool {
+        lastPane?.isShowingAboutMac == true
             && lastPane?.isSearching != true
             && lastPane?.activeSmartFolderID == nil
     }
@@ -512,9 +528,11 @@ public final class FileBrowserView: NSView, NSTextFieldDelegate {
         let hasLocalError = (lastPane?.localLoadError != nil)
         let isCovered = hasLocalError || loadStateOverlay.isFullPaneOverlay
         let showingHome = isShowingHomeStartView
-        let showingSpecial = isHub || showingHome
+        let showingAboutMac = isShowingAboutThisMacView
+        let showingSpecial = isHub || showingHome || showingAboutMac
         projectHubView.isHidden = isCovered || !isHub
         homeStartView.isHidden = isCovered || isHub || !showingHome
+        aboutThisMacView.isHidden = isCovered || isHub || showingHome || !showingAboutMac
         listView.isHidden = isCovered || showingSpecial || (mode != .list)
         iconsView.isHidden = isCovered || showingSpecial || (mode != .icons)
         galleryView.isHidden = isCovered || showingSpecial || (mode != .gallery)
@@ -902,6 +920,10 @@ public final class FileBrowserView: NSView, NSTextFieldDelegate {
             homeStartView.focusSearchField()
             return
         }
+        if isShowingAboutThisMacView {
+            window?.makeFirstResponder(aboutThisMacView)
+            return
+        }
         switch currentMode {
         case .list: listView.focusTable(selectFirstIfEmpty: selectFirstIfEmpty)
         case .icons: iconsView.focusCollection(selectFirstIfEmpty: selectFirstIfEmpty)
@@ -960,6 +982,7 @@ public final class FileBrowserView: NSView, NSTextFieldDelegate {
         downloadsTidyBar.applyTheme()
         loadStateOverlay.applyTheme()
         homeStartView.applyTheme()
+        aboutThisMacView.applyTheme()
         applyQuickFilterTheme()
     }
 

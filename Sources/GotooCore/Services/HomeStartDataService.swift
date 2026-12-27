@@ -174,7 +174,10 @@ public final class HomeStartDataService {
         for rawPath in paths {
             guard result.count < limit else { break }
             let trimmed = rawPath.trimmingCharacters(in: .whitespacesAndNewlines)
-            guard !trimmed.isEmpty, !trimmed.hasPrefix("\(HomeLocationURL.scheme)://") else { continue }
+            guard !trimmed.isEmpty,
+                !trimmed.hasPrefix("\(HomeLocationURL.scheme)://"),
+                !trimmed.hasPrefix("\(AboutMacLocationURL.scheme)://")
+            else { continue }
             let url = URL(fileURLWithPath: trimmed).standardizedFileURL
             guard seen.insert(url.path).inserted else { continue }
             var isDir: ObjCBool = false
