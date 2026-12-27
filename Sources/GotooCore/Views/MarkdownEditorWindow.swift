@@ -57,9 +57,12 @@ public final class MarkdownEditorWindowController:
     public private(set) var isTruncatedLargeFile: Bool = false
     public private(set) var fileSizeBytes: Int64 = 0
     public private(set) var headings: [MarkdownHeadingItem] = []
+    public private(set) var loadErrorMessage: String?
+    public private(set) var lastSaveErrorMessage: String?
 
     public var unsavedChangesDecisionForTesting: (() -> UnsavedChangesDecision)?
     public var externalConflictDecisionForTesting: (() -> ExternalConflictDecision)?
+    public var saveErrorHandlerForTesting: ((String) -> Void)?
 
     private var savedText: String = ""
     private var lastKnownModificationDate: Date?
@@ -115,6 +118,26 @@ public final class MarkdownEditorWindowController:
     private let previewScroll = GotooScrollView(frame: .zero)
     private let previewTextView = NSTextView(frame: .zero)
     private let previewLinkDelegate = MarkdownPreviewLinkDelegate()
+    private let loadErrorContainer = BackgroundView(frame: .zero)
+    private let loadErrorCard = BackgroundView(frame: .zero)
+    private let loadErrorIconView = GotooCenteredSymbolView(
+        symbol: "exclamationmark.triangle.fill",
+        pointSize: 24,
+        weight: .medium
+    )
+    private let loadErrorTitleLabel = NSTextField(
+        wrappingLabelWithString: GotooL10n.text(
+            "markdown.error.loadTitle",
+            defaultValue: "Unable to Load Markdown File"
+        )
+    )
+    private let loadErrorDetailLabel = NSTextField(wrappingLabelWithString: "")
+    private let loadErrorRetryBtn = GotooPillButton(
+        title: GotooL10n.text("markdown.error.action.retry", defaultValue: "Retry"),
+        symbol: "arrow.clockwise",
+        style: .accent,
+        tooltip: GotooL10n.text("markdown.error.tooltip.retry", defaultValue: "Retry loading file from disk")
+    )
 
     public var currentEditorText: String { editorTextView.string }
     public var currentPreviewAttributedString: NSAttributedString { previewTextView.attributedString() }
@@ -123,6 +146,11 @@ public final class MarkdownEditorWindowController:
     public var isEditorPaneVisible: Bool { !editorScroll.isHidden }
     public var isPreviewPaneVisible: Bool { !previewScroll.isHidden }
     public var isOutlineSidebarVisible: Bool { !outlineContainer.isHidden }
+    public var isLoadErrorViewVisible: Bool { !loadErrorContainer.isHidden }
+    public var statusTextForTesting: String { statusLabel.stringValue }
+    public var statusToolTipForTesting: String? { statusLabel.toolTip }
+    public var isModeSegmentedEnabledForTesting: Bool { modeSegmented.isEnabled }
+    public var isSaveButtonEnabledForTesting: Bool { saveBtn.isEnabled }
 
     public init(fileURL: URL, initialMode: ViewMode = .split) {
         self.fileURL = fileURL.standardizedFileURL
@@ -174,6 +202,7 @@ public final class MarkdownEditorWindowController:
         case .save:
             return saveChanges()
         case .discard:
+            lastSaveErrorMessage = nil
             isDirty = false
             window?.isDocumentEdited = false
             updateHeaderState()
@@ -335,7 +364,55 @@ public final class MarkdownEditorWindowController:
         editorSplitView.addArrangedSubview(editorScroll)
         editorSplitView.addArrangedSubview(previewScroll)
 
+        loadErrorContainer.isHidden = true
+        loadErrorContainer.translatesAutoresizingMaskIntoConstraints = false
+
+        loadErrorCard.cornerRadius = DesignTokens.radiusCard
+        loadErrorCard.borderWidth = DesignTokens.strokeRegular
+        loadErrorCard.translatesAutoresizingMaskIntoConstraints = false
+
+        loadErrorIconView.translatesAutoresizingMaskIntoConstraints = false
+        loadErrorIconView.accessibilityLabel = GotooL10n.text(
+            "markdown.error.loadTitle",
+            defaultValue: "Unable to Load Markdown File"
+        )
+
+        loadErrorTitleLabel.font = DesignTokens.fontTitle(13.5)
+        loadErrorTitleLabel.alignment = .center
+        loadErrorTitleLabel.lineBreakMode = .byWordWrapping
+        loadErrorTitleLabel.maximumNumberOfLines = 0
+        loadErrorTitleLabel.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+
+        loadErrorDetailLabel.font = DesignTokens.fontSmall(12.0)
+        loadErrorDetailLabel.alignment = .center
+        loadErrorDetailLabel.lineBreakMode = .byWordWrapping
+        loadErrorDetailLabel.maximumNumberOfLines = 0
+        loadErrorDetailLabel.isSelectable = true
+        loadErrorDetailLabel.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+
+        loadErrorRetryBtn.horizontalPadding = 12
+        loadErrorRetryBtn.verticalPadding = 5
+        loadErrorRetryBtn.target = self
+        loadErrorRetryBtn.action = #selector(actRetryLoad)
+        loadErrorRetryBtn.translatesAutoresizingMaskIntoConstraints = false
+
+        let loadErrorStack = NSStackView(views: [
+            loadErrorIconView,
+            loadErrorTitleLabel,
+            loadErrorDetailLabel,
+            loadErrorRetryBtn,
+        ])
+        loadErrorStack.orientation = .vertical
+        loadErrorStack.alignment = .centerX
+        loadErrorStack.spacing = 8
+        loadErrorStack.setCustomSpacing(14, after: loadErrorDetailLabel)
+        loadErrorStack.translatesAutoresizingMaskIntoConstraints = false
+
+        loadErrorCard.addSubview(loadErrorStack)
+        loadErrorContainer.addSubview(loadErrorCard)
+
         workspaceContainer.addSubview(editorSplitView)
+        workspaceContainer.addSubview(loadErrorContainer)
 
         outerSplitView.isVertical = true
         outerSplitView.dividerStyle = .thin
@@ -403,6 +480,27 @@ public final class MarkdownEditorWindowController:
             editorSplitView.leadingAnchor.constraint(equalTo: workspaceContainer.leadingAnchor),
             editorSplitView.trailingAnchor.constraint(equalTo: workspaceContainer.trailingAnchor),
             editorSplitView.bottomAnchor.constraint(equalTo: workspaceContainer.bottomAnchor),
+
+            loadErrorContainer.topAnchor.constraint(equalTo: workspaceContainer.topAnchor),
+            loadErrorContainer.leadingAnchor.constraint(equalTo: workspaceContainer.leadingAnchor),
+            loadErrorContainer.trailingAnchor.constraint(equalTo: workspaceContainer.trailingAnchor),
+            loadErrorContainer.bottomAnchor.constraint(equalTo: workspaceContainer.bottomAnchor),
+
+            loadErrorCard.centerXAnchor.constraint(equalTo: loadErrorContainer.centerXAnchor),
+            loadErrorCard.centerYAnchor.constraint(equalTo: loadErrorContainer.centerYAnchor, constant: -8),
+            loadErrorCard.leadingAnchor.constraint(greaterThanOrEqualTo: loadErrorContainer.leadingAnchor, constant: 24),
+            loadErrorCard.trailingAnchor.constraint(lessThanOrEqualTo: loadErrorContainer.trailingAnchor, constant: -24),
+            loadErrorCard.widthAnchor.constraint(lessThanOrEqualToConstant: 420),
+
+            loadErrorIconView.widthAnchor.constraint(equalToConstant: 32),
+            loadErrorIconView.heightAnchor.constraint(equalToConstant: 32),
+
+            loadErrorRetryBtn.heightAnchor.constraint(equalToConstant: 28),
+
+            loadErrorStack.topAnchor.constraint(equalTo: loadErrorCard.topAnchor, constant: 20),
+            loadErrorStack.leadingAnchor.constraint(equalTo: loadErrorCard.leadingAnchor, constant: 20),
+            loadErrorStack.trailingAnchor.constraint(equalTo: loadErrorCard.trailingAnchor, constant: -20),
+            loadErrorStack.bottomAnchor.constraint(equalTo: loadErrorCard.bottomAnchor, constant: -20),
         ])
 
         outerSplitView.setPosition(210, ofDividerAt: 0)
@@ -414,9 +512,21 @@ public final class MarkdownEditorWindowController:
         loadDocumentFromDisk()
     }
 
+    public func triggerLoadErrorRetryForTesting() {
+        actRetryLoad()
+    }
+
+    @objc
+    private func actRetryLoad() {
+        reloadFromDisk()
+    }
+
     private func loadDocumentFromDisk() {
+        let hadLoadError = (loadErrorMessage != nil)
         do {
             let loaded = try MarkdownDocumentService.loadDocument(from: fileURL)
+            loadErrorMessage = nil
+            lastSaveErrorMessage = nil
             savedText = loaded.text
             lastKnownModificationDate = loaded.modificationDate
             isTruncatedLargeFile = loaded.isTruncatedLargeFile
@@ -430,19 +540,50 @@ public final class MarkdownEditorWindowController:
             editorTextView.isEditable = !loaded.isReadOnly
             suppressTextChangeHandling = false
 
+            editorSplitView.isHidden = false
+            loadErrorContainer.isHidden = true
+
             if loaded.isReadOnly && viewMode == .edit {
                 viewMode = .preview
                 modeSegmented.selectedIndex = ViewMode.preview.rawValue
-                applyViewMode(animated: false)
             }
+            applyViewMode(animated: false)
 
-            renderPreviewNow()
             updateHeaderState()
+            applyTheme()
+            if hadLoadError {
+                rebuildKeyViewLoop()
+            }
         } catch {
+            let message = error.localizedDescription
+            loadErrorMessage = message
+            lastSaveErrorMessage = nil
+            savedText = ""
+            lastKnownModificationDate = nil
+            isTruncatedLargeFile = false
+            fileSizeBytes = 0
             isReadOnly = true
+            isDirty = false
+            window?.isDocumentEdited = false
+
+            suppressTextChangeHandling = true
+            editorTextView.string = ""
             editorTextView.isEditable = false
-            statusLabel.stringValue = error.localizedDescription
+            suppressTextChangeHandling = false
+
+            headings = []
+            outlineEmptyLabel.isHidden = false
+            outlineTableView.reloadData()
+
+            loadErrorDetailLabel.stringValue = message
+            editorSplitView.isHidden = true
+            loadErrorContainer.isHidden = false
+
             updateHeaderState()
+            applyLoadErrorTheme()
+            if !hadLoadError {
+                rebuildKeyViewLoop()
+            }
         }
     }
 
@@ -453,8 +594,13 @@ public final class MarkdownEditorWindowController:
 
     @discardableResult
     public func saveChanges(forceOverwrite: Bool = false) -> Bool {
+        guard loadErrorMessage == nil else {
+            return false
+        }
         guard !isReadOnly else {
-            statusLabel.stringValue = MarkdownDocumentError.readOnlyDocument.localizedDescription
+            let message = MarkdownDocumentError.readOnlyDocument.localizedDescription
+            statusLabel.stringValue = message
+            statusLabel.toolTip = message
             return false
         }
         let textToSave = editorTextView.string
@@ -465,11 +611,14 @@ public final class MarkdownEditorWindowController:
                 expectedModificationDate: lastKnownModificationDate,
                 forceOverwrite: forceOverwrite
             )
+            lastSaveErrorMessage = nil
             savedText = textToSave
             lastKnownModificationDate = updatedDate ?? MarkdownDocumentService.modificationDate(for: fileURL)
             isDirty = false
             window?.isDocumentEdited = false
-            statusLabel.stringValue = GotooL10n.text("markdown.editor.status.saved", defaultValue: "Saved")
+            let savedTextLabel = GotooL10n.text("markdown.editor.status.saved", defaultValue: "Saved")
+            statusLabel.stringValue = savedTextLabel
+            statusLabel.toolTip = savedTextLabel
             updateHeaderState()
             onDidSave?(fileURL)
             return true
@@ -485,7 +634,10 @@ public final class MarkdownEditorWindowController:
                 return false
             }
         } catch {
-            statusLabel.stringValue = error.localizedDescription
+            let message = error.localizedDescription
+            lastSaveErrorMessage = message
+            updateHeaderState()
+            presentSaveErrorAlert(message: message)
             return false
         }
     }
@@ -552,6 +704,7 @@ public final class MarkdownEditorWindowController:
     }
 
     private func handleEditorTextChanged(immediate: Bool) {
+        lastSaveErrorMessage = nil
         let dirtyNow = (editorTextView.string != savedText)
         if isDirty != dirtyNow {
             isDirty = dirtyNow
@@ -612,22 +765,70 @@ public final class MarkdownEditorWindowController:
     }
 
     private func updateHeaderState() {
+        let theme = AppState.shared.resolvedTheme
         let name = fileURL.lastPathComponent
+        let hasLoadError = (loadErrorMessage != nil)
         window?.title = isDirty ? "\(name) — \(GotooL10n.text("markdown.editor.status.edited", defaultValue: "Edited"))" : name
         titleLabel.stringValue = name
-        saveBtn.isEnabled = isDirty && !isReadOnly
-        saveBtn.showsIndicatorDot = isDirty && !isReadOnly
+        modeSegmented.isEnabled = !hasLoadError
+        saveBtn.isEnabled = !hasLoadError && isDirty && !isReadOnly
+        saveBtn.showsIndicatorDot = !hasLoadError && isDirty && !isReadOnly
         saveBtn.indicatorDotTone = .warning
 
-        if isTruncatedLargeFile {
-            statusLabel.stringValue = GotooL10n.text("markdown.editor.badge.readOnlyLarge", defaultValue: "Read-only (> 5 MB)")
+        if let loadErrorMessage {
+            statusLabel.stringValue = loadErrorMessage
+            statusLabel.toolTip = loadErrorMessage
+        } else if let lastSaveErrorMessage {
+            statusLabel.stringValue = lastSaveErrorMessage
+            statusLabel.toolTip = lastSaveErrorMessage
+        } else if isTruncatedLargeFile {
+            let text = GotooL10n.text("markdown.editor.badge.readOnlyLarge", defaultValue: "Read-only (> 5 MB)")
+            statusLabel.stringValue = text
+            statusLabel.toolTip = text
         } else if isReadOnly {
-            statusLabel.stringValue = GotooL10n.text("markdown.editor.badge.readOnly", defaultValue: "Read-only")
+            let text = GotooL10n.text("markdown.editor.badge.readOnly", defaultValue: "Read-only")
+            statusLabel.stringValue = text
+            statusLabel.toolTip = text
         } else if isDirty {
-            statusLabel.stringValue = GotooL10n.text("markdown.editor.status.unsaved", defaultValue: "Unsaved changes")
-        } else if statusLabel.stringValue == GotooL10n.text("markdown.editor.status.unsaved", defaultValue: "Unsaved changes") {
+            let text = GotooL10n.text("markdown.editor.status.unsaved", defaultValue: "Unsaved changes")
+            statusLabel.stringValue = text
+            statusLabel.toolTip = text
+        } else if statusLabel.stringValue == GotooL10n.text("markdown.editor.status.saved", defaultValue: "Saved") {
+            statusLabel.toolTip = statusLabel.stringValue
+        } else {
             statusLabel.stringValue = ""
+            statusLabel.toolTip = nil
         }
+        statusLabel.textColor = resolvedStatusLabelColor(for: theme)
+    }
+
+    private func resolvedStatusLabelColor(for theme: ResolvedTheme) -> NSColor {
+        if loadErrorMessage != nil || lastSaveErrorMessage != nil {
+            return theme.danger
+        }
+        if isTruncatedLargeFile {
+            return theme.warning
+        }
+        return theme.inkTertiary
+    }
+
+    private func presentSaveErrorAlert(message: String) {
+        if let handler = saveErrorHandlerForTesting {
+            handler(message)
+            return
+        }
+        let alert = NSAlert()
+        alert.alertStyle = .critical
+        alert.messageText = String(
+            format: GotooL10n.text(
+                "markdown.editor.alert.saveFailedTitle",
+                defaultValue: "Unable to save \"%@\"."
+            ),
+            fileURL.lastPathComponent
+        )
+        alert.informativeText = message
+        alert.addButton(withTitle: GotooL10n.text("markdown.editor.action.ok", defaultValue: "OK"))
+        _ = alert.runModal()
     }
 
     // MARK: - Alerts
@@ -697,7 +898,7 @@ public final class MarkdownEditorWindowController:
         mainCard.applyTheme()
         headerDivider.lineColor = theme.hairline
         titleLabel.textColor = theme.inkPrimary
-        statusLabel.textColor = isTruncatedLargeFile ? theme.warning : theme.inkTertiary
+        statusLabel.textColor = resolvedStatusLabelColor(for: theme)
 
         outlineContainer.backgroundColor = theme.sidebarBackground
         outlineHeaderLabel.textColor = theme.sidebarSectionTitle
@@ -719,10 +920,25 @@ public final class MarkdownEditorWindowController:
             .cursor: NSCursor.pointingHand,
         ]
 
+        applyLoadErrorTheme()
+
         outlineToggleBtn.applyTheme()
         saveBtn.applyTheme()
         modeSegmented.needsDisplay = true
-        renderPreviewNow()
+        if loadErrorMessage == nil {
+            renderPreviewNow()
+        }
+    }
+
+    private func applyLoadErrorTheme() {
+        let theme = AppState.shared.resolvedTheme
+        loadErrorContainer.backgroundColor = theme.surfaceBackground
+        loadErrorCard.backgroundColor = theme.surfaceRaised
+        loadErrorCard.borderColor = theme.danger.withAlphaComponent(theme.isDark ? 0.45 : 0.35)
+        loadErrorIconView.tintColor = theme.danger
+        loadErrorTitleLabel.textColor = theme.inkPrimary
+        loadErrorDetailLabel.textColor = theme.inkSecondary
+        loadErrorRetryBtn.applyTheme()
     }
 
     public func applyTextScale() {
@@ -730,8 +946,12 @@ public final class MarkdownEditorWindowController:
         statusLabel.font = DesignTokens.fontMicro(10.5)
         outlineHeaderLabel.font = DesignTokens.fontSection(11.0)
         editorTextView.font = DesignTokens.fontMonospace(12.5)
+        loadErrorTitleLabel.font = DesignTokens.fontTitle(13.5)
+        loadErrorDetailLabel.font = DesignTokens.fontSmall(12.0)
         modeSegmented.applyTextScale()
-        renderPreviewNow()
+        if loadErrorMessage == nil {
+            renderPreviewNow()
+        }
     }
 
     // MARK: - NSTableViewDataSource & NSTableViewDelegate (Outline)

@@ -594,4 +594,135 @@ struct MarkdownInspectorAndEditorTests {
             linkDelegate: panel.markdownLinkDelegateForTesting
         )
     }
+
+    // MARK: - 9. Load & Save Error Recovery in Markdown Editor and Peek Panel
+
+    @MainActor
+    @Test("MarkdownEditorWindowController surfaces unreadable file errors with Retry recovery instead of Read-only")
+    func editorUnreadableFileLoadAndRetryRecovery() throws {
+        _ = NSApplication.shared
+        let dir = try makeTempDir()
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        let missingURL = dir.appendingPathComponent("missing.md")
+        let editor = MarkdownEditorWindowController(fileURL: missingURL, initialMode: .split)
+        defer { editor.close() }
+
+        let loadError = try #require(editor.loadErrorMessage)
+        #expect(!loadError.isEmpty)
+        #expect(editor.isLoadErrorViewVisible == true)
+        #expect(editor.isReadOnly == true)
+        #expect(editor.isModeSegmentedEnabledForTesting == false)
+        #expect(editor.isSaveButtonEnabledForTesting == false)
+        #expect(editor.statusTextForTesting == loadError)
+        #expect(editor.statusToolTipForTesting == loadError)
+        #expect(editor.statusTextForTesting != GotooL10n.text("markdown.editor.badge.readOnly", defaultValue: "Read-only"))
+        #expect(editor.currentEditorText.isEmpty)
+
+        // Create the file and trigger Retry recovery
+        try "# Recovered\n\nLoaded after retry.\n".write(to: missingURL, atomically: true, encoding: .utf8)
+        editor.triggerLoadErrorRetryForTesting()
+
+        #expect(editor.loadErrorMessage == nil)
+        #expect(editor.isLoadErrorViewVisible == false)
+        #expect(editor.isReadOnly == false)
+        #expect(editor.isModeSegmentedEnabledForTesting == true)
+        #expect(editor.currentEditorText.contains("Loaded after retry."))
+        #expect(editor.headings.count == 1)
+        #expect(editor.statusTextForTesting.isEmpty)
+    }
+
+    @MainActor
+    @Test("MarkdownPeekPanelController shows dedicated error view, disables Edit and Source controls, and recovers on Retry")
+    func peekPanelUnreadableFileErrorAndRetryRecovery() throws {
+        _ = NSApplication.shared
+        let dir = try makeTempDir()
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        let missingURL = dir.appendingPathComponent("unreadable-peek.md")
+        let peek = MarkdownPeekPanelController(fileURL: missingURL)
+        defer { peek.close() }
+
+        let loadError = try #require(peek.loadErrorMessage)
+        #expect(!loadError.isEmpty)
+        #expect(peek.isLoadErrorViewVisible == true)
+        #expect(peek.displayedStringForTesting.isEmpty)
+        #expect(peek.isOpenEditorEnabledForTesting == false)
+        #expect(peek.isSourceToggleEnabledForTesting == false)
+
+        // Toggling source mode while in error state must be a no-op
+        peek.toggleSourceMode()
+        #expect(peek.isShowingSource == false)
+        #expect(peek.displayedStringForTesting.isEmpty)
+
+        // Create the file and trigger Retry recovery
+        try "# Peek Recovered\n\n- [x] Visible after retry\n".write(to: missingURL, atomically: true, encoding: .utf8)
+        peek.triggerLoadErrorRetryForTesting()
+
+        #expect(peek.loadErrorMessage == nil)
+        #expect(peek.isLoadErrorViewVisible == false)
+        #expect(peek.isOpenEditorEnabledForTesting == true)
+        #expect(peek.isSourceToggleEnabledForTesting == true)
+        #expect(peek.displayedStringForTesting.contains("☑ Visible after retry"))
+    }
+
+    @MainActor
+    @Test("MarkdownEditorWindowController reports save failures via alert on explicit save and windowShouldClose")
+    func editorSaveFailureAlertOnExplicitSaveAndClose() throws {
+        _ = NSApplication.shared
+        let dir = try makeTempDir()
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        let nestedDir = dir.appendingPathComponent("nested", isDirectory: true)
+        try FileManager.default.createDirectory(at: nestedDir, withIntermediateDirectories: true)
+        let mdURL = nestedDir.appendingPathComponent("report.md")
+        try "# Initial\n".write(to: mdURL, atomically: true, encoding: .utf8)
+
+        let editor = MarkdownEditorWindowController(fileURL: mdURL, initialMode: .split)
+        let window = try #require(editor.window)
+        defer { editor.close() }
+
+        var reportedSaveErrors: [String] = []
+        editor.saveErrorHandlerForTesting = { message in
+            reportedSaveErrors.append(message)
+        }
+
+        let updatedText = "# Initial\n\nUnsaved edits that must be preserved.\n"
+        editor.setEditorTextForTesting(updatedText)
+        #expect(editor.isDirty == true)
+
+        // Remove parent directory to force a non-conflict write failure
+        try FileManager.default.removeItem(at: nestedDir)
+
+        // 1. Explicit save fails, records lastSaveErrorMessage, and invokes save-error alert
+        #expect(editor.saveChanges() == false)
+        let firstError = try #require(editor.lastSaveErrorMessage)
+        #expect(reportedSaveErrors.count == 1)
+        #expect(reportedSaveErrors[0] == firstError)
+        #expect(editor.statusTextForTesting == firstError)
+        #expect(editor.statusToolTipForTesting == firstError)
+        #expect(editor.isDirty == true)
+        #expect(editor.currentEditorText == updatedText)
+
+        // 2. Closing window with Save decision also alerts, keeps window open, and preserves unsaved text
+        editor.unsavedChangesDecisionForTesting = { .save }
+        #expect(editor.windowShouldClose(window) == false)
+        #expect(reportedSaveErrors.count == 2)
+        #expect(editor.lastSaveErrorMessage != nil)
+        #expect(editor.isDirty == true)
+        #expect(editor.currentEditorText == updatedText)
+
+        // 3. Editing clears lastSaveErrorMessage
+        let revisedText = "# Initial\n\nRevised after save failure.\n"
+        editor.setEditorTextForTesting(revisedText)
+        #expect(editor.lastSaveErrorMessage == nil)
+        #expect(editor.isDirty == true)
+
+        // 4. Restoring parent directory allows retry save to succeed
+        try FileManager.default.createDirectory(at: nestedDir, withIntermediateDirectories: true)
+        #expect(editor.saveChanges() == true)
+        #expect(editor.lastSaveErrorMessage == nil)
+        #expect(editor.isDirty == false)
+        #expect((try String(contentsOf: mdURL, encoding: .utf8)) == revisedText)
+    }
 }
