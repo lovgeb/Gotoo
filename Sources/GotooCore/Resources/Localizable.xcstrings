@@ -35110,6 +35110,38 @@
         }
       }
     },
+    "prefs.interface.list.autoFitNameOnOpenSub": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Automatically adjust the Name column width to fit filenames when opening a folder"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "打开文件夹时自动调整「名称」列宽度以适配文件名长度"
+          }
+        }
+      }
+    },
+    "prefs.interface.list.autoFitNameOnOpenTitle": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Auto-Fit Name Column on Folder Open"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "打开文件夹时自动适配名称列宽"
+          }
+        }
+      }
+    },
     "prefs.interface.list.autoFolderSymbolsSub": {
       "localizations": {
         "en": {

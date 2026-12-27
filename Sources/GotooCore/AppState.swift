@@ -636,6 +636,8 @@ public final class AppState {
                 || previousSettings.defaultViewMode != parent.settings.defaultViewMode
                 || previousSettings.defaultIconScaleLevel != parent.settings.defaultIconScaleLevel
                 || previousSettings.visibleListColumns != parent.settings.visibleListColumns
+                || previousSettings.listColumnOrder != parent.settings.listColumnOrder
+                || previousSettings.autoFitNameColumnOnOpen != parent.settings.autoFitNameColumnOnOpen
                 || previousSettings.calculateAllFolderSizes != parent.settings.calculateAllFolderSizes
                 || previousSettings.folderSortPreferences != parent.settings.folderSortPreferences
             let forwardedTopics: [ChangeTopic] = [

@@ -1629,6 +1629,16 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
                     AppState.shared.applyDensity(AppState.shared.settings.density)
                 },
                 .toggle(
+                    title: GotooL10n.text("prefs.interface.list.autoFitNameOnOpenTitle", defaultValue: "Auto-Fit Name Column on Folder Open"),
+                    subtitle: GotooL10n.text(
+                        "prefs.interface.list.autoFitNameOnOpenSub",
+                        defaultValue: "Automatically adjust the Name column width to fit filenames when opening a folder"),
+                    isOn: settings.autoFitNameColumnOnOpen
+                ) { _ in
+                    AppState.shared.updateSettings { $0.autoFitNameColumnOnOpen.toggle() }
+                    AppState.shared.applyDensity(AppState.shared.settings.density)
+                },
+                .toggle(
                     title: GotooL10n.text("prefs.interface.list.calcFolderSizesTitle", defaultValue: "Calculate All Folder Sizes"),
                     subtitle: GotooL10n.text(
                         "prefs.interface.list.calcFolderSizesSub",

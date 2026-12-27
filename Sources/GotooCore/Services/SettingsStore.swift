@@ -452,8 +452,24 @@ public struct UserSettings: Codable, Sendable {
     public var showRemoteLocations: Bool = true
     public var hiddenSidebarItemIDs: [String] = []
     public var showHiddenSidebarItems: Bool = false
+    public static let defaultListColumnOrder: [String] = [
+        "name",
+        "location",
+        "size",
+        "kind",
+        "date",
+        "created",
+        "dateAdded",
+        "availability",
+        "sizeOnDisk",
+        "tags",
+        "comments",
+    ]
+
     public var visibleListColumns: [String] = ["name", "size", "kind", "date"]
+    public var listColumnOrder: [String] = UserSettings.defaultListColumnOrder
     public var autoCloseListColumns: Bool = true
+    public var autoFitNameColumnOnOpen: Bool = false
     public var calculateAllFolderSizes: Bool = false
     public var automaticFolderSymbolsEnabled: Bool = true
 
@@ -516,7 +532,7 @@ public struct UserSettings: Codable, Sendable {
         case cloudAccounts, locationColors, volumeSpaceDisplay, locationIndicationMode
         case showCloudLocations, showVolumesSection, showRemoteLocations
         case hiddenSidebarItemIDs, showHiddenSidebarItems
-        case visibleListColumns, autoCloseListColumns, calculateAllFolderSizes, automaticFolderSymbolsEnabled
+        case visibleListColumns, listColumnOrder, autoCloseListColumns, autoFitNameColumnOnOpen, calculateAllFolderSizes, automaticFolderSymbolsEnabled
         case newFileTemplates, customEditorApp, diffToolPreset, customDiffToolCommand, quickLaunchItems
         case fileColoringEnabled, fileColoringIgnoreSelected, fileColorRules
         case transferSkipRulesEnabled, transferSkipRules
@@ -536,6 +552,20 @@ public struct UserSettings: Codable, Sendable {
     public static func clampTextScale(_ value: Double) -> Double {
         guard value.isFinite else { return 1.0 }
         return min(2.0, max(1.0, value))
+    }
+
+    public static func normalizeListColumnOrder(_ raw: [String]) -> [String] {
+        let validSet = Set(defaultListColumnOrder)
+        var seen: Set<String> = []
+        var normalized: [String] = []
+        normalized.reserveCapacity(defaultListColumnOrder.count)
+        for id in raw where validSet.contains(id) && seen.insert(id).inserted {
+            normalized.append(id)
+        }
+        for id in defaultListColumnOrder where seen.insert(id).inserted {
+            normalized.append(id)
+        }
+        return normalized
     }
 
     public init() {}
@@ -677,7 +707,10 @@ public struct UserSettings: Codable, Sendable {
         showHiddenSidebarItems = try c.decodeIfPresent(Bool.self, forKey: .showHiddenSidebarItems) ?? false
         let decodedColumns = try c.decodeIfPresent([String].self, forKey: .visibleListColumns) ?? ["name", "size", "kind", "date"]
         visibleListColumns = decodedColumns.isEmpty ? ["name", "size", "kind", "date"] : decodedColumns
+        let decodedColumnOrder = try c.decodeIfPresent([String].self, forKey: .listColumnOrder) ?? Self.defaultListColumnOrder
+        listColumnOrder = Self.normalizeListColumnOrder(decodedColumnOrder)
         autoCloseListColumns = try c.decodeIfPresent(Bool.self, forKey: .autoCloseListColumns) ?? true
+        autoFitNameColumnOnOpen = try c.decodeIfPresent(Bool.self, forKey: .autoFitNameColumnOnOpen) ?? false
         calculateAllFolderSizes = try c.decodeIfPresent(Bool.self, forKey: .calculateAllFolderSizes) ?? false
         automaticFolderSymbolsEnabled = try c.decodeIfPresent(Bool.self, forKey: .automaticFolderSymbolsEnabled) ?? true
 

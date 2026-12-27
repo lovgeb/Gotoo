@@ -5598,6 +5598,32 @@ public final class GotooTableHeaderCell: NSTableHeaderCell {
 /// Gotoo 表头容器视图：单条底部 0.5pt 发丝线 + 透明/语义画布底，无列分隔竖线。
 public final class GotooTableHeaderView: NSTableHeaderView {
 
+    public var onDividerDoubleClick: ((Int) -> Void)?
+
+    internal func dividerColumnIndex(at point: NSPoint, hitTolerance: CGFloat = 6) -> Int? {
+        guard let tableView else { return nil }
+        for (idx, col) in tableView.tableColumns.enumerated() where !col.isHidden {
+            let rect = headerRect(ofColumn: idx)
+            if abs(point.x - rect.maxX) <= hitTolerance {
+                return idx
+            }
+        }
+        return nil
+    }
+
+    public override func mouseDown(with event: NSEvent) {
+        if event.clickCount == 2, let onDividerDoubleClick {
+            let point = convert(event.locationInWindow, from: nil)
+            if point.y >= bounds.minY, point.y <= bounds.maxY,
+                let colIdx = dividerColumnIndex(at: point)
+            {
+                onDividerDoubleClick(colIdx)
+                return
+            }
+        }
+        super.mouseDown(with: event)
+    }
+
     public override func draw(_ dirtyRect: NSRect) {
         let theme = AppState.shared.resolvedTheme
         theme.surfaceBackground.setFill()

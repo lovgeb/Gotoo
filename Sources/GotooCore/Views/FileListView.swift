@@ -149,7 +149,37 @@ public final class FileListView: NSView {
     private var dropHighlightRow: Int?
     private var dropHighlightAll: Bool = false
     private let typeAheadMatcher = TypeAheadMatcher()
+    private var manualColumnWidths: [String: CGFloat] = [:]
+    private var autoFittedColumnWidths: [String: CGFloat] = [:]
+    private var isUpdatingColumnsProgrammatically: Bool = false
+    private static let maxAutoFitSampleRows: Int = 200
     public private(set) var isSearchResultsMode: Bool = false
+
+    private static let columnSpecs: [String: (title: String, width: CGFloat, minWidth: CGFloat)] = [
+        "name": ("名称", 290, 120),
+        "location": ("位置", 190, 110),
+        "size": ("大小", 84, 66),
+        "kind": ("类型", 156, 108),
+        "date": ("修改时间", 142, 108),
+        "created": ("创建时间", 142, 108),
+        "dateAdded": ("添加时间", 142, 108),
+        "availability": ("可用性", 104, 76),
+        "sizeOnDisk": ("占用空间", 88, 66),
+        "tags": ("标签", 132, 84),
+        "comments": ("备注", 180, 100),
+    ]
+
+    private static func columnMinWidth(for id: String) -> CGFloat {
+        columnSpecs[id]?.minWidth ?? 66
+    }
+
+    private var nameColumnIndex: Int {
+        table.column(withIdentifier: NSUserInterfaceItemIdentifier("name"))
+    }
+
+    private func storedWidth(for columnID: String) -> CGFloat? {
+        manualColumnWidths[columnID] ?? autoFittedColumnWidths[columnID]
+    }
 
     public func setSearchResultsMode(_ active: Bool) {
         guard isSearchResultsMode != active else { return }
@@ -247,38 +277,33 @@ public final class FileListView: NSView {
     private func setup() {
         wantsLayer = true
 
-        let cols: [(String, String, CGFloat, CGFloat)] = [
-            ("name", "名称", 290, 120),
-            ("location", "位置", 190, 110),
-            ("size", "大小", 84, 66),
-            ("kind", "类型", 156, 108),
-            ("date", "修改时间", 142, 108),
-            ("created", "创建时间", 142, 108),
-            ("dateAdded", "添加时间", 142, 108),
-            ("availability", "可用性", 104, 76),
-            ("sizeOnDisk", "占用空间", 88, 66),
-            ("tags", "标签", 132, 84),
-            ("comments", "备注", 180, 100),
-        ]
-        for (id, title, width, minW) in cols {
+        isUpdatingColumnsProgrammatically = true
+        let orderedIDs = UserSettings.normalizeListColumnOrder(AppState.shared.settings.listColumnOrder)
+        for id in orderedIDs {
+            guard let spec = Self.columnSpecs[id] else { continue }
             let col = NSTableColumn(identifier: NSUserInterfaceItemIdentifier(id))
-            col.headerCell = GotooTableHeaderCell(textCell: title)
-            col.title = title
-            col.width = width
-            col.minWidth = minW
-            col.resizingMask = .autoresizingMask
+            col.headerCell = GotooTableHeaderCell(textCell: spec.title)
+            col.title = spec.title
+            col.width = spec.width
+            col.minWidth = spec.minWidth
+            col.resizingMask = [.autoresizingMask, .userResizingMask]
             if id == "size" || id == "sizeOnDisk" {
                 col.headerCell.alignment = .right
             }
             table.addTableColumn(col)
         }
+        isUpdatingColumnsProgrammatically = false
 
         let headerView = GotooTableHeaderView()
         headerMenu.delegate = self
         headerView.menu = headerMenu
+        headerView.onDividerDoubleClick = { [weak self] colIndex in
+            self?.autoFitColumn(at: colIndex)
+        }
         table.headerView = headerView
         table.style = .plain
         table.floatsGroupRows = false
+        table.allowsColumnReordering = true
         table.columnAutoresizingStyle = .noColumnAutoresizing
         table.selectionHighlightStyle = .none
         table.allowsEmptySelection = true
@@ -310,11 +335,13 @@ public final class FileListView: NSView {
         table.springLoadingDestination = springLoadingBridge
         table.isBlankRowPoint = { [weak self] row, pt in
             guard let self else { return false }
+            let nameCol = self.nameColumnIndex
+            guard nameCol >= 0 else { return true }
             let col = self.table.column(at: pt)
-            if col != 0 {
+            if col != nameCol {
                 return true
             }
-            if let cell = self.table.view(atColumn: 0, row: row, makeIfNecessary: false) as? FileNameCellView {
+            if let cell = self.table.view(atColumn: nameCol, row: row, makeIfNecessary: false) as? FileNameCellView {
                 let ptInCell = cell.convert(pt, from: self.table)
                 return cell.isPointInBlankArea(ptInCell)
             }
@@ -401,7 +428,25 @@ public final class FileListView: NSView {
         }
     }
 
+    private func applyPersistedColumnOrderIfNeeded() {
+        let desiredOrder = UserSettings.normalizeListColumnOrder(AppState.shared.settings.listColumnOrder)
+        let currentOrder = table.tableColumns.map(\.identifier.rawValue)
+        guard currentOrder != desiredOrder else { return }
+        for (targetIndex, id) in desiredOrder.enumerated() {
+            let currentIndex = table.column(withIdentifier: NSUserInterfaceItemIdentifier(id))
+            if currentIndex >= 0 && currentIndex != targetIndex && targetIndex < table.numberOfColumns {
+                table.moveColumn(currentIndex, toColumn: targetIndex)
+            }
+        }
+    }
+
     private func syncColumnsAndLayout() {
+        guard !isUpdatingColumnsProgrammatically else { return }
+        isUpdatingColumnsProgrammatically = true
+        defer { isUpdatingColumnsProgrammatically = false }
+
+        applyPersistedColumnOrderIfNeeded()
+
         let settings = AppState.shared.settings
         var allowed = Set(effectiveVisibleListColumns)
         allowed.insert("name")
@@ -409,22 +454,13 @@ public final class FileListView: NSView {
             allowed.insert("location")
         }
 
-        let preferredWidths: [String: CGFloat] = [
-            "location": 190,
-            "size": 84,
-            "kind": 156,
-            "date": 142,
-            "created": 142,
-            "dateAdded": 142,
-            "availability": 104,
-            "sizeOnDisk": 88,
-            "tags": 132,
-            "comments": 180,
-        ]
-
         let availW = floor(scrollView.contentSize.width > 0 ? scrollView.contentSize.width : bounds.width)
         guard availW > 40 else { return }
         var visibleIDs = allowed
+
+        func desiredWidth(for id: String, fallback: CGFloat) -> CGFloat {
+            storedWidth(for: id) ?? Self.columnSpecs[id]?.width ?? fallback
+        }
 
         if availW > 120 && settings.autoCloseListColumns {
             let activeSortColID = sortKey.listColumnID ?? "name"
@@ -439,7 +475,8 @@ public final class FileListView: NSView {
             let minNameWidth: CGFloat = availW >= 320 ? 220 : 110
             func optionalWidthSum() -> CGFloat {
                 visibleIDs.reduce(0) { acc, id in
-                    acc + (preferredWidths[id] ?? 0)
+                    guard id != "name" else { return acc }
+                    return acc + desiredWidth(for: id, fallback: 0)
                 }
             }
 
@@ -456,7 +493,7 @@ public final class FileListView: NSView {
             return id != "name" && visibleIDs.contains(id)
         }
         let desiredOptSum = visibleOptionals.reduce(CGFloat(0)) { acc, col in
-            acc + (preferredWidths[col.identifier.rawValue] ?? col.width)
+            acc + desiredWidth(for: col.identifier.rawValue, fallback: col.width)
         }
         let minNameW = min(max(60, floor(availW * 0.35)), 110)
         let optScale: CGFloat =
@@ -470,7 +507,7 @@ public final class FileListView: NSView {
             let shouldShow = (id == "name") || visibleIDs.contains(id)
             col.isHidden = !shouldShow
             if shouldShow && id != "name" {
-                let pref = preferredWidths[id] ?? col.width
+                let pref = desiredWidth(for: id, fallback: col.width)
                 let w = optScale < 1.0 ? max(32, floor(pref * optScale)) : pref
                 col.minWidth = min(32, w)
                 col.width = w
@@ -479,8 +516,15 @@ public final class FileListView: NSView {
         }
 
         if let nameCol = table.tableColumns.first(where: { $0.identifier.rawValue == "name" }) {
-            nameCol.minWidth = 40
-            nameCol.width = max(40, availW - usedOptionalW)
+            let maxNameW = max(40, availW - usedOptionalW)
+            if let storedNameW = storedWidth(for: "name") {
+                let minNameFloor = min(Self.columnMinWidth(for: "name"), maxNameW)
+                nameCol.minWidth = min(40, minNameFloor)
+                nameCol.width = min(maxNameW, max(minNameFloor, storedNameW))
+            } else {
+                nameCol.minWidth = 40
+                nameCol.width = maxNameW
+            }
         }
 
         var visibleCols = table.tableColumns.filter { !$0.isHidden }
@@ -504,6 +548,163 @@ public final class FileListView: NSView {
         let targetW = max(availW, 40)
         table.setFrameSize(NSSize(width: min(targetW, max(availW, totalW)), height: max(table.frame.height, scrollView.contentSize.height)))
         table.headerView?.needsDisplay = true
+    }
+
+    private func sampledEntryRows(maxCount: Int = FileListView.maxAutoFitSampleRows) -> [(entry: FileEntry, depth: Int)] {
+        guard !displayRows.isEmpty, maxCount > 0 else { return [] }
+        var sampled: [(entry: FileEntry, depth: Int)] = []
+        sampled.reserveCapacity(min(maxCount, displayRows.count))
+        var seenRows: Set<Int> = []
+
+        let visibleRange = table.rows(in: scrollView.contentView.bounds)
+        if visibleRange.length > 0 {
+            let start = max(0, visibleRange.location)
+            let end = min(displayRows.count, visibleRange.location + visibleRange.length)
+            if start < end {
+                for row in start..<end where sampled.count < maxCount {
+                    guard case .entry(let entry, let depth, _, _, _) = displayRows[safe: row] else { continue }
+                    if seenRows.insert(row).inserted {
+                        sampled.append((entry, depth))
+                    }
+                }
+            }
+        }
+
+        if sampled.count < maxCount {
+            for row in 0..<displayRows.count where sampled.count < maxCount {
+                guard case .entry(let entry, let depth, _, _, _) = displayRows[safe: row] else { continue }
+                if seenRows.insert(row).inserted {
+                    sampled.append((entry, depth))
+                }
+            }
+        }
+        return sampled
+    }
+
+    private func measuredContentWidth(for column: NSTableColumn) -> CGFloat {
+        let colID = column.identifier.rawValue
+        let minW = Self.columnMinWidth(for: colID)
+        let headerFont = DesignTokens.fontMicro(11)
+        let headerWidth = ceil((column.title as NSString).size(withAttributes: [.font: headerFont]).width) + 28
+        let samples = sampledEntryRows()
+        guard !samples.isEmpty else {
+            return max(minW, headerWidth)
+        }
+
+        let settings = AppState.shared.settings
+        let density = settings.density
+        let nameFont = DesignTokens.fontBody(density.effectiveListFontSize(for: typographyTier))
+        let metaFont = DesignTokens.typography(for: typographyTier).listMetaFont
+        let iconSz = density.effectiveIconSize(for: typographyTier)
+        let showExt = settings.showFileExtensions
+
+        var maxRowWidth: CGFloat = 0
+        for sample in samples {
+            let rowWidth: CGFloat
+            if colID == "name" {
+                let text = sample.entry.displayName(showExtension: showExt)
+                let textW = ceil((text as NSString).size(withAttributes: [.font: nameFont]).width)
+                let depthIndent = CGFloat(sample.depth) * 16
+                let leadingChrome = DesignTokens.listPillInset + depthIndent + DesignTokens.minPointerTarget + 2 + iconSz + 8
+                var trailingChrome: CGFloat = 20
+                if let syncState = sample.entry.cloudSyncState, syncState != .local {
+                    trailingChrome += 18
+                }
+                if !sample.entry.tagNames.isEmpty {
+                    trailingChrome += CGFloat(min(3, sample.entry.tagNames.count)) * 13 + 6
+                }
+                rowWidth = leadingChrome + textW + trailingChrome
+            } else if colID == "tags" {
+                let text = sample.entry.tagNames.isEmpty ? "—" : sample.entry.tagNames.joined(separator: ", ")
+                let textW = ceil((text as NSString).size(withAttributes: [.font: metaFont]).width)
+                let dotCount = min(3, sample.entry.tagNames.count)
+                let dotWidth: CGFloat = dotCount > 0 ? CGFloat(dotCount) * 10 + 3 : 0
+                rowWidth = 20 + dotWidth + textW + 4
+            } else {
+                let (text, _) = metaCellText(for: sample.entry, columnID: colID, isColumnVisible: !column.isHidden)
+                let textW = ceil((text as NSString).size(withAttributes: [.font: metaFont]).width)
+                rowWidth = 24 + textW
+            }
+            if rowWidth > maxRowWidth {
+                maxRowWidth = rowWidth
+            }
+        }
+        return max(minW, headerWidth, maxRowWidth)
+    }
+
+    public func autoFitColumn(at colIndex: Int) {
+        guard colIndex >= 0, colIndex < table.tableColumns.count else { return }
+        let column = table.tableColumns[colIndex]
+        let colID = column.identifier.rawValue
+        let minW = Self.columnMinWidth(for: colID)
+        let measured = measuredContentWidth(for: column)
+        let availW = floor(scrollView.contentSize.width > 0 ? scrollView.contentSize.width : bounds.width)
+
+        let fitted: CGFloat
+        if availW > 40 {
+            if colID == "name" {
+                let otherOptionalW = table.tableColumns
+                    .filter { !$0.isHidden && $0.identifier.rawValue != "name" }
+                    .reduce(CGFloat(0)) { $0 + $1.width }
+                let maxAllowed = max(40, availW - otherOptionalW)
+                fitted = min(maxAllowed, max(min(minW, maxAllowed), measured))
+            } else {
+                let otherOptionalW = table.tableColumns
+                    .filter { !$0.isHidden && $0.identifier.rawValue != "name" && $0.identifier.rawValue != colID }
+                    .reduce(CGFloat(0)) { $0 + $1.width }
+                let minNameW = min(max(60, floor(availW * 0.35)), 110)
+                let maxAllowed = max(32, availW - minNameW - otherOptionalW)
+                fitted = min(maxAllowed, max(min(minW, maxAllowed), measured))
+            }
+        } else {
+            fitted = max(minW, measured)
+        }
+
+        manualColumnWidths.removeValue(forKey: colID)
+        autoFittedColumnWidths[colID] = fitted
+        syncColumnsAndLayout()
+    }
+
+    private func autoFitNameColumnIfEnabled() {
+        guard AppState.shared.settings.autoFitNameColumnOnOpen else { return }
+        guard manualColumnWidths["name"] == nil else { return }
+        guard !entries.isEmpty else {
+            autoFittedColumnWidths.removeValue(forKey: "name")
+            return
+        }
+        guard let nameCol = table.tableColumns.first(where: { $0.identifier.rawValue == "name" }) else { return }
+        let minW = Self.columnMinWidth(for: "name")
+        let measured = measuredContentWidth(for: nameCol)
+        autoFittedColumnWidths["name"] = max(minW, measured)
+    }
+
+    private func metaCellText(for entry: FileEntry, columnID: String, isColumnVisible: Bool) -> (text: String, alignment: NSTextAlignment) {
+        let cachedSize: Int64? =
+            effectiveCalculateAllFolderSizes
+            ? cachedFolderSizes[entry.url.standardizedFileURL.path]
+            : nil
+        switch columnID {
+        case "location":
+            return (entry.formattedLocation, .left)
+        case "size":
+            return (entry.formattedSize(cachedDirectorySize: cachedSize), .right)
+        case "kind":
+            return (entry.localizedKind, .left)
+        case "date":
+            return (entry.formattedDate, .left)
+        case "created":
+            return (entry.formattedCreatedDate, .left)
+        case "dateAdded":
+            return (entry.formattedAddedDate, .left)
+        case "availability":
+            return (entry.availabilityText, .left)
+        case "sizeOnDisk":
+            return (entry.formattedSizeOnDisk(cachedDirectorySize: cachedSize), .right)
+        case "comments":
+            return (isColumnVisible ? cachedFinderComment(for: entry) : "", .left)
+        default:
+            return ("", .left)
+        }
     }
 
     public func applyTheme() {
@@ -572,6 +773,7 @@ public final class FileListView: NSView {
         if (hadSnippets || !normalizedSnippets.isEmpty) && table.numberOfRows > 0 {
             table.noteHeightOfRows(withIndexesChanged: IndexSet(integersIn: 0..<table.numberOfRows))
         }
+        autoFitNameColumnIfEnabled()
         syncColumnsAndLayout()
         updateHeaderTitles()
         emptyView.isHidden = !newEntries.isEmpty
@@ -1452,6 +1654,18 @@ public final class FileListView: NSView {
         return table.rowView(atRow: row, makeIfNecessary: makeIfNecessary) as? FileListRowView
     }
 
+    internal func nameCellForTesting(at row: Int, makeIfNecessary: Bool = true) -> FileNameCellView? {
+        let nameCol = nameColumnIndex
+        guard row >= 0, row < table.numberOfRows, nameCol >= 0 else { return nil }
+        return table.view(atColumn: nameCol, row: row, makeIfNecessary: makeIfNecessary) as? FileNameCellView
+    }
+
+    internal func isBlankRowPointForTesting(row: Int, point: NSPoint) -> Bool {
+        table.isBlankRowPoint?(row, point) ?? false
+    }
+
+    internal var tableViewForTesting: NSTableView { table }
+
     internal func clearPostedRowAccessibilityNotificationsForTesting() {
         postedRowAccessibilityNotificationsForTesting.removeAll()
     }
@@ -1557,9 +1771,10 @@ public final class FileListView: NSView {
     @discardableResult
     public func startInlineRename() -> Bool {
         let row = table.selectedRow
-        guard row >= 0, let entry = entryAtRow(row) else { return false }
+        let nameCol = nameColumnIndex
+        guard row >= 0, nameCol >= 0, let entry = entryAtRow(row) else { return false }
         table.scrollRowToVisible(row)
-        if let cell = table.view(atColumn: 0, row: row, makeIfNecessary: true) as? FileNameCellView {
+        if let cell = table.view(atColumn: nameCol, row: row, makeIfNecessary: true) as? FileNameCellView {
             cell.beginRename(entry: entry) { [weak self] newName in
                 self?.onInlineRename?(entry, newName)
             }
@@ -1600,6 +1815,7 @@ public final class FileListView: NSView {
             return w.isVisible ? w.isKeyWindow : true
         }()
         let isFocused = isWindowKey && (focusedOverride ?? (window?.firstResponder === table))
+        let nameCol = nameColumnIndex
         let visibleRange = table.rows(in: scrollView.contentView.bounds)
         let startRow = max(0, visibleRange.location)
         let endRow = min(table.numberOfRows, visibleRange.location + visibleRange.length)
@@ -1613,14 +1829,16 @@ public final class FileListView: NSView {
                 rv.needsDisplay = true
             }
             let selected = table.isRowSelected(row)
-            let isCut = entryAtRow(row).map { cutPaths.contains($0.url.standardizedFileURL.path) } ?? false
-            if let cell = table.view(atColumn: 0, row: row, makeIfNecessary: false) as? FileNameCellView,
-                let entry = entryAtRow(row)
+            let entry = entryAtRow(row)
+            let isCut = entry.map { cutPaths.contains($0.url.standardizedFileURL.path) } ?? false
+            if nameCol >= 0,
+                let cell = table.view(atColumn: nameCol, row: row, makeIfNecessary: false) as? FileNameCellView,
+                let entry
             {
                 cell.updateSelected(selected, entry: entry, isCut: isCut)
             }
-            let isHidden = entryAtRow(row)?.isHidden ?? false
-            for col in 1..<table.numberOfColumns {
+            let isHidden = entry?.isHidden ?? false
+            for col in 0..<table.numberOfColumns where col != nameCol {
                 if let meta = table.view(atColumn: col, row: row, makeIfNecessary: false) as? FileMetaCellView {
                     meta.updateSelected(selected, isHiddenFile: isHidden, isCut: isCut)
                 } else if let tagsCell = table.view(atColumn: col, row: row, makeIfNecessary: false) as? FileTagsCellView {
@@ -2044,44 +2262,7 @@ extension FileListView: NSTableViewDataSource, NSTableViewDelegate {
         }
 
         let cell = Reuse.cell(tableView, FileMetaCellView.self)
-        let cachedSize: Int64? =
-            effectiveCalculateAllFolderSizes
-            ? cachedFolderSizes[entry.url.standardizedFileURL.path]
-            : nil
-        let text: String
-        let alignment: NSTextAlignment
-        switch colID {
-        case "location":
-            text = entry.formattedLocation
-            alignment = .left
-        case "size":
-            text = entry.formattedSize(cachedDirectorySize: cachedSize)
-            alignment = .right
-        case "kind":
-            text = entry.localizedKind
-            alignment = .left
-        case "date":
-            text = entry.formattedDate
-            alignment = .left
-        case "created":
-            text = entry.formattedCreatedDate
-            alignment = .left
-        case "dateAdded":
-            text = entry.formattedAddedDate
-            alignment = .left
-        case "availability":
-            text = entry.availabilityText
-            alignment = .left
-        case "sizeOnDisk":
-            text = entry.formattedSizeOnDisk(cachedDirectorySize: cachedSize)
-            alignment = .right
-        case "comments":
-            text = (tableColumn?.isHidden == false) ? cachedFinderComment(for: entry) : ""
-            alignment = .left
-        default:
-            text = ""
-            alignment = .left
-        }
+        let (text, alignment) = metaCellText(for: entry, columnID: colID, isColumnVisible: tableColumn?.isHidden == false)
         cell.configure(text: text, alignment: alignment, isHiddenFile: entry.isHidden, selected: selected, isCut: isCut, typographyTier: typographyTier)
         return cell
     }
@@ -2105,6 +2286,29 @@ extension FileListView: NSTableViewDataSource, NSTableViewDelegate {
         if let key = map[tableColumn.identifier.rawValue] {
             onSortChanged?(key)
         }
+    }
+
+    public func tableViewColumnDidMove(_ notification: Notification) {
+        guard !isUpdatingColumnsProgrammatically else { return }
+        let newOrder = UserSettings.normalizeListColumnOrder(table.tableColumns.map(\.identifier.rawValue))
+        if AppState.shared.settings.listColumnOrder != newOrder {
+            AppState.shared.updateSettings { s in
+                s.listColumnOrder = newOrder
+            }
+        }
+    }
+
+    public func tableViewColumnDidResize(_ notification: Notification) {
+        guard !isUpdatingColumnsProgrammatically else { return }
+        guard let column = notification.userInfo?["NSTableColumn"] as? NSTableColumn else { return }
+        let colID = column.identifier.rawValue
+        let minW = Self.columnMinWidth(for: colID)
+        let availW = floor(scrollView.contentSize.width > 0 ? scrollView.contentSize.width : bounds.width)
+        let requestedW = max(minW, ceil(column.width))
+        let clampedW = availW > 40 ? min(availW, requestedW) : requestedW
+        manualColumnWidths[colID] = clampedW
+        autoFittedColumnWidths.removeValue(forKey: colID)
+        syncColumnsAndLayout()
     }
 
     // MARK: - Drag & Drop
