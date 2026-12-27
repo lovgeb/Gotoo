@@ -12360,7 +12360,7 @@ struct GotooTests {
 
     @MainActor
     @Test("FileListView supports optional tags and comments columns with lazy Finder comment loading")
-    func fileListViewTagsAndCommentsColumns() throws {
+    func fileListViewTagsAndCommentsColumns() async throws {
         _ = NSApplication.shared
         #expect(SortKey.tag.listColumnID == "tags")
 
@@ -12427,6 +12427,10 @@ struct GotooTests {
         } else {
             Issue.record("Expected tags cell view")
         }
+
+        // Trigger async Finder comment loading, then await completion before asserting cell text
+        _ = listView.tableView(table, viewFor: commentsCol, row: 0)
+        await listView.waitForPendingFinderCommentsForTesting()
 
         if let commentsCell = listView.tableView(table, viewFor: commentsCol, row: 0) {
             let texts = collectSubviews(ofType: NSTextField.self, in: commentsCell).map(\.stringValue)

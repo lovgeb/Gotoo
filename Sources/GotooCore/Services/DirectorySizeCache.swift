@@ -77,8 +77,8 @@ public actor DirectorySizeCache: BoundedScanCaching {
         return true
     }
 
-    /// 判断 `FileEntry` 是否适合进行后台目录体积计算。
-    public static func isEligible(entry: FileEntry) -> Bool {
+    /// 仅基于 `FileEntry` 内存字段判断是否适合进行后台目录体积计算（不触发磁盘元数据 I/O）。
+    public static func isEligibleInMemory(entry: FileEntry) -> Bool {
         guard entry.isDirectory,
             !entry.isPackage,
             !entry.isRemote,
@@ -89,6 +89,14 @@ public actor DirectorySizeCache: BoundedScanCaching {
             return false
         }
         if case .cloudOnly = entry.cloudSyncState {
+            return false
+        }
+        return true
+    }
+
+    /// 判断 `FileEntry` 是否适合进行后台目录体积计算。
+    public static func isEligible(entry: FileEntry) -> Bool {
+        guard isEligibleInMemory(entry: entry) else {
             return false
         }
         return isEligibleDirectory(at: entry.url)
