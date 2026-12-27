@@ -164,10 +164,16 @@ public actor DirectorySizeCache {
     /// 异步获取或计算目录体积；遵循并发上限、修改时间失效、LRU 缓存与调用方 `Task` 协作取消。
     public func size(for url: URL, allowPackageRoot: Bool = false) async -> DirectorySizeResult? {
         guard !Task.isCancelled else { return nil }
-        guard Self.isEligibleDirectory(at: url, allowPackageRoot: allowPackageRoot) else { return nil }
+        let initialProbe: (isEligible: Bool, modificationDate: Date?) = await BlockingIOExecutor.run(qos: .utility) {
+            guard Self.isEligibleDirectory(at: url, allowPackageRoot: allowPackageRoot) else {
+                return (false, nil)
+            }
+            return (true, Self.currentModificationDate(for: url))
+        }
+        guard !Task.isCancelled, initialProbe.isEligible else { return nil }
 
         let key = Self.cacheKey(for: url)
-        let modDateBefore = Self.currentModificationDate(for: url)
+        let modDateBefore = initialProbe.modificationDate
         if var existing = cache[key] {
             if existing.result.modificationDate == modDateBefore {
                 accessCounter &+= 1
@@ -186,7 +192,12 @@ public actor DirectorySizeCache {
             return nil
         }
 
-        let modDateAtStart = Self.currentModificationDate(for: url)
+        let modDateAtStart = await BlockingIOExecutor.run(qos: .utility) {
+            Self.currentModificationDate(for: url)
+        }
+        if Task.isCancelled {
+            return nil
+        }
         if var existing = cache[key], existing.result.modificationDate == modDateAtStart {
             accessCounter &+= 1
             existing.accessOrder = accessCounter
@@ -196,25 +207,33 @@ public actor DirectorySizeCache {
 
         let cancelFlag = DirectoryScanCancellationFlag()
         let calc = self.calculator
-        let workTask = Task.detached(priority: .utility) { () -> (bytes: Int64, itemCount: Int) in
-            calc(url) { cancelFlag.isCancelled }
-        }
-        let stats = await withTaskCancellationHandler {
-            await workTask.value
+        let scanOutcome: (bytes: Int64, itemCount: Int, modDateAfter: Date?) = await withTaskCancellationHandler {
+            guard !Task.isCancelled && !cancelFlag.isCancelled else {
+                return (0, 0, nil)
+            }
+            return await BlockingIOExecutor.run(qos: .utility) {
+                guard !cancelFlag.isCancelled else {
+                    return (0, 0, nil)
+                }
+                let stats = calc(url) { cancelFlag.isCancelled }
+                guard !cancelFlag.isCancelled else {
+                    return (stats.bytes, stats.itemCount, nil)
+                }
+                let modDateAfter = Self.currentModificationDate(for: url)
+                return (stats.bytes, stats.itemCount, modDateAfter)
+            }
         } onCancel: {
             cancelFlag.cancel()
-            workTask.cancel()
         }
 
         guard !Task.isCancelled && !cancelFlag.isCancelled else {
             return nil
         }
 
-        let modDateAfter = Self.currentModificationDate(for: url) ?? modDateAtStart
         let result = DirectorySizeResult(
-            bytes: stats.bytes,
-            itemCount: stats.itemCount,
-            modificationDate: modDateAfter
+            bytes: scanOutcome.bytes,
+            itemCount: scanOutcome.itemCount,
+            modificationDate: scanOutcome.modDateAfter ?? modDateAtStart
         )
         store(result, forKey: key)
         return result

@@ -1,6 +1,7 @@
 import AppKit
 import Foundation
 import Testing
+import os
 @testable import GotooCore
 
 @Suite("Expandable List, Folder Sizes & Spring-Loading Tests", .serialized)
@@ -651,6 +652,141 @@ struct ExpandableListAndSpringLoadingTests {
         let remoteURL = try #require(URL(string: "sftp://example.com/data"))
         #expect(await cache.size(for: remoteURL) == nil)
         #expect(tracker.callCount == callsBefore)
+    }
+
+    @Test("DirectorySizeCache.size executes scans off the cooperative pool without stalling concurrent tasks")
+    func directorySizeCacheOffPoolExecutionAndResponsiveness() async throws {
+        let root = try makeTempDir(prefix: "gotoo-size-offpool")
+        defer { try? FileManager.default.removeItem(at: root) }
+
+        let poolWidth = max(4, ProcessInfo.processInfo.activeProcessorCount)
+        let saturatingCount = poolWidth * 2
+        var dirs: [URL] = []
+        for idx in 0..<saturatingCount {
+            let dir = root.appendingPathComponent("Dir\(idx)", isDirectory: true)
+            try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+            dirs.append(dir)
+        }
+
+        let ranOnMainThread = OSAllocatedUnfairLock(initialState: false)
+        let enteredCount = OSAllocatedUnfairLock(initialState: 0)
+        let cache = DirectorySizeCache(maxConcurrentScans: saturatingCount, maxCachedEntries: saturatingCount * 2) { _, isCancelled in
+            if Thread.isMainThread {
+                ranOnMainThread.withLock { $0 = true }
+            }
+            enteredCount.withLock { $0 += 1 }
+            if !isCancelled() {
+                Thread.sleep(forTimeInterval: 0.25)
+            }
+            return (bytes: 256, itemCount: 1)
+        }
+
+        let outcome: (completed: Int, peakMs: Double) = await withTaskGroup(of: DirectorySizeResult?.self) { group in
+            for dir in dirs {
+                group.addTask {
+                    await cache.size(for: dir)
+                }
+            }
+
+            let waitStart = ContinuousClock.now
+            while enteredCount.withLock({ $0 }) < saturatingCount && ContinuousClock.now - waitStart < .seconds(2) {
+                try? await Task.sleep(for: .milliseconds(10))
+            }
+
+            var peakMs = 0.0
+            for _ in 0..<8 {
+                let probeStart = ContinuousClock.now
+                await Task(priority: .userInitiated) {
+                    _ = 1 + 1
+                }.value
+                let duration = ContinuousClock.now - probeStart
+                let ms = Double(duration.components.seconds) * 1000.0 + Double(duration.components.attoseconds) / 1e15
+                peakMs = max(peakMs, ms)
+                try? await Task.sleep(for: .milliseconds(15))
+            }
+
+            var completed = 0
+            for await result in group where result != nil {
+                completed += 1
+            }
+            return (completed, peakMs)
+        }
+
+        #expect(outcome.completed == saturatingCount)
+        #expect(!ranOnMainThread.withLock { $0 })
+        #expect(
+            outcome.peakMs < 100.0,
+            "Expected cooperative-pool scheduling latency < 100 ms while DirectorySizeCache scans block, measured \(outcome.peakMs) ms"
+        )
+    }
+
+    @Test("DirectorySizeCache.size handles pre-cancelled and mid-flight cancellation without caching partial sizes")
+    func directorySizeCachePreCancelledAndMidFlightCancellation() async throws {
+        let root = try makeTempDir(prefix: "gotoo-size-cancel")
+        defer { try? FileManager.default.removeItem(at: root) }
+
+        let dirPre = root.appendingPathComponent("PreCancelled", isDirectory: true)
+        let dirMid = root.appendingPathComponent("MidFlight", isDirectory: true)
+        try FileManager.default.createDirectory(at: dirPre, withIntermediateDirectories: true)
+        try FileManager.default.createDirectory(at: dirMid, withIntermediateDirectories: true)
+        try Data(repeating: 0x41, count: 64).write(to: dirPre.appendingPathComponent("a.bin"))
+        try Data(repeating: 0x42, count: 128).write(to: dirMid.appendingPathComponent("b.bin"))
+
+        let preTracker = ConcurrencyTracker()
+        let preCache = DirectorySizeCache(maxConcurrentScans: 2, maxCachedEntries: 8) { url, isCancelled in
+            preTracker.enter()
+            defer { preTracker.exit() }
+            return FileService.calculateDirectorySize(at: url, isCancelled: isCancelled)
+        }
+
+        let preCancelledTask = Task {
+            await preCache.size(for: dirPre)
+        }
+        preCancelledTask.cancel()
+        let preResult = await preCancelledTask.value
+        #expect(preResult == nil)
+        #expect(await preCache.cachedSize(for: dirPre) == nil)
+
+        let enteredScan = OSAllocatedUnfairLock(initialState: false)
+        let sawCancellation = OSAllocatedUnfairLock(initialState: false)
+        let shouldBlock = OSAllocatedUnfairLock(initialState: true)
+
+        let midCache = DirectorySizeCache(maxConcurrentScans: 1, maxCachedEntries: 8) { url, isCancelled in
+            if shouldBlock.withLock({ $0 }) {
+                enteredScan.withLock { $0 = true }
+                let deadline = Date().addingTimeInterval(2.0)
+                while Date() < deadline {
+                    if isCancelled() {
+                        sawCancellation.withLock { $0 = true }
+                        return (bytes: 999, itemCount: 1)
+                    }
+                    Thread.sleep(forTimeInterval: 0.005)
+                }
+                return (bytes: 999, itemCount: 1)
+            }
+            return FileService.calculateDirectorySize(at: url, isCancelled: isCancelled)
+        }
+
+        let midTask = Task {
+            await midCache.size(for: dirMid)
+        }
+        let waitStart = ContinuousClock.now
+        while !enteredScan.withLock({ $0 }) && ContinuousClock.now - waitStart < .seconds(2) {
+            try await Task.sleep(for: .milliseconds(5))
+        }
+        #expect(enteredScan.withLock { $0 })
+
+        midTask.cancel()
+        let midResult = await midTask.value
+        #expect(midResult == nil)
+        #expect(sawCancellation.withLock { $0 })
+        #expect(await midCache.cachedSize(for: dirMid) == nil)
+
+        // Slot must be released after cancellation so subsequent scans complete normally
+        shouldBlock.withLock { $0 = false }
+        let recovered = try #require(await midCache.size(for: dirMid))
+        #expect(recovered.bytes == 128)
+        #expect(recovered.itemCount == 1)
     }
 
     @Test("FileEntry.formattedSize and FileService.sortEntries honor cached directory sizes")

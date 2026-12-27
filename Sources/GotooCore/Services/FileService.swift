@@ -3,6 +3,7 @@ import CryptoKit
 import Darwin
 import Foundation
 import GotooAI
+import os
 
 public enum ArchivePasswordErrorKind: String, Equatable, Sendable {
     case passwordRequired
@@ -708,54 +709,63 @@ public enum FileService {
         folderPlacement: FolderPlacement = .top,
         customHiddenPatterns: [String] = []
     ) async -> Result<DirectoryLoadPayload, DirectoryLoadError> {
-        let workTask = Task.detached(priority: .userInitiated) { () -> Result<DirectoryLoadPayload, DirectoryLoadError> in
-            if Task.isCancelled { return .success(DirectoryLoadPayload(entries: [], hiddenItemCount: 0)) }
-            let fm = FileManager()
-            var isDir: ObjCBool = false
-            if fm.fileExists(atPath: url.path, isDirectory: &isDir), !isDir.boolValue {
-                return .failure(.notADirectory(path: url.path))
-            }
-            if Task.isCancelled { return .success(DirectoryLoadPayload(entries: [], hiddenItemCount: 0)) }
-
-            let items: [URL]
-            do {
-                items = try fm.contentsOfDirectory(
-                    at: url,
-                    includingPropertiesForKeys: standardResourceKeys,
-                    options: []
-                )
-            } catch {
-                if Task.isCancelled { return .success(DirectoryLoadPayload(entries: [], hiddenItemCount: 0)) }
-                return .failure(classifyDirectoryError(error, path: url.path))
-            }
-            if Task.isCancelled { return .success(DirectoryLoadPayload(entries: [], hiddenItemCount: 0)) }
-
-            let keySet = Set(standardResourceKeys)
-            let activePatterns =
-                customHiddenPatterns
-                .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
-                .filter { !$0.isEmpty }
-
-            var entries: [FileEntry] = []
-            entries.reserveCapacity(items.count)
-            var hiddenCount = 0
-            for itemURL in items {
-                if Task.isCancelled { return .success(DirectoryLoadPayload(entries: [], hiddenItemCount: 0)) }
-                let fileName = itemURL.lastPathComponent
-                if !showHidden, isItemHidden(itemURL, fileName: fileName, activePatterns: activePatterns) {
-                    hiddenCount += 1
-                    continue
-                }
-                entries.append(makeEntry(for: itemURL, keys: keySet))
-            }
-            if Task.isCancelled { return .success(DirectoryLoadPayload(entries: [], hiddenItemCount: 0)) }
-            let sorted = sortEntries(entries, by: sortKey, ascending: ascending, folderPlacement: folderPlacement)
-            return .success(DirectoryLoadPayload(entries: sorted, hiddenItemCount: hiddenCount))
+        let emptyPayload = DirectoryLoadPayload(entries: [], hiddenItemCount: 0)
+        if Task.isCancelled {
+            return .success(emptyPayload)
         }
+
+        let cancelledFlag = OSAllocatedUnfairLock(initialState: false)
         return await withTaskCancellationHandler {
-            await workTask.value
+            if Task.isCancelled || cancelledFlag.withLock({ $0 }) {
+                return .success(emptyPayload)
+            }
+            return await BlockingIOExecutor.run(qos: .userInitiated) { () -> Result<DirectoryLoadPayload, DirectoryLoadError> in
+                if cancelledFlag.withLock({ $0 }) { return .success(emptyPayload) }
+                let fm = FileManager()
+                var isDir: ObjCBool = false
+                if fm.fileExists(atPath: url.path, isDirectory: &isDir), !isDir.boolValue {
+                    if cancelledFlag.withLock({ $0 }) { return .success(emptyPayload) }
+                    return .failure(.notADirectory(path: url.path))
+                }
+                if cancelledFlag.withLock({ $0 }) { return .success(emptyPayload) }
+
+                let items: [URL]
+                do {
+                    items = try fm.contentsOfDirectory(
+                        at: url,
+                        includingPropertiesForKeys: standardResourceKeys,
+                        options: []
+                    )
+                } catch {
+                    if cancelledFlag.withLock({ $0 }) { return .success(emptyPayload) }
+                    return .failure(classifyDirectoryError(error, path: url.path))
+                }
+                if cancelledFlag.withLock({ $0 }) { return .success(emptyPayload) }
+
+                let keySet = Set(standardResourceKeys)
+                let activePatterns =
+                    customHiddenPatterns
+                    .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
+                    .filter { !$0.isEmpty }
+
+                var entries: [FileEntry] = []
+                entries.reserveCapacity(items.count)
+                var hiddenCount = 0
+                for itemURL in items {
+                    if cancelledFlag.withLock({ $0 }) { return .success(emptyPayload) }
+                    let fileName = itemURL.lastPathComponent
+                    if !showHidden, isItemHidden(itemURL, fileName: fileName, activePatterns: activePatterns) {
+                        hiddenCount += 1
+                        continue
+                    }
+                    entries.append(makeEntry(for: itemURL, keys: keySet))
+                }
+                if cancelledFlag.withLock({ $0 }) { return .success(emptyPayload) }
+                let sorted = sortEntries(entries, by: sortKey, ascending: ascending, folderPlacement: folderPlacement)
+                return .success(DirectoryLoadPayload(entries: sorted, hiddenItemCount: hiddenCount))
+            }
         } onCancel: {
-            workTask.cancel()
+            cancelledFlag.withLock { $0 = true }
         }
     }
 
@@ -812,69 +822,77 @@ public enum FileService {
     ) async -> Result<[FileEntry], DirectoryLoadError> {
         let cappedLimit = max(0, limit)
         guard cappedLimit > 0 else { return .success([]) }
-        let workTask = Task.detached(priority: .userInitiated) { () -> Result<[FileEntry], DirectoryLoadError> in
-            if Task.isCancelled { return .success([]) }
-            let fm = FileManager()
-            var isDir: ObjCBool = false
-            if fm.fileExists(atPath: parentURL.path, isDirectory: &isDir), !isDir.boolValue {
-                return .failure(.notADirectory(path: parentURL.path))
-            }
-            if Task.isCancelled { return .success([]) }
-
-            let keys: [URLResourceKey] = [.isDirectoryKey, .isHiddenKey]
-            let keySet = Set(keys)
-            let options: FileManager.DirectoryEnumerationOptions = showHidden ? [] : [.skipsHiddenFiles]
-            let items: [URL]
-            do {
-                items = try fm.contentsOfDirectory(
-                    at: parentURL,
-                    includingPropertiesForKeys: keys,
-                    options: options
-                )
-            } catch {
-                if Task.isCancelled { return .success([]) }
-                return .failure(classifyDirectoryError(error, path: parentURL.path))
-            }
-            if Task.isCancelled { return .success([]) }
-
-            var directories: [FileEntry] = []
-            for itemURL in items {
-                if Task.isCancelled { return .success([]) }
-                let fileName = itemURL.lastPathComponent
-                if !showHidden && fileName.hasPrefix(".") {
-                    continue
-                }
-                let values = try? itemURL.resourceValues(forKeys: keySet)
-                guard values?.isDirectory == true else { continue }
-                let isHidden = (values?.isHidden ?? false) || fileName.hasPrefix(".")
-                if !showHidden && isHidden {
-                    continue
-                }
-                directories.append(
-                    FileEntry(
-                        url: itemURL,
-                        name: fileName,
-                        isDirectory: true,
-                        isHidden: isHidden
-                    ))
-            }
-            if Task.isCancelled { return .success([]) }
-            directories.sort { lhs, rhs in
-                let cmp = lhs.name.localizedStandardCompare(rhs.name)
-                if cmp != .orderedSame {
-                    return cmp == .orderedAscending
-                }
-                return lhs.id < rhs.id
-            }
-            if directories.count > cappedLimit {
-                return .success(Array(directories.prefix(cappedLimit)))
-            }
-            return .success(directories)
+        if Task.isCancelled {
+            return .success([])
         }
+
+        let cancelledFlag = OSAllocatedUnfairLock(initialState: false)
         return await withTaskCancellationHandler {
-            await workTask.value
+            if Task.isCancelled || cancelledFlag.withLock({ $0 }) {
+                return .success([])
+            }
+            return await BlockingIOExecutor.run(qos: .userInitiated) { () -> Result<[FileEntry], DirectoryLoadError> in
+                if cancelledFlag.withLock({ $0 }) { return .success([]) }
+                let fm = FileManager()
+                var isDir: ObjCBool = false
+                if fm.fileExists(atPath: parentURL.path, isDirectory: &isDir), !isDir.boolValue {
+                    if cancelledFlag.withLock({ $0 }) { return .success([]) }
+                    return .failure(.notADirectory(path: parentURL.path))
+                }
+                if cancelledFlag.withLock({ $0 }) { return .success([]) }
+
+                let keys: [URLResourceKey] = [.isDirectoryKey, .isHiddenKey]
+                let keySet = Set(keys)
+                let options: FileManager.DirectoryEnumerationOptions = showHidden ? [] : [.skipsHiddenFiles]
+                let items: [URL]
+                do {
+                    items = try fm.contentsOfDirectory(
+                        at: parentURL,
+                        includingPropertiesForKeys: keys,
+                        options: options
+                    )
+                } catch {
+                    if cancelledFlag.withLock({ $0 }) { return .success([]) }
+                    return .failure(classifyDirectoryError(error, path: parentURL.path))
+                }
+                if cancelledFlag.withLock({ $0 }) { return .success([]) }
+
+                var directories: [FileEntry] = []
+                for itemURL in items {
+                    if cancelledFlag.withLock({ $0 }) { return .success([]) }
+                    let fileName = itemURL.lastPathComponent
+                    if !showHidden && fileName.hasPrefix(".") {
+                        continue
+                    }
+                    let values = try? itemURL.resourceValues(forKeys: keySet)
+                    guard values?.isDirectory == true else { continue }
+                    let isHidden = (values?.isHidden ?? false) || fileName.hasPrefix(".")
+                    if !showHidden && isHidden {
+                        continue
+                    }
+                    directories.append(
+                        FileEntry(
+                            url: itemURL,
+                            name: fileName,
+                            isDirectory: true,
+                            isHidden: isHidden
+                        ))
+                }
+                if cancelledFlag.withLock({ $0 }) { return .success([]) }
+                directories.sort { lhs, rhs in
+                    let cmp = lhs.name.localizedStandardCompare(rhs.name)
+                    if cmp != .orderedSame {
+                        return cmp == .orderedAscending
+                    }
+                    return lhs.id < rhs.id
+                }
+                if directories.count > cappedLimit {
+                    return .success(Array(directories.prefix(cappedLimit)))
+                }
+                return .success(directories)
+            }
         } onCancel: {
-            workTask.cancel()
+            cancelledFlag.withLock { $0 = true }
         }
     }
 
