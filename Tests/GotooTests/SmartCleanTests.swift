@@ -1132,8 +1132,8 @@ struct SmartCleanTests {
         #expect(!seq.wasCancelled)
         #expect(!conc.wasCancelled)
         #expect(conc.categories == seq.categories)
-        #expect(conc.totalReclaimableBytes == seq.totalReclaimableBytes)
-        #expect(conc.totalSelectedBytes == seq.totalSelectedBytes)
+        #expect(conc.categories.reduce(0) { $0 + $1.totalBytes } == seq.categories.reduce(0) { $0 + $1.totalBytes })
+        #expect(conc.categories.reduce(0) { $0 + $1.selectedBytes } == seq.categories.reduce(0) { $0 + $1.selectedBytes })
 
         let sequentialSeconds = Double(sequentialDuration.components.seconds) + Double(sequentialDuration.components.attoseconds) / 1e18
         let concurrentSeconds = Double(concurrentDuration.components.seconds) + Double(concurrentDuration.components.attoseconds) / 1e18
@@ -1146,24 +1146,35 @@ struct SmartCleanTests {
     @MainActor
     @Test("SmartCleanWindowController wires operationBar to .smartClean, announces cleaning start, and scales at 200% text scale")
     func smartCleanOperationBarAnnouncementsAndScaling() async throws {
+        let cleaningAnnounced = DispatchSemaphore(value: 0)
+        let expectedCleaningMsg = GotooL10n.text("smartClean.status.cleaning", defaultValue: "Moving selected items to Trash…")
+
         final class MockPoster: AccessibilityAnnouncementPosting {
             var posted: [(message: String, priority: NSAccessibilityPriorityLevel)] = []
+            var onPost: ((String) -> Void)?
             func postAnnouncement(_ message: String, priority: NSAccessibilityPriorityLevel, element: Any?) {
                 posted.append((message, priority))
+                onPost?(message)
             }
         }
-        final class ImmediateScheduler: AccessibilityAnnouncementScheduling {
+        final class NextTurnScheduler: AccessibilityAnnouncementScheduling {
+            @MainActor
             final class Token: AccessibilityScheduledWork {
-                func cancel() {}
+                var isCancelled = false
+                func cancel() { isCancelled = true }
             }
             func schedule(after delay: TimeInterval, action: @escaping @MainActor @Sendable () -> Void) -> AccessibilityScheduledWork {
-                action()
-                return Token()
+                let token = Token()
+                Task { @MainActor in
+                    guard !token.isCancelled else { return }
+                    action()
+                }
+                return token
             }
         }
 
         let prevScale = DesignTokens.activeTextScale
-        defer { DesignTokens.activeTextScale = prevScale }
+        defer { DesignTokens.configureTextScale(prevScale) }
 
         let root = try makeTempDir()
         defer { try? FileManager.default.removeItem(at: root) }
@@ -1181,22 +1192,34 @@ struct SmartCleanTests {
             volumeTargetURL: root,
             duplicateScanDirectories: [],
             volumeCapacityProvider: { _ in (available: 100_000_000, total: 500_000_000) },
-            trashItemHandler: { url in
-                let dest = fakeTrash.appendingPathComponent(UUID().uuidString + "-" + url.lastPathComponent)
-                try FileManager.default.moveItem(at: url, to: dest)
-                return dest
-            },
-            directorySizeCache: DirectorySizeCache(maxConcurrentScans: 2)
+            directorySizeCache: DirectorySizeCache(maxConcurrentScans: 2),
+            trashExecutor: { urls in
+                _ = cleaningAnnounced.wait(timeout: .now() + 1.0)
+                let fm = FileManager.default
+                var pairs: [(original: URL, trashed: URL)] = []
+                for url in urls {
+                    let dst = fakeTrash.appendingPathComponent(UUID().uuidString + "-" + url.lastPathComponent)
+                    if (try? fm.moveItem(at: url, to: dst)) != nil {
+                        pairs.append((original: url, trashed: dst))
+                    }
+                }
+                return FileService.PartialTrashResult(trashed: pairs)
+            }
         )
 
         let poster = MockPoster()
+        poster.onPost = { message in
+            if message == expectedCleaningMsg {
+                cleaningAnnounced.signal()
+            }
+        }
         let service = AccessibilityAnnouncementService(
             poster: poster,
-            scheduler: ImmediateScheduler(),
+            scheduler: NextTurnScheduler(),
             isLowPriorityEnabled: { true }
         )
 
-        DesignTokens.activeTextScale = 1.0
+        DesignTokens.configureTextScale(1.0)
         let controller = SmartCleanWindowController(undoService: UndoService(), environment: env, autoScan: false)
         controller.announcementService = service
         defer { controller.window?.close() }
@@ -1210,8 +1233,8 @@ struct SmartCleanTests {
             detail: "Cache file",
             sizeBytes: 2048,
             isDirectory: false,
-            tier: .safe,
-            categoryKind: .packageManagerCaches,
+            tier: .safeToClear,
+            categoryKind: .developerCaches,
             isSelected: true
         )
         let scan = SmartCleanScanResult(
@@ -1222,26 +1245,26 @@ struct SmartCleanTests {
                 safeReclaimableBytes: 2048,
                 yourCallReclaimableBytes: 0
             ),
-            categories: [SmartCleanCategory(kind: .packageManagerCaches, items: [item], isExpanded: true)]
+            categories: [SmartCleanCategory(kind: .developerCaches, items: [item], isExpanded: true)]
         )
         controller.loadScanResultForTesting(scan)
         poster.posted.removeAll()
 
         let cleanup = await controller.performCleanForTesting()
         #expect(cleanup.didSucceed)
-        let expectedCleaningMsg = GotooL10n.text("smartClean.status.cleaning", defaultValue: "Moving selected items to Trash…")
+        await Task.yield()
         let cleaningStartCount = poster.posted.filter { $0.message == expectedCleaningMsg }.count
         #expect(cleaningStartCount == 1)
         #expect(poster.posted.count >= 2)
 
         // Verify 150% and 200% text scaling without clipping and preserving 0.5pt hairline borders
-        DesignTokens.activeTextScale = 1.5
+        DesignTokens.configureTextScale(1.5)
         controller.applyTextScale()
         controller.window?.layoutIfNeeded()
         #expect(controller.operationBarForTesting.preferredHeight() == 42)
         #expect(controller.operationBarForTesting.frame.height >= 42)
 
-        DesignTokens.activeTextScale = 2.0
+        DesignTokens.configureTextScale(2.0)
         controller.applyTextScale()
         controller.window?.layoutIfNeeded()
         #expect(controller.operationBarForTesting.preferredHeight() == 56)

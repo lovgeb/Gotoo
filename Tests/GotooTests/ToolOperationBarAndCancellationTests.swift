@@ -483,9 +483,9 @@ struct ToolOperationBarAndCancellationTests {
     @Test("ToolOperationBar conforms to TextScaleResponsive and expands cleanly from 100% to 200%")
     func toolOperationBarTextScaling() {
         let prevScale = DesignTokens.activeTextScale
-        defer { DesignTokens.activeTextScale = prevScale }
+        defer { DesignTokens.configureTextScale(prevScale) }
 
-        DesignTokens.activeTextScale = 1.0
+        DesignTokens.configureTextScale(1.0)
         let regularBar = ToolOperationBar(frame: NSRect(x: 0, y: 0, width: 320, height: 28), compact: false)
         let compactBar = ToolOperationBar(frame: NSRect(x: 0, y: 0, width: 260, height: 24), compact: true)
         #expect((regularBar as NSView) is any TextScaleResponsive)
@@ -496,7 +496,7 @@ struct ToolOperationBarAndCancellationTests {
         let baseStatusFontSize = regularBar.statusLabel.font?.pointSize ?? 0
         let baseCancelFontSize = regularBar.cancelButton.font?.pointSize ?? 0
 
-        DesignTokens.activeTextScale = 1.5
+        DesignTokens.configureTextScale(1.5)
         regularBar.applyTextScale()
         compactBar.applyTextScale()
         #expect(regularBar.preferredHeight(for: 1.5) == 42)
@@ -504,7 +504,7 @@ struct ToolOperationBarAndCancellationTests {
         #expect(regularBar.intrinsicContentSize.height == 42)
         #expect(compactBar.intrinsicContentSize.height == 36)
 
-        DesignTokens.activeTextScale = 2.0
+        DesignTokens.configureTextScale(2.0)
         regularBar.applyTextScale()
         compactBar.applyTextScale()
         #expect(regularBar.preferredHeight(for: 2.0) == 56)
@@ -518,7 +518,7 @@ struct ToolOperationBarAndCancellationTests {
     @Test("All five non-SmartClean host controllers wire channels and scale operationBar cleanly at 200% text scale")
     func hostToolWindowsScalingAndChannelWiring() throws {
         let prevScale = DesignTokens.activeTextScale
-        defer { DesignTokens.activeTextScale = prevScale }
+        defer { DesignTokens.configureTextScale(prevScale) }
 
         let fm = FileManager.default
         let tempDir = fm.temporaryDirectory.appendingPathComponent("gotoo-tool-scale-\(UUID().uuidString)", isDirectory: true)
@@ -528,7 +528,7 @@ struct ToolOperationBarAndCancellationTests {
         let sampleFile = tempDir.appendingPathComponent("data.bin")
         try Data(repeating: 0x22, count: 1024).write(to: sampleFile)
 
-        DesignTokens.activeTextScale = 1.0
+        DesignTokens.configureTextScale(1.0)
         let h = makeAnnouncementHarness()
 
         let hashWC = FileHashWindowController(url: sampleFile)
@@ -563,7 +563,7 @@ struct ToolOperationBarAndCancellationTests {
         #expect(archiveWC.operationBarForTesting.announcementService === h.service)
 
         // Scale to 200% and verify every host controller expands its operationBar
-        DesignTokens.activeTextScale = 2.0
+        DesignTokens.configureTextScale(2.0)
         hashWC.applyTextScale()
         convertWC.applyTextScale()
         dedupeWC.applyTextScale()

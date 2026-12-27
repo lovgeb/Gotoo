@@ -717,32 +717,42 @@ struct DeveloperPluginsAndBridgeTests {
         }
 
         // Equivalent default / full-list requests coalesce into a single scan.
-        async let req1 = handler.handleRequest(method: "packages.inspect", params: [:])
-        async let req2 = handler.handleRequest(method: "packages.inspect", params: ["managers": []])
-        async let req3 = handler.handleRequest(
-            method: "packages.inspect",
-            params: ["managers": ["go", "homebrew", "npm", "pip", "pipx", "cargo", "rubygems"]]
-        )
-        let (res1, res2, res3) = await (req1, req2, req3)
-        let payload1 = try res1.get()
-        let payload2 = try res2.get()
-        let payload3 = try res3.get()
+        let req1 = Task { @MainActor in
+            try await handler.handleRequest(method: "packages.inspect", params: [:]).get()["scannedAt"] as? String
+        }
+        let req2 = Task { @MainActor in
+            try await handler.handleRequest(method: "packages.inspect", params: ["managers": []]).get()["scannedAt"] as? String
+        }
+        let req3 = Task { @MainActor in
+            try await handler.handleRequest(
+                method: "packages.inspect",
+                params: ["managers": ["go", "homebrew", "npm", "pip", "pipx", "cargo", "rubygems"]]
+            ).get()["scannedAt"] as? String
+        }
+        let scannedAt1 = try await req1.value
+        let scannedAt2 = try await req2.value
+        let scannedAt3 = try await req3.value
         let countAfterFullCoalesce = await counter.value()
         #expect(countAfterFullCoalesce == 1)
-        #expect(payload1["scannedAt"] as? String == payload2["scannedAt"] as? String)
-        #expect(payload2["scannedAt"] as? String == payload3["scannedAt"] as? String)
+        #expect(scannedAt1 == scannedAt2)
+        #expect(scannedAt2 == scannedAt3)
 
         // Normalized subset requests coalesce with each other, while a distinct subset runs independently.
-        async let subA = handler.handleRequest(method: "packages.inspect", params: ["managers": ["npm", "homebrew"]])
-        async let subB = handler.handleRequest(method: "packages.inspect", params: ["managers": ["homebrew", "npm", "npm"]])
-        async let subC = handler.handleRequest(method: "packages.inspect", params: ["managers": ["go"]])
-        let (resA, resB, resC) = await (subA, subB, subC)
-        let payloadA = try resA.get()
-        let payloadB = try resB.get()
-        _ = try resC.get()
+        let subA = Task { @MainActor in
+            try await handler.handleRequest(method: "packages.inspect", params: ["managers": ["npm", "homebrew"]]).get()["scannedAt"] as? String
+        }
+        let subB = Task { @MainActor in
+            try await handler.handleRequest(method: "packages.inspect", params: ["managers": ["homebrew", "npm", "npm"]]).get()["scannedAt"] as? String
+        }
+        let subC = Task { @MainActor in
+            try await handler.handleRequest(method: "packages.inspect", params: ["managers": ["go"]]).get()["scannedAt"] as? String
+        }
+        let scannedAtA = try await subA.value
+        let scannedAtB = try await subB.value
+        _ = try await subC.value
         let countAfterSubsetCoalesce = await counter.value()
         #expect(countAfterSubsetCoalesce == 3)
-        #expect(payloadA["scannedAt"] as? String == payloadB["scannedAt"] as? String)
+        #expect(scannedAtA == scannedAtB)
 
         // After completion, the in-flight slot is cleared so a subsequent scan runs fresh.
         let followUp = try await handler.handleRequest(method: "packages.inspect", params: [:]).get()
