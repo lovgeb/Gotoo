@@ -19957,7 +19957,7 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
                 }
             }
             let plans = await Task.detached(priority: .userInitiated) {
-                service.scanPlans(for: appURLs)
+                service.scanPlans(for: appURLs, includeTraces: false)
             }.value
             guard let self else { return }
             if Task.isCancelled {
