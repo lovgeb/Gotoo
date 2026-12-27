@@ -268,56 +268,31 @@ public enum FolderSymbolCatalog {
     }
 }
 
-private final class FolderScanCancellationFlag: @unchecked Sendable {
-    private let lock = NSLock()
-    private var cancelled = false
-
-    func cancel() {
-        lock.lock()
-        cancelled = true
-        lock.unlock()
-    }
-
-    var isCancelled: Bool {
-        lock.lock()
-        let value = cancelled
-        lock.unlock()
-        return value
-    }
-}
-
 /// Bounded-concurrency Swift 6 actor that classifies local directories for semantic folder symbols
 /// and reads/writes move-safe per-folder custom symbols and colors in `com.gotoo.folder.appearance`.
-public actor FolderAppearanceService {
+public actor FolderAppearanceService: BoundedScanCaching {
     public static let shared = FolderAppearanceService()
     public static let xattrName = "com.gotoo.folder.appearance"
 
     public let maxConcurrentScans: Int
     public let maxCachedEntries: Int
 
-    private struct CacheKey: Hashable {
+    struct CacheKey: Hashable, Sendable {
         let path: String
         let automaticEnabled: Bool
     }
 
-    private struct CacheEntry {
-        var result: FolderResolvedAppearance
-        var accessOrder: UInt64
-    }
-
-    private struct Waiter {
-        let id: UUID
-        let continuation: CheckedContinuation<Bool, Never>
-    }
-
-    private var cache: [CacheKey: CacheEntry] = [:]
-    private var accessCounter: UInt64 = 0
-    private var activeScans: Int = 0
-    private var waiters: [Waiter] = []
+    var scanState: BoundedScanCacheState<CacheKey, FolderResolvedAppearance>
 
     public init(maxConcurrentScans: Int = 4, maxCachedEntries: Int = 2048) {
-        self.maxConcurrentScans = max(1, maxConcurrentScans)
-        self.maxCachedEntries = max(1, maxCachedEntries)
+        let clampedConcurrent = max(1, maxConcurrentScans)
+        let clampedCached = max(1, maxCachedEntries)
+        self.maxConcurrentScans = clampedConcurrent
+        self.maxCachedEntries = clampedCached
+        self.scanState = BoundedScanCacheState(
+            maxConcurrentScans: clampedConcurrent,
+            maxCachedEntries: clampedCached
+        )
     }
 
     // MARK: - Eligibility
@@ -417,18 +392,11 @@ public actor FolderAppearanceService {
 
     public func cachedAppearance(for url: URL, automaticEnabled: Bool = true) -> FolderResolvedAppearance? {
         let key = CacheKey(path: url.standardizedFileURL.path, automaticEnabled: automaticEnabled)
-        guard var entry = cache[key] else { return nil }
-        let stamps = Self.currentTimestamps(for: url)
-        guard entry.result.modificationDate == stamps.mod,
-            entry.result.attributeModificationDate == stamps.attrMod
-        else {
-            cache.removeValue(forKey: key)
-            return nil
+        return cachedValue(forKey: key) { existing in
+            let stamps = Self.currentTimestamps(for: url)
+            return existing.modificationDate == stamps.mod
+                && existing.attributeModificationDate == stamps.attrMod
         }
-        accessCounter &+= 1
-        entry.accessOrder = accessCounter
-        cache[key] = entry
-        return entry.result
     }
 
     public func appearance(for entry: FileEntry, automaticEnabled: Bool = true) async -> FolderResolvedAppearance? {
@@ -441,73 +409,43 @@ public actor FolderAppearanceService {
         guard Self.isEligibleDirectory(at: url) else { return nil }
 
         let key = CacheKey(path: url.standardizedFileURL.path, automaticEnabled: automaticEnabled)
-        let stampsBefore = Self.currentTimestamps(for: url)
-        if var existing = cache[key] {
-            if existing.result.modificationDate == stampsBefore.mod
-                && existing.result.attributeModificationDate == stampsBefore.attrMod
-            {
-                accessCounter &+= 1
-                existing.accessOrder = accessCounter
-                cache[key] = existing
-                return existing.result
+        return await runBoundedScan(
+            forKey: key,
+            isValid: { existing in
+                let stamps = Self.currentTimestamps(for: url)
+                return existing.modificationDate == stamps.mod
+                    && existing.attributeModificationDate == stamps.attrMod
+            },
+            scan: { isCancelled in
+                let stampsAtStart = Self.currentTimestamps(for: url)
+                let resolved = Self.classifyDirectory(
+                    at: url,
+                    automaticEnabled: automaticEnabled,
+                    isCancelled: isCancelled
+                )
+                return (resolved: resolved, modAtStart: stampsAtStart.mod, attrModAtStart: stampsAtStart.attrMod)
+            },
+            finalize: { result in
+                let stampsAfter = Self.currentTimestamps(for: url)
+                return FolderResolvedAppearance(
+                    symbolName: result.resolved.symbolName,
+                    colorHex: result.resolved.colorHex,
+                    source: result.resolved.source,
+                    automaticSymbolName: result.resolved.automaticSymbolName,
+                    automaticSource: result.resolved.automaticSource,
+                    automaticReasonDetail: result.resolved.automaticReasonDetail,
+                    hasUserOverride: result.resolved.hasUserOverride,
+                    modificationDate: stampsAfter.mod ?? result.modAtStart,
+                    attributeModificationDate: stampsAfter.attrMod ?? result.attrModAtStart
+                )
             }
-            cache.removeValue(forKey: key)
-        }
-
-        let acquired = await acquireSlot()
-        guard acquired else { return nil }
-        defer { releaseSlot() }
-
-        if Task.isCancelled {
-            return nil
-        }
-
-        let stampsAtStart = Self.currentTimestamps(for: url)
-        if var existing = cache[key],
-            existing.result.modificationDate == stampsAtStart.mod,
-            existing.result.attributeModificationDate == stampsAtStart.attrMod
-        {
-            accessCounter &+= 1
-            existing.accessOrder = accessCounter
-            cache[key] = existing
-            return existing.result
-        }
-
-        let cancelFlag = FolderScanCancellationFlag()
-        let workTask = Task.detached(priority: .utility) { () -> FolderResolvedAppearance in
-            Self.classifyDirectory(at: url, automaticEnabled: automaticEnabled, isCancelled: { cancelFlag.isCancelled })
-        }
-        let resolved = await withTaskCancellationHandler {
-            await workTask.value
-        } onCancel: {
-            cancelFlag.cancel()
-            workTask.cancel()
-        }
-
-        guard !Task.isCancelled && !cancelFlag.isCancelled else {
-            return nil
-        }
-
-        let stampsAfter = Self.currentTimestamps(for: url)
-        let finalResult = FolderResolvedAppearance(
-            symbolName: resolved.symbolName,
-            colorHex: resolved.colorHex,
-            source: resolved.source,
-            automaticSymbolName: resolved.automaticSymbolName,
-            automaticSource: resolved.automaticSource,
-            automaticReasonDetail: resolved.automaticReasonDetail,
-            hasUserOverride: resolved.hasUserOverride,
-            modificationDate: stampsAfter.mod ?? stampsAtStart.mod,
-            attributeModificationDate: stampsAfter.attrMod ?? stampsAtStart.attrMod
         )
-        store(finalResult, forKey: key)
-        return finalResult
     }
 
     public func invalidate(url: URL) {
         let path = url.standardizedFileURL.path
-        cache.removeValue(forKey: CacheKey(path: path, automaticEnabled: true))
-        cache.removeValue(forKey: CacheKey(path: path, automaticEnabled: false))
+        scanState.removeValue(forKey: CacheKey(path: path, automaticEnabled: true))
+        scanState.removeValue(forKey: CacheKey(path: path, automaticEnabled: false))
     }
 
     public func invalidate(urls: [URL]) {
@@ -517,65 +455,10 @@ public actor FolderAppearanceService {
     }
 
     public func clear() {
-        cache.removeAll()
+        scanState.removeAll()
     }
 
-    public var cachedCount: Int { cache.count }
-
-    private func store(_ result: FolderResolvedAppearance, forKey key: CacheKey) {
-        accessCounter &+= 1
-        cache[key] = CacheEntry(result: result, accessOrder: accessCounter)
-        while cache.count > maxCachedEntries {
-            if let oldestKey = cache.min(by: { $0.value.accessOrder < $1.value.accessOrder })?.key {
-                cache.removeValue(forKey: oldestKey)
-            } else {
-                break
-            }
-        }
-    }
-
-    private func acquireSlot() async -> Bool {
-        if Task.isCancelled { return false }
-        if activeScans < maxConcurrentScans {
-            activeScans += 1
-            return true
-        }
-        let waiterID = UUID()
-        return await withTaskCancellationHandler {
-            await withCheckedContinuation { continuation in
-                if Task.isCancelled {
-                    continuation.resume(returning: false)
-                    return
-                }
-                if activeScans < maxConcurrentScans {
-                    activeScans += 1
-                    continuation.resume(returning: true)
-                    return
-                }
-                waiters.append(Waiter(id: waiterID, continuation: continuation))
-            }
-        } onCancel: {
-            Task {
-                await self.cancelWaiter(id: waiterID)
-            }
-        }
-    }
-
-    private func cancelWaiter(id: UUID) {
-        if let idx = waiters.firstIndex(where: { $0.id == id }) {
-            let waiter = waiters.remove(at: idx)
-            waiter.continuation.resume(returning: false)
-        }
-    }
-
-    private func releaseSlot() {
-        if !waiters.isEmpty {
-            let next = waiters.removeFirst()
-            next.continuation.resume(returning: true)
-            return
-        }
-        activeScans = max(0, activeScans - 1)
-    }
+    public var cachedCount: Int { scanState.count }
 
     // MARK: - Strict 9-Level Classification Priority
 
