@@ -66,7 +66,6 @@ public final class BatchRenameWindowController: GotooAccessibleWindowController,
     public var currentRuleForTesting: BatchRenameRule { rule }
     public var currentStepsForTesting: [BatchRenameStep] { steps }
     internal var selectedStepIndexForTesting: Int { selectedStepIndex }
-    internal var pipelineRowViewsForTesting: [NSView] { pipelineRowViews }
     internal var templateFieldForTesting: GotooCapsuleTextField { templateField }
     internal var templateLabelForTesting: NSTextField { templateLbl }
     internal var aiHintLabelForTesting: NSTextField { aiHintLbl }
@@ -114,10 +113,6 @@ public final class BatchRenameWindowController: GotooAccessibleWindowController,
 
     internal func moveStepForTesting(from source: Int, to destination: Int) {
         moveStep(from: source, to: destination)
-    }
-
-    internal func selectStepForTesting(at index: Int) {
-        selectStep(at: index)
     }
 
     private let presetPopUp = GotooPopUpButton(frame: .zero)

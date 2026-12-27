@@ -73,12 +73,7 @@ public final class FolderSymbolPickerSheetController: GotooAccessibleWindowContr
     /// Exposed for Retina 2x optical centering & interaction tests.
     internal var previewImageForTesting: NSImage? { previewTileImageView.image }
     internal var reasonTextForTesting: String { reasonLabel.stringValue }
-    internal var automaticButtonForTesting: GotooPillButton { automaticButton }
-    internal var applyButtonForTesting: GotooPillButton { applyButton }
-    internal var cancelButtonForTesting: GotooPillButton { cancelButton }
-    internal var categoryPillForTesting: GotooSegmentedPill { categoryPill }
     internal var searchFieldForTesting: GotooCapsuleSearchField { searchField }
-    internal var previewHeaderViewForTesting: NSView { previewCard }
 
     public init(
         entries: [FileEntry],

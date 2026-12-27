@@ -52,7 +52,6 @@ public final class PathBarView: GotooFocusableView, NSTextFieldDelegate {
     private var gitStatusToken: UInt64 = 0
     public private(set) var gitStatus: GitRepositoryStatus?
     public var isShowingGitStatusChip: Bool { !gitStatusChip.isHidden && gitStatus != nil }
-    public var gitStatusChipForTesting: GitStatusChipButton { gitStatusChip }
     public var gitPopoverPresenterForTesting: GitStatusPopoverPresenter { gitPopoverPresenter }
     private let folderNoteChip = FolderNoteChipButton(frame: .zero)
     private var isCurrentLocationLocalNoteEligible = false

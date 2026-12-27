@@ -245,8 +245,6 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
     internal private(set) var reloadAllVisiblePanesCountForTesting: Int = 0
     internal private(set) var spatialClusterTaskSpawnCountForTesting: Int = 0
     internal private(set) var folderBriefTaskSpawnCountForTesting: Int = 0
-    internal private(set) var spatialClusterTaskCancelCountForTesting: Int = 0
-    internal private(set) var folderBriefTaskCancelCountForTesting: Int = 0
     internal private(set) var archiveListReloadCountForTesting: Int = 0
 
     internal func resetPerformanceCountersForTesting() {
@@ -254,8 +252,6 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
         reloadAllVisiblePanesCountForTesting = 0
         spatialClusterTaskSpawnCountForTesting = 0
         folderBriefTaskSpawnCountForTesting = 0
-        spatialClusterTaskCancelCountForTesting = 0
-        folderBriefTaskCancelCountForTesting = 0
         previewPanel.resetPerformanceCountersForTesting()
     }
 
@@ -3189,7 +3185,6 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
         for pid in Array(spatialClusterTasks.keys) where !activeSpatialPaneIDs.contains(pid) {
             if let task = spatialClusterTasks.removeValue(forKey: pid) {
                 task.cancel()
-                spatialClusterTaskCancelCountForTesting += 1
             }
         }
         for pid in Array(lastSpatialClusterKeyByPane.keys) where !activeSpatialPaneIDs.contains(pid) {
@@ -3217,7 +3212,6 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
             }
             if let existing = spatialClusterTasks.removeValue(forKey: pid) {
                 existing.cancel()
-                spatialClusterTaskCancelCountForTesting += 1
             }
             lastSpatialClusterKeyByPane[pid] = key
             let urls = pane.entries.map(\.url)
@@ -3318,7 +3312,6 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
         guard state.settings.ai.showFolderBrief else {
             for task in folderBriefTasks.values {
                 task.cancel()
-                folderBriefTaskCancelCountForTesting += 1
             }
             folderBriefTasks.removeAll()
             lastFolderBriefKeyByPane.removeAll()
@@ -3344,7 +3337,6 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
         for otherID in Array(folderBriefTasks.keys) where !eligibleIDs.contains(otherID) {
             if let task = folderBriefTasks.removeValue(forKey: otherID) {
                 task.cancel()
-                folderBriefTaskCancelCountForTesting += 1
             }
         }
         for otherID in Array(lastFolderBriefKeyByPane.keys) where !eligibleIDs.contains(otherID) {
@@ -3369,7 +3361,6 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
 
             if let existing = folderBriefTasks.removeValue(forKey: pid) {
                 existing.cancel()
-                folderBriefTaskCancelCountForTesting += 1
             }
             cachedFolderBriefByPane.removeValue(forKey: pid)
             workspaceGrid.paneView(for: pid)?.updateFolderBrief(nil)
@@ -18121,7 +18112,6 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
     public var currentAutoInboxWindow: AutoInboxRulesWindowController? { autoInboxWindow }
     public var currentSmartCleanWindow: SmartCleanWindowController? { smartCleanWindow }
     public var paletteForTesting: CommandPaletteView { palette }
-    public var goToFolderPanelForTesting: GoToFolderPanel { goToFolderPanel }
     public var currentCloudDriveWindow: CloudDriveWindowController? { cloudDriveController }
     public var currentServerWindow: ConnectServerWindowController? { serverWindow }
 

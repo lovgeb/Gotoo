@@ -45,7 +45,6 @@ public final class FileInfoWindowController: GotooAccessibleWindowController, Go
     public var displayedOctalText: String { permOctalField.stringValue }
     public var displayedOwnerGroupText: String { ownerGroupValLabel.stringValue }
     public var displayedOriginalTargetText: String { origValLabel.stringValue }
-    public var openWithOptionTitlesForTesting: [String] { openWithPopUp.items }
     public var displayedSizeText: String { sizeValLabel.stringValue }
 
     public var onRenamed: ((FileEntry, String) -> Void)?
@@ -1803,7 +1802,6 @@ public final class ConvertImageWindowController: GotooAccessibleWindowController
     }
 
     internal var operationBarForTesting: ToolOperationBar { operationBar }
-    internal var isConvertingForTesting: Bool { isConverting }
 
     @objc private func startConvert() {
         guard !entries.isEmpty, !isConverting else { return }

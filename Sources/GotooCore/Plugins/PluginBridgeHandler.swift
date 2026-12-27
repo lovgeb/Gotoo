@@ -162,7 +162,6 @@ public final class PluginBridgeHandler: NSObject, WKScriptMessageHandlerWithRepl
     public var packagesInspectorForTesting: (@Sendable ([PackageManagerKind]) async -> PackageInspectionReport)?
     public var localhostListerForTesting: (@Sendable () async -> [LocalhostServerItem])?
     public var localhostStopperForTesting: (@Sendable (Int32, Int?) async -> LocalhostStopResult)?
-    public var agentsInspectorForTesting: (@Sendable (URL?) -> AgentWorkspaceInspectionReport)?
     public var agentSetupCopierForTesting: (@Sendable (URL, URL, [String]?, Bool) -> Result<AgentSetupCopyResult, PluginBridgeError>)?
 
     public var localeIdentifier: String { currentLocale }
@@ -2192,16 +2191,11 @@ public final class PluginBridgeHandler: NSObject, WKScriptMessageHandlerWithRepl
     private func handleAgentsInspect(params: [String: Any]) async -> Result<[String: Any], PluginBridgeError> {
         let includeGlobalMCP = (params["includeGlobalMCP"] as? Bool) ?? true
         let activeDir = hostContext?.activeLocalDirectory()
-        let report: AgentWorkspaceInspectionReport
-        if let mock = agentsInspectorForTesting {
-            report = mock(activeDir)
-        } else {
-            report = await BlockingIOExecutor.run(qos: .userInitiated) {
-                AIAgentWorkspaceInspectorService.inspectWorkspace(
-                    workspaceDirectory: activeDir,
-                    includeGlobalMCP: includeGlobalMCP
-                )
-            }
+        let report = await BlockingIOExecutor.run(qos: .userInitiated) {
+            AIAgentWorkspaceInspectorService.inspectWorkspace(
+                workspaceDirectory: activeDir,
+                includeGlobalMCP: includeGlobalMCP
+            )
         }
         return .success(report.toBridgePayload())
     }

@@ -1258,8 +1258,4 @@ public final class StashHoverCoordinator {
     public func dismiss() {
         core.dismiss()
     }
-
-    internal func handleWindowNotificationForTesting(_ name: Notification.Name) {
-        core.handleWindowNotification(name)
-    }
 }

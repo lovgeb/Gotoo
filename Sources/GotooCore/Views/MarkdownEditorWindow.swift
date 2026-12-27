@@ -59,7 +59,6 @@ public final class MarkdownEditorWindowController:
     public private(set) var headings: [MarkdownHeadingItem] = []
 
     public var unsavedChangesDecisionForTesting: (() -> UnsavedChangesDecision)?
-    public var externalConflictDecisionForTesting: (() -> ExternalConflictDecision)?
 
     private var savedText: String = ""
     private var lastKnownModificationDate: Date?
@@ -660,9 +659,6 @@ public final class MarkdownEditorWindowController:
     }
 
     private func resolveExternalConflictDecision() -> ExternalConflictDecision {
-        if let hook = externalConflictDecisionForTesting {
-            return hook()
-        }
         let alert = NSAlert()
         alert.alertStyle = .warning
         alert.messageText = String(

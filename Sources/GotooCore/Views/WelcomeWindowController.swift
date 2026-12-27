@@ -207,7 +207,6 @@ public final class WelcomeWindowController: GotooAccessibleWindowController, NSW
     internal var isFullDiskAccessGrantedForTesting: Bool { hasFullDiskAccess }
     internal var fullDiskAccessBadgeTextForTesting: String { fdaBadgeLabel.stringValue }
     internal var fullDiskAccessDescriptionForTesting: String { fdaDescriptionLabel.stringValue }
-    internal var shortcutPresetSegmentIndexForTesting: Int { shortcutPresetSeg.selectedIndex }
     internal var defaultFileManagerStatusTextForTesting: String { defaultFMBadgeLabel.stringValue }
     internal var defaultFileManagerFeedbackTextForTesting: String? { defaultFileManagerFeedback }
     internal var localRuntimeStatusesForTesting: [LocalModelRuntimeKind: LocalRuntimeStatus] { localRuntimeStatuses }

@@ -19,10 +19,6 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
     public var announcementService: AccessibilityAnnouncementService = .shared
     public var mcpProbeRunnerForTesting: (() async -> SystemIntegrationService.MCPProbeResult)?
     public var openURLHandlerForTesting: ((URL) -> Void)?
-    public var revealURLsHandlerForTesting: (([URL]) -> Void)?
-    public typealias ModelDiscoveryRunner =
-        (_ isCloud: Bool, _ baseURL: String, _ apiKey: String?) async -> OpenAICompatibleProvider.ModelDiscoveryResult
-    public var modelDiscoveryRunnerForTesting: ModelDiscoveryRunner?
     public var hardwareProfileOverrideForTesting: LocalHardwareProfile?
     public var localRuntimeDetectorForTesting: (() async -> [LocalModelRuntimeKind: LocalRuntimeStatus])?
     public var localRuntimeLauncherForTesting: ((_ status: LocalRuntimeStatus, _ model: String?) async -> Result<String, Error>)?
@@ -7688,11 +7684,7 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
 
     public func revealSelectedMCPConfig() {
         let target = SystemIntegrationService.revealTargetURLForMCPConfig(for: selectedMCPClient)
-        if let handler = revealURLsHandlerForTesting {
-            handler([target])
-        } else {
-            NSWorkspace.shared.activateFileViewerSelecting([target])
-        }
+        NSWorkspace.shared.activateFileViewerSelecting([target])
     }
 
     @objc private func testMCPClicked() {
@@ -9262,22 +9254,16 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
             discoverCloudModelsBtn?.isEnabled = false
             cloudDiscoveryStatusLabel?.stringValue = GotooL10n.text("prefs.ai.discoveringModels", defaultValue: "Discovering models…")
             cloudDiscoveryStatusLabel?.textColor = theme.inkSecondary
-            let customRunner = modelDiscoveryRunnerForTesting
             Task { @MainActor [weak self] in
-                let result: OpenAICompatibleProvider.ModelDiscoveryResult
-                if let customRunner {
-                    result = await customRunner(true, baseURL, apiKey)
-                } else {
-                    let provider = OpenAICompatibleProvider(
-                        providerID: "cloud-byok",
-                        displayName: "Cloud BYOK",
-                        isCloud: true,
-                        baseURL: baseURL,
-                        modelName: aiSettings.cloudModel,
-                        apiKey: apiKey
-                    )
-                    result = await provider.discoverModels()
-                }
+                let provider = OpenAICompatibleProvider(
+                    providerID: "cloud-byok",
+                    displayName: "Cloud BYOK",
+                    isCloud: true,
+                    baseURL: baseURL,
+                    modelName: aiSettings.cloudModel,
+                    apiKey: apiKey
+                )
+                let result = await provider.discoverModels()
                 guard let self, self.cloudDiscoveryGeneration == gen else { return }
                 self.discoverCloudModelsBtn?.isEnabled = true
                 if result.isSuccess {
@@ -9310,22 +9296,16 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
             discoverLocalModelsBtn?.isEnabled = false
             localDiscoveryStatusLabel?.stringValue = GotooL10n.text("prefs.ai.discoveringModels", defaultValue: "Discovering models…")
             localDiscoveryStatusLabel?.textColor = theme.inkSecondary
-            let customRunner = modelDiscoveryRunnerForTesting
             Task { @MainActor [weak self] in
-                let result: OpenAICompatibleProvider.ModelDiscoveryResult
-                if let customRunner {
-                    result = await customRunner(false, baseURL, nil)
-                } else {
-                    let provider = OpenAICompatibleProvider(
-                        providerID: "local-openai",
-                        displayName: "Local Model",
-                        isCloud: !isLoopback,
-                        baseURL: baseURL,
-                        modelName: aiSettings.ollamaModel,
-                        apiKey: nil
-                    )
-                    result = await provider.discoverModels()
-                }
+                let provider = OpenAICompatibleProvider(
+                    providerID: "local-openai",
+                    displayName: "Local Model",
+                    isCloud: !isLoopback,
+                    baseURL: baseURL,
+                    modelName: aiSettings.ollamaModel,
+                    apiKey: nil
+                )
+                let result = await provider.discoverModels()
                 guard let self, self.localDiscoveryGeneration == gen else { return }
                 self.discoverLocalModelsBtn?.isEnabled = true
                 if result.isSuccess {

@@ -91,10 +91,6 @@ public final class HomeStartView: NSView {
         isTwoColumnLayout
     }
 
-    internal var documentViewForTesting: NSView {
-        documentView
-    }
-
     internal var recentFolderRowsForTesting: [HomeActionRowView] {
         recentFolderRows
     }

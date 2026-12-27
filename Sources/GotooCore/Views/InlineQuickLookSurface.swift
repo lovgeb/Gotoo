@@ -69,24 +69,12 @@ public final class InlineQuickLookSurface: NSView {
 
     public private(set) var displayMode: DisplayMode = .empty
 
-    internal var isLiveQuickLookActiveForTesting: Bool {
-        quickLook != nil && quickLook?.isHidden == false && quickLook?.previewItem != nil
-    }
-
     internal var hasInstantiatedQuickLookViewForTesting: Bool {
         quickLook != nil
     }
 
-    internal var currentPreviewItemURLForTesting: URL? {
-        quickLook?.previewItem?.previewItemURL
-    }
-
     internal var displayedTextSnippetForTesting: String? {
         codeCard.isHidden ? nil : codeLabel.stringValue
-    }
-
-    internal var displayedFallbackImageForTesting: NSImage? {
-        fallbackImageView.isHidden ? nil : fallbackImageView.image
     }
 
     private var quickLook: NonStealingQLPreviewView?

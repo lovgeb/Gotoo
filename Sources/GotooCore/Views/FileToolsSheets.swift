@@ -1115,10 +1115,6 @@ public final class ConnectServerWindowController: GotooAccessibleWindowControlle
         refreshLocalityStatusHint()
     }
 
-    public func setGroupInputForTesting(_ groupPath: String) {
-        groupField.stringValue = groupPath
-    }
-
     public var savedPopUpItemsForTesting: [String] { savedPopUp.items }
     public var savedPopUpDisabledIndicesForTesting: Set<Int> { savedPopUp.disabledIndices }
 
