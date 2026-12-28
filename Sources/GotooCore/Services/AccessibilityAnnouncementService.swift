@@ -120,6 +120,9 @@ public enum AccessibilityAnnouncementChannel: String, CaseIterable, Hashable, Se
     case stash
     case fileList
     case welcome
+    case bookmarkImport
+    case markdownEditor
+    case markdownPeek
 
     /// 各通道默认防抖时间间隔（秒）。
     public var defaultDebounceInterval: TimeInterval {
@@ -147,6 +150,9 @@ public enum AccessibilityAnnouncementChannel: String, CaseIterable, Hashable, Se
         case .stash: return 0.15
         case .fileList: return 0.15
         case .welcome: return 0.15
+        case .bookmarkImport: return 0.15
+        case .markdownEditor: return 0.15
+        case .markdownPeek: return 0.15
         }
     }
 }
