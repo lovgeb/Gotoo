@@ -27,10 +27,7 @@ public final class WelcomeWindowController: GotooAccessibleWindowController, NSW
     private final class RuntimeRowView: NSView {
         let runtime: LocalModelRuntimeKind
         let nameLabel = NSTextField.gotooOpticallyCenteredLabel()
-        let badgeContainer = NSView(frame: .zero)
-        let badgeLabel = NSTextField.gotooOpticallyCenteredLabel(alignment: .center)
-        private var currentState: LocalRuntimeInstallState?
-        private var isChecking = true
+        let statusBadge = GotooStatusBadge(frame: .zero)
 
         init(runtime: LocalModelRuntimeKind) {
             self.runtime = runtime
@@ -39,11 +36,7 @@ public final class WelcomeWindowController: GotooAccessibleWindowController, NSW
 
             nameLabel.stringValue = runtime.displayName
             addSubview(nameLabel)
-
-            badgeContainer.wantsLayer = true
-            badgeContainer.layer?.cornerRadius = 5
-            badgeContainer.addSubview(badgeLabel)
-            addSubview(badgeContainer)
+            addSubview(statusBadge)
         }
 
         required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
@@ -51,23 +44,24 @@ public final class WelcomeWindowController: GotooAccessibleWindowController, NSW
         override var isFlipped: Bool { true }
 
         func update(status: LocalRuntimeStatus?, isChecking: Bool) {
-            self.currentState = status?.installState
-            self.isChecking = isChecking
+            let text: String
+            let tone: SemanticChipTone
             if isChecking && status == nil {
-                badgeLabel.stringValue = GotooL10n.text(
+                text = GotooL10n.text(
                     "welcome.ai.status.checking",
                     defaultValue: "Checking…"
                 )
+                tone = .neutralSecondary
             } else if let status {
                 switch status.installState {
                 case .running:
                     if status.discoveredModels.isEmpty {
-                        badgeLabel.stringValue = GotooL10n.text(
+                        text = GotooL10n.text(
                             "welcome.ai.status.running",
                             defaultValue: "Running"
                         )
                     } else {
-                        badgeLabel.stringValue = String(
+                        text = String(
                             format: GotooL10n.text(
                                 "welcome.ai.status.runningModels",
                                 defaultValue: "Running · %lld"
@@ -75,56 +69,52 @@ public final class WelcomeWindowController: GotooAccessibleWindowController, NSW
                             Int64(status.discoveredModels.count)
                         )
                     }
+                    tone = .success
                 case .installedStopped:
-                    badgeLabel.stringValue = GotooL10n.text(
+                    text = GotooL10n.text(
                         "welcome.ai.status.installed",
                         defaultValue: "Installed"
                     )
+                    tone = .accent
                 case .notInstalled:
-                    badgeLabel.stringValue = GotooL10n.text(
+                    text = GotooL10n.text(
                         "welcome.ai.status.notInstalled",
                         defaultValue: "Not Installed"
                     )
+                    tone = .neutralSecondary
                 }
             } else {
-                badgeLabel.stringValue = GotooL10n.text(
+                text = GotooL10n.text(
                     "welcome.ai.status.notInstalled",
                     defaultValue: "Not Installed"
                 )
+                tone = .neutralSecondary
             }
+            statusBadge.configure(
+                text: text,
+                tone: tone,
+                surface: .surfaceRaised,
+                style: .compact,
+                showsDefaultHairline: false,
+                cornerRadius: 5
+            )
             layoutSubtree()
         }
 
         func layoutSubtree() {
             let h = bounds.height
-            let badgeW = min(max(78, ceil(badgeLabel.intrinsicContentSize.width) + 16), max(78, bounds.width * 0.55))
-            let badgeH = min(h, DesignTokens.scaledDimension(20))
+            let badgeSize = statusBadge.intrinsicContentSize
+            let badgeW = min(max(78, ceil(badgeSize.width)), max(78, bounds.width * 0.55))
+            let badgeH = min(h, max(DesignTokens.scaledDimension(20), ceil(badgeSize.height)))
             let badgeY = floor((h - badgeH) / 2)
-            badgeContainer.frame = NSRect(x: bounds.width - badgeW, y: badgeY, width: badgeW, height: badgeH)
-            badgeLabel.frame = badgeContainer.bounds
-            nameLabel.frame = NSRect(x: 0, y: 0, width: max(60, badgeContainer.frame.minX - 8), height: h)
+            statusBadge.frame = NSRect(x: bounds.width - badgeW, y: badgeY, width: badgeW, height: badgeH)
+            nameLabel.frame = NSRect(x: 0, y: 0, width: max(60, statusBadge.frame.minX - 8), height: h)
         }
 
         func applyTheme(_ theme: ResolvedTheme) {
             nameLabel.font = DesignTokens.fontMedium(12)
             nameLabel.textColor = theme.inkPrimary
-            badgeLabel.font = DesignTokens.fontSmall(10.5)
-
-            let tone: NSColor
-            if isChecking && currentState == nil {
-                tone = theme.inkSecondary
-            } else {
-                switch currentState {
-                case .running:
-                    tone = theme.success
-                case .installedStopped:
-                    tone = theme.accent
-                case .notInstalled, .none:
-                    tone = theme.inkSecondary
-                }
-            }
-            badgeContainer.layer?.backgroundColor = tone.withAlphaComponent(theme.isDark ? 0.22 : 0.13).cgColor
-            badgeLabel.textColor = tone
+            statusBadge.applyTheme()
             layoutSubtree()
         }
     }
@@ -135,6 +125,7 @@ public final class WelcomeWindowController: GotooAccessibleWindowController, NSW
     private let openFullDiskAccessSettingsAction: FullDiskAccessSettingsOpener
     private let localRuntimeDetector: LocalRuntimeDetectorClosure
 
+    public var announcementService: AccessibilityAnnouncementService = .shared
     public var onOpenAIPreferences: (() -> Void)?
     public var onDismissed: (() -> Void)?
 
@@ -168,8 +159,7 @@ public final class WelcomeWindowController: GotooAccessibleWindowController, NSW
     private let fdaCard = SetupCardView(frame: .zero)
     private let fdaIconView = GotooCenteredSymbolView(symbol: "lock.shield", pointSize: 15, weight: .medium)
     private let fdaTitleLabel = NSTextField.gotooOpticallyCenteredLabel()
-    private let fdaBadgeContainer = NSView(frame: .zero)
-    private let fdaBadgeLabel = NSTextField.gotooOpticallyCenteredLabel(alignment: .center)
+    private let fdaBadge = GotooStatusBadge(frame: .zero)
     private let fdaDescriptionLabel = NSTextField(wrappingLabelWithString: "")
     private let fdaOpenSettingsButton: GotooPillButton
 
@@ -184,8 +174,7 @@ public final class WelcomeWindowController: GotooAccessibleWindowController, NSW
     private let defaultFMCard = SetupCardView(frame: .zero)
     private let defaultFMIconView = GotooCenteredSymbolView(symbol: "folder.badge.gearshape", pointSize: 15, weight: .medium)
     private let defaultFMTitleLabel = NSTextField.gotooOpticallyCenteredLabel()
-    private let defaultFMBadgeContainer = NSView(frame: .zero)
-    private let defaultFMBadgeLabel = NSTextField.gotooOpticallyCenteredLabel(alignment: .center)
+    private let defaultFMBadge = GotooStatusBadge(frame: .zero)
     private let defaultFMDescriptionLabel = NSTextField(wrappingLabelWithString: "")
     private let defaultFMFeedbackLabel = NSTextField(wrappingLabelWithString: "")
     private let setDefaultFMButton: GotooPillButton
@@ -205,11 +194,19 @@ public final class WelcomeWindowController: GotooAccessibleWindowController, NSW
     // MARK: - Testing Seams
 
     internal var isFullDiskAccessGrantedForTesting: Bool { hasFullDiskAccess }
-    internal var fullDiskAccessBadgeTextForTesting: String { fdaBadgeLabel.stringValue }
+    internal var fullDiskAccessBadgeTextForTesting: String { fdaBadge.text }
     internal var fullDiskAccessDescriptionForTesting: String { fdaDescriptionLabel.stringValue }
-    internal var defaultFileManagerStatusTextForTesting: String { defaultFMBadgeLabel.stringValue }
+    internal var defaultFileManagerStatusTextForTesting: String { defaultFMBadge.text }
     internal var defaultFileManagerFeedbackTextForTesting: String? { defaultFileManagerFeedback }
     internal var localRuntimeStatusesForTesting: [LocalModelRuntimeKind: LocalRuntimeStatus] { localRuntimeStatuses }
+    internal var fdaBadgeForTesting: GotooStatusBadge { fdaBadge }
+    internal var defaultFMBadgeForTesting: GotooStatusBadge { defaultFMBadge }
+    internal var localRuntimeBadgesForTesting: [LocalModelRuntimeKind: GotooStatusBadge] {
+        Dictionary(uniqueKeysWithValues: aiRuntimeRows.map { ($0.runtime, $0.statusBadge) })
+    }
+    internal var fdaOpenSettingsButtonForTesting: GotooPillButton { fdaOpenSettingsButton }
+    internal var setDefaultFMButtonForTesting: GotooPillButton { setDefaultFMButton }
+    internal var openAIPrefsButtonForTesting: GotooPillButton { openAIPrefsButton }
 
     internal func triggerOpenFullDiskAccessSettingsForTesting() {
         openFullDiskAccessSettingsClicked()
@@ -251,6 +248,7 @@ public final class WelcomeWindowController: GotooAccessibleWindowController, NSW
         fullDiskAccessChecker: @escaping FullDiskAccessChecker = { FileService.hasFullDiskAccess() },
         openFullDiskAccessSettingsAction: @escaping FullDiskAccessSettingsOpener = { FileService.openFullDiskAccessSettings() },
         localRuntimeDetector: LocalRuntimeDetectorClosure? = nil,
+        announcementService: AccessibilityAnnouncementService = .shared,
         onOpenAIPreferences: (() -> Void)? = nil,
         onDismissed: (() -> Void)? = nil
     ) {
@@ -258,6 +256,7 @@ public final class WelcomeWindowController: GotooAccessibleWindowController, NSW
         self.defaultFileManagerService = defaultFileManagerService
         self.fullDiskAccessChecker = fullDiskAccessChecker
         self.openFullDiskAccessSettingsAction = openFullDiskAccessSettingsAction
+        self.announcementService = announcementService
         let activeEndpoint = state.settings.ai.ollamaBaseURL
         self.localRuntimeDetector =
             localRuntimeDetector
@@ -358,7 +357,7 @@ public final class WelcomeWindowController: GotooAccessibleWindowController, NSW
     }
 
     public override func preferredInitialFirstResponder() -> NSView? {
-        getStartedButton
+        fdaOpenSettingsButton
     }
 
     public func windowWillClose(_ notification: Notification) {
@@ -367,6 +366,7 @@ public final class WelcomeWindowController: GotooAccessibleWindowController, NSW
         localAIDetectionTask = nil
         defaultFileManagerTask?.cancel()
         defaultFileManagerTask = nil
+        announcementService.cancelPending(for: .welcome)
         cleanupObservers()
         onDismissed?()
     }
@@ -397,6 +397,7 @@ public final class WelcomeWindowController: GotooAccessibleWindowController, NSW
             self.localRuntimeStatuses = detected
             self.updateLocalAIRuntimesUI()
             self.applyTheme()
+            self.announceLocalRuntimeDetectionSummary(detected)
         }
     }
 
@@ -434,10 +435,7 @@ public final class WelcomeWindowController: GotooAccessibleWindowController, NSW
         fdaTitleLabel.textColor = theme.inkPrimary
         fdaDescriptionLabel.font = DesignTokens.fontBody(12)
         fdaDescriptionLabel.textColor = theme.inkSecondary
-        let fdaTone = hasFullDiskAccess ? theme.success : theme.warning
-        fdaBadgeContainer.layer?.backgroundColor = fdaTone.withAlphaComponent(theme.isDark ? 0.22 : 0.14).cgColor
-        fdaBadgeLabel.font = DesignTokens.fontSmall(10.5)
-        fdaBadgeLabel.textColor = fdaTone
+        fdaBadge.applyTheme()
         fdaOpenSettingsButton.applyTheme()
 
         // Shortcut Preset card
@@ -456,13 +454,7 @@ public final class WelcomeWindowController: GotooAccessibleWindowController, NSW
         defaultFMDescriptionLabel.textColor = theme.inkSecondary
         defaultFMFeedbackLabel.font = DesignTokens.fontSmall(11.5)
         defaultFMFeedbackLabel.textColor = defaultFileManagerFeedbackIsError ? theme.danger : theme.inkSecondary
-        let fmTone: NSColor =
-            defaultFileManagerStatus.isGotooDefault
-            ? theme.success
-            : (defaultFileManagerStatus.isPartiallyGotoo ? theme.warning : theme.inkSecondary)
-        defaultFMBadgeContainer.layer?.backgroundColor = fmTone.withAlphaComponent(theme.isDark ? 0.22 : 0.13).cgColor
-        defaultFMBadgeLabel.font = DesignTokens.fontSmall(10.5)
-        defaultFMBadgeLabel.textColor = fmTone
+        defaultFMBadge.applyTheme()
         setDefaultFMButton.applyTheme()
 
         // Local AI card
@@ -529,15 +521,12 @@ public final class WelcomeWindowController: GotooAccessibleWindowController, NSW
             defaultValue:
                 "Allow Gotoo to browse Desktop, Documents, Downloads, external drives, and clean up leftover app files smoothly. Status updates automatically when you return to Gotoo."
         )
-        fdaBadgeContainer.wantsLayer = true
-        fdaBadgeContainer.layer?.cornerRadius = 5
-        fdaBadgeContainer.addSubview(fdaBadgeLabel)
         fdaOpenSettingsButton.target = self
         fdaOpenSettingsButton.action = #selector(openFullDiskAccessSettingsClicked)
         fdaOpenSettingsButton.identifier = NSUserInterfaceItemIdentifier("welcome.fda.openSettingsBtn")
         fdaCard.addSubview(fdaIconView)
         fdaCard.addSubview(fdaTitleLabel)
-        fdaCard.addSubview(fdaBadgeContainer)
+        fdaCard.addSubview(fdaBadge)
         fdaCard.addSubview(fdaDescriptionLabel)
         fdaCard.addSubview(fdaOpenSettingsButton)
         documentView.addSubview(fdaCard)
@@ -563,16 +552,13 @@ public final class WelcomeWindowController: GotooAccessibleWindowController, NSW
 
         // Card 3: Default File Manager
         defaultFMTitleLabel.stringValue = GotooL10n.text("welcome.defaultFM.title", defaultValue: "Default File Manager")
-        defaultFMBadgeContainer.wantsLayer = true
-        defaultFMBadgeContainer.layer?.cornerRadius = 5
-        defaultFMBadgeContainer.addSubview(defaultFMBadgeLabel)
         setDefaultFMButton.target = self
         setDefaultFMButton.action = #selector(setDefaultFileManagerClicked)
         setDefaultFMButton.identifier = NSUserInterfaceItemIdentifier("welcome.defaultFM.setBtn")
         defaultFMFeedbackLabel.isHidden = true
         defaultFMCard.addSubview(defaultFMIconView)
         defaultFMCard.addSubview(defaultFMTitleLabel)
-        defaultFMCard.addSubview(defaultFMBadgeContainer)
+        defaultFMCard.addSubview(defaultFMBadge)
         defaultFMCard.addSubview(defaultFMDescriptionLabel)
         defaultFMCard.addSubview(defaultFMFeedbackLabel)
         defaultFMCard.addSubview(setDefaultFMButton)
@@ -656,22 +642,22 @@ public final class WelcomeWindowController: GotooAccessibleWindowController, NSW
 
     private func layoutFullDiskAccessCard(x: CGFloat, y: CGFloat, width: CGFloat, pad: CGFloat) -> CGFloat {
         let innerW = width - pad * 2
-        let titleRowH = max(22, DesignTokens.scaledDimension(22))
-        let badgeW = min(max(76, ceil(fdaBadgeLabel.intrinsicContentSize.width) + 16), innerW * 0.45)
-        let badgeH = DesignTokens.scaledDimension(20)
+        let badgeSize = fdaBadge.intrinsicContentSize
+        let badgeW = min(max(76, ceil(badgeSize.width)), innerW * 0.45)
+        let badgeH = max(DesignTokens.scaledDimension(20), ceil(badgeSize.height))
+        let titleRowH = max(badgeH, DesignTokens.scaledDimension(22))
 
         fdaIconView.frame = NSRect(x: pad, y: pad, width: 18, height: titleRowH)
-        fdaBadgeContainer.frame = NSRect(
+        fdaBadge.frame = NSRect(
             x: width - pad - badgeW,
             y: pad + floor((titleRowH - badgeH) / 2),
             width: badgeW,
             height: badgeH
         )
-        fdaBadgeLabel.frame = fdaBadgeContainer.bounds
         fdaTitleLabel.frame = NSRect(
             x: fdaIconView.frame.maxX + 8,
             y: pad,
-            width: max(80, fdaBadgeContainer.frame.minX - (fdaIconView.frame.maxX + 16)),
+            width: max(80, fdaBadge.frame.minX - (fdaIconView.frame.maxX + 16)),
             height: titleRowH
         )
 
@@ -720,22 +706,22 @@ public final class WelcomeWindowController: GotooAccessibleWindowController, NSW
 
     private func layoutDefaultFileManagerCard(x: CGFloat, y: CGFloat, width: CGFloat, pad: CGFloat) -> CGFloat {
         let innerW = width - pad * 2
-        let titleRowH = max(22, DesignTokens.scaledDimension(22))
-        let badgeW = min(max(76, ceil(defaultFMBadgeLabel.intrinsicContentSize.width) + 16), innerW * 0.45)
-        let badgeH = DesignTokens.scaledDimension(20)
+        let badgeSize = defaultFMBadge.intrinsicContentSize
+        let badgeW = min(max(76, ceil(badgeSize.width)), innerW * 0.45)
+        let badgeH = max(DesignTokens.scaledDimension(20), ceil(badgeSize.height))
+        let titleRowH = max(badgeH, DesignTokens.scaledDimension(22))
 
         defaultFMIconView.frame = NSRect(x: pad, y: pad, width: 18, height: titleRowH)
-        defaultFMBadgeContainer.frame = NSRect(
+        defaultFMBadge.frame = NSRect(
             x: width - pad - badgeW,
             y: pad + floor((titleRowH - badgeH) / 2),
             width: badgeW,
             height: badgeH
         )
-        defaultFMBadgeLabel.frame = defaultFMBadgeContainer.bounds
         defaultFMTitleLabel.frame = NSRect(
             x: defaultFMIconView.frame.maxX + 8,
             y: pad,
-            width: max(80, defaultFMBadgeContainer.frame.minX - (defaultFMIconView.frame.maxX + 16)),
+            width: max(80, defaultFMBadge.frame.minX - (defaultFMIconView.frame.maxX + 16)),
             height: titleRowH
         )
 
@@ -818,8 +804,27 @@ public final class WelcomeWindowController: GotooAccessibleWindowController, NSW
         ) { [weak self] _ in
             Task { @MainActor [weak self] in
                 guard let self else { return }
+                let previousFullDiskAccess = self.hasFullDiskAccess
                 self.refreshLiveStatus()
                 self.applyTheme()
+                if self.hasFullDiskAccess != previousFullDiskAccess {
+                    let message =
+                        self.hasFullDiskAccess
+                        ? GotooL10n.text(
+                            "welcome.a11y.fdaGranted",
+                            defaultValue: "Full Disk Access granted."
+                        )
+                        : GotooL10n.text(
+                            "welcome.a11y.fdaNotGranted",
+                            defaultValue: "Full Disk Access not granted."
+                        )
+                    self.announcementService.announce(
+                        message,
+                        priority: .medium,
+                        channel: .welcome,
+                        element: self.window
+                    )
+                }
             }
         }
         shortcutsObserverID = state.observe(.shortcuts) { [weak self] in
@@ -844,10 +849,24 @@ public final class WelcomeWindowController: GotooAccessibleWindowController, NSW
 
     private func updateFullDiskAccessUI() {
         if hasFullDiskAccess {
-            fdaBadgeLabel.stringValue = GotooL10n.text("welcome.fda.status.granted", defaultValue: "Granted")
+            fdaBadge.configure(
+                text: GotooL10n.text("welcome.fda.status.granted", defaultValue: "Granted"),
+                tone: .success,
+                surface: .surfaceRaised,
+                style: .compact,
+                showsDefaultHairline: false,
+                cornerRadius: 5
+            )
             fdaOpenSettingsButton.title = GotooL10n.text("welcome.fda.openSettingsGranted", defaultValue: "Review in System Settings")
         } else {
-            fdaBadgeLabel.stringValue = GotooL10n.text("welcome.fda.status.notGranted", defaultValue: "Not Granted")
+            fdaBadge.configure(
+                text: GotooL10n.text("welcome.fda.status.notGranted", defaultValue: "Not Granted"),
+                tone: .warning,
+                surface: .surfaceRaised,
+                style: .compact,
+                showsDefaultHairline: false,
+                cornerRadius: 5
+            )
             fdaOpenSettingsButton.title = GotooL10n.text("welcome.fda.openSettings", defaultValue: "Open System Settings")
         }
     }
@@ -871,8 +890,17 @@ public final class WelcomeWindowController: GotooAccessibleWindowController, NSW
 
     private func updateDefaultFileManagerUI() {
         let status = defaultFileManagerStatus
+        let wasEnabled = setDefaultFMButton.isEnabled
+        let wasFocused = (window?.firstResponder === setDefaultFMButton)
         if status.isGotooDefault {
-            defaultFMBadgeLabel.stringValue = GotooL10n.text("welcome.defaultFM.status.active", defaultValue: "Active")
+            defaultFMBadge.configure(
+                text: GotooL10n.text("welcome.defaultFM.status.active", defaultValue: "Active"),
+                tone: .success,
+                surface: .surfaceRaised,
+                style: .compact,
+                showsDefaultHairline: false,
+                cornerRadius: 5
+            )
             defaultFMDescriptionLabel.stringValue = GotooL10n.text(
                 "welcome.defaultFM.summary.active",
                 defaultValue: "Gotoo is registered as your default folder handler and Reveal in Finder viewer."
@@ -880,7 +908,14 @@ public final class WelcomeWindowController: GotooAccessibleWindowController, NSW
             setDefaultFMButton.title = GotooL10n.text("welcome.defaultFM.alreadyDefault", defaultValue: "Gotoo Is Default")
             setDefaultFMButton.isEnabled = false
         } else if status.isPartiallyGotoo {
-            defaultFMBadgeLabel.stringValue = GotooL10n.text("welcome.defaultFM.status.partial", defaultValue: "Partial")
+            defaultFMBadge.configure(
+                text: GotooL10n.text("welcome.defaultFM.status.partial", defaultValue: "Partial"),
+                tone: .warning,
+                surface: .surfaceRaised,
+                style: .compact,
+                showsDefaultHairline: false,
+                cornerRadius: 5
+            )
             defaultFMDescriptionLabel.stringValue = GotooL10n.text(
                 "welcome.defaultFM.summary.partial",
                 defaultValue: "Gotoo handles part of system file reveal actions. Click below to complete registration."
@@ -888,7 +923,14 @@ public final class WelcomeWindowController: GotooAccessibleWindowController, NSW
             setDefaultFMButton.title = GotooL10n.text("welcome.defaultFM.setButton", defaultValue: "Set as Default")
             setDefaultFMButton.isEnabled = !isUpdatingDefaultFileManager
         } else {
-            defaultFMBadgeLabel.stringValue = GotooL10n.text("welcome.defaultFM.status.finder", defaultValue: "Not Set")
+            defaultFMBadge.configure(
+                text: GotooL10n.text("welcome.defaultFM.status.finder", defaultValue: "Not Set"),
+                tone: .neutralSecondary,
+                surface: .surfaceRaised,
+                style: .compact,
+                showsDefaultHairline: false,
+                cornerRadius: 5
+            )
             defaultFMDescriptionLabel.stringValue = GotooL10n.text(
                 "welcome.defaultFM.summary.notSet",
                 defaultValue: "Open folders and Reveal in Finder requests from other apps directly in Gotoo."
@@ -896,12 +938,67 @@ public final class WelcomeWindowController: GotooAccessibleWindowController, NSW
             setDefaultFMButton.title = GotooL10n.text("welcome.defaultFM.setButton", defaultValue: "Set as Default")
             setDefaultFMButton.isEnabled = !isUpdatingDefaultFileManager
         }
+
+        if setDefaultFMButton.isEnabled != wasEnabled {
+            let loop = rebuildKeyViewLoop()
+            if !setDefaultFMButton.isEnabled && wasFocused {
+                let fallback = loop.contains(where: { $0 === openAIPrefsButton }) ? openAIPrefsButton : loop.first
+                if let fallback {
+                    window?.makeFirstResponder(fallback)
+                }
+            }
+        }
     }
 
     private func updateLocalAIRuntimesUI() {
         for row in aiRuntimeRows {
             row.update(status: localRuntimeStatuses[row.runtime], isChecking: isDetectingLocalRuntimes)
         }
+    }
+
+    private func announceLocalRuntimeDetectionSummary(_ detected: [LocalModelRuntimeKind: LocalRuntimeStatus]) {
+        let runningCount = LocalModelRuntimeKind.allCases.filter { detected[$0]?.installState == .running }.count
+        let installedCount = LocalModelRuntimeKind.allCases.filter { detected[$0]?.installState == .installedStopped }.count
+
+        let summary: String
+        if runningCount > 0 && installedCount > 0 {
+            summary = String(
+                format: GotooL10n.text(
+                    "welcome.a11y.localAIRuntimesRunningAndInstalled",
+                    defaultValue: "Local AI check complete: %lld running, %lld installed."
+                ),
+                Int64(runningCount),
+                Int64(installedCount)
+            )
+        } else if runningCount > 0 {
+            summary = String(
+                format: GotooL10n.text(
+                    "welcome.a11y.localAIRuntimesRunning",
+                    defaultValue: "Local AI check complete: %lld running."
+                ),
+                Int64(runningCount)
+            )
+        } else if installedCount > 0 {
+            summary = String(
+                format: GotooL10n.text(
+                    "welcome.a11y.localAIRuntimesInstalled",
+                    defaultValue: "Local AI check complete: %lld installed."
+                ),
+                Int64(installedCount)
+            )
+        } else {
+            summary = GotooL10n.text(
+                "welcome.a11y.localAIRuntimesNone",
+                defaultValue: "Local AI check complete: no local runtimes detected."
+            )
+        }
+
+        announcementService.announce(
+            summary,
+            priority: .low,
+            channel: .welcome,
+            element: window
+        )
     }
 
     // MARK: - Actions
@@ -967,6 +1064,15 @@ public final class WelcomeWindowController: GotooAccessibleWindowController, NSW
 
         updateDefaultFileManagerUI()
         applyTheme()
+
+        if !Task.isCancelled, let feedback = defaultFileManagerFeedback, !feedback.isEmpty {
+            announcementService.announce(
+                feedback,
+                priority: defaultFileManagerFeedbackIsError ? .high : .medium,
+                channel: .welcome,
+                element: window
+            )
+        }
     }
 
     @objc private func openAIPreferencesClicked() {
