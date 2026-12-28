@@ -1630,4 +1630,316 @@ struct SearchAndSmartFoldersTests {
         let hasCompoundChip = bar.currentChipLabelsForTesting.contains(where: { $0 == expectedSummary })
         #expect(hasCompoundChip == true)
     }
+
+    @MainActor
+    @Test("SmartFolderPredicateSheetController blocks save on invalid rules, empty subgroups, and blank folder names")
+    func smartFolderPredicateSheetBlocksInvalidSaves() throws {
+        let controller = SmartFolderPredicateSheetController(
+            mode: .editSmartFolder,
+            name: "Audit",
+            query: "ext:pdf",
+            ruleGroup: nil,
+            scope: .currentFolder,
+            scopePath: "/tmp",
+            matchContent: false,
+            rawSpotlightPredicate: nil,
+            rawSpotlightScopes: nil,
+            isRemoteBackend: false
+        )
+        let rootID = controller.rootGroupModel.id
+        #expect(controller.saveButtonForTesting.isEnabled == true)
+
+        // Add invalid rules across malformed date, zero days, negative size, and blank keyword.
+        let badDateID = controller.addRule(
+            toGroupID: rootID,
+            row: .init(attribute: .modifiedDate, dateOperator: .after, dateStartText: "not-a-date")
+        )
+        let badDaysID = controller.addRule(
+            toGroupID: rootID,
+            row: .init(attribute: .modifiedDate, dateOperator: .withinDays, dateDaysText: "0")
+        )
+        let badSizeID = controller.addRule(
+            toGroupID: rootID,
+            row: .init(attribute: .size, sizeOp: .greaterThan, sizeAmountText: "-5", sizeUnit: .megabytes)
+        )
+        let blankTextID = controller.addRule(
+            toGroupID: rootID,
+            row: .init(attribute: .text, textValue: "   ")
+        )
+
+        // Add a subgroup and remove its only child rule to create an empty nested subgroup.
+        let subgroupID = try #require(controller.addSubgroup(toGroupID: rootID, match: .any))
+        let subgroupNode = try #require(
+            controller.rootGroupModel.nodes.first(where: { $0.id == subgroupID })
+        )
+        let subChildID: UUID
+        if case .group(let subGroup) = subgroupNode, let firstChild = subGroup.nodes.first {
+            subChildID = firstChild.id
+        } else {
+            Issue.record("Expected nested subgroup with an initial rule")
+            return
+        }
+        controller.removeNode(id: subChildID)
+
+        // Strict compilation must return .invalid with all 5 errors reported by ID.
+        let compilation = controller.rootGroupModel.toSearchRuleGroup()
+        guard case .invalid(let report) = compilation else {
+            Issue.record("Expected .invalid compilation result when rules and subgroup are invalid")
+            return
+        }
+        #expect(report.rowErrors[badDateID] == .invalidDate)
+        #expect(report.rowErrors[badDaysID] == .invalidDays)
+        #expect(report.rowErrors[badSizeID] == .invalidSize)
+        #expect(report.rowErrors[blankTextID] == .emptyKeyword)
+        #expect(report.groupErrors[subgroupID] == .emptyGroup)
+        #expect(report.errorCount == 5)
+
+        // Save button is disabled, inline error messages are rendered, and saveAction() is rejected.
+        #expect(controller.saveButtonForTesting.isEnabled == false)
+        #expect(
+            controller.renderedRowErrorTextForTesting(rowID: badDateID)
+                == SmartFolderPredicateSheetController.RuleRowValidationError.invalidDate.localizedMessage)
+        #expect(
+            controller.renderedRowErrorTextForTesting(rowID: badDaysID)
+                == SmartFolderPredicateSheetController.RuleRowValidationError.invalidDays.localizedMessage)
+        #expect(
+            controller.renderedRowErrorTextForTesting(rowID: badSizeID)
+                == SmartFolderPredicateSheetController.RuleRowValidationError.invalidSize.localizedMessage)
+        #expect(
+            controller.renderedRowErrorTextForTesting(rowID: blankTextID)
+                == SmartFolderPredicateSheetController.RuleRowValidationError.emptyKeyword.localizedMessage)
+        #expect(
+            controller.renderedGroupErrorTextForTesting(groupID: subgroupID)
+                == SmartFolderPredicateSheetController.RuleGroupValidationError.emptyGroup.localizedMessage)
+        let expectedSummary = String(
+            format: GotooL10n.text(
+                "smartFolder.sheet.summaryMultipleErrors",
+                defaultValue: "Fix %lld invalid rules before saving"
+            ),
+            Int64(5)
+        )
+        #expect(controller.summaryLabelForTesting.stringValue == expectedSummary)
+
+        controller.saveAction()
+        #expect(controller.decision == .cancel)
+
+        // Fix every invalid row and populate the empty subgroup.
+        controller.updateRuleRow(id: badDateID) { $0.dateStartText = "2026-04-01" }
+        controller.updateRuleRow(id: badDaysID) { $0.dateDaysText = "7" }
+        controller.updateRuleRow(id: badSizeID) { $0.sizeAmountText = "10" }
+        controller.updateRuleRow(id: blankTextID) { $0.textValue = "budget" }
+        controller.addRule(toGroupID: subgroupID, row: .init(attribute: .ext, textValue: "md"))
+
+        // Blank folder name in .editSmartFolder mode still blocks Save.
+        controller.folderName = "   "
+        #expect(controller.saveButtonForTesting.isEnabled == false)
+        controller.saveAction()
+        #expect(controller.decision == .cancel)
+
+        // Restoring a valid folder name enables Save and persists all rules intact.
+        controller.folderName = "Audit"
+        #expect(controller.saveButtonForTesting.isEnabled == true)
+        #expect(controller.renderedRowErrorTextForTesting(rowID: badDateID) == nil)
+        #expect(controller.renderedGroupErrorTextForTesting(groupID: subgroupID) == nil)
+        controller.saveAction()
+        guard case .save(let draft) = controller.decision else {
+            Issue.record("Expected .save decision after fixing all errors")
+            return
+        }
+        #expect(draft.name == "Audit")
+        #expect(draft.ruleGroup?.nodes.count == 6)
+    }
+
+    @MainActor
+    @Test("SmartFolderPredicateSheetController round-trips negated name, regex, size, and date terms accurately")
+    func smartFolderPredicateSheetNegatedRoundTrip() throws {
+        let startDate = try #require(SearchQuery.parseISODate("2026-01-10", endOfDay: false))
+        let endDate = try #require(SearchQuery.parseISODate("2026-02-20", endOfDay: true))
+
+        let negatedTerms: [SearchQuery.Term] = [
+            .name(op: .contains, value: "tmp", negated: true),
+            .name(op: .beginsWith, value: "draft", negated: true),
+            .name(op: .endsWith, value: ".bak", negated: true),
+            .name(op: .exact, value: "README", negated: true),
+            .regex("^test_.*", negated: true),
+            .size(op: .greaterThan, bytes: 10 * 1024 * 1024, negated: true),
+            .size(op: .lessThan, bytes: 512, negated: true),
+            .modifiedWithinDays(7, negated: true),
+            .modifiedDate(.after(startDate), negated: true),
+            .modifiedDate(.before(startDate), negated: true),
+            .modifiedDate(.between(start: startDate, end: endDate), negated: true),
+            .createdDate(.withinDays(14), negated: true),
+            .createdDate(.after(startDate), negated: true),
+            .createdDate(.before(startDate), negated: true),
+            .createdDate(.between(start: startDate, end: endDate), negated: true),
+        ]
+
+        let expectedGroup = SearchRuleGroup(
+            match: .all,
+            nodes: negatedTerms.map { .term($0) }
+        )
+        let controller = SmartFolderPredicateSheetController(
+            mode: .editSmartFolder,
+            name: "Negated Rules",
+            query: "",
+            ruleGroup: expectedGroup,
+            scope: .spotlight,
+            scopePath: nil,
+            matchContent: false,
+            rawSpotlightPredicate: nil,
+            rawSpotlightScopes: nil,
+            isRemoteBackend: false
+        )
+
+        let expectedTitles: [String] = [
+            SmartFolderPredicateSheetController.NameOperator.doesNotContain.localizedTitle,
+            SmartFolderPredicateSheetController.NameOperator.doesNotBeginWith.localizedTitle,
+            SmartFolderPredicateSheetController.NameOperator.doesNotEndWith.localizedTitle,
+            SmartFolderPredicateSheetController.NameOperator.isNotExact.localizedTitle,
+            SmartFolderPredicateSheetController.NameOperator.doesNotMatchRegex.localizedTitle,
+            SmartFolderPredicateSheetController.SizeOperator.notGreaterThan.localizedTitle,
+            SmartFolderPredicateSheetController.SizeOperator.notLessThan.localizedTitle,
+            SmartFolderPredicateSheetController.DateOperator.notWithinDays.localizedTitle,
+            SmartFolderPredicateSheetController.DateOperator.notAfter.localizedTitle,
+            SmartFolderPredicateSheetController.DateOperator.notBefore.localizedTitle,
+            SmartFolderPredicateSheetController.DateOperator.notBetween.localizedTitle,
+            SmartFolderPredicateSheetController.DateOperator.notWithinDays.localizedTitle,
+            SmartFolderPredicateSheetController.DateOperator.notAfter.localizedTitle,
+            SmartFolderPredicateSheetController.DateOperator.notBefore.localizedTitle,
+            SmartFolderPredicateSheetController.DateOperator.notBetween.localizedTitle,
+        ]
+        #expect(controller.rootGroupModel.nodes.count == expectedTitles.count)
+        for (idx, node) in controller.rootGroupModel.nodes.enumerated() {
+            #expect(controller.renderedOperatorTitleForTesting(rowID: node.id) == expectedTitles[idx])
+        }
+
+        let compiled = controller.rootGroupModel.toSearchRuleGroup()
+        #expect(compiled == .valid(expectedGroup))
+
+        controller.saveAction()
+        guard case .save(let draft) = controller.decision else {
+            Issue.record("Expected .save decision for valid negated rules")
+            return
+        }
+        #expect(draft.ruleGroup == expectedGroup)
+    }
+
+    @MainActor
+    @Test("SmartFolderPredicateSheetController preserves custom tag input when cleared and supports returning to catalog")
+    func smartFolderPredicateSheetCustomTagLifecycle() throws {
+        let firstCatalogTag = try #require(AppState.shared.tagCatalog.first?.name)
+        let controller = SmartFolderPredicateSheetController(
+            mode: .editSmartFolder,
+            name: "Tagged",
+            query: "ext:pdf",
+            ruleGroup: nil,
+            scope: .currentFolder,
+            scopePath: "/tmp",
+            matchContent: false,
+            rawSpotlightPredicate: nil,
+            rawSpotlightScopes: nil,
+            isRemoteBackend: false
+        )
+        let rootID = controller.rootGroupModel.id
+        let tagRowID = controller.addRule(toGroupID: rootID, row: .init(attribute: .tag))
+
+        // Starts in catalog popup mode with first catalog tag selected.
+        #expect(controller.isShowingCustomTagFieldForTesting(rowID: tagRowID) == false)
+
+        // Selecting "Custom…" activates isCustomTag = true and mounts the text field with validation error.
+        controller.selectCustomTagOptionForTesting(rowID: tagRowID)
+        #expect(controller.isShowingCustomTagFieldForTesting(rowID: tagRowID) == true)
+        #expect(controller.saveButtonForTesting.isEnabled == false)
+        #expect(
+            controller.renderedRowErrorTextForTesting(rowID: tagRowID)
+                == SmartFolderPredicateSheetController.RuleRowValidationError.emptyTag.localizedMessage
+        )
+
+        // Typing a custom tag validates the row; clearing it keeps custom field mounted instead of snapping back to catalog.first.
+        controller.simulatedTagFieldEditForTesting(rowID: tagRowID, text: "Sprint-Q4")
+        #expect(controller.saveButtonForTesting.isEnabled == true)
+        #expect(controller.renderedRowErrorTextForTesting(rowID: tagRowID) == nil)
+
+        controller.simulatedTagFieldEditForTesting(rowID: tagRowID, text: "")
+        // Trigger a full view-tree rebuild to confirm cleared custom tag does not snap back to catalog popup.
+        controller.setGroupOperator(.any, forGroupID: rootID)
+        #expect(controller.isShowingCustomTagFieldForTesting(rowID: tagRowID) == true)
+        #expect(controller.saveButtonForTesting.isEnabled == false)
+        #expect(
+            controller.renderedRowErrorTextForTesting(rowID: tagRowID)
+                == SmartFolderPredicateSheetController.RuleRowValidationError.emptyTag.localizedMessage
+        )
+
+        let clearedRow = controller.rootGroupModel.nodes.compactMap { node -> SmartFolderPredicateSheetController.RuleRowModel? in
+            if case .rule(let row) = node, row.id == tagRowID { return row }
+            return nil
+        }.first
+        #expect(clearedRow?.isCustomTag == true)
+        #expect(clearedRow?.tagValue == "")
+
+        // Clicking return-to-catalog restores catalog tag selection.
+        controller.triggerReturnToCatalogTagForTesting(rowID: tagRowID)
+        #expect(controller.isShowingCustomTagFieldForTesting(rowID: tagRowID) == false)
+        #expect(controller.saveButtonForTesting.isEnabled == true)
+        let restoredRow = controller.rootGroupModel.nodes.compactMap { node -> SmartFolderPredicateSheetController.RuleRowModel? in
+            if case .rule(let row) = node, row.id == tagRowID { return row }
+            return nil
+        }.first
+        #expect(restoredRow?.isCustomTag == false)
+        #expect(restoredRow?.tagValue == firstCatalogTag)
+    }
+
+    @MainActor
+    @Test("SmartFolderPredicateSheetController binds Return/Escape shortcuts and refreshes rule tree theme in place")
+    func smartFolderPredicateSheetShortcutsAndLiveThemeRefresh() throws {
+        let originalSettings = AppState.shared.settings
+        defer {
+            AppState.shared.replaceSettings(originalSettings)
+            SettingsStore.save(originalSettings)
+        }
+
+        AppState.shared.applyTheme(preset: .ivory, appearance: .light)
+        let controller = SmartFolderPredicateSheetController(
+            mode: .editSmartFolder,
+            name: "Themed Folder",
+            query: "ext:pdf",
+            ruleGroup: nil,
+            scope: .currentFolder,
+            scopePath: "/tmp",
+            matchContent: false,
+            rawSpotlightPredicate: nil,
+            rawSpotlightScopes: nil,
+            isRemoteBackend: false
+        )
+        let rootID = controller.rootGroupModel.id
+        let subgroupID = try #require(controller.addSubgroup(toGroupID: rootID, match: .any))
+
+        // Verify Return and Escape key equivalents.
+        #expect(controller.saveButtonForTesting.keyEquivalent == "\r")
+        #expect(controller.cancelButtonForTesting.keyEquivalent == "\u{1b}")
+
+        let rootCardBefore = try #require(controller.renderedGroupCardForTesting(groupID: rootID))
+        let subCardBefore = try #require(controller.renderedGroupCardForTesting(groupID: subgroupID))
+        let lightTheme = AppState.shared.resolvedTheme
+        #expect(rootCardBefore.backgroundColor == lightTheme.surfaceBackground)
+        #expect(subCardBefore.backgroundColor == lightTheme.surfaceRaised)
+
+        // Switch theme to dark and call applyTheme() — rule cards must update in place without rebuilding.
+        AppState.shared.applyTheme(preset: .nordic, appearance: .dark)
+        controller.applyTheme()
+
+        let darkTheme = AppState.shared.resolvedTheme
+        let expectedStroke = darkTheme.isIncreasedContrast ? DesignTokens.strokeRegular : DesignTokens.strokeHairline
+        let rootCardAfter = try #require(controller.renderedGroupCardForTesting(groupID: rootID))
+        let subCardAfter = try #require(controller.renderedGroupCardForTesting(groupID: subgroupID))
+
+        #expect(rootCardBefore === rootCardAfter)
+        #expect(subCardBefore === subCardAfter)
+        #expect(rootCardAfter.backgroundColor == darkTheme.surfaceBackground)
+        #expect(rootCardAfter.borderColor == darkTheme.hairline)
+        #expect(rootCardAfter.borderWidth == expectedStroke)
+        #expect(subCardAfter.backgroundColor == darkTheme.surfaceRaised)
+        #expect(subCardAfter.borderColor == darkTheme.hairline)
+        #expect(subCardAfter.borderWidth == expectedStroke)
+    }
 }
