@@ -390,4 +390,325 @@ struct PerFolderViewOptionsTests {
         _ = menuBuilder.perform(action, with: viewOptionsItem)
         #expect(triggeredShowViewOptions == true)
     }
+
+    // MARK: - View Options Accessibility, Focus Loop, and Text Scaling Regression Tests
+
+    @MainActor
+    private final class RecordedViewOptionsAnnouncement {
+        let message: String
+        let priority: NSAccessibilityPriorityLevel
+        let element: Any?
+
+        init(message: String, priority: NSAccessibilityPriorityLevel, element: Any?) {
+            self.message = message
+            self.priority = priority
+            self.element = element
+        }
+    }
+
+    @MainActor
+    private final class MockViewOptionsAnnouncementPoster: AccessibilityAnnouncementPosting {
+        var posted: [RecordedViewOptionsAnnouncement] = []
+
+        func postAnnouncement(
+            _ message: String,
+            priority: NSAccessibilityPriorityLevel,
+            element: Any?
+        ) {
+            posted.append(RecordedViewOptionsAnnouncement(message: message, priority: priority, element: element))
+        }
+    }
+
+    @MainActor
+    private final class ManualViewOptionsScheduler: AccessibilityAnnouncementScheduling {
+        private final class Entry: AccessibilityScheduledWork {
+            let action: @MainActor @Sendable () -> Void
+            var isCancelled = false
+
+            init(action: @escaping @MainActor @Sendable () -> Void) {
+                self.action = action
+            }
+
+            func cancel() {
+                isCancelled = true
+            }
+        }
+
+        private var entries: [Entry] = []
+
+        func schedule(
+            after delay: TimeInterval,
+            action: @escaping @MainActor @Sendable () -> Void
+        ) -> AccessibilityScheduledWork {
+            let entry = Entry(action: action)
+            entries.append(entry)
+            return entry
+        }
+
+        func flush() {
+            let pending = entries
+            entries.removeAll()
+            for entry in pending where !entry.isCancelled {
+                entry.action()
+            }
+        }
+    }
+
+    @MainActor
+    @Test("ViewOptionsPanel associates labels with all dropdowns and slider and exposes readable slider value descriptions")
+    func viewOptionsAccessibilityLabelsAndSliderValueDescriptions() throws {
+        _ = NSApplication.shared
+        let dir = try makeTempDir("a11y-labels")
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        let panelCtrl = ViewOptionsPanelController()
+        defer { panelCtrl.close(restoreFocus: false) }
+
+        #expect((panelCtrl.viewModePopUpForTesting.accessibilityTitleUIElement() as? NSObject) === panelCtrl.viewModeLabelForTesting)
+        #expect(panelCtrl.viewModePopUpForTesting.accessibilityLabel() == panelCtrl.viewModeLabelForTesting.stringValue)
+
+        #expect((panelCtrl.groupByPopUpForTesting.accessibilityTitleUIElement() as? NSObject) === panelCtrl.groupByLabelForTesting)
+        #expect(panelCtrl.groupByPopUpForTesting.accessibilityLabel() == panelCtrl.groupByLabelForTesting.stringValue)
+
+        #expect((panelCtrl.sortKeyPopUpForTesting.accessibilityTitleUIElement() as? NSObject) === panelCtrl.sortKeyLabelForTesting)
+        #expect(panelCtrl.sortKeyPopUpForTesting.accessibilityLabel() == panelCtrl.sortKeyLabelForTesting.stringValue)
+
+        #expect((panelCtrl.sortOrderPopUpForTesting.accessibilityTitleUIElement() as? NSObject) === panelCtrl.sortOrderLabelForTesting)
+        #expect(panelCtrl.sortOrderPopUpForTesting.accessibilityLabel() == panelCtrl.sortOrderLabelForTesting.stringValue)
+
+        let slider = panelCtrl.iconSizeSliderForTesting
+        #expect((slider.accessibilityTitleUIElement() as? NSObject) === panelCtrl.iconSizeLabelForTesting)
+        #expect(slider.accessibilityLabel() == panelCtrl.iconSizeLabelForTesting.stringValue)
+        #expect(slider.accessibilityValueDescription() == "52 pt")
+
+        var settings = UserSettings()
+        settings.rememberFolderSort = true
+        settings.updateFolderPreference(for: dir) { pref in
+            pref.iconScaleLevel = 3
+        }
+        let pane = PaneState(currentURL: dir, viewMode: .icons)
+        panelCtrl.sync(pane: pane, settings: settings)
+        #expect(slider.accessibilityValueDescription() == "106 pt")
+
+        // Changing slider value updates accessibilityValueDescription immediately
+        var reportedLevel: Int?
+        panelCtrl.onIconScaleLevelChanged = { reportedLevel = $0 }
+        slider.integerValue = 4
+        let action = try #require(slider.action)
+        _ = NSApp.sendAction(action, to: slider.target, from: slider)
+        #expect(reportedLevel == 4)
+        #expect(slider.accessibilityValueDescription() == "128 pt")
+
+        slider.integerValue = -2
+        _ = NSApp.sendAction(action, to: slider.target, from: slider)
+        #expect(reportedLevel == -2)
+        #expect(slider.accessibilityValueDescription() == "40 pt")
+    }
+
+    @MainActor
+    @Test("ViewOptionsPanel builds deterministic visual key-view loop with column checkboxes before footer buttons")
+    func viewOptionsKeyViewLoopVisualOrder() throws {
+        _ = NSApplication.shared
+        let prevFKA = GotooKeyboardNavigation.fullKeyboardAccessOverrideForTesting
+        GotooKeyboardNavigation.fullKeyboardAccessOverrideForTesting = true
+        defer { GotooKeyboardNavigation.fullKeyboardAccessOverrideForTesting = prevFKA }
+
+        let dir = try makeTempDir("a11y-tab-order")
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        var settings = UserSettings()
+        settings.rememberFolderSort = true
+        settings.updateFolderPreference(for: dir) { pref in
+            pref.sortKey = .date
+        }
+        let pane = PaneState(currentURL: dir, viewMode: .list)
+
+        let panelCtrl = ViewOptionsPanelController()
+        defer { panelCtrl.close(restoreFocus: false) }
+        panelCtrl.sync(pane: pane, settings: settings)
+
+        let panel = panelCtrl.panelForTesting
+        #expect(panel.autorecalculatesKeyViewLoop == false)
+        #expect(panel.initialFirstResponder === panelCtrl.alwaysOpenCheckBoxForTesting)
+
+        let focusable = GotooKeyViewLoop.focusableViews(in: panelCtrl.rootChromeViewForTesting)
+        let sliderIdx = try #require(focusable.firstIndex(where: { $0 === panelCtrl.iconSizeSliderForTesting }))
+        let calcSizesIdx = try #require(focusable.firstIndex(where: { $0 === panelCtrl.calculateAllSizesCheckBoxForTesting }))
+        let resetIdx = try #require(focusable.firstIndex(where: { $0 === panelCtrl.resetFolderButtonForTesting }))
+        let defaultsIdx = try #require(focusable.firstIndex(where: { $0 === panelCtrl.useAsDefaultsButtonForTesting }))
+
+        let columnBoxes = panelCtrl.orderedColumnCheckBoxesForTesting
+        #expect(columnBoxes.count == 10)
+        for colBox in columnBoxes {
+            let colIdx = try #require(focusable.firstIndex(where: { $0 === colBox }))
+            #expect(colIdx > sliderIdx)
+            #expect(colIdx < calcSizesIdx)
+        }
+        #expect(calcSizesIdx < resetIdx)
+        #expect(resetIdx < defaultsIdx)
+
+        // Verify nextKeyView chain closes cleanly into a loop
+        for idx in focusable.indices {
+            let expectedNext = focusable[(idx + 1) % focusable.count]
+            #expect(focusable[idx].nextKeyView === expectedNext)
+        }
+    }
+
+    @MainActor
+    @Test("ViewOptionsPanel restores host focus on windowWillClose and skips restore after passive close")
+    func viewOptionsWindowWillCloseFocusRestoration() throws {
+        _ = NSApplication.shared
+        let dir = try makeTempDir("a11y-focus-restore")
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        let hostWindow = NSWindow(
+            contentRect: NSRect(x: 100, y: 100, width: 480, height: 320),
+            styleMask: [.titled, .closable],
+            backing: .buffered,
+            defer: false
+        )
+        let hostTextField = NSTextField(frame: NSRect(x: 20, y: 20, width: 200, height: 24))
+        hostWindow.contentView?.addSubview(hostTextField)
+        hostWindow.orderFront(nil)
+        #expect(hostWindow.makeFirstResponder(hostTextField))
+        defer { hostWindow.close() }
+
+        let pane = PaneState(currentURL: dir, viewMode: .list)
+        let settings = UserSettings()
+        let panelCtrl = ViewOptionsPanelController()
+        defer { panelCtrl.close(restoreFocus: false) }
+
+        var visibilityEvents: [Bool] = []
+        panelCtrl.onVisibilityChanged = { visibilityEvents.append($0) }
+
+        panelCtrl.show(relativeTo: hostWindow, pane: pane, settings: settings)
+        let accessiblePanel = try #require(panelCtrl.panelForTesting as? AccessibleFloatingPanel)
+        #expect(accessiblePanel.savedHostWindowForTesting === hostWindow)
+
+        // Move host firstResponder elsewhere before simulating titlebar close
+        hostWindow.makeFirstResponder(nil)
+        panelCtrl.windowWillClose(Notification(name: NSWindow.willCloseNotification, object: accessiblePanel))
+        #expect(accessiblePanel.savedHostWindowForTesting == nil)
+        #expect(hostWindow.firstResponder === hostTextField || hostWindow.firstResponder === hostTextField.currentEditor())
+        #expect(visibilityEvents.last == false)
+
+        // Passive close(restoreFocus: false) clears saved host focus so windowWillClose does not restore
+        panelCtrl.show(relativeTo: hostWindow, pane: pane, settings: settings)
+        hostWindow.makeFirstResponder(nil)
+        panelCtrl.close(restoreFocus: false)
+        #expect(accessiblePanel.savedHostWindowForTesting == nil)
+        panelCtrl.windowWillClose(Notification(name: NSWindow.willCloseNotification, object: accessiblePanel))
+        #expect(hostWindow.firstResponder !== hostTextField)
+    }
+
+    @MainActor
+    @Test("ViewOptionsPanel enforces >= 24pt slider height, custom focus ring guard, resizability, and 200% text-scale layout")
+    func viewOptionsSliderTargetSizeAndTextScaleLayout() throws {
+        _ = NSApplication.shared
+        let prevScale = AppState.shared.settings.textScale
+        defer { AppState.shared.applyTextScale(prevScale) }
+
+        AppState.shared.applyTextScale(1.0)
+        let dir = try makeTempDir("a11y-scale")
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        let panelCtrl = ViewOptionsPanelController()
+        defer { panelCtrl.close(restoreFocus: false) }
+
+        let pane = PaneState(currentURL: dir, viewMode: .list)
+        panelCtrl.sync(pane: pane, settings: UserSettings())
+
+        let panel = panelCtrl.panelForTesting
+        let slider = panelCtrl.iconSizeSliderForTesting
+        #expect(panel.styleMask.contains(.resizable))
+        #expect(slider.frame.height >= DesignTokens.minPointerTarget)
+        #expect(slider.focusRingType == .none)
+        #expect(panelCtrl.sliderDrawsFocusRingForTesting == false)
+
+        let width100 = panel.frame.width
+        let height100 = panel.frame.height
+        let popupHeight100 = panelCtrl.viewModePopUpForTesting.frame.height
+        let sliderHeight100 = slider.frame.height
+
+        // Switch to 200% text scale and verify live scaling via GotooThemeRegistry / applyTextScale
+        AppState.shared.applyTextScale(2.0)
+        panelCtrl.applyTextScale()
+
+        #expect(panel.frame.width > width100)
+        #expect(panel.frame.height > height100)
+        #expect(panelCtrl.viewModePopUpForTesting.frame.height > popupHeight100)
+        #expect(slider.frame.height >= DesignTokens.minPointerTarget)
+        #expect(slider.frame.height > sliderHeight100)
+        #expect(panel.contentMinSize.width >= 312)
+        #expect(panel.contentMinSize.height >= 518)
+
+        // Verify panel stays within visibleFrame when a screen is available
+        if let visible = panel.screen?.visibleFrame ?? NSScreen.main?.visibleFrame {
+            #expect(panel.frame.width <= visible.width + 1)
+            #expect(panel.frame.height <= visible.height + 1)
+        }
+
+        // Verify controls remain horizontally contained and non-overlapping when not screen-clamped
+        let rootBounds = panelCtrl.rootChromeViewForTesting.bounds
+        #expect(panelCtrl.viewModePopUpForTesting.frame.maxX <= rootBounds.maxX)
+        #expect(panelCtrl.useAsDefaultsButtonForTesting.frame.maxX <= rootBounds.maxX)
+        #expect(panelCtrl.viewModePopUpForTesting.frame.maxY <= panelCtrl.alwaysOpenCheckBoxForTesting.frame.minY)
+        #expect(panelCtrl.resetFolderButtonForTesting.frame.maxX <= panelCtrl.useAsDefaultsButtonForTesting.frame.minX)
+    }
+
+    @MainActor
+    @Test("ViewOptionsPanel announces search read-only notice once when entering search mode while visible")
+    func viewOptionsSearchModeAnnouncementEmission() throws {
+        _ = NSApplication.shared
+        let dir = try makeTempDir("a11y-search-announce")
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        let poster = MockViewOptionsAnnouncementPoster()
+        let scheduler = ManualViewOptionsScheduler()
+        let service = AccessibilityAnnouncementService(
+            poster: poster,
+            scheduler: scheduler,
+            deduplicationWindow: 0
+        )
+
+        let panelCtrl = ViewOptionsPanelController()
+        panelCtrl.announcementService = service
+        defer { panelCtrl.close(restoreFocus: false) }
+
+        let settings = UserSettings()
+        let normalPane = PaneState(currentURL: dir, viewMode: .list)
+        var searchPane = PaneState(currentURL: dir, viewMode: .list)
+        searchPane.isSearching = true
+
+        // Syncing into search mode while panel is hidden must NOT announce
+        panelCtrl.sync(pane: normalPane, settings: settings)
+        panelCtrl.sync(pane: searchPane, settings: settings)
+        scheduler.flush()
+        #expect(poster.posted.isEmpty)
+
+        // Show panel in normal mode, then transition into search mode -> announces at .medium priority
+        panelCtrl.show(relativeTo: nil, pane: normalPane, settings: settings)
+        scheduler.flush()
+        #expect(panelCtrl.isVisible == true)
+        #expect(poster.posted.isEmpty)
+
+        panelCtrl.sync(pane: searchPane, settings: settings)
+        scheduler.flush()
+        #expect(poster.posted.count == 1)
+        #expect(poster.posted.first?.message == panelCtrl.searchNoticeLabelForTesting.stringValue)
+        #expect(poster.posted.first?.priority == .medium)
+
+        // Repeated sync while already in search mode must NOT post duplicates
+        panelCtrl.sync(pane: searchPane, settings: settings)
+        scheduler.flush()
+        #expect(poster.posted.count == 1)
+
+        // Leaving search mode and re-entering while visible announces again
+        panelCtrl.sync(pane: normalPane, settings: settings)
+        scheduler.flush()
+        #expect(poster.posted.count == 1)
+        panelCtrl.sync(pane: searchPane, settings: settings)
+        scheduler.flush()
+        #expect(poster.posted.count == 2)
+    }
 }
