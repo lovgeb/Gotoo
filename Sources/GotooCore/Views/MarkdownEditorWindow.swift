@@ -49,6 +49,7 @@ public final class MarkdownEditorWindowController:
 
     public let fileURL: URL
     public var onDidSave: ((URL) -> Void)?
+    public var announcementService: AccessibilityAnnouncementService
 
     public private(set) var viewMode: ViewMode = .split
     public private(set) var isOutlineVisible: Bool = true
@@ -142,9 +143,22 @@ public final class MarkdownEditorWindowController:
         tooltip: GotooL10n.text("markdown.error.tooltip.retry", defaultValue: "Retry loading file from disk")
     )
 
+    private var headerBarHeightConstraint: NSLayoutConstraint?
+    private var outlineToggleBtnHeightConstraint: NSLayoutConstraint?
+    private var modeSegmentedHeightConstraint: NSLayoutConstraint?
+    private var saveBtnHeightConstraint: NSLayoutConstraint?
+    private var outlineHeaderHeightConstraint: NSLayoutConstraint?
+    private var loadErrorRetryBtnHeightConstraint: NSLayoutConstraint?
+
     public var currentEditorText: String { editorTextView.string }
     public var currentPreviewAttributedString: NSAttributedString { previewTextView.attributedString() }
+    internal var modeSegmentedForTesting: GotooSegmentedPill { modeSegmented }
+    internal var outlineTableViewForTesting: NSTableView { outlineTableView }
+    internal var editorTextViewForTesting: NSTextView { editorTextView }
     internal var previewTextViewForTesting: NSTextView { previewTextView }
+    internal var outlineHeaderLabelForTesting: NSTextField { outlineHeaderLabel }
+    internal var headerBarForTesting: NSView { headerBar }
+    internal var outlineHeaderHeightConstraintForTesting: NSLayoutConstraint? { outlineHeaderHeightConstraint }
     internal var previewLinkDelegateForTesting: MarkdownPreviewLinkDelegate { previewLinkDelegate }
     public var isEditorPaneVisible: Bool { !editorScroll.isHidden }
     public var isPreviewPaneVisible: Bool { !previewScroll.isHidden }
@@ -155,9 +169,14 @@ public final class MarkdownEditorWindowController:
     public var isModeSegmentedEnabledForTesting: Bool { modeSegmented.isEnabled }
     public var isSaveButtonEnabledForTesting: Bool { saveBtn.isEnabled }
 
-    public init(fileURL: URL, initialMode: ViewMode = .split) {
+    public init(
+        fileURL: URL,
+        initialMode: ViewMode = .split,
+        announcementService: AccessibilityAnnouncementService = .shared
+    ) {
         self.fileURL = fileURL.standardizedFileURL
         self.viewMode = initialMode
+        self.announcementService = announcementService
 
         let window = MarkdownEditorWindow(
             contentRect: NSRect(x: 0, y: 0, width: 1020, height: 680),
@@ -314,6 +333,9 @@ public final class MarkdownEditorWindowController:
             self.setViewMode(mode)
         }
         modeSegmented.translatesAutoresizingMaskIntoConstraints = false
+        modeSegmented.setAccessibilityLabel(
+            GotooL10n.text("markdown.editor.a11y.viewMode", defaultValue: "View Mode")
+        )
 
         saveBtn.horizontalPadding = 10
         saveBtn.verticalPadding = 4
@@ -342,12 +364,20 @@ public final class MarkdownEditorWindowController:
         headingCol.resizingMask = .autoresizingMask
         outlineTableView.addTableColumn(headingCol)
         outlineTableView.headerView = nil
-        outlineTableView.rowHeight = 26
+        outlineTableView.rowHeight = DesignTokens.scaledRowHeight(26)
         outlineTableView.intercellSpacing = NSSize(width: 0, height: 2)
         outlineTableView.backgroundColor = .clear
         outlineTableView.selectionHighlightStyle = .regular
         outlineTableView.dataSource = self
         outlineTableView.delegate = self
+        GotooAccessibilityHelpers.labelTable(
+            outlineTableView,
+            label: GotooL10n.text("markdown.editor.a11y.outline", defaultValue: "Document Outline"),
+            help: GotooL10n.text(
+                "markdown.editor.a11y.outlineHelp",
+                defaultValue: "Select a heading to jump to its section"
+            )
+        )
 
         outlineScroll.documentView = outlineTableView
         outlineScroll.hasVerticalScroller = true
@@ -376,6 +406,9 @@ public final class MarkdownEditorWindowController:
         editorTextView.textContainer?.widthTracksTextView = true
         editorTextView.textContainer?.containerSize = NSSize(width: 400, height: CGFloat.greatestFiniteMagnitude)
         editorTextView.delegate = self
+        editorTextView.setAccessibilityLabel(
+            GotooL10n.text("markdown.editor.a11y.editor", defaultValue: "Markdown Source Editor")
+        )
 
         editorScroll.documentView = editorTextView
         editorScroll.hasVerticalScroller = true
@@ -394,6 +427,9 @@ public final class MarkdownEditorWindowController:
         previewTextView.textContainer?.widthTracksTextView = true
         previewTextView.textContainer?.containerSize = NSSize(width: 400, height: CGFloat.greatestFiniteMagnitude)
         previewTextView.delegate = previewLinkDelegate
+        previewTextView.setAccessibilityLabel(
+            GotooL10n.text("markdown.editor.a11y.preview", defaultValue: "Markdown Preview")
+        )
 
         previewScroll.documentView = previewTextView
         previewScroll.hasVerticalScroller = true
@@ -464,6 +500,19 @@ public final class MarkdownEditorWindowController:
         outerSplitView.addArrangedSubview(outlineContainer)
         outerSplitView.addArrangedSubview(workspaceContainer)
 
+        let headerBarHeight = headerBar.heightAnchor.constraint(equalToConstant: DesignTokens.scaledDimension(44))
+        headerBarHeightConstraint = headerBarHeight
+        let outlineToggleBtnHeight = outlineToggleBtn.heightAnchor.constraint(equalToConstant: DesignTokens.scaledDimension(26))
+        outlineToggleBtnHeightConstraint = outlineToggleBtnHeight
+        let modeSegmentedHeight = modeSegmented.heightAnchor.constraint(equalToConstant: DesignTokens.scaledDimension(28))
+        modeSegmentedHeightConstraint = modeSegmentedHeight
+        let saveBtnHeight = saveBtn.heightAnchor.constraint(equalToConstant: DesignTokens.scaledDimension(26))
+        saveBtnHeightConstraint = saveBtnHeight
+        let outlineHeaderHeight = outlineHeaderLabel.heightAnchor.constraint(equalToConstant: DesignTokens.scaledDimension(18))
+        outlineHeaderHeightConstraint = outlineHeaderHeight
+        let loadErrorRetryBtnHeight = loadErrorRetryBtn.heightAnchor.constraint(equalToConstant: DesignTokens.scaledDimension(28))
+        loadErrorRetryBtnHeightConstraint = loadErrorRetryBtnHeight
+
         NSLayoutConstraint.activate([
             mainCard.topAnchor.constraint(equalTo: contentView.topAnchor, constant: 10),
             mainCard.leadingAnchor.constraint(equalTo: contentView.leadingAnchor, constant: 10),
@@ -473,11 +522,11 @@ public final class MarkdownEditorWindowController:
             headerBar.topAnchor.constraint(equalTo: card.topAnchor),
             headerBar.leadingAnchor.constraint(equalTo: card.leadingAnchor),
             headerBar.trailingAnchor.constraint(equalTo: card.trailingAnchor),
-            headerBar.heightAnchor.constraint(equalToConstant: 44),
+            headerBarHeight,
 
             outlineToggleBtn.leadingAnchor.constraint(equalTo: headerBar.leadingAnchor, constant: 12),
             outlineToggleBtn.centerYAnchor.constraint(equalTo: headerBar.centerYAnchor),
-            outlineToggleBtn.heightAnchor.constraint(equalToConstant: 26),
+            outlineToggleBtnHeight,
 
             titleLabel.leadingAnchor.constraint(equalTo: outlineToggleBtn.trailingAnchor, constant: 10),
             titleLabel.centerYAnchor.constraint(equalTo: headerBar.centerYAnchor),
@@ -489,11 +538,11 @@ public final class MarkdownEditorWindowController:
 
             modeSegmented.centerXAnchor.constraint(equalTo: headerBar.centerXAnchor),
             modeSegmented.centerYAnchor.constraint(equalTo: headerBar.centerYAnchor),
-            modeSegmented.heightAnchor.constraint(equalToConstant: 28),
+            modeSegmentedHeight,
 
             saveBtn.trailingAnchor.constraint(equalTo: headerBar.trailingAnchor, constant: -12),
             saveBtn.centerYAnchor.constraint(equalTo: headerBar.centerYAnchor),
-            saveBtn.heightAnchor.constraint(equalToConstant: 26),
+            saveBtnHeight,
 
             headerDivider.topAnchor.constraint(equalTo: headerBar.bottomAnchor),
             headerDivider.leadingAnchor.constraint(equalTo: card.leadingAnchor),
@@ -508,7 +557,7 @@ public final class MarkdownEditorWindowController:
             outlineHeaderLabel.topAnchor.constraint(equalTo: outlineContainer.topAnchor, constant: 10),
             outlineHeaderLabel.leadingAnchor.constraint(equalTo: outlineContainer.leadingAnchor, constant: 12),
             outlineHeaderLabel.trailingAnchor.constraint(equalTo: outlineContainer.trailingAnchor, constant: -12),
-            outlineHeaderLabel.heightAnchor.constraint(equalToConstant: 18),
+            outlineHeaderHeight,
 
             outlineScroll.topAnchor.constraint(equalTo: outlineHeaderLabel.bottomAnchor, constant: 6),
             outlineScroll.leadingAnchor.constraint(equalTo: outlineContainer.leadingAnchor),
@@ -539,7 +588,7 @@ public final class MarkdownEditorWindowController:
             loadErrorIconView.widthAnchor.constraint(equalToConstant: 32),
             loadErrorIconView.heightAnchor.constraint(equalToConstant: 32),
 
-            loadErrorRetryBtn.heightAnchor.constraint(equalToConstant: 28),
+            loadErrorRetryBtnHeight,
 
             loadErrorStack.topAnchor.constraint(equalTo: loadErrorCard.topAnchor, constant: 20),
             loadErrorStack.leadingAnchor.constraint(equalTo: loadErrorCard.leadingAnchor, constant: 20),
@@ -593,7 +642,7 @@ public final class MarkdownEditorWindowController:
             }
             applyViewMode(animated: false)
 
-            updateHeaderState()
+            updateHeaderState(announceStatus: loaded.isReadOnly || loaded.isTruncatedLargeFile)
             applyTheme()
             if hadLoadError {
                 rebuildKeyViewLoop()
@@ -623,7 +672,7 @@ public final class MarkdownEditorWindowController:
             editorSplitView.isHidden = true
             loadErrorContainer.isHidden = false
 
-            updateHeaderState()
+            updateHeaderState(announceStatus: true)
             applyLoadErrorTheme()
             if !hadLoadError {
                 rebuildKeyViewLoop()
@@ -645,7 +694,13 @@ public final class MarkdownEditorWindowController:
         }
         guard !isReadOnly else {
             let message = MarkdownDocumentError.readOnlyDocument.localizedDescription
-            statusLabel.stringValue = message
+            statusLabel.setAccessibleStatus(
+                message,
+                priority: .high,
+                channel: .markdownEditor,
+                service: announcementService,
+                element: window ?? statusLabel
+            )
             statusLabel.toolTip = message
             return false
         }
@@ -673,7 +728,7 @@ public final class MarkdownEditorWindowController:
         } catch {
             let message = error.localizedDescription
             lastSaveErrorMessage = message
-            updateHeaderState()
+            updateHeaderState(announceStatus: true)
             await presentSaveErrorAlert(message: message)
             return false
         }
@@ -685,7 +740,13 @@ public final class MarkdownEditorWindowController:
         }
         guard !isReadOnly else {
             let message = MarkdownDocumentError.readOnlyDocument.localizedDescription
-            statusLabel.stringValue = message
+            statusLabel.setAccessibleStatus(
+                message,
+                priority: .high,
+                channel: .markdownEditor,
+                service: announcementService,
+                element: window ?? statusLabel
+            )
             statusLabel.toolTip = message
             return false
         }
@@ -722,7 +783,7 @@ public final class MarkdownEditorWindowController:
         } catch {
             let message = error.localizedDescription
             lastSaveErrorMessage = message
-            updateHeaderState()
+            updateHeaderState(announceStatus: true)
             if let handler = saveErrorHandlerForTesting {
                 handler(message)
             } else {
@@ -741,7 +802,13 @@ public final class MarkdownEditorWindowController:
         isDirty = false
         window?.isDocumentEdited = false
         let savedTextLabel = GotooL10n.text("markdown.editor.status.saved", defaultValue: "Saved")
-        statusLabel.stringValue = savedTextLabel
+        statusLabel.setAccessibleStatus(
+            savedTextLabel,
+            priority: .medium,
+            channel: .markdownEditor,
+            service: announcementService,
+            element: window ?? statusLabel
+        )
         statusLabel.toolTip = savedTextLabel
         updateHeaderState()
         onDidSave?(fileURL)
@@ -767,6 +834,17 @@ public final class MarkdownEditorWindowController:
         outlineToggleBtn.isToggledOn = visible
         outlineContainer.isHidden = !visible
         outerSplitView.adjustSubviews()
+        rebuildKeyViewLoop()
+        let announcement =
+            visible
+            ? GotooL10n.text("markdown.editor.a11y.outlineShown", defaultValue: "Outline shown")
+            : GotooL10n.text("markdown.editor.a11y.outlineHidden", defaultValue: "Outline hidden")
+        announcementService.announce(
+            announcement,
+            priority: .medium,
+            channel: .markdownEditor,
+            element: window ?? outlineToggleBtn
+        )
     }
 
     public func toggleOutlineSidebar() {
@@ -869,7 +947,7 @@ public final class MarkdownEditorWindowController:
         }
     }
 
-    private func updateHeaderState() {
+    private func updateHeaderState(announceStatus: Bool = false) {
         let theme = AppState.shared.resolvedTheme
         let name = fileURL.lastPathComponent
         let hasLoadError = (loadErrorMessage != nil)
@@ -881,18 +959,46 @@ public final class MarkdownEditorWindowController:
         saveBtn.indicatorDotTone = .warning
 
         if let loadErrorMessage {
-            statusLabel.stringValue = loadErrorMessage
+            statusLabel.setAccessibleStatus(
+                loadErrorMessage,
+                priority: .high,
+                channel: .markdownEditor,
+                service: announcementService,
+                element: window ?? statusLabel,
+                announce: announceStatus
+            )
             statusLabel.toolTip = loadErrorMessage
         } else if let lastSaveErrorMessage {
-            statusLabel.stringValue = lastSaveErrorMessage
+            statusLabel.setAccessibleStatus(
+                lastSaveErrorMessage,
+                priority: .high,
+                channel: .markdownEditor,
+                service: announcementService,
+                element: window ?? statusLabel,
+                announce: announceStatus
+            )
             statusLabel.toolTip = lastSaveErrorMessage
         } else if isTruncatedLargeFile {
             let text = GotooL10n.text("markdown.editor.badge.readOnlyLarge", defaultValue: "Read-only (> 5 MB)")
-            statusLabel.stringValue = text
+            statusLabel.setAccessibleStatus(
+                text,
+                priority: .medium,
+                channel: .markdownEditor,
+                service: announcementService,
+                element: window ?? statusLabel,
+                announce: announceStatus
+            )
             statusLabel.toolTip = text
         } else if isReadOnly {
             let text = GotooL10n.text("markdown.editor.badge.readOnly", defaultValue: "Read-only")
-            statusLabel.stringValue = text
+            statusLabel.setAccessibleStatus(
+                text,
+                priority: .medium,
+                channel: .markdownEditor,
+                service: announcementService,
+                element: window ?? statusLabel,
+                announce: announceStatus
+            )
             statusLabel.toolTip = text
         } else if isDirty {
             let text = GotooL10n.text("markdown.editor.status.unsaved", defaultValue: "Unsaved changes")
@@ -1046,9 +1152,7 @@ public final class MarkdownEditorWindowController:
         outlineToggleBtn.applyTheme()
         saveBtn.applyTheme()
         modeSegmented.needsDisplay = true
-        if loadErrorMessage == nil {
-            renderPreviewNow()
-        }
+        applyTextScale()
     }
 
     private func applyLoadErrorTheme() {
@@ -1066,12 +1170,28 @@ public final class MarkdownEditorWindowController:
         titleLabel.font = DesignTokens.fontTitle(13.5)
         statusLabel.font = DesignTokens.fontMicro(10.5)
         outlineHeaderLabel.font = DesignTokens.fontSection(11.0)
+        outlineEmptyLabel.font = DesignTokens.fontSmall(11.5)
         editorTextView.font = DesignTokens.fontMonospace(12.5)
         loadErrorTitleLabel.font = DesignTokens.fontTitle(13.5)
         loadErrorDetailLabel.font = DesignTokens.fontSmall(12.0)
+
+        headerBarHeightConstraint?.constant = DesignTokens.scaledDimension(44)
+        outlineToggleBtnHeightConstraint?.constant = DesignTokens.scaledDimension(26)
+        modeSegmentedHeightConstraint?.constant = DesignTokens.scaledDimension(28)
+        saveBtnHeightConstraint?.constant = DesignTokens.scaledDimension(26)
+        outlineHeaderHeightConstraint?.constant = DesignTokens.scaledDimension(18)
+        loadErrorRetryBtnHeightConstraint?.constant = DesignTokens.scaledDimension(28)
+
+        outlineTableView.rowHeight = DesignTokens.scaledRowHeight(26)
+        if outlineTableView.numberOfRows > 0 {
+            outlineTableView.noteHeightOfRows(withIndexesChanged: IndexSet(integersIn: 0..<outlineTableView.numberOfRows))
+        }
+
         modeSegmented.applyTextScale()
         if loadErrorMessage == nil {
             renderPreviewNow()
+        } else {
+            outlineTableView.reloadData()
         }
     }
 

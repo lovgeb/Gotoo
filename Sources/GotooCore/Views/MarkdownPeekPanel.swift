@@ -24,10 +24,12 @@ private final class MarkdownPeekPanel: NSPanel {
 public final class MarkdownPeekPanelController:
     GotooAccessibleWindowController,
     NSWindowDelegate,
-    GotooThemeable
+    GotooThemeable,
+    TextScaleResponsive
 {
     public let fileURL: URL
     public var onOpenInEditor: ((URL) -> Void)?
+    public var announcementService: AccessibilityAnnouncementService
 
     public private(set) var isShowingSource: Bool = false
     public private(set) var isTruncatedLargeFile: Bool = false
@@ -81,15 +83,28 @@ public final class MarkdownPeekPanelController:
         tooltip: GotooL10n.text("markdown.error.tooltip.retry", defaultValue: "Retry loading file from disk")
     )
 
+    private var headerBarHeightConstraint: NSLayoutConstraint?
+    private var openEditorBtnHeightConstraint: NSLayoutConstraint?
+    private var sourceToggleBtnHeightConstraint: NSLayoutConstraint?
+    private var loadErrorRetryBtnHeightConstraint: NSLayoutConstraint?
+
     public var displayedStringForTesting: String { textView.string }
     public var isLoadErrorViewVisible: Bool { !loadErrorContainer.isHidden }
     public var isOpenEditorEnabledForTesting: Bool { openEditorBtn.isEnabled }
     public var isSourceToggleEnabledForTesting: Bool { sourceToggleBtn.isEnabled }
+    internal var sourceToggleBtnForTesting: GotooPillButton { sourceToggleBtn }
+    internal var titleLabelForTesting: NSTextField { titleLabel }
+    internal var headerBarHeightConstraintForTesting: NSLayoutConstraint? { headerBarHeightConstraint }
+    internal var sourceToggleBtnHeightConstraintForTesting: NSLayoutConstraint? { sourceToggleBtnHeightConstraint }
     internal var textViewForTesting: NSTextView { textView }
     internal var previewLinkDelegateForTesting: MarkdownPreviewLinkDelegate { previewLinkDelegate }
 
-    public init(fileURL: URL) {
+    public init(
+        fileURL: URL,
+        announcementService: AccessibilityAnnouncementService = .shared
+    ) {
         self.fileURL = fileURL.standardizedFileURL
+        self.announcementService = announcementService
 
         let panel = MarkdownPeekPanel(
             contentRect: NSRect(x: 0, y: 0, width: 720, height: 560),
@@ -138,6 +153,9 @@ public final class MarkdownPeekPanelController:
         sourceToggleBtn.target = self
         sourceToggleBtn.action = #selector(actToggleSource)
         sourceToggleBtn.translatesAutoresizingMaskIntoConstraints = false
+        sourceToggleBtn.setAccessibilityLabel(
+            GotooL10n.text("markdown.peek.tooltip.toggleSource", defaultValue: "Toggle Markdown Source")
+        )
 
         openEditorBtn.horizontalPadding = 9
         openEditorBtn.verticalPadding = 3
@@ -160,6 +178,7 @@ public final class MarkdownPeekPanelController:
         textView.textContainer?.widthTracksTextView = true
         textView.textContainer?.containerSize = NSSize(width: 660, height: CGFloat.greatestFiniteMagnitude)
         textView.delegate = previewLinkDelegate
+        updateTextViewAccessibilityLabel()
 
         scrollView.documentView = textView
         scrollView.hasVerticalScroller = true
@@ -220,6 +239,15 @@ public final class MarkdownPeekPanelController:
         card.addSubview(scrollView)
         card.addSubview(loadErrorContainer)
 
+        let headerBarHeight = headerBar.heightAnchor.constraint(equalToConstant: DesignTokens.scaledDimension(40))
+        headerBarHeightConstraint = headerBarHeight
+        let openEditorBtnHeight = openEditorBtn.heightAnchor.constraint(equalToConstant: DesignTokens.scaledDimension(24))
+        openEditorBtnHeightConstraint = openEditorBtnHeight
+        let sourceToggleBtnHeight = sourceToggleBtn.heightAnchor.constraint(equalToConstant: DesignTokens.scaledDimension(24))
+        sourceToggleBtnHeightConstraint = sourceToggleBtnHeight
+        let loadErrorRetryBtnHeight = loadErrorRetryBtn.heightAnchor.constraint(equalToConstant: DesignTokens.scaledDimension(26))
+        loadErrorRetryBtnHeightConstraint = loadErrorRetryBtnHeight
+
         NSLayoutConstraint.activate([
             mainCard.topAnchor.constraint(equalTo: contentView.topAnchor, constant: 8),
             mainCard.leadingAnchor.constraint(equalTo: contentView.leadingAnchor, constant: 8),
@@ -229,7 +257,7 @@ public final class MarkdownPeekPanelController:
             headerBar.topAnchor.constraint(equalTo: card.topAnchor),
             headerBar.leadingAnchor.constraint(equalTo: card.leadingAnchor),
             headerBar.trailingAnchor.constraint(equalTo: card.trailingAnchor),
-            headerBar.heightAnchor.constraint(equalToConstant: 40),
+            headerBarHeight,
 
             titleLabel.leadingAnchor.constraint(equalTo: headerBar.leadingAnchor, constant: 12),
             titleLabel.centerYAnchor.constraint(equalTo: headerBar.centerYAnchor),
@@ -237,11 +265,11 @@ public final class MarkdownPeekPanelController:
 
             openEditorBtn.trailingAnchor.constraint(equalTo: headerBar.trailingAnchor, constant: -12),
             openEditorBtn.centerYAnchor.constraint(equalTo: headerBar.centerYAnchor),
-            openEditorBtn.heightAnchor.constraint(equalToConstant: 24),
+            openEditorBtnHeight,
 
             sourceToggleBtn.trailingAnchor.constraint(equalTo: openEditorBtn.leadingAnchor, constant: -6),
             sourceToggleBtn.centerYAnchor.constraint(equalTo: headerBar.centerYAnchor),
-            sourceToggleBtn.heightAnchor.constraint(equalToConstant: 24),
+            sourceToggleBtnHeight,
 
             headerDivider.topAnchor.constraint(equalTo: headerBar.bottomAnchor),
             headerDivider.leadingAnchor.constraint(equalTo: card.leadingAnchor),
@@ -267,7 +295,7 @@ public final class MarkdownPeekPanelController:
             loadErrorIconView.widthAnchor.constraint(equalToConstant: 28),
             loadErrorIconView.heightAnchor.constraint(equalToConstant: 28),
 
-            loadErrorRetryBtn.heightAnchor.constraint(equalToConstant: 26),
+            loadErrorRetryBtnHeight,
 
             loadErrorStack.topAnchor.constraint(equalTo: loadErrorCard.topAnchor, constant: 18),
             loadErrorStack.leadingAnchor.constraint(equalTo: loadErrorCard.leadingAnchor, constant: 18),
@@ -320,6 +348,12 @@ public final class MarkdownPeekPanelController:
             sourceToggleBtn.isEnabled = false
             sourceToggleBtn.isToggledOn = false
             applyLoadErrorTheme()
+            announcementService.announce(
+                message,
+                priority: .high,
+                channel: .markdownPeek,
+                element: window ?? loadErrorDetailLabel
+            )
             if !hadLoadError {
                 rebuildKeyViewLoop()
             }
@@ -333,9 +367,31 @@ public final class MarkdownPeekPanelController:
 
     public func setShowingSource(_ showSource: Bool) {
         guard loadErrorMessage == nil else { return }
+        let didChange = (isShowingSource != showSource)
         isShowingSource = showSource
         sourceToggleBtn.isToggledOn = showSource
+        updateTextViewAccessibilityLabel()
         renderContent()
+        if didChange {
+            let announcement =
+                showSource
+                ? GotooL10n.text("markdown.peek.a11y.showingSource", defaultValue: "Showing Markdown source")
+                : GotooL10n.text("markdown.peek.a11y.showingPreview", defaultValue: "Showing Markdown preview")
+            announcementService.announce(
+                announcement,
+                priority: .medium,
+                channel: .markdownPeek,
+                element: window ?? sourceToggleBtn
+            )
+        }
+    }
+
+    private func updateTextViewAccessibilityLabel() {
+        let label =
+            isShowingSource
+            ? GotooL10n.text("markdown.peek.a11y.sourceView", defaultValue: "Markdown Source")
+            : GotooL10n.text("markdown.peek.a11y.previewView", defaultValue: "Markdown Preview")
+        textView.setAccessibilityLabel(label)
     }
 
     @objc
@@ -393,6 +449,17 @@ public final class MarkdownPeekPanelController:
         sourceToggleBtn.applyTheme()
         openEditorBtn.applyTheme()
         applyLoadErrorTheme()
+        applyTextScale()
+    }
+
+    public func applyTextScale() {
+        titleLabel.font = DesignTokens.fontTitle(13.0)
+        loadErrorTitleLabel.font = DesignTokens.fontTitle(13.0)
+        loadErrorDetailLabel.font = DesignTokens.fontSmall(11.5)
+        headerBarHeightConstraint?.constant = DesignTokens.scaledDimension(40)
+        openEditorBtnHeightConstraint?.constant = DesignTokens.scaledDimension(24)
+        sourceToggleBtnHeightConstraint?.constant = DesignTokens.scaledDimension(24)
+        loadErrorRetryBtnHeightConstraint?.constant = DesignTokens.scaledDimension(26)
         if loadErrorMessage == nil {
             renderContent()
         }

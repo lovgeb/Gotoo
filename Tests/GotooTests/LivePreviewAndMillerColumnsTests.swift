@@ -326,4 +326,390 @@ struct LivePreviewAndMillerColumnsTests {
             #expect(activeBrowser.columnsView.disableLiveQuickLookView == true)
         }
     }
+
+    @MainActor
+    private final class MockAnnouncementPoster: AccessibilityAnnouncementPosting {
+        var messages: [String] = []
+        var priorities: [NSAccessibilityPriorityLevel] = []
+
+        func postAnnouncement(
+            _ message: String,
+            priority: NSAccessibilityPriorityLevel,
+            element: Any?
+        ) {
+            messages.append(message)
+            priorities.append(priority)
+        }
+    }
+
+    @MainActor
+    private final class VirtualClock {
+        var now: Date = Date(timeIntervalSince1970: 1_700_000_000)
+    }
+
+    @MainActor
+    private final class ManualTestScheduler: AccessibilityAnnouncementScheduling {
+        private final class Entry: AccessibilityScheduledWork {
+            let id = UUID()
+            let fireAt: Date
+            let action: @MainActor @Sendable () -> Void
+            var isCancelled = false
+
+            init(fireAt: Date, action: @escaping @MainActor @Sendable () -> Void) {
+                self.fireAt = fireAt
+                self.action = action
+            }
+
+            func cancel() {
+                isCancelled = true
+            }
+        }
+
+        private let clock: VirtualClock
+        private var entries: [Entry] = []
+
+        init(clock: VirtualClock) {
+            self.clock = clock
+        }
+
+        func schedule(
+            after delay: TimeInterval,
+            action: @escaping @MainActor @Sendable () -> Void
+        ) -> AccessibilityScheduledWork {
+            let entry = Entry(fireAt: clock.now.addingTimeInterval(max(0, delay)), action: action)
+            entries.append(entry)
+            return entry
+        }
+
+        func advance(by seconds: TimeInterval) {
+            let target = clock.now.addingTimeInterval(max(0, seconds))
+            while true {
+                let due =
+                    entries
+                    .filter { !$0.isCancelled && $0.fireAt <= target }
+                    .sorted { $0.fireAt < $1.fireAt }
+                guard let next = due.first else { break }
+                entries.removeAll { $0.id == next.id }
+                clock.now = next.fireAt
+                next.action()
+            }
+            clock.now = target
+            entries.removeAll { $0.isCancelled }
+        }
+    }
+
+    @MainActor
+    private func makeAnnouncementHarness() -> (
+        service: AccessibilityAnnouncementService,
+        poster: MockAnnouncementPoster,
+        scheduler: ManualTestScheduler
+    ) {
+        let poster = MockAnnouncementPoster()
+        let clock = VirtualClock()
+        let scheduler = ManualTestScheduler(clock: clock)
+        let service = AccessibilityAnnouncementService(
+            poster: poster,
+            scheduler: scheduler,
+            nowProvider: { clock.now },
+            isLowPriorityEnabled: { true }
+        )
+        return (service, poster, scheduler)
+    }
+
+    @MainActor
+    private func makeMouseEvent(
+        type: NSEvent.EventType,
+        locationInWindow: NSPoint,
+        clickCount: Int = 1,
+        modifiers: NSEvent.ModifierFlags = []
+    ) -> NSEvent? {
+        NSEvent.mouseEvent(
+            with: type,
+            location: locationInWindow,
+            modifierFlags: modifiers,
+            timestamp: 0,
+            windowNumber: 0,
+            context: nil,
+            eventNumber: 0,
+            clickCount: clickCount,
+            pressure: type == .leftMouseUp ? 0 : 1
+        )
+    }
+
+    @MainActor
+    @Test("MillerColumnResizeHandleView supports keyboard arrows, Shift/Option steps, Return/Space auto-fit, and key-view loop rebuilds")
+    func millerColumnResizeHandleKeyboardAndKeyViewLoop() async throws {
+        _ = NSApplication.shared
+        let dir = try makeTempDir(prefix: "gotoo-miller-a11y-kbd")
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        let sub = dir.appendingPathComponent("Subfolder", isDirectory: true)
+        try FileManager.default.createDirectory(at: sub, withIntermediateDirectories: true)
+        try Data("x".utf8).write(to: sub.appendingPathComponent("item.txt"))
+
+        let colView = FileColumnsView(frame: NSRect(x: 0, y: 0, width: 800, height: 360))
+        colView.disableLiveQuickLookView = true
+        colView.currentDirectory = dir
+        let harness = makeAnnouncementHarness()
+        colView.announcementService = harness.service
+
+        var keyViewLoopRebuildCount = 0
+        colView.onKeyViewLoopNeedsRebuild = {
+            keyViewLoopRebuildCount += 1
+        }
+
+        colView.setEntries(FileService.loadEntries(at: dir), sortKey: .name, ascending: true, groupBy: .none, folderPlacement: .top)
+        colView.layoutSubtreeIfNeeded()
+        #expect(keyViewLoopRebuildCount >= 1)
+
+        let handle0 = try #require(colView.columnResizeHandleForTesting(at: 0))
+        #expect(handle0.acceptsFirstResponder == true)
+        let focusables0 = GotooKeyViewLoop.focusableViews(in: colView)
+        let hasHandle0 = focusables0.contains(where: { $0 === handle0 })
+        #expect(hasHandle0 == true)
+
+        let initialWidth = try #require(colView.columnWidths.first)
+
+        // Right arrow (+24pt)
+        let rightArrow = try #require(makeKeyEvent(keyCode: 124))
+        handle0.keyDown(with: rightArrow)
+        colView.layoutSubtreeIfNeeded()
+        #expect(abs((colView.columnWidths.first ?? 0) - round(initialWidth + 24)) <= 1.0)
+
+        // Shift+Right arrow (+48pt)
+        let shiftRight = try #require(makeKeyEvent(keyCode: 124, modifiers: [.shift]))
+        handle0.keyDown(with: shiftRight)
+        colView.layoutSubtreeIfNeeded()
+        #expect(abs((colView.columnWidths.first ?? 0) - round(initialWidth + 72)) <= 1.0)
+
+        // Left arrow (-24pt)
+        let leftArrow = try #require(makeKeyEvent(keyCode: 123))
+        handle0.keyDown(with: leftArrow)
+        colView.layoutSubtreeIfNeeded()
+        #expect(abs((colView.columnWidths.first ?? 0) - round(initialWidth + 48)) <= 1.0)
+
+        // Return resets to auto-fit idealWidth
+        let returnKey = try #require(makeKeyEvent(keyCode: 36, characters: "\r"))
+        handle0.keyDown(with: returnKey)
+        colView.layoutSubtreeIfNeeded()
+        #expect(abs((colView.columnWidths.first ?? 0) - initialWidth) <= 1.0)
+
+        // Open child column -> key-view loop rebuild fires and both handles are focusable
+        let rebuildsBeforeSub = keyViewLoopRebuildCount
+        colView.selectURLs([sub])
+        await colView.waitForPendingColumnLoads()
+        colView.layoutSubtreeIfNeeded()
+        #expect(colView.columnWidths.count == 2)
+        #expect(keyViewLoopRebuildCount > rebuildsBeforeSub)
+
+        let handle1 = try #require(colView.columnResizeHandleForTesting(at: 1))
+        let focusables1 = GotooKeyViewLoop.focusableViews(in: colView)
+        let hasHandle1 = focusables1.contains(where: { $0 === handle1 })
+        #expect(hasHandle1 == true)
+
+        // Option+Right resizes all columns uniformly
+        let optionRight = try #require(makeKeyEvent(keyCode: 124, modifiers: [.option]))
+        let baseWidth = colView.columnWidths[0]
+        handle0.keyDown(with: optionRight)
+        colView.layoutSubtreeIfNeeded()
+        #expect(abs(colView.columnWidths[0] - round(baseWidth + 24)) <= 1.0)
+        #expect(abs(colView.columnWidths[1] - round(baseWidth + 24)) <= 1.0)
+
+        // Clearing columns triggers key-view loop rebuild
+        let rebuildsBeforeClear = keyViewLoopRebuildCount
+        colView.deselectAllEntries()
+        colView.layoutSubtreeIfNeeded()
+        #expect(colView.columnWidths.count == 1)
+        #expect(keyViewLoopRebuildCount > rebuildsBeforeClear)
+    }
+
+    @MainActor
+    @Test("MillerColumnResizeHandleView exposes single-pointer resize menu, respects drag threshold, and avoids menu on drag")
+    func millerColumnResizeHandleSinglePointerMenuAndDragGuard() async throws {
+        _ = NSApplication.shared
+        let dir = try makeTempDir(prefix: "gotoo-miller-a11y-menu")
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        let sub = dir.appendingPathComponent("Child", isDirectory: true)
+        try FileManager.default.createDirectory(at: sub, withIntermediateDirectories: true)
+        try Data("x".utf8).write(to: sub.appendingPathComponent("leaf.txt"))
+
+        let colView = FileColumnsView(frame: NSRect(x: 0, y: 0, width: 800, height: 360))
+        colView.disableLiveQuickLookView = true
+        colView.currentDirectory = dir
+        colView.setEntries(FileService.loadEntries(at: dir), sortKey: .name, ascending: true, groupBy: .none, folderPlacement: .top)
+        colView.layoutSubtreeIfNeeded()
+        colView.selectURLs([sub])
+        await colView.waitForPendingColumnLoads()
+        colView.layoutSubtreeIfNeeded()
+
+        let handle0 = try #require(colView.columnResizeHandleForTesting(at: 0))
+        handle0.singleClickMenuDelay = 0
+        var presentedMenus: [NSMenu] = []
+        handle0.onMenuPresentationRequested = { menu, _ in
+            presentedMenus.append(menu)
+        }
+
+        // Down arrow opens resize menu via handleKeyboardSecondaryAction
+        let downArrow = try #require(makeKeyEvent(keyCode: 125))
+        handle0.keyDown(with: downArrow)
+        #expect(presentedMenus.count == 1)
+
+        // Menu has Widen, Narrow, separator, Auto-fit column, Auto-fit all columns
+        let menu = try #require(presentedMenus.first)
+        let actionItems = menu.items.filter { !$0.isSeparatorItem }
+        #expect(actionItems.count == 4)
+
+        let initialWidth0 = colView.columnWidths[0]
+        let initialWidth1 = colView.columnWidths[1]
+
+        // Trigger Widen (+24pt)
+        let widenItem = actionItems[0]
+        _ = widenItem.target?.perform(widenItem.action, with: widenItem)
+        colView.layoutSubtreeIfNeeded()
+        #expect(abs(colView.columnWidths[0] - round(initialWidth0 + 24)) <= 1.0)
+
+        // Trigger Narrow (-24pt)
+        let narrowItem = actionItems[1]
+        _ = narrowItem.target?.perform(narrowItem.action, with: narrowItem)
+        colView.layoutSubtreeIfNeeded()
+        #expect(abs(colView.columnWidths[0] - initialWidth0) <= 1.0)
+
+        // Resize both columns then trigger Auto-fit column vs Auto-fit all columns
+        colView.simulateColumnDividerDragForTesting(at: 0, deltaX: 60, optionPressed: true)
+        #expect(abs(colView.columnWidths[0] - round(initialWidth0 + 60)) <= 1.0)
+        #expect(abs(colView.columnWidths[1] - round(initialWidth0 + 60)) <= 1.0)
+
+        let autoFitColItem = actionItems[2]
+        _ = autoFitColItem.target?.perform(autoFitColItem.action, with: autoFitColItem)
+        colView.layoutSubtreeIfNeeded()
+        #expect(abs(colView.columnWidths[0] - initialWidth0) <= 1.0)
+        #expect(abs(colView.columnWidths[1] - round(initialWidth0 + 60)) <= 1.0)
+
+        let autoFitAllItem = actionItems[3]
+        _ = autoFitAllItem.target?.perform(autoFitAllItem.action, with: autoFitAllItem)
+        colView.layoutSubtreeIfNeeded()
+        #expect(abs(colView.columnWidths[1] - initialWidth1) <= 1.0)
+
+        // Single click with < 3pt movement opens menu; drag >= 3pt does not open menu
+        let window = NSWindow(
+            contentRect: NSRect(x: 0, y: 0, width: 800, height: 360),
+            styleMask: [.titled],
+            backing: .buffered,
+            defer: false
+        )
+        window.contentView = colView
+        colView.layoutSubtreeIfNeeded()
+
+        let centerInWindow = handle0.convert(NSPoint(x: handle0.bounds.midX, y: handle0.bounds.midY), to: nil)
+        let menusBeforeClick = presentedMenus.count
+        let down1 = try #require(makeMouseEvent(type: .leftMouseDown, locationInWindow: centerInWindow, clickCount: 1))
+        let up1 = try #require(makeMouseEvent(type: .leftMouseUp, locationInWindow: NSPoint(x: centerInWindow.x + 1, y: centerInWindow.y), clickCount: 1))
+        handle0.mouseDown(with: down1)
+        handle0.mouseUp(with: up1)
+        #expect(presentedMenus.count == menusBeforeClick + 1)
+
+        // Dragging >= 3pt suppresses single-click menu
+        let menusBeforeDrag = presentedMenus.count
+        let dragDown = try #require(makeMouseEvent(type: .leftMouseDown, locationInWindow: centerInWindow, clickCount: 1))
+        let dragMove = try #require(
+            makeMouseEvent(type: .leftMouseDragged, locationInWindow: NSPoint(x: centerInWindow.x + 12, y: centerInWindow.y), clickCount: 1)
+        )
+        let dragUp = try #require(makeMouseEvent(type: .leftMouseUp, locationInWindow: NSPoint(x: centerInWindow.x + 12, y: centerInWindow.y), clickCount: 1))
+        handle0.mouseDown(with: dragDown)
+        handle0.mouseDragged(with: dragMove)
+        handle0.mouseUp(with: dragUp)
+        #expect(presentedMenus.count == menusBeforeDrag)
+    }
+
+    @MainActor
+    @Test("MillerColumnResizeHandleView fulfills VoiceOver splitter contract, announces changes, and skips duplicate announcements at bounds")
+    func millerColumnResizeHandleVoiceOverContractAndAnnouncements() throws {
+        _ = NSApplication.shared
+        let dir = try makeTempDir(prefix: "gotoo-miller-a11y-vo")
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        try Data("a".utf8).write(to: dir.appendingPathComponent("notes.txt"))
+
+        let colView = FileColumnsView(frame: NSRect(x: 0, y: 0, width: 720, height: 340))
+        colView.disableLiveQuickLookView = true
+        let harness = makeAnnouncementHarness()
+        colView.announcementService = harness.service
+        colView.setEntries(FileService.loadEntries(at: dir), sortKey: .name, ascending: true, groupBy: .none, folderPlacement: .top)
+        colView.layoutSubtreeIfNeeded()
+
+        let handle = try #require(colView.columnResizeHandleForTesting(at: 0))
+        let initialWidth = try #require(colView.columnWidths.first)
+
+        #expect(handle.isAccessibilityElement() == true)
+        #expect(handle.accessibilityRole() == .splitter)
+        #expect((handle.accessibilityLabel() ?? "").isEmpty == false)
+        #expect((handle.accessibilityHelp() ?? "").isEmpty == false)
+        #expect(handle.accessibilityMinValue() as? Int == Int(FileColumnsView.minColumnWidth))
+        #expect(handle.accessibilityMaxValue() as? Int == Int(FileColumnsView.maxColumnWidth))
+        #expect(handle.accessibilityValue() as? Int == Int(initialWidth.rounded()))
+
+        // VoiceOver increment (+24pt) updates value and announces on .fileList channel
+        #expect(handle.accessibilityPerformIncrement() == true)
+        colView.layoutSubtreeIfNeeded()
+        #expect(handle.accessibilityValue() as? Int == Int(round(initialWidth + 24)))
+        harness.scheduler.advance(by: 0.25)
+        #expect(harness.poster.messages.count == 1)
+
+        // VoiceOver decrement (-24pt)
+        #expect(handle.accessibilityPerformDecrement() == true)
+        colView.layoutSubtreeIfNeeded()
+        #expect(handle.accessibilityValue() as? Int == Int(initialWidth.rounded()))
+        harness.scheduler.advance(by: 0.25)
+        #expect(harness.poster.messages.count == 2)
+
+        // Clamp at minimum bound -> extra decrement does not emit duplicate announcement
+        colView.simulateColumnDividerDragForTesting(at: 0, deltaX: -5000)
+        #expect(handle.accessibilityValue() as? Int == Int(FileColumnsView.minColumnWidth))
+        let countAtMin = harness.poster.messages.count
+        #expect(handle.accessibilityPerformDecrement() == true)
+        harness.scheduler.advance(by: 0.25)
+        #expect(harness.poster.messages.count == countAtMin)
+
+        // VoiceOver press resets to idealWidth and announces
+        #expect(handle.accessibilityPerformPress() == true)
+        colView.layoutSubtreeIfNeeded()
+        #expect(handle.accessibilityValue() as? Int == Int(initialWidth.rounded()))
+        harness.scheduler.advance(by: 0.25)
+        #expect(harness.poster.messages.count == countAtMin + 1)
+    }
+
+    @MainActor
+    @Test("MillerColumnView preserves legacy vertical scroller hit-test priority when handle is 24pt wide")
+    func millerColumnLegacyVerticalScrollerHitTestPriority() throws {
+        _ = NSApplication.shared
+        let dir = try makeTempDir(prefix: "gotoo-miller-legacy-scroller")
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        for idx in 0..<40 {
+            try Data("x".utf8).write(to: dir.appendingPathComponent(String(format: "file-%02d.txt", idx)))
+        }
+
+        let colView = FileColumnsView(frame: NSRect(x: 0, y: 0, width: 640, height: 180))
+        colView.disableLiveQuickLookView = true
+        colView.setEntries(FileService.loadEntries(at: dir), sortKey: .name, ascending: true, groupBy: .none, folderPlacement: .top)
+        colView.layoutSubtreeIfNeeded()
+
+        let scrollView = try #require(colView.columnScrollViewForTesting(at: 0))
+        let handle = try #require(colView.columnResizeHandleForTesting(at: 0))
+        colView.setColumnPreferredScrollerStyleProviderForTesting(at: 0) { .legacy }
+        colView.layoutSubtreeIfNeeded()
+
+        if let scroller = scrollView.verticalScroller, !scroller.isHidden {
+            let columnView = try #require(handle.superview)
+            let scrollerMidInColumn = columnView.convert(NSPoint(x: scroller.bounds.midX, y: scroller.bounds.midY), from: scroller)
+            let scrollerPointInParent = columnView.convert(scrollerMidInColumn, to: columnView.superview)
+            let legacyHit = columnView.hitTest(scrollerPointInParent)
+            #expect(legacyHit === scroller)
+
+            colView.setColumnPreferredScrollerStyleProviderForTesting(at: 0) { .overlay }
+            let overlayHit = columnView.hitTest(scrollerPointInParent)
+            #expect(overlayHit === handle)
+        }
+    }
 }

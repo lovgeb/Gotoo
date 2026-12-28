@@ -7,10 +7,12 @@ import Foundation
 public final class BookmarkImportWindowController: GotooAccessibleWindowController,
     NSWindowDelegate,
     GotooThemeable,
+    TextScaleResponsive,
     NSTableViewDataSource,
     NSTableViewDelegate
 {
     public var onImportCompleted: ((BookmarkImportPlanResult) -> Void)?
+    public var announcementService: AccessibilityAnnouncementService
 
     private let sourceCard = GotooCardView(frame: .zero)
     private let chooseFileBtn = GotooPillButton(
@@ -79,7 +81,14 @@ public final class BookmarkImportWindowController: GotooAccessibleWindowControll
     public private(set) var currentResult: BookmarkImportParseResult?
     public private(set) var selectedCandidateIDs: Set<UUID> = []
 
-    public init() {
+    internal var tableViewForTesting: NSTableView { tableView }
+    internal var statusLabelForTesting: NSTextField { statusLabel }
+    internal var chooseFileBtnForTesting: GotooPillButton { chooseFileBtn }
+    internal var cancelBtnForTesting: GotooPillButton { cancelBtn }
+    internal var importBtnForTesting: GotooPillButton { importBtn }
+
+    public init(announcementService: AccessibilityAnnouncementService = .shared) {
+        self.announcementService = announcementService
         let win = NSWindow(
             contentRect: NSRect(x: 0, y: 0, width: 640, height: 540),
             styleMask: [.titled, .closable],
@@ -91,9 +100,10 @@ public final class BookmarkImportWindowController: GotooAccessibleWindowControll
         super.init(window: win)
         win.delegate = self
         buildUI()
+        rebuildKeyViewLoop()
         registerForThemeUpdates()
         applyTheme()
-        refreshImportControls()
+        refreshImportControls(announceSummary: false)
     }
 
     required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
@@ -114,8 +124,32 @@ public final class BookmarkImportWindowController: GotooAccessibleWindowControll
         targetGroupField.applyTheme()
         duplicatePopUp.applyTheme()
         sourceCard.needsDisplay = true
-        tableView.reloadData()
+        applyTextScale()
         window?.contentView?.subviews.forEach { $0.needsDisplay = true }
+    }
+
+    public func applyTextScale() {
+        headerTitleLabel?.font = DesignTokens.fontTitle(15)
+        headerSubLabel?.font = DesignTokens.fontSmall(11)
+        chooseFileBtn.font = DesignTokens.fontSmall(11.5)
+        importSSHConfigBtn.font = DesignTokens.fontSmall(11.5)
+        selectAllBtn.font = DesignTokens.fontMicro(10.5)
+        selectNoneBtn.font = DesignTokens.fontMicro(10.5)
+        sourceSummaryLabel.font = DesignTokens.fontSmall(11.5)
+        skippedLabel.font = DesignTokens.fontSmall(11)
+        targetGroupLabel.font = DesignTokens.fontSmall(11.5)
+        duplicateLabel.font = DesignTokens.fontSmall(11.5)
+        securityNoteLabel.font = DesignTokens.fontMicro(10.5)
+        statusLabel.font = DesignTokens.fontSmall(11)
+        targetGroupField.applyTextScale()
+        duplicatePopUp.applyTextScale()
+        savePasswordsCheck.applyTextScale()
+        tableView.rowHeight = DesignTokens.scaledRowHeight(24)
+        if tableView.numberOfRows > 0 {
+            tableView.noteHeightOfRows(withIndexesChanged: IndexSet(integersIn: 0..<tableView.numberOfRows))
+        }
+        layoutControls()
+        tableView.reloadData()
     }
 
     private func buildUI() {
@@ -127,16 +161,12 @@ public final class BookmarkImportWindowController: GotooAccessibleWindowControll
         content.wantsLayer = true
         content.layer?.backgroundColor = theme.windowBackground.cgColor
 
-        let W = content.bounds.width
-        let H = content.bounds.height
-
         let headerTitle = NSTextField.gotooOpticallyCenteredLabel(
             GotooL10n.text("bookmarkImport.headerTitle", defaultValue: "Import Server Bookmarks"),
             font: DesignTokens.fontTitle(15),
             alignment: .left
         )
         headerTitle.textColor = theme.inkPrimary
-        headerTitle.frame = NSRect(x: 20, y: H - 30, width: W - 40, height: 20)
         headerTitle.autoresizingMask = [.width, .minYMargin]
         headerTitleLabel = headerTitle
         content.addSubview(headerTitle)
@@ -150,13 +180,11 @@ public final class BookmarkImportWindowController: GotooAccessibleWindowControll
             alignment: .left
         )
         headerSub.textColor = theme.inkTertiary
-        headerSub.frame = NSRect(x: 20, y: H - 48, width: W - 40, height: 15)
         headerSub.autoresizingMask = [.width, .minYMargin]
         headerSubLabel = headerSub
         content.addSubview(headerSub)
 
         sourceCard.showsShadow = false
-        sourceCard.frame = NSRect(x: 16, y: 58, width: W - 32, height: H - 116)
         sourceCard.autoresizingMask = [.width, .height]
         content.addSubview(sourceCard)
 
@@ -164,28 +192,24 @@ public final class BookmarkImportWindowController: GotooAccessibleWindowControll
         chooseFileBtn.font = DesignTokens.fontSmall(11.5)
         chooseFileBtn.target = self
         chooseFileBtn.action = #selector(chooseFileClicked)
-        chooseFileBtn.frame = NSRect(x: 28, y: H - 94, width: 176, height: 26)
         content.addSubview(chooseFileBtn)
 
         importSSHConfigBtn.controlSize = .small
         importSSHConfigBtn.font = DesignTokens.fontSmall(11.5)
         importSSHConfigBtn.target = self
         importSSHConfigBtn.action = #selector(importSSHConfigClicked)
-        importSSHConfigBtn.frame = NSRect(x: 212, y: H - 94, width: 184, height: 26)
         content.addSubview(importSSHConfigBtn)
 
         selectNoneBtn.controlSize = .mini
         selectNoneBtn.font = DesignTokens.fontMicro(10.5)
         selectNoneBtn.target = self
         selectNoneBtn.action = #selector(selectNoneClicked)
-        selectNoneBtn.frame = NSRect(x: W - 110, y: H - 93, width: 82, height: 24)
         content.addSubview(selectNoneBtn)
 
         selectAllBtn.controlSize = .mini
         selectAllBtn.font = DesignTokens.fontMicro(10.5)
         selectAllBtn.target = self
         selectAllBtn.action = #selector(selectAllClicked)
-        selectAllBtn.frame = NSRect(x: W - 196, y: H - 93, width: 80, height: 24)
         content.addSubview(selectAllBtn)
 
         sourceSummaryLabel.stringValue = GotooL10n.text(
@@ -193,7 +217,6 @@ public final class BookmarkImportWindowController: GotooAccessibleWindowControll
             defaultValue: "Choose a bookmark file/folder or load hosts from ~/.ssh/config to preview."
         )
         sourceSummaryLabel.lineBreakMode = .byTruncatingTail
-        sourceSummaryLabel.frame = NSRect(x: 28, y: H - 118, width: W - 56, height: 18)
         content.addSubview(sourceSummaryLabel)
 
         setupPreviewTable()
@@ -201,69 +224,148 @@ public final class BookmarkImportWindowController: GotooAccessibleWindowControll
         tableScrollView.hasVerticalScroller = true
         tableScrollView.drawsBackground = false
         tableScrollView.borderType = .bezelBorder
-        tableScrollView.frame = NSRect(x: 28, y: 204, width: W - 56, height: H - 328)
         content.addSubview(tableScrollView)
 
         skippedLabel.lineBreakMode = .byTruncatingTail
-        skippedLabel.frame = NSRect(x: 28, y: 180, width: W - 56, height: 18)
         skippedLabel.isHidden = true
         content.addSubview(skippedLabel)
 
-        targetGroupLabel.frame = NSRect(x: 24, y: 146, width: 86, height: 26)
         content.addSubview(targetGroupLabel)
         targetGroupField.placeholderString = GotooL10n.text(
             "bookmarkImport.targetGroupPlaceholder",
             defaultValue: "Optional, e.g. Imported / Production"
         )
-        targetGroupField.frame = NSRect(x: 118, y: 146, width: W - 146, height: 26)
         GotooAccessibilityHelpers.associateLabel(targetGroupLabel, with: targetGroupField)
         content.addSubview(targetGroupField)
 
-        duplicateLabel.frame = NSRect(x: 24, y: 112, width: 86, height: 26)
         content.addSubview(duplicateLabel)
         duplicatePopUp.setCases(BookmarkDuplicatePolicy.allCases, selected: .skip, title: \.localizedTitle)
-        duplicatePopUp.frame = NSRect(x: 118, y: 112, width: 204, height: 26)
         GotooAccessibilityHelpers.associateLabel(duplicateLabel, with: duplicatePopUp)
         content.addSubview(duplicatePopUp)
 
-        savePasswordsCheck.frame = NSRect(x: 334, y: 115, width: W - 362, height: 20)
         savePasswordsCheck.isChecked = false
         savePasswordsCheck.isEnabled = false
         content.addSubview(savePasswordsCheck)
 
         securityNoteLabel.lineBreakMode = .byTruncatingTail
-        securityNoteLabel.frame = NSRect(x: 28, y: 84, width: W - 56, height: 16)
         content.addSubview(securityNoteLabel)
 
         statusLabel.lineBreakMode = .byTruncatingTail
-        statusLabel.frame = NSRect(x: 28, y: 64, width: W - 56, height: 16)
         statusLabel.isHidden = true
         content.addSubview(statusLabel)
 
-        footerDivider.frame = NSRect(x: 0, y: 50, width: W, height: 0.5)
         footerDivider.autoresizingMask = [.width, .maxYMargin]
         content.addSubview(footerDivider)
 
         cancelBtn.target = self
         cancelBtn.action = #selector(cancelClicked)
-        cancelBtn.frame = NSRect(x: W - 196, y: 11, width: 82, height: 28)
         content.addSubview(cancelBtn)
 
         importBtn.target = self
         importBtn.action = #selector(importClicked)
         importBtn.keyEquivalent = "\r"
-        importBtn.frame = NSRect(x: W - 106, y: 11, width: 90, height: 28)
         content.addSubview(importBtn)
+
+        layoutControls()
+    }
+
+    private func layoutControls() {
+        guard let win = window, let content = win.contentView else { return }
+
+        let headerTitleH = DesignTokens.scaledDimension(20)
+        let headerSubH = DesignTokens.scaledDimension(15)
+        let actionBtnH = DesignTokens.scaledDimension(26)
+        let miniBtnH = DesignTokens.scaledDimension(24)
+        let summaryH = DesignTokens.scaledDimension(18)
+        let skippedH = DesignTokens.scaledDimension(18)
+        let fieldH = DesignTokens.scaledDimension(26)
+        let checkH = DesignTokens.scaledDimension(20)
+        let noteH = DesignTokens.scaledDimension(16)
+        let statusH = DesignTokens.scaledDimension(16)
+        let footerBtnH = DesignTokens.scaledDimension(28)
+        let footerH = footerBtnH + 22
+
+        let topChrome = 10 + headerTitleH + 3 + headerSubH + 20 + actionBtnH + 6 + summaryH + 6
+        let bottomChrome = footerH + 14 + statusH + 4 + noteH + 12 + fieldH + 8 + fieldH + 8 + skippedH + 6
+        let targetH = max(540, topChrome + bottomChrome + 120)
+        let width = max(640, content.bounds.width)
+        if abs(content.bounds.height - targetH) > 0.5 {
+            win.setContentSize(NSSize(width: width, height: targetH))
+        }
+
+        let W = content.bounds.width
+        let H = content.bounds.height
+
+        let headerTitleY = H - 10 - headerTitleH
+        headerTitleLabel?.frame = NSRect(x: 20, y: headerTitleY, width: W - 40, height: headerTitleH)
+
+        let headerSubY = headerTitleY - 3 - headerSubH
+        headerSubLabel?.frame = NSRect(x: 20, y: headerSubY, width: W - 40, height: headerSubH)
+
+        let cardBottomY = footerH + 8
+        let cardTopY = headerSubY - 10
+        sourceCard.frame = NSRect(x: 16, y: cardBottomY, width: W - 32, height: max(160, cardTopY - cardBottomY))
+
+        let actionRowY = cardTopY - 10 - actionBtnH
+        chooseFileBtn.frame = NSRect(x: 28, y: actionRowY, width: 176, height: actionBtnH)
+        importSSHConfigBtn.frame = NSRect(x: 212, y: actionRowY, width: 184, height: actionBtnH)
+
+        let miniRowY = actionRowY + floor((actionBtnH - miniBtnH) * 0.5)
+        selectNoneBtn.frame = NSRect(x: W - 110, y: miniRowY, width: 82, height: miniBtnH)
+        selectAllBtn.frame = NSRect(x: W - 196, y: miniRowY, width: 80, height: miniBtnH)
+
+        let summaryY = actionRowY - 6 - summaryH
+        sourceSummaryLabel.frame = NSRect(x: 28, y: summaryY, width: W - 56, height: summaryH)
+
+        let footerBtnY = floor((footerH - footerBtnH) * 0.5)
+        cancelBtn.frame = NSRect(x: W - 196, y: footerBtnY, width: 82, height: footerBtnH)
+        importBtn.frame = NSRect(x: W - 106, y: footerBtnY, width: 90, height: footerBtnH)
+        footerDivider.frame = NSRect(x: 0, y: footerH, width: W, height: DesignTokens.strokeHairline)
+
+        let statusY = footerH + 14
+        statusLabel.frame = NSRect(x: 28, y: statusY, width: W - 56, height: statusH)
+
+        let noteY = statusY + statusH + 4
+        securityNoteLabel.frame = NSRect(x: 28, y: noteY, width: W - 56, height: noteH)
+
+        let dupRowY = noteY + noteH + 12
+        duplicateLabel.frame = NSRect(x: 24, y: dupRowY, width: 86, height: fieldH)
+        duplicatePopUp.frame = NSRect(x: 118, y: dupRowY, width: 204, height: fieldH)
+        let checkY = dupRowY + floor((fieldH - checkH) * 0.5)
+        savePasswordsCheck.frame = NSRect(x: 334, y: checkY, width: W - 362, height: checkH)
+
+        let groupRowY = dupRowY + fieldH + 8
+        targetGroupLabel.frame = NSRect(x: 24, y: groupRowY, width: 86, height: fieldH)
+        targetGroupField.frame = NSRect(x: 118, y: groupRowY, width: W - 146, height: fieldH)
+
+        let skippedY = groupRowY + fieldH + 8
+        skippedLabel.frame = NSRect(x: 28, y: skippedY, width: W - 56, height: skippedH)
+
+        let tableY = skippedY + skippedH + 6
+        let tableH = max(100, summaryY - 6 - tableY)
+        tableScrollView.frame = NSRect(x: 28, y: tableY, width: W - 56, height: tableH)
     }
 
     private func setupPreviewTable() {
         tableView.dataSource = self
         tableView.delegate = self
         tableView.usesAlternatingRowBackgroundColors = true
-        tableView.rowHeight = 24
+        tableView.rowHeight = DesignTokens.scaledRowHeight(24)
         tableView.allowsColumnSelection = false
         tableView.allowsMultipleSelection = false
+        GotooAccessibilityHelpers.labelTable(
+            tableView,
+            label: GotooL10n.text(
+                "bookmarkImport.table.accessibilityLabel",
+                defaultValue: "Imported Server Bookmarks"
+            ),
+            help: GotooL10n.text(
+                "bookmarkImport.table.accessibilityHelp",
+                defaultValue: "Select the server bookmarks to import"
+            )
+        )
 
+        let selectColLabel = GotooL10n.text("bookmarkImport.col.select", defaultValue: "Select")
         let columns: [(id: String, title: String, width: CGFloat)] = [
             ("select", "", 28),
             ("name", GotooL10n.text("bookmarkImport.col.name", defaultValue: "Name"), 132),
@@ -275,6 +377,10 @@ public final class BookmarkImportWindowController: GotooAccessibleWindowControll
         for colSpec in columns {
             let col = NSTableColumn(identifier: NSUserInterfaceItemIdentifier(colSpec.id))
             col.title = colSpec.title
+            if colSpec.id == "select" {
+                col.headerCell.setAccessibilityLabel(selectColLabel)
+                col.headerToolTip = selectColLabel
+            }
             col.width = colSpec.width
             col.minWidth = min(colSpec.width, 28)
             tableView.addTableColumn(col)
@@ -329,17 +435,18 @@ public final class BookmarkImportWindowController: GotooAccessibleWindowControll
         savePasswordsCheck.isChecked = false
         statusLabel.isHidden = true
         tableView.reloadData()
-        refreshImportControls()
+        refreshImportControls(announceSummary: true)
     }
 
-    private func refreshImportControls() {
+    private func refreshImportControls(announceSummary: Bool = false) {
         let candidates = currentResult?.candidates ?? []
         let skipped = currentResult?.skipped ?? []
         let selectedCandidates = candidates.filter { selectedCandidateIDs.contains($0.id) }
         let selectedWithPasswords = selectedCandidates.filter(\.hasPassword).count
 
+        var summaryMessage: String?
         if let result = currentResult {
-            sourceSummaryLabel.stringValue = String(
+            let formattedSummary = String(
                 format: GotooL10n.text(
                     "bookmarkImport.summaryFormat",
                     defaultValue: "%@ · %lld servers found (%lld selected)"
@@ -348,15 +455,18 @@ public final class BookmarkImportWindowController: GotooAccessibleWindowControll
                 Int64(candidates.count),
                 Int64(selectedCandidates.count)
             )
+            sourceSummaryLabel.stringValue = formattedSummary
+            summaryMessage = formattedSummary
         }
 
+        var skippedMessage: String?
         if skipped.isEmpty {
             skippedLabel.isHidden = true
             skippedLabel.toolTip = nil
         } else {
             let previewNames = skipped.prefix(3).map { "\($0.name) (\($0.protocolName))" }.joined(separator: ", ")
             let suffix = skipped.count > 3 ? " …" : ""
-            skippedLabel.stringValue = String(
+            let formattedSkipped = String(
                 format: GotooL10n.text(
                     "bookmarkImport.skippedSummary",
                     defaultValue: "Skipped %lld unsupported item(s): %@%@"
@@ -365,8 +475,22 @@ public final class BookmarkImportWindowController: GotooAccessibleWindowControll
                 previewNames,
                 suffix
             )
+            skippedLabel.stringValue = formattedSkipped
             skippedLabel.toolTip = skipped.map { "\($0.name) [\($0.protocolName)] — \($0.reason)" }.joined(separator: "\n")
             skippedLabel.isHidden = false
+            skippedMessage = formattedSkipped
+        }
+
+        if announceSummary, let summaryMessage {
+            let combinedAnnouncement = [summaryMessage, skippedMessage]
+                .compactMap { $0 }
+                .joined(separator: ". ")
+            announcementService.announce(
+                combinedAnnouncement,
+                priority: .medium,
+                channel: .bookmarkImport,
+                element: window ?? sourceSummaryLabel
+            )
         }
 
         savePasswordsCheck.isEnabled = selectedWithPasswords > 0
@@ -389,9 +513,15 @@ public final class BookmarkImportWindowController: GotooAccessibleWindowControll
 
     private func showStatus(_ message: String, isError: Bool) {
         let theme = AppState.shared.resolvedTheme
-        statusLabel.stringValue = message
         statusLabel.textColor = isError ? theme.danger : theme.inkSecondary
         statusLabel.isHidden = false
+        statusLabel.setAccessibleStatus(
+            message,
+            priority: isError ? .high : .medium,
+            channel: .bookmarkImport,
+            service: announcementService,
+            element: window ?? statusLabel
+        )
     }
 
     @objc private func selectAllClicked() {
@@ -466,6 +596,17 @@ public final class BookmarkImportWindowController: GotooAccessibleWindowControll
             let check = NSButton(checkboxWithTitle: "", target: self, action: #selector(rowCheckToggled(_:)))
             check.tag = row
             check.state = selectedCandidateIDs.contains(candidate.id) ? .on : .off
+            let portSuffix = candidate.config.port != candidate.config.kind.defaultPort ? ":\(candidate.config.port)" : ""
+            let hostDisplay = "\(candidate.config.host)\(portSuffix)"
+            let checkLabel = String(
+                format: GotooL10n.text(
+                    "bookmarkImport.rowCheckbox.accessibilityLabel",
+                    defaultValue: "Select %@ (%@)"
+                ),
+                candidate.config.name,
+                hostDisplay
+            )
+            check.setAccessibilityLabel(checkLabel)
             return check
         }
 

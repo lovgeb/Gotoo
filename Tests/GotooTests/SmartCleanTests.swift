@@ -1732,4 +1732,519 @@ struct SmartCleanTests {
         itemCell.revealButtonForTesting.performClick(nil)
         #expect(revealedURL == oldDownload.standardizedFileURL)
     }
+
+    @MainActor
+    private func makeKeyEvent(
+        keyCode: UInt16,
+        characters: String = "",
+        modifiers: NSEvent.ModifierFlags = []
+    ) throws -> NSEvent {
+        try #require(
+            NSEvent.keyEvent(
+                with: .keyDown,
+                location: .zero,
+                modifierFlags: modifiers,
+                timestamp: 0,
+                windowNumber: 0,
+                context: nil,
+                characters: characters,
+                charactersIgnoringModifiers: characters,
+                isARepeat: false,
+                keyCode: keyCode
+            )
+        )
+    }
+
+    @MainActor
+    private func walkKeyViewLoop(in window: NSWindow, limit: Int = 128) -> (visited: [NSView], closed: Bool) {
+        guard let start = window.initialFirstResponder else {
+            return ([], false)
+        }
+        var visited: [NSView] = [start]
+        var current = start.nextKeyView
+        var steps = 0
+        while let next = current, steps < limit {
+            if next === start {
+                return (visited, true)
+            }
+            if visited.contains(where: { $0 === next }) {
+                return (visited, false)
+            }
+            visited.append(next)
+            current = next.nextKeyView
+            steps += 1
+        }
+        return (visited, false)
+    }
+
+    @MainActor
+    @Test("SmartClean exposes accessible labels for table, checkboxes, expand disclosure state, and reveal buttons")
+    func smartCleanAccessibleLabelsAndDisclosureState() throws {
+        let root = try makeTempDir()
+        defer { try? FileManager.default.removeItem(at: root) }
+
+        let cacheFile = root.appendingPathComponent("pkg.tgz")
+        try writeBytes(4096, to: cacheFile)
+
+        let item = SmartCleanItem(
+            url: cacheFile,
+            displayName: "pkg.tgz",
+            detail: "~/.npm/pkg.tgz",
+            sizeBytes: 4096,
+            isDirectory: false,
+            tier: .safeToClear,
+            categoryKind: .npmCache,
+            isSelected: true
+        )
+        let scan = SmartCleanScanResult(
+            volume: SmartCleanVolumeBreakdown(
+                volumeURL: root,
+                totalBytes: 500_000_000,
+                availableBytes: 100_000_000,
+                safeReclaimableBytes: 4096,
+                yourCallReclaimableBytes: 0
+            ),
+            categories: [SmartCleanCategory(kind: .npmCache, items: [item], isExpanded: false)]
+        )
+
+        let controller = SmartCleanWindowController(undoService: UndoService(), autoScan: false)
+        defer { controller.window?.close() }
+        controller.loadScanResultForTesting(scan)
+
+        let table = controller.tableForTesting
+        let col = table.tableColumns.first
+        let expectedTableLabel = GotooL10n.text("smartClean.window.title", defaultValue: "Smart Clean")
+        #expect(table.accessibilityLabel() == expectedTableLabel)
+
+        // Row 1: collapsed category row
+        let collapsedCategoryCell = try #require(controller.tableView(table, viewFor: col, row: 1) as? SmartCleanCategoryCell)
+        let categoryTitle = SmartCleanCategoryKind.npmCache.localizedTitle
+        let categoryCheckLabel = try #require(collapsedCategoryCell.checkBoxForTesting.accessibilityLabel())
+        #expect(categoryCheckLabel.contains(categoryTitle))
+        #expect((collapsedCategoryCell.checkBoxForTesting.accessibilityTitleUIElement() as AnyObject?) === collapsedCategoryCell.titleLabelForTesting)
+
+        let collapsedExpandLabel = try #require(collapsedCategoryCell.expandButtonForTesting.accessibilityLabel())
+        #expect(collapsedExpandLabel.contains(categoryTitle))
+        #expect(collapsedCategoryCell.expandButtonForTesting.isAccessibilityExpanded() == false)
+
+        // Expand category via expand button
+        collapsedCategoryCell.expandButtonForTesting.performClick(nil)
+
+        let expandedCategoryCell = try #require(controller.tableView(table, viewFor: col, row: 1) as? SmartCleanCategoryCell)
+        let expandedExpandLabel = try #require(expandedCategoryCell.expandButtonForTesting.accessibilityLabel())
+        #expect(expandedExpandLabel.contains(categoryTitle))
+        #expect(expandedCategoryCell.expandButtonForTesting.isAccessibilityExpanded() == true)
+
+        // Row 2: expanded item row
+        let itemCell = try #require(controller.tableView(table, viewFor: col, row: 2) as? SmartCleanItemCell)
+        let itemCheckLabel = try #require(itemCell.checkBoxForTesting.accessibilityLabel())
+        #expect(itemCheckLabel.contains("pkg.tgz"))
+        #expect(itemCheckLabel.contains("~/.npm/pkg.tgz"))
+        #expect((itemCell.checkBoxForTesting.accessibilityTitleUIElement() as AnyObject?) === itemCell.nameLabelForTesting)
+
+        let revealLabel = try #require(itemCell.revealButtonForTesting.accessibilityLabel())
+        #expect(revealLabel.contains("pkg.tgz"))
+        let quickLookLabel = try #require(itemCell.quickLookButtonForTesting.accessibilityLabel())
+        #expect(quickLookLabel.contains("pkg.tgz"))
+    }
+
+    @MainActor
+    @Test("SmartCleanTableView handles Space, Return, Left/Right arrows, skips tier headers, and shows keyboard-only focus ring")
+    func smartCleanKeyboardRowControlsAndFocusRing() throws {
+        @MainActor
+        final class SmartCleanKeyableWindow: NSWindow {
+            override var canBecomeKey: Bool { true }
+            override var isKeyWindow: Bool { true }
+        }
+
+        _ = NSApplication.shared
+        defer { GotooKeyboardNavigation.currentEventOverrideForTesting = nil }
+
+        let root = try makeTempDir()
+        defer { try? FileManager.default.removeItem(at: root) }
+
+        let itemURL = root.appendingPathComponent("cache.bin")
+        try writeBytes(2048, to: itemURL)
+
+        let item = SmartCleanItem(
+            url: itemURL,
+            displayName: "cache.bin",
+            detail: "~/Library/Caches/cache.bin",
+            sizeBytes: 2048,
+            isDirectory: false,
+            tier: .safeToClear,
+            categoryKind: .developerCaches,
+            isSelected: true
+        )
+        let scan = SmartCleanScanResult(
+            volume: SmartCleanVolumeBreakdown(
+                volumeURL: root,
+                totalBytes: 500_000_000,
+                availableBytes: 100_000_000,
+                safeReclaimableBytes: 2048,
+                yourCallReclaimableBytes: 0
+            ),
+            categories: [SmartCleanCategory(kind: .developerCaches, items: [item], isExpanded: false)]
+        )
+
+        let controller = SmartCleanWindowController(undoService: UndoService(), autoScan: false)
+        defer { controller.window?.close() }
+        var revealedURL: URL?
+        controller.onRevealURL = { revealedURL = $0 }
+        controller.loadScanResultForTesting(scan)
+
+        let keyWin = SmartCleanKeyableWindow(
+            contentRect: NSRect(x: 0, y: 0, width: 720, height: 560),
+            styleMask: [.titled, .closable, .resizable],
+            backing: .buffered,
+            defer: false
+        )
+        keyWin.isReleasedWhenClosed = false
+        keyWin.contentView = controller.rootView
+        defer { keyWin.orderOut(nil) }
+        controller.rootView.layoutSubtreeIfNeeded()
+
+        let table = controller.smartCleanTableForTesting
+
+        // Tier header row 0 is non-selectable; category row 1 is selectable.
+        #expect(controller.tableView(table, shouldSelectRow: 0) == false)
+        #expect(controller.tableView(table, shouldSelectRow: 1) == true)
+
+        table.selectRowIndexes(IndexSet(integer: 1), byExtendingSelection: false)
+        let rowView = try #require(table.rowView(atRow: 1, makeIfNecessary: true) as? SmartCleanRowView)
+
+        // Focus ring is off before focus, on for keyboard focus, and off for mouse clicks.
+        #expect(!table.showsKeyboardFocusRing)
+        #expect(!rowView.shouldDrawKeyboardFocusRing)
+
+        GotooKeyboardNavigation.currentEventOverrideForTesting = try makeKeyEvent(keyCode: 48, characters: "\t")
+        #expect(keyWin.makeFirstResponder(table))
+        #expect(table.showsKeyboardFocusRing)
+        #expect(table.isKeyboardFocused)
+        #expect(rowView.shouldDrawKeyboardFocusRing)
+
+        let mouseEvent = try #require(
+            NSEvent.mouseEvent(
+                with: .leftMouseDown,
+                location: NSPoint(x: 10, y: 10),
+                modifierFlags: [],
+                timestamp: 0,
+                windowNumber: keyWin.windowNumber,
+                context: nil,
+                eventNumber: 0,
+                clickCount: 1,
+                pressure: 1.0
+            )
+        )
+        GotooKeyboardNavigation.currentEventOverrideForTesting = mouseEvent
+        #expect(keyWin.makeFirstResponder(nil))
+        #expect(keyWin.makeFirstResponder(table))
+        #expect(!table.showsKeyboardFocusRing)
+        #expect(!rowView.shouldDrawKeyboardFocusRing)
+
+        // Keyboard interaction restores keyboard focus ring and operates row actions.
+        GotooKeyboardNavigation.currentEventOverrideForTesting = nil
+        table.keyDown(with: try makeKeyEvent(keyCode: 124))  // Right arrow expands category
+        #expect(table.showsKeyboardFocusRing)
+        #expect(controller.categoriesForTesting[0].isExpanded == true)
+        #expect(controller.tableView(table, shouldSelectRow: 2) == true)
+        #expect(table.selectedRow == 1)
+        #expect(keyWin.firstResponder === table)
+
+        table.keyDown(with: try makeKeyEvent(keyCode: 49, characters: " "))  // Space toggles category checkbox off
+        #expect(controller.categoriesForTesting[0].someSelected == false)
+
+        table.keyDown(with: try makeKeyEvent(keyCode: 49, characters: " "))  // Space toggles category checkbox back on
+        #expect(controller.categoriesForTesting[0].someSelected == true)
+
+        // Select item row 2: Space toggles item checkbox, Return triggers Reveal.
+        table.selectRowIndexes(IndexSet(integer: 2), byExtendingSelection: false)
+        table.keyDown(with: try makeKeyEvent(keyCode: 49, characters: " "))
+        #expect(controller.categoriesForTesting[0].items[0].isSelected == false)
+
+        table.keyDown(with: try makeKeyEvent(keyCode: 36, characters: "\r"))
+        #expect(revealedURL == itemURL.standardizedFileURL)
+
+        // Left arrow on item jumps to parent category; Left arrow on expanded category collapses it.
+        table.keyDown(with: try makeKeyEvent(keyCode: 123))
+        #expect(table.selectedRow == 1)
+        table.keyDown(with: try makeKeyEvent(keyCode: 123))
+        #expect(controller.categoriesForTesting[0].isExpanded == false)
+
+        // Return on category toggles expansion back on.
+        table.keyDown(with: try makeKeyEvent(keyCode: 36, characters: "\r"))
+        #expect(controller.categoriesForTesting[0].isExpanded == true)
+    }
+
+    @MainActor
+    @Test("SmartClean rebuilds key-view loop after scan load and keeps cleanButton disabled on empty results")
+    func smartCleanKeyViewLoopRebuildAfterScanLoad() throws {
+        let root = try makeTempDir()
+        defer { try? FileManager.default.removeItem(at: root) }
+
+        let cacheFile = root.appendingPathComponent("build.o")
+        try writeBytes(1024, to: cacheFile)
+
+        let controller = SmartCleanWindowController(undoService: UndoService(), autoScan: false)
+        defer { controller.window?.close() }
+        let window = try #require(controller.window)
+
+        // Before scan load: cleanButton is disabled and excluded from key-view loop.
+        let initialLoop = walkKeyViewLoop(in: window)
+        #expect(initialLoop.closed)
+        let initialHasTable = initialLoop.visited.contains { $0 === controller.tableForTesting }
+        let initialHasClean = initialLoop.visited.contains { $0 === controller.cleanButtonForTesting }
+        #expect(initialHasTable)
+        #expect(!initialHasClean)
+
+        // After loading scan with selected item: cleanButton becomes enabled and enters the rebuilt loop.
+        let item = SmartCleanItem(
+            url: cacheFile,
+            displayName: "build.o",
+            detail: "~/Library/Developer/Xcode/DerivedData/build.o",
+            sizeBytes: 1024,
+            isDirectory: false,
+            tier: .safeToClear,
+            categoryKind: .xcodeDerivedData,
+            isSelected: true
+        )
+        let populatedScan = SmartCleanScanResult(
+            volume: SmartCleanVolumeBreakdown(
+                volumeURL: root,
+                totalBytes: 500_000_000,
+                availableBytes: 100_000_000,
+                safeReclaimableBytes: 1024,
+                yourCallReclaimableBytes: 0
+            ),
+            categories: [SmartCleanCategory(kind: .xcodeDerivedData, items: [item], isExpanded: false)]
+        )
+        controller.loadScanResultForTesting(populatedScan)
+
+        let loadedLoop = walkKeyViewLoop(in: window)
+        #expect(loadedLoop.closed)
+        let loadedHasRescan = loadedLoop.visited.contains { $0 === controller.rescanButtonForTesting }
+        let loadedHasTable = loadedLoop.visited.contains { $0 === controller.tableForTesting }
+        let loadedHasEmptyTrash = loadedLoop.visited.contains { $0 === controller.emptyTrashButtonForTesting }
+        let loadedHasClean = loadedLoop.visited.contains { $0 === controller.cleanButtonForTesting }
+        #expect(loadedHasRescan)
+        #expect(loadedHasTable)
+        #expect(loadedHasEmptyTrash)
+        #expect(loadedHasClean)
+
+        // After loading empty scan: emptyStateBox is visible, cleanButton disabled and removed from loop.
+        let emptyScan = SmartCleanScanResult(
+            volume: SmartCleanVolumeBreakdown(
+                volumeURL: root,
+                totalBytes: 500_000_000,
+                availableBytes: 100_000_000,
+                safeReclaimableBytes: 0,
+                yourCallReclaimableBytes: 0
+            ),
+            categories: []
+        )
+        controller.loadScanResultForTesting(emptyScan)
+        #expect(controller.emptyStateBoxForTesting.isHidden == false)
+        #expect(controller.cleanButtonForTesting.isEnabled == false)
+        let emptyLoop = walkKeyViewLoop(in: window)
+        #expect(emptyLoop.closed)
+        let emptyHasClean = emptyLoop.visited.contains { $0 === controller.cleanButtonForTesting }
+        #expect(!emptyHasClean)
+    }
+
+    @MainActor
+    @Test("SmartClean scales storage bar, chrome, cells, and row heights at 200% text scale while keeping >= 24pt targets")
+    func smartClean200PercentTextScaleUpdatesLayoutAndFonts() throws {
+        let prevScale = DesignTokens.activeTextScale
+        defer { DesignTokens.configureTextScale(prevScale) }
+
+        let root = try makeTempDir()
+        defer { try? FileManager.default.removeItem(at: root) }
+
+        let cacheFile = root.appendingPathComponent("artifact.bin")
+        try writeBytes(8192, to: cacheFile)
+
+        let item = SmartCleanItem(
+            url: cacheFile,
+            displayName: "artifact.bin",
+            detail: "~/Library/Caches/artifact.bin",
+            sizeBytes: 8192,
+            isDirectory: false,
+            tier: .safeToClear,
+            categoryKind: .developerCaches,
+            isSelected: true
+        )
+        let scan = SmartCleanScanResult(
+            volume: SmartCleanVolumeBreakdown(
+                volumeURL: root,
+                totalBytes: 500_000_000,
+                availableBytes: 100_000_000,
+                safeReclaimableBytes: 8192,
+                yourCallReclaimableBytes: 0
+            ),
+            categories: [SmartCleanCategory(kind: .developerCaches, items: [item], isExpanded: true)]
+        )
+
+        DesignTokens.configureTextScale(1.0)
+        let controller = SmartCleanWindowController(undoService: UndoService(), autoScan: false)
+        defer { controller.window?.close() }
+        controller.loadScanResultForTesting(scan)
+        controller.window?.layoutIfNeeded()
+
+        // Confirm SmartCleanStorageBarView conforms to TextScaleResponsive.
+        let responsiveBar: any TextScaleResponsive = controller.storageBarForTesting
+        _ = responsiveBar
+
+        let table = controller.tableForTesting
+        let col = table.tableColumns.first
+        let baseLegendPointSize = controller.storageBarForTesting.legendLabelsForTesting.first?.font?.pointSize ?? 0
+        let baseTitlePointSize = controller.titleLabelForTesting.font?.pointSize ?? 0
+        let baseItemRowHeight = controller.tableView(table, heightOfRow: 2)
+
+        DesignTokens.configureTextScale(2.0)
+        controller.applyTextScale()
+        controller.window?.layoutIfNeeded()
+
+        let scaledLegendPointSize = controller.storageBarForTesting.legendLabelsForTesting.first?.font?.pointSize ?? 0
+        let scaledTitlePointSize = controller.titleLabelForTesting.font?.pointSize ?? 0
+        let scaledStatusPointSize = controller.statusLabelForTesting.font?.pointSize ?? 0
+        #expect(scaledLegendPointSize > baseLegendPointSize * 1.5)
+        #expect(scaledTitlePointSize > baseTitlePointSize * 1.5)
+        #expect(scaledStatusPointSize >= 20)
+
+        let scaledTierHeight = controller.tableView(table, heightOfRow: 0)
+        let scaledCategoryHeight = controller.tableView(table, heightOfRow: 1)
+        let scaledItemHeight = controller.tableView(table, heightOfRow: 2)
+        #expect(scaledTierHeight >= 64)
+        #expect(scaledCategoryHeight >= 80)
+        #expect(scaledItemHeight >= 76)
+        #expect(scaledItemHeight > baseItemRowHeight * 1.5)
+
+        let tierCell = try #require(controller.tableView(table, viewFor: col, row: 0) as? SmartCleanTierHeaderCell)
+        let catCell = try #require(controller.tableView(table, viewFor: col, row: 1) as? SmartCleanCategoryCell)
+        let itemCell = try #require(controller.tableView(table, viewFor: col, row: 2) as? SmartCleanItemCell)
+
+        #expect((tierCell.titleLabelForTesting.font?.pointSize ?? 0) >= 22)
+        #expect((catCell.titleLabelForTesting.font?.pointSize ?? 0) >= 23)
+        #expect((itemCell.nameLabelForTesting.font?.pointSize ?? 0) >= 22)
+        #expect((itemCell.detailLabelForTesting.font?.pointSize ?? 0) >= 19)
+
+        // Interactive targets stay >= DesignTokens.minPointerTarget (24pt).
+        #expect(catCell.expandButtonForTesting.fittingSize.height >= DesignTokens.minPointerTarget)
+        #expect(catCell.checkBoxForTesting.fittingSize.height >= DesignTokens.minPointerTarget)
+        #expect(itemCell.checkBoxForTesting.fittingSize.height >= DesignTokens.minPointerTarget)
+        #expect(itemCell.revealButtonForTesting.fittingSize.height >= DesignTokens.minPointerTarget)
+        #expect(itemCell.quickLookButtonForTesting.fittingSize.height >= DesignTokens.minPointerTarget)
+        #expect(controller.cleanButtonForTesting.frame.height >= DesignTokens.minPointerTarget)
+        #expect(controller.rescanButtonForTesting.frame.height >= DesignTokens.minPointerTarget)
+    }
+
+    @MainActor
+    @Test("SmartClean performClean announces cleanup start at medium priority even when low-priority announcements are disabled")
+    func smartCleanCleanupStartAnnouncementMediumPriority() async throws {
+        let cleaningAnnounced = DispatchSemaphore(value: 0)
+        let expectedCleaningMsg = GotooL10n.text("smartClean.status.cleaning", defaultValue: "Moving selected items to Trash…")
+
+        final class MockPoster: AccessibilityAnnouncementPosting {
+            var posted: [(message: String, priority: NSAccessibilityPriorityLevel)] = []
+            var onPost: ((String) -> Void)?
+            func postAnnouncement(_ message: String, priority: NSAccessibilityPriorityLevel, element: Any?) {
+                posted.append((message, priority))
+                onPost?(message)
+            }
+        }
+        final class NextTurnScheduler: AccessibilityAnnouncementScheduling {
+            @MainActor
+            final class Token: AccessibilityScheduledWork {
+                var isCancelled = false
+                func cancel() { isCancelled = true }
+            }
+            func schedule(after delay: TimeInterval, action: @escaping @MainActor @Sendable () -> Void) -> AccessibilityScheduledWork {
+                let token = Token()
+                Task { @MainActor in
+                    guard !token.isCancelled else { return }
+                    action()
+                }
+                return token
+            }
+        }
+
+        let root = try makeTempDir()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let home = root.appendingPathComponent("Home", isDirectory: true)
+        let fakeTrash = root.appendingPathComponent("SimulatedTrash", isDirectory: true)
+        try FileManager.default.createDirectory(at: fakeTrash, withIntermediateDirectories: true)
+
+        let cacheFile = home.appendingPathComponent("Library/Caches/TestCache/cleanup.bin")
+        try writeBytes(1024, to: cacheFile)
+
+        let env = SmartCleanEnvironment(
+            homeDirectory: home,
+            downloadsDirectory: home.appendingPathComponent("Downloads", isDirectory: true),
+            managedApplicationsDirectories: [],
+            volumeTargetURL: root,
+            duplicateScanDirectories: [],
+            volumeCapacityProvider: { _ in (available: 100_000_000, total: 500_000_000) },
+            directorySizeCache: DirectorySizeCache(maxConcurrentScans: 2),
+            trashExecutor: { urls in
+                _ = cleaningAnnounced.wait(timeout: .now() + 1.0)
+                let fm = FileManager.default
+                var pairs: [(original: URL, trashed: URL)] = []
+                for url in urls {
+                    let dst = fakeTrash.appendingPathComponent(UUID().uuidString + "-" + url.lastPathComponent)
+                    if (try? fm.moveItem(at: url, to: dst)) != nil {
+                        pairs.append((original: url, trashed: dst))
+                    }
+                }
+                return FileService.PartialTrashResult(trashed: pairs)
+            }
+        )
+
+        let poster = MockPoster()
+        poster.onPost = { message in
+            if message == expectedCleaningMsg {
+                cleaningAnnounced.signal()
+            }
+        }
+        let service = AccessibilityAnnouncementService(
+            poster: poster,
+            scheduler: NextTurnScheduler(),
+            deduplicationWindow: 0,
+            isLowPriorityEnabled: { false }
+        )
+
+        let controller = SmartCleanWindowController(undoService: UndoService(), environment: env, autoScan: false)
+        controller.announcementService = service
+        defer { controller.window?.close() }
+
+        let item = SmartCleanItem(
+            url: cacheFile,
+            displayName: "cleanup.bin",
+            detail: "Cache file",
+            sizeBytes: 1024,
+            isDirectory: false,
+            tier: .safeToClear,
+            categoryKind: .developerCaches,
+            isSelected: true
+        )
+        let scan = SmartCleanScanResult(
+            volume: SmartCleanVolumeBreakdown(
+                volumeURL: root,
+                totalBytes: 500_000_000,
+                availableBytes: 100_000_000,
+                safeReclaimableBytes: 1024,
+                yourCallReclaimableBytes: 0
+            ),
+            categories: [SmartCleanCategory(kind: .developerCaches, items: [item], isExpanded: true)]
+        )
+        controller.loadScanResultForTesting(scan)
+        poster.posted.removeAll()
+
+        let cleanup = await controller.performCleanForTesting()
+        #expect(cleanup.didSucceed)
+        await Task.yield()
+
+        let cleaningAnnouncements = poster.posted.filter { $0.message == expectedCleaningMsg }
+        #expect(cleaningAnnouncements.count == 1)
+        #expect(cleaningAnnouncements.first?.priority == .medium)
+    }
 }

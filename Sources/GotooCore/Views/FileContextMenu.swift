@@ -1864,6 +1864,54 @@ public final class FileContextMenu: NSObject {
     @objc private func actClearTag() { onAction?(.setTag(nil)) }
     @objc private func actChooseFolderSymbol() { onAction?(.chooseFolderSymbol) }
     @objc private func actResetFolderAppearance() { onAction?(.resetFolderAppearance) }
+    @objc private func actSetFolderColor(_ sender: NSMenuItem) {
+        let hex = sender.representedObject as? String
+        onAction?(.setFolderColor(hex))
+    }
+
+    private func makeFolderColorSwatchImage(color: NSColor) -> NSImage {
+        let size = NSSize(width: 12, height: 12)
+        let img = NSImage(size: size, flipped: false) { rect in
+            color.setFill()
+            NSBezierPath(ovalIn: rect.insetBy(dx: 1, dy: 1)).fill()
+            return true
+        }
+        img.isTemplate = false
+        return img
+    }
+
+    private func makeFolderColorSubmenuItem(commonColorHex: String?) -> NSMenuItem {
+        let title = GotooL10n.text("contextMenu.folderColor", defaultValue: "Folder Color")
+        let root = NSMenuItem(title: title, action: nil, keyEquivalent: "")
+        let sub = NSMenu(title: title)
+        sub.autoenablesItems = false
+        for opt in LocationColorPalette.options {
+            let item = NSMenuItem(title: opt.name, action: #selector(actSetFolderColor(_:)), keyEquivalent: "")
+            item.target = self
+            item.representedObject = opt.hex
+            if let color = LocationColorPalette.nsColor(fromHex: opt.hex) {
+                item.image = makeFolderColorSwatchImage(color: color)
+            }
+            if commonColorHex?.caseInsensitiveCompare(opt.hex) == .orderedSame {
+                item.state = .on
+            }
+            sub.addItem(item)
+        }
+        sub.addItem(.separator())
+        let defaultItem = NSMenuItem(
+            title: GotooL10n.text("folderPicker.color.default", defaultValue: "Default"),
+            action: #selector(actSetFolderColor(_:)),
+            keyEquivalent: ""
+        )
+        defaultItem.target = self
+        defaultItem.representedObject = nil
+        if commonColorHex == nil {
+            defaultItem.state = .on
+        }
+        sub.addItem(defaultItem)
+        root.submenu = sub
+        return root
+    }
 
     private func addFolderAppearanceItems(to menu: NSMenu, entries: [FileEntry]) {
         let overrides = entries.map { FolderAppearanceService.readOverride(for: $0.url) }
@@ -1897,6 +1945,7 @@ public final class FileContextMenu: NSObject {
         }
         colorRowItem.view = colorRowView
         menu.addItem(colorRowItem)
+        menu.addItem(makeFolderColorSubmenuItem(commonColorHex: commonColorHex))
 
         if hasAnyOverride {
             add(
