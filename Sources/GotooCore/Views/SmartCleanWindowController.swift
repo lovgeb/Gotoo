@@ -4,7 +4,7 @@ import GotooAI
 
 /// Segmented horizontal disk usage bar displaying System & Apps, Safe to clear, Your call, and Available space.
 @MainActor
-public final class SmartCleanStorageBarView: NSView, GotooThemeable {
+public final class SmartCleanStorageBarView: NSView, GotooThemeable, TextScaleResponsive {
 
     public private(set) var breakdown = SmartCleanVolumeBreakdown(
         volumeURL: FileManager.default.homeDirectoryForCurrentUser,
@@ -31,6 +31,9 @@ public final class SmartCleanStorageBarView: NSView, GotooThemeable {
     private let freeDot = NSView(frame: .zero)
 
     public var trackBorderWidthForTesting: CGFloat { trackView.layer?.borderWidth ?? 0 }
+    internal var legendLabelsForTesting: [NSTextField] {
+        [systemLegendLabel, safeLegendLabel, yourCallLegendLabel, freeLegendLabel]
+    }
 
     public override init(frame frameRect: NSRect) {
         super.init(frame: frameRect)
@@ -70,6 +73,8 @@ public final class SmartCleanStorageBarView: NSView, GotooThemeable {
             dot.layer?.cornerRadius = 4
             dot.translatesAutoresizingMaskIntoConstraints = false
             label.translatesAutoresizingMaskIntoConstraints = false
+            label.lineBreakMode = .byTruncatingTail
+            label.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
 
             let itemStack = NSStackView(views: [dot, label])
             itemStack.orientation = .horizontal
@@ -78,7 +83,7 @@ public final class SmartCleanStorageBarView: NSView, GotooThemeable {
             NSLayoutConstraint.activate([
                 dot.widthAnchor.constraint(equalToConstant: 8),
                 dot.heightAnchor.constraint(equalToConstant: 8),
-                label.heightAnchor.constraint(equalToConstant: 18),
+                label.heightAnchor.constraint(greaterThanOrEqualToConstant: 18),
             ])
             legendStack.addArrangedSubview(itemStack)
         }
@@ -168,6 +173,16 @@ public final class SmartCleanStorageBarView: NSView, GotooThemeable {
             label.textColor = theme.inkSecondary
         }
     }
+
+    public func applyTextScale() {
+        let font = DesignTokens.fontMonoDigits(10.5)
+        for label in [systemLegendLabel, safeLegendLabel, yourCallLegendLabel, freeLegendLabel] {
+            label.font = font
+            label.invalidateIntrinsicContentSize()
+        }
+        invalidateIntrinsicContentSize()
+        needsLayout = true
+    }
 }
 
 /// Dedicated Smart Clean studio window displaying categorized disk breakdown,
@@ -215,6 +230,11 @@ public final class SmartCleanWindowController: NSWindowController, GotooThemeabl
         case item(categoryIndex: Int, itemIndex: Int, SmartCleanItem)
     }
 
+    private enum SelectedRowKey: Equatable {
+        case category(SmartCleanCategoryKind)
+        case item(categoryKind: SmartCleanCategoryKind, url: URL)
+    }
+
     private let headerIcon = GotooCenteredSymbolView(symbol: "sparkles.rectangle.stack", pointSize: 16, weight: .semibold)
     private let titleLabel = NSTextField.gotooOpticallyCenteredLabel("", font: DesignTokens.fontTitle(14))
     private let volumeSummaryLabel = NSTextField.gotooOpticallyCenteredLabel("", font: DesignTokens.fontMonoDigits(11))
@@ -228,7 +248,7 @@ public final class SmartCleanWindowController: NSWindowController, GotooThemeabl
     private let operationBar = ToolOperationBar(frame: .zero, compact: false)
     private var operationBarMinHeightConstraint: NSLayoutConstraint?
 
-    private let table = NSTableView(frame: .zero)
+    private let table = SmartCleanTableView(frame: .zero)
     private lazy var scrollView = DualHostWindowChrome.makeBorderlessScrollView(documentView: table)
     private let listCard = NSView(frame: .zero)
     private let emptyStateBox: PanelEmptyOverlayView
@@ -260,6 +280,11 @@ public final class SmartCleanWindowController: NSWindowController, GotooThemeabl
     public var volumeSummaryTextForTesting: String { volumeSummaryLabel.stringValue }
     public var quickLookPreviewURLForTesting: URL? { quickLookPreviewURL }
     public var tableForTesting: NSTableView { table }
+    internal var smartCleanTableForTesting: SmartCleanTableView { table }
+    internal var titleLabelForTesting: NSTextField { titleLabel }
+    internal var volumeSummaryLabelForTesting: NSTextField { volumeSummaryLabel }
+    internal var statusLabelForTesting: NSTextField { statusLabel }
+    internal var emptyStateBoxForTesting: PanelEmptyOverlayView { emptyStateBox }
 
     private var announcementElement: Any { window ?? rootView }
 
@@ -352,6 +377,22 @@ public final class SmartCleanWindowController: NSWindowController, GotooThemeabl
         table.delegate = self
         table.target = self
         table.action = #selector(tableClicked)
+        table.onSpacePressed = { [weak self] row in
+            self?.handleTableSpace(at: row)
+        }
+        table.onReturnPressed = { [weak self] row in
+            self?.handleTableReturn(at: row)
+        }
+        table.onLeftArrowPressed = { [weak self] row in
+            self?.handleTableLeftArrow(at: row)
+        }
+        table.onRightArrowPressed = { [weak self] row in
+            self?.handleTableRightArrow(at: row)
+        }
+        GotooAccessibilityHelpers.labelTable(
+            table,
+            label: GotooL10n.text("smartClean.window.title", defaultValue: "Smart Clean")
+        )
 
         listCard.addSubview(scrollView)
         listCard.addSubview(emptyStateBox)
@@ -403,6 +444,10 @@ public final class SmartCleanWindowController: NSWindowController, GotooThemeabl
         let buttonH = max(DesignTokens.minPointerTarget, 28)
         let operationBarMinH = operationBar.heightAnchor.constraint(greaterThanOrEqualToConstant: operationBar.preferredHeight())
         operationBarMinHeightConstraint = operationBarMinH
+        let storageCardPreferredTop = storageCard.topAnchor.constraint(equalTo: headerIcon.bottomAnchor, constant: 12)
+        storageCardPreferredTop.priority = .defaultLow
+        let footerDividerPreferredBottom = footerDivider.bottomAnchor.constraint(equalTo: rootView.bottomAnchor, constant: -52)
+        footerDividerPreferredBottom.priority = .defaultLow
         NSLayoutConstraint.activate([
             headerIcon.topAnchor.constraint(equalTo: rootView.topAnchor, constant: 14),
             headerIcon.leadingAnchor.constraint(equalTo: rootView.leadingAnchor, constant: 18),
@@ -411,18 +456,21 @@ public final class SmartCleanWindowController: NSWindowController, GotooThemeabl
 
             titleLabel.centerYAnchor.constraint(equalTo: headerIcon.centerYAnchor),
             titleLabel.leadingAnchor.constraint(equalTo: headerIcon.trailingAnchor, constant: 8),
-            titleLabel.heightAnchor.constraint(equalToConstant: 24),
+            titleLabel.heightAnchor.constraint(greaterThanOrEqualToConstant: 24),
 
             volumeSummaryLabel.centerYAnchor.constraint(equalTo: headerIcon.centerYAnchor),
             volumeSummaryLabel.leadingAnchor.constraint(equalTo: titleLabel.trailingAnchor, constant: 10),
             volumeSummaryLabel.trailingAnchor.constraint(lessThanOrEqualTo: rescanButton.leadingAnchor, constant: -10),
-            volumeSummaryLabel.heightAnchor.constraint(equalToConstant: 20),
+            volumeSummaryLabel.heightAnchor.constraint(greaterThanOrEqualToConstant: 20),
 
             rescanButton.centerYAnchor.constraint(equalTo: headerIcon.centerYAnchor),
             rescanButton.trailingAnchor.constraint(equalTo: rootView.trailingAnchor, constant: -18),
-            rescanButton.heightAnchor.constraint(equalToConstant: buttonH),
+            rescanButton.heightAnchor.constraint(greaterThanOrEqualToConstant: buttonH),
 
-            storageCard.topAnchor.constraint(equalTo: headerIcon.bottomAnchor, constant: 12),
+            storageCard.topAnchor.constraint(greaterThanOrEqualTo: headerIcon.bottomAnchor, constant: 12),
+            storageCard.topAnchor.constraint(greaterThanOrEqualTo: titleLabel.bottomAnchor, constant: 10),
+            storageCard.topAnchor.constraint(greaterThanOrEqualTo: rescanButton.bottomAnchor, constant: 10),
+            storageCardPreferredTop,
             storageCard.leadingAnchor.constraint(equalTo: rootView.leadingAnchor, constant: 18),
             storageCard.trailingAnchor.constraint(equalTo: rootView.trailingAnchor, constant: -18),
 
@@ -454,20 +502,22 @@ public final class SmartCleanWindowController: NSWindowController, GotooThemeabl
             footerDivider.leadingAnchor.constraint(equalTo: rootView.leadingAnchor),
             footerDivider.trailingAnchor.constraint(equalTo: rootView.trailingAnchor),
             footerDivider.heightAnchor.constraint(equalToConstant: DesignTokens.strokeHairline),
-            footerDivider.bottomAnchor.constraint(equalTo: rootView.bottomAnchor, constant: -52),
+            footerDivider.bottomAnchor.constraint(lessThanOrEqualTo: cleanButton.topAnchor, constant: -12),
+            footerDivider.bottomAnchor.constraint(lessThanOrEqualTo: statusLabel.topAnchor, constant: -10),
+            footerDividerPreferredBottom,
 
             statusLabel.leadingAnchor.constraint(equalTo: rootView.leadingAnchor, constant: 18),
             statusLabel.trailingAnchor.constraint(lessThanOrEqualTo: emptyTrashButton.leadingAnchor, constant: -12),
             statusLabel.centerYAnchor.constraint(equalTo: cleanButton.centerYAnchor),
-            statusLabel.heightAnchor.constraint(equalToConstant: 24),
+            statusLabel.heightAnchor.constraint(greaterThanOrEqualToConstant: 24),
 
             emptyTrashButton.trailingAnchor.constraint(equalTo: cleanButton.leadingAnchor, constant: -8),
             emptyTrashButton.centerYAnchor.constraint(equalTo: cleanButton.centerYAnchor),
-            emptyTrashButton.heightAnchor.constraint(equalToConstant: buttonH),
+            emptyTrashButton.heightAnchor.constraint(greaterThanOrEqualToConstant: buttonH),
 
             cleanButton.trailingAnchor.constraint(equalTo: rootView.trailingAnchor, constant: -18),
             cleanButton.bottomAnchor.constraint(equalTo: rootView.bottomAnchor, constant: -12),
-            cleanButton.heightAnchor.constraint(equalToConstant: buttonH),
+            cleanButton.heightAnchor.constraint(greaterThanOrEqualToConstant: buttonH),
         ])
 
         DualHostWindowChrome.rebuildKeyViewLoop(window: window, rootView: rootView, isEmbedded: false)
@@ -513,8 +563,18 @@ public final class SmartCleanWindowController: NSWindowController, GotooThemeabl
         titleLabel.font = DesignTokens.fontTitle(14)
         volumeSummaryLabel.font = DesignTokens.fontMonoDigits(11)
         statusLabel.font = DesignTokens.fontMonoDigits(11)
+        rescanButton.font = DesignTokens.fontSmall(11)
+        emptyTrashButton.font = DesignTokens.fontSmall(11)
+        cleanButton.font = DesignTokens.fontMedium(11.5)
+        rescanButton.invalidateIntrinsicContentSize()
+        emptyTrashButton.invalidateIntrinsicContentSize()
+        cleanButton.invalidateIntrinsicContentSize()
+        storageBar.applyTextScale()
         operationBar.applyTextScale()
         operationBarMinHeightConstraint?.constant = operationBar.preferredHeight()
+        if table.numberOfRows > 0 {
+            table.noteHeightOfRows(withIndexesChanged: IndexSet(integersIn: 0..<table.numberOfRows))
+        }
         rootView.needsLayout = true
         table.reloadData()
     }
@@ -648,7 +708,51 @@ public final class SmartCleanWindowController: NSWindowController, GotooThemeabl
         }
     }
 
+    private func selectedRowKey(for row: Int) -> SelectedRowKey? {
+        switch rows[safe: row] {
+        case .category(_, let cat):
+            return .category(cat.kind)
+        case .item(_, _, let item):
+            return .item(categoryKind: item.categoryKind, url: item.url.standardizedFileURL)
+        case .tierHeader, .none:
+            return nil
+        }
+    }
+
+    private func rowIndex(matching key: SelectedRowKey) -> Int? {
+        switch key {
+        case .category(let kind):
+            return rows.firstIndex {
+                if case .category(_, let cat) = $0 { return cat.kind == kind }
+                return false
+            }
+        case .item(let kind, let url):
+            if let exact = rows.firstIndex(where: {
+                if case .item(_, _, let item) = $0 {
+                    return item.categoryKind == kind && item.url.standardizedFileURL == url
+                }
+                return false
+            }) {
+                return exact
+            }
+            return rows.firstIndex {
+                if case .category(_, let cat) = $0 { return cat.kind == kind }
+                return false
+            }
+        }
+    }
+
     private func rebuildRows(reloadTable: Bool = true, announce: Bool = false) {
+        let activeWindow = rootView.window ?? window
+        let previousFirstResponder = activeWindow?.firstResponder
+        let wasTableFocused = previousFirstResponder === table
+        let wasTableChildFocused: Bool = {
+            guard let responderView = previousFirstResponder as? NSView else { return false }
+            return responderView !== table && responderView.isDescendant(of: table)
+        }()
+        let hadKeyboardFocusRing = table.showsKeyboardFocusRing
+        let savedSelectionKey = selectedRowKey(for: table.selectedRow)
+
         if reloadTable {
             rows.removeAll()
             for tier in SmartCleanTier.allCases {
@@ -667,6 +771,9 @@ public final class SmartCleanWindowController: NSWindowController, GotooThemeabl
                 }
             }
             table.reloadData()
+            if let savedSelectionKey, let restoredRow = rowIndex(matching: savedSelectionKey) {
+                table.selectRowIndexes(IndexSet(integer: restoredRow), byExtendingSelection: false)
+            }
         }
 
         emptyStateBox.isHidden = isScanning || !categories.isEmpty
@@ -682,6 +789,26 @@ public final class SmartCleanWindowController: NSWindowController, GotooThemeabl
                 format: GotooL10n.text("smartClean.action.cleanWithSize", defaultValue: "Clean (%@)"),
                 selectedSizeText
             )
+        }
+
+        DualHostWindowChrome.rebuildKeyViewLoop(window: activeWindow, rootView: rootView, isEmbedded: false)
+
+        if let win = activeWindow {
+            let currentResponder = win.firstResponder
+            if wasTableFocused || wasTableChildFocused {
+                let responderDetached = (currentResponder as? NSView)?.window !== win
+                if currentResponder !== table && (wasTableFocused || responderDetached || currentResponder === win) {
+                    if win.makeFirstResponder(table) {
+                        table.setKeyboardFocusRingForRestoration(hadKeyboardFocusRing || wasTableChildFocused)
+                    }
+                }
+            } else if let prevView = previousFirstResponder as? NSView,
+                prevView.window === win,
+                !prevView.isHiddenOrHasHiddenAncestor,
+                currentResponder !== prevView
+            {
+                _ = win.makeFirstResponder(prevView)
+            }
         }
 
         let summaryText: String
@@ -742,7 +869,13 @@ public final class SmartCleanWindowController: NSWindowController, GotooThemeabl
         cleanButton.isEnabled = false
         rescanButton.isEnabled = false
         let cleaningMsg = GotooL10n.text("smartClean.status.cleaning", defaultValue: "Moving selected items to Trash…")
-        operationBar.startIndeterminate(status: cleaningMsg)
+        operationBar.startIndeterminate(status: cleaningMsg, announce: false)
+        announcementService.announce(
+            cleaningMsg,
+            priority: .medium,
+            channel: .smartClean,
+            element: announcementElement
+        )
 
         let result = await SmartCleanService.clean(
             items: selected,
@@ -871,6 +1004,56 @@ public final class SmartCleanWindowController: NSWindowController, GotooThemeabl
         rebuildRows(reloadTable: true, announce: false)
     }
 
+    private func handleTableSpace(at row: Int) {
+        switch rows[safe: row] {
+        case .category(let catIdx, let category):
+            setCategorySelected(!category.someSelected, at: catIdx)
+        case .item(let catIdx, let itemIdx, let item):
+            setItemSelected(!item.isSelected, categoryIndex: catIdx, itemIndex: itemIdx)
+        case .tierHeader, .none:
+            break
+        }
+    }
+
+    private func handleTableReturn(at row: Int) {
+        switch rows[safe: row] {
+        case .category(let catIdx, _):
+            toggleCategoryExpansion(at: catIdx)
+        case .item(_, _, let item):
+            onRevealURL?(item.url)
+        case .tierHeader, .none:
+            break
+        }
+    }
+
+    private func handleTableLeftArrow(at row: Int) {
+        switch rows[safe: row] {
+        case .category(let catIdx, let category):
+            guard categories.indices.contains(catIdx), category.isExpanded else { return }
+            categories[catIdx].isExpanded = false
+            rebuildRows(reloadTable: true, announce: false)
+        case .item(let catIdx, _, _):
+            if let parentRow = rows.firstIndex(where: {
+                if case .category(let idx, _) = $0 { return idx == catIdx }
+                return false
+            }) {
+                table.selectRowIndexes(IndexSet(integer: parentRow), byExtendingSelection: false)
+                table.scrollRowToVisible(parentRow)
+            }
+        case .tierHeader, .none:
+            break
+        }
+    }
+
+    private func handleTableRightArrow(at row: Int) {
+        guard case .category(let catIdx, let category)? = rows[safe: row],
+            categories.indices.contains(catIdx),
+            !category.isExpanded
+        else { return }
+        categories[catIdx].isExpanded = true
+        rebuildRows(reloadTable: true, announce: false)
+    }
+
     private func toggleCategoryExpansion(at catIdx: Int) {
         guard categories.indices.contains(catIdx) else { return }
         categories[catIdx].isExpanded.toggle()
@@ -922,11 +1105,31 @@ extension SmartCleanWindowController: NSTableViewDataSource, NSTableViewDelegate
 
     public func numberOfRows(in tableView: NSTableView) -> Int { rows.count }
 
+    public func tableView(_ tableView: NSTableView, shouldSelectRow row: Int) -> Bool {
+        switch rows[safe: row] {
+        case .category, .item: return true
+        case .tierHeader, .none: return false
+        }
+    }
+
+    public func tableView(_ tableView: NSTableView, rowViewForRow row: Int) -> NSTableRowView? {
+        Reuse.row(tableView, SmartCleanRowView.self)
+    }
+
     public func tableView(_ tableView: NSTableView, heightOfRow row: Int) -> CGFloat {
         switch rows[safe: row] {
-        case .tierHeader: return DesignTokens.scaledRowHeight(32)
-        case .category: return DesignTokens.scaledRowHeight(40)
-        case .item, .none: return DesignTokens.scaledRowHeight(38)
+        case .tierHeader:
+            return DesignTokens.scaledRowHeight(32)
+        case .category:
+            return DesignTokens.scaledRowHeight(40)
+        case .item, .none:
+            let nameFont = DesignTokens.fontSmall(11.5)
+            let detailFont = DesignTokens.fontMicro(10)
+            let twoLineHeight =
+                ceil(nameFont.ascender - nameFont.descender + nameFont.leading)
+                + ceil(detailFont.ascender - detailFont.descender + detailFont.leading)
+                + 14
+            return max(DesignTokens.scaledRowHeight(38), twoLineHeight)
         }
     }
 
@@ -1014,6 +1217,137 @@ extension SmartCleanWindowController: @preconcurrency QLPreviewPanelDataSource, 
     }
 }
 
+// MARK: - Keyboard-Accessible Table & Row Views
+
+@MainActor
+internal final class SmartCleanTableView: NSTableView {
+    var onSpacePressed: ((Int) -> Void)?
+    var onReturnPressed: ((Int) -> Void)?
+    var onLeftArrowPressed: ((Int) -> Void)?
+    var onRightArrowPressed: ((Int) -> Void)?
+    private(set) var showsKeyboardFocusRing: Bool = false
+
+    var isKeyboardFocused: Bool {
+        showsKeyboardFocusRing && window?.isKeyWindow == true && window?.firstResponder === self
+    }
+
+    deinit {
+        NotificationCenter.default.removeObserver(self)
+    }
+
+    override func viewDidMoveToWindow() {
+        super.viewDidMoveToWindow()
+        NotificationCenter.default.removeObserver(self, name: NSWindow.didBecomeKeyNotification, object: nil)
+        NotificationCenter.default.removeObserver(self, name: NSWindow.didResignKeyNotification, object: nil)
+        if let win = window {
+            NotificationCenter.default.addObserver(
+                self,
+                selector: #selector(handleWindowKeyStateChanged),
+                name: NSWindow.didBecomeKeyNotification,
+                object: win
+            )
+            NotificationCenter.default.addObserver(
+                self,
+                selector: #selector(handleWindowKeyStateChanged),
+                name: NSWindow.didResignKeyNotification,
+                object: win
+            )
+        } else {
+            showsKeyboardFocusRing = false
+        }
+        invalidateVisibleRowFocusRings()
+    }
+
+    @objc private func handleWindowKeyStateChanged() {
+        invalidateVisibleRowFocusRings()
+    }
+
+    override func becomeFirstResponder() -> Bool {
+        let accepted = super.becomeFirstResponder()
+        if accepted {
+            showsKeyboardFocusRing = !isCurrentEventMouseClick()
+            invalidateVisibleRowFocusRings()
+        }
+        return accepted
+    }
+
+    override func resignFirstResponder() -> Bool {
+        let resigned = super.resignFirstResponder()
+        if resigned {
+            showsKeyboardFocusRing = false
+            invalidateVisibleRowFocusRings()
+        }
+        return resigned
+    }
+
+    override func mouseDown(with event: NSEvent) {
+        if showsKeyboardFocusRing {
+            showsKeyboardFocusRing = false
+            invalidateVisibleRowFocusRings()
+        }
+        super.mouseDown(with: event)
+    }
+
+    override func keyDown(with event: NSEvent) {
+        if !showsKeyboardFocusRing && window?.firstResponder === self {
+            showsKeyboardFocusRing = true
+            invalidateVisibleRowFocusRings()
+        }
+        if selectedRow >= 0 {
+            switch event.keyCode {
+            case 49:
+                onSpacePressed?(selectedRow)
+                return
+            case 36, 76:
+                onReturnPressed?(selectedRow)
+                return
+            case 123:
+                onLeftArrowPressed?(selectedRow)
+                return
+            case 124:
+                onRightArrowPressed?(selectedRow)
+                return
+            default:
+                break
+            }
+        }
+        super.keyDown(with: event)
+    }
+
+    func setKeyboardFocusRingForRestoration(_ show: Bool) {
+        showsKeyboardFocusRing = show
+        invalidateVisibleRowFocusRings()
+    }
+
+    func invalidateVisibleRowFocusRings() {
+        enumerateAvailableRowViews { rowView, _ in
+            rowView.needsDisplay = true
+        }
+    }
+}
+
+@MainActor
+internal final class SmartCleanRowView: NSTableRowView {
+    override var isSelected: Bool { didSet { needsDisplay = true } }
+
+    var shouldDrawKeyboardFocusRing: Bool {
+        guard isSelected, let tableView = superview as? SmartCleanTableView else { return false }
+        return tableView.isKeyboardFocused
+    }
+
+    override func draw(_ dirtyRect: NSRect) {
+        guard shouldDrawKeyboardFocusRing else { return }
+        let theme = AppState.shared.resolvedTheme
+        let rect = bounds.insetBy(dx: 4, dy: 2)
+        let path = NSBezierPath(roundedRect: rect, xRadius: DesignTokens.radiusRow, yRadius: DesignTokens.radiusRow)
+        theme.rowSelected.setFill()
+        path.fill()
+        GotooFocusableView.drawFocusRing(in: rect, cornerRadius: DesignTokens.radiusRow, lineWidth: 1.5)
+    }
+
+    override func drawSelection(in dirtyRect: NSRect) {}
+}
+
 // MARK: - Table Cells
 
 @MainActor
@@ -1026,6 +1360,9 @@ internal final class SmartCleanTierHeaderCell: NSTableCellView {
     private let bottomHairline = HairlineView(frame: .zero)
 
     internal var isShowingWarningTriangleForTesting: Bool { !warningIcon.isHidden }
+    internal var titleLabelForTesting: NSTextField { titleLabel }
+    internal var subtitleLabelForTesting: NSTextField { subtitleLabel }
+    internal var sizeLabelForTesting: NSTextField { sizeLabel }
 
     override init(frame frameRect: NSRect) {
         super.init(frame: frameRect)
@@ -1053,16 +1390,16 @@ internal final class SmartCleanTierHeaderCell: NSTableCellView {
 
             titleLabel.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 28),
             titleLabel.centerYAnchor.constraint(equalTo: centerYAnchor),
-            titleLabel.heightAnchor.constraint(equalToConstant: 20),
+            titleLabel.heightAnchor.constraint(greaterThanOrEqualToConstant: 20),
 
             subtitleLabel.leadingAnchor.constraint(equalTo: titleLabel.trailingAnchor, constant: 8),
             subtitleLabel.trailingAnchor.constraint(lessThanOrEqualTo: sizeLabel.leadingAnchor, constant: -10),
             subtitleLabel.centerYAnchor.constraint(equalTo: centerYAnchor),
-            subtitleLabel.heightAnchor.constraint(equalToConstant: 18),
+            subtitleLabel.heightAnchor.constraint(greaterThanOrEqualToConstant: 18),
 
             sizeLabel.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -14),
             sizeLabel.centerYAnchor.constraint(equalTo: centerYAnchor),
-            sizeLabel.heightAnchor.constraint(equalToConstant: 20),
+            sizeLabel.heightAnchor.constraint(greaterThanOrEqualToConstant: 20),
 
             bottomHairline.leadingAnchor.constraint(equalTo: leadingAnchor),
             bottomHairline.trailingAnchor.constraint(equalTo: trailingAnchor),
@@ -1080,10 +1417,13 @@ internal final class SmartCleanTierHeaderCell: NSTableCellView {
         warningIcon.isHidden = !isYourCall
         badgeDot.layer?.backgroundColor = theme.success.cgColor
         warningIcon.tintColor = theme.warning
+        titleLabel.font = DesignTokens.fontMedium(11.5)
         titleLabel.stringValue = tier.localizedTitle
         titleLabel.textColor = theme.inkPrimary
+        subtitleLabel.font = DesignTokens.fontSmall(10.5)
         subtitleLabel.stringValue = tier.localizedSubtitle
         subtitleLabel.textColor = theme.inkTertiary
+        sizeLabel.font = DesignTokens.fontMonoDigits(11)
         sizeLabel.stringValue = FileSizeFormatter.formatSystem(totalBytes)
         sizeLabel.textColor = theme.inkSecondary
         bottomHairline.lineColor = theme.hairline
@@ -1091,7 +1431,7 @@ internal final class SmartCleanTierHeaderCell: NSTableCellView {
 }
 
 @MainActor
-private final class SmartCleanCategoryCell: NSTableCellView {
+internal final class SmartCleanCategoryCell: NSTableCellView {
     private let expandBtn = GotooPillButton(title: "", symbol: "chevron.right", style: .ghost, compactIconOnly: true)
     private let checkBox = GotooCheckBox(title: "", isChecked: false)
     private let iconView = GotooCenteredSymbolView(symbol: "folder", pointSize: 13, weight: .medium)
@@ -1101,6 +1441,12 @@ private final class SmartCleanCategoryCell: NSTableCellView {
     private let bottomHairline = HairlineView(frame: .zero)
 
     private var onToggleExpand: (() -> Void)?
+
+    internal var expandButtonForTesting: GotooPillButton { expandBtn }
+    internal var checkBoxForTesting: GotooCheckBox { checkBox }
+    internal var titleLabelForTesting: NSTextField { titleLabel }
+    internal var countLabelForTesting: NSTextField { countLabel }
+    internal var sizeLabelForTesting: NSTextField { sizeLabel }
 
     override init(frame frameRect: NSRect) {
         super.init(frame: frameRect)
@@ -1120,16 +1466,17 @@ private final class SmartCleanCategoryCell: NSTableCellView {
             addSubview(view)
         }
 
+        let minTarget = DesignTokens.minPointerTarget
         NSLayoutConstraint.activate([
             expandBtn.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 8),
             expandBtn.centerYAnchor.constraint(equalTo: centerYAnchor),
-            expandBtn.widthAnchor.constraint(equalToConstant: 24),
-            expandBtn.heightAnchor.constraint(equalToConstant: 24),
+            expandBtn.widthAnchor.constraint(greaterThanOrEqualToConstant: minTarget),
+            expandBtn.heightAnchor.constraint(greaterThanOrEqualToConstant: minTarget),
 
             checkBox.leadingAnchor.constraint(equalTo: expandBtn.trailingAnchor, constant: 2),
             checkBox.centerYAnchor.constraint(equalTo: centerYAnchor),
-            checkBox.widthAnchor.constraint(equalToConstant: 24),
-            checkBox.heightAnchor.constraint(equalToConstant: 24),
+            checkBox.widthAnchor.constraint(greaterThanOrEqualToConstant: minTarget),
+            checkBox.heightAnchor.constraint(greaterThanOrEqualToConstant: minTarget),
 
             iconView.leadingAnchor.constraint(equalTo: checkBox.trailingAnchor, constant: 4),
             iconView.centerYAnchor.constraint(equalTo: centerYAnchor),
@@ -1138,16 +1485,16 @@ private final class SmartCleanCategoryCell: NSTableCellView {
 
             titleLabel.leadingAnchor.constraint(equalTo: iconView.trailingAnchor, constant: 8),
             titleLabel.centerYAnchor.constraint(equalTo: centerYAnchor),
-            titleLabel.heightAnchor.constraint(equalToConstant: 20),
+            titleLabel.heightAnchor.constraint(greaterThanOrEqualToConstant: 20),
 
             countLabel.leadingAnchor.constraint(equalTo: titleLabel.trailingAnchor, constant: 8),
             countLabel.trailingAnchor.constraint(lessThanOrEqualTo: sizeLabel.leadingAnchor, constant: -10),
             countLabel.centerYAnchor.constraint(equalTo: centerYAnchor),
-            countLabel.heightAnchor.constraint(equalToConstant: 18),
+            countLabel.heightAnchor.constraint(greaterThanOrEqualToConstant: 18),
 
             sizeLabel.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -14),
             sizeLabel.centerYAnchor.constraint(equalTo: centerYAnchor),
-            sizeLabel.heightAnchor.constraint(equalToConstant: 20),
+            sizeLabel.heightAnchor.constraint(greaterThanOrEqualToConstant: 20),
 
             bottomHairline.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 12),
             bottomHairline.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -12),
@@ -1165,11 +1512,22 @@ private final class SmartCleanCategoryCell: NSTableCellView {
         onToggleSelection: @escaping (Bool) -> Void
     ) {
         self.onToggleExpand = onToggleExpand
+        let titleText = category.kind.localizedTitle
+        let countText = String(
+            format: GotooL10n.text("smartClean.category.itemCount", defaultValue: "%d items"),
+            category.items.count
+        )
+        let sizeText = FileSizeFormatter.formatSystem(category.totalBytes)
+
         expandBtn.symbolName = category.isExpanded ? "chevron.down" : "chevron.right"
-        expandBtn.toolTip =
+        let expandActionText =
             category.isExpanded
             ? GotooL10n.text("smartClean.category.collapse", defaultValue: "Collapse items")
             : GotooL10n.text("smartClean.category.expand", defaultValue: "Expand items")
+        expandBtn.toolTip = expandActionText
+        expandBtn.setAccessibilityLabel("\(expandActionText): \(titleText)")
+        expandBtn.setAccessibilityExpanded(category.isExpanded)
+
         checkBox.onToggle = nil
         checkBox.isChecked = category.someSelected
         checkBox.onToggle = onToggleSelection
@@ -1177,17 +1535,21 @@ private final class SmartCleanCategoryCell: NSTableCellView {
         iconView.symbolName = category.kind.symbolName
         iconView.tintColor = category.tier == .safeToClear ? theme.success : theme.warning
 
-        titleLabel.stringValue = category.kind.localizedTitle
+        titleLabel.font = DesignTokens.fontMedium(12)
+        titleLabel.stringValue = titleText
         titleLabel.textColor = theme.inkPrimary
 
-        countLabel.stringValue = String(
-            format: GotooL10n.text("smartClean.category.itemCount", defaultValue: "%d items"),
-            category.items.count
-        )
+        countLabel.font = DesignTokens.fontSmall(10.5)
+        countLabel.stringValue = countText
         countLabel.textColor = theme.inkTertiary
 
-        sizeLabel.stringValue = FileSizeFormatter.formatSystem(category.totalBytes)
+        sizeLabel.font = DesignTokens.fontMonoDigits(11.5, weight: .medium)
+        sizeLabel.stringValue = sizeText
         sizeLabel.textColor = theme.inkPrimary
+
+        let checkBoxLabel = "\(titleText), \(countText), \(sizeText)"
+        GotooAccessibilityHelpers.associateLabel(titleLabel, with: checkBox, fallbackLabel: checkBoxLabel)
+
         bottomHairline.lineColor = theme.hairline.scalingAlpha(by: 0.7)
     }
 
@@ -1227,6 +1589,10 @@ internal final class SmartCleanItemCell: NSTableCellView {
     private var onReveal: (() -> Void)?
     private var onUninstall: (() -> Void)?
 
+    internal var checkBoxForTesting: GotooCheckBox { checkBox }
+    internal var nameLabelForTesting: NSTextField { nameLabel }
+    internal var detailLabelForTesting: NSTextField { detailLabel }
+    internal var sizeLabelForTesting: NSTextField { sizeLabel }
     internal var quickLookButtonForTesting: GotooPillButton { quickLookButton }
     internal var revealButtonForTesting: GotooPillButton { revealButton }
     internal var uninstallButtonForTesting: GotooPillButton { uninstallButton }
@@ -1293,38 +1659,40 @@ internal final class SmartCleanItemCell: NSTableCellView {
             addSubview(view)
         }
 
+        let minTarget = DesignTokens.minPointerTarget
         NSLayoutConstraint.activate([
             checkBox.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 38),
             checkBox.centerYAnchor.constraint(equalTo: centerYAnchor),
-            checkBox.widthAnchor.constraint(equalToConstant: 24),
-            checkBox.heightAnchor.constraint(equalToConstant: 24),
+            checkBox.widthAnchor.constraint(greaterThanOrEqualToConstant: minTarget),
+            checkBox.heightAnchor.constraint(greaterThanOrEqualToConstant: minTarget),
 
             heldApartIcon.widthAnchor.constraint(equalToConstant: 13),
             heldApartIcon.heightAnchor.constraint(equalToConstant: 16),
-            nameLabel.heightAnchor.constraint(equalToConstant: 16),
+            nameLabel.heightAnchor.constraint(greaterThanOrEqualToConstant: 16),
 
             nameStack.leadingAnchor.constraint(equalTo: checkBox.trailingAnchor, constant: 6),
             nameStack.topAnchor.constraint(equalTo: topAnchor, constant: 4),
             nameStack.trailingAnchor.constraint(lessThanOrEqualTo: sizeLabel.leadingAnchor, constant: -10),
-            nameStack.heightAnchor.constraint(equalToConstant: 16),
+            nameStack.heightAnchor.constraint(greaterThanOrEqualToConstant: 16),
 
             detailLabel.leadingAnchor.constraint(equalTo: nameStack.leadingAnchor),
             detailLabel.topAnchor.constraint(equalTo: nameStack.bottomAnchor, constant: 1),
             detailLabel.trailingAnchor.constraint(lessThanOrEqualTo: sizeLabel.leadingAnchor, constant: -10),
-            detailLabel.heightAnchor.constraint(equalToConstant: 14),
+            detailLabel.heightAnchor.constraint(greaterThanOrEqualToConstant: 14),
+            detailLabel.bottomAnchor.constraint(lessThanOrEqualTo: bottomHairline.topAnchor, constant: -3),
 
             sizeLabel.trailingAnchor.constraint(equalTo: actionStack.leadingAnchor, constant: -8),
             sizeLabel.centerYAnchor.constraint(equalTo: centerYAnchor),
-            sizeLabel.heightAnchor.constraint(equalToConstant: 20),
+            sizeLabel.heightAnchor.constraint(greaterThanOrEqualToConstant: 20),
 
-            uninstallButton.heightAnchor.constraint(equalToConstant: 24),
-            quickLookButton.widthAnchor.constraint(equalToConstant: 26),
-            quickLookButton.heightAnchor.constraint(equalToConstant: 24),
-            revealButton.heightAnchor.constraint(equalToConstant: 24),
+            uninstallButton.heightAnchor.constraint(greaterThanOrEqualToConstant: minTarget),
+            quickLookButton.widthAnchor.constraint(greaterThanOrEqualToConstant: max(minTarget, 26)),
+            quickLookButton.heightAnchor.constraint(greaterThanOrEqualToConstant: minTarget),
+            revealButton.heightAnchor.constraint(greaterThanOrEqualToConstant: minTarget),
 
             actionStack.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -12),
             actionStack.centerYAnchor.constraint(equalTo: centerYAnchor),
-            actionStack.heightAnchor.constraint(equalToConstant: 24),
+            actionStack.heightAnchor.constraint(greaterThanOrEqualToConstant: minTarget),
 
             bottomHairline.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 38),
             bottomHairline.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -12),
@@ -1354,13 +1722,34 @@ internal final class SmartCleanItemCell: NSTableCellView {
         heldApartIcon.tintColor = theme.warning
         heldApartIcon.toolTip = item.heldApartReason
 
+        let sizeText = FileSizeFormatter.formatSystem(item.sizeBytes)
+        nameLabel.font = DesignTokens.fontSmall(11.5)
         nameLabel.stringValue = item.displayName
         nameLabel.textColor = theme.inkPrimary
+        detailLabel.font = DesignTokens.fontMicro(10)
         detailLabel.stringValue = item.detail
         detailLabel.textColor = item.isHeldApart ? theme.warning : theme.inkTertiary
-        sizeLabel.stringValue = FileSizeFormatter.formatSystem(item.sizeBytes)
+        sizeLabel.font = DesignTokens.fontMonoDigits(11)
+        sizeLabel.stringValue = sizeText
         sizeLabel.textColor = theme.inkSecondary
 
+        let checkBoxLabel =
+            item.detail.isEmpty
+            ? "\(item.displayName), \(sizeText)"
+            : "\(item.displayName), \(sizeText), \(item.detail)"
+        GotooAccessibilityHelpers.associateLabel(nameLabel, with: checkBox, fallbackLabel: checkBoxLabel)
+
+        let revealTitle = GotooL10n.text("smartClean.action.revealInPane", defaultValue: "Reveal")
+        revealButton.setAccessibilityLabel("\(revealTitle): \(item.displayName)")
+        let quickLookTitle = GotooL10n.text("smartClean.action.quickLook.tooltip", defaultValue: "Preview with Quick Look")
+        quickLookButton.setAccessibilityLabel("\(quickLookTitle): \(item.displayName)")
+        let uninstallTitle = GotooL10n.text("smartClean.action.uninstallApp", defaultValue: "Uninstall…")
+        uninstallButton.setAccessibilityLabel("\(uninstallTitle): \(item.displayName)")
+
+        uninstallButton.font = DesignTokens.fontMicro(10.5)
+        revealButton.font = DesignTokens.fontMicro(10.5)
+        uninstallButton.invalidateIntrinsicContentSize()
+        revealButton.invalidateIntrinsicContentSize()
         uninstallButton.isHidden = (onUninstall == nil)
         uninstallButton.applyTheme()
         quickLookButton.applyTheme()
