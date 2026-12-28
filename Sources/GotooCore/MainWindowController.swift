@@ -14349,31 +14349,15 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
     private func presentSSHHostKeyRecovery(info: SSHHostKeyMismatchInfo, forPane paneID: UUID) {
         let hostWindow = window
         Task { @MainActor [weak self] in
-            let decision = await SSHHostKeyRecoverySheetController.present(info: info, in: hostWindow)
+            let outcome = await SSHHostKeyRecoveryCoordinator.run(info: info, in: hostWindow)
             guard let self else { return }
-            switch decision {
-            case .cancel:
+            switch outcome {
+            case .cancelled:
                 break
-            case .replaceKeyAndReconnect:
-                let removed = await SSHHostKeyService.removeKnownHostKey(host: info.host, port: info.port)
-                switch removed {
-                case .success:
-                    self.reloadPane(paneID)
-                case .failure(let err):
-                    self.state.setStatus(err.message, severity: .error, category: .remoteServer)
-                }
-            case .trustUnknownKeyAndConnect(let fingerprints):
-                let trusted = SSHHostKeyService.trustUnknownHostKey(
-                    host: info.host,
-                    port: info.port,
-                    fingerprints: fingerprints
-                )
-                switch trusted {
-                case .success:
-                    self.reloadPane(paneID)
-                case .failure(let err):
-                    self.state.setStatus(err.message, severity: .error, category: .remoteServer)
-                }
+            case .succeeded:
+                self.reloadPane(paneID)
+            case .failed(let err):
+                self.state.setStatus(err.message, severity: .error, category: .remoteServer)
             }
         }
     }

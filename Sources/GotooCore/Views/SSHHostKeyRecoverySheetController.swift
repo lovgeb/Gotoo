@@ -7,6 +7,78 @@ public enum SSHHostKeyRecoveryDecision: Equatable, Sendable {
     case trustUnknownKeyAndConnect(fingerprints: [SSHHostKeyFingerprint])
 }
 
+/// Typed outcome returned by `SSHHostKeyRecoveryCoordinator`.
+public enum SSHHostKeyRecoveryOutcome: Sendable {
+    case cancelled
+    case succeeded
+    case failed(FileOpError)
+}
+
+/// Shared coordinator that presents `SSHHostKeyRecoverySheetController` and applies
+/// the user's verified host-key decision to `known_hosts`.
+@MainActor
+public enum SSHHostKeyRecoveryCoordinator {
+    public static func run(
+        info: SSHHostKeyMismatchInfo,
+        in window: NSWindow?,
+        fingerprintLoader: (@Sendable (String, Int) async -> Result<[SSHHostKeyFingerprint], FileOpError>)? = nil,
+        onViewTranscript: (() -> Void)? = nil,
+        controlMasterPool: SSHControlMasterPool = .shared
+    ) async -> SSHHostKeyRecoveryOutcome {
+        let decision = await SSHHostKeyRecoverySheetController.present(
+            info: info,
+            in: window,
+            fingerprintLoader: fingerprintLoader,
+            onViewTranscript: onViewTranscript
+        )
+        return await apply(
+            decision: decision,
+            for: info,
+            controlMasterPool: controlMasterPool
+        )
+    }
+
+    public static func apply(
+        decision: SSHHostKeyRecoveryDecision,
+        for info: SSHHostKeyMismatchInfo,
+        controlMasterPool: SSHControlMasterPool = .shared
+    ) async -> SSHHostKeyRecoveryOutcome {
+        let targetPath = info.targetKnownHostsPath
+        switch decision {
+        case .cancel:
+            return .cancelled
+        case .replaceKeyAndReconnect(let fingerprints):
+            let result = await SSHHostKeyService.replaceKnownHostKey(
+                host: info.host,
+                port: info.port,
+                fingerprints: fingerprints,
+                knownHostsPath: targetPath,
+                controlMasterPool: controlMasterPool
+            )
+            switch result {
+            case .success:
+                return .succeeded
+            case .failure(let error):
+                return .failed(error)
+            }
+        case .trustUnknownKeyAndConnect(let fingerprints):
+            let result = SSHHostKeyService.trustUnknownHostKey(
+                host: info.host,
+                port: info.port,
+                fingerprints: fingerprints,
+                knownHostsPath: targetPath,
+                controlMasterPool: controlMasterPool
+            )
+            switch result {
+            case .success:
+                return .succeeded
+            case .failure(let error):
+                return .failed(error)
+            }
+        }
+    }
+}
+
 /// Interactive confirmation sheet for changed or unknown SSH host keys.
 /// Fetches the server's current SHA-256 fingerprint on demand without modifying `~/.ssh/known_hosts`
 /// until the user explicitly confirms.
@@ -43,6 +115,7 @@ public final class SSHHostKeyRecoverySheetController: GotooAccessibleWindowContr
     private let fingerprintLoader: @Sendable (String, Int) async -> Result<[SSHHostKeyFingerprint], FileOpError>
     private let onViewTranscript: (() -> Void)?
     private var fetchTask: Task<Void, Never>?
+    private var fetchGeneration: UInt64 = 0
     private var didFinish = false
 
     private let headerIconView: GotooCenteredSymbolView
@@ -53,6 +126,7 @@ public final class SSHHostKeyRecoverySheetController: GotooAccessibleWindowContr
     private let offendingLabel = NSTextField(wrappingLabelWithString: "")
 
     private let fingerprintHeaderLabel = NSTextField.gotooOpticallyCenteredLabel("", alignment: .left)
+    public let retryButton: GotooPillButton
     private let fingerprintCard = BackgroundView(frame: .zero)
     private let fingerprintSpinner = NSProgressIndicator(frame: .zero)
     private let fingerprintTextView = NSTextView(frame: .zero)
@@ -62,6 +136,13 @@ public final class SSHHostKeyRecoverySheetController: GotooAccessibleWindowContr
     public let viewTranscriptButton: GotooPillButton
     public let cancelButton: GotooPillButton
     public let confirmButton: GotooPillButton
+
+    private var hasVerifiedKeyLines: Bool {
+        loadedFingerprints.contains { fp in
+            let trimmed = fp.rawKeyLine.trimmingCharacters(in: .whitespacesAndNewlines)
+            return !trimmed.isEmpty && !trimmed.hasPrefix("#")
+        }
+    }
 
     public init(
         info: SSHHostKeyMismatchInfo,
@@ -84,6 +165,15 @@ public final class SSHHostKeyRecoverySheetController: GotooAccessibleWindowContr
             accessibilityLabel: info.isUnknownHostKey
                 ? GotooL10n.text("sshHostKey.sheet.unknownTitle", defaultValue: "Verify SSH Host Key")
                 : GotooL10n.text("sshHostKey.sheet.changedTitle", defaultValue: "SSH Host Key Has Changed")
+        )
+        self.retryButton = GotooPillButton(
+            title: GotooL10n.text("sshHostKey.sheet.retry", defaultValue: "Retry"),
+            symbol: "arrow.clockwise",
+            style: .neutral,
+            tooltip: GotooL10n.text(
+                "sshHostKey.sheet.retryTooltip",
+                defaultValue: "Retry fetching the server SHA-256 fingerprint"
+            )
         )
         self.viewTranscriptButton = GotooPillButton(
             title: GotooL10n.text("sshHostKey.sheet.viewTranscript", defaultValue: "View Transcript"),
@@ -134,7 +224,12 @@ public final class SSHHostKeyRecoverySheetController: GotooAccessibleWindowContr
     required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
 
     public override func keyViewLoopRoots() -> [NSView] {
-        [viewTranscriptButton, cancelButton, confirmButton]
+        var roots: [NSView] = []
+        if !retryButton.isHidden {
+            roots.append(retryButton)
+        }
+        roots.append(contentsOf: [viewTranscriptButton, cancelButton, confirmButton])
+        return roots
     }
 
     public override func preferredInitialFirstResponder() -> NSView? {
@@ -206,8 +301,14 @@ public final class SSHHostKeyRecoverySheetController: GotooAccessibleWindowContr
             "sshHostKey.sheet.fingerprintHeader",
             defaultValue: "Current Server SHA-256 Fingerprint"
         )
-        fingerprintHeaderLabel.frame = NSRect(x: pad, y: 204, width: width - pad * 2, height: 20)
+        fingerprintHeaderLabel.frame = NSRect(x: pad, y: 204, width: width - pad * 2 - 96, height: 20)
         content.addSubview(fingerprintHeaderLabel)
+
+        retryButton.target = self
+        retryButton.action = #selector(retryClicked)
+        retryButton.frame = NSRect(x: width - pad - 88, y: 201, width: 88, height: 24)
+        retryButton.isHidden = true
+        content.addSubview(retryButton)
 
         fingerprintCard.cornerRadius = DesignTokens.radiusControl
         fingerprintCard.borderWidth = DesignTokens.strokeHairline
@@ -254,13 +355,26 @@ public final class SSHHostKeyRecoverySheetController: GotooAccessibleWindowContr
         confirmButton.target = self
         confirmButton.action = #selector(confirmClicked)
         confirmButton.frame = NSRect(x: width - pad - 192, y: 12, width: 192, height: 28)
-        if info.isUnknownHostKey {
-            confirmButton.isEnabled = false
-        }
+        confirmButton.isEnabled = false
         content.addSubview(confirmButton)
     }
 
+    private func setRetryButtonHidden(_ hidden: Bool) {
+        guard retryButton.isHidden != hidden else { return }
+        retryButton.isHidden = hidden
+        rebuildKeyViewLoop()
+    }
+
     private func beginFingerprintFetch() {
+        fetchTask?.cancel()
+        fetchTask = nil
+        fetchGeneration &+= 1
+        let generation = fetchGeneration
+
+        loadedFingerprints = []
+        confirmButton.isEnabled = false
+        setRetryButtonHidden(true)
+
         fingerprintSpinner.isHidden = false
         fingerprintSpinner.startAnimation(nil)
         fingerprintTextView.string = GotooL10n.text(
@@ -272,20 +386,36 @@ public final class SSHHostKeyRecoverySheetController: GotooAccessibleWindowContr
         let loader = fingerprintLoader
         fetchTask = Task { @MainActor [weak self] in
             let result = await loader(host, port)
-            guard let self, !Task.isCancelled else { return }
+            guard let self, !Task.isCancelled, self.fetchGeneration == generation else { return }
             self.fingerprintSpinner.stopAnimation(nil)
             self.fingerprintSpinner.isHidden = true
             switch result {
             case .success(let fingerprints):
                 self.loadedFingerprints = fingerprints
-                let lines = fingerprints.map { fp in
-                    if let bits = fp.bits {
-                        return "\(fp.keyType) (\(bits)-bit)\n\(fp.sha256Fingerprint)"
+                if self.hasVerifiedKeyLines {
+                    let lines = fingerprints.map { fp in
+                        if let bits = fp.bits {
+                            return "\(fp.keyType) (\(bits)-bit)\n\(fp.sha256Fingerprint)"
+                        }
+                        return "\(fp.keyType)\n\(fp.sha256Fingerprint)"
                     }
-                    return "\(fp.keyType)\n\(fp.sha256Fingerprint)"
+                    self.fingerprintTextView.string = lines.joined(separator: "\n\n")
+                    self.confirmButton.isEnabled = true
+                    self.setRetryButtonHidden(true)
+                } else {
+                    self.fingerprintTextView.string =
+                        fingerprints.isEmpty
+                        ? GotooL10n.text(
+                            "sshHostKey.error.noKeysReturned",
+                            defaultValue: "Could not retrieve the server's SSH host key fingerprint."
+                        )
+                        : GotooL10n.text(
+                            "sshHostKey.error.noKeyLinesToTrust",
+                            defaultValue: "No verified host key data is available to save."
+                        )
+                    self.confirmButton.isEnabled = false
+                    self.setRetryButtonHidden(false)
                 }
-                self.fingerprintTextView.string = lines.joined(separator: "\n\n")
-                self.confirmButton.isEnabled = true
             case .failure(let err):
                 self.loadedFingerprints = []
                 self.fingerprintTextView.string = String(
@@ -295,10 +425,15 @@ public final class SSHHostKeyRecoverySheetController: GotooAccessibleWindowContr
                     ),
                     err.message
                 )
-                self.confirmButton.isEnabled = !self.info.isUnknownHostKey
+                self.confirmButton.isEnabled = false
+                self.setRetryButtonHidden(false)
             }
             self.applyTheme()
         }
+    }
+
+    @objc private func retryClicked() {
+        beginFingerprintFetch()
     }
 
     @objc private func viewTranscriptClicked() {
@@ -321,11 +456,16 @@ public final class SSHHostKeyRecoverySheetController: GotooAccessibleWindowContr
     }
 
     @objc private func confirmClicked() {
+        guard hasVerifiedKeyLines else { return }
         if info.isUnknownHostKey {
             finish(with: .trustUnknownKeyAndConnect(fingerprints: loadedFingerprints))
         } else {
             finish(with: .replaceKeyAndReconnect(fingerprints: loadedFingerprints))
         }
+    }
+
+    public func triggerRetryForTesting() {
+        retryClicked()
     }
 
     public func triggerCancelForTesting() {
@@ -361,6 +501,7 @@ public final class SSHHostKeyRecoverySheetController: GotooAccessibleWindowContr
         warningLabel.font = DesignTokens.fontSmall(11.5)
         offendingLabel.font = DesignTokens.fontMonospace(10.5)
         fingerprintHeaderLabel.font = DesignTokens.fontMedium(12)
+        retryButton.font = DesignTokens.fontSmall(12)
         fingerprintTextView.font = DesignTokens.fontMonospace(11.5)
         viewTranscriptButton.font = DesignTokens.fontSmall(12)
         cancelButton.font = DesignTokens.fontSmall(12)
@@ -387,6 +528,7 @@ public final class SSHHostKeyRecoverySheetController: GotooAccessibleWindowContr
         fingerprintCard.borderColor = theme.hairline
         fingerprintTextView.textColor = theme.inkPrimary
 
+        retryButton.applyTheme()
         viewTranscriptButton.applyTheme()
         cancelButton.applyTheme()
         confirmButton.applyTheme()

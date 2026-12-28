@@ -63471,6 +63471,38 @@
         }
       }
     },
+    "sshHostKey.sheet.retry": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Retry"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "重试"
+          }
+        }
+      }
+    },
+    "sshHostKey.sheet.retryTooltip": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Retry fetching the server SHA-256 fingerprint"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "重新获取服务器的 SHA-256 指纹"
+          }
+        }
+      }
+    },
     "sshHostKey.sheet.targetFormat": {
       "localizations": {
         "en": {

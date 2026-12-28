@@ -10,11 +10,16 @@ public final class DirectoryErrorOverlayView: NSView {
     public var onKeyViewLoopNeedsRebuild: (() -> Void)?
 
     public private(set) var currentError: DirectoryLoadError?
+    public private(set) var recoveryErrorMessage: String?
     public let openSettingsButton: GotooPillButton
     public var openPrivacySettingsButton: GotooPillButton { openSettingsButton }
     public let recoverHostKeyButton: GotooPillButton
     public let viewTranscriptButton: GotooPillButton
     public let retryButton: GotooPillButton
+
+    internal var displayedDetailTextForTesting: String {
+        detailLabel.stringValue
+    }
 
     private let contentStack = NSStackView()
     private let iconView = NSImageView()
@@ -171,6 +176,7 @@ public final class DirectoryErrorOverlayView: NSView {
         let wasHidden = isHidden
         let previousVisibleButtonIDs = wasHidden ? [] : visibleActionButtons.map(ObjectIdentifier.init)
         currentError = error
+        recoveryErrorMessage = nil
         guard let error else {
             isHidden = true
             if !wasHidden || !hasConfiguredKeyViewChain {
@@ -275,7 +281,7 @@ public final class DirectoryErrorOverlayView: NSView {
             iconView.contentTintColor = theme.inkTertiary
         }
         titleLabel.textColor = theme.inkPrimary
-        detailLabel.textColor = theme.inkSecondary
+        detailLabel.textColor = recoveryErrorMessage != nil ? theme.danger : theme.inkSecondary
         openSettingsButton.applyTheme()
         recoverHostKeyButton.applyTheme()
         retryButton.applyTheme()
@@ -296,28 +302,30 @@ public final class DirectoryErrorOverlayView: NSView {
             handler(info)
             return
         }
-        let hostWindow = window
         Task { @MainActor [weak self] in
-            let decision = await SSHHostKeyRecoverySheetController.present(info: info, in: hostWindow)
-            guard let self else { return }
-            switch decision {
-            case .cancel:
-                break
-            case .replaceKeyAndReconnect:
-                let removed = await SSHHostKeyService.removeKnownHostKey(host: info.host, port: info.port)
-                if case .success = removed {
-                    self.onRetry?()
-                }
-            case .trustUnknownKeyAndConnect(let fingerprints):
-                let trusted = SSHHostKeyService.trustUnknownHostKey(
-                    host: info.host,
-                    port: info.port,
-                    fingerprints: fingerprints
-                )
-                if case .success = trusted {
-                    self.onRetry?()
-                }
-            }
+            await self?.performHostKeyRecovery(info: info)
+        }
+    }
+
+    internal func performHostKeyRecoveryForTesting(info: SSHHostKeyMismatchInfo) async {
+        await performHostKeyRecovery(info: info)
+    }
+
+    private func performHostKeyRecovery(info: SSHHostKeyMismatchInfo) async {
+        let outcome = await SSHHostKeyRecoveryCoordinator.run(info: info, in: window)
+        switch outcome {
+        case .cancelled:
+            break
+        case .succeeded:
+            recoveryErrorMessage = nil
+            applyTheme()
+            onRetry?()
+        case .failed(let err):
+            guard currentError?.sshHostKeyMismatchInfo == info else { return }
+            recoveryErrorMessage = err.message
+            detailLabel.stringValue = err.message
+            applyTheme()
+            needsLayout = true
         }
     }
 
