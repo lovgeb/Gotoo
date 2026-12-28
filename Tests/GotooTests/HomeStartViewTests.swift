@@ -348,6 +348,11 @@ struct HomeStartViewTests {
     }
 
     @MainActor
+    private func pumpMainRunLoop(seconds: TimeInterval = 0.05) {
+        RunLoop.main.run(mode: .default, before: Date().addingTimeInterval(seconds))
+    }
+
+    @MainActor
     @Test("HomeCustomizePopoverController pins popover behavior during open panels and applies or cancels cleanly")
     func homeCustomizePopoverModalPickerOpenAndCancelBehavior() async {
         defer {
@@ -457,6 +462,8 @@ struct HomeStartViewTests {
             autoreleasepool {
                 presenter.popoverDidClose(Notification(name: NSPopover.didCloseNotification, object: nil))
             }
+            // AppKit retains NSViewController briefly across pending preferredContentSize RunLoop transactions.
+            self.pumpMainRunLoop()
             return [pinnedURL]
         }
 
@@ -471,6 +478,7 @@ struct HomeStartViewTests {
         }
 
         let pinnedDelivered = await waitUntil { persistedChanges.count == 1 }
+        pumpMainRunLoop()
         #expect(pinnedDelivered == true)
         #expect(observedBehaviorBeforeClose == .applicationDefined)
         #expect(presenter.activePopover == nil)
@@ -487,6 +495,7 @@ struct HomeStartViewTests {
             autoreleasepool {
                 presenter.popoverDidClose(Notification(name: NSPopover.didCloseNotification, object: nil))
             }
+            self.pumpMainRunLoop()
             return [imageURL]
         }
 
@@ -501,6 +510,7 @@ struct HomeStartViewTests {
         }
 
         let imageDelivered = await waitUntil { persistedChanges.count == 2 }
+        pumpMainRunLoop()
         #expect(imageDelivered == true)
         #expect(observedImageBehaviorBeforeClose == .applicationDefined)
         #expect(presenter.activePopover == nil)

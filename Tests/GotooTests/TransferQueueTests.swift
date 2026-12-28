@@ -690,17 +690,17 @@ struct TransferQueueTests {
     @Test("TaskListWindowController conforms to TextScaleResponsive and scales table rowHeight")
     func taskListWindowTextScaleResponsiveRowHeight() {
         let prevScale = AppState.shared.settings.textScale
-        defer { AppState.shared.settings.textScale = prevScale }
+        defer { AppState.shared.applyTextScale(prevScale) }
 
         let ctrl = TaskListWindowController()
         defer { ctrl.close() }
         #expect((ctrl as AnyObject) is any TextScaleResponsive)
 
-        AppState.shared.settings.textScale = 1.0
+        AppState.shared.applyTextScale(1.0)
         ctrl.applyTextScale()
         let baseRowHeight = ctrl.tableRowHeightForTesting
 
-        AppState.shared.settings.textScale = 1.35
+        AppState.shared.applyTextScale(1.35)
         ctrl.applyTextScale()
         let scaledRowHeight = ctrl.tableRowHeightForTesting
 
