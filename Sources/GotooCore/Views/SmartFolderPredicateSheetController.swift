@@ -100,46 +100,242 @@ public final class SmartFolderPredicateSheetController: GotooAccessibleWindowCon
 
     public enum NameOperator: String, CaseIterable, Equatable, Sendable {
         case contains
-        case beginsWith
-        case endsWith
-        case exact
-        case regex
         case doesNotContain
+        case beginsWith
+        case doesNotBeginWith
+        case endsWith
+        case doesNotEndWith
+        case exact
+        case isNotExact
+        case regex
+        case doesNotMatchRegex
+
+        public var isNegated: Bool {
+            switch self {
+            case .doesNotContain, .doesNotBeginWith, .doesNotEndWith, .isNotExact, .doesNotMatchRegex:
+                return true
+            case .contains, .beginsWith, .endsWith, .exact, .regex:
+                return false
+            }
+        }
+
+        public func withNegated(_ negated: Bool) -> NameOperator {
+            switch self {
+            case .contains, .doesNotContain:
+                return negated ? .doesNotContain : .contains
+            case .beginsWith, .doesNotBeginWith:
+                return negated ? .doesNotBeginWith : .beginsWith
+            case .endsWith, .doesNotEndWith:
+                return negated ? .doesNotEndWith : .endsWith
+            case .exact, .isNotExact:
+                return negated ? .isNotExact : .exact
+            case .regex, .doesNotMatchRegex:
+                return negated ? .doesNotMatchRegex : .regex
+            }
+        }
 
         public var localizedTitle: String {
             switch self {
             case .contains:
                 return GotooL10n.text("smartFolder.nameOp.contains", defaultValue: "contains")
-            case .beginsWith:
-                return GotooL10n.text("smartFolder.nameOp.beginsWith", defaultValue: "begins with")
-            case .endsWith:
-                return GotooL10n.text("smartFolder.nameOp.endsWith", defaultValue: "ends with")
-            case .exact:
-                return GotooL10n.text("smartFolder.nameOp.exact", defaultValue: "is")
-            case .regex:
-                return GotooL10n.text("smartFolder.nameOp.regex", defaultValue: "matches regex")
             case .doesNotContain:
                 return GotooL10n.text("smartFolder.nameOp.doesNotContain", defaultValue: "does not contain")
+            case .beginsWith:
+                return GotooL10n.text("smartFolder.nameOp.beginsWith", defaultValue: "begins with")
+            case .doesNotBeginWith:
+                return GotooL10n.text("smartFolder.nameOp.doesNotBeginWith", defaultValue: "does not begin with")
+            case .endsWith:
+                return GotooL10n.text("smartFolder.nameOp.endsWith", defaultValue: "ends with")
+            case .doesNotEndWith:
+                return GotooL10n.text("smartFolder.nameOp.doesNotEndWith", defaultValue: "does not end with")
+            case .exact:
+                return GotooL10n.text("smartFolder.nameOp.exact", defaultValue: "is")
+            case .isNotExact:
+                return GotooL10n.text("smartFolder.nameOp.isNotExact", defaultValue: "is not")
+            case .regex:
+                return GotooL10n.text("smartFolder.nameOp.regex", defaultValue: "matches regex")
+            case .doesNotMatchRegex:
+                return GotooL10n.text("smartFolder.nameOp.doesNotMatchRegex", defaultValue: "does not match regex")
+            }
+        }
+    }
+
+    public enum SizeOperator: String, CaseIterable, Equatable, Sendable {
+        case greaterThan
+        case notGreaterThan
+        case lessThan
+        case notLessThan
+
+        public init(sizeOp: SearchQuery.SizeOp, negated: Bool) {
+            switch sizeOp {
+            case .greaterThan:
+                self = negated ? .notGreaterThan : .greaterThan
+            case .lessThan:
+                self = negated ? .notLessThan : .lessThan
+            }
+        }
+
+        public var sizeOp: SearchQuery.SizeOp {
+            switch self {
+            case .greaterThan, .notGreaterThan: return .greaterThan
+            case .lessThan, .notLessThan: return .lessThan
+            }
+        }
+
+        public var isNegated: Bool {
+            switch self {
+            case .notGreaterThan, .notLessThan: return true
+            case .greaterThan, .lessThan: return false
+            }
+        }
+
+        public var localizedTitle: String {
+            switch self {
+            case .greaterThan:
+                return GotooL10n.text("smartFolder.sizeOp.greaterThan", defaultValue: "greater than")
+            case .notGreaterThan:
+                return GotooL10n.text("smartFolder.sizeOp.notGreaterThan", defaultValue: "not greater than")
+            case .lessThan:
+                return GotooL10n.text("smartFolder.sizeOp.lessThan", defaultValue: "less than")
+            case .notLessThan:
+                return GotooL10n.text("smartFolder.sizeOp.notLessThan", defaultValue: "not less than")
             }
         }
     }
 
     public enum DateOperator: String, CaseIterable, Equatable, Sendable {
         case withinDays
+        case notWithinDays
         case after
+        case notAfter
         case before
+        case notBefore
         case between
+        case notBetween
+
+        public var isNegated: Bool {
+            switch self {
+            case .notWithinDays, .notAfter, .notBefore, .notBetween:
+                return true
+            case .withinDays, .after, .before, .between:
+                return false
+            }
+        }
+
+        public func withNegated(_ negated: Bool) -> DateOperator {
+            switch self {
+            case .withinDays, .notWithinDays:
+                return negated ? .notWithinDays : .withinDays
+            case .after, .notAfter:
+                return negated ? .notAfter : .after
+            case .before, .notBefore:
+                return negated ? .notBefore : .before
+            case .between, .notBetween:
+                return negated ? .notBetween : .between
+            }
+        }
 
         public var localizedTitle: String {
             switch self {
             case .withinDays:
                 return GotooL10n.text("smartFolder.dateOp.withinDays", defaultValue: "within last")
+            case .notWithinDays:
+                return GotooL10n.text("smartFolder.dateOp.notWithinDays", defaultValue: "not within last")
             case .after:
                 return GotooL10n.text("smartFolder.dateOp.after", defaultValue: "after")
+            case .notAfter:
+                return GotooL10n.text("smartFolder.dateOp.notAfter", defaultValue: "not after")
             case .before:
                 return GotooL10n.text("smartFolder.dateOp.before", defaultValue: "before")
+            case .notBefore:
+                return GotooL10n.text("smartFolder.dateOp.notBefore", defaultValue: "not before")
             case .between:
                 return GotooL10n.text("smartFolder.dateOp.between", defaultValue: "between")
+            case .notBetween:
+                return GotooL10n.text("smartFolder.dateOp.notBetween", defaultValue: "not between")
+            }
+        }
+    }
+
+    public enum RuleRowValidationError: Error, Equatable, Sendable {
+        case emptyExtension
+        case emptyName
+        case emptyRegex
+        case invalidSize
+        case invalidDays
+        case invalidDate
+        case emptyTag
+        case emptyKeyword
+
+        public var localizedMessage: String {
+            switch self {
+            case .emptyExtension:
+                return GotooL10n.text("smartFolder.validation.emptyExtension", defaultValue: "Enter a file extension (e.g. pdf)")
+            case .emptyName:
+                return GotooL10n.text("smartFolder.validation.emptyName", defaultValue: "Enter filename text")
+            case .emptyRegex:
+                return GotooL10n.text("smartFolder.validation.emptyRegex", defaultValue: "Enter a regular expression")
+            case .invalidSize:
+                return GotooL10n.text("smartFolder.validation.invalidSize", defaultValue: "Enter a valid non-negative file size")
+            case .invalidDays:
+                return GotooL10n.text("smartFolder.validation.invalidDays", defaultValue: "Enter a whole number of days (1 or more)")
+            case .invalidDate:
+                return GotooL10n.text("smartFolder.validation.invalidDate", defaultValue: "Enter a valid date in YYYY-MM-DD format")
+            case .emptyTag:
+                return GotooL10n.text("smartFolder.validation.emptyTag", defaultValue: "Enter a tag name")
+            case .emptyKeyword:
+                return GotooL10n.text("smartFolder.validation.emptyKeyword", defaultValue: "Enter a keyword")
+            }
+        }
+    }
+
+    public enum RuleGroupValidationError: Error, Equatable, Sendable {
+        case emptyGroup
+
+        public var localizedMessage: String {
+            switch self {
+            case .emptyGroup:
+                return GotooL10n.text("smartFolder.validation.emptyGroup", defaultValue: "Add at least one rule or remove this group")
+            }
+        }
+    }
+
+    public struct RuleValidationReport: Equatable, Sendable {
+        public var rowErrors: [UUID: RuleRowValidationError]
+        public var groupErrors: [UUID: RuleGroupValidationError]
+
+        public init(
+            rowErrors: [UUID: RuleRowValidationError] = [:],
+            groupErrors: [UUID: RuleGroupValidationError] = [:]
+        ) {
+            self.rowErrors = rowErrors
+            self.groupErrors = groupErrors
+        }
+
+        public var isValid: Bool {
+            rowErrors.isEmpty && groupErrors.isEmpty
+        }
+
+        public var errorCount: Int {
+            rowErrors.count + groupErrors.count
+        }
+    }
+
+    public enum RuleCompilationResult: Equatable, Sendable {
+        case valid(SearchRuleGroup)
+        case invalid(RuleValidationReport)
+
+        public var group: SearchRuleGroup? {
+            if case .valid(let group) = self { return group }
+            return nil
+        }
+
+        public var report: RuleValidationReport {
+            switch self {
+            case .valid:
+                return RuleValidationReport()
+            case .invalid(let report):
+                return report
             }
         }
     }
@@ -159,6 +355,7 @@ public final class SmartFolderPredicateSheetController: GotooAccessibleWindowCon
         public var dateStartText: String
         public var dateEndText: String
         public var tagValue: String
+        public var isCustomTag: Bool
 
         public init(
             id: UUID = UUID(),
@@ -174,7 +371,8 @@ public final class SmartFolderPredicateSheetController: GotooAccessibleWindowCon
             dateDaysText: String = "7",
             dateStartText: String = SearchQuery.formatISODate(Date()),
             dateEndText: String = SearchQuery.formatISODate(Date()),
-            tagValue: String = ""
+            tagValue: String = "",
+            isCustomTag: Bool = false
         ) {
             self.id = id
             self.attribute = attribute
@@ -190,6 +388,19 @@ public final class SmartFolderPredicateSheetController: GotooAccessibleWindowCon
             self.dateStartText = dateStartText
             self.dateEndText = dateEndText
             self.tagValue = tagValue
+            self.isCustomTag = isCustomTag
+        }
+
+        public var effectiveNameOperator: NameOperator {
+            nameOperator.withNegated(nameOperator.isNegated || negated)
+        }
+
+        public var effectiveSizeOperator: SizeOperator {
+            SizeOperator(sizeOp: sizeOp, negated: negated)
+        }
+
+        public var effectiveDateOperator: DateOperator {
+            dateOperator.withNegated(dateOperator.isNegated || negated)
         }
 
         public static func fromTerm(_ term: SearchQuery.Term) -> RuleRowModel {
@@ -202,18 +413,28 @@ public final class SmartFolderPredicateSheetController: GotooAccessibleWindowCon
                 let mapped: NameOperator
                 switch op {
                 case .contains: mapped = neg ? .doesNotContain : .contains
-                case .beginsWith: mapped = .beginsWith
-                case .endsWith: mapped = .endsWith
-                case .exact: mapped = .exact
+                case .beginsWith: mapped = neg ? .doesNotBeginWith : .beginsWith
+                case .endsWith: mapped = neg ? .doesNotEndWith : .endsWith
+                case .exact: mapped = neg ? .isNotExact : .exact
                 }
-                return RuleRowModel(attribute: .name, negated: op == .contains ? false : neg, textValue: value, nameOperator: mapped)
+                return RuleRowModel(attribute: .name, negated: neg, textValue: value, nameOperator: mapped)
             case .regex(let pattern, let neg):
-                return RuleRowModel(attribute: .name, negated: neg, textValue: pattern, nameOperator: .regex)
+                return RuleRowModel(
+                    attribute: .name,
+                    negated: neg,
+                    textValue: pattern,
+                    nameOperator: neg ? .doesNotMatchRegex : .regex
+                )
             case .size(let op, let bytes, let neg):
                 let (amountText, unit) = decomposeSize(bytes)
                 return RuleRowModel(attribute: .size, negated: neg, sizeOp: op, sizeAmountText: amountText, sizeUnit: unit)
             case .modifiedWithinDays(let days, let neg):
-                return RuleRowModel(attribute: .modifiedDate, negated: neg, dateOperator: .withinDays, dateDaysText: "\(max(1, days))")
+                return RuleRowModel(
+                    attribute: .modifiedDate,
+                    negated: neg,
+                    dateOperator: neg ? .notWithinDays : .withinDays,
+                    dateDaysText: "\(max(1, days))"
+                )
             case .modifiedDate(let comparison, let neg):
                 return fromDateComparison(comparison, attribute: .modifiedDate, negated: neg)
             case .createdDate(let comparison, let neg):
@@ -228,16 +449,31 @@ public final class SmartFolderPredicateSheetController: GotooAccessibleWindowCon
         private static func fromDateComparison(_ comparison: SearchQuery.DateComparison, attribute: RuleAttribute, negated: Bool) -> RuleRowModel {
             switch comparison {
             case .withinDays(let days):
-                return RuleRowModel(attribute: attribute, negated: negated, dateOperator: .withinDays, dateDaysText: "\(max(1, days))")
+                return RuleRowModel(
+                    attribute: attribute,
+                    negated: negated,
+                    dateOperator: negated ? .notWithinDays : .withinDays,
+                    dateDaysText: "\(max(1, days))"
+                )
             case .after(let date):
-                return RuleRowModel(attribute: attribute, negated: negated, dateOperator: .after, dateStartText: SearchQuery.formatISODate(date))
+                return RuleRowModel(
+                    attribute: attribute,
+                    negated: negated,
+                    dateOperator: negated ? .notAfter : .after,
+                    dateStartText: SearchQuery.formatISODate(date)
+                )
             case .before(let date):
-                return RuleRowModel(attribute: attribute, negated: negated, dateOperator: .before, dateStartText: SearchQuery.formatISODate(date))
+                return RuleRowModel(
+                    attribute: attribute,
+                    negated: negated,
+                    dateOperator: negated ? .notBefore : .before,
+                    dateStartText: SearchQuery.formatISODate(date)
+                )
             case .between(let start, let end):
                 return RuleRowModel(
                     attribute: attribute,
                     negated: negated,
-                    dateOperator: .between,
+                    dateOperator: negated ? .notBetween : .between,
                     dateStartText: SearchQuery.formatISODate(start),
                     dateEndText: SearchQuery.formatISODate(end)
                 )
@@ -269,76 +505,101 @@ public final class SmartFolderPredicateSheetController: GotooAccessibleWindowCon
             return ("\(max(0, bytes))", .bytes)
         }
 
-        public func toTerm() -> SearchQuery.Term? {
+        public func validateTerm() -> Result<SearchQuery.Term, RuleRowValidationError> {
             switch attribute {
             case .kind:
-                return .kind(kindValue, negated: negated)
+                return .success(.kind(kindValue, negated: negated))
             case .ext:
                 let cleaned = textValue.trimmingCharacters(in: CharacterSet(charactersIn: ". \t\n")).lowercased()
-                guard !cleaned.isEmpty else { return nil }
-                return .ext(cleaned, negated: negated)
+                guard !cleaned.isEmpty else { return .failure(.emptyExtension) }
+                return .success(.ext(cleaned, negated: negated))
             case .name:
                 let cleaned = textValue.trimmingCharacters(in: .whitespacesAndNewlines)
-                guard !cleaned.isEmpty else { return nil }
-                switch nameOperator {
-                case .contains:
-                    return .name(op: .contains, value: cleaned, negated: false)
-                case .doesNotContain:
-                    return .name(op: .contains, value: cleaned, negated: true)
-                case .beginsWith:
-                    return .name(op: .beginsWith, value: cleaned, negated: negated)
-                case .endsWith:
-                    return .name(op: .endsWith, value: cleaned, negated: negated)
-                case .exact:
-                    return .name(op: .exact, value: cleaned, negated: negated)
-                case .regex:
-                    return .regex(cleaned, negated: negated)
+                let resolvedOp = effectiveNameOperator
+                switch resolvedOp {
+                case .contains, .doesNotContain:
+                    guard !cleaned.isEmpty else { return .failure(.emptyName) }
+                    return .success(.name(op: .contains, value: cleaned, negated: resolvedOp.isNegated))
+                case .beginsWith, .doesNotBeginWith:
+                    guard !cleaned.isEmpty else { return .failure(.emptyName) }
+                    return .success(.name(op: .beginsWith, value: cleaned, negated: resolvedOp.isNegated))
+                case .endsWith, .doesNotEndWith:
+                    guard !cleaned.isEmpty else { return .failure(.emptyName) }
+                    return .success(.name(op: .endsWith, value: cleaned, negated: resolvedOp.isNegated))
+                case .exact, .isNotExact:
+                    guard !cleaned.isEmpty else { return .failure(.emptyName) }
+                    return .success(.name(op: .exact, value: cleaned, negated: resolvedOp.isNegated))
+                case .regex, .doesNotMatchRegex:
+                    guard !cleaned.isEmpty else { return .failure(.emptyRegex) }
+                    return .success(.regex(cleaned, negated: resolvedOp.isNegated))
                 }
             case .size:
                 let trimmed = sizeAmountText.trimmingCharacters(in: .whitespacesAndNewlines)
-                guard let value = Double(trimmed), value.isFinite, value >= 0 else { return nil }
-                let product = value * Double(sizeUnit.multiplier)
-                guard product.isFinite, product <= Double(Int64.max / 2) else { return nil }
-                return .size(op: sizeOp, bytes: Int64(product), negated: negated)
-            case .modifiedDate:
-                guard let comp = buildDateComparison() else { return nil }
-                if case .withinDays(let days) = comp {
-                    return .modifiedWithinDays(max(1, days), negated: negated)
+                guard let value = Double(trimmed), value.isFinite, value >= 0 else {
+                    return .failure(.invalidSize)
                 }
-                return .modifiedDate(comp, negated: negated)
+                let product = value * Double(sizeUnit.multiplier)
+                guard product.isFinite, product <= Double(Int64.max / 2) else {
+                    return .failure(.invalidSize)
+                }
+                return .success(.size(op: sizeOp, bytes: Int64(product), negated: negated))
+            case .modifiedDate:
+                let resolvedOp = effectiveDateOperator
+                switch buildDateComparison(for: resolvedOp) {
+                case .failure(let error):
+                    return .failure(error)
+                case .success(let comp):
+                    if case .withinDays(let days) = comp {
+                        return .success(.modifiedWithinDays(max(1, days), negated: resolvedOp.isNegated))
+                    }
+                    return .success(.modifiedDate(comp, negated: resolvedOp.isNegated))
+                }
             case .createdDate:
-                guard let comp = buildDateComparison() else { return nil }
-                return .createdDate(comp, negated: negated)
+                let resolvedOp = effectiveDateOperator
+                switch buildDateComparison(for: resolvedOp) {
+                case .failure(let error):
+                    return .failure(error)
+                case .success(let comp):
+                    return .success(.createdDate(comp, negated: resolvedOp.isNegated))
+                }
             case .tag:
                 let cleaned = tagValue.trimmingCharacters(in: .whitespacesAndNewlines)
-                guard !cleaned.isEmpty else { return nil }
-                return .tag(cleaned, negated: negated)
+                guard !cleaned.isEmpty else { return .failure(.emptyTag) }
+                return .success(.tag(cleaned, negated: negated))
             case .text:
                 let cleaned = textValue.trimmingCharacters(in: .whitespacesAndNewlines)
-                guard !cleaned.isEmpty else { return nil }
-                return .text(cleaned, negated: negated)
+                guard !cleaned.isEmpty else { return .failure(.emptyKeyword) }
+                return .success(.text(cleaned, negated: negated))
             }
         }
 
-        private func buildDateComparison() -> SearchQuery.DateComparison? {
-            switch dateOperator {
-            case .withinDays:
-                let days = Int(dateDaysText.trimmingCharacters(in: .whitespacesAndNewlines)) ?? 0
-                guard days >= 1 else { return nil }
-                return .withinDays(days)
-            case .after:
-                guard let date = SearchQuery.parseISODate(dateStartText, endOfDay: false) else { return nil }
-                return .after(date)
-            case .before:
-                guard let date = SearchQuery.parseISODate(dateStartText, endOfDay: false) else { return nil }
-                return .before(date)
-            case .between:
+        public func toTerm() -> SearchQuery.Term? {
+            try? validateTerm().get()
+        }
+
+        private func buildDateComparison(for op: DateOperator) -> Result<SearchQuery.DateComparison, RuleRowValidationError> {
+            switch op {
+            case .withinDays, .notWithinDays:
+                let trimmed = dateDaysText.trimmingCharacters(in: .whitespacesAndNewlines)
+                guard let days = Int(trimmed), days >= 1 else { return .failure(.invalidDays) }
+                return .success(.withinDays(days))
+            case .after, .notAfter:
+                guard let date = SearchQuery.parseISODate(dateStartText, endOfDay: false) else {
+                    return .failure(.invalidDate)
+                }
+                return .success(.after(date))
+            case .before, .notBefore:
+                guard let date = SearchQuery.parseISODate(dateStartText, endOfDay: false) else {
+                    return .failure(.invalidDate)
+                }
+                return .success(.before(date))
+            case .between, .notBetween:
                 guard let start = SearchQuery.parseISODate(dateStartText, endOfDay: false),
                     let end = SearchQuery.parseISODate(dateEndText, endOfDay: true)
                 else {
-                    return nil
+                    return .failure(.invalidDate)
                 }
-                return start <= end ? .between(start: start, end: end) : .between(start: end, end: start)
+                return .success(start <= end ? .between(start: start, end: end) : .between(start: end, end: start))
             }
         }
     }
@@ -378,17 +639,39 @@ public final class SmartFolderPredicateSheetController: GotooAccessibleWindowCon
             return RuleGroupModel(match: group.match, nodes: children)
         }
 
-        public func toSearchRuleGroup() -> SearchRuleGroup {
-            let compiled: [SearchRuleNode] = nodes.compactMap { node in
+        public func toSearchRuleGroup() -> RuleCompilationResult {
+            var report = RuleValidationReport()
+            let compiled = compile(into: &report)
+            if report.isValid {
+                return .valid(compiled)
+            }
+            return .invalid(report)
+        }
+
+        private func compile(into report: inout RuleValidationReport) -> SearchRuleGroup {
+            if nodes.isEmpty {
+                report.groupErrors[id] = .emptyGroup
+                return SearchRuleGroup(match: match, nodes: [])
+            }
+            var compiledNodes: [SearchRuleNode] = []
+            compiledNodes.reserveCapacity(nodes.count)
+            for node in nodes {
                 switch node {
                 case .rule(let row):
-                    return row.toTerm().map { .term($0) }
+                    switch row.validateTerm() {
+                    case .success(let term):
+                        compiledNodes.append(.term(term))
+                    case .failure(let error):
+                        report.rowErrors[row.id] = error
+                    }
                 case .group(let sub):
-                    let converted = sub.toSearchRuleGroup()
-                    return converted.isEmpty ? nil : .group(converted)
+                    let converted = sub.compile(into: &report)
+                    if !converted.isEmpty {
+                        compiledNodes.append(.group(converted))
+                    }
                 }
             }
-            return SearchRuleGroup(match: match, nodes: compiled)
+            return SearchRuleGroup(match: match, nodes: compiledNodes)
         }
     }
 
@@ -456,7 +739,14 @@ public final class SmartFolderPredicateSheetController: GotooAccessibleWindowCon
     public let isRemoteBackend: Bool
     public private(set) var decision: SmartFolderPredicateSheetDecision = .cancel
 
-    public var folderName: String
+    public var folderName: String {
+        didSet {
+            if nameField.stringValue != folderName {
+                nameField.stringValue = folderName
+            }
+            updateSummaryAndButtons()
+        }
+    }
     public var selectedScope: SearchScope
     public var scopePath: String?
     public var matchContent: Bool
@@ -464,6 +754,7 @@ public final class SmartFolderPredicateSheetController: GotooAccessibleWindowCon
     public private(set) var preservedRawSpotlightScopes: [String]?
     public private(set) var didReplaceRawSpotlightPredicate: Bool = false
     public private(set) var rootGroupModel: RuleGroupModel
+    public private(set) var currentValidationReport: RuleValidationReport = RuleValidationReport()
 
     public var isPreservingRawSpotlightPredicate: Bool {
         !(preservedRawSpotlightPredicate ?? "").isEmpty && !didReplaceRawSpotlightPredicate
@@ -476,9 +767,81 @@ public final class SmartFolderPredicateSheetController: GotooAccessibleWindowCon
         @objc func invoke() { handler() }
     }
 
+    @MainActor
+    private final class RenderedRowViews {
+        let rowID: UUID
+        let container: NSView
+        let width: CGFloat
+        var popUps: [GotooPopUpButton] = []
+        var textFields: [GotooCapsuleTextField] = []
+        var secondaryLabels: [NSTextField] = []
+        var iconButtons: [GotooPillButton] = []
+        let errorIcon: GotooCenteredSymbolView
+        let errorLabel: NSTextField
+        var operatorPopUp: GotooPopUpButton?
+        var tagPopUp: GotooPopUpButton?
+        var tagField: GotooCapsuleTextField?
+        var returnToCatalogButton: GotooPillButton?
+
+        init(rowID: UUID, container: NSView, width: CGFloat, errorIcon: GotooCenteredSymbolView, errorLabel: NSTextField) {
+            self.rowID = rowID
+            self.container = container
+            self.width = width
+            self.errorIcon = errorIcon
+            self.errorLabel = errorLabel
+        }
+    }
+
+    @MainActor
+    private enum RenderedChildNode {
+        case row(RenderedRowViews)
+        case group(RenderedGroupViews)
+    }
+
+    @MainActor
+    private final class RenderedGroupViews {
+        let groupID: UUID
+        let depth: Int
+        let width: CGFloat
+        let card: BackgroundView
+        let headerLabels: [NSTextField]
+        let opPopUp: GotooPopUpButton
+        let headerButtons: [GotooPillButton]
+        let emptyErrorIcon: GotooCenteredSymbolView
+        let emptyErrorLabel: NSTextField
+        var children: [RenderedChildNode] = []
+
+        init(
+            groupID: UUID,
+            depth: Int,
+            width: CGFloat,
+            card: BackgroundView,
+            headerLabels: [NSTextField],
+            opPopUp: GotooPopUpButton,
+            headerButtons: [GotooPillButton],
+            emptyErrorIcon: GotooCenteredSymbolView,
+            emptyErrorLabel: NSTextField
+        ) {
+            self.groupID = groupID
+            self.depth = depth
+            self.width = width
+            self.card = card
+            self.headerLabels = headerLabels
+            self.opPopUp = opPopUp
+            self.headerButtons = headerButtons
+            self.emptyErrorIcon = emptyErrorIcon
+            self.emptyErrorLabel = emptyErrorLabel
+        }
+    }
+
     private let maxNestingDepth = 4
+    private let rowControlsHeight: CGFloat = 30
+    private let rowErrorHeight: CGFloat = 18
     private var didFinish = false
     private var rowActionTargets: [ActionTarget] = []
+    private var renderedRootGroup: RenderedGroupViews?
+    private var renderedRowsByID: [UUID: RenderedRowViews] = [:]
+    private var renderedGroupsByID: [UUID: RenderedGroupViews] = [:]
 
     private let headerTitleLabel = NSTextField.gotooOpticallyCenteredLabel()
     private let metadataCard = BackgroundView(frame: .zero)
@@ -681,39 +1044,69 @@ public final class SmartFolderPredicateSheetController: GotooAccessibleWindowCon
     }
 
     public func buildDraft() -> SmartFolderPredicateDraft {
-        let trimmedName = nameField.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
-        let resolvedName = trimmedName.isEmpty ? folderName : trimmedName
+        let resolvedName = effectiveFolderName
         let rawPath = scopePathField.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
         let resolvedPath: String? = (selectedScope == .currentFolder && !rawPath.isEmpty) ? rawPath : nil
         let effectiveMatchContent = isRemoteBackend ? false : matchContent
 
         if isPreservingRawSpotlightPredicate {
+            let compiledQuery: String
+            if case .valid(let group) = rootGroupModel.toSearchRuleGroup() {
+                compiledQuery = SearchQuery(ruleGroup: group).serializedQueryString()
+            } else {
+                compiledQuery = ""
+            }
             return SmartFolderPredicateDraft(
                 name: resolvedName,
                 scope: selectedScope,
                 scopePath: resolvedPath,
                 matchContent: effectiveMatchContent,
                 ruleGroup: nil,
-                serializedQuery: SearchQuery(ruleGroup: rootGroupModel.toSearchRuleGroup()).serializedQueryString(),
+                serializedQuery: compiledQuery,
                 rawSpotlightPredicate: preservedRawSpotlightPredicate,
                 rawSpotlightScopes: preservedRawSpotlightScopes,
                 didReplaceRawSpotlightPredicate: false
             )
         }
 
-        let builtGroup = rootGroupModel.toSearchRuleGroup()
-        let compiledQuery = SearchQuery(ruleGroup: builtGroup)
-        return SmartFolderPredicateDraft(
-            name: resolvedName,
-            scope: selectedScope,
-            scopePath: resolvedPath,
-            matchContent: effectiveMatchContent,
-            ruleGroup: builtGroup.isEmpty ? nil : builtGroup,
-            serializedQuery: compiledQuery.serializedQueryString(),
-            rawSpotlightPredicate: nil,
-            rawSpotlightScopes: nil,
-            didReplaceRawSpotlightPredicate: didReplaceRawSpotlightPredicate
-        )
+        switch rootGroupModel.toSearchRuleGroup() {
+        case .valid(let builtGroup):
+            let compiledQuery = SearchQuery(ruleGroup: builtGroup)
+            return SmartFolderPredicateDraft(
+                name: resolvedName,
+                scope: selectedScope,
+                scopePath: resolvedPath,
+                matchContent: effectiveMatchContent,
+                ruleGroup: builtGroup.isEmpty ? nil : builtGroup,
+                serializedQuery: compiledQuery.serializedQueryString(),
+                rawSpotlightPredicate: nil,
+                rawSpotlightScopes: nil,
+                didReplaceRawSpotlightPredicate: didReplaceRawSpotlightPredicate
+            )
+        case .invalid:
+            return SmartFolderPredicateDraft(
+                name: resolvedName,
+                scope: selectedScope,
+                scopePath: resolvedPath,
+                matchContent: effectiveMatchContent,
+                ruleGroup: nil,
+                serializedQuery: "",
+                rawSpotlightPredicate: nil,
+                rawSpotlightScopes: nil,
+                didReplaceRawSpotlightPredicate: didReplaceRawSpotlightPredicate
+            )
+        }
+    }
+
+    private var effectiveFolderName: String {
+        if mode == .editSmartFolder {
+            return nameField.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
+        }
+        return folderName.trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+
+    private var hasValidFolderName: Bool {
+        mode == .editSearchCriteria || !effectiveFolderName.isEmpty
     }
 
     // MARK: - Tree Mutation Helpers
@@ -889,11 +1282,13 @@ public final class SmartFolderPredicateSheetController: GotooAccessibleWindowCon
         cancelButton.font = DesignTokens.fontMedium(12)
         cancelButton.target = self
         cancelButton.action = #selector(cancelAction)
+        cancelButton.keyEquivalent = "\u{1b}"
         contentView.addSubview(cancelButton)
 
         saveButton.font = DesignTokens.fontMedium(12)
         saveButton.target = self
         saveButton.action = #selector(saveAction)
+        saveButton.keyEquivalent = "\r"
         contentView.addSubview(saveButton)
 
         updateScopePathEnabledState()
@@ -988,13 +1383,26 @@ public final class SmartFolderPredicateSheetController: GotooAccessibleWindowCon
 
     private func rebuildRuleTreeViews() {
         rowActionTargets.removeAll()
+        renderedRootGroup = nil
+        renderedRowsByID.removeAll()
+        renderedGroupsByID.removeAll()
         for sub in rulesDocumentView.subviews {
             sub.removeFromSuperview()
         }
         guard !isPreservingRawSpotlightPredicate else { return }
+        currentValidationReport = rootGroupModel.toSearchRuleGroup().report
         let width = max(560, rulesScrollView.bounds.width > 0 ? rulesScrollView.bounds.width : 648)
-        _ = buildGroupView(rootGroupModel, depth: 0, width: width, startY: 4, parentID: nil, indexInParent: 0, siblingCount: 1)
-        layoutRuleTreeDocument()
+        let rootViews = buildGroupView(
+            rootGroupModel,
+            depth: 0,
+            width: width,
+            parentID: nil,
+            indexInParent: 0,
+            siblingCount: 1
+        )
+        renderedRootGroup = rootViews
+        rulesDocumentView.addSubview(rootViews.card)
+        relayoutRuleTreeViews()
     }
 
     private func layoutRuleTreeDocument() {
@@ -1003,20 +1411,81 @@ public final class SmartFolderPredicateSheetController: GotooAccessibleWindowCon
         rulesDocumentView.frame = NSRect(x: 0, y: 0, width: width, height: max(rulesScrollView.bounds.height, maxY + 8))
     }
 
+    private func relayoutRuleTreeViews() {
+        guard let rootViews = renderedRootGroup else {
+            layoutRuleTreeDocument()
+            return
+        }
+        _ = layoutRenderedGroup(rootViews, originX: 0, startY: 4)
+        layoutRuleTreeDocument()
+    }
+
     @discardableResult
+    private func layoutRenderedGroup(_ groupViews: RenderedGroupViews, originX: CGFloat, startY: CGFloat) -> CGFloat {
+        let headerH: CGFloat = 32
+        var y: CGFloat = 6 + headerH + 4
+        let groupError = currentValidationReport.groupErrors[groupViews.groupID]
+
+        if let groupError {
+            groupViews.emptyErrorIcon.isHidden = false
+            groupViews.emptyErrorLabel.isHidden = false
+            groupViews.emptyErrorLabel.stringValue = groupError.localizedMessage
+            groupViews.emptyErrorIcon.frame = NSRect(x: 10, y: y, width: 14, height: rowErrorHeight)
+            groupViews.emptyErrorLabel.frame = NSRect(x: 28, y: y, width: max(120, groupViews.width - 38), height: rowErrorHeight)
+            y += rowErrorHeight + 4
+        } else {
+            groupViews.emptyErrorIcon.isHidden = true
+            groupViews.emptyErrorLabel.isHidden = true
+            groupViews.emptyErrorLabel.stringValue = ""
+        }
+
+        for child in groupViews.children {
+            switch child {
+            case .row(let rowViews):
+                let rowError = currentValidationReport.rowErrors[rowViews.rowID]
+                let rowHeight: CGFloat
+                if let rowError {
+                    rowViews.errorIcon.isHidden = false
+                    rowViews.errorLabel.isHidden = false
+                    rowViews.errorLabel.stringValue = rowError.localizedMessage
+                    rowViews.errorIcon.frame = NSRect(x: 0, y: rowControlsHeight, width: 14, height: rowErrorHeight)
+                    rowViews.errorLabel.frame = NSRect(
+                        x: 18,
+                        y: rowControlsHeight,
+                        width: max(120, rowViews.width - 18),
+                        height: rowErrorHeight
+                    )
+                    rowHeight = rowControlsHeight + rowErrorHeight
+                } else {
+                    rowViews.errorIcon.isHidden = true
+                    rowViews.errorLabel.isHidden = true
+                    rowViews.errorLabel.stringValue = ""
+                    rowHeight = rowControlsHeight
+                }
+                rowViews.container.frame = NSRect(x: 10, y: y, width: rowViews.width, height: rowHeight)
+                y += rowHeight + 4
+            case .group(let subViews):
+                let childHeight = layoutRenderedGroup(subViews, originX: 10, startY: y)
+                y += childHeight + 6
+            }
+        }
+
+        let totalH = max(headerH + 16, y + 6)
+        groupViews.card.frame = NSRect(x: originX, y: startY, width: groupViews.width, height: totalH)
+        return totalH
+    }
+
     private func buildGroupView(
         _ group: RuleGroupModel,
         depth: Int,
         width: CGFloat,
-        startY: CGFloat,
         parentID: UUID?,
         indexInParent: Int,
         siblingCount: Int
-    ) -> CGFloat {
+    ) -> RenderedGroupViews {
         let theme = AppState.shared.resolvedTheme
         let strokeW = theme.isIncreasedContrast ? DesignTokens.strokeRegular : DesignTokens.strokeHairline
-        let indent = CGFloat(depth) * 18
-        let cardW = max(360, width - indent)
+        let cardW = max(360, width)
 
         let card = BackgroundView(frame: .zero)
         card.cornerRadius = 7
@@ -1024,8 +1493,7 @@ public final class SmartFolderPredicateSheetController: GotooAccessibleWindowCon
         card.borderColor = theme.hairline
         card.borderWidth = strokeW
 
-        let headerH: CGFloat = 32
-        var y: CGFloat = 6
+        let y: CGFloat = 6
 
         let matchLabel = NSTextField.gotooOpticallyCenteredLabel()
         matchLabel.font = DesignTokens.fontSmall(11.5)
@@ -1050,6 +1518,7 @@ public final class SmartFolderPredicateSheetController: GotooAccessibleWindowCon
         ofLabel.frame = NSRect(x: 142, y: y, width: 150, height: 24)
         card.addSubview(ofLabel)
 
+        var headerButtons: [GotooPillButton] = []
         var rightX = cardW - 10
         if parentID != nil {
             let removeBtn = makeIconButton(
@@ -1060,6 +1529,7 @@ public final class SmartFolderPredicateSheetController: GotooAccessibleWindowCon
             }
             removeBtn.frame = NSRect(x: rightX - 24, y: y, width: 24, height: 24)
             card.addSubview(removeBtn)
+            headerButtons.append(removeBtn)
             rightX -= 28
 
             let downBtn = makeIconButton(
@@ -1071,6 +1541,7 @@ public final class SmartFolderPredicateSheetController: GotooAccessibleWindowCon
             downBtn.isEnabled = indexInParent < siblingCount - 1
             downBtn.frame = NSRect(x: rightX - 22, y: y, width: 22, height: 24)
             card.addSubview(downBtn)
+            headerButtons.append(downBtn)
             rightX -= 24
 
             let upBtn = makeIconButton(
@@ -1082,6 +1553,7 @@ public final class SmartFolderPredicateSheetController: GotooAccessibleWindowCon
             upBtn.isEnabled = indexInParent > 0
             upBtn.frame = NSRect(x: rightX - 22, y: y, width: 22, height: 24)
             card.addSubview(upBtn)
+            headerButtons.append(upBtn)
             rightX -= 28
         }
 
@@ -1100,6 +1572,7 @@ public final class SmartFolderPredicateSheetController: GotooAccessibleWindowCon
             let gw = max(62, ceil(addGroupBtn.intrinsicContentSize.width))
             addGroupBtn.frame = NSRect(x: rightX - gw, y: y, width: gw, height: 24)
             card.addSubview(addGroupBtn)
+            headerButtons.append(addGroupBtn)
             rightX -= gw + 6
         }
 
@@ -1117,46 +1590,66 @@ public final class SmartFolderPredicateSheetController: GotooAccessibleWindowCon
         let rw = max(56, ceil(addRuleBtn.intrinsicContentSize.width))
         addRuleBtn.frame = NSRect(x: rightX - rw, y: y, width: rw, height: 24)
         card.addSubview(addRuleBtn)
+        headerButtons.append(addRuleBtn)
 
-        y += headerH + 4
+        let emptyErrorIcon = GotooCenteredSymbolView(
+            symbol: "exclamationmark.circle.fill",
+            pointSize: 10.5,
+            weight: .medium,
+            tintColor: theme.danger
+        )
+        emptyErrorIcon.isHidden = true
+        card.addSubview(emptyErrorIcon)
+
+        let emptyErrorLabel = NSTextField.gotooOpticallyCenteredLabel()
+        emptyErrorLabel.font = DesignTokens.fontSmall(10.5)
+        emptyErrorLabel.textColor = theme.danger
+        emptyErrorLabel.lineBreakMode = .byTruncatingTail
+        emptyErrorLabel.isHidden = true
+        card.addSubview(emptyErrorLabel)
+
+        let groupViews = RenderedGroupViews(
+            groupID: group.id,
+            depth: depth,
+            width: cardW,
+            card: card,
+            headerLabels: [matchLabel, ofLabel],
+            opPopUp: opPopUp,
+            headerButtons: headerButtons,
+            emptyErrorIcon: emptyErrorIcon,
+            emptyErrorLabel: emptyErrorLabel
+        )
+        renderedGroupsByID[group.id] = groupViews
 
         let totalNodes = group.nodes.count
         for (idx, node) in group.nodes.enumerated() {
             switch node {
             case .rule(let row):
-                let rowView = buildRuleRowView(
+                let rowViews = buildRuleRowView(
                     row,
                     width: cardW - 20,
                     indexInParent: idx,
                     siblingCount: totalNodes,
                     canRemove: !(depth == 0 && totalNodes <= 1)
                 )
-                rowView.frame = NSRect(x: 10, y: y, width: cardW - 20, height: 30)
-                card.addSubview(rowView)
-                y += 34
+                card.addSubview(rowViews.container)
+                groupViews.children.append(.row(rowViews))
+                renderedRowsByID[row.id] = rowViews
             case .group(let sub):
-                let childHeight = buildGroupView(
+                let subViews = buildGroupView(
                     sub,
                     depth: depth + 1,
                     width: cardW - 20,
-                    startY: y,
                     parentID: group.id,
                     indexInParent: idx,
                     siblingCount: totalNodes
                 )
-                if let subCard = rulesDocumentView.subviews.last {
-                    subCard.removeFromSuperview()
-                    subCard.frame = NSRect(x: 10, y: y, width: cardW - 20, height: childHeight)
-                    card.addSubview(subCard)
-                }
-                y += childHeight + 6
+                card.addSubview(subViews.card)
+                groupViews.children.append(.group(subViews))
             }
         }
 
-        let totalH = max(headerH + 16, y + 6)
-        card.frame = NSRect(x: indent, y: startY, width: cardW, height: totalH)
-        rulesDocumentView.addSubview(card)
-        return totalH
+        return groupViews
     }
 
     private func buildRuleRowView(
@@ -1165,8 +1658,33 @@ public final class SmartFolderPredicateSheetController: GotooAccessibleWindowCon
         indexInParent: Int,
         siblingCount: Int,
         canRemove: Bool
-    ) -> NSView {
-        let container = NSView(frame: NSRect(x: 0, y: 0, width: width, height: 30))
+    ) -> RenderedRowViews {
+        let theme = AppState.shared.resolvedTheme
+        let container = FlippedView(frame: NSRect(x: 0, y: 0, width: width, height: rowControlsHeight))
+        let errorIcon = GotooCenteredSymbolView(
+            symbol: "exclamationmark.circle.fill",
+            pointSize: 10.5,
+            weight: .medium,
+            tintColor: theme.danger
+        )
+        errorIcon.isHidden = true
+        container.addSubview(errorIcon)
+
+        let errorLabel = NSTextField.gotooOpticallyCenteredLabel()
+        errorLabel.font = DesignTokens.fontSmall(10.5)
+        errorLabel.textColor = theme.danger
+        errorLabel.lineBreakMode = .byTruncatingTail
+        errorLabel.isHidden = true
+        container.addSubview(errorLabel)
+
+        let rowViews = RenderedRowViews(
+            rowID: row.id,
+            container: container,
+            width: width,
+            errorIcon: errorIcon,
+            errorLabel: errorLabel
+        )
+
         var x: CGFloat = 0
 
         let attrs = RuleAttribute.allCases
@@ -1174,7 +1692,7 @@ public final class SmartFolderPredicateSheetController: GotooAccessibleWindowCon
             isRemoteBackend
             ? Set(attrs.enumerated().compactMap { $0.element == .tag ? $0.offset : nil })
             : []
-        let attrPopUp = GotooPopUpButton(frame: NSRect(x: x, y: 2, width: 112, height: 26))
+        let attrPopUp = GotooPopUpButton(frame: NSRect(x: x, y: 2, width: 108, height: 26))
         attrPopUp.setItems(
             attrs.map(\.localizedTitle),
             selectedIndex: attrs.firstIndex(of: row.attribute) ?? 0,
@@ -1184,18 +1702,29 @@ public final class SmartFolderPredicateSheetController: GotooAccessibleWindowCon
             guard let self, attrs.indices.contains(idx) else { return }
             let chosen = attrs[idx]
             if self.isRemoteBackend && chosen == .tag { return }
-            self.updateRuleRow(id: row.id) { $0.attribute = chosen }
+            self.updateRuleRow(id: row.id) {
+                if $0.attribute != chosen {
+                    $0.attribute = chosen
+                    if chosen == .tag {
+                        $0.isCustomTag = false
+                    }
+                }
+            }
         }
         container.addSubview(attrPopUp)
-        x += 118
+        rowViews.popUps.append(attrPopUp)
+        x += 114
 
         let rightControlsW: CGFloat = 78
         let valueAreaMaxX = max(x + 120, width - rightControlsW)
 
         switch row.attribute {
         case .kind:
-            x = addIsNotPopUp(to: container, x: x, negated: row.negated, rowID: row.id)
-            let kindPopUp = GotooPopUpButton(frame: NSRect(x: x, y: 2, width: max(110, valueAreaMaxX - x), height: 26))
+            let (nextX, negPopUp) = addIsNotPopUp(to: container, x: x, negated: row.negated, rowID: row.id)
+            x = nextX
+            rowViews.popUps.append(negPopUp)
+            rowViews.operatorPopUp = negPopUp
+            let kindPopUp = GotooPopUpButton(frame: NSRect(x: x, y: 2, width: max(80, valueAreaMaxX - x), height: 26))
             let kinds = SearchQuery.KindFilter.allCases
             kindPopUp.setCases(kinds, selected: row.kindValue) { $0.displayName }
             kindPopUp.onSelect = { [weak self] idx, _ in
@@ -1203,51 +1732,65 @@ public final class SmartFolderPredicateSheetController: GotooAccessibleWindowCon
                 self.updateRuleRow(id: row.id) { $0.kindValue = kinds[idx] }
             }
             container.addSubview(kindPopUp)
+            rowViews.popUps.append(kindPopUp)
 
         case .ext:
-            x = addIsNotPopUp(to: container, x: x, negated: row.negated, rowID: row.id)
-            let field = GotooCapsuleTextField(frame: NSRect(x: x, y: 2, width: max(110, valueAreaMaxX - x), height: 26))
+            let (nextX, negPopUp) = addIsNotPopUp(to: container, x: x, negated: row.negated, rowID: row.id)
+            x = nextX
+            rowViews.popUps.append(negPopUp)
+            rowViews.operatorPopUp = negPopUp
+            let field = GotooCapsuleTextField(frame: NSRect(x: x, y: 2, width: max(80, valueAreaMaxX - x), height: 26))
             field.stringValue = row.textValue
             field.placeholderString = "pdf"
             field.onTextChanged = { [weak self] text in
                 self?.updateRowTextWithoutRebuild(id: row.id) { $0.textValue = text }
             }
             container.addSubview(field)
+            rowViews.textFields.append(field)
 
         case .name:
             let nameOps = NameOperator.allCases
-            let opPopUp = GotooPopUpButton(frame: NSRect(x: x, y: 2, width: 120, height: 26))
-            opPopUp.setCases(nameOps, selected: row.nameOperator) { $0.localizedTitle }
+            let opPopUp = GotooPopUpButton(frame: NSRect(x: x, y: 2, width: 146, height: 26))
+            opPopUp.setCases(nameOps, selected: row.effectiveNameOperator) { $0.localizedTitle }
             opPopUp.onSelect = { [weak self] idx, _ in
                 guard let self, nameOps.indices.contains(idx) else { return }
-                self.updateRuleRow(id: row.id) { $0.nameOperator = nameOps[idx] }
+                let chosen = nameOps[idx]
+                self.updateRuleRow(id: row.id) {
+                    $0.nameOperator = chosen
+                    $0.negated = chosen.isNegated
+                }
             }
             container.addSubview(opPopUp)
-            x += 126
-            let field = GotooCapsuleTextField(frame: NSRect(x: x, y: 2, width: max(100, valueAreaMaxX - x), height: 26))
+            rowViews.popUps.append(opPopUp)
+            rowViews.operatorPopUp = opPopUp
+            x += 152
+            let field = GotooCapsuleTextField(frame: NSRect(x: x, y: 2, width: max(80, valueAreaMaxX - x), height: 26))
             field.stringValue = row.textValue
             field.placeholderString = GotooL10n.text("smartFolder.sheet.nameValuePlaceholder", defaultValue: "Filename text")
             field.onTextChanged = { [weak self] text in
                 self?.updateRowTextWithoutRebuild(id: row.id) { $0.textValue = text }
             }
             container.addSubview(field)
+            rowViews.textFields.append(field)
 
         case .size:
-            let sizeOps: [SearchQuery.SizeOp] = [.greaterThan, .lessThan]
-            let opPopUp = GotooPopUpButton(frame: NSRect(x: x, y: 2, width: 108, height: 26))
-            opPopUp.setCases(sizeOps, selected: row.sizeOp) { op in
-                op == .greaterThan
-                    ? GotooL10n.text("smartFolder.sizeOp.greaterThan", defaultValue: "greater than")
-                    : GotooL10n.text("smartFolder.sizeOp.lessThan", defaultValue: "less than")
-            }
+            let sizeOps = SizeOperator.allCases
+            let opPopUp = GotooPopUpButton(frame: NSRect(x: x, y: 2, width: 128, height: 26))
+            opPopUp.setCases(sizeOps, selected: row.effectiveSizeOperator) { $0.localizedTitle }
             opPopUp.onSelect = { [weak self] idx, _ in
                 guard let self, sizeOps.indices.contains(idx) else { return }
-                self.updateRuleRow(id: row.id) { $0.sizeOp = sizeOps[idx] }
+                let chosen = sizeOps[idx]
+                self.updateRuleRow(id: row.id) {
+                    $0.sizeOp = chosen.sizeOp
+                    $0.negated = chosen.isNegated
+                }
             }
             container.addSubview(opPopUp)
-            x += 114
-            let unitW: CGFloat = 68
-            let amountW = max(60, valueAreaMaxX - x - unitW - 6)
+            rowViews.popUps.append(opPopUp)
+            rowViews.operatorPopUp = opPopUp
+            x += 134
+            let unitW: CGFloat = 64
+            let amountW = max(56, valueAreaMaxX - x - unitW - 6)
             let amountField = GotooCapsuleTextField(frame: NSRect(x: x, y: 2, width: amountW, height: 26))
             amountField.stringValue = row.sizeAmountText
             amountField.placeholderString = "10"
@@ -1255,6 +1798,7 @@ public final class SmartFolderPredicateSheetController: GotooAccessibleWindowCon
                 self?.updateRowTextWithoutRebuild(id: row.id) { $0.sizeAmountText = text }
             }
             container.addSubview(amountField)
+            rowViews.textFields.append(amountField)
             x += amountW + 6
             let unitPopUp = GotooPopUpButton(frame: NSRect(x: x, y: 2, width: unitW, height: 26))
             let units = SizeUnit.allCases
@@ -1264,34 +1808,44 @@ public final class SmartFolderPredicateSheetController: GotooAccessibleWindowCon
                 self.updateRuleRow(id: row.id) { $0.sizeUnit = units[idx] }
             }
             container.addSubview(unitPopUp)
+            rowViews.popUps.append(unitPopUp)
 
         case .modifiedDate, .createdDate:
             let dateOps = DateOperator.allCases
-            let opPopUp = GotooPopUpButton(frame: NSRect(x: x, y: 2, width: 104, height: 26))
-            opPopUp.setCases(dateOps, selected: row.dateOperator) { $0.localizedTitle }
+            let resolvedDateOp = row.effectiveDateOperator
+            let opPopUp = GotooPopUpButton(frame: NSRect(x: x, y: 2, width: 124, height: 26))
+            opPopUp.setCases(dateOps, selected: resolvedDateOp) { $0.localizedTitle }
             opPopUp.onSelect = { [weak self] idx, _ in
                 guard let self, dateOps.indices.contains(idx) else { return }
-                self.updateRuleRow(id: row.id) { $0.dateOperator = dateOps[idx] }
+                let chosen = dateOps[idx]
+                self.updateRuleRow(id: row.id) {
+                    $0.dateOperator = chosen
+                    $0.negated = chosen.isNegated
+                }
             }
             container.addSubview(opPopUp)
-            x += 110
-            let remW = max(100, valueAreaMaxX - x)
-            switch row.dateOperator {
-            case .withinDays:
-                let daysField = GotooCapsuleTextField(frame: NSRect(x: x, y: 2, width: max(56, remW - 46), height: 26))
+            rowViews.popUps.append(opPopUp)
+            rowViews.operatorPopUp = opPopUp
+            x += 130
+            let remW = max(90, valueAreaMaxX - x)
+            switch resolvedDateOp {
+            case .withinDays, .notWithinDays:
+                let daysField = GotooCapsuleTextField(frame: NSRect(x: x, y: 2, width: max(50, remW - 44), height: 26))
                 daysField.stringValue = row.dateDaysText
                 daysField.placeholderString = "7"
                 daysField.onTextChanged = { [weak self] text in
                     self?.updateRowTextWithoutRebuild(id: row.id) { $0.dateDaysText = text }
                 }
                 container.addSubview(daysField)
+                rowViews.textFields.append(daysField)
                 let unitLabel = NSTextField.gotooOpticallyCenteredLabel()
                 unitLabel.font = DesignTokens.fontSmall(11.5)
-                unitLabel.textColor = AppState.shared.resolvedTheme.inkSecondary
+                unitLabel.textColor = theme.inkSecondary
                 unitLabel.stringValue = GotooL10n.text("smartFolder.sheet.daysUnit", defaultValue: "days")
-                unitLabel.frame = NSRect(x: daysField.frame.maxX + 6, y: 2, width: 40, height: 26)
+                unitLabel.frame = NSRect(x: daysField.frame.maxX + 6, y: 2, width: 38, height: 26)
                 container.addSubview(unitLabel)
-            case .after, .before:
+                rowViews.secondaryLabels.append(unitLabel)
+            case .after, .notAfter, .before, .notBefore:
                 let dateField = GotooCapsuleTextField(frame: NSRect(x: x, y: 2, width: remW, height: 26))
                 dateField.stringValue = row.dateStartText
                 dateField.placeholderString = "YYYY-MM-DD"
@@ -1299,8 +1853,10 @@ public final class SmartFolderPredicateSheetController: GotooAccessibleWindowCon
                     self?.updateRowTextWithoutRebuild(id: row.id) { $0.dateStartText = text }
                 }
                 container.addSubview(dateField)
-            case .between:
-                let halfW = max(60, (remW - 18) / 2)
+                rowViews.textFields.append(dateField)
+            case .between, .notBetween:
+                let dashW: CGFloat = 16
+                let halfW = max(56, (remW - dashW) / 2)
                 let startField = GotooCapsuleTextField(frame: NSRect(x: x, y: 2, width: halfW, height: 26))
                 startField.stringValue = row.dateStartText
                 startField.placeholderString = "YYYY-MM-DD"
@@ -1308,12 +1864,14 @@ public final class SmartFolderPredicateSheetController: GotooAccessibleWindowCon
                     self?.updateRowTextWithoutRebuild(id: row.id) { $0.dateStartText = text }
                 }
                 container.addSubview(startField)
+                rowViews.textFields.append(startField)
                 let dashLabel = NSTextField.gotooOpticallyCenteredLabel(alignment: .center)
                 dashLabel.font = DesignTokens.fontSmall(11.5)
-                dashLabel.textColor = AppState.shared.resolvedTheme.inkSecondary
+                dashLabel.textColor = theme.inkSecondary
                 dashLabel.stringValue = "–"
-                dashLabel.frame = NSRect(x: startField.frame.maxX, y: 2, width: 18, height: 26)
+                dashLabel.frame = NSRect(x: startField.frame.maxX, y: 2, width: dashW, height: 26)
                 container.addSubview(dashLabel)
+                rowViews.secondaryLabels.append(dashLabel)
                 let endField = GotooCapsuleTextField(frame: NSRect(x: dashLabel.frame.maxX, y: 2, width: halfW, height: 26))
                 endField.stringValue = row.dateEndText
                 endField.placeholderString = "YYYY-MM-DD"
@@ -1321,42 +1879,85 @@ public final class SmartFolderPredicateSheetController: GotooAccessibleWindowCon
                     self?.updateRowTextWithoutRebuild(id: row.id) { $0.dateEndText = text }
                 }
                 container.addSubview(endField)
+                rowViews.textFields.append(endField)
             }
 
         case .tag:
-            x = addIsNotPopUp(to: container, x: x, negated: row.negated, rowID: row.id)
+            let (nextX, negPopUp) = addIsNotPopUp(to: container, x: x, negated: row.negated, rowID: row.id)
+            x = nextX
+            rowViews.popUps.append(negPopUp)
+            rowViews.operatorPopUp = negPopUp
             let catalog = tagCatalogNames
-            let remW = max(110, valueAreaMaxX - x)
-            if !catalog.isEmpty && (row.tagValue.isEmpty || catalog.contains(row.tagValue)) {
+            let remW = max(100, valueAreaMaxX - x)
+            let useCustomField = row.isCustomTag || catalog.isEmpty || (!row.tagValue.isEmpty && !catalog.contains(row.tagValue))
+            if !useCustomField {
                 let tagPopUp = GotooPopUpButton(frame: NSRect(x: x, y: 2, width: remW, height: 26))
                 let customOption = GotooL10n.text("smartFolder.sheet.customTagOption", defaultValue: "Custom…")
                 let items = catalog + [customOption]
                 let selectedIdx = catalog.firstIndex(of: row.tagValue) ?? 0
                 tagPopUp.setItems(items, selectedIndex: selectedIdx)
                 if row.tagValue.isEmpty, let first = catalog.first {
-                    updateRowTextWithoutRebuild(id: row.id) { $0.tagValue = first }
+                    _ = updateRow(id: row.id, in: &rootGroupModel) { $0.tagValue = first }
                 }
                 tagPopUp.onSelect = { [weak self] idx, _ in
                     guard let self else { return }
                     if idx < catalog.count {
-                        self.updateRuleRow(id: row.id) { $0.tagValue = catalog[idx] }
+                        self.updateRuleRow(id: row.id) {
+                            $0.isCustomTag = false
+                            $0.tagValue = catalog[idx]
+                        }
                     } else {
-                        self.updateRuleRow(id: row.id) { $0.tagValue = " " }
+                        self.updateRuleRow(id: row.id) {
+                            $0.isCustomTag = true
+                            $0.tagValue = ""
+                        }
                     }
                 }
                 container.addSubview(tagPopUp)
+                rowViews.popUps.append(tagPopUp)
+                rowViews.tagPopUp = tagPopUp
             } else {
-                let tagField = GotooCapsuleTextField(frame: NSRect(x: x, y: 2, width: remW, height: 26))
-                tagField.stringValue = row.tagValue.trimmingCharacters(in: .whitespacesAndNewlines)
+                let catalogBtnW: CGFloat = catalog.isEmpty ? 0 : 28
+                let fieldW = max(72, remW - catalogBtnW)
+                let tagField = GotooCapsuleTextField(frame: NSRect(x: x, y: 2, width: fieldW, height: 26))
+                tagField.stringValue = row.tagValue
                 tagField.placeholderString = GotooL10n.text("smartFolder.sheet.tagPlaceholder", defaultValue: "Tag name")
                 tagField.onTextChanged = { [weak self] text in
-                    self?.updateRowTextWithoutRebuild(id: row.id) { $0.tagValue = text }
+                    self?.updateRowTextWithoutRebuild(id: row.id) {
+                        $0.isCustomTag = true
+                        $0.tagValue = text
+                    }
                 }
                 container.addSubview(tagField)
+                rowViews.textFields.append(tagField)
+                rowViews.tagField = tagField
+
+                if !catalog.isEmpty {
+                    let catalogBtn = makeIconButton(
+                        symbol: "list.bullet",
+                        tooltip: GotooL10n.text(
+                            "smartFolder.sheet.chooseCatalogTagTooltip",
+                            defaultValue: "Choose from tag catalog"
+                        )
+                    ) { [weak self] in
+                        guard let self else { return }
+                        let currentCatalog = self.tagCatalogNames
+                        self.updateRuleRow(id: row.id) {
+                            $0.isCustomTag = false
+                            if !currentCatalog.contains($0.tagValue) {
+                                $0.tagValue = currentCatalog.first ?? ""
+                            }
+                        }
+                    }
+                    catalogBtn.frame = NSRect(x: x + fieldW + 4, y: 3, width: 24, height: 24)
+                    container.addSubview(catalogBtn)
+                    rowViews.iconButtons.append(catalogBtn)
+                    rowViews.returnToCatalogButton = catalogBtn
+                }
             }
 
         case .text:
-            x = addIsNotPopUp(
+            let (nextX, negPopUp) = addIsNotPopUp(
                 to: container,
                 x: x,
                 negated: row.negated,
@@ -1364,13 +1965,17 @@ public final class SmartFolderPredicateSheetController: GotooAccessibleWindowCon
                 positiveTitle: GotooL10n.text("smartFolder.nameOp.contains", defaultValue: "contains"),
                 negativeTitle: GotooL10n.text("smartFolder.nameOp.doesNotContain", defaultValue: "does not contain")
             )
-            let field = GotooCapsuleTextField(frame: NSRect(x: x, y: 2, width: max(110, valueAreaMaxX - x), height: 26))
+            x = nextX
+            rowViews.popUps.append(negPopUp)
+            rowViews.operatorPopUp = negPopUp
+            let field = GotooCapsuleTextField(frame: NSRect(x: x, y: 2, width: max(80, valueAreaMaxX - x), height: 26))
             field.stringValue = row.textValue
             field.placeholderString = GotooL10n.text("smartFolder.sheet.keywordPlaceholder", defaultValue: "Keyword")
             field.onTextChanged = { [weak self] text in
                 self?.updateRowTextWithoutRebuild(id: row.id) { $0.textValue = text }
             }
             container.addSubview(field)
+            rowViews.textFields.append(field)
         }
 
         // Right-side reorder & remove controls
@@ -1384,6 +1989,7 @@ public final class SmartFolderPredicateSheetController: GotooAccessibleWindowCon
         removeBtn.isEnabled = canRemove
         removeBtn.frame = NSRect(x: rx - 24, y: 3, width: 24, height: 24)
         container.addSubview(removeBtn)
+        rowViews.iconButtons.append(removeBtn)
         rx -= 26
 
         let downBtn = makeIconButton(
@@ -1395,6 +2001,7 @@ public final class SmartFolderPredicateSheetController: GotooAccessibleWindowCon
         downBtn.isEnabled = indexInParent < siblingCount - 1
         downBtn.frame = NSRect(x: rx - 22, y: 3, width: 22, height: 24)
         container.addSubview(downBtn)
+        rowViews.iconButtons.append(downBtn)
         rx -= 24
 
         let upBtn = makeIconButton(
@@ -1406,8 +2013,9 @@ public final class SmartFolderPredicateSheetController: GotooAccessibleWindowCon
         upBtn.isEnabled = indexInParent > 0
         upBtn.frame = NSRect(x: rx - 22, y: 3, width: 22, height: 24)
         container.addSubview(upBtn)
+        rowViews.iconButtons.append(upBtn)
 
-        return container
+        return rowViews
     }
 
     private func addIsNotPopUp(
@@ -1417,7 +2025,7 @@ public final class SmartFolderPredicateSheetController: GotooAccessibleWindowCon
         rowID: UUID,
         positiveTitle: String = GotooL10n.text("smartFolder.op.is", defaultValue: "is"),
         negativeTitle: String = GotooL10n.text("smartFolder.op.isNot", defaultValue: "is not")
-    ) -> CGFloat {
+    ) -> (CGFloat, GotooPopUpButton) {
         let width: CGFloat = 86
         let popUp = GotooPopUpButton(frame: NSRect(x: x, y: 2, width: width, height: 26))
         popUp.setItems([positiveTitle, negativeTitle], selectedIndex: negated ? 1 : 0)
@@ -1425,7 +2033,7 @@ public final class SmartFolderPredicateSheetController: GotooAccessibleWindowCon
             self?.updateRuleRow(id: rowID) { $0.negated = (idx == 1) }
         }
         container.addSubview(popUp)
-        return x + width + 6
+        return (x + width + 6, popUp)
     }
 
     private func updateRowTextWithoutRebuild(id: UUID, _ mutate: (inout RuleRowModel) -> Void) {
@@ -1449,26 +2057,80 @@ public final class SmartFolderPredicateSheetController: GotooAccessibleWindowCon
         return btn
     }
 
+    private var hasSummaryValidationError: Bool {
+        if !hasValidFolderName {
+            return true
+        }
+        if !isPreservingRawSpotlightPredicate {
+            return !currentValidationReport.isValid
+        }
+        return false
+    }
+
     private func updateSummaryAndButtons() {
-        let draft = buildDraft()
+        let theme = AppState.shared.resolvedTheme
         if isPreservingRawSpotlightPredicate {
-            summaryLabel.stringValue = GotooL10n.text(
-                "smartFolder.sheet.summaryPreserved",
-                defaultValue: "Preserving imported Spotlight predicate"
-            )
-            saveButton.isEnabled = (mode == .editSearchCriteria) || !draft.name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-        } else {
-            let group = rootGroupModel.toSearchRuleGroup()
+            currentValidationReport = RuleValidationReport()
+            if !hasValidFolderName {
+                summaryLabel.stringValue = GotooL10n.text(
+                    "smartFolder.sheet.summaryMissingName",
+                    defaultValue: "Enter a Smart Folder name to save"
+                )
+                summaryLabel.textColor = theme.danger
+            } else {
+                summaryLabel.stringValue = GotooL10n.text(
+                    "smartFolder.sheet.summaryPreserved",
+                    defaultValue: "Preserving imported Spotlight predicate"
+                )
+                summaryLabel.textColor = theme.inkSecondary
+            }
+            saveButton.isEnabled = hasValidFolderName
+            return
+        }
+
+        let compilation = rootGroupModel.toSearchRuleGroup()
+        currentValidationReport = compilation.report
+        relayoutRuleTreeViews()
+
+        switch compilation {
+        case .invalid(let report):
+            let count = report.errorCount
+            if count == 1 {
+                summaryLabel.stringValue = GotooL10n.text(
+                    "smartFolder.sheet.summaryOneError",
+                    defaultValue: "Fix 1 invalid rule before saving"
+                )
+            } else {
+                summaryLabel.stringValue = String(
+                    format: GotooL10n.text(
+                        "smartFolder.sheet.summaryMultipleErrors",
+                        defaultValue: "Fix %lld invalid rules before saving"
+                    ),
+                    Int64(count)
+                )
+            }
+            summaryLabel.textColor = theme.danger
+            saveButton.isEnabled = false
+        case .valid(let group):
             if group.isEmpty {
                 summaryLabel.stringValue = GotooL10n.text(
                     "smartFolder.sheet.summaryEmpty",
                     defaultValue: "Add at least one valid rule to save"
                 )
+                summaryLabel.textColor = theme.danger
+                saveButton.isEnabled = false
+            } else if !hasValidFolderName {
+                summaryLabel.stringValue = GotooL10n.text(
+                    "smartFolder.sheet.summaryMissingName",
+                    defaultValue: "Enter a Smart Folder name to save"
+                )
+                summaryLabel.textColor = theme.danger
+                saveButton.isEnabled = false
             } else {
-                summaryLabel.stringValue = draft.serializedQuery
+                summaryLabel.stringValue = SearchQuery(ruleGroup: group).serializedQueryString()
+                summaryLabel.textColor = theme.inkSecondary
+                saveButton.isEnabled = true
             }
-            let hasName = (mode == .editSearchCriteria) || !draft.name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-            saveButton.isEnabled = hasName && !group.isEmpty
         }
     }
 
@@ -1501,13 +2163,14 @@ public final class SmartFolderPredicateSheetController: GotooAccessibleWindowCon
 
     @objc public func saveAction() {
         guard !didFinish else { return }
+        updateSummaryAndButtons()
+        guard hasValidFolderName else { return }
+        if !isPreservingRawSpotlightPredicate {
+            guard case .valid(let group) = rootGroupModel.toSearchRuleGroup(), !group.isEmpty else {
+                return
+            }
+        }
         let draft = buildDraft()
-        if !isPreservingRawSpotlightPredicate, (draft.ruleGroup?.isEmpty ?? true) {
-            return
-        }
-        if mode == .editSmartFolder && draft.name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-            return
-        }
         didFinish = true
         decision = .save(draft)
         if let win = window {
@@ -1540,7 +2203,7 @@ public final class SmartFolderPredicateSheetController: GotooAccessibleWindowCon
         nameLabel.textColor = theme.inkSecondary
         scopeLabel.textColor = theme.inkSecondary
         scopePathLabel.textColor = theme.inkSecondary
-        summaryLabel.textColor = theme.inkSecondary
+        summaryLabel.textColor = hasSummaryValidationError ? theme.danger : theme.inkSecondary
 
         metadataCard.backgroundColor = theme.surfaceBackground
         metadataCard.borderColor = theme.hairline
@@ -1565,5 +2228,97 @@ public final class SmartFolderPredicateSheetController: GotooAccessibleWindowCon
         replaceRawPredicateButton.applyTheme()
         cancelButton.applyTheme()
         saveButton.applyTheme()
+
+        if let rootViews = renderedRootGroup {
+            applyTheme(to: rootViews, theme: theme, strokeWidth: strokeW)
+        }
+    }
+
+    private func applyTheme(to groupViews: RenderedGroupViews, theme: ResolvedTheme, strokeWidth: CGFloat) {
+        groupViews.card.backgroundColor = groupViews.depth % 2 == 0 ? theme.surfaceBackground : theme.surfaceRaised
+        groupViews.card.borderColor = theme.hairline
+        groupViews.card.borderWidth = strokeWidth
+
+        for label in groupViews.headerLabels {
+            label.textColor = theme.inkSecondary
+        }
+        groupViews.opPopUp.applyTheme()
+        for button in groupViews.headerButtons {
+            button.applyTheme()
+        }
+        groupViews.emptyErrorIcon.tintColor = theme.danger
+        groupViews.emptyErrorLabel.textColor = theme.danger
+
+        for child in groupViews.children {
+            switch child {
+            case .row(let rowViews):
+                for popUp in rowViews.popUps {
+                    popUp.applyTheme()
+                }
+                for field in rowViews.textFields {
+                    field.applyTheme()
+                }
+                for label in rowViews.secondaryLabels {
+                    label.textColor = theme.inkSecondary
+                }
+                for button in rowViews.iconButtons {
+                    button.applyTheme()
+                }
+                rowViews.errorIcon.tintColor = theme.danger
+                rowViews.errorLabel.textColor = theme.danger
+            case .group(let subViews):
+                applyTheme(to: subViews, theme: theme, strokeWidth: strokeWidth)
+            }
+        }
+    }
+
+    // MARK: - Testing Helpers
+
+    internal var saveButtonForTesting: GotooPillButton { saveButton }
+    internal var cancelButtonForTesting: GotooPillButton { cancelButton }
+    internal var summaryLabelForTesting: NSTextField { summaryLabel }
+    internal var rulesDocumentViewForTesting: NSView { rulesDocumentView }
+
+    internal func renderedRowErrorTextForTesting(rowID: UUID) -> String? {
+        guard let rowViews = renderedRowsByID[rowID], !rowViews.errorLabel.isHidden else { return nil }
+        return rowViews.errorLabel.stringValue
+    }
+
+    internal func renderedGroupErrorTextForTesting(groupID: UUID) -> String? {
+        guard let groupViews = renderedGroupsByID[groupID], !groupViews.emptyErrorLabel.isHidden else { return nil }
+        return groupViews.emptyErrorLabel.stringValue
+    }
+
+    internal func renderedGroupCardForTesting(groupID: UUID) -> BackgroundView? {
+        renderedGroupsByID[groupID]?.card
+    }
+
+    internal func renderedOperatorTitleForTesting(rowID: UUID) -> String? {
+        renderedRowsByID[rowID]?.operatorPopUp?.titleOfSelectedItem
+    }
+
+    internal func isShowingCustomTagFieldForTesting(rowID: UUID) -> Bool {
+        renderedRowsByID[rowID]?.tagField != nil
+    }
+
+    internal func simulatedTagFieldEditForTesting(rowID: UUID, text: String) {
+        guard let tagField = renderedRowsByID[rowID]?.tagField else { return }
+        tagField.stringValue = text
+        tagField.onTextChanged?(text)
+    }
+
+    internal func selectCustomTagOptionForTesting(rowID: UUID) {
+        guard let tagPopUp = renderedRowsByID[rowID]?.tagPopUp else { return }
+        let customIdx = tagCatalogNames.count
+        tagPopUp.onSelect?(customIdx, GotooL10n.text("smartFolder.sheet.customTagOption", defaultValue: "Custom…"))
+    }
+
+    internal func triggerReturnToCatalogTagForTesting(rowID: UUID) {
+        guard let button = renderedRowsByID[rowID]?.returnToCatalogButton,
+            let action = button.action
+        else {
+            return
+        }
+        _ = button.target?.perform(action)
     }
 }
