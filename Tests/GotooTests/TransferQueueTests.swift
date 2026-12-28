@@ -570,4 +570,306 @@ struct TransferQueueTests {
         #expect(queue.uploadBandwidthLimitKBps == 256)
         #expect(queue.downloadBandwidthLimitKBps == 1024)
     }
+
+    // MARK: - 9. TaskListWindowController Drawer Dismissal, Empty State, Scaling, L10n & Safety
+
+    @MainActor
+    private final class SpyAnnouncementPoster: AccessibilityAnnouncementPosting {
+        struct Entry {
+            let message: String
+            let priority: NSAccessibilityPriorityLevel
+        }
+
+        var entries: [Entry] = []
+
+        func postAnnouncement(
+            _ message: String,
+            priority: NSAccessibilityPriorityLevel,
+            element: Any?
+        ) {
+            entries.append(Entry(message: message, priority: priority))
+        }
+    }
+
+    @Test("TaskListWindowController keeps dismissed error drawer closed across refreshes and reopens on selectAndRevealTask or retry failure")
+    func taskListWindowErrorDrawerDismissalPersistenceAndReReveal() async throws {
+        let dir = try makeTempDir()
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        let q = TaskQueue.shared
+        let prevMaxAttempts = q.autoRetryMaxAttempts
+        q.autoRetryMaxAttempts = 0
+        q.cancelAll()
+        q.clearFinished()
+        defer {
+            q.autoRetryMaxAttempts = prevMaxAttempts
+            q.cancelAll()
+            q.clearFinished()
+        }
+
+        let attempts = AtomicInt(0)
+        let failedTask = q.enqueueCustom(kind: .copy, title: "Persistent Failure", destination: dir) {
+            let attempt = attempts.increment()
+            return .failure(FileOpError(message: "Attempt \(attempt) failed"))
+        }
+        try await waitUntil {
+            if case .failed = failedTask.state { return true }
+            return false
+        }
+
+        let ctrl = TaskListWindowController()
+        defer { ctrl.close() }
+
+        ctrl.selectAndRevealTask(failedTask.id)
+        #expect(ctrl.isErrorDrawerVisibleForTesting == true)
+
+        ctrl.closeErrorDrawer()
+        #expect(ctrl.isErrorDrawerVisibleForTesting == false)
+
+        // Multiple refresh ticks must not reopen the dismissed drawer while the failed row remains selected.
+        for _ in 0..<4 {
+            ctrl.refresh()
+            #expect(ctrl.isErrorDrawerVisibleForTesting == false)
+        }
+
+        // Explicit selectAndRevealTask clears dismissal and reopens the drawer.
+        ctrl.selectAndRevealTask(failedTask.id)
+        #expect(ctrl.isErrorDrawerVisibleForTesting == true)
+
+        // Dismiss again, then retry the task and let it fail again: dismissal clears and drawer reopens.
+        ctrl.closeErrorDrawer()
+        #expect(ctrl.isErrorDrawerVisibleForTesting == false)
+
+        #expect(q.retry(failedTask) == true)
+        try await waitUntil {
+            if case .failed = failedTask.state, attempts.current >= 2 { return true }
+            return false
+        }
+        ctrl.refresh()
+        #expect(ctrl.isErrorDrawerVisibleForTesting == true)
+        #expect(ctrl.selectedErrorDrawerTextForTesting.contains("Attempt 2 failed"))
+    }
+
+    @Test("TaskListWindowController shows empty state and disables queue action buttons when empty")
+    func taskListWindowEmptyStateAndDisabledActions() async throws {
+        let dir = try makeTempDir()
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        let q = TaskQueue.shared
+        q.cancelAll()
+        q.clearFinished()
+        defer {
+            q.cancelAll()
+            q.clearFinished()
+        }
+
+        let ctrl = TaskListWindowController()
+        defer { ctrl.close() }
+        ctrl.refresh()
+
+        #expect(ctrl.isEmptyStateVisibleForTesting == true)
+        #expect(ctrl.isExportLogsEnabledForTesting == false)
+        #expect(ctrl.isPauseAllEnabledForTesting == false)
+        #expect(ctrl.isStopAllEnabledForTesting == false)
+
+        let completedTask = q.enqueueCustom(kind: .copy, title: "Quick Copy", destination: dir) {
+            .success(())
+        }
+        try await waitUntil {
+            if case .finished = completedTask.state { return true }
+            return false
+        }
+        ctrl.refresh()
+
+        #expect(ctrl.isEmptyStateVisibleForTesting == false)
+        #expect(ctrl.isExportLogsEnabledForTesting == true)
+        #expect(ctrl.isPauseAllEnabledForTesting == false)
+        #expect(ctrl.isStopAllEnabledForTesting == false)
+    }
+
+    @Test("TaskListWindowController conforms to TextScaleResponsive and scales table rowHeight")
+    func taskListWindowTextScaleResponsiveRowHeight() {
+        let prevScale = AppState.shared.settings.textScale
+        defer { AppState.shared.settings.textScale = prevScale }
+
+        let ctrl = TaskListWindowController()
+        defer { ctrl.close() }
+        #expect((ctrl as AnyObject) is any TextScaleResponsive)
+
+        AppState.shared.settings.textScale = 1.0
+        ctrl.applyTextScale()
+        let baseRowHeight = ctrl.tableRowHeightForTesting
+
+        AppState.shared.settings.textScale = 1.35
+        ctrl.applyTextScale()
+        let scaledRowHeight = ctrl.tableRowHeightForTesting
+
+        #expect(baseRowHeight >= 28)
+        #expect(scaledRowHeight > baseRowHeight)
+    }
+
+    @Test("TaskQueue.Kind preserves rawValue for journal compatibility while localizing TaskListWindowController UI")
+    func taskListWindowLocalizationAndKindRawValues() {
+        let q = TaskQueue.shared
+        q.cancelAll()
+        q.clearFinished()
+
+        #expect(TaskQueue.Kind.copy.rawValue == "复制")
+        #expect(TaskQueue.Kind.move.rawValue == "移动")
+        #expect(TaskQueue.Kind.compress.rawValue == "压缩")
+        #expect(TaskQueue.Kind.extract.rawValue == "解压")
+        #expect(TaskQueue.Kind.download.rawValue == "下载")
+        #expect(TaskQueue.Kind.upload.rawValue == "上传")
+
+        let enTitle = GotooL10n.text("taskQueue.window.title", localeIdentifier: "en")
+        let zhTitle = GotooL10n.text("taskQueue.window.title", localeIdentifier: "zh-Hans")
+        #expect(enTitle == "Transfer Queue")
+        #expect(zhTitle == "任务队列")
+
+        let enCopy = GotooL10n.text("taskQueue.kind.copy", localeIdentifier: "en")
+        let zhCopy = GotooL10n.text("taskQueue.kind.copy", localeIdentifier: "zh-Hans")
+        #expect(enCopy == "Copy")
+        #expect(zhCopy == "复制")
+
+        let enStopAll = GotooL10n.text("taskQueue.button.stopAll", localeIdentifier: "en")
+        let zhStopAll = GotooL10n.text("taskQueue.button.stopAll", localeIdentifier: "zh-Hans")
+        #expect(enStopAll == "Stop All")
+        #expect(zhStopAll == "全部停止")
+
+        let ctrl = TaskListWindowController()
+        defer { ctrl.close() }
+        #expect(ctrl.window?.title == GotooL10n.text("taskQueue.window.title", defaultValue: "Transfer Queue"))
+        #expect(
+            ctrl.tableColumnTitlesForTesting == [
+                GotooL10n.text("taskQueue.column.kind", defaultValue: "Type"),
+                GotooL10n.text("taskQueue.column.title", defaultValue: "Task"),
+                GotooL10n.text("taskQueue.column.progress", defaultValue: "Progress"),
+                GotooL10n.text("taskQueue.column.eta", defaultValue: "ETA"),
+                GotooL10n.text("taskQueue.column.state", defaultValue: "Status"),
+                GotooL10n.text("taskQueue.column.duration", defaultValue: "Duration"),
+                GotooL10n.text("taskQueue.column.action", defaultValue: "Actions"),
+            ]
+        )
+        #expect(
+            ctrl.footerButtonTitlesForTesting == [
+                GotooL10n.text("taskQueue.button.exportLogs", defaultValue: "Export Logs"),
+                GotooL10n.text("taskQueue.button.retryAllFailed", defaultValue: "Retry All Failed"),
+                GotooL10n.text("taskQueue.button.pauseAll", defaultValue: "Pause All"),
+                GotooL10n.text("taskQueue.button.stopAll", defaultValue: "Stop All"),
+                GotooL10n.text("taskQueue.button.clearFinished", defaultValue: "Clear Finished"),
+            ]
+        )
+    }
+
+    @Test("TaskListWindowController Stop All requires confirmation before cancelling active transfers")
+    func taskListWindowStopAllRequiresConfirmation() async throws {
+        let dir = try makeTempDir()
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        let q = TaskQueue.shared
+        q.cancelAll()
+        q.clearFinished()
+
+        let prevConfirmHandler = WindowSheetCoordinator.confirmHandlerForTesting
+        defer {
+            WindowSheetCoordinator.confirmHandlerForTesting = prevConfirmHandler
+            q.cancelAll()
+            q.clearFinished()
+        }
+
+        let started = DispatchSemaphore(value: 0)
+        let activeTask = q.enqueueRemoteTransfer(kind: .download, title: "Active Transfer", destination: dir) { taskItem, _ in
+            started.signal()
+            for _ in 0..<200 {
+                if !taskItem.pauseGate.waitIfPaused() || taskItem.isCancelled {
+                    return .failure(FileOpError(message: "Cancelled"))
+                }
+                Thread.sleep(forTimeInterval: 0.02)
+            }
+            return .success(())
+        }
+
+        let didStart = await Task.detached {
+            Self.syncWait(started)
+        }.value
+        #expect(didStart)
+
+        let ctrl = TaskListWindowController()
+        defer { ctrl.close() }
+        ctrl.refresh()
+        #expect(ctrl.isStopAllEnabledForTesting == true)
+
+        var confirmPrompts: [(title: String, isDestructive: Bool)] = []
+        WindowSheetCoordinator.confirmHandlerForTesting = { title, _, _, _, _, isDestructive in
+            confirmPrompts.append((title: title, isDestructive: isDestructive))
+            return false
+        }
+
+        ctrl.triggerStopAllForTesting()
+        try await waitUntil { confirmPrompts.count == 1 }
+        #expect(confirmPrompts[0].isDestructive == true)
+        #expect(activeTask.state.isActive == true)
+
+        WindowSheetCoordinator.confirmHandlerForTesting = { title, _, _, _, _, isDestructive in
+            confirmPrompts.append((title: title, isDestructive: isDestructive))
+            return true
+        }
+
+        ctrl.triggerStopAllForTesting()
+        try await waitUntil {
+            if case .cancelled = activeTask.state { return true }
+            return false
+        }
+        #expect(confirmPrompts.count == 2)
+    }
+
+    @Test("TaskListWindowController Copy Errors displays inline feedback and posts accessibility announcement")
+    func taskListWindowCopyErrorsFeedbackAndAnnouncement() async throws {
+        let dir = try makeTempDir()
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        let q = TaskQueue.shared
+        let prevMaxAttempts = q.autoRetryMaxAttempts
+        q.autoRetryMaxAttempts = 0
+        q.cancelAll()
+        q.clearFinished()
+        defer {
+            q.autoRetryMaxAttempts = prevMaxAttempts
+            q.cancelAll()
+            q.clearFinished()
+        }
+
+        let failedTask = q.enqueueCustom(kind: .upload, title: "Failed Upload", destination: dir) {
+            .failure(FileOpError(message: "Connection timed out"))
+        }
+        try await waitUntil {
+            if case .failed = failedTask.state { return true }
+            return false
+        }
+
+        let spyPoster = SpyAnnouncementPoster()
+        let ctrl = TaskListWindowController()
+        defer { ctrl.close() }
+        ctrl.announcementService = AccessibilityAnnouncementService(poster: spyPoster)
+
+        ctrl.selectAndRevealTask(failedTask.id)
+        #expect(ctrl.isErrorDrawerVisibleForTesting == true)
+        #expect(ctrl.isCopyFeedbackVisibleForTesting == false)
+
+        ctrl.copySelectedErrorsToPasteboard()
+
+        let copied = NSPasteboard.general.string(forType: .string) ?? ""
+        #expect(copied.contains("Connection timed out"))
+        #expect(ctrl.isCopyFeedbackVisibleForTesting == true)
+        #expect(ctrl.copyFeedbackTextForTesting == GotooL10n.text("taskQueue.copyErrors.copiedFeedback", defaultValue: "Copied"))
+        #expect(spyPoster.entries.count == 1)
+        #expect(spyPoster.entries[0].priority == .medium)
+        #expect(
+            spyPoster.entries[0].message
+                == GotooL10n.text(
+                    "taskQueue.copyErrors.accessibilityAnnouncement",
+                    defaultValue: "Error log copied to clipboard"
+                )
+        )
+    }
 }
