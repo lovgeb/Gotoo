@@ -92,6 +92,7 @@ public struct HomeSurfaceStyle: Sendable {
     public let accent: NSColor
     public let visualEffectMaterial: NSVisualEffectView.Material
     public let visualEffectAppearanceName: NSAppearance.Name
+    public let surfaceTheme: ResolvedTheme
 }
 
 /// Procedural CoreGraphics gradient definitions, off-main-thread custom image downscaling/blur,
@@ -228,7 +229,8 @@ public enum HomeBackgroundRenderer {
                 inkTertiary: baseTheme.inkTertiary,
                 accent: baseTheme.accent,
                 visualEffectMaterial: .contentBackground,
-                visualEffectAppearanceName: baseTheme.isDark ? .darkAqua : .aqua
+                visualEffectAppearanceName: baseTheme.isDark ? .darkAqua : .aqua,
+                surfaceTheme: baseTheme
             )
         }
 
@@ -269,10 +271,71 @@ public enum HomeBackgroundRenderer {
             minimumRatio: 4.5,
             target: targetInk
         )
-        let accent = baseTheme.accent.blendedToEnsureContrast(
+        let polarityTheme = ResolvedTheme.resolve(
+            preset: baseTheme.preset,
+            isDark: isDarkBackdrop,
+            increasedContrast: baseTheme.isIncreasedContrast,
+            differentiateWithoutColor: baseTheme.differentiateWithoutColor
+        )
+        let accent = polarityTheme.accent.blendedToEnsureContrast(
             over: effectiveCardBg,
             minimumRatio: 3.0,
             target: targetInk
+        )
+        let surfaceTheme = ResolvedTheme(
+            preset: polarityTheme.preset,
+            isDark: polarityTheme.isDark,
+            isIncreasedContrast: polarityTheme.isIncreasedContrast,
+            differentiateWithoutColor: polarityTheme.differentiateWithoutColor,
+            windowBackground: polarityTheme.windowBackground,
+            sidebarBackground: polarityTheme.sidebarBackground,
+            sidebarBackgroundInactive: polarityTheme.sidebarBackgroundInactive,
+            canvasBackground: polarityTheme.canvasBackground,
+            surfaceBackground: polarityTheme.surfaceBackground,
+            surfaceRaised: polarityTheme.surfaceRaised,
+            inputBackground: polarityTheme.inputBackground,
+            toolbarBackground: polarityTheme.toolbarBackground,
+            tabBarBackground: polarityTheme.tabBarBackground,
+            statusBarBackground: polarityTheme.statusBarBackground,
+            hairline: polarityTheme.hairline,
+            strokeStrong: polarityTheme.strokeStrong,
+            sheetInnerStroke: polarityTheme.sheetInnerStroke,
+            sheetOuterStroke: polarityTheme.sheetOuterStroke,
+            paneInactiveDim: polarityTheme.paneInactiveDim,
+            paneBorderOuter: polarityTheme.paneBorderOuter,
+            paneInnerRim: polarityTheme.paneInnerRim,
+            paneShadowOpacity: polarityTheme.paneShadowOpacity,
+            tabTrackBackground: polarityTheme.tabTrackBackground,
+            tabActiveBorder: polarityTheme.tabActiveBorder,
+            inkPrimary: inkPrimary,
+            inkSecondary: inkSecondary,
+            inkTertiary: inkTertiary,
+            sidebarSectionTitle: polarityTheme.sidebarSectionTitle,
+            accent: accent,
+            accentSoft: polarityTheme.accentSoft,
+            accentForeground: polarityTheme.accentForeground,
+            controlBg: polarityTheme.controlBg,
+            controlHover: polarityTheme.controlHover,
+            controlPressed: polarityTheme.controlPressed,
+            controlBorder: polarityTheme.controlBorder,
+            controlBorderHover: polarityTheme.controlBorderHover,
+            controlBorderDisabled: polarityTheme.controlBorderDisabled,
+            sliderTrack: polarityTheme.sliderTrack,
+            sliderTrackDisabled: polarityTheme.sliderTrackDisabled,
+            progressTrack: polarityTheme.progressTrack,
+            sliderKnobFill: polarityTheme.sliderKnobFill,
+            sliderKnobFillDisabled: polarityTheme.sliderKnobFillDisabled,
+            sliderKnobStroke: polarityTheme.sliderKnobStroke,
+            shadowColor: polarityTheme.shadowColor,
+            rowHover: polarityTheme.rowHover,
+            rowSelected: polarityTheme.rowSelected,
+            rowSelectedUnfocused: polarityTheme.rowSelectedUnfocused,
+            sidebarSelected: polarityTheme.sidebarSelected,
+            danger: polarityTheme.danger,
+            dangerForeground: polarityTheme.dangerForeground,
+            success: polarityTheme.success,
+            warning: polarityTheme.warning,
+            searchHit: polarityTheme.searchHit
         )
 
         let borderColor: NSColor
@@ -296,7 +359,8 @@ public enum HomeBackgroundRenderer {
             inkTertiary: inkTertiary,
             accent: accent,
             visualEffectMaterial: isDarkBackdrop ? .hudWindow : .popover,
-            visualEffectAppearanceName: isDarkBackdrop ? .darkAqua : .aqua
+            visualEffectAppearanceName: isDarkBackdrop ? .darkAqua : .aqua,
+            surfaceTheme: surfaceTheme
         )
     }
 

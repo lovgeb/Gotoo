@@ -164,6 +164,7 @@ public final class HomeStartView: NSView {
     internal var pinnedRowsForTesting: [HomeActionRowView] { pinnedRows }
     internal var pinnedChooseFolderButtonForTesting: GotooPillButton { pinnedChooseFolderButton }
     internal var pinnedOpenFolderButtonForTesting: GotooPillButton { pinnedOpenFolderButton }
+    internal var downloadsOpenFolderButtonForTesting: GotooPillButton { downloadsOpenFolderButton }
     internal var isCustomBackgroundLoadedForTesting: Bool { loadedCustomBackgroundImage != nil }
 
     internal var searchFieldForTesting: GotooCapsuleSearchField {
@@ -658,7 +659,7 @@ public final class HomeStartView: NSView {
             card.borderWidth = style.cardBorderWidth
         }
 
-        customizeButton.applyTheme()
+        customizeButton.applyTheme(style.surfaceTheme)
         customizePopoverPresenter.activeController?.applyTheme(theme)
 
         heroIcon.tintColor = style.accent
@@ -666,15 +667,15 @@ public final class HomeStartView: NSView {
         heroTitleLabel.textColor = style.inkPrimary
         heroSubtitleLabel.font = scale.controlFont
         heroSubtitleLabel.textColor = style.inkSecondary
-        searchField.applyTheme()
+        searchField.applyTheme(style.surfaceTheme)
         for chip in filterChipButtons {
-            chip.applyTheme()
+            chip.applyTheme(style.surfaceTheme)
         }
 
         inlineSearchDivider.backgroundColor = style.cardBorderColor
         inlineSearchStatusLabel.font = DesignTokens.fontSection(10.5)
         inlineSearchStatusLabel.textColor = style.inkSecondary
-        viewAllResultsButton.applyTheme()
+        viewAllResultsButton.applyTheme(style.surfaceTheme)
         inlineSearchEmptyLabel.font = scale.controlFont
         inlineSearchEmptyLabel.textColor = style.inkTertiary
         inlineSearchHintLabel.font = DesignTokens.fontSmall(10.5)
@@ -696,15 +697,15 @@ public final class HomeStartView: NSView {
         downloadsIcon.tintColor = style.accent
         downloadsTitleLabel.font = DesignTokens.fontMedium(13)
         downloadsTitleLabel.textColor = style.inkPrimary
-        downloadsOpenFolderButton.applyTheme()
+        downloadsOpenFolderButton.applyTheme(style.surfaceTheme)
         downloadsEmptyLabel.font = scale.controlFont
         downloadsEmptyLabel.textColor = style.inkTertiary
 
         pinnedIcon.tintColor = style.accent
         pinnedTitleLabel.font = DesignTokens.fontMedium(13)
         pinnedTitleLabel.textColor = style.inkPrimary
-        pinnedOpenFolderButton.applyTheme()
-        pinnedChooseFolderButton.applyTheme()
+        pinnedOpenFolderButton.applyTheme(style.surfaceTheme)
+        pinnedChooseFolderButton.applyTheme(style.surfaceTheme)
         pinnedEmptyLabel.font = scale.controlFont
         pinnedEmptyLabel.textColor = style.inkTertiary
 
@@ -1606,6 +1607,8 @@ internal final class HomeActionRowView: GotooFocusableView {
     private var isHovered = false
     private var currentTheme = AppState.shared.resolvedTheme
 
+    internal var effectiveThemeForTesting: ResolvedTheme { currentTheme }
+
     init(title: String, subtitle: String, symbol: String?, iconImage: NSImage?, tooltip: String) {
         self.symbolView = symbol.map { GotooCenteredSymbolView(symbol: $0, pointSize: 12.5, weight: .medium) }
         if let iconImage {
@@ -1642,12 +1645,13 @@ internal final class HomeActionRowView: GotooFocusableView {
     }
 
     func applyTheme(_ theme: ResolvedTheme, surfaceStyle: HomeSurfaceStyle? = nil) {
-        currentTheme = theme
-        symbolView?.tintColor = surfaceStyle?.accent ?? theme.accent
+        let resolvedTheme = surfaceStyle?.surfaceTheme ?? theme
+        currentTheme = resolvedTheme
+        symbolView?.tintColor = surfaceStyle?.accent ?? resolvedTheme.accent
         titleLabel.font = DesignTokens.fontBody(12)
-        titleLabel.textColor = surfaceStyle?.inkPrimary ?? theme.inkPrimary
+        titleLabel.textColor = surfaceStyle?.inkPrimary ?? resolvedTheme.inkPrimary
         subtitleLabel.font = DesignTokens.fontSmall(10.5)
-        subtitleLabel.textColor = surfaceStyle?.inkTertiary ?? theme.inkTertiary
+        subtitleLabel.textColor = surfaceStyle?.inkTertiary ?? resolvedTheme.inkTertiary
         updateBackground()
     }
 
@@ -1759,6 +1763,8 @@ internal final class HomeDownloadRowView: NSView {
         [openBtn, quickLookBtn, stashBtn, trashBtn]
     }
 
+    internal var effectiveThemeForTesting: ResolvedTheme { currentTheme }
+
     init(entry: FileEntry) {
         self.entry = entry
         self.titleLabel = NSTextField.gotooOpticallyCenteredLabel(entry.name, lineBreakMode: .byTruncatingMiddle)
@@ -1835,13 +1841,14 @@ internal final class HomeDownloadRowView: NSView {
     }
 
     func applyTheme(_ theme: ResolvedTheme, surfaceStyle: HomeSurfaceStyle? = nil) {
-        currentTheme = theme
+        let resolvedTheme = surfaceStyle?.surfaceTheme ?? theme
+        currentTheme = resolvedTheme
         titleLabel.font = DesignTokens.fontBody(12)
-        titleLabel.textColor = surfaceStyle?.inkPrimary ?? theme.inkPrimary
+        titleLabel.textColor = surfaceStyle?.inkPrimary ?? resolvedTheme.inkPrimary
         sizeLabel.font = DesignTokens.fontMonoDigits(10.5)
-        sizeLabel.textColor = surfaceStyle?.inkTertiary ?? theme.inkTertiary
+        sizeLabel.textColor = surfaceStyle?.inkTertiary ?? resolvedTheme.inkTertiary
         for btn in [openBtn, quickLookBtn, stashBtn, trashBtn] {
-            btn.applyTheme()
+            btn.applyTheme(resolvedTheme)
         }
         updateBackground()
     }
@@ -1947,6 +1954,9 @@ internal final class HomeVolumeRowView: GotooFocusableView {
         currentTheme.isIncreasedContrast ? DesignTokens.strokeRegular : DesignTokens.strokeHairline
     }
 
+    internal var effectiveThemeForTesting: ResolvedTheme { currentTheme }
+    internal var barTrackBackgroundColorForTesting: NSColor? { barTrack.backgroundColor }
+
     init(volume: VolumeInfo) {
         self.volume = volume
         let symbolName = volume.isInternal ? "internaldrive" : "externaldrive"
@@ -2012,20 +2022,21 @@ internal final class HomeVolumeRowView: GotooFocusableView {
     }
 
     func applyTheme(_ theme: ResolvedTheme, surfaceStyle: HomeSurfaceStyle? = nil) {
-        currentTheme = theme
-        iconView.tintColor = surfaceStyle?.accent ?? theme.accent
+        let resolvedTheme = surfaceStyle?.surfaceTheme ?? theme
+        currentTheme = resolvedTheme
+        iconView.tintColor = surfaceStyle?.accent ?? resolvedTheme.accent
         nameLabel.font = DesignTokens.fontMedium(12)
-        nameLabel.textColor = surfaceStyle?.inkPrimary ?? theme.inkPrimary
+        nameLabel.textColor = surfaceStyle?.inkPrimary ?? resolvedTheme.inkPrimary
         capacityLabel.font = DesignTokens.fontMonoDigits(10.5)
-        capacityLabel.textColor = surfaceStyle?.inkSecondary ?? theme.inkSecondary
-        barTrack.backgroundColor = theme.controlBg
+        capacityLabel.textColor = surfaceStyle?.inkSecondary ?? resolvedTheme.inkSecondary
+        barTrack.backgroundColor = resolvedTheme.controlBg
         let fraction = volume.usageFraction ?? 0
         if fraction >= 0.92 {
-            barFill.backgroundColor = theme.danger
+            barFill.backgroundColor = resolvedTheme.danger
         } else if fraction >= 0.80 {
-            barFill.backgroundColor = theme.warning
+            barFill.backgroundColor = resolvedTheme.warning
         } else {
-            barFill.backgroundColor = surfaceStyle?.accent ?? theme.accent
+            barFill.backgroundColor = surfaceStyle?.accent ?? resolvedTheme.accent
         }
         updateBackground()
     }

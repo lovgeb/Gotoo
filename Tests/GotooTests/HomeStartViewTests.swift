@@ -723,4 +723,213 @@ struct HomeStartViewTests {
         #expect(view.isCustomBackgroundLoadedForTesting == false)
         #expect(view.surfaceStyle.usesFrostedCards == false)
     }
+
+    @MainActor
+    @Test("Home controls and rows adapt polarity to backdrop surfaceTheme across presets, custom wallpapers, and contrast modes")
+    func homeStartViewControlsAndRowsAdaptToBackdropPolarity() throws {
+        let view = HomeStartView(frame: NSRect(x: 0, y: 0, width: 840, height: 640))
+        let downloadsEntry = FileEntry(
+            url: URL(fileURLWithPath: "/tmp/backdrop-test-download.pdf"),
+            name: "backdrop-test-download.pdf",
+            isDirectory: false,
+            fileSize: 1_024_000,
+            modificationDate: Date()
+        )
+        let recentFile = FileEntry(
+            url: URL(fileURLWithPath: "/tmp/backdrop-test-notes.md"),
+            name: "backdrop-test-notes.md",
+            isDirectory: false,
+            fileSize: 2048,
+            modificationDate: Date()
+        )
+        let volume = VolumeInfo(
+            id: "vol-backdrop-test",
+            name: "Macintosh HD",
+            url: URL(fileURLWithPath: "/"),
+            volumeUUID: "backdrop-test-uuid",
+            isStartupDisk: true,
+            isInternal: true,
+            isEjectable: false,
+            isRemovable: false,
+            isReadOnly: false,
+            fileSystem: "APFS",
+            totalBytes: 512_000_000_000,
+            availableBytes: 256_000_000_000
+        )
+        view.applySnapshot(
+            HomeStartSnapshot(
+                recentFolders: [URL(fileURLWithPath: "/tmp")],
+                recentFiles: [recentFile],
+                downloadsItems: [downloadsEntry],
+                volumes: [volume]
+            )
+        )
+
+        func assertControlAndRowPolarity(
+            expectedIsDark: Bool,
+            expectedIncreasedContrast: Bool
+        ) {
+            let expectedBorderWidth =
+                expectedIncreasedContrast ? DesignTokens.strokeRegular : DesignTokens.strokeHairline
+            let expectedAppearance: NSAppearance.Name = expectedIsDark ? .darkAqua : .aqua
+
+            #expect(view.surfaceStyle.surfaceTheme.isDark == expectedIsDark)
+            #expect(view.surfaceStyle.surfaceTheme.isIncreasedContrast == expectedIncreasedContrast)
+            #expect(view.surfaceStyle.cardBorderWidth == expectedBorderWidth)
+
+            let homeButtons: [GotooPillButton] =
+                [
+                    view.customizeButtonForTesting,
+                    view.viewAllResultsButtonForTesting,
+                    view.downloadsOpenFolderButtonForTesting,
+                    view.pinnedOpenFolderButtonForTesting,
+                    view.pinnedChooseFolderButtonForTesting,
+                ] + view.filterChipButtonsForTesting
+            for button in homeButtons {
+                #expect(button.themeOverride?.isDark == expectedIsDark)
+                #expect(button.themeOverride?.isIncreasedContrast == expectedIncreasedContrast)
+                #expect(button.borderWidthForTesting == expectedBorderWidth)
+            }
+
+            let searchField = view.searchFieldForTesting
+            #expect(searchField.themeOverride?.isDark == expectedIsDark)
+            #expect(searchField.themeOverride?.isIncreasedContrast == expectedIncreasedContrast)
+            #expect(searchField.bgView.borderWidth == expectedBorderWidth)
+            #expect(searchField.clearButtonForTesting.themeOverride?.isDark == expectedIsDark)
+            #expect(searchField.textFieldForTesting.appearance?.name == expectedAppearance)
+            #expect(searchField.textFieldForTesting.placeholderAttributedString != nil)
+
+            for row in view.recentFolderRowsForTesting + view.recentFileRowsForTesting {
+                #expect(row.effectiveThemeForTesting.isDark == expectedIsDark)
+            }
+            for row in view.downloadRowsForTesting {
+                #expect(row.effectiveThemeForTesting.isDark == expectedIsDark)
+                for actionButton in row.actionButtonsForTesting {
+                    #expect(actionButton.themeOverride?.isDark == expectedIsDark)
+                    #expect(actionButton.borderWidthForTesting == expectedBorderWidth)
+                }
+            }
+            for row in view.volumeRowsForTesting {
+                #expect(row.effectiveThemeForTesting.isDark == expectedIsDark)
+                #expect(row.borderWidthForTesting == expectedBorderWidth)
+            }
+        }
+
+        // 1. Dark Mode + light presets -> light surfaceTheme
+        let darkBase = ResolvedTheme.resolve(preset: .nordic, isDark: true, increasedContrast: false)
+        let darkHighContrast = ResolvedTheme.resolve(preset: .nordic, isDark: true, increasedContrast: true)
+        for lightPreset: HomeBackgroundPreset in [.nordicMist, .warmSand] {
+            var settings = HomeCustomizationSettings.defaults
+            settings.background = HomeBackgroundConfig(mode: .gradient, preset: lightPreset)
+            view.applyCustomization(settings)
+
+            view.applyTheme(darkBase)
+            assertControlAndRowPolarity(expectedIsDark: false, expectedIncreasedContrast: false)
+
+            view.applyTheme(darkHighContrast)
+            assertControlAndRowPolarity(expectedIsDark: false, expectedIncreasedContrast: true)
+        }
+
+        // 2. Light Mode + dark presets -> dark surfaceTheme
+        let lightBase = ResolvedTheme.resolve(preset: .nordic, isDark: false, increasedContrast: false)
+        let lightHighContrast = ResolvedTheme.resolve(preset: .nordic, isDark: false, increasedContrast: true)
+        for darkPreset: HomeBackgroundPreset in [.aurora, .duskHorizon, .coastalPine, .midnightIndigo] {
+            var settings = HomeCustomizationSettings.defaults
+            settings.background = HomeBackgroundConfig(mode: .gradient, preset: darkPreset)
+            view.applyCustomization(settings)
+
+            view.applyTheme(lightBase)
+            assertControlAndRowPolarity(expectedIsDark: true, expectedIncreasedContrast: false)
+
+            view.applyTheme(lightHighContrast)
+            assertControlAndRowPolarity(expectedIsDark: true, expectedIncreasedContrast: true)
+        }
+
+        // 3. mode == .none matches baseTheme with zero polarity change
+        var noneSettings = HomeCustomizationSettings.defaults
+        noneSettings.background = HomeBackgroundConfig(mode: .none)
+        view.applyCustomization(noneSettings)
+        view.applyTheme(lightBase)
+        #expect(view.surfaceStyle.usesFrostedCards == false)
+        assertControlAndRowPolarity(expectedIsDark: false, expectedIncreasedContrast: false)
+        view.applyTheme(darkBase)
+        #expect(view.surfaceStyle.usesFrostedCards == false)
+        assertControlAndRowPolarity(expectedIsDark: true, expectedIncreasedContrast: false)
+
+        // 4. Custom wallpaper luminance overrides opposing system appearance
+        let tempDir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("gotoo-wallpaper-polarity-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: tempDir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: tempDir) }
+
+        func writeSolidPNG(named fileName: String, color: NSColor) throws -> URL {
+            let url = tempDir.appendingPathComponent(fileName)
+            let rep = try #require(
+                NSBitmapImageRep(
+                    bitmapDataPlanes: nil,
+                    pixelsWide: 24,
+                    pixelsHigh: 24,
+                    bitsPerSample: 8,
+                    samplesPerPixel: 4,
+                    hasAlpha: true,
+                    isPlanar: false,
+                    colorSpaceName: .calibratedRGB,
+                    bytesPerRow: 0,
+                    bitsPerPixel: 0
+                )
+            )
+            NSGraphicsContext.saveGraphicsState()
+            NSGraphicsContext.current = NSGraphicsContext(bitmapImageRep: rep)
+            color.setFill()
+            NSRect(x: 0, y: 0, width: 24, height: 24).fill()
+            NSGraphicsContext.restoreGraphicsState()
+            let data = try #require(rep.representation(using: .png, properties: [:]))
+            try data.write(to: url)
+            return url
+        }
+
+        let brightURL = try writeSolidPNG(
+            named: "bright.png",
+            color: NSColor(srgbRed: 0.94, green: 0.95, blue: 0.97, alpha: 1.0)
+        )
+        var brightSettings = HomeCustomizationSettings.defaults
+        brightSettings.background = HomeBackgroundConfig(
+            mode: .customImage,
+            customImagePath: brightURL.path,
+            blurRadius: 0,
+            tintOpacity: 0.15
+        )
+        view.applyCustomization(brightSettings)
+        view.reloadCustomBackgroundSynchronouslyForTesting()
+        view.applyTheme(darkBase)
+        #expect(view.isCustomBackgroundLoadedForTesting == true)
+        assertControlAndRowPolarity(expectedIsDark: false, expectedIncreasedContrast: false)
+
+        let darkURL = try writeSolidPNG(
+            named: "dark.png",
+            color: NSColor(srgbRed: 0.08, green: 0.10, blue: 0.16, alpha: 1.0)
+        )
+        var darkImageSettings = HomeCustomizationSettings.defaults
+        darkImageSettings.background = HomeBackgroundConfig(
+            mode: .customImage,
+            customImagePath: darkURL.path,
+            blurRadius: 0,
+            tintOpacity: 0.15
+        )
+        view.applyCustomization(darkImageSettings)
+        view.reloadCustomBackgroundSynchronouslyForTesting()
+        view.applyTheme(lightBase)
+        #expect(view.isCustomBackgroundLoadedForTesting == true)
+        assertControlAndRowPolarity(expectedIsDark: true, expectedIncreasedContrast: false)
+
+        // 5. Standalone controls keep nil themeOverride by default
+        let standaloneButton = GotooPillButton(title: "Standalone", style: .neutral)
+        standaloneButton.applyTheme()
+        #expect(standaloneButton.themeOverride == nil)
+
+        let standaloneSearch = GotooCapsuleSearchField(frame: .zero)
+        standaloneSearch.applyTheme()
+        #expect(standaloneSearch.themeOverride == nil)
+        #expect(standaloneSearch.textFieldForTesting.appearance == nil)
+    }
 }
