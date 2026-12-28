@@ -567,6 +567,7 @@ struct PerFolderViewOptionsTests {
             backing: .buffered,
             defer: false
         )
+        hostWindow.isReleasedWhenClosed = false
         let hostTextField = NSTextField(frame: NSRect(x: 20, y: 20, width: 200, height: 24))
         hostWindow.contentView?.addSubview(hostTextField)
         hostWindow.orderFront(nil)

@@ -7605,11 +7605,11 @@ public final class GotooTooltipController {
         ]
         for name in winNames {
             let obs = nc.addObserver(forName: name, object: nil, queue: .main) { [weak self] note in
-                let targetWin = note.object as? NSWindow
-                Task { @MainActor [weak self] in
+                let targetWinID = (note.object as? NSWindow).map(ObjectIdentifier.init)
+                MainActor.assumeIsolated {
                     guard let self else { return }
                     if let ownerWin = self.currentOwner?.window ?? self.pendingOwner?.window {
-                        if targetWin == nil || targetWin === ownerWin {
+                        if targetWinID == nil || targetWinID == ObjectIdentifier(ownerWin) {
                             self.hide(immediately: true)
                         }
                     }

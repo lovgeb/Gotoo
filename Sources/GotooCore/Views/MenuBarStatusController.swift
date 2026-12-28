@@ -399,7 +399,7 @@ internal final class MenuBarPopoverViewController: NSViewController, TextScaleRe
         rootView.onEscape = { [weak self] in self?.onCloseRequested?() }
         rootView.onOpenSettingsShortcut = { [weak self] in self?.onOpenSettings?() }
         self.view = rootView
-        reloadContent(dropBanner: nil)
+        reloadContent(dropBanner: currentDropBanner)
     }
 
     func applyTextScale() {
@@ -417,7 +417,7 @@ internal final class MenuBarPopoverViewController: NSViewController, TextScaleRe
 
     private func effectivePopoverWidth() -> CGFloat {
         let scaled = DesignTokens.scaledDimension(basePopoverWidth)
-        let visibleWidth = availableScreenWidthProvider?() ?? (view.window?.screen ?? NSScreen.main)?.visibleFrame.width
+        let visibleWidth = availableScreenWidthProvider?() ?? (rootView.window?.screen ?? NSScreen.main)?.visibleFrame.width
         if let visibleWidth, visibleWidth.isFinite, visibleWidth > 0 {
             let maxWidth = max(basePopoverWidth, floor(visibleWidth - 32))
             return min(scaled, maxWidth)

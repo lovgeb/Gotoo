@@ -697,15 +697,19 @@ struct LivePreviewAndMillerColumnsTests {
 
         let scrollView = try #require(colView.columnScrollViewForTesting(at: 0))
         let handle = try #require(colView.columnResizeHandleForTesting(at: 0))
-        scrollView.scrollerStyle = .legacy
+        colView.setColumnPreferredScrollerStyleProviderForTesting(at: 0) { .legacy }
         colView.layoutSubtreeIfNeeded()
 
         if let scroller = scrollView.verticalScroller, !scroller.isHidden {
             let columnView = try #require(handle.superview)
             let scrollerMidInColumn = columnView.convert(NSPoint(x: scroller.bounds.midX, y: scroller.bounds.midY), from: scroller)
             let scrollerPointInParent = columnView.convert(scrollerMidInColumn, to: columnView.superview)
-            let hit = columnView.hitTest(scrollerPointInParent)
-            #expect(hit === scroller)
+            let legacyHit = columnView.hitTest(scrollerPointInParent)
+            #expect(legacyHit === scroller)
+
+            colView.setColumnPreferredScrollerStyleProviderForTesting(at: 0) { .overlay }
+            let overlayHit = columnView.hitTest(scrollerPointInParent)
+            #expect(overlayHit === handle)
         }
     }
 }

@@ -143,6 +143,13 @@ public final class FileColumnsView: NSView {
         columnViews[safe: depth]?.scrollViewForTesting
     }
 
+    internal func setColumnPreferredScrollerStyleProviderForTesting(
+        at depth: Int,
+        provider: @escaping () -> NSScroller.Style
+    ) {
+        columnViews[safe: depth]?.preferredScrollerStyleProvider = provider
+    }
+
     internal func columnRightHairlineFrameForTesting(at depth: Int) -> NSRect? {
         columnViews[safe: depth]?.rightHairlineFrameForTesting
     }
@@ -1772,9 +1779,13 @@ private final class MillerColumnView: NSView, NSTableViewDataSource, NSTableView
         NSAccessibility.post(element: resizeHandle, notification: .valueChanged)
     }
 
+    var preferredScrollerStyleProvider: () -> NSScroller.Style = {
+        NSScroller.preferredScrollerStyle
+    }
+
     override func hitTest(_ point: NSPoint) -> NSView? {
         if !scrollView.isHidden,
-            (scrollView.scrollerStyle == .legacy || NSScroller.preferredScrollerStyle == .legacy),
+            (scrollView.scrollerStyle == .legacy || preferredScrollerStyleProvider() == .legacy),
             let scroller = scrollView.verticalScroller,
             !scroller.isHidden,
             scroller.alphaValue > 0.01
