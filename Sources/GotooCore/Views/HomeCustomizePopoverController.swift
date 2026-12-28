@@ -45,6 +45,10 @@ public final class HomeCustomizePopoverPresenter: NSObject, NSPopoverDelegate {
         popover.animates = true
         popover.delegate = self
         popover.contentViewController = controller
+        controller.onModalPickerStateChanged = { [weak self, weak popover] isPresenting in
+            guard let self, let popover, self.activePopover === popover else { return }
+            self.activePopover?.behavior = isPresenting ? .applicationDefined : .transient
+        }
         if anchorView.window != nil {
             popover.show(relativeTo: anchorView.bounds, of: anchorView, preferredEdge: preferredEdge)
         } else {
@@ -73,7 +77,26 @@ public final class HomeCustomizePopoverController: NSViewController {
 
     public var onCustomizationChanged: ((HomeCustomizationSettings) -> Void)?
     internal var hostWindowProvider: (() -> NSWindow?)?
+    internal var onModalPickerStateChanged: ((Bool) -> Void)?
     public private(set) var customization: HomeCustomizationSettings
+    private var isPresentingModalPicker = false
+
+    @MainActor
+    private final class ModalPickerFallbackState {
+        let customization: HomeCustomizationSettings
+        let onCustomizationChanged: ((HomeCustomizationSettings) -> Void)?
+        let onModalPickerStateChanged: ((Bool) -> Void)?
+
+        init(
+            customization: HomeCustomizationSettings,
+            onCustomizationChanged: ((HomeCustomizationSettings) -> Void)?,
+            onModalPickerStateChanged: ((Bool) -> Void)?
+        ) {
+            self.customization = customization
+            self.onCustomizationChanged = onCustomizationChanged
+            self.onModalPickerStateChanged = onModalPickerStateChanged
+        }
+    }
 
     private let rootView = FlippedView(frame: .zero)
     private let headerLabel = NSTextField.gotooOpticallyCenteredLabel("")
@@ -477,6 +500,40 @@ public final class HomeCustomizePopoverController: NSViewController {
         onCustomizationChanged?(updated)
     }
 
+    private func presentModalPicker(
+        _ panel: NSOpenPanel,
+        applySelection: @escaping @MainActor (URL, inout HomeCustomizationSettings) -> Void
+    ) {
+        guard !isPresentingModalPicker else { return }
+        isPresentingModalPicker = true
+        let hostWindow = hostWindowProvider?() ?? view.window
+        let fallback = ModalPickerFallbackState(
+            customization: customization,
+            onCustomizationChanged: onCustomizationChanged,
+            onModalPickerStateChanged: onModalPickerStateChanged
+        )
+        onModalPickerStateChanged?(true)
+
+        Task { @MainActor [weak self] in
+            defer {
+                self?.isPresentingModalPicker = false
+                fallback.onModalPickerStateChanged?(false)
+            }
+            guard let selectedURL = await WindowSheetCoordinator.presentSingleOpenPanel(panel, in: hostWindow) else {
+                return
+            }
+            if let self {
+                self.mutateCustomization { settings in
+                    applySelection(selectedURL, &settings)
+                }
+            } else {
+                var updated = fallback.customization
+                applySelection(selectedURL, &updated)
+                fallback.onCustomizationChanged?(updated)
+            }
+        }
+    }
+
     @objc private func choosePinnedFolderClicked() {
         let panel = NSOpenPanel()
         panel.canChooseDirectories = true
@@ -487,15 +544,9 @@ public final class HomeCustomizePopoverController: NSViewController {
             "home.pinnedFolder.panelMessage",
             defaultValue: "Choose a local folder to display on Home"
         )
-        let hostWindow = hostWindowProvider?() ?? view.window
-        Task { @MainActor [weak self] in
-            guard let selectedURL = await WindowSheetCoordinator.presentSingleOpenPanel(panel, in: hostWindow) else {
-                return
-            }
-            self?.mutateCustomization {
-                $0.pinnedFolderPath = selectedURL.standardizedFileURL.path
-                $0.showPinnedFolder = true
-            }
+        presentModalPicker(panel) { selectedURL, settings in
+            settings.pinnedFolderPath = selectedURL.standardizedFileURL.path
+            settings.showPinnedFolder = true
         }
     }
 
@@ -516,15 +567,9 @@ public final class HomeCustomizePopoverController: NSViewController {
             "home.background.panelMessage",
             defaultValue: "Choose a local image file for the Home background"
         )
-        let hostWindow = hostWindowProvider?() ?? view.window
-        Task { @MainActor [weak self] in
-            guard let selectedURL = await WindowSheetCoordinator.presentSingleOpenPanel(panel, in: hostWindow) else {
-                return
-            }
-            self?.mutateCustomization {
-                $0.background.mode = .customImage
-                $0.background.customImagePath = selectedURL.standardizedFileURL.path
-            }
+        presentModalPicker(panel) { selectedURL, settings in
+            settings.background.mode = .customImage
+            settings.background.customImagePath = selectedURL.standardizedFileURL.path
         }
     }
 

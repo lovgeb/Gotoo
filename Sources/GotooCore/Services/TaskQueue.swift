@@ -69,6 +69,23 @@ public final class TaskQueue {
         case extract = "解压"
         case download = "下载"
         case upload = "上传"
+
+        public var localizedTitle: String {
+            switch self {
+            case .copy:
+                return GotooL10n.text("taskQueue.kind.copy", defaultValue: "Copy")
+            case .move:
+                return GotooL10n.text("taskQueue.kind.move", defaultValue: "Move")
+            case .compress:
+                return GotooL10n.text("taskQueue.kind.compress", defaultValue: "Compress")
+            case .extract:
+                return GotooL10n.text("taskQueue.kind.extract", defaultValue: "Extract")
+            case .download:
+                return GotooL10n.text("taskQueue.kind.download", defaultValue: "Download")
+            case .upload:
+                return GotooL10n.text("taskQueue.kind.upload", defaultValue: "Upload")
+            }
+        }
     }
 
     public enum State: Sendable {
@@ -2216,18 +2233,33 @@ public final class TaskQueue {
 
 /// 任务列表窗口（带进度条、ETA、暂停/继续/重试/取消操作与可折叠错误详情抽屉）。
 @MainActor
-public final class TaskListWindowController: GotooAccessibleWindowController, GotooThemeable {
+public final class TaskListWindowController: GotooAccessibleWindowController, GotooThemeable, TextScaleResponsive {
+
+    public var announcementService: AccessibilityAnnouncementService = .shared
 
     private let queue = TaskQueue.shared
     private let listCard = GotooCardView(frame: .zero)
+    private let listScrollView = NSScrollView(frame: .zero)
     private let table = NSTableView(frame: .zero)
+    private let emptyStateView = NSView(frame: .zero)
+    private let emptyIconView = NSImageView(frame: .zero)
+    private let emptyTitleLabel = NSTextField(labelWithString: "")
+    private let emptySubtitleLabel = NSTextField(wrappingLabelWithString: "")
     private let errorDrawerCard = GotooCardView(frame: .zero)
-    private let errorHeaderLabel = NSTextField(labelWithString: "错误详情")
-    private let copyErrorsButton = GotooPillButton(title: "复制错误", style: .neutral)
-    private let closeDrawerButton = GotooPillButton(title: "收起", style: .ghost)
+    private let errorHeaderLabel = NSTextField(labelWithString: "")
+    private let copyFeedbackLabel = NSTextField(labelWithString: "")
+    private let copyErrorsButton = GotooPillButton(
+        title: GotooL10n.text("taskQueue.button.copyErrors", defaultValue: "Copy Errors"),
+        style: .neutral
+    )
+    private let closeDrawerButton = GotooPillButton(
+        title: GotooL10n.text("taskQueue.button.closeDrawer", defaultValue: "Hide"),
+        style: .ghost
+    )
     private let errorScrollView = NSScrollView(frame: .zero)
     private let errorTextView = NSTextView(frame: .zero)
     private let summaryLabel = NSTextField(labelWithString: "")
+    private let footerButtonStack = NSStackView()
     private let exportLogsButton = GotooPillButton(
         title: GotooL10n.text("taskQueue.button.exportLogs", defaultValue: "Export Logs"),
         style: .neutral
@@ -2236,14 +2268,29 @@ public final class TaskListWindowController: GotooAccessibleWindowController, Go
         title: GotooL10n.text("taskQueue.button.retryAllFailed", defaultValue: "Retry All Failed"),
         style: .neutral
     )
-    private let pauseAllButton = GotooPillButton(title: "全部暂停", style: .neutral)
-    private let stopAllButton = GotooPillButton(title: "全部停止", style: .destructive)
-    private let clearButton = GotooPillButton(title: "清除已完成", style: .neutral)
+    private let pauseAllButton = GotooPillButton(
+        title: GotooL10n.text("taskQueue.button.pauseAll", defaultValue: "Pause All"),
+        style: .neutral
+    )
+    private let stopAllButton = GotooPillButton(
+        title: GotooL10n.text("taskQueue.button.stopAll", defaultValue: "Stop All"),
+        style: .destructive
+    )
+    private let clearButton = GotooPillButton(
+        title: GotooL10n.text("taskQueue.button.clearFinished", defaultValue: "Clear Finished"),
+        style: .neutral
+    )
     private var activeExportPanel: NSSavePanel?
     private var selectedExportFormat: TransferLogExportFormat = .log
     private var listenerID: UUID?
     private var isErrorDrawerVisible = false
     private var selectedTaskID: UUID?
+    private var dismissedErrorTaskID: UUID?
+    private var lastRenderedTaskIDs: [UUID] = []
+    private var isRestoringSelection = false
+    private var copyFeedbackResetWork: AccessibilityScheduledWork?
+    private var footerButtonHeightConstraints: [NSLayoutConstraint] = []
+    private var drawerButtonHeightConstraints: [NSLayoutConstraint] = []
 
     public init() {
         let window = NSWindow(
@@ -2252,7 +2299,7 @@ public final class TaskListWindowController: GotooAccessibleWindowController, Go
             backing: .buffered,
             defer: false
         )
-        window.title = "任务队列"
+        window.title = GotooL10n.text("taskQueue.window.title", defaultValue: "Transfer Queue")
         window.isReleasedWhenClosed = false
         let theme = AppState.shared.resolvedTheme
         window.appearance = theme.appearance
@@ -2283,9 +2330,24 @@ public final class TaskListWindowController: GotooAccessibleWindowController, Go
     public var tableColumnIdentifiersForTesting: [String] { table.tableColumns.map(\.identifier.rawValue) }
     public var isRetryAllFailedEnabledForTesting: Bool { retryFailedButton.isEnabled }
     public var isExportLogsEnabledForTesting: Bool { exportLogsButton.isEnabled }
+    public var isEmptyStateVisibleForTesting: Bool { !emptyStateView.isHidden }
+    public var isPauseAllEnabledForTesting: Bool { pauseAllButton.isEnabled }
+    public var isStopAllEnabledForTesting: Bool { stopAllButton.isEnabled }
+    public var tableRowHeightForTesting: CGFloat { table.rowHeight }
+    public var isCopyFeedbackVisibleForTesting: Bool { !copyFeedbackLabel.isHidden }
+    public var copyFeedbackTextForTesting: String { copyFeedbackLabel.stringValue }
+    public var summaryTextForTesting: String { summaryLabel.stringValue }
+    public var tableColumnTitlesForTesting: [String] { table.tableColumns.map(\.title) }
+    public var footerButtonTitlesForTesting: [String] {
+        [exportLogsButton, retryFailedButton, pauseAllButton, stopAllButton, clearButton].map(\.title)
+    }
 
     public func triggerRetryAllFailedForTesting() {
         retryAllFailedClicked()
+    }
+
+    public func triggerStopAllForTesting() {
+        stopAll()
     }
 
     public func exportQueueLogs(to url: URL, format: TransferLogExportFormat) throws {
@@ -2294,9 +2356,12 @@ public final class TaskListWindowController: GotooAccessibleWindowController, Go
     }
 
     public func selectAndRevealTask(_ taskID: UUID) {
+        dismissedErrorTaskID = nil
         selectedTaskID = taskID
         if let idx = queue.tasks.firstIndex(where: { $0.id == taskID }) {
+            isRestoringSelection = true
             table.selectRowIndexes(IndexSet(integer: idx), byExtendingSelection: false)
+            isRestoringSelection = false
             table.scrollRowToVisible(idx)
             updateErrorDrawer(for: queue.tasks[idx])
         }
@@ -2307,6 +2372,36 @@ public final class TaskListWindowController: GotooAccessibleWindowController, Go
         guard !text.isEmpty else { return }
         NSPasteboard.general.clearContents()
         NSPasteboard.general.setString(text, forType: .string)
+        showCopyErrorsFeedback()
+    }
+
+    private func showCopyErrorsFeedback() {
+        copyFeedbackResetWork?.cancel()
+        copyFeedbackLabel.stringValue = GotooL10n.text(
+            "taskQueue.copyErrors.copiedFeedback",
+            defaultValue: "Copied"
+        )
+        copyFeedbackLabel.isHidden = false
+        let announcement = GotooL10n.text(
+            "taskQueue.copyErrors.accessibilityAnnouncement",
+            defaultValue: "Error log copied to clipboard"
+        )
+        announcementService.announce(
+            announcement,
+            priority: .medium,
+            channel: .tasks,
+            element: window
+        )
+        copyFeedbackResetWork = announcementService.schedule(after: 2.0) { [weak self] in
+            self?.copyFeedbackLabel.isHidden = true
+            self?.copyFeedbackResetWork = nil
+        }
+    }
+
+    private func clearCopyErrorsFeedback() {
+        copyFeedbackResetWork?.cancel()
+        copyFeedbackResetWork = nil
+        copyFeedbackLabel.isHidden = true
     }
 
     private func buildUI() {
@@ -2317,21 +2412,23 @@ public final class TaskListWindowController: GotooAccessibleWindowController, Go
 
         table.headerView = NSTableHeaderView()
         table.backgroundColor = .clear
-        table.rowHeight = 32
         table.intercellSpacing = NSSize(width: 0, height: 1)
         table.allowsEmptySelection = true
         table.dataSource = self
         table.delegate = self
-        GotooAccessibilityHelpers.labelTable(table, label: "任务队列列表")
+        GotooAccessibilityHelpers.labelTable(
+            table,
+            label: GotooL10n.text("taskQueue.table.accessibilityLabel", defaultValue: "Transfer Queue List")
+        )
 
         let cols: [(String, String, CGFloat)] = [
-            ("kind", "类型", 52),
-            ("title", "任务", 206),
-            ("progress", "进度", 104),
-            ("eta", "剩余时间", 76),
-            ("state", "状态", 138),
-            ("time", "耗时", 60),
-            ("action", "操作", 76),
+            ("kind", GotooL10n.text("taskQueue.column.kind", defaultValue: "Type"), 52),
+            ("title", GotooL10n.text("taskQueue.column.title", defaultValue: "Task"), 206),
+            ("progress", GotooL10n.text("taskQueue.column.progress", defaultValue: "Progress"), 104),
+            ("eta", GotooL10n.text("taskQueue.column.eta", defaultValue: "ETA"), 76),
+            ("state", GotooL10n.text("taskQueue.column.state", defaultValue: "Status"), 138),
+            ("time", GotooL10n.text("taskQueue.column.duration", defaultValue: "Duration"), 60),
+            ("action", GotooL10n.text("taskQueue.column.action", defaultValue: "Actions"), 76),
         ]
         for (id, title, width) in cols {
             let col = NSTableColumn(identifier: NSUserInterfaceItemIdentifier(id))
@@ -2343,33 +2440,109 @@ public final class TaskListWindowController: GotooAccessibleWindowController, Go
         listCard.autoresizingMask = [.width, .height]
         content.addSubview(listCard)
 
-        let scroll = NSScrollView(frame: listCard.contentContainer.bounds.insetBy(dx: 2, dy: 4))
-        scroll.documentView = table
-        scroll.hasVerticalScroller = true
-        scroll.drawsBackground = false
-        scroll.borderType = .noBorder
-        scroll.autoresizingMask = [.width, .height]
-        listCard.contentContainer.addSubview(scroll)
+        listScrollView.frame = listCard.contentContainer.bounds.insetBy(dx: 2, dy: 4)
+        listScrollView.documentView = table
+        listScrollView.hasVerticalScroller = true
+        listScrollView.drawsBackground = false
+        listScrollView.borderType = .noBorder
+        listScrollView.autoresizingMask = [.width, .height]
+        listCard.contentContainer.addSubview(listScrollView)
+
+        buildEmptyStateOverlay(theme: theme)
 
         // 可折叠错误详情抽屉
         errorDrawerCard.isHidden = true
         errorDrawerCard.autoresizingMask = [.width, .maxYMargin]
         content.addSubview(errorDrawerCard)
 
+        buildErrorDrawerContents(theme: theme)
+        buildFooter(in: content, theme: theme)
+
+        applyLocalizedStrings()
+        applyTextScale()
+        refresh()
+    }
+
+    private func buildEmptyStateOverlay(theme: ResolvedTheme) {
+        emptyStateView.translatesAutoresizingMaskIntoConstraints = false
+        emptyStateView.isHidden = true
+        listCard.contentContainer.addSubview(emptyStateView)
+
+        emptyIconView.translatesAutoresizingMaskIntoConstraints = false
+        emptyIconView.image = NSImage(systemSymbolName: "tray", accessibilityDescription: nil)
+        emptyIconView.contentTintColor = theme.inkTertiary
+        emptyIconView.setAccessibilityElement(false)
+
+        emptyTitleLabel.translatesAutoresizingMaskIntoConstraints = false
+        emptyTitleLabel.font = DesignTokens.fontMedium(13)
+        emptyTitleLabel.textColor = theme.inkSecondary
+        emptyTitleLabel.alignment = .center
+
+        emptySubtitleLabel.translatesAutoresizingMaskIntoConstraints = false
+        emptySubtitleLabel.font = DesignTokens.fontSmall()
+        emptySubtitleLabel.textColor = theme.inkTertiary
+        emptySubtitleLabel.alignment = .center
+        emptySubtitleLabel.maximumNumberOfLines = 2
+        emptySubtitleLabel.preferredMaxLayoutWidth = 360
+
+        let stack = NSStackView(views: [emptyIconView, emptyTitleLabel, emptySubtitleLabel])
+        stack.orientation = .vertical
+        stack.alignment = .centerX
+        stack.spacing = 6
+        stack.translatesAutoresizingMaskIntoConstraints = false
+        emptyStateView.addSubview(stack)
+
+        NSLayoutConstraint.activate([
+            emptyStateView.leadingAnchor.constraint(equalTo: listCard.contentContainer.leadingAnchor),
+            emptyStateView.trailingAnchor.constraint(equalTo: listCard.contentContainer.trailingAnchor),
+            emptyStateView.topAnchor.constraint(equalTo: listCard.contentContainer.topAnchor),
+            emptyStateView.bottomAnchor.constraint(equalTo: listCard.contentContainer.bottomAnchor),
+            stack.centerXAnchor.constraint(equalTo: emptyStateView.centerXAnchor),
+            stack.centerYAnchor.constraint(equalTo: emptyStateView.centerYAnchor),
+            stack.leadingAnchor.constraint(greaterThanOrEqualTo: emptyStateView.leadingAnchor, constant: 24),
+            stack.trailingAnchor.constraint(lessThanOrEqualTo: emptyStateView.trailingAnchor, constant: -24),
+        ])
+    }
+
+    private func buildErrorDrawerContents(theme: ResolvedTheme) {
+        let container = errorDrawerCard.contentContainer
+
+        errorHeaderLabel.translatesAutoresizingMaskIntoConstraints = false
         errorHeaderLabel.font = DesignTokens.fontMedium(11.5)
         errorHeaderLabel.textColor = theme.danger
-        errorHeaderLabel.autoresizingMask = [.width, .minYMargin]
-        errorDrawerCard.contentContainer.addSubview(errorHeaderLabel)
+        errorHeaderLabel.lineBreakMode = .byTruncatingTail
+        errorHeaderLabel.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
 
+        copyFeedbackLabel.translatesAutoresizingMaskIntoConstraints = false
+        copyFeedbackLabel.font = DesignTokens.fontSmall()
+        copyFeedbackLabel.textColor = theme.success
+        copyFeedbackLabel.isHidden = true
+        copyFeedbackLabel.setContentHuggingPriority(.required, for: .horizontal)
+        copyFeedbackLabel.setContentCompressionResistancePriority(.required, for: .horizontal)
+
+        copyErrorsButton.translatesAutoresizingMaskIntoConstraints = false
         copyErrorsButton.target = self
         copyErrorsButton.action = #selector(copyErrors)
-        copyErrorsButton.autoresizingMask = [.minXMargin, .minYMargin]
-        errorDrawerCard.contentContainer.addSubview(copyErrorsButton)
+        copyErrorsButton.setContentHuggingPriority(.required, for: .horizontal)
+        copyErrorsButton.setContentCompressionResistancePriority(.required, for: .horizontal)
 
+        closeDrawerButton.translatesAutoresizingMaskIntoConstraints = false
         closeDrawerButton.target = self
         closeDrawerButton.action = #selector(closeErrorDrawer)
-        closeDrawerButton.autoresizingMask = [.minXMargin, .minYMargin]
-        errorDrawerCard.contentContainer.addSubview(closeDrawerButton)
+        closeDrawerButton.setContentHuggingPriority(.required, for: .horizontal)
+        closeDrawerButton.setContentCompressionResistancePriority(.required, for: .horizontal)
+
+        let drawerBtnHeight = DesignTokens.scaledDimension(22)
+        let copyHeightConstraint = copyErrorsButton.heightAnchor.constraint(greaterThanOrEqualToConstant: drawerBtnHeight)
+        let closeHeightConstraint = closeDrawerButton.heightAnchor.constraint(greaterThanOrEqualToConstant: drawerBtnHeight)
+        drawerButtonHeightConstraints = [copyHeightConstraint, closeHeightConstraint]
+
+        let headerStack = NSStackView(views: [errorHeaderLabel, copyFeedbackLabel, copyErrorsButton, closeDrawerButton])
+        headerStack.orientation = .horizontal
+        headerStack.alignment = .centerY
+        headerStack.spacing = 8
+        headerStack.translatesAutoresizingMaskIntoConstraints = false
+        container.addSubview(headerStack)
 
         errorTextView.isEditable = false
         errorTextView.isSelectable = true
@@ -2379,84 +2552,157 @@ public final class TaskListWindowController: GotooAccessibleWindowController, Go
         errorTextView.textContainerInset = NSSize(width: 6, height: 4)
         errorTextView.autoresizingMask = [.width]
 
+        errorScrollView.translatesAutoresizingMaskIntoConstraints = false
         errorScrollView.documentView = errorTextView
         errorScrollView.hasVerticalScroller = true
         errorScrollView.drawsBackground = false
         errorScrollView.borderType = .noBorder
-        errorScrollView.autoresizingMask = [.width, .height]
-        errorDrawerCard.contentContainer.addSubview(errorScrollView)
+        container.addSubview(errorScrollView)
 
+        NSLayoutConstraint.activate([
+            headerStack.leadingAnchor.constraint(equalTo: container.leadingAnchor, constant: 10),
+            headerStack.trailingAnchor.constraint(equalTo: container.trailingAnchor, constant: -10),
+            headerStack.topAnchor.constraint(equalTo: container.topAnchor, constant: 6),
+            copyHeightConstraint,
+            closeHeightConstraint,
+            errorScrollView.leadingAnchor.constraint(equalTo: container.leadingAnchor, constant: 4),
+            errorScrollView.trailingAnchor.constraint(equalTo: container.trailingAnchor, constant: -4),
+            errorScrollView.topAnchor.constraint(equalTo: headerStack.bottomAnchor, constant: 4),
+            errorScrollView.bottomAnchor.constraint(equalTo: container.bottomAnchor, constant: -6),
+        ])
+    }
+
+    private func buildFooter(in content: NSView, theme: ResolvedTheme) {
+        summaryLabel.translatesAutoresizingMaskIntoConstraints = false
         summaryLabel.font = DesignTokens.fontSmall()
         summaryLabel.textColor = theme.inkSecondary
         summaryLabel.lineBreakMode = .byTruncatingTail
-        summaryLabel.frame = NSRect(x: 16, y: 17, width: max(140, content.bounds.width - 530), height: 16)
-        summaryLabel.autoresizingMask = [.width, .maxYMargin]
+        summaryLabel.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+        summaryLabel.setContentHuggingPriority(.defaultLow, for: .horizontal)
         content.addSubview(summaryLabel)
 
         exportLogsButton.target = self
         exportLogsButton.action = #selector(exportLogsClicked)
-        exportLogsButton.frame = NSRect(x: content.bounds.width - 516, y: 11, width: 88, height: 26)
-        exportLogsButton.autoresizingMask = [.minXMargin, .maxYMargin]
-        content.addSubview(exportLogsButton)
 
         retryFailedButton.target = self
         retryFailedButton.action = #selector(retryAllFailedClicked)
-        retryFailedButton.frame = NSRect(x: content.bounds.width - 420, y: 11, width: 100, height: 26)
-        retryFailedButton.autoresizingMask = [.minXMargin, .maxYMargin]
-        content.addSubview(retryFailedButton)
 
         pauseAllButton.target = self
         pauseAllButton.action = #selector(togglePauseAll)
-        pauseAllButton.frame = NSRect(x: content.bounds.width - 312, y: 11, width: 88, height: 26)
-        pauseAllButton.autoresizingMask = [.minXMargin, .maxYMargin]
-        content.addSubview(pauseAllButton)
 
         stopAllButton.target = self
         stopAllButton.action = #selector(stopAll)
-        stopAllButton.frame = NSRect(x: content.bounds.width - 216, y: 11, width: 88, height: 26)
-        stopAllButton.autoresizingMask = [.minXMargin, .maxYMargin]
-        content.addSubview(stopAllButton)
 
         clearButton.target = self
         clearButton.action = #selector(clear)
-        clearButton.frame = NSRect(x: content.bounds.width - 120, y: 11, width: 106, height: 26)
-        clearButton.autoresizingMask = [.minXMargin, .maxYMargin]
-        content.addSubview(clearButton)
 
-        layoutPanels()
-        refresh()
+        let footerButtons = [exportLogsButton, retryFailedButton, pauseAllButton, stopAllButton, clearButton]
+        let footerBtnHeight = DesignTokens.scaledDimension(26)
+        footerButtonHeightConstraints = []
+
+        footerButtonStack.orientation = .horizontal
+        footerButtonStack.alignment = .centerY
+        footerButtonStack.spacing = 8
+        footerButtonStack.translatesAutoresizingMaskIntoConstraints = false
+
+        for button in footerButtons {
+            button.translatesAutoresizingMaskIntoConstraints = false
+            button.setContentHuggingPriority(.required, for: .horizontal)
+            button.setContentCompressionResistancePriority(.required, for: .horizontal)
+            let heightConstraint = button.heightAnchor.constraint(greaterThanOrEqualToConstant: footerBtnHeight)
+            footerButtonHeightConstraints.append(heightConstraint)
+            footerButtonStack.addArrangedSubview(button)
+        }
+        content.addSubview(footerButtonStack)
+
+        NSLayoutConstraint.activate(
+            footerButtonHeightConstraints + [
+                footerButtonStack.trailingAnchor.constraint(equalTo: content.trailingAnchor, constant: -14),
+                footerButtonStack.bottomAnchor.constraint(equalTo: content.bottomAnchor, constant: -11),
+                summaryLabel.leadingAnchor.constraint(equalTo: content.leadingAnchor, constant: 16),
+                summaryLabel.trailingAnchor.constraint(lessThanOrEqualTo: footerButtonStack.leadingAnchor, constant: -12),
+                summaryLabel.centerYAnchor.constraint(equalTo: footerButtonStack.centerYAnchor),
+            ]
+        )
+    }
+
+    private func applyLocalizedStrings() {
+        window?.title = GotooL10n.text("taskQueue.window.title", defaultValue: "Transfer Queue")
+        GotooAccessibilityHelpers.labelTable(
+            table,
+            label: GotooL10n.text("taskQueue.table.accessibilityLabel", defaultValue: "Transfer Queue List")
+        )
+        let columnTitles: [String: String] = [
+            "kind": GotooL10n.text("taskQueue.column.kind", defaultValue: "Type"),
+            "title": GotooL10n.text("taskQueue.column.title", defaultValue: "Task"),
+            "progress": GotooL10n.text("taskQueue.column.progress", defaultValue: "Progress"),
+            "eta": GotooL10n.text("taskQueue.column.eta", defaultValue: "ETA"),
+            "state": GotooL10n.text("taskQueue.column.state", defaultValue: "Status"),
+            "time": GotooL10n.text("taskQueue.column.duration", defaultValue: "Duration"),
+            "action": GotooL10n.text("taskQueue.column.action", defaultValue: "Actions"),
+        ]
+        for col in table.tableColumns {
+            if let title = columnTitles[col.identifier.rawValue] {
+                col.title = title
+            }
+        }
+        emptyTitleLabel.stringValue = GotooL10n.text(
+            "taskQueue.emptyState.title",
+            defaultValue: "No Background Transfers"
+        )
+        emptySubtitleLabel.stringValue = GotooL10n.text(
+            "taskQueue.emptyState.subtitle",
+            defaultValue: "Copy, move, archive, and remote transfers will appear here."
+        )
+        if !isErrorDrawerVisible {
+            errorHeaderLabel.stringValue = GotooL10n.text("taskQueue.errorDrawer.title", defaultValue: "Error Details")
+        }
+        copyErrorsButton.title = GotooL10n.text("taskQueue.button.copyErrors", defaultValue: "Copy Errors")
+        closeDrawerButton.title = GotooL10n.text("taskQueue.button.closeDrawer", defaultValue: "Hide")
+        exportLogsButton.title = GotooL10n.text("taskQueue.button.exportLogs", defaultValue: "Export Logs")
+        retryFailedButton.title = GotooL10n.text("taskQueue.button.retryAllFailed", defaultValue: "Retry All Failed")
+        stopAllButton.title = GotooL10n.text("taskQueue.button.stopAll", defaultValue: "Stop All")
+        clearButton.title = GotooL10n.text("taskQueue.button.clearFinished", defaultValue: "Clear Finished")
     }
 
     private func layoutPanels() {
         guard let content = window?.contentView else { return }
         let w = content.bounds.width
         let h = content.bounds.height
-        let drawerH: CGFloat = isErrorDrawerVisible ? 128 : 0
+        let footerH = max(50, ceil(DesignTokens.scaledDimension(26) + 24))
+        let drawerH: CGFloat = isErrorDrawerVisible ? max(128, DesignTokens.scaledDimension(128)) : 0
         let drawerGap: CGFloat = isErrorDrawerVisible ? 8 : 0
 
         listCard.frame = NSRect(
             x: 14,
-            y: 50 + drawerH + drawerGap,
+            y: footerH + drawerH + drawerGap,
             width: w - 28,
-            height: max(120, h - 62 - drawerH - drawerGap)
+            height: max(120, h - footerH - 12 - drawerH - drawerGap)
         )
         errorDrawerCard.isHidden = !isErrorDrawerVisible
         if isErrorDrawerVisible {
-            errorDrawerCard.frame = NSRect(x: 14, y: 50, width: w - 28, height: drawerH)
-            let inner = errorDrawerCard.contentContainer.bounds
-            errorHeaderLabel.frame = NSRect(x: 10, y: inner.height - 26, width: max(120, inner.width - 170), height: 18)
-            copyErrorsButton.frame = NSRect(x: inner.width - 150, y: inner.height - 28, width: 78, height: 22)
-            closeDrawerButton.frame = NSRect(x: inner.width - 66, y: inner.height - 28, width: 56, height: 22)
-            errorScrollView.frame = NSRect(x: 4, y: 6, width: inner.width - 8, height: max(40, inner.height - 36))
-            errorTextView.frame = NSRect(x: 0, y: 0, width: errorScrollView.contentSize.width, height: max(40, inner.height - 36))
+            errorDrawerCard.frame = NSRect(x: 14, y: footerH, width: w - 28, height: drawerH)
         }
     }
 
     private func updateErrorDrawer(for task: TaskQueue.TaskItem?) {
         guard let task, case .failed = task.state else {
+            if let task, dismissedErrorTaskID == task.id {
+                dismissedErrorTaskID = nil
+            }
             if isErrorDrawerVisible {
                 isErrorDrawerVisible = false
                 errorTextView.string = ""
+                clearCopyErrorsFeedback()
+                layoutPanels()
+                rebuildKeyViewLoop()
+            }
+            return
+        }
+        if dismissedErrorTaskID == task.id {
+            if isErrorDrawerVisible {
+                isErrorDrawerVisible = false
+                clearCopyErrorsFeedback()
                 layoutPanels()
                 rebuildKeyViewLoop()
             }
@@ -2464,7 +2710,11 @@ public final class TaskListWindowController: GotooAccessibleWindowController, Go
         }
         let log = task.formattedErrorLog
         let count = max(1, task.errorEntries.count)
-        errorHeaderLabel.stringValue = "错误详情（\(count) 项）· \(task.title)"
+        errorHeaderLabel.stringValue = String(
+            format: GotooL10n.text("taskQueue.errorDrawer.headerFormat", defaultValue: "Error Details (%lld) · %@"),
+            Int64(count),
+            task.title
+        )
         errorTextView.string = log
         if !isErrorDrawerVisible {
             isErrorDrawerVisible = true
@@ -2474,30 +2724,143 @@ public final class TaskListWindowController: GotooAccessibleWindowController, Go
     }
 
     public func refresh() {
+        if let dismissedID = dismissedErrorTaskID {
+            if let dismissedTask = queue.tasks.first(where: { $0.id == dismissedID }) {
+                if case .failed = dismissedTask.state {
+                    // Keep dismissal active while the task remains in failed state.
+                } else {
+                    dismissedErrorTaskID = nil
+                }
+            } else {
+                dismissedErrorTaskID = nil
+            }
+        }
+
+        let currentTaskIDs = queue.tasks.map(\.id)
         let prevSelectedID = selectedTaskID
-        table.reloadData()
-        if let prevSelectedID, let idx = queue.tasks.firstIndex(where: { $0.id == prevSelectedID }) {
-            table.selectRowIndexes(IndexSet(integer: idx), byExtendingSelection: false)
+        if currentTaskIDs == lastRenderedTaskIDs {
+            if !currentTaskIDs.isEmpty {
+                let rows = IndexSet(integersIn: 0..<currentTaskIDs.count)
+                let cols = IndexSet(integersIn: 0..<table.numberOfColumns)
+                table.reloadData(forRowIndexes: rows, columnIndexes: cols)
+            }
+        } else {
+            lastRenderedTaskIDs = currentTaskIDs
+            isRestoringSelection = true
+            table.reloadData()
+            if let prevSelectedID, let idx = queue.tasks.firstIndex(where: { $0.id == prevSelectedID }) {
+                table.selectRowIndexes(IndexSet(integer: idx), byExtendingSelection: false)
+            } else if prevSelectedID != nil {
+                selectedTaskID = nil
+            }
+            isRestoringSelection = false
+        }
+
+        if let activeSelectedID = selectedTaskID,
+            let idx = queue.tasks.firstIndex(where: { $0.id == activeSelectedID })
+        {
             updateErrorDrawer(for: queue.tasks[idx])
         } else if isErrorDrawerVisible {
             updateErrorDrawer(for: nil)
         }
 
+        let isEmpty = queue.tasks.isEmpty
+        let emptyStateVisibilityChanged = (emptyStateView.isHidden == isEmpty)
+        emptyStateView.isHidden = !isEmpty
+        listScrollView.isHidden = isEmpty
+
         let active = queue.activeCount
         let paused = queue.pausedCount
         let failed = queue.failedCount
-        var parts = ["共 \(queue.tasks.count) 个任务", "\(active) 个进行/等待中"]
-        if paused > 0 { parts.append("\(paused) 个已暂停") }
-        if failed > 0 { parts.append("\(failed) 个失败") }
-        parts.append("最大并发 \(queue.maxConcurrent)")
+        var parts = [
+            String(
+                format: GotooL10n.text("taskQueue.summary.totalFormat", defaultValue: "%lld tasks"),
+                Int64(queue.tasks.count)
+            ),
+            String(
+                format: GotooL10n.text("taskQueue.summary.activeFormat", defaultValue: "%lld active/waiting"),
+                Int64(active)
+            ),
+        ]
+        if paused > 0 {
+            parts.append(
+                String(
+                    format: GotooL10n.text("taskQueue.summary.pausedFormat", defaultValue: "%lld paused"),
+                    Int64(paused)
+                )
+            )
+        }
+        if failed > 0 {
+            parts.append(
+                String(
+                    format: GotooL10n.text("taskQueue.summary.failedFormat", defaultValue: "%lld failed"),
+                    Int64(failed)
+                )
+            )
+        }
+        parts.append(
+            String(
+                format: GotooL10n.text("taskQueue.summary.maxConcurrentFormat", defaultValue: "Max concurrent %lld"),
+                Int64(queue.maxConcurrent)
+            )
+        )
         summaryLabel.stringValue = parts.joined(separator: " · ")
 
         let allActivePaused = active > 0 && paused == active
-        pauseAllButton.title = allActivePaused ? "全部继续" : "全部暂停"
-        pauseAllButton.isEnabled = active > 0
-        stopAllButton.isEnabled = active > 0
+        pauseAllButton.title =
+            allActivePaused
+            ? GotooL10n.text("taskQueue.button.resumeAll", defaultValue: "Resume All")
+            : GotooL10n.text("taskQueue.button.pauseAll", defaultValue: "Pause All")
+        pauseAllButton.isEnabled = !isEmpty && active > 0
+        stopAllButton.isEnabled = !isEmpty && active > 0
         retryFailedButton.isEnabled = queue.retryableFailedCount > 0
-        exportLogsButton.isEnabled = !queue.tasks.isEmpty
+        exportLogsButton.isEnabled = !isEmpty
+
+        if emptyStateVisibilityChanged {
+            rebuildKeyViewLoop()
+        }
+    }
+
+    public func applyTextScale() {
+        let smallFont = DesignTokens.fontSmall()
+        let lineHeight = ceil(smallFont.ascender - smallFont.descender + smallFont.leading)
+        let computedRowHeight = max(28, ceil(lineHeight + 16))
+        table.rowHeight = computedRowHeight
+
+        if let content = window?.contentView {
+            DesignTokens.refreshFonts(in: content)
+        }
+        summaryLabel.font = smallFont
+        errorHeaderLabel.font = DesignTokens.fontMedium(11.5)
+        copyFeedbackLabel.font = smallFont
+        errorTextView.font = DesignTokens.fontMonoDigits(11)
+        emptyTitleLabel.font = DesignTokens.fontMedium(13)
+        emptySubtitleLabel.font = smallFont
+
+        let iconPointSize = max(24, ceil(DesignTokens.scaledDimension(26)))
+        emptyIconView.symbolConfiguration = NSImage.SymbolConfiguration(pointSize: iconPointSize, weight: .light)
+
+        let footerBtnHeight = DesignTokens.scaledDimension(26)
+        for constraint in footerButtonHeightConstraints {
+            constraint.constant = footerBtnHeight
+        }
+        let drawerBtnHeight = DesignTokens.scaledDimension(22)
+        for constraint in drawerButtonHeightConstraints {
+            constraint.constant = drawerBtnHeight
+        }
+
+        for button in [exportLogsButton, retryFailedButton, pauseAllButton, stopAllButton, clearButton, copyErrorsButton, closeDrawerButton] {
+            button.invalidateIntrinsicContentSize()
+        }
+
+        layoutPanels()
+        if table.numberOfRows > 0 {
+            table.noteHeightOfRows(withIndexesChanged: IndexSet(integersIn: 0..<table.numberOfRows))
+            let rows = IndexSet(integersIn: 0..<table.numberOfRows)
+            let cols = IndexSet(integersIn: 0..<table.numberOfColumns)
+            table.reloadData(forRowIndexes: rows, columnIndexes: cols)
+        }
+        window?.contentView?.needsLayout = true
     }
 
     public func applyTheme() {
@@ -2508,8 +2871,12 @@ public final class TaskListWindowController: GotooAccessibleWindowController, Go
         win.backgroundColor = theme.windowBackground
         content.layer?.backgroundColor = theme.windowBackground.cgColor
         listCard.applyTheme()
+        emptyIconView.contentTintColor = theme.inkTertiary
+        emptyTitleLabel.textColor = theme.inkSecondary
+        emptySubtitleLabel.textColor = theme.inkTertiary
         errorDrawerCard.applyTheme()
         errorHeaderLabel.textColor = theme.danger
+        copyFeedbackLabel.textColor = theme.success
         errorTextView.textColor = theme.inkPrimary
         copyErrorsButton.applyTheme()
         closeDrawerButton.applyTheme()
@@ -2519,15 +2886,57 @@ public final class TaskListWindowController: GotooAccessibleWindowController, Go
         pauseAllButton.applyTheme()
         stopAllButton.applyTheme()
         clearButton.applyTheme()
-        table.reloadData()
+        applyTextScale()
     }
 
     @objc private func clear() { queue.clearFinished() }
-    @objc private func stopAll() { queue.cancelAll() }
-    @objc private func retryAllFailedClicked() { _ = queue.retryAllFailed() }
+
+    @objc private func stopAll() {
+        let activeCount = queue.activeCount
+        guard activeCount > 0 else { return }
+        let hostWindow = window
+        let title = GotooL10n.text(
+            "taskQueue.stopAll.confirmTitle",
+            defaultValue: "Stop All Active Transfers?"
+        )
+        let message = String(
+            format: GotooL10n.text(
+                "taskQueue.stopAll.confirmMessageFormat",
+                defaultValue: "This will cancel %lld active transfer(s). In-progress operations cannot be automatically resumed."
+            ),
+            Int64(activeCount)
+        )
+        let confirmTitle = GotooL10n.text(
+            "taskQueue.stopAll.confirmButton",
+            defaultValue: "Stop All"
+        )
+        let cancelTitle = GotooL10n.text("common.cancel", defaultValue: "Cancel")
+        Task { @MainActor [weak self] in
+            let confirmed = await WindowSheetCoordinator.confirm(
+                in: hostWindow,
+                title: title,
+                message: message,
+                confirmTitle: confirmTitle,
+                cancelTitle: cancelTitle,
+                style: .warning,
+                isDestructive: true
+            )
+            guard confirmed, let self else { return }
+            self.queue.cancelAll()
+        }
+    }
+
+    @objc private func retryAllFailedClicked() {
+        dismissedErrorTaskID = nil
+        _ = queue.retryAllFailed()
+    }
+
     @objc private func copyErrors() { copySelectedErrorsToPasteboard() }
-    @objc private func closeErrorDrawer() {
+
+    @objc public func closeErrorDrawer() {
+        dismissedErrorTaskID = selectedTaskID
         isErrorDrawerVisible = false
+        clearCopyErrorsFeedback()
         layoutPanels()
         rebuildKeyViewLoop()
     }
@@ -2626,6 +3035,9 @@ public final class TaskListWindowController: GotooAccessibleWindowController, Go
         case .paused:
             queue.resume(task)
         case .failed, .cancelled:
+            if dismissedErrorTaskID == task.id {
+                dismissedErrorTaskID = nil
+            }
             _ = queue.retry(task)
         case .finished:
             break
@@ -2643,11 +3055,16 @@ extension TaskListWindowController: NSTableViewDataSource, NSTableViewDelegate {
     public func numberOfRows(in tableView: NSTableView) -> Int { queue.tasks.count }
 
     public func tableViewSelectionDidChange(_ notification: Notification) {
+        guard !isRestoringSelection else { return }
         let row = table.selectedRow
         guard let task = queue.tasks[safe: row] else {
             selectedTaskID = nil
+            dismissedErrorTaskID = nil
             updateErrorDrawer(for: nil)
             return
+        }
+        if task.id != dismissedErrorTaskID {
+            dismissedErrorTaskID = nil
         }
         selectedTaskID = task.id
         updateErrorDrawer(for: task)
@@ -2668,14 +3085,20 @@ extension TaskListWindowController: NSTableViewDataSource, NSTableViewDelegate {
                 cell = reused
                 bar = existingBar
             } else {
-                cell = NSView(frame: NSRect(x: 0, y: 0, width: 104, height: 30))
+                cell = NSView(frame: NSRect(x: 0, y: 0, width: 104, height: table.rowHeight))
                 cell.identifier = cellID
-                bar = NSProgressIndicator(frame: NSRect(x: 6, y: 8, width: 92, height: 14))
+                bar = NSProgressIndicator(frame: .zero)
+                bar.translatesAutoresizingMaskIntoConstraints = false
                 bar.style = .bar
                 bar.minValue = 0
                 bar.maxValue = 1
-                bar.autoresizingMask = [.width]
                 cell.addSubview(bar)
+                NSLayoutConstraint.activate([
+                    bar.leadingAnchor.constraint(equalTo: cell.leadingAnchor, constant: 6),
+                    bar.trailingAnchor.constraint(equalTo: cell.trailingAnchor, constant: -6),
+                    bar.centerYAnchor.constraint(equalTo: cell.centerYAnchor),
+                    bar.heightAnchor.constraint(equalToConstant: 14),
+                ])
             }
             if case .running = task.state, task.progress <= 0.01 {
                 bar.isIndeterminate = true
@@ -2702,45 +3125,72 @@ extension TaskListWindowController: NSTableViewDataSource, NSTableViewDelegate {
                 primaryBtn = p
                 cancelBtn = c
             } else {
-                cell = NSView(frame: NSRect(x: 0, y: 0, width: 76, height: 30))
+                cell = NSView(frame: NSRect(x: 0, y: 0, width: 76, height: table.rowHeight))
                 cell.identifier = cellID
                 primaryBtn = NSButton(
-                    image: NSImage(systemSymbolName: "pause.circle.fill", accessibilityDescription: "暂停") ?? NSImage(),
+                    image: NSImage(
+                        systemSymbolName: "pause.circle.fill",
+                        accessibilityDescription: GotooL10n.text("taskQueue.rowAction.pause", defaultValue: "Pause")
+                    ) ?? NSImage(),
                     target: self,
                     action: #selector(primaryActionRow(_:))
                 )
+                primaryBtn.translatesAutoresizingMaskIntoConstraints = false
                 primaryBtn.isBordered = false
-                primaryBtn.frame = NSRect(x: 8, y: 5, width: 24, height: 20)
                 cell.addSubview(primaryBtn)
 
                 cancelBtn = NSButton(
-                    image: NSImage(systemSymbolName: "xmark.circle.fill", accessibilityDescription: "取消") ?? NSImage(),
+                    image: NSImage(
+                        systemSymbolName: "xmark.circle.fill",
+                        accessibilityDescription: GotooL10n.text("taskQueue.rowAction.cancel", defaultValue: "Cancel")
+                    ) ?? NSImage(),
                     target: self,
                     action: #selector(cancelRow(_:))
                 )
+                cancelBtn.translatesAutoresizingMaskIntoConstraints = false
                 cancelBtn.isBordered = false
-                cancelBtn.toolTip = "取消任务"
-                cancelBtn.frame = NSRect(x: 38, y: 5, width: 24, height: 20)
+                cancelBtn.toolTip = GotooL10n.text("taskQueue.rowAction.cancelTooltip", defaultValue: "Cancel task")
                 cell.addSubview(cancelBtn)
+
+                NSLayoutConstraint.activate([
+                    primaryBtn.leadingAnchor.constraint(equalTo: cell.leadingAnchor, constant: 8),
+                    primaryBtn.centerYAnchor.constraint(equalTo: cell.centerYAnchor),
+                    primaryBtn.widthAnchor.constraint(equalToConstant: 24),
+                    primaryBtn.heightAnchor.constraint(equalToConstant: 20),
+                    cancelBtn.leadingAnchor.constraint(equalTo: primaryBtn.trailingAnchor, constant: 6),
+                    cancelBtn.centerYAnchor.constraint(equalTo: cell.centerYAnchor),
+                    cancelBtn.widthAnchor.constraint(equalToConstant: 24),
+                    cancelBtn.heightAnchor.constraint(equalToConstant: 20),
+                ])
             }
 
             primaryBtn.tag = row
             cancelBtn.tag = row
+            cancelBtn.toolTip = GotooL10n.text("taskQueue.rowAction.cancelTooltip", defaultValue: "Cancel task")
 
             switch task.state {
             case .running, .waiting:
-                primaryBtn.image = NSImage(systemSymbolName: "pause.circle.fill", accessibilityDescription: "暂停")
-                primaryBtn.toolTip = "暂停任务"
+                primaryBtn.image = NSImage(
+                    systemSymbolName: "pause.circle.fill",
+                    accessibilityDescription: GotooL10n.text("taskQueue.rowAction.pause", defaultValue: "Pause")
+                )
+                primaryBtn.toolTip = GotooL10n.text("taskQueue.rowAction.pauseTooltip", defaultValue: "Pause task")
                 primaryBtn.isHidden = false
                 cancelBtn.isHidden = false
             case .paused:
-                primaryBtn.image = NSImage(systemSymbolName: "play.circle.fill", accessibilityDescription: "继续")
-                primaryBtn.toolTip = "继续任务"
+                primaryBtn.image = NSImage(
+                    systemSymbolName: "play.circle.fill",
+                    accessibilityDescription: GotooL10n.text("taskQueue.rowAction.resume", defaultValue: "Resume")
+                )
+                primaryBtn.toolTip = GotooL10n.text("taskQueue.rowAction.resumeTooltip", defaultValue: "Resume task")
                 primaryBtn.isHidden = false
                 cancelBtn.isHidden = false
             case .failed, .cancelled:
-                primaryBtn.image = NSImage(systemSymbolName: "arrow.clockwise.circle.fill", accessibilityDescription: "重试")
-                primaryBtn.toolTip = "重试任务"
+                primaryBtn.image = NSImage(
+                    systemSymbolName: "arrow.clockwise.circle.fill",
+                    accessibilityDescription: GotooL10n.text("taskQueue.rowAction.retry", defaultValue: "Retry")
+                )
+                primaryBtn.toolTip = GotooL10n.text("taskQueue.rowAction.retryTooltip", defaultValue: "Retry task")
                 primaryBtn.isHidden = !task.canRetry
                 cancelBtn.isHidden = !task.isPendingAutoRetry
             case .finished:
@@ -2764,14 +3214,20 @@ extension TaskListWindowController: NSTableViewDataSource, NSTableViewDelegate {
             label.isBezeled = false
             label.font = DesignTokens.fontSmall()
             label.lineBreakMode = .byTruncatingMiddle
-            label.frame = NSRect(x: 6, y: 7, width: 260, height: 16)
-            label.autoresizingMask = [.width]
+            label.translatesAutoresizingMaskIntoConstraints = false
             cell.addSubview(label)
             cell.textField = label
+            NSLayoutConstraint.activate([
+                label.leadingAnchor.constraint(equalTo: cell.leadingAnchor, constant: 6),
+                label.trailingAnchor.constraint(equalTo: cell.trailingAnchor, constant: -6),
+                label.centerYAnchor.constraint(equalTo: cell.centerYAnchor),
+            ])
         }
 
+        cell.textField?.font = DesignTokens.fontSmall()
+
         switch colID {
-        case "kind": cell.textField?.stringValue = task.kind.rawValue
+        case "kind": cell.textField?.stringValue = task.kind.localizedTitle
         case "eta": cell.textField?.stringValue = task.etaText
         case "state": cell.textField?.stringValue = task.stateText
         case "time": cell.textField?.stringValue = task.durationText
