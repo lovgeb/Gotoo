@@ -479,10 +479,11 @@ struct MediaConversionAndUndoTests {
             FileEntry(url: pdf1, isDirectory: false),
             FileEntry(url: pdf2, isDirectory: false),
         ]
-        let mixedEntries = pdfEntries + [
-            FileEntry(url: img1, isDirectory: false),
-            FileEntry(url: video1, isDirectory: false),
-        ]
+        let mixedEntries =
+            pdfEntries + [
+                FileEntry(url: img1, isDirectory: false),
+                FileEntry(url: video1, isDirectory: false),
+            ]
 
         #expect(
             MediaConversionService.plannedUnitCount(
