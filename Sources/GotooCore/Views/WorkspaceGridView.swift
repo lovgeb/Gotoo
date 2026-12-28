@@ -1220,7 +1220,7 @@ public final class PaneHeaderBar: GotooFocusableView {
     private let locationLabel = NSTextField.gotooOpticallyCenteredLabel(
         "", font: DesignTokens.fontMedium(11), alignment: .left, lineBreakMode: .byTruncatingTail, centerByInkContent: true)
     private let statsLabel = NSTextField.gotooOpticallyCenteredLabel(
-        "", font: DesignTokens.fontMonoDigits(11), alignment: .left, lineBreakMode: .byTruncatingTail)
+        "", font: DesignTokens.fontMonoDigits(11), alignment: .left, lineBreakMode: .byTruncatingTail, centerByInkContent: true)
     private let aiOrganizeBtn = GotooPillButton(
         title: "AI 整理", symbol: "sparkles", style: .ghost, compactIconOnly: false, tooltip: "AI 整理当前目录 (⌥⌘O)")
     private let readOnlyArchiveBadge = NSTextField.gotooOpticallyCenteredLabel("只读归档", font: DesignTokens.fontMicro(10), alignment: .center)

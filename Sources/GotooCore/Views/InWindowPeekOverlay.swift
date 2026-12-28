@@ -22,6 +22,13 @@ public enum InWindowPeekContentKind: Equatable, Sendable {
     }
 }
 
+/// Remote preview download state displayed inside `InWindowPeekOverlayView` when materializing a remote file.
+public enum InWindowPeekRemoteDownloadState: Equatable, Sendable {
+    case downloading
+    case oversized(limitMB: Int64)
+    case failed(message: String)
+}
+
 /// Pure policy and formatting helpers for the in-window Peek overlay.
 public enum InWindowPeekPolicy {
     /// Card width threshold below which top action bar buttons collapse to icon-only controls.
@@ -204,6 +211,8 @@ public final class InWindowPeekOverlayView: NSView {
 
     /// Injectable hook for deterministic unit tests without hitting FileProvider/iCloud APIs.
     internal var ubiquitousStateProviderForTesting: ((URL) -> CloudSyncState?)?
+    /// Optional provider resolving already-cached local preview URLs (e.g. `RemotePreviewCache`).
+    public var materializedLocalURLProvider: ((FileEntry) -> URL?)?
 
     public var onDismiss: (() -> Void)?
     public var onStepPrevious: (() -> Void)?
@@ -599,7 +608,9 @@ public final class InWindowPeekOverlayView: NSView {
 
         let kind = InWindowPeekPolicy.resolveContentKind(
             for: entry,
-            ubiquitousStateProvider: ubiquitousStateProviderForTesting ?? { FileService.ubiquitousSyncState(for: $0) }
+            ubiquitousStateProvider: ubiquitousStateProviderForTesting ?? { FileService.ubiquitousSyncState(for: $0) },
+            materializedLocalURLProvider: materializedLocalURLProvider
+                ?? { InWindowPeekPolicy.resolvedMaterializedURLWithoutDownloading(for: $0) }
         )
         currentContentKind = kind
 
@@ -698,6 +709,41 @@ public final class InWindowPeekOverlayView: NSView {
         markdownScrollView.isHidden = true
         folderSummaryView.isHidden = true
         placeholderView.isHidden = true
+    }
+
+    public func showRemoteDownloadState(for entry: FileEntry, state: InWindowPeekRemoteDownloadState) {
+        guard currentEntry?.id == entry.id else { return }
+        hideAllContentSurfaces()
+        markdownSourceBtn.isHidden = true
+        markdownEditBtn.isHidden = true
+        switch state {
+        case .downloading:
+            showPlaceholder(
+                symbol: "arrow.down.circle",
+                title: GotooL10n.text("peek.placeholder.remote.downloading.title", defaultValue: "Downloading preview…"),
+                subtitle: entry.name,
+                actionTitle: nil
+            )
+        case .oversized(let limitMB):
+            let fmt = GotooL10n.text(
+                "peek.placeholder.remote.oversized.titleFormat",
+                defaultValue: "Exceeds %lld MB Quick Look auto-download limit. Open to download manually."
+            )
+            showPlaceholder(
+                symbol: "icloud.and.arrow.down",
+                title: String(format: fmt, limitMB),
+                subtitle: entry.name,
+                actionTitle: GotooL10n.text("peek.action.open", defaultValue: "Open")
+            )
+        case .failed(let message):
+            showPlaceholder(
+                symbol: "exclamationmark.triangle",
+                title: GotooL10n.text("peek.placeholder.remote.failed.title", defaultValue: "Quick Look download failed"),
+                subtitle: message.isEmpty ? entry.name : message,
+                actionTitle: GotooL10n.text("peek.action.open", defaultValue: "Open")
+            )
+        }
+        needsLayout = true
     }
 
     private func showPlaceholder(symbol: String, title: String, subtitle: String, actionTitle: String?) {
@@ -1345,6 +1391,11 @@ public final class InWindowPeekOverlayController {
     public var onRevealInFinder: ((FileEntry) -> Void)?
     public var onRequestSystemQuickLook: (() -> Void)?
     public var onDismissed: (() -> Void)?
+    public var materializedLocalURLProvider: ((FileEntry) -> URL?)? {
+        didSet {
+            overlayView?.materializedLocalURLProvider = materializedLocalURLProvider
+        }
+    }
 
     public init() {}
 
@@ -1361,6 +1412,7 @@ public final class InWindowPeekOverlayController {
 
         let view = ensureOverlayView()
         view.disableLiveQuickLookView = disableLiveQuickLookView
+        view.materializedLocalURLProvider = materializedLocalURLProvider
         view.frame = hostView.bounds
         view.autoresizingMask = [.width, .height]
         if view.superview !== hostView {
@@ -1404,6 +1456,17 @@ public final class InWindowPeekOverlayController {
     public func syncFrame(to hostBounds: NSRect) {
         guard let view = overlayView, view.superview != nil else { return }
         view.frame = hostBounds
+    }
+
+    public func showRemoteDownloadState(for entry: FileEntry, state: InWindowPeekRemoteDownloadState) {
+        overlayView?.showRemoteDownloadState(for: entry, state: state)
+    }
+
+    public func refreshCurrentEntry(_ entry: FileEntry) {
+        guard isVisible, currentEntry?.id == entry.id else { return }
+        overlayView?.display(entry: entry, index: currentIndex, total: entries.count)
+        overlayView?.needsLayout = true
+        overlayView?.layoutSubtreeIfNeeded()
     }
 
     public func applyTheme() {

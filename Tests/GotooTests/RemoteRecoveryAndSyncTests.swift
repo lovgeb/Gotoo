@@ -751,8 +751,15 @@ struct RemoteRecoveryAndSyncTests {
         )
         ctrl.applyExecutionResultForTesting(mockResult)
 
-        #expect(ctrl.lastExecutionSummaryText.contains("成功 3"))
-        #expect(ctrl.lastExecutionSummaryText.contains("失败 2"))
+        let expectedSummary = String(
+            format: GotooL10n.text(
+                "folderSync.status.completedWithFailuresFormat",
+                defaultValue: "Sync complete: %d succeeded, %d failed"
+            ),
+            3,
+            2
+        )
+        #expect(ctrl.lastExecutionSummaryText == expectedSummary)
         #expect(ctrl.lastExecutionErrors.count == 2)
         #expect(ctrl.isErrorDrawerExpanded)
     }
@@ -1776,7 +1783,15 @@ extension RemoteRecoveryAndSyncTests {
         #expect(ctrl.isErrorDrawerExpanded)
         #expect(ctrl.lastExecutionErrors == ["WorkDrive: OAuth 令牌已过期，请重新认证"])
         #expect(ctrl.retryFailedItemPathsForTesting == ["docs/a.txt", "docs/b.txt"])
-        #expect(ctrl.lastExecutionSummaryText.contains("失败 2"))
+        let expectedSummary = String(
+            format: GotooL10n.text(
+                "folderSync.status.completedWithFailuresFormat",
+                defaultValue: "Sync complete: %d succeeded, %d failed"
+            ),
+            0,
+            2
+        )
+        #expect(ctrl.lastExecutionSummaryText == expectedSummary)
     }
 
     @Test("LocalSyncEndpoint.withReadableLocalFile exposes live source without temp directories and preserves readToLocalTempFile")

@@ -164,6 +164,16 @@ struct ToolOperationBarAndCancellationTests {
         #expect(bar.isHidden)
         #expect(!bar.isRunning)
         #expect(!bar.cancelButton.isEnabled)
+
+        let expectedBase = GotooL10n.text("toolOperation.cancel.accessibilityLabel", defaultValue: "Cancel operation")
+        #expect(bar.cancelButton.toolTip == expectedBase)
+
+        bar.cancelButton.keyEquivalent = "\u{1b}"
+        bar.refreshCancelTooltip()
+        #expect(bar.cancelButton.toolTip == "\(expectedBase) Esc")
+
+        bar.cancelShortcutLabel = "⌘."
+        #expect(bar.cancelButton.toolTip == "\(expectedBase) ⌘.")
     }
 
     @Test("FileService.computeHashes stops within one 256 KB chunk when cancelled and emits byte progress")

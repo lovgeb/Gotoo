@@ -394,4 +394,25 @@ struct SyncletAndFTPPresetTests {
         service.stopScheduler()
         #expect(!service.isSchedulerRunning)
     }
+
+    @Test("SaveSyncPresetSheetController paired labels use OpticallyCenteredTextFieldCell matched to control row heights")
+    @MainActor
+    func saveSyncPresetSheetPairedLabelsOpticallyCentered() {
+        let initial = FolderSyncWindowController.SaveSyncPresetConfiguration(
+            name: "Nightly Sync",
+            showInSidebar: true,
+            schedule: .manual,
+            allowUnattendedRemoteDelete: false
+        )
+        let sheet = SaveSyncPresetSheetController(initial: initial)
+        #expect(sheet.scheduleLabel.cell is OpticallyCenteredTextFieldCell)
+        #expect(sheet.pinSidebarLabel.cell is OpticallyCenteredTextFieldCell)
+        #expect(sheet.allowRemoteDeleteLabel.cell is OpticallyCenteredTextFieldCell)
+        #expect(sheet.scheduleLabel.frame.minY == sheet.schedulePopUp.frame.minY)
+        #expect(sheet.scheduleLabel.frame.height == sheet.schedulePopUp.frame.height)
+        #expect(sheet.pinSidebarLabel.frame.minY == sheet.pinSidebarSwitch.frame.minY)
+        #expect(sheet.pinSidebarLabel.frame.height == sheet.pinSidebarSwitch.frame.height)
+        #expect(sheet.allowRemoteDeleteLabel.frame.minY == sheet.allowRemoteDeleteSwitch.frame.minY)
+        #expect(sheet.allowRemoteDeleteLabel.frame.height == sheet.allowRemoteDeleteSwitch.frame.height)
+    }
 }

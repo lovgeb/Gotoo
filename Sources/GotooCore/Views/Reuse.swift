@@ -1552,7 +1552,9 @@ public enum GotooTextMetrics {
 
         let drawYText: CGFloat
         let renderedTextMidY: CGFloat
-        let topFromTop = align(rect.height / 2 - optOff)
+        // Use half-down pixel rounding matching `OpticallyCenteredTextFieldCell.shiftedRect`
+        // so mixed EN/CJK titles with quarter-point `optOff` stay aligned with sibling labels and icons.
+        let topFromTop = floor((rect.height / 2 - optOff) * scale + 0.5 - 1e-6) / scale
         if isFlipped {
             let topY = align(rect.minY) + topFromTop
             drawYText = topY
@@ -3061,7 +3063,7 @@ public final class GotooSegmentedPill: NSView, NSViewToolTipOwner, TextScaleResp
                 let attrs: [NSAttributedString.Key: Any] = [.font: textFont, .foregroundColor: tint]
                 GotooTextMetrics.drawOpticallyCenteredIconAndText(
                     symbolName: item.symbol,
-                    symbolPointSize: 11,
+                    symbolPointSize: isSelected ? 11.5 : 11,
                     symbolWeight: weight,
                     title: titleText,
                     attributes: attrs,

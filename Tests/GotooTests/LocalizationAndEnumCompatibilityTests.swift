@@ -323,6 +323,115 @@ struct LocalizationAndEnumCompatibilityTests {
         }
     }
 
+    @Test("GotooL10n resolves Wave 4A primary chrome strings in en and zh-Hans")
+    func wave4APrimaryChromeLocalization() {
+        let pairs: [(key: String, en: String, zhHans: String)] = [
+            ("dirErrorOverlay.openSettings", "System Settings", "系统设置"),
+            ("dirErrorOverlay.retry", "Retry", "重试"),
+            ("toolbar.backInitialTooltip", "Back (⌘[)", "后退 (⌘[)"),
+            ("toolbar.view", "View", "视图"),
+            ("toolbar.layout", "Pane Layout", "窗格布局"),
+            ("statusBar.path.iconA11y", "Current Path", "当前路径"),
+            ("statusBar.path.clickToEdit", "Click to edit path", "点击编辑路径"),
+            ("statusBar.a11y.allTasksFinished", "All background tasks completed", "所有后台任务已完成"),
+        ]
+
+        for pair in pairs {
+            #expect(GotooL10n.text(pair.key, localeIdentifier: "en") == pair.en)
+            #expect(GotooL10n.text(pair.key, localeIdentifier: "zh-Hans") == pair.zhHans)
+        }
+
+        #expect(
+            String(format: GotooL10n.text("toolbar.viewFormat", localeIdentifier: "en"), "List")
+                == "View: List"
+        )
+        #expect(
+            String(format: GotooL10n.text("toolbar.viewFormat", localeIdentifier: "zh-Hans"), "列表")
+                == "视图：列表"
+        )
+        #expect(
+            String(format: GotooL10n.text("statusBar.brief.recent7Days", localeIdentifier: "en"), 12, 4)
+                == "12 items · 4 in last 7 days"
+        )
+        #expect(
+            String(format: GotooL10n.text("statusBar.brief.recent7Days", localeIdentifier: "zh-Hans"), 12, 4)
+                == "12 项 · 近 7 天 4 项"
+        )
+    }
+
+    @Test("GotooL10n resolves Wave 4B AI workflows and Command Palette strings in en and zh-Hans")
+    func wave4BAIAndCommandPaletteLocalization() {
+        let pairs: [(key: String, en: String, zhHans: String)] = [
+            ("bottomAIPanel.mode.inbox", "Smart Inbox", "智能收件箱"),
+            ("bottomAIPanel.mode.dedupe", "Visual & Byte Dedupe", "视觉与字节去重"),
+            ("autoInbox.tab.pending", "Pending", "待审"),
+            ("autoInbox.tab.rules", "Rules", "规则"),
+            ("ghostDiff.error.pathSecurityReason", "Path security check failed", "路径安全校验失败"),
+            ("commandPalette.table.a11y", "Command Palette Results", "命令面板结果列表"),
+            (
+                "commandPalette.search.placeholder",
+                "Search commands, files, semantic matches, or \"> organize request\"…",
+                "输入命令、文件名、语义搜索，或「> 整理需求」…"
+            ),
+        ]
+
+        for pair in pairs {
+            #expect(GotooL10n.text(pair.key, localeIdentifier: "en") == pair.en)
+            #expect(GotooL10n.text(pair.key, localeIdentifier: "zh-Hans") == pair.zhHans)
+        }
+
+        #expect(
+            String(format: GotooL10n.text("ghostDiff.retryPlan.summary", localeIdentifier: "en"), 3)
+                == "Contains only the 3 failed file operations from the previous run for re-confirmation"
+        )
+        #expect(
+            String(format: GotooL10n.text("ghostDiff.retryPlan.summary", localeIdentifier: "zh-Hans"), 3)
+                == "仅包含上次执行失败的 3 个文件操作，供重新确认后执行"
+        )
+        #expect(
+            String(format: GotooL10n.text("autoInbox.scanSummary", localeIdentifier: "en"), 1, 2, 0, 0)
+                == "Scan complete: 1 pending · 2 auto-run · 0 skipped · 0 failed"
+        )
+        #expect(
+            String(format: GotooL10n.text("autoInbox.scanSummary", localeIdentifier: "zh-Hans"), 1, 2, 0, 0)
+                == "扫描完成：1 项待审 · 2 项自动执行 · 0 项跳过 · 0 项失败"
+        )
+    }
+
+    @Test("GotooL10n resolves Wave 4C Folder Sync Studio strings in en and zh-Hans")
+    func wave4CFolderSyncLocalization() {
+        let pairs: [(key: String, en: String, zhHans: String)] = [
+            ("folderSync.windowTitle", "Folder Sync Studio", "文件夹同步工作室"),
+            ("folderSync.preset.save", "Save Preset", "保存预设"),
+            ("folderSync.option.includeHidden", "Include Hidden Files", "包含隐藏文件"),
+            ("folderSync.option.deleteExtraneous", "Delete Extraneous", "清理多余项"),
+            ("folderSync.endpoint.chooseLocalFolder", "Choose Local Folder…", "选择本地文件夹…"),
+            ("folderSync.action.execute", "Sync Now", "执行同步"),
+        ]
+
+        for pair in pairs {
+            #expect(GotooL10n.text(pair.key, localeIdentifier: "en") == pair.en)
+            #expect(GotooL10n.text(pair.key, localeIdentifier: "zh-Hans") == pair.zhHans)
+        }
+
+        #expect(
+            String(format: GotooL10n.text("folderSync.status.completedWithFailuresFormat", localeIdentifier: "en"), 3, 2)
+                == "Sync complete: 3 succeeded, 2 failed"
+        )
+        #expect(
+            String(format: GotooL10n.text("folderSync.status.completedWithFailuresFormat", localeIdentifier: "zh-Hans"), 3, 2)
+                == "同步完成：成功 3 项，失败 2 项"
+        )
+        #expect(
+            String(format: GotooL10n.text("folderSync.status.cancelledSummaryFormat", localeIdentifier: "en"), 2)
+                == "Sync cancelled (2 completed)"
+        )
+        #expect(
+            String(format: GotooL10n.text("folderSync.status.cancelledSummaryFormat", localeIdentifier: "zh-Hans"), 2)
+                == "同步已取消（已完成 2 项）"
+        )
+    }
+
     @MainActor
     @Test("FileContextMenu renders localized titles for image transforms, group-by, and folder placement while dispatching rawValue")
     func fileContextMenuLocalizedEnumTitlesAndDispatch() throws {

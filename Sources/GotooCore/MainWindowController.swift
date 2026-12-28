@@ -229,6 +229,7 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
     nonisolated(unsafe) private var remoteQuickLookTask: Task<Void, Never>?
     private var remoteQuickLookTaskItems: [UUID: TaskQueue.TaskItem] = [:]
     private var remoteQuickLookGeneration: UInt64 = 0
+    private var isPeekRemoteDownloadActive: Bool = false
     internal enum QuickLookPanelActionForTesting: Equatable, Sendable {
         case open(itemCount: Int)
         case reload(itemCount: Int)
@@ -7794,14 +7795,21 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
 
     private func makeInWindowPeekController() -> InWindowPeekOverlayController {
         let controller = InWindowPeekOverlayController()
+        controller.materializedLocalURLProvider = { [weak self] entry in
+            self?.cachedLocalURLForPeek(entry: entry)
+        }
         controller.onSelectionStepped = { [weak self] entry in
             guard let self, let paneID = self.state.activePane?.id else { return }
+            if self.isPeekRemoteDownloadActive {
+                self.cancelRemoteQuickLookDownload()
+            }
             self.state.updatePane(id: paneID) { pane in
                 pane.selection = [entry.url]
                 pane.resolvedSelectedEntries = [entry]
             }
             self.workspaceGrid.activePaneView(for: self.state.activeTab)?.browserView.selectURLs([entry.url])
             self.handleSelectionChanged(paneID: paneID, entries: [entry])
+            self.maybeMaterializeRemoteEntryForPeek(entry)
         }
         controller.onOpen = { [weak self] entry in
             guard let self else { return }
@@ -7837,6 +7845,9 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
         }
         controller.onDismissed = { [weak self] in
             guard let self else { return }
+            if self.isPeekRemoteDownloadActive {
+                self.cancelRemoteQuickLookDownload()
+            }
             if let browserView = self.workspaceGrid.activePaneView(for: self.state.activeTab)?.browserView {
                 self.window?.makeFirstResponder(browserView)
             }
@@ -7871,6 +7882,9 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
             selection: activeSelection,
             folderEntries: state.activePane?.entries ?? activeSelection
         )
+        if let initial = inWindowPeekController.currentEntry {
+            maybeMaterializeRemoteEntryForPeek(initial)
+        }
     }
 
     public func toggleSystemQuickLookPanel() {
@@ -12820,10 +12834,100 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
         remoteQuickLookGeneration &+= 1
         remoteQuickLookTask?.cancel()
         remoteQuickLookTask = nil
+        isPeekRemoteDownloadActive = false
         let activeTasks = Array(remoteQuickLookTaskItems.values)
         remoteQuickLookTaskItems.removeAll()
         for activeTask in activeTasks {
             TaskQueue.shared.cancel(activeTask)
+        }
+    }
+
+    private func cachedLocalURLForPeek(entry: FileEntry) -> URL? {
+        if entry.cloudSyncState == .cloudOnly {
+            return nil
+        }
+        if entry.isRemote {
+            if let parsed = CloudLocationURL.parse(entry.url),
+                let acc = state.cloudAccount(id: parsed.accountID),
+                state.cloudDriveService.isMaterialized(account: acc, entry: entry)
+            {
+                return state.cloudDriveService.cachedFileURL(account: acc, entry: entry)
+            }
+            if !entry.isDirectory,
+                !ArchiveLocationURL.isArchiveURL(entry.url),
+                let cfg = resolveRemoteServerConfig(for: entry, pane: state.activePane)
+            {
+                let key = Self.makeRemotePreviewCacheKey(for: entry, serverID: cfg.id)
+                return RemotePreviewCache.shared.cachedFileURL(key: key)
+            }
+            return nil
+        }
+        return entry.url.isFileURL ? entry.url : nil
+    }
+
+    private func maybeMaterializeRemoteEntryForPeek(_ entry: FileEntry) {
+        guard !entry.isDirectory, entry.isRemote, !ArchiveLocationURL.isArchiveURL(entry.url) else { return }
+        guard cachedLocalURLForPeek(entry: entry) == nil else { return }
+        guard let pane = state.activePane else { return }
+
+        let maxAutoBytes = RemotePreviewCache.defaultMaxAutoDownloadBytes
+        let limitMB = maxAutoBytes / (1024 * 1024)
+        let target: RemoteQuickLookTarget?
+        if let parsedCloud = CloudLocationURL.parse(entry.url),
+            let account = state.cloudAccount(id: parsedCloud.accountID)
+        {
+            if !entry.isGoogleWorkspaceDoc, let size = entry.fileSize, size > maxAutoBytes {
+                state.setStatus("文件「\(entry.name)」超过 \(limitMB) MB 快速查看自动下载限制，请手动下载后查看", severity: .info)
+                inWindowPeekController.showRemoteDownloadState(for: entry, state: .oversized(limitMB: limitMB))
+                return
+            }
+            target = .cloud(entry: entry, account: account)
+        } else if let cfg = resolveRemoteServerConfig(for: entry, pane: pane),
+            cfg.kind == .sftp || cfg.kind == .webdav || cfg.kind == .ftp
+        {
+            if let size = entry.fileSize, size > maxAutoBytes {
+                state.setStatus("文件「\(entry.name)」超过 \(limitMB) MB 快速查看自动下载限制，请手动下载后查看", severity: .info)
+                inWindowPeekController.showRemoteDownloadState(for: entry, state: .oversized(limitMB: limitMB))
+                return
+            }
+            let key = Self.makeRemotePreviewCacheKey(for: entry, serverID: cfg.id)
+            let remotePath = entry.url.path.isEmpty ? "/\(entry.name)" : entry.url.path
+            target = .server(entry: entry, config: cfg, remotePath: remotePath, cacheKey: key)
+        } else {
+            target = nil
+        }
+
+        guard let target else { return }
+        cancelRemoteQuickLookDownload()
+        let generation = remoteQuickLookGeneration
+        let paneID = pane.id
+        isPeekRemoteDownloadActive = true
+        state.setStatus("正在准备快速查看（下载 1 个远程文件）…", severity: .info)
+        inWindowPeekController.showRemoteDownloadState(for: entry, state: .downloading)
+
+        remoteQuickLookTask = Task { @MainActor [weak self] in
+            guard let self else { return }
+            let outcome = await self.downloadRemoteItemForQuickLook(target: target, paneID: paneID)
+            guard !Task.isCancelled, self.remoteQuickLookGeneration == generation else {
+                if let pendingFileURL = outcome.pendingFileURL {
+                    RemotePreviewCache.shared.cleanupPartialFile(at: pendingFileURL)
+                }
+                return
+            }
+            self.remoteQuickLookTask = nil
+            self.remoteQuickLookTaskItems.removeAll()
+            self.isPeekRemoteDownloadActive = false
+
+            switch outcome.result {
+            case .success:
+                if let cacheKey = outcome.pendingCacheKey, let fileURL = outcome.pendingFileURL {
+                    RemotePreviewCache.shared.commitMaterializedFile(key: cacheKey, fileURL: fileURL, sessionID: paneID)
+                }
+                self.inWindowPeekController.refreshCurrentEntry(entry)
+            case .failure(let err):
+                self.state.setStatus("快速查看失败：\(err.message)", severity: .error)
+                self.inWindowPeekController.showRemoteDownloadState(for: entry, state: .failed(message: err.message))
+            }
         }
     }
 

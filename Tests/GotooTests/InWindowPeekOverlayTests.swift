@@ -398,4 +398,94 @@ struct InWindowPeekOverlayTests {
             }
         }
     }
+
+    @Test("Space in-window Peek displays 25MB limit message for oversized remote SFTP files and caches downloaded previews")
+    func spacePeekRemoteSFTPOversizedAndDownloadParity() async throws {
+        _ = NSApplication.shared
+        let state = AppState.shared
+        let origSettings = state.settings
+        let origTabs = state.currentWorkspaceTabsSnapshot()
+        let origActiveIdx = state.activeTabIndex ?? 0
+
+        let serverID = UUID()
+        let serverCfg = ServerConnectionConfig(
+            id: serverID,
+            name: "Peek SFTP Test",
+            kind: .sftp,
+            host: "127.0.0.1",
+            port: 22,
+            username: "tester",
+            basePath: "/files"
+        )
+        let oversizedURL = try #require(URL(string: "sftp://127.0.0.1/files/huge.iso"))
+        let oversizedEntry = FileEntry(
+            url: oversizedURL,
+            name: "huge.iso",
+            isDirectory: false,
+            fileSize: RemotePreviewCache.defaultMaxAutoDownloadBytes + 1,
+            isRemote: true
+        )
+        let smallURL = try #require(URL(string: "sftp://127.0.0.1/files/readme.txt"))
+        let smallEntry = FileEntry(
+            url: smallURL,
+            name: "readme.txt",
+            isDirectory: false,
+            fileSize: 12,
+            isRemote: true
+        )
+
+        let controller = MainWindowController()
+        controller.previewPanel.disableLiveQuickLookView = true
+        controller.registerTransientServerForTesting(serverCfg)
+        controller.remoteQuickLookServerTransferOverrideForTesting = { _, _, _, destURL, _ in
+            do {
+                try FileManager.default.createDirectory(
+                    at: destURL.deletingLastPathComponent(),
+                    withIntermediateDirectories: true
+                )
+                try "hello remote".write(to: destURL, atomically: true, encoding: .utf8)
+                return .success(())
+            } catch {
+                return .failure(FileOpError(message: error.localizedDescription))
+            }
+        }
+        defer {
+            controller.remoteQuickLookServerTransferOverrideForTesting = nil
+            controller.inWindowPeekOverlayControllerForTesting.dismiss()
+            controller.terminalPanel.terminateSession()
+            controller.window?.orderOut(nil)
+            state.updateSettings { $0 = origSettings }
+            if !origTabs.isEmpty {
+                state.revertToWorkspaceSnapshot(tabs: origTabs, activeTabIndex: origActiveIdx)
+            }
+        }
+
+        controller.bootstrap()
+        let paneID = try #require(state.activePane?.id)
+        defer { RemotePreviewCache.shared.evictSession(paneID) }
+        state.updatePane(id: paneID) { pane in
+            pane.activeServerID = serverID
+            pane.remotePath = "/files"
+            pane.entries = [oversizedEntry, smallEntry]
+            pane.selection = [oversizedEntry.url]
+            pane.resolvedSelectedEntries = [oversizedEntry]
+        }
+
+        // 1. Oversized (> 25 MB) shows 25 MB limit message inside Peek & status bar without starting download
+        controller.toggleQuickLookPanel()
+        let overlay = try #require(controller.inWindowPeekOverlayViewForTesting)
+        #expect(overlay.placeholderTitleForTesting.contains("25"))
+        #expect(state.statusMessage.contains("25"))
+        #expect(controller.remoteQuickLookTaskForTesting == nil)
+
+        // 2. Stepping to small SFTP file initiates download and refreshes overlay into live preview state
+        controller.inWindowPeekOverlayControllerForTesting.stepNext()
+        if let task = controller.remoteQuickLookTaskForTesting {
+            await task.value
+        }
+        try await Task.sleep(for: .milliseconds(50))
+        let key = MainWindowController.makeRemotePreviewCacheKey(for: smallEntry, serverID: serverID)
+        let cachedURL = try #require(RemotePreviewCache.shared.cachedFileURL(key: key))
+        #expect(overlay.currentContentKind == .quickLook(cachedURL))
+    }
 }

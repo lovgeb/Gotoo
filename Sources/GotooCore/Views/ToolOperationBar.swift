@@ -10,6 +10,9 @@ public final class ToolOperationBar: NSView, GotooThemeable, TextScaleResponsive
 
     public var onCancel: (() -> Void)?
     public private(set) var isRunning: Bool = false
+    public var cancelShortcutLabel: String? {
+        didSet { refreshCancelTooltip() }
+    }
 
     public var announcementService: AccessibilityAnnouncementService
     public var announcementChannel: AccessibilityAnnouncementChannel
@@ -40,9 +43,11 @@ public final class ToolOperationBar: NSView, GotooThemeable, TextScaleResponsive
         compact: Bool = false,
         announcementService: AccessibilityAnnouncementService = .shared,
         announcementChannel: AccessibilityAnnouncementChannel = .fileTools,
-        announcementElementProvider: (() -> Any?)? = nil
+        announcementElementProvider: (() -> Any?)? = nil,
+        cancelShortcutLabel: String? = nil
     ) {
         self.compact = compact
+        self.cancelShortcutLabel = cancelShortcutLabel
         self.announcementService = announcementService
         self.announcementChannel = announcementChannel
         self.announcementElementProvider = announcementElementProvider
@@ -110,6 +115,7 @@ public final class ToolOperationBar: NSView, GotooThemeable, TextScaleResponsive
         cancelButton.setAccessibilityLabel(
             GotooL10n.text("toolOperation.cancel.accessibilityLabel", defaultValue: "Cancel operation")
         )
+        refreshCancelTooltip()
         cancelButton.target = self
         cancelButton.action = #selector(cancelClicked)
         cancelButton.setContentHuggingPriority(.required, for: .horizontal)
@@ -395,6 +401,20 @@ public final class ToolOperationBar: NSView, GotooThemeable, TextScaleResponsive
         NSAccessibility.post(element: progressIndicator, notification: .valueChanged)
         valueChangedNotificationCountForTesting += 1
         onProgressValueChangedForTesting?(effectiveDescription)
+    }
+
+    public func refreshCancelTooltip() {
+        let base = GotooL10n.text("toolOperation.cancel.accessibilityLabel", defaultValue: "Cancel operation")
+        let explicit = cancelShortcutLabel?.trimmingCharacters(in: .whitespacesAndNewlines)
+        let shortcut: String?
+        if let explicit, !explicit.isEmpty {
+            shortcut = explicit
+        } else if cancelButton.keyEquivalent == "\u{1b}" {
+            shortcut = "Esc"
+        } else {
+            shortcut = nil
+        }
+        cancelButton.toolTip = shortcut.map { "\(base) \($0)" } ?? base
     }
 
     @objc private func cancelClicked() {

@@ -90,10 +90,14 @@ struct AutoInboxHardeningTests {
         #expect(ctrl.isEditingRuleForTesting == true)
         #expect(ctrl.selectedExecutionModeForTesting == .reviewFirst)
         #expect(rulesChangedCalls == 0)
-        #expect(ctrl.astPreviewTextForTesting.contains("保存规则失败："))
+        let saveErrorPrefix = String(
+            format: GotooL10n.text("autoInbox.error.saveRuleFailed", defaultValue: "Failed to save rule: %@"),
+            ""
+        )
+        #expect(ctrl.astPreviewTextForTesting.contains(saveErrorPrefix))
         let lastAnnouncement = try #require(poster.posted.last)
         #expect(lastAnnouncement.priority == .high)
-        #expect(lastAnnouncement.message.contains("保存规则失败："))
+        #expect(lastAnnouncement.message.contains(saveErrorPrefix))
     }
 
     @MainActor
@@ -137,7 +141,11 @@ struct AutoInboxHardeningTests {
         #expect(rulesChangedCalls == 0)
         #expect(try engine.listRules().first?.isEnabled == true)
         #expect(ctrl.inlineStatusHiddenForTesting == false)
-        #expect(ctrl.inlineStatusTextForTesting.contains("更新规则状态失败："))
+        let toggleErrorPrefix = String(
+            format: GotooL10n.text("autoInbox.error.toggleRuleFailed", defaultValue: "Failed to update rule status: %@"),
+            ""
+        )
+        #expect(ctrl.inlineStatusTextForTesting.contains(toggleErrorPrefix))
         _ = try db.execute("DROP TRIGGER block_watch_rules_update;")
 
         // 2. Failing mode switch (autoWithJournal -> reviewFirst)
@@ -158,7 +166,11 @@ struct AutoInboxHardeningTests {
         #expect(rulesChangedCalls == 0)
         #expect(try engine.listRules().first?.executionMode == .autoWithJournal)
         #expect(ctrl.inlineStatusHiddenForTesting == false)
-        #expect(ctrl.inlineStatusTextForTesting.contains("切换执行模式失败："))
+        let switchErrorPrefix = String(
+            format: GotooL10n.text("autoInbox.error.switchModeFailed", defaultValue: "Failed to switch execution mode: %@"),
+            ""
+        )
+        #expect(ctrl.inlineStatusTextForTesting.contains(switchErrorPrefix))
         _ = try db.execute("DROP TRIGGER block_watch_rules_mode_insert;")
 
         // 3. Failing deleteRule preserves editing state and rule row
@@ -179,7 +191,11 @@ struct AutoInboxHardeningTests {
         #expect(ctrl.isEditingRuleForTesting == true)
         #expect(try engine.listRules().count == 1)
         #expect(ctrl.inlineStatusHiddenForTesting == false)
-        #expect(ctrl.inlineStatusTextForTesting.contains("删除规则失败："))
+        let deleteErrorPrefix = String(
+            format: GotooL10n.text("autoInbox.error.deleteRuleFailed", defaultValue: "Failed to delete rule: %@"),
+            ""
+        )
+        #expect(ctrl.inlineStatusTextForTesting.contains(deleteErrorPrefix))
         _ = try db.execute("DROP TRIGGER block_watch_rules_delete;")
 
         // 4. Failing dismissPendingItem and dismissAllPending
@@ -195,19 +211,31 @@ struct AutoInboxHardeningTests {
         ctrl.skipPendingRowForTesting(0)
         #expect(pendingChangedCalls == 0)
         #expect(ctrl.inlineStatusHiddenForTesting == false)
-        #expect(ctrl.inlineStatusTextForTesting.contains("跳过待审建议失败："))
+        let skipErrorPrefix = String(
+            format: GotooL10n.text("autoInbox.error.skipPendingFailed", defaultValue: "Failed to skip pending item: %@"),
+            ""
+        )
+        #expect(ctrl.inlineStatusTextForTesting.contains(skipErrorPrefix))
 
         ctrl.clearAllPendingForTesting()
         #expect(pendingChangedCalls == 0)
         #expect(ctrl.inlineStatusHiddenForTesting == false)
-        #expect(ctrl.inlineStatusTextForTesting.contains("清空待审建议失败："))
+        let clearErrorPrefix = String(
+            format: GotooL10n.text("autoInbox.error.clearPendingFailed", defaultValue: "Failed to clear pending items: %@"),
+            ""
+        )
+        #expect(ctrl.inlineStatusTextForTesting.contains(clearErrorPrefix))
         _ = try db.execute("DROP TRIGGER block_pending_delete;")
 
         // 5. Failing reloadData
         _ = try db.execute("DROP TABLE watch_rules;")
         ctrl.reloadData()
         #expect(ctrl.inlineStatusHiddenForTesting == false)
-        #expect(ctrl.inlineStatusTextForTesting.contains("加载收件箱数据失败："))
+        let loadErrorPrefix = String(
+            format: GotooL10n.text("autoInbox.error.loadFailed", defaultValue: "Failed to load inbox data: %@"),
+            ""
+        )
+        #expect(ctrl.inlineStatusTextForTesting.contains(loadErrorPrefix))
     }
 
     @MainActor
@@ -255,7 +283,10 @@ struct AutoInboxHardeningTests {
             try await Task.sleep(for: .milliseconds(15))
         }
         #expect(capturedTitles.count == 1)
-        #expect(capturedConfirmButtons.first == "开启自动执行")
+        #expect(
+            capturedConfirmButtons.first
+                == GotooL10n.text("autoInbox.confirmAutoTrash.confirm", defaultValue: "Enable Auto-Execute")
+        )
         let firstMessage = try #require(capturedMessages.first)
         #expect(!firstMessage.contains("Ghost-Diff"))
         #expect(!firstMessage.contains("Diff"))
@@ -295,8 +326,17 @@ struct AutoInboxHardeningTests {
 
         #expect(ctrl.lastScanErrorsForTesting == errors)
         #expect(ctrl.scanErrorDetailsButtonHiddenForTesting == false)
-        #expect(ctrl.inlineStatusTextForTesting.contains("扫描完成："))
-        #expect(ctrl.inlineStatusTextForTesting.contains("失败 2"))
+        let expectedSummary = String(
+            format: GotooL10n.text(
+                "autoInbox.scanSummary",
+                defaultValue: "Scan complete: %d pending · %d auto-run · %d skipped · %d failed"
+            ),
+            1,
+            2,
+            0,
+            2
+        )
+        #expect(ctrl.inlineStatusTextForTesting == expectedSummary)
 
         let previousInformHandler = WindowSheetCoordinator.informHandlerForTesting
         defer { WindowSheetCoordinator.informHandlerForTesting = previousInformHandler }
