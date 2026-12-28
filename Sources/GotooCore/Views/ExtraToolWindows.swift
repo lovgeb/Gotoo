@@ -2073,6 +2073,36 @@ public final class ConvertAndShrinkWindowController: GotooAccessibleWindowContro
     private let destinationPopUp = GotooPopUpButton(frame: .zero)
     private let noteLabel = NSTextField(wrappingLabelWithString: "")
 
+    // Inline failure summary card (expanded when batch has failures)
+    private let failureCard = NSView(frame: .zero)
+    private let failureHeaderIcon = GotooCenteredSymbolView(
+        symbol: "exclamationmark.triangle.fill",
+        pointSize: 12.5,
+        weight: .semibold,
+        accessibilityLabel: GotooL10n.text(
+            "convert.failures.warningAccessibility",
+            defaultValue: "Conversion failures"
+        )
+    )
+    private let failureHeaderLabel = NSTextField.gotooOpticallyCenteredLabel("", font: DesignTokens.fontMedium(12))
+    private let failureHeaderDivider = HairlineView(frame: .zero)
+    private let failureScrollView = GotooScrollView(frame: .zero)
+    private let failureListDocView = FlippedConvertFailureListView(frame: .zero)
+    private let failureFooterDivider = HairlineView(frame: .zero)
+    private let copyErrorsBtn = GotooPillButton(
+        title: GotooL10n.text("convert.failures.copyErrors", defaultValue: "Copy Errors"),
+        style: .neutral
+    )
+    private let closeFailureBtn = GotooPillButton(
+        title: GotooL10n.text("convert.failures.close", defaultValue: "Close"),
+        style: .neutral
+    )
+    private var failureRowLabels: [NSTextField] = []
+    private var failureRowDividers: [HairlineView] = []
+    private var displayedFailures: [MediaConversionFailure] = []
+    private var appliedFailureSectionHeight: CGFloat = 0
+    private var copyResetTask: Task<Void, Never>?
+
     // Footer
     private let footerDivider = HairlineView(frame: .zero)
     private let progressText = NSTextField.gotooOpticallyCenteredLabel("")
@@ -2085,6 +2115,22 @@ public final class ConvertAndShrinkWindowController: GotooAccessibleWindowContro
         title: GotooL10n.text("common.cancel", defaultValue: "Cancel"),
         style: .neutral
     )
+
+    internal typealias BatchRunner = @Sendable (
+        [FileEntry],
+        MediaConversionOptions,
+        ToolOperationCancelToken?,
+        (@Sendable (ToolOperationProgress) -> Void)?
+    ) async -> MediaConversionBatchResult
+
+    internal var batchRunnerForTesting: BatchRunner = { entries, options, cancelToken, onProgress in
+        await MediaConversionService.convertBatch(
+            entries: entries,
+            options: options,
+            cancelToken: cancelToken,
+            onProgress: onProgress
+        )
+    }
 
     private var formSecondaryLabels: [NSTextField] = []
     private var sectionTitleLabels: [NSTextField] = []
@@ -2177,6 +2223,30 @@ public final class ConvertAndShrinkWindowController: GotooAccessibleWindowContro
         includeImagesInPDFSwitch.needsDisplay = true
         cancelBtn.needsDisplay = true
         convertBtn.needsDisplay = true
+        let failureTintBg = theme.danger.scalingAlpha(by: theme.isDark ? 0.14 : 0.08)
+        let failureCardSurface = failureTintBg.composited(over: theme.surfaceRaised)
+        let failureHeaderInk = theme.danger.blendedToEnsureContrast(
+            over: failureCardSurface,
+            minimumRatio: theme.isIncreasedContrast ? 7.0 : 4.5,
+            target: theme.inkPrimary
+        )
+        failureCard.layer?.backgroundColor = failureCardSurface.cgColor
+        failureCard.layer?.borderWidth = DesignTokens.strokeRegular
+        failureCard.layer?.borderColor =
+            theme.danger.scalingAlpha(by: theme.isIncreasedContrast ? 0.85 : (theme.isDark ? 0.48 : 0.36)).cgColor
+        failureHeaderIcon.tintColor = theme.danger
+        failureHeaderLabel.textColor = failureHeaderInk
+        let failureLineColor = theme.danger.scalingAlpha(by: theme.isDark ? 0.30 : 0.22)
+        failureHeaderDivider.lineColor = failureLineColor
+        failureFooterDivider.lineColor = failureLineColor
+        for label in failureRowLabels {
+            label.textColor = theme.inkPrimary
+        }
+        for divider in failureRowDividers {
+            divider.lineColor = theme.hairline.scalingAlpha(by: theme.isDark ? 0.85 : 0.65)
+        }
+        copyErrorsBtn.needsDisplay = true
+        closeFailureBtn.needsDisplay = true
         operationBar.applyTheme()
         applyTextScale()
     }
@@ -2184,6 +2254,65 @@ public final class ConvertAndShrinkWindowController: GotooAccessibleWindowContro
     public func applyTextScale() {
         operationBar.applyTextScale()
         progressText.font = DesignTokens.fontSmall(11.5)
+        failureHeaderLabel.font = DesignTokens.fontMedium(12)
+        for label in failureRowLabels {
+            label.font = DesignTokens.fontSmall(11.5)
+        }
+        for btn in [copyErrorsBtn, closeFailureBtn] {
+            btn.font = DesignTokens.fontSmall(11.5)
+            btn.invalidateIntrinsicContentSize()
+        }
+        relayoutVerticalSections()
+    }
+
+    private func layoutFailureCard(width cardWidth: CGFloat) -> CGFloat {
+        guard !failureCard.isHidden, !displayedFailures.isEmpty else { return 0 }
+
+        let headerH = max(28, DesignTokens.scaledDimension(30))
+        let buttonH = max(DesignTokens.minPointerTarget, DesignTokens.scaledDimension(26))
+        let actionRowH = buttonH + 12
+        let dividerH = DesignTokens.strokeHairline
+        let labelWidth = max(120, cardWidth - 28)
+
+        var yCursor: CGFloat = 0
+        for (idx, label) in failureRowLabels.enumerated() {
+            let measured =
+                label.cell?.cellSize(
+                    forBounds: NSRect(x: 0, y: 0, width: labelWidth, height: .greatestFiniteMagnitude)
+                ).height ?? DesignTokens.scaledDimension(16)
+            let textH = max(DesignTokens.scaledDimension(16), ceil(measured))
+            let rowPad: CGFloat = 5
+            let rowH = textH + rowPad * 2
+            label.frame = NSRect(x: 12, y: yCursor + rowPad, width: labelWidth, height: textH)
+            yCursor += rowH
+            if idx < failureRowDividers.count {
+                failureRowDividers[idx].frame = NSRect(x: 12, y: yCursor, width: cardWidth - 24, height: dividerH)
+                yCursor += dividerH
+            }
+        }
+
+        let minListH = DesignTokens.scaledDimension(48)
+        let maxListH = DesignTokens.scaledDimension(136)
+        let listH = min(maxListH, max(minListH, ceil(yCursor)))
+        failureListDocView.frame = NSRect(x: 0, y: 0, width: cardWidth, height: max(listH, ceil(yCursor)))
+
+        let totalH = actionRowH + dividerH + listH + dividerH + headerH
+        let headerY = totalH - headerH
+        failureHeaderIcon.frame = NSRect(x: 10, y: headerY, width: 18, height: headerH)
+        failureHeaderLabel.frame = NSRect(x: 32, y: headerY, width: max(80, cardWidth - 44), height: headerH)
+        failureHeaderDivider.frame = NSRect(x: 0, y: headerY - dividerH, width: cardWidth, height: dividerH)
+        failureScrollView.frame = NSRect(x: 0, y: actionRowH + dividerH, width: cardWidth, height: listH)
+        failureFooterDivider.frame = NSRect(x: 0, y: actionRowH, width: cardWidth, height: dividerH)
+
+        let closeW = max(72, ceil(closeFailureBtn.intrinsicContentSize.width))
+        let copyW = max(92, ceil(copyErrorsBtn.intrinsicContentSize.width))
+        let btnY = floor((actionRowH - buttonH) / 2)
+        closeFailureBtn.frame = NSRect(x: cardWidth - 10 - closeW, y: btnY, width: closeW, height: buttonH)
+        copyErrorsBtn.frame = NSRect(x: closeFailureBtn.frame.minX - 8 - copyW, y: btnY, width: copyW, height: buttonH)
+        return totalH
+    }
+
+    private func relayoutVerticalSections() {
         guard let win = window, let content = win.contentView else { return }
 
         let width = content.bounds.width
@@ -2194,20 +2323,31 @@ public final class ConvertAndShrinkWindowController: GotooAccessibleWindowContro
         let footerHeight = footerBottom + barHeight + footerTop
         let extraFooter = max(0, footerHeight - baseFooterHeight)
 
-        if abs(extraFooter - appliedExtraFooterHeight) > 0.5 {
-            let delta = extraFooter - appliedExtraFooterHeight
-            let footerViews: Set<ObjectIdentifier> = [
+        let failureCardH = layoutFailureCard(width: width - 32)
+        let failureSectionTotal: CGFloat = failureCardH > 0 ? (failureCardH + 10) : 0
+
+        let previousExtra = appliedExtraFooterHeight + appliedFailureSectionHeight
+        let targetExtra = extraFooter + failureSectionTotal
+        if abs(targetExtra - previousExtra) > 0.5 {
+            let delta = targetExtra - previousExtra
+            let fixedBottomViews: Set<ObjectIdentifier> = [
                 ObjectIdentifier(footerDivider),
                 ObjectIdentifier(progressText),
                 ObjectIdentifier(operationBar),
                 ObjectIdentifier(cancelBtn),
                 ObjectIdentifier(convertBtn),
+                ObjectIdentifier(failureCard),
             ]
-            for subview in content.subviews where !footerViews.contains(ObjectIdentifier(subview)) {
+            for subview in content.subviews where !fixedBottomViews.contains(ObjectIdentifier(subview)) {
                 subview.frame.origin.y += delta
             }
-            win.setContentSize(NSSize(width: width, height: baseContentHeight + extraFooter))
+            win.setContentSize(NSSize(width: width, height: baseContentHeight + targetExtra))
             appliedExtraFooterHeight = extraFooter
+            appliedFailureSectionHeight = failureSectionTotal
+        }
+
+        if failureCardH > 0 {
+            failureCard.frame = NSRect(x: 16, y: footerHeight + 10, width: width - 32, height: failureCardH)
         }
 
         footerDivider.frame = NSRect(x: 0, y: footerHeight, width: width, height: DesignTokens.strokeHairline)
@@ -2231,6 +2371,92 @@ public final class ConvertAndShrinkWindowController: GotooAccessibleWindowContro
         operationBar.needsLayout = true
         content.needsLayout = true
         content.needsDisplay = true
+    }
+
+    private func showFailureSummary(_ failures: [MediaConversionFailure]) {
+        guard !failures.isEmpty else {
+            hideFailureSummary()
+            return
+        }
+        displayedFailures = failures
+        failureHeaderLabel.stringValue = String(
+            format: GotooL10n.text("convert.failures.header", defaultValue: "%lld item(s) failed"),
+            Int64(failures.count)
+        )
+        failureHeaderLabel.lineBreakMode = .byTruncatingTail
+
+        for view in failureListDocView.subviews {
+            view.removeFromSuperview()
+        }
+        failureRowLabels.removeAll()
+        failureRowDividers.removeAll()
+
+        for (idx, item) in failures.enumerated() {
+            let text = item.displayText
+            let label = NSTextField(wrappingLabelWithString: text)
+            label.font = DesignTokens.fontSmall(11.5)
+            label.toolTip = text
+            label.setAccessibilityLabel(text)
+            failureListDocView.addSubview(label)
+            failureRowLabels.append(label)
+
+            if idx < failures.count - 1 {
+                let divider = HairlineView(frame: .zero)
+                failureListDocView.addSubview(divider)
+                failureRowDividers.append(divider)
+            }
+        }
+
+        failureCard.isHidden = false
+        applyTheme()
+        rebuildKeyViewLoop()
+    }
+
+    private func hideFailureSummary() {
+        copyResetTask?.cancel()
+        copyResetTask = nil
+        copyErrorsBtn.title = GotooL10n.text("convert.failures.copyErrors", defaultValue: "Copy Errors")
+        displayedFailures.removeAll()
+        for view in failureListDocView.subviews {
+            view.removeFromSuperview()
+        }
+        failureRowLabels.removeAll()
+        failureRowDividers.removeAll()
+        if !failureCard.isHidden {
+            failureCard.isHidden = true
+            relayoutVerticalSections()
+            rebuildKeyViewLoop()
+        }
+    }
+
+    private func formattedFailureCopyText() -> String {
+        displayedFailures.map(\.displayText).joined(separator: "\n")
+    }
+
+    @objc private func copyFailureErrors() {
+        let text = formattedFailureCopyText()
+        guard !text.isEmpty else { return }
+        let pb = NSPasteboard.general
+        pb.clearContents()
+        pb.setString(text, forType: .string)
+
+        let copiedTitle = GotooL10n.text("convert.failures.copied", defaultValue: "Copied")
+        copyErrorsBtn.title = copiedTitle
+        copyErrorsBtn.invalidateIntrinsicContentSize()
+        relayoutVerticalSections()
+
+        copyResetTask?.cancel()
+        copyResetTask = Task { @MainActor [weak self] in
+            try? await Task.sleep(for: .milliseconds(1500))
+            guard let self, !Task.isCancelled else { return }
+            self.copyErrorsBtn.title = GotooL10n.text("convert.failures.copyErrors", defaultValue: "Copy Errors")
+            self.copyErrorsBtn.invalidateIntrinsicContentSize()
+            self.relayoutVerticalSections()
+        }
+    }
+
+    @objc private func closeFromFailureSummary() {
+        window?.close()
     }
 
     private func buildSummaryText() -> String {
@@ -2565,6 +2791,44 @@ public final class ConvertAndShrinkWindowController: GotooAccessibleWindowContro
         noteLabel.frame = NSRect(x: 28, y: destCardY + 10, width: W - 56, height: 32)
         content.addSubview(noteLabel)
 
+        // Inline failure summary card (hidden until a batch finishes with failures)
+        failureCard.wantsLayer = true
+        failureCard.layer?.cornerRadius = DesignTokens.paneCornerRadius
+        failureCard.layer?.masksToBounds = true
+        failureCard.isHidden = true
+        failureCard.addSubview(failureHeaderIcon)
+        failureCard.addSubview(failureHeaderLabel)
+        failureCard.addSubview(failureHeaderDivider)
+
+        failureScrollView.hasVerticalScroller = true
+        failureScrollView.hasHorizontalScroller = false
+        failureScrollView.drawsBackground = false
+        failureScrollView.borderType = .noBorder
+        failureScrollView.documentView = failureListDocView
+        failureScrollView.setAccessibilityLabel(
+            GotooL10n.text("convert.failures.listAccessibility", defaultValue: "Failed conversion items")
+        )
+        failureCard.addSubview(failureScrollView)
+        failureCard.addSubview(failureFooterDivider)
+
+        copyErrorsBtn.controlSize = .small
+        copyErrorsBtn.font = DesignTokens.fontSmall(11.5)
+        copyErrorsBtn.horizontalPadding = 10
+        copyErrorsBtn.verticalPadding = 4
+        copyErrorsBtn.target = self
+        copyErrorsBtn.action = #selector(copyFailureErrors)
+        failureCard.addSubview(copyErrorsBtn)
+
+        closeFailureBtn.controlSize = .small
+        closeFailureBtn.font = DesignTokens.fontSmall(11.5)
+        closeFailureBtn.horizontalPadding = 10
+        closeFailureBtn.verticalPadding = 4
+        closeFailureBtn.target = self
+        closeFailureBtn.action = #selector(closeFromFailureSummary)
+        failureCard.addSubview(closeFailureBtn)
+
+        content.addSubview(failureCard)
+
         // Footer
         footerDivider.frame = NSRect(x: 0, y: footerH - 2, width: W, height: DesignTokens.strokeHairline)
         footerDivider.lineColor = theme.hairline.scalingAlpha(by: theme.isDark ? 1.05 : 0.75)
@@ -2682,6 +2946,8 @@ public final class ConvertAndShrinkWindowController: GotooAccessibleWindowContro
     }
 
     public func windowWillClose(_ notification: Notification) {
+        copyResetTask?.cancel()
+        copyResetTask = nil
         stopConversionTask()
     }
 
@@ -2723,17 +2989,35 @@ public final class ConvertAndShrinkWindowController: GotooAccessibleWindowContro
 
     internal var operationBarForTesting: ToolOperationBar { operationBar }
     internal var isConvertingForTesting: Bool { isConverting }
+    internal var failureSummaryVisibleForTesting: Bool { !failureCard.isHidden }
+    internal var failureRowTextsForTesting: [String] { failureRowLabels.map(\.stringValue) }
+    internal var progressTextForTesting: String { progressText.stringValue }
+    internal var copyErrorsButtonForTesting: GotooPillButton { copyErrorsBtn }
+    internal var closeFailureButtonForTesting: GotooPillButton { closeFailureBtn }
+    internal var failureSummaryCopyTextForTesting: String { formattedFailureCopyText() }
+
+    internal func startConvertForTesting() {
+        startConvert()
+    }
 
     @objc private func startConvert() {
         guard !convertibleEntries.isEmpty, !isConverting else { return }
         let options = currentOptions()
         let targets = convertibleEntries
-        let total = targets.count
+        let total = MediaConversionService.plannedUnitCount(entries: targets, options: options)
+        guard total > 0 else { return }
 
+        hideFailureSummary()
         stopConversionTask()
         let generation = convertGeneration
         let token = ToolOperationCancelToken()
         let throttler = ToolOperationProgressThrottler(minInterval: 0.05)
+        let batchRunner = batchRunnerForTesting
+        let finalizer = BatchFinalizer(
+            onBatchFinished: onBatchFinished,
+            onFinished: onFinished
+        )
+
         convertCancelToken = token
         isConverting = true
         convertBtn.isEnabled = false
@@ -2743,17 +3027,15 @@ public final class ConvertAndShrinkWindowController: GotooAccessibleWindowContro
 
         convertTask = Task { @MainActor [weak self] in
             let outcome: MediaConversionBatchResult = await Task.detached(priority: .userInitiated) {
-                await MediaConversionService.convertBatch(
-                    entries: targets,
-                    options: options,
-                    cancelToken: token
-                ) { snapshot in
+                await batchRunner(targets, options, token) { snapshot in
                     throttler.emit(snapshot) { progress in
                         guard let self, !token.isCancelled, self.convertGeneration == generation else { return }
                         self.operationBar.update(progress: progress)
                     }
                 }
             }.value
+
+            finalizer.finalizeOnce(with: outcome)
 
             guard let self, self.convertGeneration == generation else { return }
             self.convertTask = nil
@@ -2762,10 +3044,13 @@ public final class ConvertAndShrinkWindowController: GotooAccessibleWindowContro
             self.cancelBtn.isHidden = false
             self.convertBtn.isEnabled = !self.convertibleEntries.isEmpty
             self.progressText.isHidden = false
+
+            let resolvedFailures: [MediaConversionFailure] =
+                outcome.failureDetails.isEmpty
+                ? outcome.failures.map { MediaConversionFailure(fileName: "", reason: $0) }
+                : outcome.failureDetails
+
             if outcome.wasCancelled {
-                if let partialUndo = outcome.undoAction() {
-                    AppState.shared.undoService.record(partialUndo)
-                }
                 let cancelMsg = String(
                     format: GotooL10n.text(
                         "convert.progress.cancelled",
@@ -2776,37 +3061,65 @@ public final class ConvertAndShrinkWindowController: GotooAccessibleWindowContro
                 )
                 self.progressText.stringValue = cancelMsg
                 self.operationBar.stop(hide: true, finalStatus: cancelMsg, priority: .medium)
+                if !resolvedFailures.isEmpty {
+                    self.showFailureSummary(resolvedFailures)
+                }
                 return
             }
-            let doneMsg: String
-            let donePriority: NSAccessibilityPriorityLevel
-            if outcome.failures.isEmpty {
-                doneMsg = String(
+
+            if resolvedFailures.isEmpty {
+                let doneMsg = String(
                     format: GotooL10n.text(
                         "convertImage.status.completed",
-                        defaultValue: "Converted %d of %d images"
+                        defaultValue: "Converted %d of %d items"
                     ),
                     outcome.processedCount,
                     total
                 )
-                donePriority = .medium
+                self.operationBar.stop(hide: true, finalStatus: doneMsg, priority: .medium)
+                self.window?.close()
             } else {
-                doneMsg = String(
+                let doneMsg = String(
                     format: GotooL10n.text(
                         "convertImage.status.completedWithFailures",
-                        defaultValue: "Converted %d images (%d failed)"
+                        defaultValue: "Converted %d items (%d failed)"
                     ),
                     outcome.processedCount,
-                    outcome.failures.count
+                    resolvedFailures.count
                 )
-                donePriority = .high
+                self.progressText.stringValue = doneMsg
+                self.operationBar.stop(hide: true, finalStatus: doneMsg, priority: .high)
+                self.showFailureSummary(resolvedFailures)
             }
-            self.operationBar.stop(hide: true, finalStatus: doneMsg, priority: donePriority)
-            self.onBatchFinished?(outcome)
-            self.onFinished?(outcome.processedCount, outcome.failures)
-            self.window?.close()
         }
     }
+}
+
+@MainActor
+private final class BatchFinalizer {
+    private var didFinalize = false
+    private let onBatchFinished: ((MediaConversionBatchResult) -> Void)?
+    private let onFinished: ((Int, [String]) -> Void)?
+
+    init(
+        onBatchFinished: ((MediaConversionBatchResult) -> Void)?,
+        onFinished: ((Int, [String]) -> Void)?
+    ) {
+        self.onBatchFinished = onBatchFinished
+        self.onFinished = onFinished
+    }
+
+    func finalizeOnce(with outcome: MediaConversionBatchResult) {
+        guard !didFinalize else { return }
+        didFinalize = true
+        onBatchFinished?(outcome)
+        onFinished?(outcome.processedCount, outcome.failures)
+    }
+}
+
+@MainActor
+private final class FlippedConvertFailureListView: NSView {
+    override var isFlipped: Bool { true }
 }
 
 @MainActor

@@ -14344,6 +14344,108 @@
         }
       }
     },
+    "convert.failures.close": {
+      "comment": "Close button in Convert & Shrink inline failure summary",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Close"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "关闭"
+          }
+        }
+      }
+    },
+    "convert.failures.copied": {
+      "comment": "Temporary confirmation label after copying conversion errors",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Copied"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "已复制"
+          }
+        }
+      }
+    },
+    "convert.failures.copyErrors": {
+      "comment": "Copy Errors button in Convert & Shrink inline failure summary",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Copy Errors"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "复制错误"
+          }
+        }
+      }
+    },
+    "convert.failures.header": {
+      "comment": "Header title for Convert & Shrink inline failure summary",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%lld item(s) failed"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%lld 项转换失败"
+          }
+        }
+      }
+    },
+    "convert.failures.listAccessibility": {
+      "comment": "Accessibility label for the scrollable list of failed conversion items",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Failed conversion items"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "转换失败项目列表"
+          }
+        }
+      }
+    },
+    "convert.failures.warningAccessibility": {
+      "comment": "Accessibility label for the warning icon in Convert & Shrink failure summary",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Conversion failures"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "转换失败"
+          }
+        }
+      }
+    },
     "convert.images.format": {
       "comment": "Label for image output format selector",
       "localizations": {
@@ -14701,6 +14803,57 @@
         }
       }
     },
+    "convert.status.cancelled": {
+      "comment": "Status bar message when conversion is cancelled before completing any item",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Conversion cancelled."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "已取消转换。"
+          }
+        }
+      }
+    },
+    "convert.status.cancelledWithErrors": {
+      "comment": "Status bar message when conversion is cancelled after some completions and failures",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Conversion cancelled (%lld completed, %lld failed)."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "已取消转换（已完成 %lld 项，失败 %lld 项）。"
+          }
+        }
+      }
+    },
+    "convert.status.cancelledWithUndo": {
+      "comment": "Status bar message when conversion is cancelled after completing some items with Undo hint",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Conversion cancelled (%lld completed). Press %@ to undo."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "已取消转换（已完成 %lld 项），按 %@ 可撤销。"
+          }
+        }
+      }
+    },
     "convert.status.completedWithErrors": {
       "comment": "Status bar message when conversion finishes with some failures",
       "localizations": {
@@ -14714,6 +14867,23 @@
           "stringUnit": {
             "state": "translated",
             "value": "已完成 %lld 项，失败 %lld 项：%@"
+          }
+        }
+      }
+    },
+    "convert.status.completedWithMultipleErrors": {
+      "comment": "Status bar message when conversion finishes with multiple failures",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Converted %lld item(s), %lld failed. See details in Convert & Shrink window."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "已完成 %lld 项，失败 %lld 项。请在转换与压缩窗口查看全部详情。"
           }
         }
       }
@@ -14979,13 +15149,13 @@
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "Converted %d of %d images"
+            "value": "Converted %d of %d items"
           }
         },
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "已完成 %d / %d 张图像转换"
+            "value": "已完成 %d / %d 项转换"
           }
         }
       }
@@ -14996,13 +15166,13 @@
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "Converted %d images (%d failed)"
+            "value": "Converted %d items (%d failed)"
           }
         },
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "已完成 %d 张图像转换（失败 %d 张）"
+            "value": "已完成 %d 项转换（失败 %d 项）"
           }
         }
       }

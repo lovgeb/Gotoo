@@ -17146,6 +17146,79 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
         }
     }
 
+    internal static func conversionStatusMessage(
+        for result: MediaConversionBatchResult,
+        undoKey: String
+    ) -> (message: String, severity: StatusSeverity) {
+        if result.wasCancelled {
+            if !result.failures.isEmpty {
+                let msg = String(
+                    format: GotooL10n.text(
+                        "convert.status.cancelledWithErrors",
+                        defaultValue: "Conversion cancelled (%lld completed, %lld failed)."
+                    ),
+                    Int64(result.processedCount),
+                    Int64(result.failures.count)
+                )
+                return (msg, .error)
+            }
+            if result.processedCount > 0 || result.undoAction() != nil {
+                let msg = String(
+                    format: GotooL10n.text(
+                        "convert.status.cancelledWithUndo",
+                        defaultValue: "Conversion cancelled (%lld completed). Press %@ to undo."
+                    ),
+                    Int64(max(result.processedCount, result.createdURLs.count)),
+                    undoKey
+                )
+                return (msg, .info)
+            }
+            return (
+                GotooL10n.text(
+                    "convert.status.cancelled",
+                    defaultValue: "Conversion cancelled."
+                ),
+                .info
+            )
+        }
+
+        if result.failures.isEmpty {
+            let msg = String(
+                format: GotooL10n.text(
+                    "convert.status.completedWithUndo",
+                    defaultValue: "Converted %lld item(s). Press %@ to undo."
+                ),
+                Int64(result.processedCount),
+                undoKey
+            )
+            return (msg, .success)
+        }
+
+        if result.failures.count == 1 {
+            let detail = result.failureDetails.first?.displayText ?? result.failures.first ?? ""
+            let msg = String(
+                format: GotooL10n.text(
+                    "convert.status.completedWithErrors",
+                    defaultValue: "Converted %lld item(s), %lld failed: %@"
+                ),
+                Int64(result.processedCount),
+                Int64(result.failures.count),
+                detail
+            )
+            return (msg, .error)
+        }
+
+        let msg = String(
+            format: GotooL10n.text(
+                "convert.status.completedWithMultipleErrors",
+                defaultValue: "Converted %lld item(s), %lld failed. See details in Convert & Shrink window."
+            ),
+            Int64(result.processedCount),
+            Int64(result.failures.count)
+        )
+        return (msg, .error)
+    }
+
     public func showConvertImages(entries: [FileEntry]? = nil) {
         let sourceEntries = entries ?? activeSelection
         let targets = sourceEntries.filter(\.isConvertibleMedia)
@@ -17165,29 +17238,9 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
             if let undoAction = result.undoAction() {
                 self.state.undoService.record(undoAction)
             }
-            if result.failures.isEmpty {
-                let undoKey = self.state.binding(for: .undo).displayString
-                let msg = String(
-                    format: GotooL10n.text(
-                        "convert.status.completedWithUndo",
-                        defaultValue: "Converted %lld item(s). Press %@ to undo."
-                    ),
-                    Int64(result.processedCount),
-                    undoKey
-                )
-                self.state.setStatus(msg, severity: .success)
-            } else {
-                let msg = String(
-                    format: GotooL10n.text(
-                        "convert.status.completedWithErrors",
-                        defaultValue: "Converted %lld item(s), %lld failed: %@"
-                    ),
-                    Int64(result.processedCount),
-                    Int64(result.failures.count),
-                    result.failures.first ?? ""
-                )
-                self.state.setStatus(msg, severity: .error)
-            }
+            let undoKey = self.state.binding(for: .undo).displayString
+            let status = Self.conversionStatusMessage(for: result, undoKey: undoKey)
+            self.state.setStatus(status.message, severity: status.severity)
             self.refresh()
         }
         convertImageWindow = ctrl
