@@ -546,6 +546,7 @@ struct MenuBarPopoverAndAppIntentsTests {
         #expect(
             ids == [
                 "menubar.drop.undo",
+                "menubar.drop.dismiss",
                 "menubar.stash.open",
                 "menubar.pinned.\(pinnedDir.standardizedFileURL.path)",
                 "menubar.footer.openGotoo",
@@ -562,10 +563,15 @@ struct MenuBarPopoverAndAppIntentsTests {
         // Verify WCAG 2.5.8 minimum 24pt pointer target height on openStashBtn and footer/banner buttons
         let openStashBtn = try #require(focusables.first { $0.identifier == NSUserInterfaceItemIdentifier("menubar.stash.open") })
         let undoBtn = try #require(focusables.first { $0.identifier == NSUserInterfaceItemIdentifier("menubar.drop.undo") })
+        let dismissBtn = try #require(focusables.first { $0.identifier == NSUserInterfaceItemIdentifier("menubar.drop.dismiss") })
         let openGotooBtn = try #require(focusables.first { $0.identifier == NSUserInterfaceItemIdentifier("menubar.footer.openGotoo") })
         let settingsBtn = try #require(focusables.first { $0.identifier == NSUserInterfaceItemIdentifier("menubar.footer.settings") })
         #expect(openStashBtn.frame.height >= DesignTokens.minPointerTarget)
         #expect(undoBtn.frame.height >= DesignTokens.minPointerTarget)
+        #expect(dismissBtn.frame.width >= DesignTokens.minPointerTarget)
+        #expect(dismissBtn.frame.height >= DesignTokens.minPointerTarget)
+        #expect(dismissBtn.accessibilityLabel() == GotooL10n.text("menubar.drop.dismiss", defaultValue: "Dismiss"))
+        #expect(dismissBtn.accessibilityHelp() == GotooL10n.text("menubar.drop.dismissTooltip", defaultValue: "Dismiss Stash notification"))
         #expect(openGotooBtn.frame.height >= DesignTokens.minPointerTarget)
         #expect(settingsBtn.frame.height >= DesignTokens.minPointerTarget)
 
@@ -687,5 +693,162 @@ struct MenuBarPopoverAndAppIntentsTests {
             Int64(banner.addedEntryIDs.count)
         )
         #expect(poster.posted.last?.message == expectedUndoMessage)
+    }
+
+    @MainActor
+    @Test("MenuBarStatusController.popoverDidClose clears activeDropBanner so reopening does not show stale drop cards")
+    func popoverDidCloseClearsActiveDropBanner() throws {
+        _ = NSApplication.shared
+        let dir = try makeTempDir("gotoo-menubar-close-clear")
+        defer { cleanup(dir) }
+
+        let fileURL = dir.appendingPathComponent("report.pdf")
+        try writeFile(fileURL, contents: "pdf", modifiedAt: Date())
+
+        let state = AppState(settingsURL: dir.appendingPathComponent("settings.json"), initialSettings: UserSettings())
+        let controller = MenuBarStatusController(appState: state)
+        defer { controller.teardown() }
+        controller.setEnabled(true)
+
+        _ = try #require(controller.handleDroppedFileURLs([fileURL], openPopoverOnResult: true))
+        let popoverView = try #require(controller.popoverContentControllerForTesting?.view)
+        let initialIDs = GotooKeyViewLoop.focusableViews(in: popoverView).compactMap { $0.identifier?.rawValue }
+        #expect(initialIDs.contains("menubar.drop.undo"))
+        #expect(initialIDs.contains("menubar.drop.dismiss"))
+
+        controller.popoverDidClose(Notification(name: NSPopover.didCloseNotification))
+        controller.openPopover()
+
+        let reopenedIDs = GotooKeyViewLoop.focusableViews(in: popoverView).compactMap { $0.identifier?.rawValue }
+        #expect(!reopenedIDs.contains("menubar.drop.undo"))
+        #expect(!reopenedIDs.contains("menubar.drop.dismiss"))
+        #expect(reopenedIDs.contains("menubar.stash.open"))
+    }
+
+    @MainActor
+    @Test("Clicking menubar.drop.dismiss removes the drop banner and restores keyboard focus to the next valid control")
+    func dismissButtonRemovesBannerAndRestoresFocus() throws {
+        _ = NSApplication.shared
+        let dir = try makeTempDir("gotoo-menubar-dismiss-focus")
+        defer { cleanup(dir) }
+
+        let fileURL = dir.appendingPathComponent("brief.txt")
+        try writeFile(fileURL, contents: "brief", modifiedAt: Date())
+
+        let state = AppState(settingsURL: dir.appendingPathComponent("settings.json"), initialSettings: UserSettings())
+        let entry = FileService.makeEntry(for: fileURL)
+        state.addToStash([entry], origin: .manual, silent: true)
+
+        let banner = MenuBarStashDropBanner(addedEntryIDs: [entry.id], stagedCount: 1, skippedIncompleteCount: 0)
+        let popoverVC = MenuBarPopoverViewController(appState: state)
+        popoverVC.downloadsProvider = { [] }
+        popoverVC.onDismissDropBanner = { [weak popoverVC] in
+            popoverVC?.reloadContent(dropBanner: nil)
+        }
+
+        let window = makeHostWindow(contentView: popoverVC.view)
+        defer { window.close() }
+
+        popoverVC.reloadContent(dropBanner: banner)
+
+        let dismissBtn = try #require(
+            GotooKeyViewLoop.focusableViews(in: popoverVC.view)
+                .first { $0.identifier == NSUserInterfaceItemIdentifier("menubar.drop.dismiss") } as? NSButton
+        )
+        _ = window.makeFirstResponder(dismissBtn)
+        dismissBtn.performClick(nil)
+
+        let remainingIDs = GotooKeyViewLoop.focusableViews(in: popoverVC.view).compactMap { $0.identifier?.rawValue }
+        #expect(!remainingIDs.contains("menubar.drop.undo"))
+        #expect(!remainingIDs.contains("menubar.drop.dismiss"))
+        #expect(remainingIDs.first == "menubar.stash.open")
+
+        let restoredResponder = window.firstResponder as? NSView
+        #expect(restoredResponder?.identifier == NSUserInterfaceItemIdentifier("menubar.stash.open"))
+    }
+
+    @MainActor
+    @Test("Skipped-only drops omit undoBtn and hide the empty Stash Shelf summary bar while allowing dismiss")
+    func skippedOnlyDropOmitsUndoAndEmptySummaryBar() throws {
+        _ = NSApplication.shared
+        let dir = try makeTempDir("gotoo-menubar-skipped-only")
+        defer { cleanup(dir) }
+
+        let state = AppState(settingsURL: dir.appendingPathComponent("settings.json"), initialSettings: UserSettings())
+        #expect(state.stashItems.isEmpty)
+
+        let skippedBanner = MenuBarStashDropBanner(addedEntryIDs: [], stagedCount: 0, skippedIncompleteCount: 2)
+        let popoverVC = MenuBarPopoverViewController(appState: state)
+        popoverVC.downloadsProvider = { [] }
+        popoverVC.onDismissDropBanner = { [weak popoverVC] in
+            popoverVC?.reloadContent(dropBanner: nil)
+        }
+
+        let window = makeHostWindow(contentView: popoverVC.view)
+        defer { window.close() }
+
+        popoverVC.reloadContent(dropBanner: skippedBanner)
+
+        let focusables = GotooKeyViewLoop.focusableViews(in: popoverVC.view)
+        let ids = focusables.compactMap { $0.identifier?.rawValue }
+        #expect(
+            ids == [
+                "menubar.drop.dismiss",
+                "menubar.footer.openGotoo",
+                "menubar.footer.settings",
+            ]
+        )
+
+        let dismissBtn = try #require(focusables.first as? NSButton)
+        #expect(dismissBtn.frame.width >= DesignTokens.minPointerTarget)
+        #expect(dismissBtn.frame.height >= DesignTokens.minPointerTarget)
+
+        _ = window.makeFirstResponder(dismissBtn)
+        dismissBtn.performClick(nil)
+
+        let postDismissIDs = GotooKeyViewLoop.focusableViews(in: popoverVC.view).compactMap { $0.identifier?.rawValue }
+        #expect(postDismissIDs == ["menubar.footer.openGotoo", "menubar.footer.settings"])
+        let restoredResponder = window.firstResponder as? NSView
+        #expect(restoredResponder?.identifier == NSUserInterfaceItemIdentifier("menubar.footer.openGotoo"))
+    }
+
+    @MainActor
+    @Test("Drop banner message truncates cleanly without overlapping Undo or Dismiss at 200% text scale and narrow width")
+    func dropBannerDoesNotOverlapAt200PercentAndNarrowWidth() throws {
+        _ = NSApplication.shared
+        let prevScale = DesignTokens.activeTextScale
+        defer { DesignTokens.configureTextScale(prevScale) }
+
+        let dir = try makeTempDir("gotoo-menubar-narrow-banner")
+        defer { cleanup(dir) }
+
+        let fileURL = dir.appendingPathComponent("archive.zip")
+        try writeFile(fileURL, contents: "zip", modifiedAt: Date())
+
+        let state = AppState(settingsURL: dir.appendingPathComponent("settings.json"), initialSettings: UserSettings())
+        let entry = FileService.makeEntry(for: fileURL)
+        state.addToStash([entry], origin: .manual, silent: true)
+
+        let banner = MenuBarStashDropBanner(addedEntryIDs: [entry.id], stagedCount: 12, skippedIncompleteCount: 3)
+        let popoverVC = MenuBarPopoverViewController(appState: state)
+        popoverVC.downloadsProvider = { [] }
+        popoverVC.availableScreenWidthProvider = { 356 }
+
+        DesignTokens.configureTextScale(2.0)
+        _ = popoverVC.view
+        popoverVC.reloadContent(dropBanner: banner)
+
+        let focusables = GotooKeyViewLoop.focusableViews(in: popoverVC.view)
+        let undoBtn = try #require(focusables.first { $0.identifier == NSUserInterfaceItemIdentifier("menubar.drop.undo") })
+        let dismissBtn = try #require(focusables.first { $0.identifier == NSUserInterfaceItemIdentifier("menubar.drop.dismiss") })
+        let card = try #require(undoBtn.superview)
+        let msgLabel = try #require(card.subviews.compactMap { $0 as? NSTextField }.first)
+
+        #expect(msgLabel.lineBreakMode == .byTruncatingTail)
+        #expect(msgLabel.frame.maxX <= undoBtn.frame.minX)
+        #expect(undoBtn.frame.maxX <= dismissBtn.frame.minX)
+        #expect(dismissBtn.frame.maxX <= card.bounds.width)
+        #expect(dismissBtn.frame.width >= DesignTokens.minPointerTarget)
+        #expect(dismissBtn.frame.height >= DesignTokens.minPointerTarget)
     }
 }
