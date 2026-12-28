@@ -701,7 +701,9 @@ struct AccessibilityTargetSizeTests {
         )
 
         let lightPillBg = try parseCSSColor(try #require(lightVars["--calc-pill-bg"]))
+        let lightSuccess = try parseCSSColor(try #require(lightVars["--calc-success"]))
         let lightLineRefBgRaw = try parseCSSColor(try #require(lightVars["--calc-tok-lineref-bg"]))
+        #expect(lightSuccess.contrastRatio(over: lightPillBg) >= 4.5)
         for palette in lightPalettes {
             let lineRefBg = lightLineRefBgRaw.blended(over: palette.canvas)
             #expect(try parseCSSColor(try #require(lightVars["--calc-gutter-fg"])).contrastRatio(over: palette.canvas) >= 4.5)
@@ -712,6 +714,7 @@ struct AccessibilityTargetSizeTests {
             #expect(try parseCSSColor(try #require(lightVars["--calc-tok-lineref-fg"])).contrastRatio(over: lineRefBg) >= 4.5)
             #expect(try parseCSSColor(try #require(lightVars["--calc-tok-comment"])).contrastRatio(over: palette.canvas) >= 4.5)
             #expect(try parseCSSColor(try #require(lightVars["--calc-answer-var"])).contrastRatio(over: palette.surface) >= 4.5)
+            #expect(lightSuccess.contrastRatio(over: palette.surface) >= 4.5)
             #expect(try parseCSSColor(try #require(lightVars["--calc-pill-label"])).contrastRatio(over: lightPillBg) >= 4.5)
             #expect(try parseCSSColor(try #require(lightVars["--calc-ink-tertiary"])).contrastRatio(over: palette.toolbar) >= 4.5)
             #expect(palette.accentFg.contrastRatio(over: palette.accent) >= 4.5)
@@ -771,6 +774,38 @@ struct AccessibilityTargetSizeTests {
         let toastAction = parseCSSDeclarations(in: try extractCSSBlock(from: css, after: "\n.toast-action {"))
         #expect(saveBtn["color"] == "var(--calc-accent-text)")
         #expect(toastAction["color"] == "var(--calc-accent-text)")
+        #expect(toastAction["display"] == "inline-flex")
+        #expect(toastAction["align-items"] == "center")
+        #expect(toastAction["justify-content"] == "center")
+        #expect(try parseCSSPixels(toastAction["min-width"]) >= 24)
+        #expect(try parseCSSPixels(toastAction["min-height"]) >= 24)
+        if let fixedHeight = toastAction["height"] {
+            #expect(try parseCSSPixels(fixedHeight) >= 24)
+        }
+
+        let bannerBtn = parseCSSDeclarations(in: try extractCSSBlock(from: css, after: "\n.banner-btn {"))
+        #expect(try parseCSSPixels(bannerBtn["min-width"]) >= 24)
+        #expect(try parseCSSPixels(bannerBtn["min-height"]) >= 24)
+        if let fixedHeight = bannerBtn["height"] {
+            #expect(try parseCSSPixels(fixedHeight) >= 24)
+        }
+
+        let toastClose = parseCSSDeclarations(in: try extractCSSBlock(from: css, after: "\n.toast-close {"))
+        #expect(try parseCSSPixels(toastClose["min-width"] ?? toastClose["width"]) >= 24)
+        #expect(try parseCSSPixels(toastClose["min-height"] ?? toastClose["height"]) >= 24)
+        if let fixedWidth = toastClose["width"] {
+            #expect(try parseCSSPixels(fixedWidth) >= 24)
+        }
+        if let fixedHeight = toastClose["height"] {
+            #expect(try parseCSSPixels(fixedHeight) >= 24)
+        }
+
+        let editorFocusVisible = parseCSSDeclarations(in: try extractCSSBlock(from: css, after: "\n.editor-input:focus-visible {"))
+        let editorOutline = try #require(editorFocusVisible["outline"]).trimmingCharacters(in: .whitespacesAndNewlines)
+        #expect(!editorOutline.isEmpty)
+        #expect(editorOutline.lowercased() != "none")
+        #expect(editorOutline.contains("var(--calc-accent)"))
+        #expect(editorFocusVisible["outline-offset"] == "-1.5px")
 
         let totalModeBtn = parseCSSDeclarations(in: try extractCSSBlock(from: css, after: "\n.total-mode-btn {"))
         #expect(try parseCSSPixels(totalModeBtn["min-width"]) >= 24)
