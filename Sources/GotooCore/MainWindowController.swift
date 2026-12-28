@@ -3160,6 +3160,7 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
             DesignTokens.refreshFonts(in: goToFolderContent)
         }
         goToFolderPanel.applyTextScale()
+        viewOptionsPanelController?.applyTextScale()
         if includeRegisteredWindows {
             GotooThemeRegistry.shared.applyThemeToAll(refreshFonts: true)
         }

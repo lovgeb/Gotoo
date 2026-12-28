@@ -3,7 +3,7 @@ import Foundation
 
 /// Floating utility `NSPanel` for per-folder View Options (`Command-J`).
 @MainActor
-public final class ViewOptionsPanelController: NSObject, NSWindowDelegate {
+public final class ViewOptionsPanelController: NSObject, NSWindowDelegate, GotooThemeable, TextScaleResponsive {
 
     public var onAlwaysOpenInViewModeChanged: ((Bool) -> Void)?
     public var onViewModeChanged: ((ViewMode) -> Void)?
@@ -66,6 +66,7 @@ public final class ViewOptionsPanelController: NSObject, NSWindowDelegate {
 
     private var isSyncingControls = false
     private var hasPositionedOnce = false
+    internal var announcementService: AccessibilityAnnouncementService = .shared
 
     private static let panelWidth: CGFloat = 312
     private static let panelHeight: CGFloat = 518
@@ -114,7 +115,7 @@ public final class ViewOptionsPanelController: NSObject, NSWindowDelegate {
         let initialRect = NSRect(x: 0, y: 0, width: Self.panelWidth, height: Self.panelHeight)
         let p = AccessibleFloatingPanel(
             contentRect: initialRect,
-            styleMask: [.titled, .closable, .utilityWindow],
+            styleMask: [.titled, .closable, .utilityWindow, .resizable],
             backing: .buffered,
             defer: false
         )
@@ -134,7 +135,7 @@ public final class ViewOptionsPanelController: NSObject, NSWindowDelegate {
         }
         setupUI()
         applyTheme()
-        layoutControls()
+        registerForThemeUpdates()
     }
 
     public func toggle(relativeTo hostWindow: NSWindow?, pane: PaneState?, settings: UserSettings) {
@@ -148,6 +149,7 @@ public final class ViewOptionsPanelController: NSObject, NSWindowDelegate {
     public func show(relativeTo hostWindow: NSWindow?, pane: PaneState?, settings: UserSettings) {
         sync(pane: pane, settings: settings)
         applyTheme()
+        rebuildKeyViewLoop()
         panel.captureHostFocus(from: hostWindow)
         if !hasPositionedOnce, let host = hostWindow {
             let hostFrame = host.frame
@@ -179,12 +181,20 @@ public final class ViewOptionsPanelController: NSObject, NSWindowDelegate {
     }
 
     public func windowWillClose(_ notification: Notification) {
+        let snapshot = panel.takeSavedHostFocusSnapshot()
+        panel.restoreHostFocus(from: snapshot)
         onVisibilityChanged?(false)
+    }
+
+    public func windowDidResize(_ notification: Notification) {
+        layoutControls()
     }
 
     public func sync(pane: PaneState?, settings: UserSettings) {
         isSyncingControls = true
         defer { isSyncingControls = false }
+
+        let wasSearchMode = isSearchMode
 
         guard let pane else {
             trackedDirectoryURL = nil
@@ -193,6 +203,8 @@ public final class ViewOptionsPanelController: NSObject, NSWindowDelegate {
             folderBadgeLabel.stringValue = ""
             searchNoticeLabel.isHidden = true
             setEditableControlsEnabled(false, canReset: false)
+            layoutControls()
+            rebuildKeyViewLoop()
             return
         }
 
@@ -223,7 +235,9 @@ public final class ViewOptionsPanelController: NSObject, NSWindowDelegate {
 
         let effectiveIconScale = isSearchMode ? settings.defaultIconScaleLevel : settings.resolvedIconScaleLevel(for: dir)
         iconSizeSlider.integerValue = effectiveIconScale
-        iconSizeValueLabel.stringValue = Self.iconExtentText(forScaleLevel: effectiveIconScale)
+        let extentText = Self.iconExtentText(forScaleLevel: effectiveIconScale)
+        iconSizeValueLabel.stringValue = extentText
+        iconSizeSlider.setAccessibilityValueDescription(extentText)
 
         let effectiveColumns = Set(isSearchMode ? settings.resolvedVisibleListColumns(for: nil) : settings.resolvedVisibleListColumns(for: dir))
         for (colID, checkBox) in columnCheckBoxes {
@@ -239,7 +253,18 @@ public final class ViewOptionsPanelController: NSObject, NSWindowDelegate {
 
         let canReset = !isSearchMode && settings.hasCustomSortPreference(for: dir)
         setEditableControlsEnabled(!isSearchMode, canReset: canReset)
+        updatePanelGeometryForCurrentScale(allowShrink: false)
         layoutControls()
+        rebuildKeyViewLoop()
+
+        if !wasSearchMode && isSearchMode && isVisible {
+            announcementService.announce(
+                searchNoticeLabel.stringValue,
+                priority: .medium,
+                channel: .status,
+                element: panel
+            )
+        }
     }
 
     public func applyTheme() {
@@ -267,14 +292,43 @@ public final class ViewOptionsPanelController: NSObject, NSWindowDelegate {
             divider.borderWidth = 0
         }
 
-        alwaysOpenCheckBox.needsDisplay = true
-        calculateAllSizesCheckBox.needsDisplay = true
+        applyTextScale()
+    }
+
+    public func applyTextScale() {
+        let labelFont = DesignTokens.fontSmall(12)
+        let metaFont = DesignTokens.fontSmall(11)
+        let headingFont = DesignTokens.fontMedium(11.5)
+        let buttonFont = DesignTokens.fontMedium(11)
+
+        folderBadgeLabel.font = metaFont
+        searchNoticeLabel.font = metaFont
+        for label in [viewModeLabel, groupByLabel, sortKeyLabel, sortOrderLabel, iconSizeLabel] {
+            label.font = labelFont
+        }
+        iconSizeValueLabel.font = DesignTokens.fontMonoDigits(11)
+        columnsHeadingLabel.font = headingFont
+
+        alwaysOpenCheckBox.titleFont = labelFont
+        alwaysOpenCheckBox.applyTextScale()
+        calculateAllSizesCheckBox.titleFont = labelFont
+        calculateAllSizesCheckBox.applyTextScale()
         for (_, cb) in columnCheckBoxes {
-            cb.needsDisplay = true
+            cb.titleFont = labelFont
+            cb.applyTextScale()
         }
         for popup in [viewModePopUp, groupByPopUp, sortKeyPopUp, sortOrderPopUp] {
-            popup.needsDisplay = true
+            popup.applyTextScale()
         }
+
+        resetFolderButton.font = buttonFont
+        useAsDefaultsButton.font = buttonFont
+        resetFolderButton.invalidateIntrinsicContentSize()
+        useAsDefaultsButton.invalidateIntrinsicContentSize()
+
+        updatePanelGeometryForCurrentScale(allowShrink: true)
+        layoutControls()
+
         iconSizeSlider.needsDisplay = true
         resetFolderButton.needsDisplay = true
         useAsDefaultsButton.needsDisplay = true
@@ -313,6 +367,7 @@ public final class ViewOptionsPanelController: NSObject, NSWindowDelegate {
             guard let self, !self.isSyncingControls, !self.isSearchMode, let mode = ViewMode.allCases[safe: idx] else { return }
             self.onViewModeChanged?(mode)
         }
+        GotooAccessibilityHelpers.associateLabel(viewModeLabel, with: viewModePopUp)
 
         groupByLabel.font = labelFont
         groupByLabel.stringValue = GotooL10n.text("viewOptions.groupBy", defaultValue: "Group By")
@@ -321,6 +376,7 @@ public final class ViewOptionsPanelController: NSObject, NSWindowDelegate {
             guard let self, !self.isSyncingControls, !self.isSearchMode, let grp = GroupByKey.allCases[safe: idx] else { return }
             self.onGroupByChanged?(grp)
         }
+        GotooAccessibilityHelpers.associateLabel(groupByLabel, with: groupByPopUp)
 
         sortKeyLabel.font = labelFont
         sortKeyLabel.stringValue = GotooL10n.text("viewOptions.sortBy", defaultValue: "Sort By")
@@ -329,6 +385,7 @@ public final class ViewOptionsPanelController: NSObject, NSWindowDelegate {
             guard let self, !self.isSyncingControls, !self.isSearchMode, let key = SortKey.allCases[safe: idx] else { return }
             self.onSortKeyChanged?(key)
         }
+        GotooAccessibilityHelpers.associateLabel(sortKeyLabel, with: sortKeyPopUp)
 
         sortOrderLabel.font = labelFont
         sortOrderLabel.stringValue = GotooL10n.text("viewOptions.sortOrder", defaultValue: "Sort Order")
@@ -336,13 +393,16 @@ public final class ViewOptionsPanelController: NSObject, NSWindowDelegate {
             guard let self, !self.isSyncingControls, !self.isSearchMode else { return }
             self.onSortAscendingChanged?(idx == 0)
         }
+        GotooAccessibilityHelpers.associateLabel(sortOrderLabel, with: sortOrderPopUp)
 
         iconSizeLabel.font = labelFont
         iconSizeLabel.stringValue = GotooL10n.text("viewOptions.iconSize", defaultValue: "Icon Size")
+        let initialExtentText = Self.iconExtentText(forScaleLevel: 0)
         iconSizeValueLabel.font = DesignTokens.fontMonoDigits(11)
-        iconSizeValueLabel.stringValue = Self.iconExtentText(forScaleLevel: 0)
+        iconSizeValueLabel.stringValue = initialExtentText
 
         iconSizeSlider.cell = ViewOptionsSliderCell()
+        iconSizeSlider.focusRingType = .none
         iconSizeSlider.minValue = -2
         iconSizeSlider.maxValue = 4
         iconSizeSlider.integerValue = 0
@@ -351,7 +411,8 @@ public final class ViewOptionsPanelController: NSObject, NSWindowDelegate {
         iconSizeSlider.isContinuous = true
         iconSizeSlider.target = self
         iconSizeSlider.action = #selector(iconSizeSliderChanged(_:))
-        iconSizeSlider.setAccessibilityLabel(GotooL10n.text("viewOptions.iconSize", defaultValue: "Icon Size"))
+        GotooAccessibilityHelpers.associateLabel(iconSizeLabel, with: iconSizeSlider)
+        iconSizeSlider.setAccessibilityValueDescription(initialExtentText)
 
         columnsHeadingLabel.font = headingFont
         columnsHeadingLabel.stringValue = GotooL10n.text("viewOptions.showColumns", defaultValue: "Show Columns")
@@ -406,16 +467,29 @@ public final class ViewOptionsPanelController: NSObject, NSWindowDelegate {
                 iconSizeSlider,
                 dividerAfterIconSize,
                 columnsHeadingLabel,
+            ]
+            + columnCheckBoxes.map(\.checkBox)
+            + [
                 dividerAfterColumns,
                 calculateAllSizesCheckBox,
                 dividerBeforeFooter,
                 resetFolderButton,
                 useAsDefaultsButton,
-            ] + columnCheckBoxes.map(\.checkBox)
+            ]
 
         for v in allViews {
             rootView.addSubview(v)
         }
+        rebuildKeyViewLoop()
+    }
+
+    @discardableResult
+    private func rebuildKeyViewLoop() -> [NSView] {
+        GotooKeyViewLoop.rebuild(
+            in: panel,
+            orderedRoots: [rootView],
+            preferredInitialFirstResponder: alwaysOpenCheckBox
+        )
     }
 
     private func setEditableControlsEnabled(_ enabled: Bool, canReset: Bool) {
@@ -433,99 +507,230 @@ public final class ViewOptionsPanelController: NSObject, NSWindowDelegate {
         resetFolderButton.isEnabled = canReset
     }
 
+    private struct LayoutMetrics {
+        let padX: CGFloat
+        let topPad: CGFloat
+        let bottomPad: CGFloat
+        let badgeH: CGFloat
+        let searchNoticeH: CGFloat
+        let searchNoticeStep: CGFloat
+        let rowH: CGFloat
+        let checkRowH: CGFloat
+        let headingH: CGFloat
+        let sliderH: CGFloat
+        let btnH: CGFloat
+        let labelW: CGFloat
+        let valueW: CGFloat
+        let minPopupW: CGFloat
+        let colGap: CGFloat
+        let useDefW: CGFloat
+        let minResetW: CGFloat
+        let gapXS: CGFloat
+        let gapS: CGFloat
+        let gapM: CGFloat
+        let gapL: CGFloat
+        let gapXL: CGFloat
+
+        @MainActor
+        static func current() -> LayoutMetrics {
+            LayoutMetrics(
+                padX: DesignTokens.scaledDimension(14),
+                topPad: DesignTokens.scaledDimension(12),
+                bottomPad: DesignTokens.scaledDimension(12),
+                badgeH: DesignTokens.scaledRowHeight(16),
+                searchNoticeH: DesignTokens.scaledRowHeight(15),
+                searchNoticeStep: DesignTokens.scaledRowHeight(16),
+                rowH: max(DesignTokens.minPointerTarget, DesignTokens.scaledRowHeight(26)),
+                checkRowH: max(DesignTokens.minPointerTarget, DesignTokens.scaledRowHeight(24)),
+                headingH: DesignTokens.scaledRowHeight(18),
+                sliderH: max(DesignTokens.minPointerTarget, DesignTokens.scaledDimension(24)),
+                btnH: max(DesignTokens.minPointerTarget, DesignTokens.scaledRowHeight(28)),
+                labelW: DesignTokens.scaledDimension(86),
+                valueW: DesignTokens.scaledDimension(56),
+                minPopupW: DesignTokens.scaledDimension(100),
+                colGap: DesignTokens.scaledDimension(10),
+                useDefW: DesignTokens.scaledDimension(122),
+                minResetW: DesignTokens.scaledDimension(120),
+                gapXS: DesignTokens.scaledDimension(2),
+                gapS: DesignTokens.scaledDimension(4),
+                gapM: DesignTokens.scaledDimension(6),
+                gapL: DesignTokens.scaledDimension(8),
+                gapXL: DesignTokens.scaledDimension(10)
+            )
+        }
+    }
+
+    private func requiredContentSize(includeSearchNotice: Bool) -> NSSize {
+        let m = LayoutMetrics.current()
+        let columnRows = (columnCheckBoxes.count + 1) / 2
+        let minWidth = max(
+            DesignTokens.scaledDimension(Self.panelWidth),
+            m.padX * 2 + max(m.labelW + m.gapL + m.minPopupW, m.minResetW + m.gapL + m.useDefW)
+        )
+        var totalH = m.topPad
+        totalH += m.badgeH
+        if includeSearchNotice {
+            totalH += m.searchNoticeStep
+        }
+        totalH += m.gapM + m.checkRowH
+        totalH += m.gapM + m.rowH
+        totalH += m.gapXL
+        totalH += m.gapXL + m.rowH
+        totalH += m.gapM + m.rowH
+        totalH += m.gapM + m.rowH
+        totalH += m.gapXL
+        totalH += m.gapL + m.headingH
+        totalH += m.gapS + m.sliderH
+        totalH += m.gapXL
+        totalH += m.gapL + m.headingH
+        totalH += CGFloat(columnRows) * (m.gapXS + m.checkRowH)
+        totalH += m.gapL
+        totalH += m.gapL + m.checkRowH
+        totalH += m.gapXL
+        totalH += m.gapXL + m.btnH + m.bottomPad
+        let minHeight = max(DesignTokens.scaledDimension(Self.panelHeight), totalH)
+        return NSSize(width: minWidth, height: minHeight)
+    }
+
+    private func updatePanelGeometryForCurrentScale(allowShrink: Bool) {
+        let desiredContentSize = requiredContentSize(includeSearchNotice: !searchNoticeLabel.isHidden)
+        let visibleFrame = panel.screen?.visibleFrame ?? NSScreen.main?.visibleFrame
+        let clampedContentSize: NSSize
+        if let visible = visibleFrame {
+            let sampleFrame = panel.frameRect(forContentRect: NSRect(origin: .zero, size: desiredContentSize))
+            let chromeW = max(0, sampleFrame.width - desiredContentSize.width)
+            let chromeH = max(0, sampleFrame.height - desiredContentSize.height)
+            let maxContentW = max(Self.panelWidth, visible.width - chromeW - 24)
+            let maxContentH = max(Self.panelHeight, visible.height - chromeH - 24)
+            clampedContentSize = NSSize(
+                width: min(desiredContentSize.width, maxContentW),
+                height: min(desiredContentSize.height, maxContentH)
+            )
+        } else {
+            clampedContentSize = desiredContentSize
+        }
+
+        panel.contentMinSize = clampedContentSize
+
+        let currentContentSize = panel.contentRect(forFrameRect: panel.frame).size
+        let targetContentSize: NSSize
+        if allowShrink {
+            targetContentSize = clampedContentSize
+        } else {
+            targetContentSize = NSSize(
+                width: max(currentContentSize.width, clampedContentSize.width),
+                height: max(currentContentSize.height, clampedContentSize.height)
+            )
+        }
+
+        let needsResize =
+            abs(currentContentSize.width - targetContentSize.width) > 0.5
+            || abs(currentContentSize.height - targetContentSize.height) > 0.5
+        guard needsResize else { return }
+
+        let targetFrameSize = panel.frameRect(forContentRect: NSRect(origin: .zero, size: targetContentSize)).size
+        var newFrame = panel.frame
+        let oldTopY = newFrame.maxY
+        newFrame.size = targetFrameSize
+        newFrame.origin.y = oldTopY - newFrame.height
+        if let visible = visibleFrame {
+            newFrame.origin.x = max(visible.minX + 12, min(visible.maxX - newFrame.width - 12, newFrame.origin.x))
+            newFrame.origin.y = max(visible.minY + 12, min(visible.maxY - newFrame.height - 12, newFrame.origin.y))
+        }
+        panel.setFrame(newFrame, display: panel.isVisible)
+    }
+
     private func layoutControls() {
-        let width = rootView.bounds.width > 0 ? rootView.bounds.width : Self.panelWidth
-        let height = rootView.bounds.height > 0 ? rootView.bounds.height : Self.panelHeight
-        let padX: CGFloat = 14
-        let contentW = width - padX * 2
+        let m = LayoutMetrics.current()
+        let fallbackSize = requiredContentSize(includeSearchNotice: !searchNoticeLabel.isHidden)
+        let width = rootView.bounds.width > 0 ? rootView.bounds.width : fallbackSize.width
+        let height = rootView.bounds.height > 0 ? rootView.bounds.height : fallbackSize.height
+        let contentW = max(m.minPopupW, width - m.padX * 2)
         let dividerH: CGFloat = AppState.shared.resolvedTheme.isIncreasedContrast ? DesignTokens.strokeRegular : DesignTokens.strokeHairline
-        let rowH: CGFloat = 26
-        let labelW: CGFloat = 86
-        let popupX = padX + labelW + 8
-        let popupW = max(100, contentW - labelW - 8)
+        let popupX = m.padX + m.labelW + m.gapL
+        let popupW = max(m.minPopupW, contentW - m.labelW - m.gapL)
 
-        var y = height - 12
+        var y = height - m.topPad
 
-        y -= 16
-        folderBadgeLabel.frame = NSRect(x: padX, y: y, width: contentW, height: 16)
+        y -= m.badgeH
+        folderBadgeLabel.frame = NSRect(x: m.padX, y: y, width: contentW, height: m.badgeH)
 
         if !searchNoticeLabel.isHidden {
-            y -= 16
-            searchNoticeLabel.frame = NSRect(x: padX, y: y, width: contentW, height: 15)
+            y -= m.searchNoticeStep
+            searchNoticeLabel.frame = NSRect(x: m.padX, y: y, width: contentW, height: m.searchNoticeH)
         } else {
             searchNoticeLabel.frame = .zero
         }
 
-        y -= 6 + 24
-        alwaysOpenCheckBox.frame = NSRect(x: padX, y: y, width: contentW, height: 24)
+        y -= m.gapM + m.checkRowH
+        alwaysOpenCheckBox.frame = NSRect(x: m.padX, y: y, width: contentW, height: m.checkRowH)
 
-        y -= 6 + rowH
-        viewModeLabel.frame = NSRect(x: padX, y: y, width: labelW, height: rowH)
-        viewModePopUp.frame = NSRect(x: popupX, y: y, width: popupW, height: rowH)
+        y -= m.gapM + m.rowH
+        viewModeLabel.frame = NSRect(x: m.padX, y: y, width: m.labelW, height: m.rowH)
+        viewModePopUp.frame = NSRect(x: popupX, y: y, width: popupW, height: m.rowH)
 
-        y -= 10
-        dividerAfterView.frame = NSRect(x: padX, y: y, width: contentW, height: dividerH)
+        y -= m.gapXL
+        dividerAfterView.frame = NSRect(x: m.padX, y: y, width: contentW, height: dividerH)
 
-        y -= 10 + rowH
-        groupByLabel.frame = NSRect(x: padX, y: y, width: labelW, height: rowH)
-        groupByPopUp.frame = NSRect(x: popupX, y: y, width: popupW, height: rowH)
+        y -= m.gapXL + m.rowH
+        groupByLabel.frame = NSRect(x: m.padX, y: y, width: m.labelW, height: m.rowH)
+        groupByPopUp.frame = NSRect(x: popupX, y: y, width: popupW, height: m.rowH)
 
-        y -= 6 + rowH
-        sortKeyLabel.frame = NSRect(x: padX, y: y, width: labelW, height: rowH)
-        sortKeyPopUp.frame = NSRect(x: popupX, y: y, width: popupW, height: rowH)
+        y -= m.gapM + m.rowH
+        sortKeyLabel.frame = NSRect(x: m.padX, y: y, width: m.labelW, height: m.rowH)
+        sortKeyPopUp.frame = NSRect(x: popupX, y: y, width: popupW, height: m.rowH)
 
-        y -= 6 + rowH
-        sortOrderLabel.frame = NSRect(x: padX, y: y, width: labelW, height: rowH)
-        sortOrderPopUp.frame = NSRect(x: popupX, y: y, width: popupW, height: rowH)
+        y -= m.gapM + m.rowH
+        sortOrderLabel.frame = NSRect(x: m.padX, y: y, width: m.labelW, height: m.rowH)
+        sortOrderPopUp.frame = NSRect(x: popupX, y: y, width: popupW, height: m.rowH)
 
-        y -= 10
-        dividerAfterSort.frame = NSRect(x: padX, y: y, width: contentW, height: dividerH)
+        y -= m.gapXL
+        dividerAfterSort.frame = NSRect(x: m.padX, y: y, width: contentW, height: dividerH)
 
-        y -= 8 + 18
-        iconSizeLabel.frame = NSRect(x: padX, y: y, width: contentW - 56, height: 18)
-        iconSizeValueLabel.frame = NSRect(x: padX + contentW - 56, y: y, width: 56, height: 18)
+        y -= m.gapL + m.headingH
+        iconSizeLabel.frame = NSRect(x: m.padX, y: y, width: max(0, contentW - m.valueW), height: m.headingH)
+        iconSizeValueLabel.frame = NSRect(x: m.padX + max(0, contentW - m.valueW), y: y, width: m.valueW, height: m.headingH)
 
-        y -= 4 + 22
-        iconSizeSlider.frame = NSRect(x: padX, y: y, width: contentW, height: 22)
+        y -= m.gapS + m.sliderH
+        iconSizeSlider.frame = NSRect(x: m.padX, y: y, width: contentW, height: m.sliderH)
 
-        y -= 10
-        dividerAfterIconSize.frame = NSRect(x: padX, y: y, width: contentW, height: dividerH)
+        y -= m.gapXL
+        dividerAfterIconSize.frame = NSRect(x: m.padX, y: y, width: contentW, height: dividerH)
 
-        y -= 8 + 18
-        columnsHeadingLabel.frame = NSRect(x: padX, y: y, width: contentW, height: 18)
+        y -= m.gapL + m.headingH
+        columnsHeadingLabel.frame = NSRect(x: m.padX, y: y, width: contentW, height: m.headingH)
 
-        let colGap: CGFloat = 10
-        let colW = floor((contentW - colGap) / 2)
-        let checkRowH: CGFloat = 24
+        let colW = floor((contentW - m.colGap) / 2)
         for idx in stride(from: 0, to: columnCheckBoxes.count, by: 2) {
-            y -= 2 + checkRowH
-            columnCheckBoxes[idx].checkBox.frame = NSRect(x: padX, y: y, width: colW, height: checkRowH)
+            y -= m.gapXS + m.checkRowH
+            columnCheckBoxes[idx].checkBox.frame = NSRect(x: m.padX, y: y, width: colW, height: m.checkRowH)
             if idx + 1 < columnCheckBoxes.count {
-                columnCheckBoxes[idx + 1].checkBox.frame = NSRect(x: padX + colW + colGap, y: y, width: colW, height: checkRowH)
+                columnCheckBoxes[idx + 1].checkBox.frame = NSRect(x: m.padX + colW + m.colGap, y: y, width: colW, height: m.checkRowH)
             }
         }
 
-        y -= 8
-        dividerAfterColumns.frame = NSRect(x: padX, y: y, width: contentW, height: dividerH)
+        y -= m.gapL
+        dividerAfterColumns.frame = NSRect(x: m.padX, y: y, width: contentW, height: dividerH)
 
-        y -= 8 + 24
-        calculateAllSizesCheckBox.frame = NSRect(x: padX, y: y, width: contentW, height: 24)
+        y -= m.gapL + m.checkRowH
+        calculateAllSizesCheckBox.frame = NSRect(x: m.padX, y: y, width: contentW, height: m.checkRowH)
 
-        y -= 10
-        dividerBeforeFooter.frame = NSRect(x: padX, y: y, width: contentW, height: dividerH)
+        y -= m.gapXL
+        dividerBeforeFooter.frame = NSRect(x: m.padX, y: y, width: contentW, height: dividerH)
 
-        let btnH: CGFloat = 28
-        let btnY = max(12, y - 10 - btnH)
-        let useDefW: CGFloat = 122
-        let resetW = max(120, contentW - useDefW - 8)
-        resetFolderButton.frame = NSRect(x: padX, y: btnY, width: resetW, height: btnH)
-        useAsDefaultsButton.frame = NSRect(x: padX + resetW + 8, y: btnY, width: useDefW, height: btnH)
+        let btnY = max(m.bottomPad, y - m.gapXL - m.btnH)
+        let resetW = max(m.minResetW, contentW - m.useDefW - m.gapL)
+        let actualUseDefW = max(0, contentW - resetW - m.gapL)
+        resetFolderButton.frame = NSRect(x: m.padX, y: btnY, width: resetW, height: m.btnH)
+        useAsDefaultsButton.frame = NSRect(x: m.padX + resetW + m.gapL, y: btnY, width: actualUseDefW, height: m.btnH)
     }
 
     @objc private func iconSizeSliderChanged(_ sender: NSSlider) {
         guard !isSyncingControls, !isSearchMode else { return }
         let level = max(-2, min(4, sender.integerValue))
-        iconSizeValueLabel.stringValue = Self.iconExtentText(forScaleLevel: level)
+        let extentText = Self.iconExtentText(forScaleLevel: level)
+        iconSizeValueLabel.stringValue = extentText
+        iconSizeSlider.setAccessibilityValueDescription(extentText)
         onIconScaleLevelChanged?(level)
     }
 
@@ -584,6 +789,16 @@ public final class ViewOptionsPanelController: NSObject, NSWindowDelegate {
     internal var useAsDefaultsButtonForTesting: GotooPillButton { useAsDefaultsButton }
     internal var resetFolderButtonForTesting: GotooPillButton { resetFolderButton }
     internal var folderSubtitleLabelForTesting: NSTextField { folderBadgeLabel }
+    internal var searchNoticeLabelForTesting: NSTextField { searchNoticeLabel }
+    internal var viewModeLabelForTesting: NSTextField { viewModeLabel }
+    internal var groupByLabelForTesting: NSTextField { groupByLabel }
+    internal var sortKeyLabelForTesting: NSTextField { sortKeyLabel }
+    internal var sortOrderLabelForTesting: NSTextField { sortOrderLabel }
+    internal var iconSizeLabelForTesting: NSTextField { iconSizeLabel }
+    internal var orderedColumnCheckBoxesForTesting: [GotooCheckBox] { columnCheckBoxes.map(\.checkBox) }
+    internal var sliderDrawsFocusRingForTesting: Bool {
+        (iconSizeSlider.cell as? ViewOptionsSliderCell)?.shouldDrawFocusRing == true
+    }
     internal var dividersForTesting: [BackgroundView] {
         [dividerAfterView, dividerAfterSort, dividerAfterIconSize, dividerAfterColumns, dividerBeforeFooter]
     }
@@ -592,6 +807,36 @@ public final class ViewOptionsPanelController: NSObject, NSWindowDelegate {
 
 @MainActor
 private final class ViewOptionsSliderCell: NSSliderCell {
+    var shouldDrawFocusRing: Bool {
+        guard isEnabled,
+            let slider = controlView,
+            let window = slider.window,
+            window.isKeyWindow,
+            window.firstResponder === slider
+        else {
+            return false
+        }
+        return true
+    }
+
+    override func drawInterior(withFrame cellFrame: NSRect, in controlView: NSView) {
+        super.drawInterior(withFrame: cellFrame, in: controlView)
+        guard shouldDrawFocusRing else { return }
+        let focusRect = cellFrame.insetBy(dx: 1, dy: 1)
+        guard focusRect.width > 1, focusRect.height > 1 else { return }
+        let theme = AppState.shared.resolvedTheme
+        let radius = min(DesignTokens.radiusControl, focusRect.height / 2)
+        let focusPath = NSBezierPath(roundedRect: focusRect, xRadius: radius, yRadius: radius)
+        theme.accent.setStroke()
+        focusPath.lineWidth = 1.5
+        focusPath.stroke()
+    }
+
+    override func stopTracking(last lastPoint: NSPoint, current stopPoint: NSPoint, in controlView: NSView, mouseIsUp flag: Bool) {
+        super.stopTracking(last: lastPoint, current: stopPoint, in: controlView, mouseIsUp: flag)
+        controlView.needsDisplay = true
+    }
+
     override func drawBar(inside rect: NSRect, flipped: Bool) {
         let theme = AppState.shared.resolvedTheme
         let barRect = NSRect(x: rect.minX, y: rect.midY - 2, width: rect.width, height: 4)
