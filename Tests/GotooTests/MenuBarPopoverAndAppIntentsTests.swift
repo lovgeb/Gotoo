@@ -330,4 +330,362 @@ struct MenuBarPopoverAndAppIntentsTests {
             _ = try await OpenDedupeStudioIntent(folder: IntentFile(fileURL: fileURL)).perform()
         }
     }
+
+    // MARK: - 7. Menu Bar Status Item & Popover Accessibility
+
+    @MainActor
+    private final class MockAnnouncementPoster: AccessibilityAnnouncementPosting {
+        var posted: [(message: String, priority: NSAccessibilityPriorityLevel)] = []
+
+        func postAnnouncement(
+            _ message: String,
+            priority: NSAccessibilityPriorityLevel,
+            element: Any?
+        ) {
+            posted.append((message, priority))
+        }
+    }
+
+    @MainActor
+    private final class ManualAnnouncementScheduler: AccessibilityAnnouncementScheduling {
+        private final class Token: AccessibilityScheduledWork {
+            let action: @MainActor @Sendable () -> Void
+            var isCancelled = false
+
+            init(action: @escaping @MainActor @Sendable () -> Void) {
+                self.action = action
+            }
+
+            func cancel() {
+                isCancelled = true
+            }
+        }
+
+        private var tokens: [Token] = []
+
+        func schedule(
+            after delay: TimeInterval,
+            action: @escaping @MainActor @Sendable () -> Void
+        ) -> AccessibilityScheduledWork {
+            let token = Token(action: action)
+            tokens.append(token)
+            return token
+        }
+
+        func flushAll() {
+            let active = tokens.filter { !$0.isCancelled }
+            tokens.removeAll()
+            for token in active {
+                token.action()
+            }
+        }
+    }
+
+    @MainActor
+    private func makeHostWindow(contentView: NSView) -> NSWindow {
+        _ = NSApplication.shared
+        let window = NSWindow(
+            contentRect: NSRect(x: 120, y: 120, width: 680, height: 640),
+            styleMask: [.titled, .closable],
+            backing: .buffered,
+            defer: false
+        )
+        window.isReleasedWhenClosed = false
+        window.autorecalculatesKeyViewLoop = false
+        window.contentView = contentView
+        window.orderFront(nil)
+        return window
+    }
+
+    @MainActor
+    @Test("Status item button wires target, action, and accessibility metadata while drop overlay stays non-accessible")
+    func statusItemButtonAccessibilityAndOverlay() throws {
+        _ = NSApplication.shared
+        let controller = MenuBarStatusController(appState: .shared)
+        defer { controller.teardown() }
+
+        controller.setEnabled(true)
+        let button = try #require(controller.statusItemButtonForTesting)
+        let dropView = try #require(controller.statusDropViewForTesting)
+
+        #expect(button.target === controller)
+        #expect(button.action != nil)
+        #expect(button.accessibilityLabel() == GotooL10n.text("menubar.statusItem.a11yLabel", defaultValue: "Gotoo Menu Bar"))
+        #expect(
+            button.accessibilityHelp()
+                == GotooL10n.text(
+                    "menubar.statusItem.tooltip",
+                    defaultValue: "Gotoo Quick Access — Click to open or drop files to stage in Stash Shelf"
+                )
+        )
+        #expect(dropView.isAccessibilityElement() == false)
+        #expect(dropView.superview === button)
+    }
+
+    @MainActor
+    @Test("Popover download and quick access rows expose button role, descriptive labels, help, and accessibilityPerformPress")
+    func popoverRowsAccessibilityAndPress() throws {
+        _ = NSApplication.shared
+        let dir = try makeTempDir("gotoo-menubar-a11y-rows")
+        defer { cleanup(dir) }
+
+        let downloadURL = dir.appendingPathComponent("budget-2026.pdf")
+        try writeFile(downloadURL, contents: "pdf", modifiedAt: Date().addingTimeInterval(-180))
+        let pinnedDir = dir.appendingPathComponent("Projects", isDirectory: true)
+        let recentDir = dir.appendingPathComponent("Screenshots", isDirectory: true)
+        try FileManager.default.createDirectory(at: pinnedDir, withIntermediateDirectories: true)
+        try FileManager.default.createDirectory(at: recentDir, withIntermediateDirectories: true)
+
+        let workspace = SavedWorkspace(
+            name: "Design Review",
+            tabs: [
+                SavedWorkspaceTab(layout: .single, panePaths: [pinnedDir.path]),
+                SavedWorkspaceTab(layout: .single, panePaths: [recentDir.path]),
+            ]
+        )
+        var settings = UserSettings()
+        settings.addMenuBarQuickAccessFolders([pinnedDir.path])
+        settings.recentLocations = [recentDir.path]
+        settings.workspaces = [workspace]
+        settings.setMenuBarWorkspacePinned(workspace.id, pinned: true)
+
+        let state = AppState(settingsURL: dir.appendingPathComponent("settings.json"), initialSettings: settings)
+        let downloadItem = MenuBarDownloadItem(url: downloadURL, date: Date().addingTimeInterval(-180))
+        let popoverVC = MenuBarPopoverViewController(appState: state)
+        popoverVC.downloadsProvider = { [downloadItem] }
+
+        var openedFile: URL?
+        var openedFolder: URL?
+        var activatedWorkspaceID: UUID?
+        popoverVC.onOpenFile = { openedFile = $0 }
+        popoverVC.onOpenFolder = { openedFolder = $0 }
+        popoverVC.onActivateWorkspace = { activatedWorkspaceID = $0 }
+
+        _ = popoverVC.view
+        popoverVC.reloadContent(dropBanner: nil)
+
+        let focusables = GotooKeyViewLoop.focusableViews(in: popoverVC.view)
+        let downloadRow = try #require(
+            focusables.first { $0.identifier == NSUserInterfaceItemIdentifier("menubar.download.\(downloadItem.id)") }
+        )
+        let pinnedRow = try #require(
+            focusables.first { $0.identifier == NSUserInterfaceItemIdentifier("menubar.pinned.\(pinnedDir.standardizedFileURL.path)") }
+        )
+        let recentRow = try #require(
+            focusables.first { $0.identifier == NSUserInterfaceItemIdentifier("menubar.recent.\(recentDir.standardizedFileURL.path)") }
+        )
+        let workspaceRow = try #require(
+            focusables.first { $0.identifier == NSUserInterfaceItemIdentifier("menubar.workspace.\(workspace.id.uuidString)") }
+        )
+
+        #expect(downloadRow.isAccessibilityElement() == true)
+        #expect(downloadRow.accessibilityRole() == .button)
+        let downloadLabel = try #require(downloadRow.accessibilityLabel())
+        #expect(downloadLabel.contains("budget-2026.pdf"))
+        #expect(downloadLabel.contains(", "))
+        #expect(downloadRow.accessibilityHelp()?.isEmpty == false)
+
+        #expect(pinnedRow.isAccessibilityElement() == true)
+        #expect(pinnedRow.accessibilityRole() == .button)
+        let pinnedLabel = try #require(pinnedRow.accessibilityLabel())
+        #expect(pinnedLabel.contains("Projects"))
+        #expect(pinnedLabel.contains(", "))
+        #expect(pinnedRow.accessibilityHelp()?.isEmpty == false)
+
+        #expect(recentRow.isAccessibilityElement() == true)
+        #expect(recentRow.accessibilityRole() == .button)
+        let recentLabel = try #require(recentRow.accessibilityLabel())
+        #expect(recentLabel.contains("Screenshots"))
+        #expect(recentLabel.contains(GotooL10n.text("menubar.quickAccess.recentBadge", defaultValue: "Recent")))
+
+        #expect(workspaceRow.isAccessibilityElement() == true)
+        #expect(workspaceRow.accessibilityRole() == .button)
+        let workspaceLabel = try #require(workspaceRow.accessibilityLabel())
+        #expect(workspaceLabel.contains("Design Review"))
+        #expect(workspaceRow.accessibilityHelp()?.isEmpty == false)
+
+        #expect(downloadRow.accessibilityPerformPress() == true)
+        #expect(openedFile == downloadItem.url)
+
+        #expect(pinnedRow.accessibilityPerformPress() == true)
+        #expect(openedFolder == pinnedDir.standardizedFileURL)
+
+        #expect(workspaceRow.accessibilityPerformPress() == true)
+        #expect(activatedWorkspaceID == workspace.id)
+    }
+
+    @MainActor
+    @Test("openStashBtn meets 24pt target height and reloadContent rebuilds key-view loop and restores or falls back focus")
+    func popoverTargetSizeKeyViewLoopAndFocusRestoration() throws {
+        _ = NSApplication.shared
+        let dir = try makeTempDir("gotoo-menubar-a11y-focus")
+        defer { cleanup(dir) }
+
+        let fileURL = dir.appendingPathComponent("notes.txt")
+        try writeFile(fileURL, contents: "hello", modifiedAt: Date())
+        let pinnedDir = dir.appendingPathComponent("Docs", isDirectory: true)
+        try FileManager.default.createDirectory(at: pinnedDir, withIntermediateDirectories: true)
+
+        var settings = UserSettings()
+        settings.addMenuBarQuickAccessFolders([pinnedDir.path])
+        let state = AppState(settingsURL: dir.appendingPathComponent("settings.json"), initialSettings: settings)
+        let entry = FileService.makeEntry(for: fileURL)
+        state.addToStash([entry], origin: .manual, silent: true)
+
+        let banner = MenuBarStashDropBanner(addedEntryIDs: [entry.id], stagedCount: 1, skippedIncompleteCount: 0)
+        let popoverVC = MenuBarPopoverViewController(appState: state)
+        popoverVC.downloadsProvider = { [] }
+
+        let window = makeHostWindow(contentView: popoverVC.view)
+        defer { window.close() }
+
+        popoverVC.reloadContent(dropBanner: banner)
+
+        let focusables = GotooKeyViewLoop.focusableViews(in: popoverVC.view)
+        let ids = focusables.compactMap { $0.identifier?.rawValue }
+        #expect(
+            ids == [
+                "menubar.drop.undo",
+                "menubar.stash.open",
+                "menubar.pinned.\(pinnedDir.standardizedFileURL.path)",
+                "menubar.footer.openGotoo",
+                "menubar.footer.settings",
+            ]
+        )
+
+        // Verify closed nextKeyView cycle
+        for idx in focusables.indices {
+            let expectedNext = focusables[(idx + 1) % focusables.count]
+            #expect(focusables[idx].nextKeyView === expectedNext)
+        }
+
+        // Verify WCAG 2.5.8 minimum 24pt pointer target height on openStashBtn and footer/banner buttons
+        let openStashBtn = try #require(focusables.first { $0.identifier == NSUserInterfaceItemIdentifier("menubar.stash.open") })
+        let undoBtn = try #require(focusables.first { $0.identifier == NSUserInterfaceItemIdentifier("menubar.drop.undo") })
+        let openGotooBtn = try #require(focusables.first { $0.identifier == NSUserInterfaceItemIdentifier("menubar.footer.openGotoo") })
+        let settingsBtn = try #require(focusables.first { $0.identifier == NSUserInterfaceItemIdentifier("menubar.footer.settings") })
+        #expect(openStashBtn.frame.height >= DesignTokens.minPointerTarget)
+        #expect(undoBtn.frame.height >= DesignTokens.minPointerTarget)
+        #expect(openGotooBtn.frame.height >= DesignTokens.minPointerTarget)
+        #expect(settingsBtn.frame.height >= DesignTokens.minPointerTarget)
+
+        // Focus persists across reloadContent when control identifier remains present
+        _ = window.makeFirstResponder(openStashBtn)
+        popoverVC.reloadContent(dropBanner: banner)
+        let restoredResponder = window.firstResponder as? NSView
+        #expect(restoredResponder?.identifier == NSUserInterfaceItemIdentifier("menubar.stash.open"))
+
+        // Focus falls back to the next valid control when the focused control disappears (e.g. Undo clicked)
+        let currentUndo = try #require(
+            GotooKeyViewLoop.focusableViews(in: popoverVC.view)
+                .first { $0.identifier == NSUserInterfaceItemIdentifier("menubar.drop.undo") }
+        )
+        _ = window.makeFirstResponder(currentUndo)
+        popoverVC.reloadContent(dropBanner: nil)
+        let fallbackResponder = window.firstResponder as? NSView
+        #expect(fallbackResponder?.identifier == NSUserInterfaceItemIdentifier("menubar.stash.open"))
+    }
+
+    @MainActor
+    @Test("MenuBarPopoverViewController conforms to TextScaleResponsive, scales at 200%, and clamps to screen width")
+    func popoverTextScaleResponsiveAndClamping() throws {
+        _ = NSApplication.shared
+        let prevScale = DesignTokens.activeTextScale
+        defer { DesignTokens.configureTextScale(prevScale) }
+
+        let dir = try makeTempDir("gotoo-menubar-a11y-scale")
+        defer { cleanup(dir) }
+
+        let downloadURL = dir.appendingPathComponent("archive.zip")
+        try writeFile(downloadURL, contents: "zip", modifiedAt: Date())
+        let pinnedDir = dir.appendingPathComponent("Work", isDirectory: true)
+        try FileManager.default.createDirectory(at: pinnedDir, withIntermediateDirectories: true)
+
+        var settings = UserSettings()
+        settings.addMenuBarQuickAccessFolders([pinnedDir.path])
+        let state = AppState(settingsURL: dir.appendingPathComponent("settings.json"), initialSettings: settings)
+        let entry = FileService.makeEntry(for: downloadURL)
+        state.addToStash([entry], origin: .manual, silent: true)
+
+        let downloadItem = MenuBarDownloadItem(url: downloadURL, date: Date())
+        let popoverVC = MenuBarPopoverViewController(appState: state)
+        popoverVC.downloadsProvider = { [downloadItem] }
+        popoverVC.availableScreenWidthProvider = { 1440 }
+        let conformsToResponsive = (popoverVC as Any) is any TextScaleResponsive
+        #expect(conformsToResponsive)
+
+        DesignTokens.configureTextScale(1.0)
+        _ = popoverVC.view
+        popoverVC.reloadContent(dropBanner: nil)
+        let size100 = popoverVC.preferredContentSize
+        #expect(size100.width == 324)
+
+        DesignTokens.configureTextScale(2.0)
+        popoverVC.applyTextScale()
+        let size200 = popoverVC.preferredContentSize
+        #expect(size200.width == 648)
+        #expect(size200.height > size100.height)
+
+        let focusables200 = GotooKeyViewLoop.focusableViews(in: popoverVC.view)
+        let downloadRow = try #require(
+            focusables200.first { $0.identifier == NSUserInterfaceItemIdentifier("menubar.download.\(downloadItem.id)") }
+        )
+        let pinnedRow = try #require(
+            focusables200.first { $0.identifier == NSUserInterfaceItemIdentifier("menubar.pinned.\(pinnedDir.standardizedFileURL.path)") }
+        )
+        #expect(downloadRow.frame.height == DesignTokens.scaledRowHeight(30, for: 2.0))
+        #expect(pinnedRow.frame.height == DesignTokens.scaledRowHeight(28, for: 2.0))
+
+        // Narrow screen clamps popover width to visibleFrame.width - 32
+        popoverVC.availableScreenWidthProvider = { 500 }
+        popoverVC.applyTextScale()
+        #expect(popoverVC.preferredContentSize.width == 468)
+    }
+
+    @MainActor
+    @Test("MenuBarStatusController posts medium-priority .stash accessibility announcements on drop and undo")
+    func dropAndUndoStashAnnouncements() throws {
+        _ = NSApplication.shared
+        let dir = try makeTempDir("gotoo-menubar-a11y-announce")
+        defer { cleanup(dir) }
+
+        let fileURL = dir.appendingPathComponent("slide-deck.key")
+        try writeFile(fileURL, contents: "key", modifiedAt: Date())
+
+        let state = AppState(settingsURL: dir.appendingPathComponent("settings.json"), initialSettings: UserSettings())
+        let poster = MockAnnouncementPoster()
+        let scheduler = ManualAnnouncementScheduler()
+        let service = AccessibilityAnnouncementService(
+            poster: poster,
+            scheduler: scheduler,
+            deduplicationWindow: 0,
+            isLowPriorityEnabled: { true }
+        )
+
+        let controller = MenuBarStatusController(appState: state, announcementService: service)
+        defer { controller.teardown() }
+        controller.setEnabled(true)
+
+        let banner = try #require(controller.handleDroppedFileURLs([fileURL], openPopoverOnResult: true))
+        scheduler.flushAll()
+        #expect(poster.posted.count == 1)
+        #expect(poster.posted.first?.priority == .medium)
+        #expect(poster.posted.first?.message == MenuBarStatusController.dropBannerMessage(for: banner))
+
+        let popoverView = try #require(controller.popoverContentControllerForTesting?.view)
+        let undoBtn = try #require(
+            GotooKeyViewLoop.focusableViews(in: popoverView)
+                .first { $0.identifier == NSUserInterfaceItemIdentifier("menubar.drop.undo") } as? NSButton
+        )
+        undoBtn.performClick(nil)
+        scheduler.flushAll()
+
+        #expect(poster.posted.count == 2)
+        #expect(poster.posted.last?.priority == .medium)
+        let expectedUndoMessage = String(
+            format: GotooL10n.text("menubar.drop.undoAnnouncement", defaultValue: "Removed %lld item(s) from Stash"),
+            Int64(banner.addedEntryIDs.count)
+        )
+        #expect(poster.posted.last?.message == expectedUndoMessage)
+    }
 }

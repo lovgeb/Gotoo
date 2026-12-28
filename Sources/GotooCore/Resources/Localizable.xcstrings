@@ -34065,6 +34065,22 @@
         }
       }
     },
+    "menubar.downloads.rowA11yHelp": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Open file or drag to another app"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "打开文件或拖拽到其他应用"
+          }
+        }
+      }
+    },
     "menubar.drop.addedAndSkipped": {
       "localizations": {
         "en": {
@@ -34125,6 +34141,22 @@
           "stringUnit": {
             "state": "translated",
             "value": "撤销"
+          }
+        }
+      }
+    },
+    "menubar.drop.undoAnnouncement": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Removed %lld item(s) from Stash"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "已从暂存架移出 %lld 项"
           }
         }
       }
@@ -34241,6 +34273,22 @@
         }
       }
     },
+    "menubar.quickAccess.folderA11yHelp": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Open folder in Gotoo"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "在 Gotoo 中打开文件夹"
+          }
+        }
+      }
+    },
     "menubar.quickAccess.recentBadge": {
       "localizations": {
         "en": {
@@ -34253,6 +34301,22 @@
           "stringUnit": {
             "state": "translated",
             "value": "最近"
+          }
+        }
+      }
+    },
+    "menubar.quickAccess.workspaceA11yHelp": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Switch to workspace in Gotoo"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "在 Gotoo 中切换到此工作区"
           }
         }
       }
