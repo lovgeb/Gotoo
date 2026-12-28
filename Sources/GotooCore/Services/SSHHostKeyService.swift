@@ -35,6 +35,15 @@ public struct SSHHostKeyMismatchInfo: Equatable, Hashable, Sendable {
         }
         return path
     }
+
+    public var targetKnownHostsPath: String? {
+        guard let trimmed = offendingKnownHostsPath?.trimmingCharacters(in: .whitespacesAndNewlines),
+            !trimmed.isEmpty
+        else {
+            return nil
+        }
+        return (trimmed as NSString).expandingTildeInPath
+    }
 }
 
 public struct SSHHostKeyFingerprint: Equatable, Hashable, Sendable {
@@ -430,6 +439,243 @@ public enum SSHHostKeyService {
         knownHostsPath: String? = nil,
         controlMasterPool: SSHControlMasterPool = .shared
     ) async -> Result<Void, FileOpError> {
+        let removeResult = await runRemoveKnownHostKeyCommand(
+            host: host,
+            port: port,
+            knownHostsPath: knownHostsPath
+        )
+        if case .failure(let err) = removeResult {
+            return .failure(err)
+        }
+
+        let evicted = controlMasterPool.evictSockets(forHost: host, port: port)
+        ProtocolTranscriptStore.shared.record(
+            protocolKind: .ssh,
+            direction: .status,
+            host: port == 22 ? host : "\(host):\(port)",
+            message: "Removed stale known_hosts key and evicted \(evicted) pooled control socket(s)."
+        )
+        return .success(())
+    }
+
+    /// Atomically replaces a stale host key entry with user-verified fingerprints:
+    /// validates fingerprints, snapshots existing `known_hosts` content, runs `ssh-keygen -R`,
+    /// writes the verified key lines with `0o600` permissions, and evicts pooled sockets.
+    /// Restores the previous `known_hosts` content if writing fails after removal.
+    public static func replaceKnownHostKey(
+        host: String,
+        port: Int,
+        fingerprints: [SSHHostKeyFingerprint],
+        knownHostsPath: String? = nil,
+        controlMasterPool: SSHControlMasterPool = .shared
+    ) async -> Result<Void, FileOpError> {
+        await replaceKnownHostKey(
+            host: host,
+            port: port,
+            fingerprints: fingerprints,
+            knownHostsPath: knownHostsPath,
+            controlMasterPool: controlMasterPool,
+            writeVerifiedKeyLines: Self.writeVerifiedKeyLines(to:keyLines:)
+        )
+    }
+
+    internal static func replaceKnownHostKey(
+        host: String,
+        port: Int,
+        fingerprints: [SSHHostKeyFingerprint],
+        knownHostsPath: String? = nil,
+        controlMasterPool: SSHControlMasterPool = .shared,
+        writeVerifiedKeyLines: @Sendable (URL, [String]) throws -> Void
+    ) async -> Result<Void, FileOpError> {
+        let validHost: String
+        switch validateHost(host) {
+        case .success(let h): validHost = h
+        case .failure(let err): return .failure(err)
+        }
+        if case .failure(let err) = validatePort(port) {
+            return .failure(err)
+        }
+
+        let keyLines = validatedKeyLines(from: fingerprints)
+        guard !keyLines.isEmpty else {
+            return .failure(
+                FileOpError(
+                    message: GotooL10n.text(
+                        "sshHostKey.error.noKeyLinesToTrust",
+                        defaultValue: "No verified host key data is available to save."
+                    )
+                )
+            )
+        }
+
+        let targetPath = resolvedKnownHostsPath(knownHostsPath)
+        if case .failure(let err) = buildRemoveKeyArguments(
+            host: validHost,
+            port: port,
+            knownHostsPath: targetPath
+        ) {
+            return .failure(err)
+        }
+
+        let targetURL = URL(fileURLWithPath: targetPath)
+        let fileManager = FileManager.default
+        let hadExistingFile = fileManager.fileExists(atPath: targetPath)
+        var snapshotData: Data?
+        var snapshotPermissions = 0o600
+
+        if hadExistingFile {
+            do {
+                snapshotData = try Data(contentsOf: targetURL)
+                if let attrs = try? fileManager.attributesOfItem(atPath: targetPath),
+                    let perms = attrs[.posixPermissions] as? Int
+                {
+                    snapshotPermissions = perms
+                }
+            } catch {
+                return .failure(FileOpError.from(error, action: "known_hosts"))
+            }
+
+            let removeResult = await runRemoveKnownHostKeyCommand(
+                host: validHost,
+                port: port,
+                knownHostsPath: targetPath
+            )
+            if case .failure(let err) = removeResult {
+                if let snapshotData {
+                    restoreKnownHostsSnapshot(
+                        snapshotData,
+                        permissions: snapshotPermissions,
+                        to: targetURL
+                    )
+                }
+                return .failure(err)
+            }
+        }
+
+        do {
+            try writeVerifiedKeyLines(targetURL, keyLines)
+        } catch {
+            if let snapshotData {
+                restoreKnownHostsSnapshot(
+                    snapshotData,
+                    permissions: snapshotPermissions,
+                    to: targetURL
+                )
+            } else if !hadExistingFile {
+                try? fileManager.removeItem(at: targetURL)
+            }
+            if let fileOpError = error as? FileOpError {
+                return .failure(fileOpError)
+            }
+            return .failure(FileOpError.from(error, action: "known_hosts"))
+        }
+
+        let evicted = controlMasterPool.evictSockets(forHost: validHost, port: port)
+        ProtocolTranscriptStore.shared.record(
+            protocolKind: .ssh,
+            direction: .status,
+            host: port == 22 ? validHost : "\(validHost):\(port)",
+            message: "Replaced known_hosts key with \(keyLines.count) user-verified host key(s) and evicted \(evicted) pooled control socket(s)."
+        )
+        return .success(())
+    }
+
+    /// Appends user-verified host key lines to `known_hosts` (used when prompting on unknown first-connect keys).
+    public static func trustUnknownHostKey(
+        host: String,
+        port: Int,
+        fingerprints: [SSHHostKeyFingerprint],
+        knownHostsPath: String? = nil,
+        controlMasterPool: SSHControlMasterPool = .shared
+    ) -> Result<Void, FileOpError> {
+        let validHost: String
+        switch validateHost(host) {
+        case .success(let h): validHost = h
+        case .failure(let err): return .failure(err)
+        }
+        if case .failure(let err) = validatePort(port) {
+            return .failure(err)
+        }
+
+        let keyLines = validatedKeyLines(from: fingerprints)
+        guard !keyLines.isEmpty else {
+            return .failure(
+                FileOpError(
+                    message: GotooL10n.text(
+                        "sshHostKey.error.noKeyLinesToTrust",
+                        defaultValue: "No verified host key data is available to save."
+                    )
+                )
+            )
+        }
+
+        let targetPath = resolvedKnownHostsPath(knownHostsPath)
+        let targetURL = URL(fileURLWithPath: targetPath)
+        do {
+            try writeVerifiedKeyLines(to: targetURL, keyLines: keyLines)
+            _ = controlMasterPool.evictSockets(forHost: validHost, port: port)
+            ProtocolTranscriptStore.shared.record(
+                protocolKind: .ssh,
+                direction: .status,
+                host: port == 22 ? validHost : "\(validHost):\(port)",
+                message: "Saved \(keyLines.count) user-verified host key(s) to known_hosts."
+            )
+            return .success(())
+        } catch {
+            return .failure(FileOpError.from(error, action: "known_hosts"))
+        }
+    }
+
+    // MARK: - Private known_hosts Helpers
+
+    private static func resolvedKnownHostsPath(_ knownHostsPath: String?) -> String {
+        if let trimmed = knownHostsPath?.trimmingCharacters(in: .whitespacesAndNewlines), !trimmed.isEmpty {
+            return (trimmed as NSString).expandingTildeInPath
+        }
+        return defaultKnownHostsPath
+    }
+
+    private static func validatedKeyLines(from fingerprints: [SSHHostKeyFingerprint]) -> [String] {
+        fingerprints
+            .map { $0.rawKeyLine.trimmingCharacters(in: .whitespacesAndNewlines) }
+            .filter { !$0.isEmpty && !$0.hasPrefix("#") }
+    }
+
+    private static func writeVerifiedKeyLines(to targetURL: URL, keyLines: [String]) throws {
+        let fileManager = FileManager.default
+        let dirURL = targetURL.deletingLastPathComponent()
+        try fileManager.createDirectory(
+            at: dirURL,
+            withIntermediateDirectories: true,
+            attributes: [.posixPermissions: 0o700]
+        )
+        var existing = (try? String(contentsOf: targetURL, encoding: .utf8)) ?? ""
+        if !existing.isEmpty && !existing.hasSuffix("\n") {
+            existing.append("\n")
+        }
+        existing.append(keyLines.joined(separator: "\n"))
+        existing.append("\n")
+        try existing.write(to: targetURL, atomically: true, encoding: .utf8)
+        try fileManager.setAttributes([.posixPermissions: 0o600], ofItemAtPath: targetURL.path)
+    }
+
+    private static func restoreKnownHostsSnapshot(
+        _ data: Data,
+        permissions: Int,
+        to targetURL: URL
+    ) {
+        try? data.write(to: targetURL, options: .atomic)
+        try? FileManager.default.setAttributes(
+            [.posixPermissions: permissions],
+            ofItemAtPath: targetURL.path
+        )
+    }
+
+    private static func runRemoveKnownHostKeyCommand(
+        host: String,
+        port: Int,
+        knownHostsPath: String?
+    ) async -> Result<Void, FileOpError> {
         let args: [String]
         switch buildRemoveKeyArguments(host: host, port: port, knownHostsPath: knownHostsPath) {
         case .success(let built): args = built
@@ -484,76 +730,7 @@ public enum SSHHostKeyService {
             )
         }
 
-        let evicted = controlMasterPool.evictSockets(forHost: host, port: port)
-        ProtocolTranscriptStore.shared.record(
-            protocolKind: .ssh,
-            direction: .status,
-            host: port == 22 ? host : "\(host):\(port)",
-            message: "Removed stale known_hosts key and evicted \(evicted) pooled control socket(s)."
-        )
         return .success(())
-    }
-
-    /// Appends user-verified host key lines to `known_hosts` (used when prompting on unknown first-connect keys).
-    public static func trustUnknownHostKey(
-        host: String,
-        port: Int,
-        fingerprints: [SSHHostKeyFingerprint],
-        knownHostsPath: String? = nil,
-        controlMasterPool: SSHControlMasterPool = .shared
-    ) -> Result<Void, FileOpError> {
-        let validHost: String
-        switch validateHost(host) {
-        case .success(let h): validHost = h
-        case .failure(let err): return .failure(err)
-        }
-        if case .failure(let err) = validatePort(port) {
-            return .failure(err)
-        }
-
-        let keyLines =
-            fingerprints
-            .map { $0.rawKeyLine.trimmingCharacters(in: .whitespacesAndNewlines) }
-            .filter { !$0.isEmpty && !$0.hasPrefix("#") }
-        guard !keyLines.isEmpty else {
-            return .failure(
-                FileOpError(
-                    message: GotooL10n.text(
-                        "sshHostKey.error.noKeyLinesToTrust",
-                        defaultValue: "No verified host key data is available to save."
-                    )
-                )
-            )
-        }
-
-        let targetPath = (knownHostsPath?.isEmpty == false) ? knownHostsPath! : defaultKnownHostsPath
-        let targetURL = URL(fileURLWithPath: targetPath)
-        let dirURL = targetURL.deletingLastPathComponent()
-        do {
-            try FileManager.default.createDirectory(
-                at: dirURL,
-                withIntermediateDirectories: true,
-                attributes: [.posixPermissions: 0o700]
-            )
-            var existing = (try? String(contentsOf: targetURL, encoding: .utf8)) ?? ""
-            if !existing.isEmpty && !existing.hasSuffix("\n") {
-                existing.append("\n")
-            }
-            existing.append(keyLines.joined(separator: "\n"))
-            existing.append("\n")
-            try existing.write(to: targetURL, atomically: true, encoding: .utf8)
-            try FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: targetURL.path)
-            _ = controlMasterPool.evictSockets(forHost: validHost, port: port)
-            ProtocolTranscriptStore.shared.record(
-                protocolKind: .ssh,
-                direction: .status,
-                host: port == 22 ? validHost : "\(validHost):\(port)",
-                message: "Saved \(keyLines.count) user-verified host key(s) to known_hosts."
-            )
-            return .success(())
-        } catch {
-            return .failure(FileOpError.from(error, action: "known_hosts"))
-        }
     }
 
     // MARK: - Private Parsing Helpers

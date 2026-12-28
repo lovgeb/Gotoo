@@ -1605,39 +1605,20 @@ public final class ConnectServerWindowController: GotooAccessibleWindowControlle
                 case .failure(let err):
                     self.showStatus("✗ \(err.message)", color: t.danger, isError: true)
                     if let mismatch = err.sshHostKeyMismatch {
-                        let decision = await SSHHostKeyRecoverySheetController.present(
+                        let outcome = await SSHHostKeyRecoveryCoordinator.run(
                             info: mismatch,
                             in: self.window,
                             onViewTranscript: { [weak self] in
                                 self?.viewTranscriptClicked()
                             }
                         )
-                        switch decision {
-                        case .cancel:
+                        switch outcome {
+                        case .cancelled:
                             break
-                        case .replaceKeyAndReconnect:
-                            let removed = await SSHHostKeyService.removeKnownHostKey(
-                                host: mismatch.host,
-                                port: mismatch.port
-                            )
-                            switch removed {
-                            case .success:
-                                self.testConnectionClicked()
-                            case .failure(let removeErr):
-                                self.showStatus("✗ \(removeErr.message)", color: AppState.shared.resolvedTheme.danger, isError: true)
-                            }
-                        case .trustUnknownKeyAndConnect(let fingerprints):
-                            let trusted = SSHHostKeyService.trustUnknownHostKey(
-                                host: mismatch.host,
-                                port: mismatch.port,
-                                fingerprints: fingerprints
-                            )
-                            switch trusted {
-                            case .success:
-                                self.testConnectionClicked()
-                            case .failure(let trustErr):
-                                self.showStatus("✗ \(trustErr.message)", color: AppState.shared.resolvedTheme.danger, isError: true)
-                            }
+                        case .succeeded:
+                            self.testConnectionClicked()
+                        case .failed(let recoveryErr):
+                            self.showStatus("✗ \(recoveryErr.message)", color: AppState.shared.resolvedTheme.danger, isError: true)
                         }
                     }
                 }
