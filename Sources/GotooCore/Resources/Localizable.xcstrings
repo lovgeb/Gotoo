@@ -68067,6 +68067,102 @@
         }
       }
     },
+    "welcome.a11y.fdaGranted": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Full Disk Access granted."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "已授予完全磁盘访问权限。"
+          }
+        }
+      }
+    },
+    "welcome.a11y.fdaNotGranted": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Full Disk Access not granted."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "尚未授予完全磁盘访问权限。"
+          }
+        }
+      }
+    },
+    "welcome.a11y.localAIRuntimesInstalled": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Local AI check complete: %lld installed."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "本地 AI 检测完成：%lld 个已安装。"
+          }
+        }
+      }
+    },
+    "welcome.a11y.localAIRuntimesNone": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Local AI check complete: no local runtimes detected."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "本地 AI 检测完成：未检测到本地运行时。"
+          }
+        }
+      }
+    },
+    "welcome.a11y.localAIRuntimesRunning": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Local AI check complete: %lld running."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "本地 AI 检测完成：%lld 个运行中。"
+          }
+        }
+      }
+    },
+    "welcome.a11y.localAIRuntimesRunningAndInstalled": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Local AI check complete: %lld running, %lld installed."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "本地 AI 检测完成：%lld 个运行中，%lld 个已安装。"
+          }
+        }
+      }
+    },
     "welcome.ai.description": {
       "localizations": {
         "en": {
