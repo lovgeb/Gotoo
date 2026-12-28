@@ -329,6 +329,189 @@ struct HomeStartViewTests {
     }
 
     @MainActor
+    private func waitUntil(
+        timeoutMilliseconds: Int = 500,
+        condition: () -> Bool
+    ) async -> Bool {
+        let maxAttempts = max(1, timeoutMilliseconds / 5)
+        for _ in 0..<maxAttempts {
+            if condition() {
+                return true
+            }
+            await Task.yield()
+            if condition() {
+                return true
+            }
+            try? await Task.sleep(for: .milliseconds(5))
+        }
+        return condition()
+    }
+
+    @MainActor
+    @Test("HomeCustomizePopoverController pins popover behavior during open panels and applies or cancels cleanly")
+    func homeCustomizePopoverModalPickerOpenAndCancelBehavior() async {
+        defer {
+            WindowSheetCoordinator.openPanelHandlerForTesting = nil
+        }
+
+        let view = HomeStartView(frame: NSRect(x: 0, y: 0, width: 980, height: 700))
+        var persistedChanges: [HomeCustomizationSettings] = []
+        view.onCustomizationChanged = { persistedChanges.append($0) }
+
+        view.customizeButtonForTesting.performClick(nil)
+        let presenter = view.customizePopoverPresenterForTesting
+        guard let controller = presenter.activeController, let popover = presenter.activePopover else {
+            Issue.record("Expected HomeCustomizePopoverController and NSPopover to be created")
+            return
+        }
+        #expect(popover.behavior == .transient)
+
+        let pinnedURL = URL(fileURLWithPath: "/tmp/gotoo-pinned-open-popover", isDirectory: true)
+        var observedBehaviorDuringPanel: NSPopover.Behavior?
+        WindowSheetCoordinator.openPanelHandlerForTesting = { panel, _ in
+            #expect(panel.canChooseDirectories == true)
+            #expect(panel.canChooseFiles == false)
+            observedBehaviorDuringPanel = presenter.activePopover?.behavior
+            return [pinnedURL]
+        }
+
+        controller.choosePinnedFolderButtonForTesting.performClick(nil)
+        #expect(presenter.activePopover?.behavior == .applicationDefined)
+        let pinnedApplied = await waitUntil {
+            persistedChanges.count == 1 && presenter.activePopover?.behavior == .transient
+        }
+        #expect(pinnedApplied == true)
+        #expect(observedBehaviorDuringPanel == .applicationDefined)
+        #expect(presenter.activePopover?.behavior == .transient)
+        #expect(view.customization.pinnedFolderPath == pinnedURL.standardizedFileURL.path)
+        #expect(view.customization.showPinnedFolder == true)
+        #expect(controller.customization.pinnedFolderPath == pinnedURL.standardizedFileURL.path)
+
+        let imageURL = URL(fileURLWithPath: "/tmp/gotoo-custom-bg-open-popover.png")
+        observedBehaviorDuringPanel = nil
+        WindowSheetCoordinator.openPanelHandlerForTesting = { panel, _ in
+            #expect(panel.canChooseDirectories == false)
+            #expect(panel.canChooseFiles == true)
+            observedBehaviorDuringPanel = presenter.activePopover?.behavior
+            return [imageURL]
+        }
+
+        controller.customImageButtonForTesting.performClick(nil)
+        #expect(presenter.activePopover?.behavior == .applicationDefined)
+        let imageApplied = await waitUntil {
+            persistedChanges.count == 2 && presenter.activePopover?.behavior == .transient
+        }
+        #expect(imageApplied == true)
+        #expect(observedBehaviorDuringPanel == .applicationDefined)
+        #expect(presenter.activePopover?.behavior == .transient)
+        #expect(view.customization.background.mode == .customImage)
+        #expect(view.customization.background.customImagePath == imageURL.standardizedFileURL.path)
+        #expect(controller.customization.background.customImagePath == imageURL.standardizedFileURL.path)
+
+        let customizationBeforeCancel = view.customization
+        observedBehaviorDuringPanel = nil
+        var cancelPanelCalls = 0
+        WindowSheetCoordinator.openPanelHandlerForTesting = { _, _ in
+            cancelPanelCalls += 1
+            observedBehaviorDuringPanel = presenter.activePopover?.behavior
+            return nil
+        }
+
+        controller.choosePinnedFolderButtonForTesting.performClick(nil)
+        #expect(presenter.activePopover?.behavior == .applicationDefined)
+        let cancelFinished = await waitUntil {
+            cancelPanelCalls == 1 && presenter.activePopover?.behavior == .transient
+        }
+        #expect(cancelFinished == true)
+        #expect(observedBehaviorDuringPanel == .applicationDefined)
+        #expect(presenter.activePopover?.behavior == .transient)
+        #expect(view.customization == customizationBeforeCancel)
+        #expect(persistedChanges.count == 2)
+
+        controller.customImageButtonForTesting.performClick(nil)
+        let secondCancelFinished = await waitUntil {
+            cancelPanelCalls == 2 && presenter.activePopover?.behavior == .transient
+        }
+        #expect(secondCancelFinished == true)
+        #expect(presenter.activePopover?.behavior == .transient)
+        #expect(view.customization == customizationBeforeCancel)
+    }
+
+    @MainActor
+    @Test("HomeCustomizePopoverController delivers Pinned Folder and Custom Image selections when popoverDidClose fires before picker returns")
+    func homeCustomizePopoverDeliversPickerSelectionsAfterPopoverDidClose() async {
+        defer {
+            WindowSheetCoordinator.openPanelHandlerForTesting = nil
+        }
+
+        let view = HomeStartView(frame: NSRect(x: 0, y: 0, width: 980, height: 700))
+        var persistedChanges: [HomeCustomizationSettings] = []
+        view.onCustomizationChanged = { persistedChanges.append($0) }
+        let presenter = view.customizePopoverPresenterForTesting
+
+        let pinnedURL = URL(fileURLWithPath: "/tmp/gotoo-pinned-after-close", isDirectory: true)
+        var observedBehaviorBeforeClose: NSPopover.Behavior?
+        weak var weakPinnedController: HomeCustomizePopoverController?
+        WindowSheetCoordinator.openPanelHandlerForTesting = { _, _ in
+            observedBehaviorBeforeClose = presenter.activePopover?.behavior
+            autoreleasepool {
+                presenter.popoverDidClose(Notification(name: NSPopover.didCloseNotification, object: nil))
+            }
+            return [pinnedURL]
+        }
+
+        autoreleasepool {
+            view.customizeButtonForTesting.performClick(nil)
+            guard let controller = presenter.activeController else {
+                Issue.record("Expected HomeCustomizePopoverController to be created")
+                return
+            }
+            weakPinnedController = controller
+            controller.choosePinnedFolderButtonForTesting.performClick(nil)
+        }
+
+        let pinnedDelivered = await waitUntil { persistedChanges.count == 1 }
+        #expect(pinnedDelivered == true)
+        #expect(observedBehaviorBeforeClose == .applicationDefined)
+        #expect(presenter.activePopover == nil)
+        #expect(presenter.activeController == nil)
+        #expect(weakPinnedController == nil)
+        #expect(view.customization.pinnedFolderPath == pinnedURL.standardizedFileURL.path)
+        #expect(view.customization.showPinnedFolder == true)
+
+        let imageURL = URL(fileURLWithPath: "/tmp/gotoo-custom-bg-after-close.png")
+        var observedImageBehaviorBeforeClose: NSPopover.Behavior?
+        weak var weakImageController: HomeCustomizePopoverController?
+        WindowSheetCoordinator.openPanelHandlerForTesting = { _, _ in
+            observedImageBehaviorBeforeClose = presenter.activePopover?.behavior
+            autoreleasepool {
+                presenter.popoverDidClose(Notification(name: NSPopover.didCloseNotification, object: nil))
+            }
+            return [imageURL]
+        }
+
+        autoreleasepool {
+            view.customizeButtonForTesting.performClick(nil)
+            guard let controller = presenter.activeController else {
+                Issue.record("Expected HomeCustomizePopoverController to be created")
+                return
+            }
+            weakImageController = controller
+            controller.customImageButtonForTesting.performClick(nil)
+        }
+
+        let imageDelivered = await waitUntil { persistedChanges.count == 2 }
+        #expect(imageDelivered == true)
+        #expect(observedImageBehaviorBeforeClose == .applicationDefined)
+        #expect(presenter.activePopover == nil)
+        #expect(presenter.activeController == nil)
+        #expect(weakImageController == nil)
+        #expect(view.customization.background.mode == .customImage)
+        #expect(view.customization.background.customImagePath == imageURL.standardizedFileURL.path)
+        #expect(view.customization.pinnedFolderPath == pinnedURL.standardizedFileURL.path)
+    }
+
+    @MainActor
     @Test("HomeStartDataService loads Pinned Folder off main thread and handles missing folders cleanly")
     func homeStartDataServicePinnedFolderLoadingAndFallback() async throws {
         let tempDir = FileManager.default.temporaryDirectory
