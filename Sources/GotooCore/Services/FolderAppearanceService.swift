@@ -201,6 +201,96 @@ public struct FolderSymbolOption: Hashable, Sendable {
         self.category = category
         self.keywords = keywords
     }
+
+    /// Human-readable localized name exposed to VoiceOver, tooltips, and search.
+    public var localizedDisplayName: String {
+        switch symbolName {
+        case "briefcase.fill":
+            return GotooL10n.text("folderPicker.symbol.briefcase", defaultValue: "Briefcase")
+        case "person.2.fill":
+            return GotooL10n.text("folderPicker.symbol.people", defaultValue: "People")
+        case "doc.text.fill":
+            return GotooL10n.text("folderPicker.symbol.document", defaultValue: "Document")
+        case "banknote.fill":
+            return GotooL10n.text("folderPicker.symbol.finance", defaultValue: "Finance")
+        case "building.2.fill":
+            return GotooL10n.text("folderPicker.symbol.building", defaultValue: "Building")
+        case "calendar":
+            return GotooL10n.text("folderPicker.symbol.calendar", defaultValue: "Calendar")
+        case "chart.bar.fill":
+            return GotooL10n.text("folderPicker.symbol.chart", defaultValue: "Analytics")
+        case "checklist":
+            return GotooL10n.text("folderPicker.symbol.checklist", defaultValue: "Checklist")
+        case "chevron.left.forwardslash.chevron.right":
+            return GotooL10n.text("folderPicker.symbol.code", defaultValue: "Code")
+        case "swift":
+            return GotooL10n.text("folderPicker.symbol.swift", defaultValue: "Swift")
+        case "terminal.fill":
+            return GotooL10n.text("folderPicker.symbol.terminal", defaultValue: "Terminal")
+        case "shippingbox.fill":
+            return GotooL10n.text("folderPicker.symbol.package", defaultValue: "Package")
+        case "hammer.fill":
+            return GotooL10n.text("folderPicker.symbol.tools", defaultValue: "Tools")
+        case "gearshape.fill":
+            return GotooL10n.text("folderPicker.symbol.settings", defaultValue: "Settings")
+        case "server.rack":
+            return GotooL10n.text("folderPicker.symbol.server", defaultValue: "Server")
+        case "cpu.fill":
+            return GotooL10n.text("folderPicker.symbol.cpu", defaultValue: "Processor")
+        case "photo.fill":
+            return GotooL10n.text("folderPicker.symbol.photos", defaultValue: "Photos")
+        case "camera.fill":
+            return GotooL10n.text("folderPicker.symbol.camera", defaultValue: "Camera")
+        case "film.fill":
+            return GotooL10n.text("folderPicker.symbol.film", defaultValue: "Film")
+        case "music.note":
+            return GotooL10n.text("folderPicker.symbol.music", defaultValue: "Music")
+        case "mic.fill":
+            return GotooL10n.text("folderPicker.symbol.microphone", defaultValue: "Microphone")
+        case "paintbrush.fill":
+            return GotooL10n.text("folderPicker.symbol.paintbrush", defaultValue: "Design")
+        case "viewfinder":
+            return GotooL10n.text("folderPicker.symbol.viewfinder", defaultValue: "Screenshots")
+        case "textformat":
+            return GotooL10n.text("folderPicker.symbol.fonts", defaultValue: "Typography")
+        case "doc.richtext.fill":
+            return GotooL10n.text("folderPicker.symbol.richDocument", defaultValue: "PDF & Documents")
+        case "book.fill":
+            return GotooL10n.text("folderPicker.symbol.book", defaultValue: "Books")
+        case "note.text":
+            return GotooL10n.text("folderPicker.symbol.notes", defaultValue: "Notes")
+        case "archivebox.fill":
+            return GotooL10n.text("folderPicker.symbol.archive", defaultValue: "Archive")
+        case "doc.on.doc.fill":
+            return GotooL10n.text("folderPicker.symbol.templates", defaultValue: "Templates")
+        case "tablecells.fill":
+            return GotooL10n.text("folderPicker.symbol.spreadsheets", defaultValue: "Spreadsheets")
+        case "play.rectangle.fill":
+            return GotooL10n.text("folderPicker.symbol.presentations", defaultValue: "Presentations")
+        case "opticaldiscdrive.fill":
+            return GotooL10n.text("folderPicker.symbol.disk", defaultValue: "Disk Images")
+        case "star.fill":
+            return GotooL10n.text("folderPicker.symbol.star", defaultValue: "Favorites")
+        case "heart.fill":
+            return GotooL10n.text("folderPicker.symbol.heart", defaultValue: "Personal")
+        case "bookmark.fill":
+            return GotooL10n.text("folderPicker.symbol.bookmark", defaultValue: "Bookmarks")
+        case "airplane":
+            return GotooL10n.text("folderPicker.symbol.travel", defaultValue: "Travel")
+        case "graduationcap.fill":
+            return GotooL10n.text("folderPicker.symbol.education", defaultValue: "Education")
+        case "gamecontroller.fill":
+            return GotooL10n.text("folderPicker.symbol.games", defaultValue: "Games")
+        case "lock.fill":
+            return GotooL10n.text("folderPicker.symbol.lock", defaultValue: "Private")
+        case "tray.fill":
+            return GotooL10n.text("folderPicker.symbol.inbox", defaultValue: "Inbox")
+        default:
+            let stripped = symbolName.hasSuffix(".fill") ? String(symbolName.dropLast(5)) : symbolName
+            let words = stripped.split(separator: ".").map { $0.capitalized }
+            return words.isEmpty ? symbolName : words.joined(separator: " ")
+        }
+    }
 }
 
 /// Curated catalog of SF Symbols available in `FolderSymbolPickerSheetController`.
@@ -261,6 +351,9 @@ public enum FolderSymbolCatalog {
             }
             guard !trimmed.isEmpty else { return true }
             if item.symbolName.lowercased().contains(trimmed) {
+                return true
+            }
+            if item.localizedDisplayName.lowercased().contains(trimmed) {
                 return true
             }
             return item.keywords.contains { $0.lowercased().contains(trimmed) }

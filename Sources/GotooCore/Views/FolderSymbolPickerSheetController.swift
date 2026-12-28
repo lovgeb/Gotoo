@@ -11,7 +11,7 @@ public enum FolderSymbolPickerDecision: Equatable, Sendable {
 /// Features a live hover preview on a folder tile, automatic classification reason subtitle,
 /// inline color dot selector, search, category filters, and an `Automatic` reset action.
 @MainActor
-public final class FolderSymbolPickerSheetController: GotooAccessibleWindowController, GotooThemeable {
+public final class FolderSymbolPickerSheetController: GotooAccessibleWindowController, GotooThemeable, TextScaleResponsive {
 
     /// Testing hook bypassing real window presentation when non-nil.
     public static var presentationHandlerForTesting: ((_ entries: [FileEntry], _ primaryAppearance: FolderResolvedAppearance) -> FolderSymbolPickerDecision)?
@@ -46,8 +46,12 @@ public final class FolderSymbolPickerSheetController: GotooAccessibleWindowContr
     public private(set) var activeCategory: FolderSymbolCategory = .all
     public private(set) var searchQuery: String = ""
 
+    /// Injectable accessibility announcement service for debounced filter status updates.
+    public var announcementService: AccessibilityAnnouncementService = .shared
+
     private var didFinish = false
     private var filteredOptions: [FolderSymbolOption] = FolderSymbolCatalog.options
+    private var gridColumnCount: Int = 8
 
     private let previewCard = BackgroundView(frame: .zero)
     private let previewTileImageView = NSImageView(frame: .zero)
@@ -74,6 +78,32 @@ public final class FolderSymbolPickerSheetController: GotooAccessibleWindowContr
     internal var previewImageForTesting: NSImage? { previewTileImageView.image }
     internal var reasonTextForTesting: String { reasonLabel.stringValue }
     internal var searchFieldForTesting: GotooCapsuleSearchField { searchField }
+    internal var colorRowLabelForTesting: NSTextField { colorRowLabel }
+    internal var colorRowViewForTesting: FolderColorDotStripView { colorRowView }
+    internal var categoryPillForTesting: GotooSegmentedPill { categoryPill }
+    internal var gridContainerForTesting: BackgroundView { gridContainer }
+    internal var tileViewsForTesting: [FolderSymbolTileView] { tileViews }
+    internal var emptyLabelForTesting: NSTextField { emptyLabel }
+    internal var automaticButtonForTesting: GotooPillButton { automaticButton }
+    internal var cancelButtonForTesting: GotooPillButton { cancelButton }
+    internal var applyButtonForTesting: GotooPillButton { applyButton }
+    internal var titleLabelForTesting: NSTextField { titleLabel }
+    internal var reasonLabelForTesting: NSTextField { reasonLabel }
+    internal var previewCardForTesting: BackgroundView { previewCard }
+
+    internal func setSearchQueryForTesting(_ query: String) {
+        searchField.stringValue = query
+        searchQuery = query
+        refreshFilteredGrid(announce: true)
+    }
+
+    internal func setCategoryForTesting(_ category: FolderSymbolCategory) {
+        activeCategory = category
+        if let idx = FolderSymbolCategory.allCases.firstIndex(of: category) {
+            categoryPill.selectedIndex = idx
+        }
+        refreshFilteredGrid(announce: true)
+    }
 
     public init(
         entries: [FileEntry],
@@ -117,12 +147,36 @@ public final class FolderSymbolPickerSheetController: GotooAccessibleWindowContr
         super.init(window: win)
 
         buildUI()
+        registerForThemeUpdates()
         applyTheme()
-        refreshFilteredGrid()
+        refreshFilteredGrid(announce: false)
         updatePreviewTile()
     }
 
     required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
+
+    // MARK: - Accessibility Focus Order
+
+    public override func keyViewLoopRoots() -> [NSView] {
+        var roots: [NSView] = [
+            colorRowView,
+            searchField,
+            categoryPill,
+        ]
+        if !tileViews.isEmpty {
+            roots.append(gridContainer)
+        }
+        roots.append(contentsOf: [
+            automaticButton,
+            cancelButton,
+            applyButton,
+        ])
+        return roots
+    }
+
+    public override func preferredInitialFirstResponder() -> NSView? {
+        searchField.textField
+    }
 
     // MARK: - Live Preview & Selection State
 
@@ -203,29 +257,19 @@ public final class FolderSymbolPickerSheetController: GotooAccessibleWindowContr
         cancelAction()
     }
 
-    // MARK: - UI Construction
+    // MARK: - UI Construction & Responsive Layout
 
     private func buildUI() {
         guard let contentView = window?.contentView else { return }
-        let pad: CGFloat = 16
-        let contentW = contentView.bounds.width - pad * 2
-        var topY = contentView.bounds.height - pad
 
         // 1. Live preview header card
-        let previewH: CGFloat = 84
-        topY -= previewH
-        previewCard.frame = NSRect(x: pad, y: topY, width: contentW, height: previewH)
         previewCard.cornerRadius = DesignTokens.radiusPanel
         previewCard.borderWidth = DesignTokens.strokeHairline
         contentView.addSubview(previewCard)
 
         previewTileImageView.imageScaling = .scaleProportionallyUpOrDown
-        previewTileImageView.frame = NSRect(x: 14, y: 10, width: 64, height: 64)
         previewCard.addSubview(previewTileImageView)
 
-        let textX: CGFloat = 90
-        let textW = max(120, contentW - textX - 14)
-        titleLabel.frame = NSRect(x: textX, y: 44, width: textW, height: 22)
         titleLabel.font = DesignTokens.fontTitle(14)
         if entries.count > 1 {
             titleLabel.stringValue = String(
@@ -237,38 +281,31 @@ public final class FolderSymbolPickerSheetController: GotooAccessibleWindowContr
         }
         previewCard.addSubview(titleLabel)
 
-        reasonLabel.frame = NSRect(x: textX, y: 20, width: textW, height: 18)
         reasonLabel.font = DesignTokens.fontSmall(11.5)
         reasonLabel.stringValue = primaryAppearance.automaticReasonDescription
         previewCard.addSubview(reasonLabel)
 
         // 2. Inline Folder Color selector row
-        topY -= 38
-        colorRowLabel.frame = NSRect(x: pad, y: topY + 2, width: 92, height: 24)
         colorRowLabel.font = DesignTokens.fontSmall(12)
         colorRowLabel.stringValue = GotooL10n.text("folderPicker.folderColor", defaultValue: "Folder Color")
         contentView.addSubview(colorRowLabel)
 
-        colorRowView.frame = NSRect(x: pad + 96, y: topY, width: contentW - 96, height: 28)
         colorRowView.selectedHex = selectedColorHex
         colorRowView.onSelectHex = { [weak self] hex in
             self?.selectColorHex(hex)
         }
+        GotooAccessibilityHelpers.associateLabel(colorRowLabel, with: colorRowView)
         contentView.addSubview(colorRowView)
 
         // 3. Search field
-        topY -= 38
-        searchField.frame = NSRect(x: pad, y: topY, width: contentW, height: 28)
         searchField.placeholderString = GotooL10n.text("folderPicker.searchPlaceholder", defaultValue: "Search symbols…")
         searchField.onTextChanged = { [weak self] text in
             self?.searchQuery = text
-            self?.refreshFilteredGrid()
+            self?.refreshFilteredGrid(announce: true)
         }
         contentView.addSubview(searchField)
 
         // 4. Category filter segmented pill
-        topY -= 34
-        categoryPill.frame = NSRect(x: pad, y: topY, width: contentW, height: 26)
         categoryPill.configure(
             items: FolderSymbolCategory.allCases.map { category in
                 GotooSegmentedPill.Item(title: category.localizedTitle, tooltip: category.localizedTitle)
@@ -278,41 +315,28 @@ public final class FolderSymbolPickerSheetController: GotooAccessibleWindowContr
         categoryPill.onSelect = { [weak self] index in
             guard let self, index >= 0, index < FolderSymbolCategory.allCases.count else { return }
             self.activeCategory = FolderSymbolCategory.allCases[index]
-            self.refreshFilteredGrid()
+            self.refreshFilteredGrid(announce: true)
         }
         contentView.addSubview(categoryPill)
 
         // 5. Footer buttons
-        let footerH: CGFloat = 30
-        let footerY: CGFloat = pad
         automaticButton.target = self
         automaticButton.action = #selector(automaticAction)
-        let autoW = max(96, ceil(automaticButton.intrinsicContentSize.width))
-        automaticButton.frame = NSRect(x: pad, y: footerY, width: autoW, height: footerH)
         contentView.addSubview(automaticButton)
 
         applyButton.target = self
         applyButton.action = #selector(applyAction)
-        let applyW = max(78, ceil(applyButton.intrinsicContentSize.width))
-        applyButton.frame = NSRect(x: pad + contentW - applyW, y: footerY, width: applyW, height: footerH)
         contentView.addSubview(applyButton)
 
         cancelButton.target = self
         cancelButton.action = #selector(cancelAction)
-        let cancelW = max(74, ceil(cancelButton.intrinsicContentSize.width))
-        cancelButton.frame = NSRect(x: applyButton.frame.minX - 8 - cancelW, y: footerY, width: cancelW, height: footerH)
         contentView.addSubview(cancelButton)
 
         // 6. Scrollable symbol grid
-        let gridBottom = footerY + footerH + 12
-        let gridTop = topY - 10
-        let gridH = max(120, gridTop - gridBottom)
-        gridContainer.frame = NSRect(x: pad, y: gridBottom, width: contentW, height: gridH)
         gridContainer.cornerRadius = DesignTokens.radiusPanel
         gridContainer.borderWidth = DesignTokens.strokeHairline
         contentView.addSubview(gridContainer)
 
-        scrollView.frame = gridContainer.bounds.insetBy(dx: 1, dy: 1)
         scrollView.drawsBackground = false
         scrollView.hasVerticalScroller = true
         scrollView.autohidesScrollers = true
@@ -320,14 +344,173 @@ public final class FolderSymbolPickerSheetController: GotooAccessibleWindowContr
         scrollView.documentView = gridDocumentView
         gridContainer.addSubview(scrollView)
 
-        emptyLabel.frame = NSRect(x: 16, y: (gridH - 24) / 2, width: contentW - 32, height: 24)
         emptyLabel.font = DesignTokens.fontSmall(12)
         emptyLabel.stringValue = GotooL10n.text("folderPicker.noMatchingSymbols", defaultValue: "No matching symbols")
         emptyLabel.isHidden = true
         gridContainer.addSubview(emptyLabel)
+
+        relayout()
     }
 
-    private func refreshFilteredGrid() {
+    private func fontLineHeight(_ font: NSFont?) -> CGFloat {
+        let resolved = font ?? DesignTokens.fontSmall(12)
+        return ceil(resolved.ascender - resolved.descender + resolved.leading)
+    }
+
+    public func applyTextScale() {
+        titleLabel.font = DesignTokens.fontTitle(14)
+        reasonLabel.font = DesignTokens.fontSmall(11.5)
+        colorRowLabel.font = DesignTokens.fontSmall(12)
+        emptyLabel.font = DesignTokens.fontSmall(12)
+        automaticButton.font = DesignTokens.fontBody(12)
+        cancelButton.font = DesignTokens.fontBody(12)
+        applyButton.font = DesignTokens.fontBody(12)
+        searchField.applyTextScale()
+        categoryPill.applyTextScale()
+
+        relayout()
+        layoutTileGrid()
+    }
+
+    private func relayout() {
+        guard let win = window, let contentView = win.contentView else { return }
+        let scale = DesignTokens.activeTextScale
+        let pad: CGFloat = 16
+        let sectionGap: CGFloat = scale <= 1.0 ? 10 : DesignTokens.scaledDimension(10)
+        let compactGap: CGFloat = scale <= 1.0 ? 8 : DesignTokens.scaledDimension(8)
+
+        let titleH = scale <= 1.0 ? CGFloat(22) : max(DesignTokens.scaledDimension(22), fontLineHeight(titleLabel.font) + 4)
+        let reasonH = scale <= 1.0 ? CGFloat(18) : max(DesignTokens.scaledDimension(18), fontLineHeight(reasonLabel.font) + 4)
+        let previewH = scale <= 1.0 ? CGFloat(84) : max(DesignTokens.scaledDimension(84), titleH + reasonH + 28)
+
+        let colorLabelH = scale <= 1.0 ? CGFloat(24) : max(DesignTokens.minPointerTarget, fontLineHeight(colorRowLabel.font) + 6)
+        let colorRowH = max(DesignTokens.minPointerTarget, scale <= 1.0 ? CGFloat(28) : max(DesignTokens.scaledDimension(28), colorLabelH))
+        let colorLabelW =
+            scale <= 1.0
+            ? CGFloat(92)
+            : max(DesignTokens.scaledDimension(92), ceil(colorRowLabel.intrinsicContentSize.width) + 8)
+
+        let searchH = scale <= 1.0 ? CGFloat(28) : max(DesignTokens.scaledDimension(28), ceil(searchField.intrinsicContentSize.height))
+        let categoryH = scale <= 1.0 ? CGFloat(26) : max(DesignTokens.scaledDimension(26), ceil(categoryPill.intrinsicContentSize.height))
+        let footerH =
+            scale <= 1.0
+            ? CGFloat(30)
+            : max(
+                DesignTokens.scaledDimension(30),
+                ceil(
+                    max(
+                        automaticButton.intrinsicContentSize.height,
+                        max(cancelButton.intrinsicContentSize.height, applyButton.intrinsicContentSize.height)
+                    )
+                ) + 4
+            )
+
+        let autoW = max(DesignTokens.scaledDimension(96), ceil(automaticButton.intrinsicContentSize.width))
+        let applyW = max(DesignTokens.scaledDimension(78), ceil(applyButton.intrinsicContentSize.width))
+        let cancelW = max(DesignTokens.scaledDimension(74), ceil(cancelButton.intrinsicContentSize.width))
+
+        let minGridH: CGFloat = scale <= 1.0 ? 120 : max(120, DesignTokens.scaledDimension(120))
+        let requiredW = max(
+            scale <= 1.0 ? CGFloat(486) : DesignTokens.scaledDimension(486),
+            pad * 2 + autoW + cancelW + applyW + 24,
+            pad * 2 + colorLabelW + 8 + colorRowView.requiredMinimumWidth
+        )
+        let requiredH = max(
+            scale <= 1.0 ? CGFloat(468) : DesignTokens.scaledDimension(468),
+            pad + previewH + sectionGap + colorRowH + sectionGap + searchH + compactGap + categoryH + sectionGap + minGridH + 12 + footerH + pad
+        )
+        let targetSize = NSSize(width: ceil(requiredW), height: ceil(requiredH))
+        if abs(contentView.bounds.width - targetSize.width) > 0.5 || abs(contentView.bounds.height - targetSize.height) > 0.5 {
+            win.setContentSize(targetSize)
+        }
+
+        let contentW = contentView.bounds.width - pad * 2
+        var topY = contentView.bounds.height - pad
+
+        // 1. Live preview header card
+        topY -= previewH
+        previewCard.frame = NSRect(x: pad, y: topY, width: contentW, height: previewH)
+
+        let previewIconSize: CGFloat = 64
+        let previewIconY = floor((previewH - previewIconSize) / 2)
+        previewTileImageView.frame = NSRect(x: 14, y: previewIconY, width: previewIconSize, height: previewIconSize)
+
+        let textX: CGFloat = 90
+        let textW = max(120, contentW - textX - 14)
+        if scale <= 1.0 {
+            titleLabel.frame = NSRect(x: textX, y: 44, width: textW, height: titleH)
+            reasonLabel.frame = NSRect(x: textX, y: 20, width: textW, height: reasonH)
+        } else {
+            let textStackH = titleH + 4 + reasonH
+            let reasonY = floor((previewH - textStackH) / 2)
+            reasonLabel.frame = NSRect(x: textX, y: reasonY, width: textW, height: reasonH)
+            titleLabel.frame = NSRect(x: textX, y: reasonY + reasonH + 4, width: textW, height: titleH)
+        }
+
+        // 2. Inline Folder Color selector row
+        topY -= (sectionGap + colorRowH)
+        let labelOffsetY = floor((colorRowH - colorLabelH) / 2)
+        colorRowLabel.frame = NSRect(x: pad, y: topY + labelOffsetY, width: colorLabelW, height: colorLabelH)
+        let colorStripX = pad + colorLabelW + 4
+        colorRowView.frame = NSRect(x: colorStripX, y: topY, width: max(colorRowView.requiredMinimumWidth, contentW - colorLabelW - 4), height: colorRowH)
+
+        // 3. Search field
+        topY -= (sectionGap + searchH)
+        searchField.frame = NSRect(x: pad, y: topY, width: contentW, height: searchH)
+
+        // 4. Category filter segmented pill
+        topY -= (compactGap + categoryH)
+        categoryPill.frame = NSRect(x: pad, y: topY, width: contentW, height: categoryH)
+
+        // 5. Footer buttons
+        let footerY: CGFloat = pad
+        automaticButton.frame = NSRect(x: pad, y: footerY, width: autoW, height: footerH)
+        applyButton.frame = NSRect(x: pad + contentW - applyW, y: footerY, width: applyW, height: footerH)
+        cancelButton.frame = NSRect(x: applyButton.frame.minX - 8 - cancelW, y: footerY, width: cancelW, height: footerH)
+
+        // 6. Scrollable symbol grid
+        let gridBottom = footerY + footerH + 12
+        let gridTop = topY - sectionGap
+        let gridH = max(minGridH, gridTop - gridBottom)
+        gridContainer.frame = NSRect(x: pad, y: gridBottom, width: contentW, height: gridH)
+        scrollView.frame = gridContainer.bounds.insetBy(dx: 1, dy: 1)
+
+        let emptyH = scale <= 1.0 ? CGFloat(24) : max(DesignTokens.scaledDimension(24), fontLineHeight(emptyLabel.font) + 6)
+        emptyLabel.frame = NSRect(x: 16, y: floor((gridH - emptyH) / 2), width: max(80, contentW - 32), height: emptyH)
+    }
+
+    private func layoutTileGrid() {
+        let innerW = max(200, scrollView.bounds.width - 16)
+        let gap: CGFloat = 6
+        let inset: CGFloat = 8
+        let scaledMinTile =
+            DesignTokens.activeTextScale <= 1.0
+            ? DesignTokens.minPointerTarget
+            : DesignTokens.scaledDimension(32)
+        let minTileSize = max(DesignTokens.minPointerTarget, scaledMinTile)
+        let maxFittingCols = max(1, Int(floor((innerW - inset * 2 + gap) / (minTileSize + gap))))
+        let cols = max(1, min(8, maxFittingCols))
+        gridColumnCount = cols
+
+        let rawTileSize = floor((innerW - inset * 2 - gap * CGFloat(cols - 1)) / CGFloat(cols))
+        let tileSize = max(DesignTokens.minPointerTarget, rawTileSize)
+        let rows = max(1, Int(ceil(Double(tileViews.count) / Double(cols))))
+        let docH = max(scrollView.bounds.height, inset * 2 + CGFloat(rows) * tileSize + CGFloat(max(0, rows - 1)) * gap)
+        gridDocumentView.frame = NSRect(x: 0, y: 0, width: scrollView.bounds.width, height: docH)
+
+        for (idx, tile) in tileViews.enumerated() {
+            let row = idx / cols
+            let col = idx % cols
+            let x = inset + CGFloat(col) * (tileSize + gap)
+            let y = inset + CGFloat(row) * (tileSize + gap)
+            tile.frame = NSRect(x: x, y: y, width: tileSize, height: tileSize)
+            tile.needsDisplay = true
+        }
+    }
+
+    private func refreshFilteredGrid(announce: Bool) {
+        let hadFocusInGrid = tileViews.contains { $0 === window?.firstResponder }
+
         filteredOptions = FolderSymbolCatalog.filtered(category: activeCategory, query: searchQuery)
         for view in tileViews {
             view.removeFromSuperview()
@@ -335,21 +518,9 @@ public final class FolderSymbolPickerSheetController: GotooAccessibleWindowContr
         tileViews.removeAll()
 
         emptyLabel.isHidden = !filteredOptions.isEmpty
-        let innerW = max(200, scrollView.bounds.width - 16)
-        let cols = 8
-        let gap: CGFloat = 6
-        let inset: CGFloat = 8
-        let tileSize = floor((innerW - inset * 2 - gap * CGFloat(cols - 1)) / CGFloat(cols))
-        let rows = max(1, Int(ceil(Double(filteredOptions.count) / Double(cols))))
-        let docH = max(scrollView.bounds.height, inset * 2 + CGFloat(rows) * tileSize + CGFloat(max(0, rows - 1)) * gap)
-        gridDocumentView.frame = NSRect(x: 0, y: 0, width: scrollView.bounds.width, height: docH)
 
         for (idx, option) in filteredOptions.enumerated() {
-            let row = idx / cols
-            let col = idx % cols
-            let x = inset + CGFloat(col) * (tileSize + gap)
-            let y = inset + CGFloat(row) * (tileSize + gap)
-            let tile = FolderSymbolTileView(frame: NSRect(x: x, y: y, width: tileSize, height: tileSize), symbolName: option.symbolName)
+            let tile = FolderSymbolTileView(frame: .zero, option: option)
             tile.isSelectedTile = (option.symbolName == selectedSymbolName)
             tile.onHoverChanged = { [weak self] hovered in
                 guard let self else { return }
@@ -366,9 +537,73 @@ public final class FolderSymbolPickerSheetController: GotooAccessibleWindowContr
                     self.applyAction()
                 }
             }
+            tile.onNavigate = { [weak self] direction in
+                self?.navigateSymbolGrid(from: idx, direction: direction) ?? false
+            }
             gridDocumentView.addSubview(tile)
             tileViews.append(tile)
         }
+
+        layoutTileGrid()
+        rebuildKeyViewLoop()
+
+        if hadFocusInGrid {
+            if let targetTile = tileViews.first(where: { $0.symbolName == selectedSymbolName }) ?? tileViews.first {
+                window?.makeFirstResponder(targetTile)
+                targetTile.scrollToVisible(targetTile.bounds.insetBy(dx: -4, dy: -4))
+            } else {
+                window?.makeFirstResponder(searchField.textField)
+            }
+        }
+
+        if announce {
+            announceFilterResults()
+        }
+    }
+
+    private func navigateSymbolGrid(from index: Int, direction: FolderSymbolTileView.NavigationDirection) -> Bool {
+        guard !tileViews.isEmpty, tileViews.indices.contains(index) else { return false }
+        let cols = max(1, gridColumnCount)
+        let targetIndex: Int
+        switch direction {
+        case .left:
+            targetIndex = max(0, index - 1)
+        case .right:
+            targetIndex = min(tileViews.count - 1, index + 1)
+        case .up:
+            targetIndex = index - cols >= 0 ? index - cols : index
+        case .down:
+            targetIndex = index + cols < tileViews.count ? index + cols : index
+        case .home:
+            targetIndex = 0
+        case .end:
+            targetIndex = tileViews.count - 1
+        }
+
+        let targetTile = tileViews[targetIndex]
+        if targetIndex != index {
+            _ = window?.makeFirstResponder(targetTile)
+        }
+        targetTile.scrollToVisible(targetTile.bounds.insetBy(dx: -4, dy: -4))
+        return true
+    }
+
+    private func announceFilterResults() {
+        let message: String
+        if filteredOptions.isEmpty {
+            message = GotooL10n.text("folderPicker.noMatchingSymbols", defaultValue: "No matching symbols")
+        } else {
+            message = String(
+                format: GotooL10n.text("folderPicker.matchingSymbolsCount", defaultValue: "%lld matching symbols"),
+                Int64(filteredOptions.count)
+            )
+        }
+        announcementService.announce(
+            message,
+            priority: .medium,
+            channel: .quickFilter,
+            element: window ?? gridContainer
+        )
     }
 
     private func updatePreviewTile() {
@@ -407,21 +642,35 @@ public final class FolderSymbolPickerSheetController: GotooAccessibleWindowContr
         automaticButton.needsDisplay = true
         cancelButton.needsDisplay = true
         applyButton.needsDisplay = true
+        applyTextScale()
         updatePreviewTile()
     }
 }
 
-/// Interactive SF Symbol grid tile with optical centering and hover tracking.
+/// Interactive SF Symbol grid tile with optical centering, hover tracking, keyboard navigation, and VoiceOver semantics.
 @MainActor
-private final class FolderSymbolTileView: NSView {
-    let symbolName: String
+internal final class FolderSymbolTileView: GotooFocusableView {
+    internal enum NavigationDirection: Equatable, Sendable {
+        case left
+        case right
+        case up
+        case down
+        case home
+        case end
+    }
+
+    let option: FolderSymbolOption
+    var symbolName: String { option.symbolName }
+    var accessibleTitle: String { option.localizedDisplayName }
     var onHoverChanged: ((Bool) -> Void)?
     var onClick: ((Bool) -> Void)?
+    var onNavigate: ((NavigationDirection) -> Bool)?
 
     var isSelectedTile: Bool = false {
         didSet {
             if isSelectedTile != oldValue {
                 needsDisplay = true
+                NSAccessibility.post(element: self, notification: .valueChanged)
             }
         }
     }
@@ -437,10 +686,13 @@ private final class FolderSymbolTileView: NSView {
 
     private var trackingAreaRef: NSTrackingArea?
 
-    init(frame frameRect: NSRect, symbolName: String) {
-        self.symbolName = symbolName
+    override var focusRingCornerRadius: CGFloat { DesignTokens.radiusControl }
+    override var focusRingRect: NSRect { bounds.insetBy(dx: 1, dy: 1) }
+
+    init(frame frameRect: NSRect, option: FolderSymbolOption) {
+        self.option = option
         super.init(frame: frameRect)
-        toolTip = symbolName
+        toolTip = option.localizedDisplayName
     }
 
     required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
@@ -460,6 +712,39 @@ private final class FolderSymbolTileView: NSView {
         trackingAreaRef = area
     }
 
+    override func becomeFirstResponder() -> Bool {
+        let accepted = super.becomeFirstResponder()
+        if accepted {
+            scrollToVisible(bounds.insetBy(dx: -4, dy: -4))
+        }
+        return accepted
+    }
+
+    override func handleKeyboardPrimaryAction() -> Bool {
+        onClick?(false)
+        return true
+    }
+
+    override func keyDown(with event: NSEvent) {
+        let mods = event.modifierFlags.intersection([.command, .control, .option, .shift])
+        if mods.isEmpty {
+            let direction: NavigationDirection?
+            switch event.keyCode {
+            case 123: direction = .left
+            case 124: direction = .right
+            case 125: direction = .down
+            case 126: direction = .up
+            case 115: direction = .home
+            case 119: direction = .end
+            default: direction = nil
+            }
+            if let direction, onNavigate?(direction) == true {
+                return
+            }
+        }
+        super.keyDown(with: event)
+    }
+
     override func mouseEntered(with event: NSEvent) {
         isHovered = true
     }
@@ -469,8 +754,15 @@ private final class FolderSymbolTileView: NSView {
     }
 
     override func mouseDown(with event: NSEvent) {
+        super.mouseDown(with: event)
         onClick?(event.clickCount >= 2)
     }
+
+    override func isAccessibilityElement() -> Bool { true }
+    override func accessibilityRole() -> NSAccessibility.Role? { .radioButton }
+    override func accessibilityLabel() -> String? { accessibleTitle }
+    override func accessibilityValue() -> Any? { isSelectedTile ? 1 : 0 }
+    override func isAccessibilitySelected() -> Bool { isSelectedTile }
 
     override func draw(_ dirtyRect: NSRect) {
         let theme = AppState.shared.resolvedTheme
@@ -486,32 +778,52 @@ private final class FolderSymbolTileView: NSView {
         } else if isHovered {
             theme.controlBg.setFill()
             path.fill()
-            theme.hairline.setStroke()
-            path.lineWidth = DesignTokens.strokeHairline
+            (theme.isIncreasedContrast ? theme.strokeStrong : theme.hairline).setStroke()
+            path.lineWidth = theme.isIncreasedContrast ? DesignTokens.strokeRegular : DesignTokens.strokeHairline
+            path.stroke()
+        } else if theme.isIncreasedContrast {
+            theme.strokeStrong.setStroke()
+            path.lineWidth = DesignTokens.strokeRegular
             path.stroke()
         }
 
         let tint = isSelectedTile ? theme.accent : (isHovered ? theme.inkPrimary : theme.inkSecondary)
+        let pointSize: CGFloat = DesignTokens.activeTextScale <= 1.0 ? 16 : min(24, DesignTokens.scaledDimension(16))
         GotooSymbolMetrics.drawCenteredSymbol(
             symbolName,
-            pointSize: 16,
+            pointSize: pointSize,
             weight: isSelectedTile ? .semibold : .medium,
             tint: tint,
             in: bounds,
-            accessibilityDescription: symbolName,
+            accessibilityDescription: accessibleTitle,
             backingScale: window?.backingScaleFactor ?? 2.0,
             isFlipped: isFlipped
         )
+
+        drawKeyboardFocusRingIfNeeded()
     }
 }
 
-/// Horizontal row of clickable folder color dots reusing `LocationColorPalette.options` plus a default/clear dot.
+/// Horizontal row of clickable and keyboard-accessible folder color dots reusing `LocationColorPalette.options` plus a default/clear dot.
 @MainActor
-internal final class FolderColorDotStripView: NSView {
+internal final class FolderColorDotStripView: GotooFocusableView {
+    internal struct ColorOption: Equatable, Sendable {
+        let name: String
+        let hex: String?
+    }
+
     var selectedHex: String? {
-        didSet { needsDisplay = true }
+        didSet {
+            if selectedHex?.caseInsensitiveCompare(oldValue ?? "") != .orderedSame || (selectedHex == nil) != (oldValue == nil) {
+                focusedIndex = selectedIndex
+                needsDisplay = true
+                NSAccessibility.post(element: self, notification: .valueChanged)
+            }
+        }
     }
     var onSelectHex: ((String?) -> Void)?
+
+    internal private(set) var focusedIndex: Int = 0
 
     private var hoveredIndex: Int? {
         didSet {
@@ -522,8 +834,27 @@ internal final class FolderColorDotStripView: NSView {
     }
     private var trackingAreaRef: NSTrackingArea?
 
-    private var dotHexes: [String?] {
-        [nil] + LocationColorPalette.options.map(\.hex)
+    internal var colorOptions: [ColorOption] {
+        [
+            ColorOption(
+                name: GotooL10n.text("folderPicker.color.default", defaultValue: "Default"),
+                hex: nil
+            )
+        ] + LocationColorPalette.options.map { ColorOption(name: $0.name, hex: $0.hex) }
+    }
+
+    internal var selectedIndex: Int {
+        guard let selectedHex else { return 0 }
+        return colorOptions.firstIndex { opt in
+            guard let hex = opt.hex else { return false }
+            return hex.caseInsensitiveCompare(selectedHex) == .orderedSame
+        } ?? 0
+    }
+
+    internal var requiredMinimumWidth: CGFloat {
+        let count = colorOptions.count
+        guard count > 0 else { return DesignTokens.minPointerTarget }
+        return 3 + CGFloat(count) * 26
     }
 
     override init(frame frameRect: NSRect) {
@@ -547,21 +878,83 @@ internal final class FolderColorDotStripView: NSView {
         trackingAreaRef = area
     }
 
-    private func dotRect(at index: Int) -> NSRect {
+    internal func dotRect(at index: Int) -> NSRect {
         let dotDiameter: CGFloat = 18
         let spacing: CGFloat = 8
-        let x = 2 + CGFloat(index) * (dotDiameter + spacing)
+        let x = 3 + CGFloat(index) * (dotDiameter + spacing)
         let y = round(((bounds.height - dotDiameter) / 2) * 2) / 2
         return NSRect(x: x, y: y, width: dotDiameter, height: dotDiameter)
     }
 
+    internal func hitRect(at index: Int) -> NSRect {
+        let dot = dotRect(at: index)
+        let target = max(DesignTokens.minPointerTarget, dot.width + 6)
+        return NSRect(
+            x: dot.midX - target / 2,
+            y: dot.midY - target / 2,
+            width: target,
+            height: target
+        )
+    }
+
     private func index(at point: NSPoint) -> Int? {
-        for idx in 0..<dotHexes.count {
-            if dotRect(at: idx).insetBy(dx: -3, dy: -3).contains(point) {
+        for idx in 0..<colorOptions.count {
+            if hitRect(at: idx).contains(point) {
                 return idx
             }
         }
         return nil
+    }
+
+    private func selectOption(at index: Int, notify: Bool) {
+        let options = colorOptions
+        guard options.indices.contains(index) else { return }
+        focusedIndex = index
+        let chosen = options[index].hex
+        selectedHex = chosen
+        needsDisplay = true
+        if notify {
+            onSelectHex?(chosen)
+        }
+    }
+
+    override func becomeFirstResponder() -> Bool {
+        let accepted = super.becomeFirstResponder()
+        if accepted {
+            focusedIndex = selectedIndex
+            needsDisplay = true
+        }
+        return accepted
+    }
+
+    override func handleKeyboardPrimaryAction() -> Bool {
+        guard colorOptions.indices.contains(focusedIndex) else { return false }
+        selectOption(at: focusedIndex, notify: true)
+        return true
+    }
+
+    override func keyDown(with event: NSEvent) {
+        let mods = event.modifierFlags.intersection([.command, .control, .option, .shift])
+        let options = colorOptions
+        if mods.isEmpty && !options.isEmpty {
+            switch event.keyCode {
+            case 123:  // Left arrow
+                selectOption(at: max(0, focusedIndex - 1), notify: true)
+                return
+            case 124:  // Right arrow
+                selectOption(at: min(options.count - 1, focusedIndex + 1), notify: true)
+                return
+            case 115:  // Home
+                selectOption(at: 0, notify: true)
+                return
+            case 119:  // End
+                selectOption(at: options.count - 1, notify: true)
+                return
+            default:
+                break
+            }
+        }
+        super.keyDown(with: event)
     }
 
     override func mouseMoved(with event: NSEvent) {
@@ -576,21 +969,39 @@ internal final class FolderColorDotStripView: NSView {
     override func mouseUp(with event: NSEvent) {
         let pt = convert(event.locationInWindow, from: nil)
         guard let idx = index(at: pt) else { return }
-        let chosen = dotHexes[idx]
-        selectedHex = chosen
-        onSelectHex?(chosen)
+        selectOption(at: idx, notify: true)
+    }
+
+    override func isAccessibilityElement() -> Bool { true }
+    override func accessibilityRole() -> NSAccessibility.Role? { .radioGroup }
+    override func accessibilityValue() -> Any? {
+        colorOptions[safe: selectedIndex]?.name
+    }
+
+    override func accessibilityChildren() -> [Any]? {
+        colorOptions.enumerated().map { idx, option in
+            GotooAccessibilityProxyElement(
+                hostView: self,
+                role: .radioButton,
+                localFrame: { [weak self] in self?.hitRect(at: idx) ?? .zero },
+                label: { option.name },
+                value: { [weak self] in (self?.selectedIndex == idx) ? 1 : 0 },
+                isSelected: { [weak self] in self?.selectedIndex == idx },
+                onPress: { [weak self] in
+                    guard let self, self.colorOptions.indices.contains(idx) else { return false }
+                    self.selectOption(at: idx, notify: true)
+                    return true
+                }
+            )
+        }
     }
 
     override func draw(_ dirtyRect: NSRect) {
         let theme = AppState.shared.resolvedTheme
-        for (idx, hex) in dotHexes.enumerated() {
+        let options = colorOptions
+        for (idx, option) in options.enumerated() {
             let rect = dotRect(at: idx)
-            let isSelected: Bool =
-                if let hex, let selectedHex {
-                    hex.caseInsensitiveCompare(selectedHex) == .orderedSame
-                } else {
-                    hex == nil && selectedHex == nil
-                }
+            let isSelected = (idx == selectedIndex)
             let isHovered = (hoveredIndex == idx)
 
             if isSelected || isHovered {
@@ -602,7 +1013,7 @@ internal final class FolderColorDotStripView: NSView {
 
             let circleRect = rect.insetBy(dx: 2, dy: 2)
             let circle = NSBezierPath(ovalIn: circleRect)
-            if let hex, let color = LocationColorPalette.nsColor(fromHex: hex) {
+            if let hex = option.hex, let color = LocationColorPalette.nsColor(fromHex: hex) {
                 color.setFill()
                 circle.fill()
             } else {
@@ -618,6 +1029,11 @@ internal final class FolderColorDotStripView: NSView {
                 slash.lineWidth = 1.0
                 slash.stroke()
             }
+
+            if isKeyboardFocused && idx == focusedIndex {
+                let focusRect = rect.insetBy(dx: -2.5, dy: -2.5)
+                Self.drawFocusRing(in: focusRect, cornerRadius: focusRect.height / 2)
+            }
         }
     }
 }
@@ -627,6 +1043,9 @@ internal final class FolderColorDotStripView: NSView {
 internal final class FolderColorMenuRowView: NSView {
     private let titleLabel = NSTextField.gotooOpticallyCenteredLabel()
     private let dotStrip = FolderColorDotStripView(frame: .zero)
+
+    internal var titleLabelForTesting: NSTextField { titleLabel }
+    internal var dotStripForTesting: FolderColorDotStripView { dotStrip }
 
     var onSelectHex: ((String?) -> Void)? {
         didSet { dotStrip.onSelectHex = onSelectHex }
@@ -642,7 +1061,8 @@ internal final class FolderColorMenuRowView: NSView {
         addSubview(titleLabel)
 
         dotStrip.selectedHex = selectedHex
-        dotStrip.frame = NSRect(x: 12, y: 4, width: frameRect.width - 24, height: 24)
+        dotStrip.frame = NSRect(x: 12, y: 4, width: frameRect.width - 24, height: max(DesignTokens.minPointerTarget, 24))
+        GotooAccessibilityHelpers.associateLabel(titleLabel, with: dotStrip)
         addSubview(dotStrip)
     }
 
