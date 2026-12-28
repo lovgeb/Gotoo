@@ -6974,6 +6974,22 @@
         }
       }
     },
+    "columns.resizeHandle.accessibilityHelp": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Use Left or Right Arrow to resize column, Return or Space to auto-fit, or Down Arrow for resize options"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "使用左、右方向键调整列宽，按 Return 或 Space 自动适配，或按向下方向键打开调整菜单"
+          }
+        }
+      }
+    },
     "columns.resizeHandle.accessibilityLabel": {
       "localizations": {
         "en": {
@@ -6986,6 +7002,198 @@
           "stringUnit": {
             "state": "translated",
             "value": "调整列宽"
+          }
+        }
+      }
+    },
+    "columns.resizeHandle.announcedAllWidth": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "All columns width %d pt"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "所有列宽 %d pt"
+          }
+        }
+      }
+    },
+    "columns.resizeHandle.announcedAutoFit": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Column auto-fit to %d pt"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "列宽已自动适配为 %d pt"
+          }
+        }
+      }
+    },
+    "columns.resizeHandle.announcedAutoFitAll": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "All columns auto-fit"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "所有列宽已自动适配"
+          }
+        }
+      }
+    },
+    "columns.resizeHandle.announcedWidth": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Column width %d pt"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "列宽 %d pt"
+          }
+        }
+      }
+    },
+    "columns.resizeHandle.menu.autoFitAll": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Auto-Fit All Columns"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "自动适配所有列宽"
+          }
+        }
+      }
+    },
+    "columns.resizeHandle.menu.autoFitAllTooltip": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Reset all columns to their ideal widths"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "将所有列恢复为理想宽度"
+          }
+        }
+      }
+    },
+    "columns.resizeHandle.menu.autoFitColumn": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Auto-Fit Column"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "自动适配当前列宽"
+          }
+        }
+      }
+    },
+    "columns.resizeHandle.menu.autoFitColumnTooltip": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Reset this column to its ideal width (Return / Space)"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "将当前列恢复为理想宽度（Return / Space）"
+          }
+        }
+      }
+    },
+    "columns.resizeHandle.menu.narrow": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Narrow Column (-24 pt)"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "收窄当前列（-24 pt）"
+          }
+        }
+      }
+    },
+    "columns.resizeHandle.menu.narrowTooltip": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Decrease column width by 24 pt (←)"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "将当前列宽度减少 24 pt（←）"
+          }
+        }
+      }
+    },
+    "columns.resizeHandle.menu.widen": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Widen Column (+24 pt)"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "加宽当前列（+24 pt）"
+          }
+        }
+      }
+    },
+    "columns.resizeHandle.menu.widenTooltip": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Increase column width by 24 pt (→)"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "将当前列宽度增加 24 pt（→）"
           }
         }
       }

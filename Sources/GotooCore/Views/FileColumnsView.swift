@@ -23,6 +23,7 @@ public final class FileColumnsView: NSView {
     public var onNavigateToSidebar: (() -> Bool)?
     public var onOpenSystemSettings: (() -> Void)?
     public var onKeyViewLoopNeedsRebuild: (() -> Void)?
+    public var announcementService: AccessibilityAnnouncementService = .shared
 
     public func selectedItemScreenRect() -> NSRect? {
         (columnViews[safe: activeColumnDepth] ?? columnViews.first)?.selectedItemScreenRect()
@@ -134,6 +135,14 @@ public final class FileColumnsView: NSView {
         columnViews[safe: depth]?.resizeHandleFrameForTesting
     }
 
+    internal func columnResizeHandleForTesting(at depth: Int) -> MillerColumnResizeHandleView? {
+        columnViews[safe: depth]?.resizeHandleForTesting
+    }
+
+    internal func columnScrollViewForTesting(at depth: Int) -> NSScrollView? {
+        columnViews[safe: depth]?.scrollViewForTesting
+    }
+
     internal func columnRightHairlineFrameForTesting(at depth: Int) -> NSRect? {
         columnViews[safe: depth]?.rightHairlineFrameForTesting
     }
@@ -222,22 +231,87 @@ public final class FileColumnsView: NSView {
         guard let col = columnViews[safe: depth] else { return }
         let startW = activeResizeStartWidth ?? col.effectiveWidth
         let clamped = Self.clampColumnWidth(startW + deltaX)
+        var changedColumns: [MillerColumnView] = []
         if optionPressed {
             uniformCustomColumnWidth = clamped
             for c in columnViews {
+                if c.effectiveWidth != clamped {
+                    changedColumns.append(c)
+                }
                 c.customWidth = clamped
             }
         } else {
             uniformCustomColumnWidth = nil
+            if col.effectiveWidth != clamped {
+                changedColumns.append(col)
+            }
             col.customWidth = clamped
         }
         layoutColumns()
+        for changed in changedColumns {
+            changed.notifyResizeHandleValueChanged()
+        }
     }
 
-    private func handleColumnResizeDoubleClick(at depth: Int, optionPressed: Bool) {
+    private func handleColumnResizeStep(at depth: Int, delta: CGFloat, optionPressed: Bool, announce: Bool) {
+        guard let col = columnViews[safe: depth] else { return }
+        let previousWidth = col.effectiveWidth
+        let nextWidth = Self.clampColumnWidth(previousWidth + delta)
+        if optionPressed {
+            let changedColumns = columnViews.filter { $0.effectiveWidth != nextWidth }
+            uniformCustomColumnWidth = nextWidth
+            for c in columnViews {
+                c.customWidth = nextWidth
+            }
+            guard !changedColumns.isEmpty else { return }
+            layoutColumns()
+            for changed in changedColumns {
+                changed.notifyResizeHandleValueChanged()
+            }
+            if announce {
+                let message = String(
+                    format: GotooL10n.text(
+                        "columns.resizeHandle.announcedAllWidth",
+                        defaultValue: "All columns width %d pt"
+                    ),
+                    Int(nextWidth.rounded())
+                )
+                announcementService.announce(
+                    message,
+                    priority: .medium,
+                    channel: .fileList,
+                    element: window ?? self
+                )
+            }
+        } else {
+            uniformCustomColumnWidth = nil
+            guard nextWidth != previousWidth else { return }
+            col.customWidth = nextWidth
+            layoutColumns()
+            col.notifyResizeHandleValueChanged()
+            if announce {
+                let message = String(
+                    format: GotooL10n.text(
+                        "columns.resizeHandle.announcedWidth",
+                        defaultValue: "Column width %d pt"
+                    ),
+                    Int(nextWidth.rounded())
+                )
+                announcementService.announce(
+                    message,
+                    priority: .medium,
+                    channel: .fileList,
+                    element: window ?? self
+                )
+            }
+        }
+    }
+
+    private func handleColumnAutoFit(at depth: Int, allColumns: Bool, announce: Bool) {
         uniformCustomColumnWidth = nil
         activeResizeStartWidth = nil
-        if optionPressed {
+        let previousWidths = columnViews.map(\.effectiveWidth)
+        if allColumns {
             for c in columnViews {
                 c.customWidth = nil
             }
@@ -245,6 +319,43 @@ public final class FileColumnsView: NSView {
             columnViews[safe: depth]?.customWidth = nil
         }
         layoutColumns()
+        var changedColumns: [MillerColumnView] = []
+        for (idx, col) in columnViews.enumerated() where idx < previousWidths.count {
+            if col.effectiveWidth != previousWidths[idx] {
+                changedColumns.append(col)
+                col.notifyResizeHandleValueChanged()
+            }
+        }
+        guard announce, !changedColumns.isEmpty else { return }
+        if allColumns {
+            announcementService.announce(
+                GotooL10n.text(
+                    "columns.resizeHandle.announcedAutoFitAll",
+                    defaultValue: "All columns auto-fit"
+                ),
+                priority: .medium,
+                channel: .fileList,
+                element: window ?? self
+            )
+        } else if let col = columnViews[safe: depth] {
+            let message = String(
+                format: GotooL10n.text(
+                    "columns.resizeHandle.announcedAutoFit",
+                    defaultValue: "Column auto-fit to %d pt"
+                ),
+                Int(col.effectiveWidth.rounded())
+            )
+            announcementService.announce(
+                message,
+                priority: .medium,
+                channel: .fileList,
+                element: window ?? self
+            )
+        }
+    }
+
+    private func handleColumnResizeDoubleClick(at depth: Int, optionPressed: Bool) {
+        handleColumnAutoFit(at: depth, allColumns: optionPressed, announce: false)
     }
 
     private func layoutColumns() {
@@ -860,15 +971,13 @@ public final class FileColumnsView: NSView {
             watcher.stop()
             columnWatchers.removeValue(forKey: watchedDepth)
         }
-        var removedErroredColumn = false
+        var removedColumn = false
         while columnViews.count > depth {
             let removed = columnViews.removeLast()
-            if removed.loadError != nil {
-                removedErroredColumn = true
-            }
+            removedColumn = true
             removed.removeFromSuperview()
         }
-        if removedErroredColumn {
+        if removedColumn {
             onKeyViewLoopNeedsRebuild?()
         }
     }
@@ -899,6 +1008,15 @@ public final class FileColumnsView: NSView {
         }
         col.onResizeDoubleClick = { [weak self] colDepth, optionPressed in
             self?.handleColumnResizeDoubleClick(at: colDepth, optionPressed: optionPressed)
+        }
+        col.onResizeStep = { [weak self] colDepth, delta, optionPressed in
+            self?.handleColumnResizeStep(at: colDepth, delta: delta, optionPressed: optionPressed, announce: true)
+        }
+        col.onResizeAccessibilityStep = { [weak self] colDepth, delta in
+            self?.handleColumnResizeStep(at: colDepth, delta: delta, optionPressed: false, announce: true)
+        }
+        col.onResizeAutoFit = { [weak self] colDepth, allColumns in
+            self?.handleColumnAutoFit(at: colDepth, allColumns: allColumns, announce: true)
         }
         col.onOpenSystemSettings = { [weak self] in
             if let handler = self?.onOpenSystemSettings {
@@ -965,9 +1083,7 @@ public final class FileColumnsView: NSView {
             columnWatchers[depth] = watcher
         }
         layoutColumns()
-        if loadError != nil {
-            onKeyViewLoopNeedsRebuild?()
-        }
+        onKeyViewLoopNeedsRebuild?()
     }
 
     private func setActiveColumn(depth: Int) {
@@ -1218,6 +1334,9 @@ private final class MillerColumnView: NSView, NSTableViewDataSource, NSTableView
     var onResizeChanged: ((Int, CGFloat, Bool) -> Void)?
     var onResizeEnded: (() -> Void)?
     var onResizeDoubleClick: ((Int, Bool) -> Void)?
+    var onResizeStep: ((Int, CGFloat, Bool) -> Void)?
+    var onResizeAccessibilityStep: ((Int, CGFloat) -> Void)?
+    var onResizeAutoFit: ((Int, Bool) -> Void)?
     var customWidth: CGFloat?
     var effectiveWidth: CGFloat { customWidth ?? idealWidth }
     var directoryURL: URL? {
@@ -1565,6 +1684,9 @@ private final class MillerColumnView: NSView, NSTableViewDataSource, NSTableView
         }
         addSubview(errorOverlay)
         addSubview(rightHairline)
+        resizeHandle.currentWidthProvider = { [weak self] in
+            self?.effectiveWidth ?? FileColumnsView.minColumnWidth
+        }
         resizeHandle.onDragBegan = { [weak self] in
             guard let self else { return }
             self.onResizeBegan?(self.depth)
@@ -1579,6 +1701,18 @@ private final class MillerColumnView: NSView, NSTableViewDataSource, NSTableView
         resizeHandle.onDoubleClick = { [weak self] optionPressed in
             guard let self else { return }
             self.onResizeDoubleClick?(self.depth, optionPressed)
+        }
+        resizeHandle.onStepResize = { [weak self] delta, optionPressed in
+            guard let self else { return }
+            self.onResizeStep?(self.depth, delta, optionPressed)
+        }
+        resizeHandle.onAccessibilityStep = { [weak self] delta in
+            guard let self else { return }
+            self.onResizeAccessibilityStep?(self.depth, delta)
+        }
+        resizeHandle.onAutoFit = { [weak self] allColumns in
+            guard let self else { return }
+            self.onResizeAutoFit?(self.depth, allColumns)
         }
         addSubview(resizeHandle)
 
@@ -1629,8 +1763,30 @@ private final class MillerColumnView: NSView, NSTableViewDataSource, NSTableView
 
     var errorOverlayForTesting: DirectoryErrorOverlayView { errorOverlay }
     var tableForTesting: NSTableView { table }
+    var scrollViewForTesting: NSScrollView { scrollView }
+    var resizeHandleForTesting: MillerColumnResizeHandleView { resizeHandle }
     var resizeHandleFrameForTesting: NSRect { resizeHandle.frame }
     var rightHairlineFrameForTesting: NSRect { rightHairline.frame }
+
+    func notifyResizeHandleValueChanged() {
+        NSAccessibility.post(element: resizeHandle, notification: .valueChanged)
+    }
+
+    override func hitTest(_ point: NSPoint) -> NSView? {
+        if !scrollView.isHidden,
+            (scrollView.scrollerStyle == .legacy || NSScroller.preferredScrollerStyle == .legacy),
+            let scroller = scrollView.verticalScroller,
+            !scroller.isHidden,
+            scroller.alphaValue > 0.01
+        {
+            let localPoint = convert(point, from: superview)
+            let scrollerRect = convert(scroller.bounds, from: scroller)
+            if scrollerRect.contains(localPoint) {
+                return scroller
+            }
+        }
+        return super.hitTest(point)
+    }
 
     func triggerRetryForTesting() {
         errorOverlay.retryButton.performClick(nil)
@@ -1662,6 +1818,7 @@ private final class MillerColumnView: NSView, NSTableViewDataSource, NSTableView
         bottomFadeScrim.baseColor = theme.canvasBackground
         scrollView.applyThemeToScrollers()
         rightHairline.lineColor = theme.hairline.scalingAlpha(by: theme.isDark ? 1.1 : 0.75)
+        resizeHandle.needsDisplay = true
         invalidateIdealWidthCache()
         table.rowHeight = AppState.shared.settings.density.scaledListRowHeight(for: typographyTier)
         if table.numberOfRows > 0 {
@@ -2463,19 +2620,36 @@ private final class MillerGroupRowView: NSTableRowView {
 }
 
 @MainActor
-private final class MillerColumnResizeHandleView: NSView {
-    static let hitWidth: CGFloat = 8
+internal final class MillerColumnResizeHandleView: GotooFocusableView {
+    private enum ResizeMenuAction {
+        case step(CGFloat)
+        case autoFitColumn
+        case autoFitAllColumns
+    }
 
+    static let hitWidth: CGFloat = DesignTokens.minPointerTarget
+    static let keyboardStepWidth: CGFloat = 24
+    static let keyboardShiftStepWidth: CGFloat = 48
+    static let accessibilityStepWidth: CGFloat = 24
+    static let dragActivationThreshold: CGFloat = 3
+
+    var currentWidthProvider: (() -> CGFloat)?
     var onDragBegan: (() -> Void)?
     var onDragChanged: ((CGFloat, Bool) -> Void)?
     var onDragEnded: (() -> Void)?
     var onDoubleClick: ((Bool) -> Void)?
+    var onStepResize: ((CGFloat, Bool) -> Void)?
+    var onAccessibilityStep: ((CGFloat) -> Void)?
+    var onAutoFit: ((Bool) -> Void)?
+    var onMenuPresentationRequested: ((NSMenu, NSPoint) -> Void)?
+    var singleClickMenuDelay: TimeInterval = min(0.35, max(0.15, NSEvent.doubleClickInterval))
 
     private var trackingArea: NSTrackingArea?
     private var isDragging = false
-    private var dragStartWindowX: CGFloat = 0
-
-    override var acceptsFirstResponder: Bool { false }
+    private var didExceedDragThreshold = false
+    private var mouseDownClickCount = 0
+    private var dragStartWindowPoint: NSPoint = .zero
+    private var pendingSingleClickMenuTask: Task<Void, Never>?
 
     override init(frame frameRect: NSRect) {
         super.init(frame: frameRect)
@@ -2488,6 +2662,164 @@ private final class MillerColumnResizeHandleView: NSView {
     }
 
     required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
+
+    override func viewWillMove(toWindow newWindow: NSWindow?) {
+        super.viewWillMove(toWindow: newWindow)
+        if newWindow == nil {
+            pendingSingleClickMenuTask?.cancel()
+            pendingSingleClickMenuTask = nil
+        }
+    }
+
+    override func isAccessibilityElement() -> Bool { true }
+    override func accessibilityRole() -> NSAccessibility.Role? { .splitter }
+    override func accessibilityLabel() -> String? {
+        GotooL10n.text("columns.resizeHandle.accessibilityLabel", defaultValue: "Resize column")
+    }
+    override func accessibilityHelp() -> String? {
+        GotooL10n.text(
+            "columns.resizeHandle.accessibilityHelp",
+            defaultValue: "Use Left or Right Arrow to resize column, Return or Space to auto-fit, or Down Arrow for resize options"
+        )
+    }
+    override func accessibilityValue() -> Any? {
+        let width = currentWidthProvider?() ?? superview?.bounds.width ?? FileColumnsView.minColumnWidth
+        return Int(width.rounded())
+    }
+    override func accessibilityMinValue() -> Any? {
+        Int(FileColumnsView.minColumnWidth.rounded())
+    }
+    override func accessibilityMaxValue() -> Any? {
+        Int(FileColumnsView.maxColumnWidth.rounded())
+    }
+
+    override func accessibilityPerformIncrement() -> Bool {
+        onAccessibilityStep?(Self.accessibilityStepWidth)
+        return true
+    }
+
+    override func accessibilityPerformDecrement() -> Bool {
+        onAccessibilityStep?(-Self.accessibilityStepWidth)
+        return true
+    }
+
+    override func accessibilityPerformPress() -> Bool {
+        onAutoFit?(false)
+        return true
+    }
+
+    func resizeActionMenu() -> NSMenu {
+        let menu = NSMenu()
+        menu.autoenablesItems = false
+        let currentWidth = currentWidthProvider?() ?? superview?.bounds.width ?? FileColumnsView.minColumnWidth
+
+        let widenItem = NSMenuItem(
+            title: GotooL10n.text("columns.resizeHandle.menu.widen", defaultValue: "Widen Column (+24 pt)"),
+            action: #selector(handleResizeMenuAction(_:)),
+            keyEquivalent: ""
+        )
+        widenItem.target = self
+        widenItem.representedObject = ResizeMenuAction.step(Self.keyboardStepWidth)
+        widenItem.toolTip = GotooL10n.text(
+            "columns.resizeHandle.menu.widenTooltip",
+            defaultValue: "Increase column width by 24 pt (→)"
+        )
+        widenItem.isEnabled = currentWidth < FileColumnsView.maxColumnWidth
+        menu.addItem(widenItem)
+
+        let narrowItem = NSMenuItem(
+            title: GotooL10n.text("columns.resizeHandle.menu.narrow", defaultValue: "Narrow Column (-24 pt)"),
+            action: #selector(handleResizeMenuAction(_:)),
+            keyEquivalent: ""
+        )
+        narrowItem.target = self
+        narrowItem.representedObject = ResizeMenuAction.step(-Self.keyboardStepWidth)
+        narrowItem.toolTip = GotooL10n.text(
+            "columns.resizeHandle.menu.narrowTooltip",
+            defaultValue: "Decrease column width by 24 pt (←)"
+        )
+        narrowItem.isEnabled = currentWidth > FileColumnsView.minColumnWidth
+        menu.addItem(narrowItem)
+
+        menu.addItem(.separator())
+
+        let autoFitItem = NSMenuItem(
+            title: GotooL10n.text("columns.resizeHandle.menu.autoFitColumn", defaultValue: "Auto-Fit Column"),
+            action: #selector(handleResizeMenuAction(_:)),
+            keyEquivalent: ""
+        )
+        autoFitItem.target = self
+        autoFitItem.representedObject = ResizeMenuAction.autoFitColumn
+        autoFitItem.toolTip = GotooL10n.text(
+            "columns.resizeHandle.menu.autoFitColumnTooltip",
+            defaultValue: "Reset this column to its ideal width (Return / Space)"
+        )
+        menu.addItem(autoFitItem)
+
+        let autoFitAllItem = NSMenuItem(
+            title: GotooL10n.text("columns.resizeHandle.menu.autoFitAll", defaultValue: "Auto-Fit All Columns"),
+            action: #selector(handleResizeMenuAction(_:)),
+            keyEquivalent: ""
+        )
+        autoFitAllItem.target = self
+        autoFitAllItem.representedObject = ResizeMenuAction.autoFitAllColumns
+        autoFitAllItem.toolTip = GotooL10n.text(
+            "columns.resizeHandle.menu.autoFitAllTooltip",
+            defaultValue: "Reset all columns to their ideal widths"
+        )
+        menu.addItem(autoFitAllItem)
+
+        return menu
+    }
+
+    @objc private func handleResizeMenuAction(_ sender: NSMenuItem) {
+        guard let action = sender.representedObject as? ResizeMenuAction else { return }
+        switch action {
+        case .step(let delta):
+            onStepResize?(delta, false)
+        case .autoFitColumn:
+            onAutoFit?(false)
+        case .autoFitAllColumns:
+            onAutoFit?(true)
+        }
+    }
+
+    private func presentResizeMenu(at point: NSPoint) {
+        let menu = resizeActionMenu()
+        if let onMenuPresentationRequested {
+            onMenuPresentationRequested(menu, point)
+        } else {
+            menu.popUp(positioning: nil, at: point, in: self)
+        }
+    }
+
+    override func menu(for event: NSEvent) -> NSMenu? {
+        pendingSingleClickMenuTask?.cancel()
+        pendingSingleClickMenuTask = nil
+        return resizeActionMenu()
+    }
+
+    override func keyDown(with event: NSEvent) {
+        let disallowed = event.modifierFlags.intersection([.command, .control])
+        if disallowed.isEmpty && (event.keyCode == 123 || event.keyCode == 124) {
+            let step: CGFloat = event.modifierFlags.contains(.shift) ? Self.keyboardShiftStepWidth : Self.keyboardStepWidth
+            let delta: CGFloat = (event.keyCode == 124) ? step : -step
+            let optionPressed = event.modifierFlags.contains(.option)
+            onStepResize?(delta, optionPressed)
+            return
+        }
+        super.keyDown(with: event)
+    }
+
+    override func handleKeyboardPrimaryAction() -> Bool {
+        onAutoFit?(false)
+        return true
+    }
+
+    override func handleKeyboardSecondaryAction(event: NSEvent) -> Bool {
+        presentResizeMenu(at: NSPoint(x: bounds.midX, y: bounds.midY))
+        return true
+    }
 
     override func updateTrackingAreas() {
         super.updateTrackingAreas()
@@ -2530,12 +2862,20 @@ private final class MillerColumnResizeHandleView: NSView {
     }
 
     override func mouseDown(with event: NSEvent) {
-        if event.clickCount == 2 {
+        clearKeyboardFocusRing()
+        pendingSingleClickMenuTask?.cancel()
+        pendingSingleClickMenuTask = nil
+        if event.clickCount >= 2 {
+            isDragging = false
+            didExceedDragThreshold = false
+            mouseDownClickCount = 0
             onDoubleClick?(event.modifierFlags.contains(.option))
             return
         }
         isDragging = true
-        dragStartWindowX = event.locationInWindow.x
+        didExceedDragThreshold = false
+        mouseDownClickCount = event.clickCount
+        dragStartWindowPoint = event.locationInWindow
         NSCursor.resizeLeftRight.set()
         onDragBegan?()
     }
@@ -2543,20 +2883,74 @@ private final class MillerColumnResizeHandleView: NSView {
     override func mouseDragged(with event: NSEvent) {
         guard isDragging else { return }
         NSCursor.resizeLeftRight.set()
-        let deltaX = event.locationInWindow.x - dragStartWindowX
-        onDragChanged?(deltaX, event.modifierFlags.contains(.option))
+        let deltaX = event.locationInWindow.x - dragStartWindowPoint.x
+        let deltaY = event.locationInWindow.y - dragStartWindowPoint.y
+        if hypot(deltaX, deltaY) >= Self.dragActivationThreshold {
+            didExceedDragThreshold = true
+            pendingSingleClickMenuTask?.cancel()
+            pendingSingleClickMenuTask = nil
+        }
+        if didExceedDragThreshold {
+            onDragChanged?(deltaX, event.modifierFlags.contains(.option))
+        }
     }
 
     override func mouseUp(with event: NSEvent) {
         guard isDragging else { return }
         isDragging = false
         onDragEnded?()
+        let distance = hypot(
+            event.locationInWindow.x - dragStartWindowPoint.x,
+            event.locationInWindow.y - dragStartWindowPoint.y
+        )
+        let shouldShowMenu =
+            mouseDownClickCount == 1
+            && event.clickCount == 1
+            && !didExceedDragThreshold
+            && distance < Self.dragActivationThreshold
+        didExceedDragThreshold = false
+        mouseDownClickCount = 0
         let local = convert(event.locationInWindow, from: nil)
         if bounds.contains(local) {
             NSCursor.resizeLeftRight.set()
+            if shouldShowMenu {
+                let delay = singleClickMenuDelay
+                if delay <= 0 {
+                    presentResizeMenu(at: local)
+                } else {
+                    pendingSingleClickMenuTask?.cancel()
+                    pendingSingleClickMenuTask = Task { @MainActor [weak self] in
+                        try? await Task.sleep(for: .seconds(delay))
+                        guard !Task.isCancelled, let self, self.window != nil else { return }
+                        self.pendingSingleClickMenuTask = nil
+                        self.presentResizeMenu(at: local)
+                    }
+                }
+            }
         } else {
             NSCursor.arrow.set()
         }
+    }
+
+    override func draw(_ dirtyRect: NSRect) {
+        super.draw(dirtyRect)
+        guard isKeyboardFocused else { return }
+        let theme = AppState.shared.resolvedTheme
+        let indicatorWidth: CGFloat = 1.5
+        let indicatorRect = NSRect(
+            x: max(0, bounds.maxX - indicatorWidth),
+            y: 1,
+            width: indicatorWidth,
+            height: max(0, bounds.height - 2)
+        )
+        guard indicatorRect.height > 1 else { return }
+        let path = NSBezierPath(
+            roundedRect: indicatorRect,
+            xRadius: indicatorWidth / 2,
+            yRadius: indicatorWidth / 2
+        )
+        theme.accent.setFill()
+        path.fill()
     }
 }
 

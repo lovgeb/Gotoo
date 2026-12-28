@@ -907,4 +907,27 @@ struct AccessibilityTargetSizeTests {
         #expect(!reusedLabel.contains("old-notes.txt"))
         #expect(!reusedLabel.contains(conflictToken))
     }
+
+    @MainActor
+    @Test("Miller column resize handle meets 24pt minimum target width while preserving 0.5pt hairline")
+    func millerColumnResizeHandleTargetSize() throws {
+        _ = NSApplication.shared
+        let dir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("gotoo-miller-target-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+        try Data("x".utf8).write(to: dir.appendingPathComponent("sample.txt"))
+
+        let colView = FileColumnsView(frame: NSRect(x: 0, y: 0, width: 720, height: 340))
+        colView.disableLiveQuickLookView = true
+        colView.setEntries(FileService.loadEntries(at: dir), sortKey: .name, ascending: true, groupBy: .none, folderPlacement: .top)
+        colView.layoutSubtreeIfNeeded()
+
+        #expect(MillerColumnResizeHandleView.hitWidth >= DesignTokens.minPointerTarget)
+        let handleFrame = try #require(colView.columnResizeHandleFrameForTesting(at: 0))
+        let hairlineFrame = try #require(colView.columnRightHairlineFrameForTesting(at: 0))
+        #expect(handleFrame.width >= DesignTokens.minPointerTarget)
+        #expect(handleFrame.height >= DesignTokens.minPointerTarget)
+        #expect(abs(hairlineFrame.width - DesignTokens.strokeHairline) <= 0.01)
+    }
 }
