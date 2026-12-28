@@ -2116,12 +2116,13 @@ public final class ConvertAndShrinkWindowController: GotooAccessibleWindowContro
         style: .neutral
     )
 
-    internal typealias BatchRunner = @Sendable (
-        [FileEntry],
-        MediaConversionOptions,
-        ToolOperationCancelToken?,
-        (@Sendable (ToolOperationProgress) -> Void)?
-    ) async -> MediaConversionBatchResult
+    internal typealias BatchRunner =
+        @Sendable (
+            [FileEntry],
+            MediaConversionOptions,
+            ToolOperationCancelToken?,
+            (@Sendable (ToolOperationProgress) -> Void)?
+        ) async -> MediaConversionBatchResult
 
     internal var batchRunnerForTesting: BatchRunner = { entries, options, cancelToken, onProgress in
         await MediaConversionService.convertBatch(
