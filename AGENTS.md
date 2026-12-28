@@ -217,3 +217,16 @@ python3 scripts/check-localization.py
 ```bash
 pre-commit validate-config .pre-commit-config.yaml
 ```
+
+## Required Branch-Protection Gate Checks (`main`)
+
+The canonical required status checks for `main` (GitHub repository ruleset `29447647`, "Protect main branch") are the two always-run aggregator jobs:
+
+- **`ci-gate`** (`.github/workflows/ci.yml`, `name: ci-gate`): Aggregates `changes`, `go`, `swift`, and `plugin-js`. Allows path-filtered skips on `go`, `swift`, and `plugin-js` while failing closed on any `failure` or `cancelled` result (or non-`success` `changes` result).
+- **`lint-gate`** (`.github/workflows/lint.yml`, `name: lint-gate`): Aggregates `hygiene-and-shell`, `go-lint`, and `swift-lint`. Fails closed whenever any upstream lint job does not succeed (`failure`, `cancelled`, or unexpected `skipped`).
+
+### Maintenance & Rollout Rules
+
+- **Match exact context names**: Ruleset `29447647` must reference the exact GitHub Actions job `name:` values (`ci-gate` and `lint-gate`).
+- **Keep gates in sync with workflow edits**: When adding, renaming, or adding path filters to jobs in `.github/workflows/ci.yml` or `.github/workflows/lint.yml`, update `ci-gate` or `lint-gate` in the same pull request so branch protection requires no ruleset changes.
+- **Ruleset rollout order**: Require `lint-gate` in ruleset `29447647` immediately; add `ci-gate` to `required_status_checks` once `Swift (Build & Test)` passes reliably on `main` and pull requests.

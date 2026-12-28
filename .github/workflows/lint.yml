@@ -149,3 +149,35 @@ jobs:
 
       - name: Run swift format lint (strict)
         run: swift format lint --strict --configuration .swift-format --recursive Package.swift Sources Tests scripts/generate-icon.swift
+
+  lint-gate:
+    name: lint-gate
+    needs: [hygiene-and-shell, go-lint, swift-lint]
+    if: always()
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Verify Lint job results
+        shell: bash
+        env:
+          HYGIENE_AND_SHELL_RESULT: ${{ needs.hygiene-and-shell.result }}
+          GO_LINT_RESULT: ${{ needs.go-lint.result }}
+          SWIFT_LINT_RESULT: ${{ needs.swift-lint.result }}
+        run: |
+          set -euo pipefail
+
+          echo "Lint results: hygiene-and-shell=${HYGIENE_AND_SHELL_RESULT}, go-lint=${GO_LINT_RESULT}, swift-lint=${SWIFT_LINT_RESULT}"
+
+          FAILED="false"
+          for job in "hygiene-and-shell:${HYGIENE_AND_SHELL_RESULT}" "go-lint:${GO_LINT_RESULT}" "swift-lint:${SWIFT_LINT_RESULT}"; do
+            name="${job%%:*}"
+            result="${job#*:}"
+            if [ "$result" != "success" ]; then
+              echo "::error::Lint job '${name}' did not succeed (result: ${result})."
+              FAILED="true"
+            fi
+          done
+
+          if [ "$FAILED" = "true" ]; then
+            exit 1
+          fi
