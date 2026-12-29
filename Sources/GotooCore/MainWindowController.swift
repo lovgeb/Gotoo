@@ -122,7 +122,6 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
     private var folderSyncWindow: FolderSyncWindowController?
     private var archiveInspectorWindow: ArchiveInspectorWindowController?
     private var markdownEditorWindow: MarkdownEditorWindowController?
-    private var markdownPeekPanel: MarkdownPeekPanelController?
     private lazy var inWindowPeekController: InWindowPeekOverlayController = makeInWindowPeekController()
     private var compressWindow: CompressOptionsWindowController?
     private var serverWindow: ConnectServerWindowController?
@@ -3019,8 +3018,6 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
                     self.archiveInspectorWindow = nil
                 } else if self.markdownEditorWindow?.window.map(ObjectIdentifier.init) == closedObjectID {
                     self.markdownEditorWindow = nil
-                } else if self.markdownPeekPanel?.window.map(ObjectIdentifier.init) == closedObjectID {
-                    self.markdownPeekPanel = nil
                 }
             }
         }
@@ -7873,11 +7870,6 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
             inWindowPeekController.dismiss()
             return
         }
-        if let peek = markdownPeekPanel, peek.window?.isVisible == true {
-            peek.close()
-            markdownPeekPanel = nil
-            return
-        }
         if QLPreviewPanel.sharedPreviewPanelExists(),
             let panel = QLPreviewPanel.shared(),
             panel.isVisible
@@ -7903,10 +7895,6 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
         quickLookOverrideURLs = nil
         if inWindowPeekController.isVisible {
             inWindowPeekController.dismiss()
-        }
-        if let peek = markdownPeekPanel, peek.window?.isVisible == true {
-            peek.close()
-            markdownPeekPanel = nil
         }
         if QLPreviewPanel.sharedPreviewPanelExists(),
             let panel = QLPreviewPanel.shared(),
@@ -12248,19 +12236,6 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
 
     public var currentArchiveInspectorWindow: ArchiveInspectorWindowController? { archiveInspectorWindow }
     public var currentMarkdownEditorWindow: MarkdownEditorWindowController? { markdownEditorWindow }
-    public var currentMarkdownPeekPanel: MarkdownPeekPanelController? { markdownPeekPanel }
-
-    public func showMarkdownPeek(for url: URL) {
-        guard url.isFileURL, MarkdownDocumentService.isMarkdownFile(for: url) else { return }
-        markdownPeekPanel?.close()
-        let panel = MarkdownPeekPanelController(fileURL: url)
-        panel.onOpenInEditor = { [weak self] editorURL in
-            self?.showMarkdownEditor(for: editorURL)
-        }
-        markdownPeekPanel = panel
-        panel.showWindow(nil)
-        panel.window?.makeKeyAndOrderFront(nil)
-    }
 
     public func showMarkdownEditor(
         for url: URL? = nil,
