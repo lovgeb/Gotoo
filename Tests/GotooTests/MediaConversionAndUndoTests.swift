@@ -805,11 +805,12 @@ struct MediaConversionAndUndoTests {
         let shrinkSnapshots = shrinkProgressBox.withLock { $0 }
         #expect(!shrinkSnapshots.isEmpty)
         #expect(shrinkSnapshots.allSatisfy { $0.total == 3 })
-        #expect(shrinkSnapshots.allSatisfy { $0.fraction >= 0.0 && $0.fraction <= 1.0 })
-        for idx in 1..<shrinkSnapshots.count {
-            #expect(shrinkSnapshots[idx].fraction >= shrinkSnapshots[idx - 1].fraction - 0.0001)
+        let shrinkFractions = try shrinkSnapshots.map { try #require($0.fraction) }
+        #expect(shrinkFractions.allSatisfy { $0 >= 0.0 && $0 <= 1.0 })
+        for idx in 1..<shrinkFractions.count {
+            #expect(shrinkFractions[idx] >= shrinkFractions[idx - 1] - 0.0001)
         }
-        #expect(shrinkSnapshots.contains { $0.completed == 1 && $0.fraction > (1.0 / 3.0) })
+        #expect(shrinkSnapshots.contains { $0.completed == 1 && ($0.fraction ?? -1.0) > (1.0 / 3.0) })
         let finalShrinkSnapshot = try #require(shrinkSnapshots.last)
         #expect(finalShrinkSnapshot.completed == 3)
         #expect(finalShrinkSnapshot.fraction == 1.0)
@@ -864,8 +865,9 @@ struct MediaConversionAndUndoTests {
         let combineSnapshots = combineProgressBox.withLock { $0 }
         #expect(!combineSnapshots.isEmpty)
         #expect(combineSnapshots.allSatisfy { $0.total == 3 })
-        for idx in 1..<combineSnapshots.count {
-            #expect(combineSnapshots[idx].fraction >= combineSnapshots[idx - 1].fraction - 0.0001)
+        let combineFractions = try combineSnapshots.map { try #require($0.fraction) }
+        for idx in 1..<combineFractions.count {
+            #expect(combineFractions[idx] >= combineFractions[idx - 1] - 0.0001)
         }
         let finalCombineSnapshot = try #require(combineSnapshots.last)
         #expect(finalCombineSnapshot.completed == 3)
