@@ -373,21 +373,49 @@ public enum TransferSkipRuleEngine {
         return result
     }
 
+    internal struct DirectoryMoveInspection: Sendable, Equatable {
+        let containsSkippedItem: Bool
+        let nonSkippedBytes: Int64
+    }
+
+    internal static func rulesRequireFileSize(_ rules: [TransferSkipRule]) -> Bool {
+        rules.contains { rule in
+            rule.isEnabled && ((rule.minSizeBytes ?? 0) > 0 || (rule.maxSizeBytes ?? -1) >= 0)
+        }
+    }
+
+    internal static func rulesRequireModificationDate(_ rules: [TransferSkipRule]) -> Bool {
+        rules.contains { rule in
+            rule.isEnabled && ((rule.minModifiedAgeHours ?? 0) > 0 || (rule.maxModifiedAgeHours ?? 0) > 0)
+        }
+    }
+
     /// Fast pre-check used by local same-volume `.move` to determine whether a directory contains any skipped descendant.
     public static func directoryContainsSkippedItem(
         at directoryURL: URL,
         rules: [TransferSkipRule],
         now: Date = Date()
     ) -> Bool {
-        guard !rules.isEmpty else { return false }
+        let enabledRules = rules.filter(\.isEnabled)
+        guard !enabledRules.isEmpty else { return false }
         let fm = FileManager.default
         let resolvedRoot = directoryURL.resolvingSymlinksInPath().standardizedFileURL
         let basePath = resolvedRoot.path
         let basePrefix = basePath.hasSuffix("/") ? basePath : basePath + "/"
+        let needsFileSize = rulesRequireFileSize(enabledRules)
+        let needsModificationDate = rulesRequireModificationDate(enabledRules)
+        var resourceKeys: [URLResourceKey] = [.isDirectoryKey, .isSymbolicLinkKey]
+        if needsFileSize {
+            resourceKeys.append(.fileSizeKey)
+        }
+        if needsModificationDate {
+            resourceKeys.append(.contentModificationDateKey)
+        }
+        let resourceKeySet = Set(resourceKeys)
         guard
             let enumerator = fm.enumerator(
                 at: resolvedRoot,
-                includingPropertiesForKeys: [.isDirectoryKey, .isSymbolicLinkKey, .fileSizeKey, .contentModificationDateKey],
+                includingPropertiesForKeys: resourceKeys,
                 options: []
             )
         else {
@@ -395,11 +423,12 @@ public enum TransferSkipRuleEngine {
         }
         let slashSet = CharacterSet(charactersIn: "/")
         while let item = enumerator.nextObject() as? URL {
-            let rv = try? item.resourceValues(forKeys: [.isDirectoryKey, .isSymbolicLinkKey, .fileSizeKey, .contentModificationDateKey])
+            let rv = try? item.resourceValues(forKeys: resourceKeySet)
             if rv?.isSymbolicLink == true {
+                enumerator.skipDescendants()
                 continue
             }
-            let itemPath = item.resolvingSymlinksInPath().standardizedFileURL.path
+            let itemPath = item.standardizedFileURL.path
             guard itemPath.hasPrefix(basePrefix) else { continue }
             let rel = String(itemPath.dropFirst(basePrefix.count)).trimmingCharacters(in: slashSet)
             guard !rel.isEmpty else { continue }
@@ -408,14 +437,83 @@ public enum TransferSkipRuleEngine {
                 name: item.lastPathComponent,
                 relativePath: rel,
                 isDirectory: isDir,
-                fileSize: isDir ? nil : rv?.fileSize.map { Int64(max(0, $0)) },
-                modificationDate: rv?.contentModificationDate
+                fileSize: (isDir || !needsFileSize) ? nil : rv?.fileSize.map { Int64(max(0, $0)) },
+                modificationDate: needsModificationDate ? rv?.contentModificationDate : nil
             )
-            if shouldSkip(candidate, rules: rules, now: now) {
+            if shouldSkip(candidate, rules: enabledRules, now: now) {
                 return true
             }
         }
         return false
+    }
+
+    /// Single-pass inspection for same-volume local directory moves: detects skipped descendants while tallying
+    /// non-skipped file bytes so fallback copies do not need a second `FileService.totalByteSize` traversal.
+    internal static func inspectDirectoryForMove(
+        at directoryURL: URL,
+        rules: [TransferSkipRule],
+        now: Date = Date()
+    ) -> DirectoryMoveInspection {
+        let enabledRules = rules.filter(\.isEnabled)
+        guard !enabledRules.isEmpty else {
+            return DirectoryMoveInspection(containsSkippedItem: false, nonSkippedBytes: 0)
+        }
+        let fm = FileManager.default
+        let resolvedRoot = directoryURL.resolvingSymlinksInPath().standardizedFileURL
+        let basePath = resolvedRoot.path
+        let basePrefix = basePath.hasSuffix("/") ? basePath : basePath + "/"
+        let needsModificationDate = rulesRequireModificationDate(enabledRules)
+        var resourceKeys: [URLResourceKey] = [.isDirectoryKey, .isSymbolicLinkKey, .fileSizeKey]
+        if needsModificationDate {
+            resourceKeys.append(.contentModificationDateKey)
+        }
+        let resourceKeySet = Set(resourceKeys)
+        guard
+            let enumerator = fm.enumerator(
+                at: resolvedRoot,
+                includingPropertiesForKeys: resourceKeys,
+                options: []
+            )
+        else {
+            return DirectoryMoveInspection(containsSkippedItem: false, nonSkippedBytes: 0)
+        }
+        let slashSet = CharacterSet(charactersIn: "/")
+        var containsSkipped = false
+        var nonSkippedBytes: Int64 = 0
+        while let item = enumerator.nextObject() as? URL {
+            let rv = try? item.resourceValues(forKeys: resourceKeySet)
+            if rv?.isSymbolicLink == true {
+                enumerator.skipDescendants()
+                continue
+            }
+            let itemPath = item.standardizedFileURL.path
+            guard itemPath.hasPrefix(basePrefix) else { continue }
+            let rel = String(itemPath.dropFirst(basePrefix.count)).trimmingCharacters(in: slashSet)
+            guard !rel.isEmpty else { continue }
+            let isDir = rv?.isDirectory == true
+            let fileSize: Int64? = isDir ? nil : rv?.fileSize.map { Int64(max(0, $0)) }
+            let candidate = TransferSkipCandidate(
+                name: item.lastPathComponent,
+                relativePath: rel,
+                isDirectory: isDir,
+                fileSize: fileSize,
+                modificationDate: needsModificationDate ? rv?.contentModificationDate : nil
+            )
+            if shouldSkip(candidate, rules: enabledRules, now: now) {
+                containsSkipped = true
+                if isDir {
+                    enumerator.skipDescendants()
+                }
+                continue
+            }
+            if !isDir, let size = fileSize {
+                nonSkippedBytes += size
+            }
+        }
+        return DirectoryMoveInspection(
+            containsSkippedItem: containsSkipped,
+            nonSkippedBytes: containsSkipped ? nonSkippedBytes : 0
+        )
     }
 
     /// Validates whether a user-supplied regex pattern compiles cleanly.

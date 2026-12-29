@@ -378,4 +378,133 @@ struct TransferSkipRuleTests {
         #expect(plan.items.map(\.relativePath) == ["main.swift"])
         #expect(plan.skippedCount == 2)
     }
+
+    @Test func directoryContainsSkippedItemMatchesNestedAndIgnoresSymlinks() throws {
+        let root = try makeTempDir("skip-symlink-check")
+        defer { try? FileManager.default.removeItem(at: root) }
+
+        let targetDir = root.appendingPathComponent("project", isDirectory: true)
+        let nestedDir = targetDir.appendingPathComponent("a/b", isDirectory: true)
+        let externalDir = root.appendingPathComponent("external", isDirectory: true)
+        try FileManager.default.createDirectory(at: nestedDir, withIntermediateDirectories: true)
+        try FileManager.default.createDirectory(at: externalDir, withIntermediateDirectories: true)
+
+        try Data("keep".utf8).write(to: nestedDir.appendingPathComponent("keep.txt"))
+        let externalTmp = externalDir.appendingPathComponent("outside.tmp")
+        try Data("tmp".utf8).write(to: externalTmp)
+        try Data("ds".utf8).write(to: externalDir.appendingPathComponent(".DS_Store"))
+
+        // Symlinks to skipped files or directories must be ignored.
+        try FileManager.default.createSymbolicLink(
+            at: nestedDir.appendingPathComponent("link-to-tmp.tmp"),
+            withDestinationURL: externalTmp
+        )
+        try FileManager.default.createSymbolicLink(
+            at: targetDir.appendingPathComponent("linked-external"),
+            withDestinationURL: externalDir
+        )
+
+        let defaultRules = TransferSkipRuleEngine.defaultPresetRules
+        #expect(!TransferSkipRuleEngine.rulesRequireFileSize(defaultRules))
+        #expect(!TransferSkipRuleEngine.rulesRequireModificationDate(defaultRules))
+        #expect(!TransferSkipRuleEngine.directoryContainsSkippedItem(at: targetDir, rules: defaultRules))
+
+        // Real nested relative-path match must be detected without per-entry realpath.
+        let relPathRule = TransferSkipRule(
+            name: "Nested Temp",
+            target: .filesOnly,
+            matchField: .relativePath,
+            matchMode: .glob,
+            patterns: ["a/*/match.tmp"]
+        )
+        let realMatch = nestedDir.appendingPathComponent("match.tmp")
+        try Data("skipme".utf8).write(to: realMatch)
+        #expect(TransferSkipRuleEngine.directoryContainsSkippedItem(at: targetDir, rules: [relPathRule]))
+
+        // Size and modification-date thresholds trigger conditional resource-key loading.
+        let sizeRule = TransferSkipRule(name: "Large", target: .filesOnly, minSizeBytes: 100)
+        #expect(TransferSkipRuleEngine.rulesRequireFileSize([sizeRule]))
+        #expect(!TransferSkipRuleEngine.rulesRequireModificationDate([sizeRule]))
+        #expect(!TransferSkipRuleEngine.directoryContainsSkippedItem(at: targetDir, rules: [sizeRule]))
+        try Data(repeating: 0x41, count: 128).write(to: nestedDir.appendingPathComponent("big.bin"))
+        #expect(TransferSkipRuleEngine.directoryContainsSkippedItem(at: targetDir, rules: [sizeRule]))
+
+        let oldDate = Date(timeIntervalSince1970: 1_600_000_000)
+        let now = Date(timeIntervalSince1970: 1_700_000_000)
+        let ageRule = TransferSkipRule(name: "Old", target: .filesOnly, minModifiedAgeHours: 24)
+        #expect(!TransferSkipRuleEngine.rulesRequireFileSize([ageRule]))
+        #expect(TransferSkipRuleEngine.rulesRequireModificationDate([ageRule]))
+        try FileManager.default.setAttributes([.modificationDate: oldDate], ofItemAtPath: realMatch.path)
+        #expect(TransferSkipRuleEngine.directoryContainsSkippedItem(at: targetDir, rules: [ageRule], now: now))
+    }
+
+    @Test func inspectDirectoryForMoveTalliesNonSkippedBytesAndPrunesSkippedSubtrees() throws {
+        let root = try makeTempDir("move-inspect")
+        defer { try? FileManager.default.removeItem(at: root) }
+
+        let dirWithSkips = root.appendingPathComponent("withSkips", isDirectory: true)
+        let subDir = dirWithSkips.appendingPathComponent("sub", isDirectory: true)
+        let nodeModules = dirWithSkips.appendingPathComponent("node_modules/pkg", isDirectory: true)
+        try FileManager.default.createDirectory(at: subDir, withIntermediateDirectories: true)
+        try FileManager.default.createDirectory(at: nodeModules, withIntermediateDirectories: true)
+
+        try Data(repeating: 1, count: 10).write(to: dirWithSkips.appendingPathComponent("keep.txt"))
+        try Data(repeating: 2, count: 20).write(to: subDir.appendingPathComponent("more.txt"))
+        try Data(repeating: 3, count: 50).write(to: dirWithSkips.appendingPathComponent("ignored.tmp"))
+        try Data(repeating: 4, count: 500).write(to: nodeModules.appendingPathComponent("index.js"))
+
+        let rules = [
+            TransferSkipRule(name: "Node", target: .foldersOnly, patterns: ["node_modules"]),
+            TransferSkipRule(name: "Temp", target: .filesOnly, patterns: ["*.tmp"]),
+        ]
+        let skippedInspection = TransferSkipRuleEngine.inspectDirectoryForMove(at: dirWithSkips, rules: rules)
+        #expect(skippedInspection.containsSkippedItem)
+        #expect(skippedInspection.nonSkippedBytes == 30)
+
+        let cleanDir = root.appendingPathComponent("clean", isDirectory: true)
+        try FileManager.default.createDirectory(at: cleanDir, withIntermediateDirectories: true)
+        try Data(repeating: 5, count: 40).write(to: cleanDir.appendingPathComponent("ok.txt"))
+        let cleanInspection = TransferSkipRuleEngine.inspectDirectoryForMove(at: cleanDir, rules: rules)
+        #expect(!cleanInspection.containsSkippedItem)
+        #expect(cleanInspection.nonSkippedBytes == 0)
+    }
+
+    @Test func mixedBatchSameVolumeMovePreservesSkippedItemsAndMovesRenameableFolder() throws {
+        let root = try makeTempDir("move-mixed-batch")
+        defer { try? FileManager.default.removeItem(at: root) }
+
+        let renameFolder = root.appendingPathComponent("renameFolder", isDirectory: true)
+        let fallbackFolder = root.appendingPathComponent("fallbackFolder", isDirectory: true)
+        let dstParent = root.appendingPathComponent("dstParent", isDirectory: true)
+        try FileManager.default.createDirectory(at: renameFolder, withIntermediateDirectories: true)
+        try FileManager.default.createDirectory(at: fallbackFolder, withIntermediateDirectories: true)
+        try FileManager.default.createDirectory(at: dstParent, withIntermediateDirectories: true)
+
+        try Data(repeating: 0x11, count: 1000).write(to: renameFolder.appendingPathComponent("big.bin"))
+        let keepFile = fallbackFolder.appendingPathComponent("keep.txt")
+        let skipFile = fallbackFolder.appendingPathComponent("scratch.tmp")
+        try Data(repeating: 0x22, count: 12).write(to: keepFile)
+        try Data(repeating: 0x33, count: 99).write(to: skipFile)
+
+        let rules = [
+            TransferSkipRule(name: "Temp", target: .filesOnly, patterns: ["*.tmp"])
+        ]
+        let taskItem = TaskQueue.TaskItem(kind: .move, title: "Mixed Move", destination: dstParent)
+        let result = TaskQueue.runPerItemTransfer(
+            urls: [renameFolder, fallbackFolder],
+            destination: dstParent,
+            isMove: true,
+            conflictPolicy: .overwrite,
+            task: taskItem,
+            skipRules: rules
+        )
+        #expect((try? result.get()) != nil)
+        #expect(taskItem.skippedItemCount == 1)
+        #expect(FileManager.default.fileExists(atPath: dstParent.appendingPathComponent("renameFolder/big.bin").path))
+        #expect(!FileManager.default.fileExists(atPath: renameFolder.path))
+        #expect(FileManager.default.fileExists(atPath: dstParent.appendingPathComponent("fallbackFolder/keep.txt").path))
+        #expect(!FileManager.default.fileExists(atPath: dstParent.appendingPathComponent("fallbackFolder/scratch.tmp").path))
+        #expect(!FileManager.default.fileExists(atPath: keepFile.path))
+        #expect(FileManager.default.fileExists(atPath: skipFile.path))
+    }
 }

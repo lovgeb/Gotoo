@@ -322,10 +322,11 @@ public enum LocalDirectoryUploadPlanner {
         var totalBytes: Int64 = 0
         var skippedCount = 0
         var visitedDirs = Set<String>()
+        let needsModificationDate = TransferSkipRuleEngine.rulesRequireModificationDate(skipRules)
         let resourceKeys: [URLResourceKey] =
-            skipRules.isEmpty
-            ? [.isDirectoryKey, .isSymbolicLinkKey, .fileSizeKey]
-            : [.isDirectoryKey, .isSymbolicLinkKey, .fileSizeKey, .contentModificationDateKey]
+            needsModificationDate
+            ? [.isDirectoryKey, .isSymbolicLinkKey, .fileSizeKey, .contentModificationDateKey]
+            : [.isDirectoryKey, .isSymbolicLinkKey, .fileSizeKey]
 
         func walk(localDir: URL, remoteDir: String, relativePrefix: String) -> FileOpError? {
             let canonical = localDir.resolvingSymlinksInPath().standardizedFileURL.path

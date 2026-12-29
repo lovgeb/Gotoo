@@ -994,23 +994,37 @@ public final class TaskQueue {
         }
 
         let activeSkipRules = skipRules ?? TransferSkipRuleEngine.resolveActiveRules()
-        let sameVolumeFlags = urls.map { url -> Bool in
-            guard isMove && FileService.areOnSameVolume(url, destination) else { return false }
+        var sameVolumeFlags: [Bool] = []
+        sameVolumeFlags.reserveCapacity(urls.count)
+        var precomputedFallbackBytes: Int64 = 0
+        var urlsNeedingByteSize: [URL] = []
+
+        for url in urls {
+            guard isMove && FileService.areOnSameVolume(url, destination) else {
+                sameVolumeFlags.append(false)
+                urlsNeedingByteSize.append(url)
+                continue
+            }
             if conflictPolicy == .merge {
                 let candidate = destination.appendingPathComponent(url.lastPathComponent)
                 if FileService.isRealDirectory(url) && FileService.isRealDirectory(candidate) {
-                    return false
+                    sameVolumeFlags.append(false)
+                    urlsNeedingByteSize.append(url)
+                    continue
                 }
             }
-            if !activeSkipRules.isEmpty && FileService.isRealDirectory(url)
-                && TransferSkipRuleEngine.directoryContainsSkippedItem(at: url, rules: activeSkipRules)
-            {
-                return false
+            if !activeSkipRules.isEmpty && FileService.isRealDirectory(url) {
+                let inspection = TransferSkipRuleEngine.inspectDirectoryForMove(at: url, rules: activeSkipRules)
+                if inspection.containsSkippedItem {
+                    sameVolumeFlags.append(false)
+                    precomputedFallbackBytes += max(0, inspection.nonSkippedBytes)
+                    continue
+                }
             }
-            return true
+            sameVolumeFlags.append(true)
         }
-        let allSameVolumeMoves = sameVolumeFlags.allSatisfy { $0 }
-        let totalBytes: Int64 = allSameVolumeMoves ? 0 : max(0, FileService.totalByteSize(of: urls))
+        let extraBytes: Int64 = urlsNeedingByteSize.isEmpty ? 0 : max(0, FileService.totalByteSize(of: urlsNeedingByteSize))
+        let totalBytes: Int64 = precomputedFallbackBytes + extraBytes
         let totalCount = Double(urls.count)
         let acc = task?.accumulator ?? TransferAccumulator()
         var transferred: [(from: URL, to: URL)] = []
