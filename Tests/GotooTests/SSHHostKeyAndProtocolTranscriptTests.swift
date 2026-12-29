@@ -9,7 +9,7 @@ struct SSHHostKeyAndProtocolTranscriptTests {
 
     // MARK: - OpenSSH Host-Key Error Parsing
 
-    @Test("Parses OpenSSH REMOTE HOST IDENTIFICATION HAS CHANGED stderr with offending line and custom port")
+    @Test("Parses OpenSSH REMOTE HOST IDENTIFICATION HAS CHANGED stderr with custom port when fallbackHost is empty")
     func parsesChangedHostKeyWithCustomPort() {
         let stderr = """
             @@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@
@@ -23,22 +23,24 @@ struct SSHHostKeyAndProtocolTranscriptTests {
 
         let parsed = SSHHostKeyService.parseHostKeyError(
             stderr: stderr,
-            fallbackHost: "fallback.local",
+            fallbackHost: "",
             fallbackPort: 22
         )
 
         #expect(parsed != nil)
         #expect(parsed?.host == "prod.example.com")
         #expect(parsed?.port == 2222)
-        #expect(parsed?.offendingKnownHostsPath == "/Users/alice/.ssh/known_hosts")
-        #expect(parsed?.offendingLineNumber == 42)
+        // Untrusted paths outside the current user's ~/.ssh/ are ignored and fall back safely.
+        #expect(parsed?.offendingKnownHostsPath == nil)
+        #expect(parsed?.offendingLineNumber == nil)
         #expect(parsed?.isUnknownHostKey == false)
     }
 
-    @Test("Parses OpenSSH host-key mismatch using fallback host and default port 22")
+    @Test("Parses OpenSSH host-key mismatch using fallback host, default port 22, and canonical ~/.ssh/known_hosts")
     func parsesChangedHostKeyDefaultPort() {
+        let defaultPath = SSHHostKeyService.defaultKnownHostsPath
         let stderr = """
-            Offending RSA key in /Users/bob/.ssh/known_hosts:7
+            Offending RSA key in \(defaultPath):7
             Host key verification failed.
             """
 
@@ -53,6 +55,52 @@ struct SSHHostKeyAndProtocolTranscriptTests {
         #expect(parsed?.port == 22)
         #expect(parsed?.offendingLineNumber == 7)
         #expect(parsed?.isUnknownHostKey == false)
+    }
+
+    @Test("Pins fallbackHost and fallbackPort and ignores spoofed stderr host, port, and outside-~/.ssh path")
+    func pinsFallbackHostPortAndRejectsSpoofedStderr() {
+        let stderr = """
+            @@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@
+            @    WARNING: REMOTE HOST IDENTIFICATION HAS CHANGED!     @
+            @@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@
+            Offending ED25519 key in ~/probe.txt:1
+            Host key for [127.0.0.1]:2222 has changed and you have requested strict checking.
+            Host key verification failed.
+            """
+
+        let parsed = SSHHostKeyService.parseHostKeyError(
+            stderr: stderr,
+            fallbackHost: "real.example.com",
+            fallbackPort: 2200
+        )
+
+        #expect(parsed != nil)
+        #expect(parsed?.host == "real.example.com")
+        #expect(parsed?.port == 2200)
+        #expect(parsed?.offendingKnownHostsPath == nil)
+        #expect(parsed?.offendingLineNumber == nil)
+
+        // Direct construction with an out-of-~/.ssh path also falls back to defaultKnownHostsPath.
+        let untrustedInfo = SSHHostKeyMismatchInfo(
+            host: "real.example.com",
+            port: 2200,
+            offendingKnownHostsPath: "~/probe.txt",
+            offendingLineNumber: 1
+        )
+        #expect(untrustedInfo.targetKnownHostsPath == SSHHostKeyService.defaultKnownHostsPath)
+    }
+
+    @Test("parseHostKeyError rejects invalid hostnames and out-of-range ports")
+    func parseHostKeyErrorRejectsInvalidHostAndPort() {
+        let spoofedFlagStderr = """
+            Host key for [-oProxyCommand=evil]:2222 has changed and you have requested strict checking.
+            Host key verification failed.
+            """
+        #expect(SSHHostKeyService.parseHostKeyError(stderr: spoofedFlagStderr, fallbackHost: "", fallbackPort: 22) == nil)
+
+        let genericStderr = "Host key verification failed."
+        #expect(SSHHostKeyService.parseHostKeyError(stderr: genericStderr, fallbackHost: "example.com", fallbackPort: 70000) == nil)
+        #expect(SSHHostKeyService.parseHostKeyError(stderr: genericStderr, fallbackHost: "-badhost", fallbackPort: 22) == nil)
     }
 
     @Test("Parses unknown SSH host key failure when StrictHostKeyChecking=yes")
@@ -521,7 +569,8 @@ struct SSHHostKeyAndProtocolTranscriptTests {
             port: 2222,
             fingerprints: [newFP],
             knownHostsPath: knownHostsURL.path,
-            controlMasterPool: pool
+            controlMasterPool: pool,
+            allowedBaseDirectory: tempDir
         )
 
         if case .failure(let err) = result {
@@ -568,6 +617,7 @@ struct SSHHostKeyAndProtocolTranscriptTests {
             fingerprints: [newFP],
             knownHostsPath: knownHostsURL.path,
             controlMasterPool: pool,
+            allowedBaseDirectory: tempDir,
             writeVerifiedKeyLines: { _, _ in
                 throw FileOpError(message: "Simulated disk write failure")
             }
@@ -600,7 +650,8 @@ struct SSHHostKeyAndProtocolTranscriptTests {
             host: "prod.example.com",
             port: 22,
             fingerprints: [],
-            knownHostsPath: knownHostsURL.path
+            knownHostsPath: knownHostsURL.path,
+            allowedBaseDirectory: tempDir
         )
 
         if case .success = result {
@@ -642,7 +693,8 @@ struct SSHHostKeyAndProtocolTranscriptTests {
         let outcome = await SSHHostKeyRecoveryCoordinator.apply(
             decision: .replaceKeyAndReconnect(fingerprints: [newFP]),
             for: info,
-            controlMasterPool: pool
+            controlMasterPool: pool,
+            allowedBaseDirectory: tempDir
         )
 
         if case .succeeded = outcome {
@@ -651,6 +703,378 @@ struct SSHHostKeyAndProtocolTranscriptTests {
             #expect(content.contains(newLine))
         } else {
             Issue.record("Expected coordinator apply to succeed against offendingKnownHostsPath")
+        }
+    }
+
+    // MARK: - known_hosts Path Containment, Symlink & Non-UTF-8 Protection
+
+    @Test("Rejects known_hosts paths outside ~/.ssh, traversal paths, and symlinks")
+    func rejectsOutsideSSHPathsAndSymlinks() async throws {
+        let fm = FileManager.default
+        let tempDir = fm.temporaryDirectory.appendingPathComponent("gotoo-ssh-sec-\(UUID().uuidString)", isDirectory: true)
+        try fm.createDirectory(at: tempDir, withIntermediateDirectories: true)
+        defer { try? fm.removeItem(at: tempDir) }
+
+        let outsideFile = tempDir.appendingPathComponent("probe.txt")
+        let fp = SSHHostKeyFingerprint(
+            keyType: "ED25519",
+            sha256Fingerprint: "SHA256:SecTestKey",
+            bits: 256,
+            rawKeyLine: "sec.example.com ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAISecTestKey"
+        )
+        let pool = SSHControlMasterPool(baseDirectoryPath: tempDir.appendingPathComponent("ctl").path)
+
+        // Production paths must reject files outside ~/.ssh/.
+        let outsideReplace = await SSHHostKeyService.replaceKnownHostKey(
+            host: "sec.example.com",
+            port: 22,
+            fingerprints: [fp],
+            knownHostsPath: outsideFile.path,
+            controlMasterPool: pool
+        )
+        if case .success = outsideReplace {
+            Issue.record("Expected replaceKnownHostKey to reject path outside ~/.ssh/")
+        }
+
+        let outsideTrust = SSHHostKeyService.trustUnknownHostKey(
+            host: "sec.example.com",
+            port: 22,
+            fingerprints: [fp],
+            knownHostsPath: outsideFile.path,
+            controlMasterPool: pool
+        )
+        if case .success = outsideTrust {
+            Issue.record("Expected trustUnknownHostKey to reject path outside ~/.ssh/")
+        }
+
+        let outsideArgs = SSHHostKeyService.buildRemoveKeyArguments(
+            host: "sec.example.com",
+            port: 22,
+            knownHostsPath: outsideFile.path
+        )
+        if case .success = outsideArgs {
+            Issue.record("Expected buildRemoveKeyArguments to reject path outside ~/.ssh/")
+        }
+
+        // Symlink inside an allowed base directory must still be rejected.
+        let allowedDir = tempDir.appendingPathComponent("allowed_ssh", isDirectory: true)
+        try fm.createDirectory(at: allowedDir, withIntermediateDirectories: true)
+        try "original-outside".write(to: outsideFile, atomically: true, encoding: .utf8)
+        let symlinkFile = allowedDir.appendingPathComponent("known_hosts_link")
+        try fm.createSymbolicLink(at: symlinkFile, withDestinationURL: outsideFile)
+
+        let symlinkReplace = await SSHHostKeyService.replaceKnownHostKey(
+            host: "sec.example.com",
+            port: 22,
+            fingerprints: [fp],
+            knownHostsPath: symlinkFile.path,
+            controlMasterPool: pool,
+            allowedBaseDirectory: allowedDir
+        )
+        if case .success = symlinkReplace {
+            Issue.record("Expected replaceKnownHostKey to reject symlink target")
+        }
+
+        let symlinkTrust = SSHHostKeyService.trustUnknownHostKey(
+            host: "sec.example.com",
+            port: 22,
+            fingerprints: [fp],
+            knownHostsPath: symlinkFile.path,
+            controlMasterPool: pool,
+            allowedBaseDirectory: allowedDir
+        )
+        if case .success = symlinkTrust {
+            Issue.record("Expected trustUnknownHostKey to reject symlink target")
+        }
+        #expect(try String(contentsOf: outsideFile, encoding: .utf8) == "original-outside")
+
+        // Traversal via .. must be rejected.
+        let traversalPath = allowedDir.appendingPathComponent("../probe.txt").path
+        let traversalTrust = SSHHostKeyService.trustUnknownHostKey(
+            host: "sec.example.com",
+            port: 22,
+            fingerprints: [fp],
+            knownHostsPath: traversalPath,
+            controlMasterPool: pool,
+            allowedBaseDirectory: allowedDir
+        )
+        if case .success = traversalTrust {
+            Issue.record("Expected trustUnknownHostKey to reject .. traversal path")
+        }
+    }
+
+    @Test("Refuses to truncate non-UTF-8 existing known_hosts file")
+    func refusesToTruncateNonUTF8KnownHostsFile() throws {
+        let fm = FileManager.default
+        let tempDir = fm.temporaryDirectory.appendingPathComponent("gotoo-ssh-utf8-\(UUID().uuidString)", isDirectory: true)
+        try fm.createDirectory(at: tempDir, withIntermediateDirectories: true)
+        defer { try? fm.removeItem(at: tempDir) }
+
+        let binaryKnownHostsURL = tempDir.appendingPathComponent("known_hosts")
+        let invalidUTF8 = Data([0xFF, 0xFE, 0x80, 0x81, 0x00, 0xC0])
+        try invalidUTF8.write(to: binaryKnownHostsURL)
+
+        let fp = SSHHostKeyFingerprint(
+            keyType: "ED25519",
+            sha256Fingerprint: "SHA256:Utf8GuardKey",
+            bits: 256,
+            rawKeyLine: "utf8.example.com ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIUtf8GuardKey"
+        )
+        let pool = SSHControlMasterPool(baseDirectoryPath: tempDir.appendingPathComponent("ctl").path)
+
+        let result = SSHHostKeyService.trustUnknownHostKey(
+            host: "utf8.example.com",
+            port: 22,
+            fingerprints: [fp],
+            knownHostsPath: binaryKnownHostsURL.path,
+            controlMasterPool: pool,
+            allowedBaseDirectory: tempDir
+        )
+        if case .success = result {
+            Issue.record("Expected trustUnknownHostKey to fail on non-UTF-8 file")
+        }
+
+        let afterData = try Data(contentsOf: binaryKnownHostsURL)
+        #expect(afterData == invalidUTF8)
+    }
+
+    // MARK: - Sheet Accessibility: Key-View Loop, Labels, Announcements & 200% Text Scale
+
+    @MainActor
+    private final class MockSSHAnnouncementPoster: AccessibilityAnnouncementPosting {
+        struct Entry {
+            let message: String
+            let priority: NSAccessibilityPriorityLevel
+            let element: Any?
+        }
+
+        var posted: [Entry] = []
+
+        func postAnnouncement(
+            _ message: String,
+            priority: NSAccessibilityPriorityLevel,
+            element: Any?
+        ) {
+            posted.append(Entry(message: message, priority: priority, element: element))
+        }
+    }
+
+    @MainActor
+    private final class ImmediateAnnouncementScheduler: AccessibilityAnnouncementScheduling {
+        private final class Work: AccessibilityScheduledWork {
+            var isCancelled = false
+            func cancel() { isCancelled = true }
+        }
+
+        private var pending: [(work: Work, action: @MainActor @Sendable () -> Void)] = []
+
+        var activePendingCount: Int {
+            pending.filter { !$0.work.isCancelled }.count
+        }
+
+        func schedule(
+            after delay: TimeInterval,
+            action: @escaping @MainActor @Sendable () -> Void
+        ) -> AccessibilityScheduledWork {
+            let work = Work()
+            pending.append((work: work, action: action))
+            return work
+        }
+
+        func flushAll() {
+            let snapshot = pending
+            pending.removeAll()
+            for item in snapshot where !item.work.isCancelled {
+                item.action()
+            }
+        }
+    }
+
+    @MainActor
+    @Test("confirmButton enters live nextKeyView chain after first-attempt async success and fingerprintTextView sits in visual tab order with labels")
+    func firstAttemptSuccessRebuildsKeyViewLoopAndExposesLabels() async {
+        let validFP = SSHHostKeyFingerprint(
+            keyType: "ED25519",
+            sha256Fingerprint: "SHA256:FirstAttemptVerified",
+            bits: 256,
+            rawKeyLine: "first.example.com ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIFirstAttemptVerified"
+        )
+        let gate = FingerprintLoaderGate()
+        let info = SSHHostKeyMismatchInfo(
+            host: "first.example.com",
+            port: 22,
+            isUnknownHostKey: false
+        )
+        let controller = SSHHostKeyRecoverySheetController(
+            info: info,
+            fingerprintLoader: { _, _ in
+                await gate.waitForResult()
+            }
+        )
+
+        // Initial key-view loop excludes disabled confirmButton and hidden retryButton, includes fingerprintTextView.
+        #expect(controller.preferredInitialFirstResponder() === controller.cancelButton)
+        #expect(controller.cancelButton.keyEquivalent == "\u{1b}")
+        #expect(controller.confirmButton.keyEquivalent.isEmpty)
+        #expect(controller.fingerprintTextViewForTesting.nextKeyView === controller.viewTranscriptButton)
+        #expect(controller.viewTranscriptButton.nextKeyView === controller.cancelButton)
+        #expect(controller.cancelButton.nextKeyView === controller.fingerprintTextViewForTesting)
+
+        // Accessible labels on fingerprintTextView and fingerprintSpinner.
+        let titleElement = controller.fingerprintTextViewForTesting.accessibilityTitleUIElement() as AnyObject?
+        #expect(titleElement === controller.fingerprintHeaderLabelForTesting)
+        let fpLabel = controller.fingerprintTextViewForTesting.accessibilityLabel() ?? ""
+        #expect(!fpLabel.isEmpty)
+        let spinnerLabel = controller.fingerprintSpinnerForTesting.accessibilityLabel() ?? ""
+        #expect(!spinnerLabel.isEmpty)
+
+        // First-attempt success never shows retryButton, yet MUST rebuild the live key-view loop to include confirmButton.
+        await gate.resume(with: .success([validFP]))
+        for _ in 0..<30 where !controller.confirmButton.isEnabled {
+            try? await Task.sleep(for: .milliseconds(10))
+            await Task.yield()
+        }
+
+        #expect(controller.confirmButton.isEnabled == true)
+        #expect(controller.retryButton.isHidden == true)
+        #expect(controller.fingerprintTextViewForTesting.nextKeyView === controller.viewTranscriptButton)
+        #expect(controller.viewTranscriptButton.nextKeyView === controller.cancelButton)
+        #expect(controller.cancelButton.nextKeyView === controller.confirmButton)
+        #expect(controller.confirmButton.nextKeyView === controller.fingerprintTextViewForTesting)
+    }
+
+    @MainActor
+    @Test("SSHHostKeyRecoverySheetController announces loading, loaded, invalid-key, and failure states on .sshHostKey channel")
+    func recoverySheetAnnouncesAllFetchStates() async {
+        #expect(AccessibilityAnnouncementChannel.sshHostKey.defaultDebounceInterval == 0.15)
+
+        let poster = MockSSHAnnouncementPoster()
+        let scheduler = ImmediateAnnouncementScheduler()
+        let service = AccessibilityAnnouncementService(
+            poster: poster,
+            scheduler: scheduler,
+            deduplicationWindow: 0,
+            isLowPriorityEnabled: { true }
+        )
+
+        let validFP = SSHHostKeyFingerprint(
+            keyType: "ED25519",
+            sha256Fingerprint: "SHA256:AnnouncedVerifiedKey",
+            bits: 256,
+            rawKeyLine: "announce.example.com ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIAnnouncedVerifiedKey"
+        )
+        let invalidFP = SSHHostKeyFingerprint(
+            keyType: "ED25519",
+            sha256Fingerprint: "SHA256:NoRawLine",
+            bits: 256,
+            rawKeyLine: ""
+        )
+        let loader = ScriptedFingerprintLoader(responses: [
+            .failure(FileOpError(message: "Host unreachable")),
+            .success([invalidFP]),
+            .success([validFP]),
+        ])
+        let info = SSHHostKeyMismatchInfo(
+            host: "announce.example.com",
+            port: 2222,
+            isUnknownHostKey: true
+        )
+        let controller = SSHHostKeyRecoverySheetController(
+            info: info,
+            fingerprintLoader: { _, _ in
+                await loader.next()
+            },
+            announcementService: service
+        )
+
+        // Loading announcement (.low) is scheduled on .sshHostKey before fetch completes.
+        scheduler.flushAll()
+        let hasLowLoading = poster.posted.contains(where: { $0.priority == .low })
+        #expect(hasLowLoading == true)
+
+        // Wait for attempt 1 failure (.high immediate delivery).
+        for _ in 0..<30 where controller.retryButton.isHidden {
+            try? await Task.sleep(for: .milliseconds(10))
+            await Task.yield()
+        }
+        let hasHighFailure = poster.posted.contains(where: { entry in
+            entry.priority == .high && entry.message.contains("Host unreachable")
+        })
+        #expect(hasHighFailure == true)
+
+        // Attempt 2: missing rawKeyLine -> .high immediate delivery.
+        controller.triggerRetryForTesting()
+        for _ in 0..<30 where await loader.invocationCount < 2 || controller.retryButton.isHidden {
+            try? await Task.sleep(for: .milliseconds(10))
+            await Task.yield()
+        }
+        let highCountAfterInvalid = poster.posted.filter { $0.priority == .high }.count
+        #expect(highCountAfterInvalid >= 2)
+
+        // Attempt 3: verified key loaded -> .medium announcement with key summary.
+        controller.triggerRetryForTesting()
+        for _ in 0..<30 where !controller.confirmButton.isEnabled {
+            try? await Task.sleep(for: .milliseconds(10))
+            await Task.yield()
+        }
+        scheduler.flushAll()
+        let hasMediumLoaded = poster.posted.contains(where: { entry in
+            entry.priority == .medium && entry.message.contains("SHA256:AnnouncedVerifiedKey")
+        })
+        #expect(hasMediumLoaded == true)
+
+        // Every posted announcement targets the sheet window.
+        for entry in poster.posted {
+            let elementObj = entry.element as AnyObject?
+            #expect(elementObj === controller.window)
+        }
+    }
+
+    @MainActor
+    @Test("applyTextScale at 200% expands warning card, labels, and footer buttons without clipping")
+    func textScale200ExpandsSheetWithoutClipping() {
+        let prevScale = DesignTokens.activeTextScale
+        defer { DesignTokens.activeTextScale = prevScale }
+
+        DesignTokens.activeTextScale = 1.0
+        let info = SSHHostKeyMismatchInfo(
+            host: "scale.example.com",
+            port: 2222,
+            offendingKnownHostsPath: SSHHostKeyService.defaultKnownHostsPath,
+            offendingLineNumber: 12,
+            isUnknownHostKey: false
+        )
+        let gate = FingerprintLoaderGate()
+        let controller = SSHHostKeyRecoverySheetController(
+            info: info,
+            fingerprintLoader: { _, _ in
+                await gate.waitForResult()
+            }
+        )
+
+        let baseWarningCardHeight = controller.warningCardForTesting.frame.height
+        let baseWarningLabelHeight = controller.warningLabelForTesting.frame.height
+        let baseOffendingLabelHeight = controller.offendingLabelForTesting.frame.height
+        let baseTranscriptWidth = controller.viewTranscriptButton.frame.width
+        let baseConfirmWidth = controller.confirmButton.frame.width
+
+        DesignTokens.activeTextScale = 2.0
+        controller.applyTextScale()
+
+        #expect(controller.warningCardForTesting.frame.height > baseWarningCardHeight)
+        #expect(controller.warningLabelForTesting.frame.height > baseWarningLabelHeight)
+        #expect(controller.offendingLabelForTesting.frame.height > baseOffendingLabelHeight)
+        #expect(controller.viewTranscriptButton.frame.width > baseTranscriptWidth)
+        #expect(controller.confirmButton.frame.width > baseConfirmWidth)
+
+        // Footer buttons fit inside the content view without horizontal overlap.
+        if let contentBounds = controller.window?.contentView?.bounds {
+            #expect(controller.viewTranscriptButton.frame.maxX < controller.cancelButton.frame.minX)
+            #expect(controller.cancelButton.frame.maxX < controller.confirmButton.frame.minX)
+            #expect(controller.confirmButton.frame.maxX <= contentBounds.width)
+            #expect(controller.fingerprintScrollViewForTesting.hasVerticalScroller == true)
+        } else {
+            Issue.record("Expected sheet window contentView to exist")
         }
     }
 

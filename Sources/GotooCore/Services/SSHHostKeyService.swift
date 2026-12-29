@@ -1,3 +1,4 @@
+import Darwin
 import Foundation
 
 public struct SSHHostKeyMismatchInfo: Equatable, Hashable, Sendable {
@@ -37,12 +38,21 @@ public struct SSHHostKeyMismatchInfo: Equatable, Hashable, Sendable {
     }
 
     public var targetKnownHostsPath: String? {
+        targetKnownHostsPath(allowedBaseDirectory: nil)
+    }
+
+    internal func targetKnownHostsPath(allowedBaseDirectory: URL?) -> String? {
         guard let trimmed = offendingKnownHostsPath?.trimmingCharacters(in: .whitespacesAndNewlines),
             !trimmed.isEmpty
         else {
             return nil
         }
-        return (trimmed as NSString).expandingTildeInPath
+        switch SSHHostKeyService.validateKnownHostsPath(trimmed, allowedBaseDirectory: allowedBaseDirectory) {
+        case .success(let canonicalPath):
+            return canonicalPath
+        case .failure:
+            return SSHHostKeyService.defaultKnownHostsPath
+        }
     }
 }
 
@@ -84,8 +94,86 @@ public enum SSHHostKeyService {
         set { preferenceBox.isPromptOnUnknownHostKeyEnabled = newValue }
     }
 
-    public static let defaultKnownHostsPath: String = FileManager.default.homeDirectoryForCurrentUser
-        .appendingPathComponent(".ssh/known_hosts").path
+    public static let defaultSSHDirectoryURL: URL = FileManager.default.homeDirectoryForCurrentUser
+        .appendingPathComponent(".ssh", isDirectory: true)
+
+    public static let defaultKnownHostsPath: String =
+        defaultSSHDirectoryURL
+        .appendingPathComponent("known_hosts", isDirectory: false).path
+
+    /// Validates and canonicalizes a `known_hosts` path, rejecting symlinks, non-regular files,
+    /// traversal components, and any file not directly inside canonical `~/.ssh/` (or `allowedBaseDirectory` in tests).
+    internal static func validateKnownHostsPath(
+        _ rawPath: String,
+        allowedBaseDirectory: URL? = nil
+    ) -> Result<String, FileOpError> {
+        let invalidPathError = FileOpError(
+            message: GotooL10n.text(
+                "sshHostKey.error.invalidKnownHostsPath",
+                defaultValue: "Invalid known_hosts file path."
+            )
+        )
+        let trimmed = rawPath.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty,
+            !trimmed.hasPrefix("-"),
+            !trimmed.contains(where: { $0.isNewline || $0 == "\0" })
+        else {
+            return .failure(invalidPathError)
+        }
+
+        let expanded = (trimmed as NSString).expandingTildeInPath
+        guard expanded.hasPrefix("/") else {
+            return .failure(invalidPathError)
+        }
+
+        let rawURL = URL(fileURLWithPath: expanded)
+        if rawURL.pathComponents.contains("..") {
+            return .failure(invalidPathError)
+        }
+
+        let baseDirURL = allowedBaseDirectory ?? defaultSSHDirectoryURL
+        guard !isSymbolicLink(atPath: baseDirURL.path) else {
+            return .failure(invalidPathError)
+        }
+        let canonicalBaseURL = baseDirURL.resolvingSymlinksInPath().standardizedFileURL
+
+        let standardizedTarget = rawURL.standardizedFileURL
+        let fileName = standardizedTarget.lastPathComponent
+        guard !fileName.isEmpty, fileName != ".", fileName != ".." else {
+            return .failure(invalidPathError)
+        }
+
+        let parentURL = standardizedTarget.deletingLastPathComponent()
+        guard !isSymbolicLink(atPath: parentURL.path) else {
+            return .failure(invalidPathError)
+        }
+
+        let canonicalParentURL = parentURL.resolvingSymlinksInPath().standardizedFileURL
+        guard canonicalParentURL.path == canonicalBaseURL.path else {
+            return .failure(invalidPathError)
+        }
+
+        let canonicalTargetURL = canonicalParentURL.appendingPathComponent(fileName, isDirectory: false)
+        guard !isExistingNonRegularFile(atPath: standardizedTarget.path),
+            !isExistingNonRegularFile(atPath: canonicalTargetURL.path)
+        else {
+            return .failure(invalidPathError)
+        }
+
+        return .success(canonicalTargetURL.path)
+    }
+
+    private static func isSymbolicLink(atPath path: String) -> Bool {
+        var st = stat()
+        guard lstat(path, &st) == 0 else { return false }
+        return (st.st_mode & S_IFMT) == S_IFLNK
+    }
+
+    private static func isExistingNonRegularFile(atPath path: String) -> Bool {
+        var st = stat()
+        guard lstat(path, &st) == 0 else { return false }
+        return (st.st_mode & S_IFMT) != S_IFREG
+    }
 
     /// Validates an SSH hostname or IP literal before passing it to OpenSSH CLI tools.
     public static func validateHost(_ rawHost: String) -> Result<String, FileOpError> {
@@ -186,6 +274,20 @@ public enum SSHHostKeyService {
         port: Int,
         knownHostsPath: String? = nil
     ) -> Result<[String], FileOpError> {
+        buildRemoveKeyArguments(
+            host: host,
+            port: port,
+            knownHostsPath: knownHostsPath,
+            allowedBaseDirectory: nil
+        )
+    }
+
+    internal static func buildRemoveKeyArguments(
+        host: String,
+        port: Int,
+        knownHostsPath: String? = nil,
+        allowedBaseDirectory: URL?
+    ) -> Result<[String], FileOpError> {
         let target: String
         switch knownHostsTarget(host: host, port: port) {
         case .success(let t): target = t
@@ -193,17 +295,12 @@ public enum SSHHostKeyService {
         }
         var args: [String] = []
         if let path = knownHostsPath?.trimmingCharacters(in: .whitespacesAndNewlines), !path.isEmpty {
-            guard !path.hasPrefix("-"), !path.contains(where: { $0.isNewline || $0 == "\0" }) else {
-                return .failure(
-                    FileOpError(
-                        message: GotooL10n.text(
-                            "sshHostKey.error.invalidKnownHostsPath",
-                            defaultValue: "Invalid known_hosts file path."
-                        )
-                    )
-                )
+            let validatedPath: String
+            switch validateKnownHostsPath(path, allowedBaseDirectory: allowedBaseDirectory) {
+            case .success(let canonical): validatedPath = canonical
+            case .failure(let err): return .failure(err)
             }
-            args.append(contentsOf: ["-f", path])
+            args.append(contentsOf: ["-f", validatedPath])
         }
         args.append(contentsOf: ["-R", target, "--"])
         return .success(args)
@@ -236,18 +333,21 @@ public enum SSHHostKeyService {
         }
 
         let lines = trimmed.components(separatedBy: .newlines)
-        var parsedHost = fallbackHost.trimmingCharacters(in: .whitespacesAndNewlines)
-        var parsedPort = (1...65535).contains(fallbackPort) ? fallbackPort : 22
+        let trimmedFallbackHost = fallbackHost.trimmingCharacters(in: .whitespacesAndNewlines)
+        var parsedHost = trimmedFallbackHost
+        var parsedPort = fallbackPort
         var offendingPath: String?
         var offendingLine: Int?
 
         for line in lines {
             let clean = line.trimmingCharacters(in: .whitespacesAndNewlines)
             if offendingPath == nil, let offending = extractOffendingLocation(from: clean) {
-                offendingPath = offending.path
-                offendingLine = offending.lineNumber
+                if case .success(let canonicalPath) = validateKnownHostsPath(offending.path, allowedBaseDirectory: nil) {
+                    offendingPath = canonicalPath
+                    offendingLine = offending.lineNumber
+                }
             }
-            if let extracted = extractHostAndPort(from: clean) {
+            if trimmedFallbackHost.isEmpty, parsedHost.isEmpty, let extracted = extractHostAndPort(from: clean) {
                 parsedHost = extracted.host
                 if let extractedPort = extracted.port {
                     parsedPort = extractedPort
@@ -255,10 +355,16 @@ public enum SSHHostKeyService {
             }
         }
 
-        if parsedHost.hasPrefix("[") && parsedHost.hasSuffix("]") && parsedHost.count >= 2 {
-            parsedHost = String(parsedHost.dropFirst().dropLast())
+        let validatedHost: String
+        switch validateHost(parsedHost) {
+        case .success(let valid): validatedHost = valid
+        case .failure: return nil
         }
-        guard !parsedHost.isEmpty else { return nil }
+        let validatedPort: Int
+        switch validatePort(parsedPort) {
+        case .success(let valid): validatedPort = valid
+        case .failure: return nil
+        }
 
         let summaryLine =
             lines
@@ -269,8 +375,8 @@ public enum SSHHostKeyService {
             }) ?? trimmed
 
         return SSHHostKeyMismatchInfo(
-            host: parsedHost,
-            port: parsedPort,
+            host: validatedHost,
+            port: validatedPort,
             offendingKnownHostsPath: offendingPath,
             offendingLineNumber: offendingLine,
             rawErrorSummary: DiagnosticsService.sanitizeLogMessage(summaryLine),
@@ -442,7 +548,8 @@ public enum SSHHostKeyService {
         let removeResult = await runRemoveKnownHostKeyCommand(
             host: host,
             port: port,
-            knownHostsPath: knownHostsPath
+            knownHostsPath: knownHostsPath,
+            allowedBaseDirectory: nil
         )
         if case .failure(let err) = removeResult {
             return .failure(err)
@@ -475,6 +582,7 @@ public enum SSHHostKeyService {
             fingerprints: fingerprints,
             knownHostsPath: knownHostsPath,
             controlMasterPool: controlMasterPool,
+            allowedBaseDirectory: nil,
             writeVerifiedKeyLines: Self.writeVerifiedKeyLines(to:keyLines:)
         )
     }
@@ -485,7 +593,8 @@ public enum SSHHostKeyService {
         fingerprints: [SSHHostKeyFingerprint],
         knownHostsPath: String? = nil,
         controlMasterPool: SSHControlMasterPool = .shared,
-        writeVerifiedKeyLines: @Sendable (URL, [String]) throws -> Void
+        allowedBaseDirectory: URL?,
+        writeVerifiedKeyLines: @Sendable (URL, [String]) throws -> Void = Self.writeVerifiedKeyLines(to:keyLines:)
     ) async -> Result<Void, FileOpError> {
         let validHost: String
         switch validateHost(host) {
@@ -508,11 +617,16 @@ public enum SSHHostKeyService {
             )
         }
 
-        let targetPath = resolvedKnownHostsPath(knownHostsPath)
+        let targetPath: String
+        switch resolvedKnownHostsPath(knownHostsPath, allowedBaseDirectory: allowedBaseDirectory) {
+        case .success(let path): targetPath = path
+        case .failure(let err): return .failure(err)
+        }
         if case .failure(let err) = buildRemoveKeyArguments(
             host: validHost,
             port: port,
-            knownHostsPath: targetPath
+            knownHostsPath: targetPath,
+            allowedBaseDirectory: allowedBaseDirectory
         ) {
             return .failure(err)
         }
@@ -538,7 +652,8 @@ public enum SSHHostKeyService {
             let removeResult = await runRemoveKnownHostKeyCommand(
                 host: validHost,
                 port: port,
-                knownHostsPath: targetPath
+                knownHostsPath: targetPath,
+                allowedBaseDirectory: allowedBaseDirectory
             )
             if case .failure(let err) = removeResult {
                 if let snapshotData {
@@ -588,6 +703,24 @@ public enum SSHHostKeyService {
         knownHostsPath: String? = nil,
         controlMasterPool: SSHControlMasterPool = .shared
     ) -> Result<Void, FileOpError> {
+        trustUnknownHostKey(
+            host: host,
+            port: port,
+            fingerprints: fingerprints,
+            knownHostsPath: knownHostsPath,
+            controlMasterPool: controlMasterPool,
+            allowedBaseDirectory: nil
+        )
+    }
+
+    internal static func trustUnknownHostKey(
+        host: String,
+        port: Int,
+        fingerprints: [SSHHostKeyFingerprint],
+        knownHostsPath: String? = nil,
+        controlMasterPool: SSHControlMasterPool = .shared,
+        allowedBaseDirectory: URL?
+    ) -> Result<Void, FileOpError> {
         let validHost: String
         switch validateHost(host) {
         case .success(let h): validHost = h
@@ -609,7 +742,11 @@ public enum SSHHostKeyService {
             )
         }
 
-        let targetPath = resolvedKnownHostsPath(knownHostsPath)
+        let targetPath: String
+        switch resolvedKnownHostsPath(knownHostsPath, allowedBaseDirectory: allowedBaseDirectory) {
+        case .success(let path): targetPath = path
+        case .failure(let err): return .failure(err)
+        }
         let targetURL = URL(fileURLWithPath: targetPath)
         do {
             try writeVerifiedKeyLines(to: targetURL, keyLines: keyLines)
@@ -622,17 +759,23 @@ public enum SSHHostKeyService {
             )
             return .success(())
         } catch {
+            if let fileOpError = error as? FileOpError {
+                return .failure(fileOpError)
+            }
             return .failure(FileOpError.from(error, action: "known_hosts"))
         }
     }
 
     // MARK: - Private known_hosts Helpers
 
-    private static func resolvedKnownHostsPath(_ knownHostsPath: String?) -> String {
+    private static func resolvedKnownHostsPath(
+        _ knownHostsPath: String?,
+        allowedBaseDirectory: URL? = nil
+    ) -> Result<String, FileOpError> {
         if let trimmed = knownHostsPath?.trimmingCharacters(in: .whitespacesAndNewlines), !trimmed.isEmpty {
-            return (trimmed as NSString).expandingTildeInPath
+            return validateKnownHostsPath(trimmed, allowedBaseDirectory: allowedBaseDirectory)
         }
-        return defaultKnownHostsPath
+        return validateKnownHostsPath(defaultKnownHostsPath, allowedBaseDirectory: nil)
     }
 
     private static func validatedKeyLines(from fingerprints: [SSHHostKeyFingerprint]) -> [String] {
@@ -644,12 +787,32 @@ public enum SSHHostKeyService {
     private static func writeVerifiedKeyLines(to targetURL: URL, keyLines: [String]) throws {
         let fileManager = FileManager.default
         let dirURL = targetURL.deletingLastPathComponent()
+        guard !isSymbolicLink(atPath: dirURL.path), !isExistingNonRegularFile(atPath: targetURL.path) else {
+            throw FileOpError(
+                message: GotooL10n.text(
+                    "sshHostKey.error.invalidKnownHostsPath",
+                    defaultValue: "Invalid known_hosts file path."
+                )
+            )
+        }
         try fileManager.createDirectory(
             at: dirURL,
             withIntermediateDirectories: true,
             attributes: [.posixPermissions: 0o700]
         )
-        var existing = (try? String(contentsOf: targetURL, encoding: .utf8)) ?? ""
+        var existing = ""
+        if fileManager.fileExists(atPath: targetURL.path) {
+            let existingData = try Data(contentsOf: targetURL)
+            guard let decoded = String(data: existingData, encoding: .utf8) else {
+                throw FileOpError(
+                    message: GotooL10n.text(
+                        "sshHostKey.error.invalidKnownHostsEncoding",
+                        defaultValue: "Cannot update known_hosts because the existing file is not valid UTF-8 text."
+                    )
+                )
+            }
+            existing = decoded
+        }
         if !existing.isEmpty && !existing.hasSuffix("\n") {
             existing.append("\n")
         }
@@ -674,10 +837,16 @@ public enum SSHHostKeyService {
     private static func runRemoveKnownHostKeyCommand(
         host: String,
         port: Int,
-        knownHostsPath: String?
+        knownHostsPath: String?,
+        allowedBaseDirectory: URL? = nil
     ) async -> Result<Void, FileOpError> {
         let args: [String]
-        switch buildRemoveKeyArguments(host: host, port: port, knownHostsPath: knownHostsPath) {
+        switch buildRemoveKeyArguments(
+            host: host,
+            port: port,
+            knownHostsPath: knownHostsPath,
+            allowedBaseDirectory: allowedBaseDirectory
+        ) {
         case .success(let built): args = built
         case .failure(let err): return .failure(err)
         }
