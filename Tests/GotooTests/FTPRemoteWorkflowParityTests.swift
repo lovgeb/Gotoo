@@ -8,11 +8,13 @@ private final class LockedFTPTestState: @unchecked Sendable {
     private var _createdDirs: [String] = []
     private var _uploadedPaths: [String: Data] = [:]
     private var _deletedPaths: [String] = []
+    private var _downloadedPaths: [String] = []
     private var _cancelled = false
 
     var createdDirs: [String] { lock.withLock { _createdDirs } }
     var uploadedPaths: [String: Data] { lock.withLock { _uploadedPaths } }
     var deletedPaths: [String] { lock.withLock { _deletedPaths } }
+    var downloadedPaths: [String] { lock.withLock { _downloadedPaths } }
     var isCancelled: Bool { lock.withLock { _cancelled } }
 
     func recordCreatedDir(_ path: String) {
@@ -25,6 +27,10 @@ private final class LockedFTPTestState: @unchecked Sendable {
 
     func recordDelete(_ path: String) {
         lock.withLock { _deletedPaths.append(path) }
+    }
+
+    func recordDownload(_ path: String) {
+        lock.withLock { _downloadedPaths.append(path) }
     }
 
     func cancel() {
@@ -201,7 +207,7 @@ struct FTPRemoteWorkflowParityTests {
     // MARK: - 3. Recursive FTP Directory Download Traversal
 
     @Test("FTPService.downloadFTPDirectory mirrors nested trees, skips unsafe paths, breaks cycles, and respects cancellation")
-    func recursiveFTPDirectoryDownload() throws {
+    func recursiveFTPDirectoryDownload() async throws {
         let tempRoot = try makeTempDir("gotoo-ftp-dir-dl")
         defer { try? FileManager.default.removeItem(at: tempRoot) }
 
@@ -236,8 +242,8 @@ struct FTPRemoteWorkflowParityTests {
         ]
 
         let destDir = tempRoot.appendingPathComponent("project", isDirectory: true)
-        var downloadedPaths: [String] = []
-        let res = FTPService.downloadFTPDirectory(
+        let downloadState = LockedFTPTestState()
+        let res = await FTPService.downloadFTPDirectory(
             config: config,
             remotePath: "/project",
             to: destDir,
@@ -245,7 +251,7 @@ struct FTPRemoteWorkflowParityTests {
                 .success(listings[dir] ?? [])
             },
             downloadFile: { remotePath, localURL in
-                downloadedPaths.append(remotePath)
+                downloadState.recordDownload(remotePath)
                 do {
                     try FileManager.default.createDirectory(at: localURL.deletingLastPathComponent(), withIntermediateDirectories: true)
                     try Data("data:\(remotePath)".utf8).write(to: localURL)
@@ -270,13 +276,13 @@ struct FTPRemoteWorkflowParityTests {
         #expect(FileQuarantine.hasQuarantineAttribute(at: localNestedFile))
         #expect(!FileManager.default.fileExists(atPath: escapedFile.path))
         #expect(!FileManager.default.fileExists(atPath: destDir.appendingPathComponent("linkdir").path))
-        #expect(downloadedPaths == ["/project/root.txt", "/project/nested/deep.txt"])
+        #expect(downloadState.downloadedPaths == ["/project/root.txt", "/project/nested/deep.txt"])
 
         // Cancellation stops before downloading files
         let cancelledDir = tempRoot.appendingPathComponent("cancelled", isDirectory: true)
         let cancelState = LockedFTPTestState()
         cancelState.cancel()
-        let cancelRes = FTPService.downloadFTPDirectory(
+        let cancelRes = await FTPService.downloadFTPDirectory(
             config: config,
             remotePath: "/project",
             to: cancelledDir,

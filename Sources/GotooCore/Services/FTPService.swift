@@ -1066,12 +1066,12 @@ public enum FTPService {
         inactivityTimeout: TimeInterval = 60,
         skipRules: [TransferSkipRule]? = nil,
         onItemSkipped: (@Sendable () -> Void)? = nil,
-        isCancelled: @Sendable () -> Bool = { false },
-        isPaused: @Sendable () -> Bool = { false },
-        waitIfPaused: @Sendable () -> Bool = { true },
+        isCancelled: @escaping @Sendable () -> Bool = { false },
+        isPaused: @escaping @Sendable () -> Bool = { false },
+        waitIfPaused: @escaping @Sendable () -> Bool = { true },
         onProgress: (@Sendable (Double, Int64, Int64) -> Void)? = nil,
         onProcessCreated: (@Sendable (Process) -> Void)? = nil
-    ) -> OpResult {
+    ) async -> OpResult {
         let authFile = writeAuthConfigFile(username: config.username, password: password)
         defer {
             if let dir = authFile?.dirURL {
@@ -1096,61 +1096,55 @@ public enum FTPService {
             }
         )
 
-        return withoutActuallyEscaping(isCancelled) { escapableIsCancelled in
-            withoutActuallyEscaping(isPaused) { escapableIsPaused in
-                withoutActuallyEscaping(waitIfPaused) { escapableWaitIfPaused in
-                    downloadFTPDirectoryBatched(
-                        config: config,
-                        remotePath: remotePath,
-                        to: destinationDir,
-                        maxConcurrency: defaultMaxConcurrency,
-                        listBatchSize: defaultListBatchSize,
-                        transferBatchSize: defaultTransferBatchSize,
-                        skipRules: skipRules,
-                        onItemSkipped: onItemSkipped,
-                        isCancelled: escapableIsCancelled,
-                        isPaused: escapableIsPaused,
-                        waitIfPaused: {
-                            let shouldContinue = escapableWaitIfPaused()
-                            if shouldContinue && !escapableIsPaused() {
-                                registry.resumeAll()
-                            }
-                            return shouldContinue
-                        },
-                        onProgress: onProgress,
-                        listBatches: { chunks, concurrency in
-                            runParallelBatchLists(
-                                config: config,
-                                chunks: chunks,
-                                authConfigPath: authPath,
-                                tailscaleRoute: tailscaleRoute,
-                                maxConcurrency: concurrency,
-                                isCancelled: escapableIsCancelled,
-                                cancellationMessage: cancelMsg
-                            )
-                        },
-                        downloadChunk: { items, resume, aggregator in
-                            let effectiveLimitKBps = TaskQueue.currentDownloadBandwidthLimitKBps
-                            return runCurlBatchDownloadChunk(
-                                config: config,
-                                items: items,
-                                resume: resume,
-                                authConfigPath: authPath,
-                                tailscaleRoute: tailscaleRoute,
-                                bandwidthLimitKBps: effectiveLimitKBps > 0 ? effectiveLimitKBps : nil,
-                                inactivityTimeout: inactivityTimeout,
-                                isCancelled: escapableIsCancelled,
-                                isPaused: escapableIsPaused,
-                                registry: registry,
-                                pausedProcessIDs: pausedProcessIDs,
-                                aggregator: aggregator,
-                                onProcessCreated: onProcessCreated
-                            )
-                        }
-                    )
+        return await downloadFTPDirectoryBatched(
+            config: config,
+            remotePath: remotePath,
+            to: destinationDir,
+            maxConcurrency: defaultMaxConcurrency,
+            listBatchSize: defaultListBatchSize,
+            transferBatchSize: defaultTransferBatchSize,
+            skipRules: skipRules,
+            onItemSkipped: onItemSkipped,
+            isCancelled: isCancelled,
+            isPaused: isPaused,
+            waitIfPaused: {
+                let shouldContinue = waitIfPaused()
+                if shouldContinue && !isPaused() {
+                    registry.resumeAll()
                 }
+                return shouldContinue
+            },
+            onProgress: onProgress,
+            listBatches: { chunks, concurrency in
+                await runParallelBatchLists(
+                    config: config,
+                    chunks: chunks,
+                    authConfigPath: authPath,
+                    tailscaleRoute: tailscaleRoute,
+                    maxConcurrency: concurrency,
+                    isCancelled: isCancelled,
+                    cancellationMessage: cancelMsg
+                )
+            },
+            downloadChunk: { items, resume, aggregator in
+                let effectiveLimitKBps = TaskQueue.currentDownloadBandwidthLimitKBps
+                return runCurlBatchDownloadChunk(
+                    config: config,
+                    items: items,
+                    resume: resume,
+                    authConfigPath: authPath,
+                    tailscaleRoute: tailscaleRoute,
+                    bandwidthLimitKBps: effectiveLimitKBps > 0 ? effectiveLimitKBps : nil,
+                    inactivityTimeout: inactivityTimeout,
+                    isCancelled: isCancelled,
+                    isPaused: isPaused,
+                    registry: registry,
+                    pausedProcessIDs: pausedProcessIDs,
+                    aggregator: aggregator,
+                    onProcessCreated: onProcessCreated
+                )
             }
-        }
+        )
     }
 
     internal static func downloadFTPDirectory(
@@ -1159,53 +1153,45 @@ public enum FTPService {
         to destinationDir: URL,
         skipRules: [TransferSkipRule]? = nil,
         onItemSkipped: (@Sendable () -> Void)? = nil,
-        isCancelled: @Sendable () -> Bool = { false },
-        listDirectory: (String) -> Result<[FileEntry], FileOpError>,
-        downloadFile: (String, URL) -> OpResult
-    ) -> OpResult {
-        withoutActuallyEscaping(isCancelled) { escapableIsCancelled in
-            withoutActuallyEscaping(listDirectory) { escapableListDirectory in
-                withoutActuallyEscaping(downloadFile) { escapableDownloadFile in
-                    let listBox = UncheckedSendableClosureBox(escapableListDirectory)
-                    let downloadBox = UncheckedSendableClosureBox(escapableDownloadFile)
-                    return downloadFTPDirectoryBatched(
-                        config: config,
-                        remotePath: remotePath,
-                        to: destinationDir,
-                        maxConcurrency: 1,
-                        listBatchSize: 1,
-                        transferBatchSize: 1,
-                        skipRules: skipRules,
-                        onItemSkipped: onItemSkipped,
-                        isCancelled: escapableIsCancelled,
-                        isPaused: { false },
-                        waitIfPaused: { true },
-                        onProgress: nil,
-                        listBatches: { chunks, _ in
-                            chunks.map { chunk in
-                                chunk.map { dirPath in
-                                    listBox.value(dirPath)
-                                }
-                            }
-                        },
-                        downloadChunk: { items, _, _ in
-                            var completed: [Int] = []
-                            for entry in items {
-                                if escapableIsCancelled() {
-                                    return BatchDownloadChunkOutcome(wasCancelled: true, completedIndices: completed)
-                                }
-                                let res = downloadBox.value(entry.item.remotePath, entry.item.localURL)
-                                if case .failure(let err) = res {
-                                    return BatchDownloadChunkOutcome(completedIndices: completed, firstError: err)
-                                }
-                                completed.append(entry.index)
-                            }
-                            return BatchDownloadChunkOutcome(completedIndices: completed)
-                        }
-                    )
+        isCancelled: @escaping @Sendable () -> Bool = { false },
+        listDirectory: @escaping @Sendable (String) -> Result<[FileEntry], FileOpError>,
+        downloadFile: @escaping @Sendable (String, URL) -> OpResult
+    ) async -> OpResult {
+        await downloadFTPDirectoryBatched(
+            config: config,
+            remotePath: remotePath,
+            to: destinationDir,
+            maxConcurrency: 1,
+            listBatchSize: 1,
+            transferBatchSize: 1,
+            skipRules: skipRules,
+            onItemSkipped: onItemSkipped,
+            isCancelled: isCancelled,
+            isPaused: { false },
+            waitIfPaused: { true },
+            onProgress: nil,
+            listBatches: { chunks, _ in
+                chunks.map { chunk in
+                    chunk.map { dirPath in
+                        listDirectory(dirPath)
+                    }
                 }
+            },
+            downloadChunk: { items, _, _ in
+                var completed: [Int] = []
+                for entry in items {
+                    if isCancelled() {
+                        return BatchDownloadChunkOutcome(wasCancelled: true, completedIndices: completed)
+                    }
+                    let res = downloadFile(entry.item.remotePath, entry.item.localURL)
+                    if case .failure(let err) = res {
+                        return BatchDownloadChunkOutcome(completedIndices: completed, firstError: err)
+                    }
+                    completed.append(entry.index)
+                }
+                return BatchDownloadChunkOutcome(completedIndices: completed)
             }
-        }
+        )
     }
 
     internal static func downloadFTPDirectoryBatched(
@@ -1221,9 +1207,9 @@ public enum FTPService {
         isPaused: @escaping @Sendable () -> Bool = { false },
         waitIfPaused: @escaping @Sendable () -> Bool = { true },
         onProgress: (@Sendable (Double, Int64, Int64) -> Void)? = nil,
-        listBatches: @escaping @Sendable ([[String]], Int) -> [[Result<[FileEntry], FileOpError>]],
+        listBatches: @escaping @Sendable ([[String]], Int) async -> [[Result<[FileEntry], FileOpError>]],
         downloadChunk: @escaping @Sendable ([(index: Int, item: FTPDownloadItem)], Bool, BatchTransferProgressAggregator) -> BatchDownloadChunkOutcome
-    ) -> OpResult {
+    ) async -> OpResult {
         let cancelMsg = GotooL10n.text("ftp.error.directoryDownloadCancelled", defaultValue: "FTP folder download cancelled")
         let effectiveSkipRules = skipRules ?? TransferSkipRuleEngine.resolveActiveRules(for: config)
         let normalizedRoot: String
@@ -1234,9 +1220,8 @@ public enum FTPService {
             return .failure(err)
         }
 
-        let fm = FileManager.default
         do {
-            try fm.createDirectory(at: destinationDir, withIntermediateDirectories: true)
+            try FileManager.default.createDirectory(at: destinationDir, withIntermediateDirectories: true)
         } catch {
             return .failure(
                 UserFacingErrorMapper.fileOpError(
@@ -1256,13 +1241,13 @@ public enum FTPService {
         var listConcurrency = cappedConcurrency
 
         while !frontier.isEmpty {
-            if isCancelled() || !waitIfPaused() || isCancelled() {
+            if Task.isCancelled || isCancelled() || !waitIfPaused() || Task.isCancelled || isCancelled() {
                 return .failure(FileOpError(message: cancelMsg))
             }
 
             let levelNodes = frontier
             let chunks = chunkItems(levelNodes.map(\.remoteDir), chunkSize: effectiveListBatchSize)
-            var flatResults = listBatches(chunks, min(listConcurrency, chunks.count)).flatMap { $0 }
+            var flatResults = await listBatches(chunks, min(listConcurrency, chunks.count)).flatMap { $0 }
 
             if listConcurrency > 1 {
                 var retryOffsets: [Int] = []
@@ -1273,12 +1258,12 @@ public enum FTPService {
                 }
                 if !retryOffsets.isEmpty {
                     listConcurrency = 1
-                    if isCancelled() || !waitIfPaused() || isCancelled() {
+                    if Task.isCancelled || isCancelled() || !waitIfPaused() || Task.isCancelled || isCancelled() {
                         return .failure(FileOpError(message: cancelMsg))
                     }
                     let retryPaths = retryOffsets.map { levelNodes[$0].remoteDir }
                     let retryChunks = chunkItems(retryPaths, chunkSize: effectiveListBatchSize)
-                    let retryFlat = listBatches(retryChunks, 1).flatMap { $0 }
+                    let retryFlat = await listBatches(retryChunks, 1).flatMap { $0 }
                     for (retryIdx, originalOffset) in retryOffsets.enumerated() where retryIdx < retryFlat.count {
                         flatResults[originalOffset] = retryFlat[retryIdx]
                     }
@@ -1340,7 +1325,7 @@ public enum FTPService {
                             continue
                         }
                         do {
-                            try fm.createDirectory(at: localTarget, withIntermediateDirectories: true)
+                            try FileManager.default.createDirectory(at: localTarget, withIntermediateDirectories: true)
                         } catch {
                             return .failure(
                                 UserFacingErrorMapper.fileOpError(
@@ -1370,7 +1355,7 @@ public enum FTPService {
             frontier = nextFrontier
         }
 
-        if isCancelled() {
+        if Task.isCancelled || isCancelled() {
             return .failure(FileOpError(message: cancelMsg))
         }
 
@@ -1379,128 +1364,131 @@ public enum FTPService {
             return .success(())
         }
 
-        let indexedItems = discoveredFiles.enumerated().map { (index: $0.offset, item: $0.element) }
-        let initialChunks = chunkItems(indexedItems, chunkSize: effectiveTransferBatchSize)
-        let aggregator = BatchTransferProgressAggregator(itemSizes: discoveredFiles.map(\.byteSize), onProgress: onProgress)
-        let completedIndices = LockedIntSet()
-        let firstFailure = LockedFileOpError()
-        let retryQueue = LockedDownloadRetryQueue()
-        let concurrencyBox = LockedIntValue(min(listConcurrency, initialChunks.count))
         let allItemsSnapshot = discoveredFiles
+        let initialDownloadConcurrency = listConcurrency
+        return await BlockingIOExecutor.run {
+            let indexedItems = allItemsSnapshot.enumerated().map { (index: $0.offset, item: $0.element) }
+            let initialChunks = chunkItems(indexedItems, chunkSize: effectiveTransferBatchSize)
+            let aggregator = BatchTransferProgressAggregator(itemSizes: allItemsSnapshot.map(\.byteSize), onProgress: onProgress)
+            let completedIndices = LockedIntSet()
+            let firstFailure = LockedFileOpError()
+            let retryQueue = LockedDownloadRetryQueue()
+            let concurrencyBox = LockedIntValue(min(initialDownloadConcurrency, initialChunks.count))
 
-        let connLimitFallback = GotooL10n.text(
-            "ftp.error.connectionLimitRejected",
-            defaultValue: "FTP server rejected concurrent connections"
-        )
+            let connLimitFallback = GotooL10n.text(
+                "ftp.error.connectionLimitRejected",
+                defaultValue: "FTP server rejected concurrent connections"
+            )
 
-        @Sendable func runWorkerChunk(_ chunk: [(index: Int, item: FTPDownloadItem)], allowFallback: Bool) {
-            var remaining = chunk.filter { !completedIndices.contains($0.index) }
-            var forceResumeAfterPause = false
-            while !remaining.isEmpty {
-                if isCancelled() || firstFailure.value != nil {
-                    return
-                }
-                if !waitIfPaused() || isCancelled() {
-                    return
-                }
-                remaining = remaining.filter { !completedIndices.contains($0.index) }
-                if remaining.isEmpty {
-                    return
-                }
-
-                let batchToRun = remaining
-                let outcome = downloadChunk(batchToRun, forceResumeAfterPause, aggregator)
-
-                for completedIdx in outcome.completedIndices {
-                    guard completedIdx >= 0 && completedIdx < allItemsSnapshot.count else { continue }
-                    if completedIndices.contains(completedIdx) { continue }
-                    let completedItem = allItemsSnapshot[completedIdx]
-                    let sourceURL = buildFTPURL(config: config, remotePath: completedItem.remotePath)
-                    if case .failure(let quarantineError) = FileQuarantine.ensureQuarantined(
-                        at: completedItem.localURL,
-                        sourceURL: sourceURL
-                    ) {
-                        firstFailure.setIfNil(quarantineError)
+            @Sendable func runWorkerChunk(_ chunk: [(index: Int, item: FTPDownloadItem)], allowFallback: Bool) {
+                var remaining = chunk.filter { !completedIndices.contains($0.index) }
+                var forceResumeAfterPause = false
+                while !remaining.isEmpty {
+                    if isCancelled() || firstFailure.value != nil {
                         return
                     }
-                    completedIndices.insert(completedIdx)
-                    aggregator.markCompleted(index: completedIdx)
-                }
+                    if !waitIfPaused() || isCancelled() {
+                        return
+                    }
+                    remaining = remaining.filter { !completedIndices.contains($0.index) }
+                    if remaining.isEmpty {
+                        return
+                    }
 
-                if outcome.wasCancelled || isCancelled() {
+                    let batchToRun = remaining
+                    let outcome = downloadChunk(batchToRun, forceResumeAfterPause, aggregator)
+
+                    for completedIdx in outcome.completedIndices {
+                        guard completedIdx >= 0 && completedIdx < allItemsSnapshot.count else { continue }
+                        if completedIndices.contains(completedIdx) { continue }
+                        let completedItem = allItemsSnapshot[completedIdx]
+                        let sourceURL = buildFTPURL(config: config, remotePath: completedItem.remotePath)
+                        if case .failure(let quarantineError) = FileQuarantine.ensureQuarantined(
+                            at: completedItem.localURL,
+                            sourceURL: sourceURL
+                        ) {
+                            firstFailure.setIfNil(quarantineError)
+                            return
+                        }
+                        completedIndices.insert(completedIdx)
+                        aggregator.markCompleted(index: completedIdx)
+                    }
+
+                    if outcome.wasCancelled || isCancelled() {
+                        return
+                    }
+                    if outcome.wasPaused || isPaused() {
+                        forceResumeAfterPause = true
+                        remaining = batchToRun.filter { !completedIndices.contains($0.index) }
+                        continue
+                    }
+                    if allowFallback && !outcome.connectionLimitItems.isEmpty && concurrencyBox.value > 1 {
+                        concurrencyBox.set(1)
+                        retryQueue.append(contentsOf: outcome.connectionLimitItems)
+                    } else if !outcome.connectionLimitItems.isEmpty {
+                        firstFailure.setIfNil(outcome.connectionLimitError ?? FileOpError(message: connLimitFallback))
+                    }
+                    if let err = outcome.firstError {
+                        firstFailure.setIfNil(err)
+                    }
                     return
                 }
-                if outcome.wasPaused || isPaused() {
-                    forceResumeAfterPause = true
-                    remaining = batchToRun.filter { !completedIndices.contains($0.index) }
-                    continue
-                }
-                if allowFallback && !outcome.connectionLimitItems.isEmpty && concurrencyBox.value > 1 {
-                    concurrencyBox.set(1)
-                    retryQueue.append(contentsOf: outcome.connectionLimitItems)
-                } else if !outcome.connectionLimitItems.isEmpty {
-                    firstFailure.setIfNil(outcome.connectionLimitError ?? FileOpError(message: connLimitFallback))
-                }
-                if let err = outcome.firstError {
-                    firstFailure.setIfNil(err)
-                }
-                return
             }
-        }
 
-        if concurrencyBox.value <= 1 || initialChunks.count <= 1 {
-            for chunk in initialChunks {
-                if isCancelled() || firstFailure.value != nil { break }
-                runWorkerChunk(chunk, allowFallback: false)
-            }
-        } else {
-            let group = DispatchGroup()
-            let queue = DispatchQueue(label: "com.gotoo.ftp.batch-download", qos: .userInitiated, attributes: .concurrent)
-            let gate = LockedWorkerGate()
-            var nextChunkIndex = 0
-
-            while nextChunkIndex < initialChunks.count {
-                if isCancelled() || firstFailure.value != nil { break }
-                if !waitIfPaused() || isCancelled() { break }
-                let acquired = gate.acquireSlot(
-                    maxConcurrency: { concurrencyBox.value },
-                    shouldStop: { isCancelled() || firstFailure.value != nil },
-                    isPaused: isPaused
-                )
-                if !acquired {
+            if concurrencyBox.value <= 1 || initialChunks.count <= 1 {
+                for chunk in initialChunks {
                     if isCancelled() || firstFailure.value != nil { break }
-                    continue
+                    runWorkerChunk(chunk, allowFallback: false)
                 }
-                let chunk = initialChunks[nextChunkIndex]
-                nextChunkIndex += 1
-                group.enter()
-                queue.async {
-                    defer {
-                        gate.releaseSlot()
-                        group.leave()
+            } else {
+                let group = DispatchGroup()
+                let queue = DispatchQueue(label: "com.gotoo.ftp.batch-download", qos: .userInitiated, attributes: .concurrent)
+                let gate = LockedWorkerGate()
+                var nextChunkIndex = 0
+
+                while nextChunkIndex < initialChunks.count {
+                    if isCancelled() || firstFailure.value != nil { break }
+                    if !waitIfPaused() || isCancelled() { break }
+                    let acquired = gate.acquireSlot(
+                        maxConcurrency: { concurrencyBox.value },
+                        shouldStop: { isCancelled() || firstFailure.value != nil },
+                        isPaused: isPaused
+                    )
+                    if !acquired {
+                        if isCancelled() || firstFailure.value != nil { break }
+                        continue
                     }
-                    runWorkerChunk(chunk, allowFallback: true)
+                    let chunk = initialChunks[nextChunkIndex]
+                    nextChunkIndex += 1
+                    group.enter()
+                    queue.async {
+                        defer {
+                            gate.releaseSlot()
+                            group.leave()
+                        }
+                        runWorkerChunk(chunk, allowFallback: true)
+                    }
+                }
+                group.wait()
+            }
+
+            let retryItems = retryQueue.drain().filter { !completedIndices.contains($0.index) }
+            if !retryItems.isEmpty && !isCancelled() && firstFailure.value == nil {
+                for retryChunk in chunkItems(retryItems, chunkSize: effectiveTransferBatchSize) {
+                    if isCancelled() || firstFailure.value != nil { break }
+                    runWorkerChunk(retryChunk, allowFallback: false)
                 }
             }
-            group.wait()
-        }
 
-        let retryItems = retryQueue.drain().filter { !completedIndices.contains($0.index) }
-        if !retryItems.isEmpty && !isCancelled() && firstFailure.value == nil {
-            for retryChunk in chunkItems(retryItems, chunkSize: effectiveTransferBatchSize) {
-                if isCancelled() || firstFailure.value != nil { break }
-                runWorkerChunk(retryChunk, allowFallback: false)
+            if isCancelled() {
+                return .failure(FileOpError(message: cancelMsg))
             }
+            if let err = firstFailure.value {
+                return .failure(err)
+            }
+            aggregator.finishAll()
+            return .success(())
         }
-
-        if isCancelled() {
-            return .failure(FileOpError(message: cancelMsg))
-        }
-        if let err = firstFailure.value {
-            return .failure(err)
-        }
-        aggregator.finishAll()
-        return .success(())
     }
 
     public static func uploadFTP(
@@ -2172,14 +2160,116 @@ public enum FTPService {
         tailscaleRoute: TailscaleDialRoute? = nil,
         isCancelled: @Sendable () -> Bool = { false }
     ) -> OpResult {
-        let result = deleteFTPBatch(
-            config: config,
-            targets: [FTPDeleteTarget(remotePath: remotePath, isDirectory: isDirectory, isSymlink: isSymlink)],
-            password: password,
-            tailscaleRoute: tailscaleRoute,
-            isCancelled: isCancelled
-        )
-        return result.asOpResult
+        let normalized: String
+        switch validateFTPRemotePath(remotePath) {
+        case .success(let valid):
+            normalized = valid
+        case .failure(let err):
+            return .failure(err)
+        }
+        guard normalized != "/" else {
+            return .failure(
+                FileOpError(
+                    message: GotooL10n.text("ftp.error.deleteRootRejected", defaultValue: "Refusing to delete FTP root directory")
+                )
+            )
+        }
+
+        let authFile = writeAuthConfigFile(username: config.username, password: password)
+        defer {
+            if let dir = authFile?.dirURL {
+                try? FileManager.default.removeItem(at: dir)
+            }
+        }
+
+        var discoveredFiles: [String] = []
+        var discoveredDirs: [String] = []
+        var visitedDirs = Set<String>()
+        var frontier: [String] = []
+
+        if !isDirectory || isSymlink {
+            discoveredFiles.append(normalized)
+        } else {
+            visitedDirs.insert(normalized)
+            discoveredDirs.append(normalized)
+            frontier.append(normalized)
+        }
+
+        let deleteCancelledMsg = GotooL10n.text("ftp.error.deleteCancelled", defaultValue: "FTP delete cancelled")
+        while !frontier.isEmpty {
+            if isCancelled() {
+                return .failure(FileOpError(message: deleteCancelledMsg))
+            }
+            let chunks = chunkItems(frontier, chunkSize: max(1, defaultListBatchSize))
+            var nextFrontier: [String] = []
+            for chunk in chunks {
+                if isCancelled() {
+                    return .failure(FileOpError(message: deleteCancelledMsg))
+                }
+                let perPathResults = runSingleBatchListChunk(
+                    config: config,
+                    paths: chunk,
+                    authConfigPath: authFile?.configPath,
+                    tailscaleRoute: tailscaleRoute
+                )
+                for (pathOffset, dirPath) in chunk.enumerated() {
+                    let res = perPathResults[pathOffset]
+                    switch res {
+                    case .failure(let err):
+                        return .failure(err)
+                    case .success(let children):
+                        for child in children {
+                            if isCancelled() {
+                                return .failure(FileOpError(message: deleteCancelledMsg))
+                            }
+                            let childPath = dirPath == "/" ? "/\(child.name)" : "\(dirPath)/\(child.name)"
+                            guard case .success(let validChild) = validateFTPRemotePath(childPath) else {
+                                let invalidMsg = String(
+                                    format: GotooL10n.text("ftp.error.invalidChildPath", defaultValue: "Invalid FTP child path: %@"),
+                                    child.name
+                                )
+                                return .failure(FileOpError(message: invalidMsg))
+                            }
+                            if child.isDirectory && !child.isSymlink {
+                                if visitedDirs.insert(validChild).inserted {
+                                    discoveredDirs.append(validChild)
+                                    nextFrontier.append(validChild)
+                                }
+                            } else {
+                                discoveredFiles.append(validChild)
+                            }
+                        }
+                    }
+                }
+            }
+            frontier = nextFrontier
+        }
+
+        let commands = buildBreadthFirstDeleteCommands(filePaths: discoveredFiles, directoryPaths: discoveredDirs)
+        guard !commands.isEmpty else {
+            return .success(())
+        }
+
+        for chunk in chunkItems(commands, chunkSize: max(1, defaultQuoteChunkSize)) {
+            if isCancelled() {
+                return .failure(FileOpError(message: deleteCancelledMsg))
+            }
+            let timeout = scaledQuoteTimeout(commandCount: chunk.count)
+            let res = runCurlCommand(
+                config: config,
+                remotePath: "/",
+                operation: .quote(chunk),
+                password: password,
+                tailscaleRoute: tailscaleRoute,
+                timeoutSeconds: timeout,
+                existingAuthConfigPath: authFile?.configPath
+            )
+            if case .failure(let err) = res {
+                return .failure(err)
+            }
+        }
+
+        return .success(())
     }
 
     public static func deleteFTPBatch(
@@ -2190,8 +2280,8 @@ public enum FTPService {
         maxConcurrency: Int = defaultMaxConcurrency,
         listBatchSize: Int = defaultListBatchSize,
         quoteChunkSize: Int = defaultQuoteChunkSize,
-        isCancelled: @Sendable () -> Bool = { false }
-    ) -> FTPBatchDeleteResult {
+        isCancelled: @escaping @Sendable () -> Bool = { false }
+    ) async -> FTPBatchDeleteResult {
         guard !targets.isEmpty else {
             return FTPBatchDeleteResult(succeededCount: 0, failedCount: 0, lastError: nil)
         }
@@ -2242,7 +2332,7 @@ public enum FTPService {
 
         let deleteCancelledMsg = GotooL10n.text("ftp.error.deleteCancelled", defaultValue: "FTP delete cancelled")
         while !frontier.isEmpty {
-            if isCancelled() {
+            if Task.isCancelled || isCancelled() {
                 return FTPBatchDeleteResult(
                     succeededCount: 0,
                     failedCount: targets.count,
@@ -2250,13 +2340,14 @@ public enum FTPService {
                 )
             }
             let chunks = chunkItems(frontier, chunkSize: max(1, listBatchSize))
-            let chunkResults = runParallelBatchLists(
+            let chunkResults = await runParallelBatchLists(
                 config: config,
                 chunks: chunks,
                 authConfigPath: authFile?.configPath,
                 tailscaleRoute: tailscaleRoute,
                 maxConcurrency: cappedConcurrency,
-                isCancelled: isCancelled
+                isCancelled: isCancelled,
+                cancellationMessage: deleteCancelledMsg
             )
             var nextFrontier: [String] = []
             for (chunkIndex, chunk) in chunks.enumerated() {
@@ -2272,7 +2363,7 @@ public enum FTPService {
                         )
                     case .success(let children):
                         for child in children {
-                            if isCancelled() {
+                            if Task.isCancelled || isCancelled() {
                                 return FTPBatchDeleteResult(
                                     succeededCount: 0,
                                     failedCount: targets.count,
@@ -2312,7 +2403,7 @@ public enum FTPService {
         }
 
         for chunk in chunkItems(commands, chunkSize: max(1, quoteChunkSize)) {
-            if isCancelled() {
+            if Task.isCancelled || isCancelled() {
                 return FTPBatchDeleteResult(
                     succeededCount: 0,
                     failedCount: targets.count,
@@ -2320,14 +2411,15 @@ public enum FTPService {
                 )
             }
             let timeout = scaledQuoteTimeout(commandCount: chunk.count)
-            let res = runCurlCommand(
+            let res = await runCurlCommandAsync(
                 config: config,
                 remotePath: "/",
                 operation: .quote(chunk),
                 password: password,
                 tailscaleRoute: tailscaleRoute,
                 timeoutSeconds: timeout,
-                existingAuthConfigPath: authFile?.configPath
+                existingAuthConfigPath: authFile?.configPath,
+                cancellationMessage: deleteCancelledMsg
             )
             if case .failure(let err) = res {
                 return FTPBatchDeleteResult(
@@ -2464,19 +2556,133 @@ public enum FTPService {
                     afterRun: onProcessCreated
                 )
             )
-            if result.timedOut {
-                return .failure(FileOpError(message: "FTP 操作超时，请检查网络连接或服务器响应"))
-            }
-
-            let output = String(data: result.stdout, encoding: .utf8) ?? ""
-            let errText = String(data: result.stderr, encoding: .utf8) ?? ""
-            if result.terminationStatus != 0 && !allowNonZeroExit {
-                return .failure(FileOpError(message: friendlyFTPErrorMessage(from: errText, fallback: "FTP 操作失败")))
-            }
-            return .success(output)
+            return mapRawCurlProcessResult(
+                timedOut: result.timedOut,
+                stdout: result.stdout,
+                stderr: result.stderr,
+                terminationStatus: result.terminationStatus,
+                allowNonZeroExit: allowNonZeroExit
+            )
         } catch {
-            return .failure(FileOpError.from(error, action: "执行 FTP 操作"))
+            return .failure(mapRawCurlLaunchError(error))
         }
+    }
+
+    private static func mapRawCurlProcessResult(
+        timedOut: Bool,
+        stdout: Data,
+        stderr: Data,
+        terminationStatus: Int32,
+        allowNonZeroExit: Bool
+    ) -> Result<String, FileOpError> {
+        if timedOut {
+            return .failure(FileOpError(message: "FTP 操作超时，请检查网络连接或服务器响应"))
+        }
+
+        let output = String(data: stdout, encoding: .utf8) ?? ""
+        let errText = String(data: stderr, encoding: .utf8) ?? ""
+        if terminationStatus != 0 && !allowNonZeroExit {
+            return .failure(FileOpError(message: friendlyFTPErrorMessage(from: errText, fallback: "FTP 操作失败")))
+        }
+        return .success(output)
+    }
+
+    private static func mapRawCurlLaunchError(_ error: Error) -> FileOpError {
+        FileOpError.from(error, action: "执行 FTP 操作")
+    }
+
+    private static func runCurlCommandAsync(
+        config: ServerConnectionConfig,
+        remotePath: String,
+        operation: CurlOperation,
+        password: String?,
+        tailscaleRoute: TailscaleDialRoute?,
+        timeoutSeconds: TimeInterval,
+        existingAuthConfigPath: String? = nil,
+        cancellationMessage: String? = nil
+    ) async -> Result<String, FileOpError> {
+        let authFile = existingAuthConfigPath == nil ? writeAuthConfigFile(username: config.username, password: password) : nil
+        defer {
+            if let dir = authFile?.dirURL {
+                try? FileManager.default.removeItem(at: dir)
+            }
+        }
+        let effectiveAuthPath = existingAuthConfigPath ?? authFile?.configPath
+
+        let args: [String]
+        switch buildCurlFTPArguments(
+            config: config,
+            remotePath: remotePath,
+            operation: operation,
+            authConfigPath: effectiveAuthPath,
+            tailscaleRoute: tailscaleRoute
+        ) {
+        case .success(let built): args = built
+        case .failure(let err): return .failure(err)
+        }
+
+        let hostLabel = config.port == 21 ? config.host : "\(config.host):\(config.port)"
+        let opSummary = "\(operation) \(remotePath)"
+        ProtocolTranscriptStore.shared.record(
+            protocolKind: .ftp,
+            direction: .command,
+            host: hostLabel,
+            message: opSummary
+        )
+        let res = await runRawCurlProcessAsync(
+            arguments: args,
+            timeoutSeconds: timeoutSeconds,
+            cancellationMessage: cancellationMessage
+        )
+        switch res {
+        case .success(let output):
+            ProtocolTranscriptStore.shared.record(
+                protocolKind: .ftp,
+                direction: .response,
+                host: hostLabel,
+                message: "OK (\(output.utf8.count) bytes) \(opSummary)"
+            )
+        case .failure(let err):
+            ProtocolTranscriptStore.shared.record(
+                protocolKind: .ftp,
+                direction: .error,
+                host: hostLabel,
+                message: err.message
+            )
+        }
+        return res
+    }
+
+    private static func runRawCurlProcessAsync(
+        arguments: [String],
+        timeoutSeconds: TimeInterval,
+        allowNonZeroExit: Bool = false,
+        cancellationMessage: String? = nil
+    ) async -> Result<String, FileOpError> {
+        let result = await AsyncProcessRunner.run(
+            executableURL: URL(fileURLWithPath: curlExecutablePath),
+            arguments: arguments,
+            useNullStdin: true,
+            timeoutSeconds: max(5.0, timeoutSeconds),
+            terminationGraceSeconds: 0.8
+        )
+        if let launchError = result.launchError {
+            return .failure(mapRawCurlLaunchError(launchError))
+        }
+        if result.cancelled {
+            return .failure(
+                FileOpError(
+                    message: cancellationMessage ?? GotooL10n.text("ftp.error.deleteCancelled", defaultValue: "FTP delete cancelled")
+                )
+            )
+        }
+        return mapRawCurlProcessResult(
+            timedOut: result.timedOut,
+            stdout: result.stdout,
+            stderr: result.stderr,
+            terminationStatus: result.terminationStatus,
+            allowNonZeroExit: allowNonZeroExit
+        )
     }
 
     private static func runParallelBatchLists(
@@ -2485,61 +2691,103 @@ public enum FTPService {
         authConfigPath: String?,
         tailscaleRoute: TailscaleDialRoute?,
         maxConcurrency: Int,
-        isCancelled: @Sendable () -> Bool,
+        isCancelled: @escaping @Sendable () -> Bool,
         cancellationMessage: String? = nil
-    ) -> [[Result<[FileEntry], FileOpError>]] {
-        let resultsBox = LockedBatchListResults(count: chunks.count)
+    ) async -> [[Result<[FileEntry], FileOpError>]] {
+        guard !chunks.isEmpty else { return [] }
         let workerLimit = max(1, min(maxConcurrency, chunks.count))
-        let cancelErr = FileOpError(
-            message: cancellationMessage ?? GotooL10n.text("ftp.error.deleteCancelled", defaultValue: "FTP delete cancelled")
-        )
+        let cancelMessage = cancellationMessage ?? GotooL10n.text("ftp.error.deleteCancelled", defaultValue: "FTP delete cancelled")
+        let cancelErr = FileOpError(message: cancelMessage)
+        var results: [[Result<[FileEntry], FileOpError>]] = Array(repeating: [], count: chunks.count)
+
         if workerLimit == 1 {
             for (idx, chunk) in chunks.enumerated() {
-                if isCancelled() {
-                    resultsBox.set(index: idx, value: Array(repeating: .failure(cancelErr), count: chunk.count))
+                if Task.isCancelled || isCancelled() {
+                    results[idx] = Array(repeating: .failure(cancelErr), count: chunk.count)
                     continue
                 }
-                resultsBox.set(
-                    index: idx,
-                    value: runSingleBatchListChunk(
-                        config: config,
-                        paths: chunk,
-                        authConfigPath: authConfigPath,
-                        tailscaleRoute: tailscaleRoute
-                    )
-                )
-            }
-            return resultsBox.snapshot()
-        }
-
-        let group = DispatchGroup()
-        let sem = DispatchSemaphore(value: workerLimit)
-        let queue = DispatchQueue(label: "com.gotoo.ftp.batch-list", qos: .userInitiated, attributes: .concurrent)
-
-        for (idx, chunk) in chunks.enumerated() {
-            sem.wait()
-            if isCancelled() {
-                resultsBox.set(index: idx, value: Array(repeating: .failure(cancelErr), count: chunk.count))
-                sem.signal()
-                continue
-            }
-            group.enter()
-            queue.async {
-                defer {
-                    sem.signal()
-                    group.leave()
-                }
-                let chunkRes = runSingleBatchListChunk(
+                results[idx] = await runSingleBatchListChunkAsync(
                     config: config,
                     paths: chunk,
                     authConfigPath: authConfigPath,
-                    tailscaleRoute: tailscaleRoute
+                    tailscaleRoute: tailscaleRoute,
+                    cancellationMessage: cancelMessage
                 )
-                resultsBox.set(index: idx, value: chunkRes)
+            }
+            return results
+        }
+
+        await withTaskGroup(of: (Int, [Result<[FileEntry], FileOpError>]).self) { group in
+            var nextIndex = 0
+            var inFlight = 0
+
+            while nextIndex < chunks.count || inFlight > 0 {
+                while inFlight < workerLimit && nextIndex < chunks.count {
+                    let idx = nextIndex
+                    let chunk = chunks[idx]
+                    nextIndex += 1
+
+                    if Task.isCancelled || isCancelled() {
+                        results[idx] = Array(repeating: .failure(cancelErr), count: chunk.count)
+                        continue
+                    }
+
+                    inFlight += 1
+                    group.addTask {
+                        if Task.isCancelled || isCancelled() {
+                            return (idx, Array(repeating: .failure(cancelErr), count: chunk.count))
+                        }
+                        let chunkRes = await runSingleBatchListChunkAsync(
+                            config: config,
+                            paths: chunk,
+                            authConfigPath: authConfigPath,
+                            tailscaleRoute: tailscaleRoute,
+                            cancellationMessage: cancelMessage
+                        )
+                        return (idx, chunkRes)
+                    }
+                }
+
+                if let (idx, chunkRes) = await group.next() {
+                    inFlight -= 1
+                    results[idx] = chunkRes
+                }
             }
         }
-        group.wait()
-        return resultsBox.snapshot()
+
+        return results
+    }
+
+    private static func runSingleBatchListChunkAsync(
+        config: ServerConnectionConfig,
+        paths: [String],
+        authConfigPath: String?,
+        tailscaleRoute: TailscaleDialRoute?,
+        cancellationMessage: String? = nil
+    ) async -> [Result<[FileEntry], FileOpError>] {
+        let args: [String]
+        switch buildBatchListArguments(
+            config: config,
+            remotePaths: paths,
+            authConfigPath: authConfigPath,
+            tailscaleRoute: tailscaleRoute
+        ) {
+        case .success(let built): args = built
+        case .failure(let err): return Array(repeating: .failure(err), count: paths.count)
+        }
+        let timeout = TimeInterval(min(180, max(30, paths.count * 15 + 15)))
+        let rawRes = await runRawCurlProcessAsync(
+            arguments: args,
+            timeoutSeconds: timeout,
+            allowNonZeroExit: true,
+            cancellationMessage: cancellationMessage
+        )
+        switch rawRes {
+        case .success(let output):
+            return parseBatchListOutput(output, paths: paths, config: config)
+        case .failure(let err):
+            return Array(repeating: .failure(err), count: paths.count)
+        }
     }
 
     private static func runSingleBatchListChunk(
@@ -3349,25 +3597,6 @@ private final class LockedStatusMap: Sendable {
     }
 }
 
-private final class LockedBatchListResults: Sendable {
-    private let results: OSAllocatedUnfairLock<[[Result<[FileEntry], FileOpError>]]>
-
-    init(count: Int) {
-        self.results = OSAllocatedUnfairLock(initialState: Array(repeating: [], count: count))
-    }
-
-    func set(index: Int, value: [Result<[FileEntry], FileOpError>]) {
-        results.withLock { state in
-            guard index >= 0 && index < state.count else { return }
-            state[index] = value
-        }
-    }
-
-    func snapshot() -> [[Result<[FileEntry], FileOpError>]] {
-        results.withLock { $0 }
-    }
-}
-
 private final class LockedDownloadStatusMap: Sendable {
     private let map = OSAllocatedUnfairLock(initialState: [Int: FTPService.BatchDownloadItemStatus]())
 
@@ -3457,13 +3686,5 @@ private final class LockedWorkerGate: @unchecked Sendable {
         activeWorkers = max(0, activeWorkers - 1)
         condition.broadcast()
         condition.unlock()
-    }
-}
-
-private struct UncheckedSendableClosureBox<T>: @unchecked Sendable {
-    let value: T
-
-    init(_ value: T) {
-        self.value = value
     }
 }
