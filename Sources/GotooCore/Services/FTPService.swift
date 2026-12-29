@@ -1241,7 +1241,10 @@ public enum FTPService {
         var listConcurrency = cappedConcurrency
 
         while !frontier.isEmpty {
-            if Task.isCancelled || isCancelled() || !waitIfPaused() || Task.isCancelled || isCancelled() {
+            if Task.isCancelled || isCancelled() {
+                return .failure(FileOpError(message: cancelMsg))
+            }
+            if !(await BlockingIOExecutor.run { waitIfPaused() }) || Task.isCancelled || isCancelled() {
                 return .failure(FileOpError(message: cancelMsg))
             }
 
@@ -1258,7 +1261,10 @@ public enum FTPService {
                 }
                 if !retryOffsets.isEmpty {
                     listConcurrency = 1
-                    if Task.isCancelled || isCancelled() || !waitIfPaused() || Task.isCancelled || isCancelled() {
+                    if Task.isCancelled || isCancelled() {
+                        return .failure(FileOpError(message: cancelMsg))
+                    }
+                    if !(await BlockingIOExecutor.run { waitIfPaused() }) || Task.isCancelled || isCancelled() {
                         return .failure(FileOpError(message: cancelMsg))
                     }
                     let retryPaths = retryOffsets.map { levelNodes[$0].remoteDir }
