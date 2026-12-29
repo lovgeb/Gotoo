@@ -10,10 +10,11 @@ public final class WelcomeWindowController: GotooAccessibleWindowController, NSW
     public typealias FullDiskAccessSettingsOpener = @MainActor () -> Bool
     public typealias LocalRuntimeDetectorClosure = @Sendable () async -> [LocalModelRuntimeKind: LocalRuntimeStatus]
     public typealias MCPClientDetectorClosure = @Sendable () async -> [SystemIntegrationService.MCPClientStatus]
-    public typealias MCPClientInstallerClosure = @Sendable (
-        SystemIntegrationService.MCPClientKind,
-        SystemIntegrationService.MCPConfigMutationAction
-    ) throws -> SystemIntegrationService.MCPConfigMutationResult
+    public typealias MCPClientInstallerClosure =
+        @Sendable (
+            SystemIntegrationService.MCPClientKind,
+            SystemIntegrationService.MCPConfigMutationAction
+        ) throws -> SystemIntegrationService.MCPConfigMutationResult
 
     private final class FlippedContentView: NSView {
         var onCancel: (() -> Void)?
