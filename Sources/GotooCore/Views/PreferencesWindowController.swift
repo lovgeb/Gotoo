@@ -267,6 +267,9 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
     private var serviceHubTestMCPBtn: GotooPillButton?
     private var selectedMCPClient: SystemIntegrationService.MCPClientKind = .claudeDesktop
     private var mcpClientStatuses: [SystemIntegrationService.MCPClientKind: SystemIntegrationService.MCPClientStatus] = [:]
+    private var mcpStatusRefreshTask: Task<Void, Never>?
+    private var mcpStatusRefreshGeneration: UInt64 = 0
+    private var skipNextMCPStatusRefresh = false
     private var isMutatingMCPClientConfig = false
     private var lastMCPProbeResult: SystemIntegrationService.MCPProbeResult?
     private var mcpProbeGeneration: UInt64 = 0
@@ -430,6 +433,8 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
         let pmObs = pluginManagerObserverID
         let pullTask = ollamaPullTask
         pullTask?.cancel()
+        let mcpRefreshTask = mcpStatusRefreshTask
+        mcpRefreshTask?.cancel()
         NotificationCenter.default.removeObserver(self)
         Task { @MainActor in
             for id in obs {
@@ -4461,7 +4466,11 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
         let clientTitles = SystemIntegrationService.MCPClientKind.allCases.map(\.displayName)
         let selectedClientIdx = SystemIntegrationService.MCPClientKind.allCases.firstIndex(of: selectedMCPClient) ?? 0
 
-        refreshMCPClientStatuses()
+        if skipNextMCPStatusRefresh {
+            skipNextMCPStatusRefresh = false
+        } else {
+            refreshMCPClientStatuses()
+        }
 
         var mcpRows: [SettingRow] = [
             .statusAction(
@@ -7034,6 +7043,8 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
         pendingConflict = nil
         ollamaPullTask?.cancel()
         ollamaPullTask = nil
+        mcpStatusRefreshTask?.cancel()
+        mcpStatusRefreshTask = nil
     }
 
     public override func cancelOperation(_ sender: Any?) {
@@ -9040,14 +9051,38 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
     }
 
     public func refreshMCPClientStatuses() {
+        mcpStatusRefreshGeneration &+= 1
+        let generation = mcpStatusRefreshGeneration
         let effectiveHome = mcpClientHomeDirectoryForTesting ?? FileManager.default.homeDirectoryForCurrentUser
-        let statuses = SystemIntegrationService.detectAllMCPClientStatuses(
-            executablePath: mcpClientExecutablePathForTesting,
-            homeDirectory: effectiveHome,
-            applicationsDirectories: mcpClientApplicationsDirectoriesForTesting,
-            cliSearchDirectories: mcpClientCLISearchDirectoriesForTesting
-        )
-        mcpClientStatuses = Dictionary(uniqueKeysWithValues: statuses.map { ($0.client, $0) })
+        let executablePath = mcpClientExecutablePathForTesting
+        let applicationsDirectories = mcpClientApplicationsDirectoriesForTesting
+        let cliSearchDirectories = mcpClientCLISearchDirectoriesForTesting
+
+        mcpStatusRefreshTask?.cancel()
+        mcpStatusRefreshTask = Task { @MainActor [weak self] in
+            let statuses = await Task.detached(priority: .utility) {
+                SystemIntegrationService.detectAllMCPClientStatuses(
+                    executablePath: executablePath,
+                    homeDirectory: effectiveHome,
+                    applicationsDirectories: applicationsDirectories,
+                    cliSearchDirectories: cliSearchDirectories
+                )
+            }.value
+            guard let self, !Task.isCancelled, self.mcpStatusRefreshGeneration == generation else { return }
+            let updated = Dictionary(uniqueKeysWithValues: statuses.map { ($0.client, $0) })
+            guard updated != self.mcpClientStatuses else { return }
+            self.mcpClientStatuses = updated
+            if self.selectedPage == .ai {
+                self.skipNextMCPStatusRefresh = true
+                self.showPage(.ai, preserveScroll: true)
+            }
+        }
+    }
+
+    internal func waitForMCPStatusRefreshForTesting() async {
+        if let task = mcpStatusRefreshTask {
+            await task.value
+        }
     }
 
     private func mcpClientStateBadgeSpec(
@@ -9296,7 +9331,8 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
             message: confirmMessage,
             confirmTitle: confirmButtonTitle,
             cancelTitle: GotooL10n.text("prefs.common.cancel", defaultValue: "Cancel"),
-            style: alertStyle
+            style: alertStyle,
+            isDestructive: action == .uninstall
         )
         guard confirmed else { return }
 

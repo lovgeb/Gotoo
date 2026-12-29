@@ -1,4 +1,5 @@
 import CoreSpotlight
+import Darwin
 import Foundation
 import GotooAI
 import UniformTypeIdentifiers
@@ -520,9 +521,9 @@ public final class SystemIntegrationService {
         if configExists,
             let canonicalConfig = PrivacyGuard.canonicalFileURL(configURL),
             !PrivacyGuard.isSensitive(url: canonicalConfig),
-            let data = try? Data(contentsOf: canonicalConfig),
-            data.count <= maxReadableMCPConfigBytes
+            let existing = try? readRegularMCPConfigFile(at: canonicalConfig)
         {
+            let data = existing.data
             let cards: [MCPServerCard]
             if client.configFormat == .toml {
                 let text = String(data: data, encoding: .utf8) ?? ""
@@ -752,20 +753,32 @@ public final class SystemIntegrationService {
         }
 
         let existingData: Data?
+        let targetPermissions: mode_t
         if exists {
             do {
-                existingData = try Data(contentsOf: canonicalTarget)
+                let existingFile = try readRegularMCPConfigFile(at: canonicalTarget)
+                existingData = existingFile.data
+                targetPermissions = existingFile.permissions
             } catch {
                 throw MCPConfigMutationError.unreadableExistingConfig(canonicalTarget.path)
             }
         } else {
             existingData = nil
+            targetPermissions = mode_t(0o600)
         }
 
         let updatedData: Data
         switch client.configFormat {
         case .toml:
-            let existingText = existingData.flatMap { String(data: $0, encoding: .utf8) } ?? ""
+            let existingText: String
+            if let existingData {
+                guard let decoded = String(data: existingData, encoding: .utf8) else {
+                    throw MCPConfigMutationError.unreadableExistingConfig(canonicalTarget.path)
+                }
+                existingText = decoded
+            } else {
+                existingText = ""
+            }
             let updatedText: String
             switch action {
             case .install, .updatePath:
@@ -812,7 +825,11 @@ public final class SystemIntegrationService {
         if let existingData {
             let candidateBackup = makeBackupFileURL(for: revalidatedTarget, fileManager: fileManager)
             do {
-                try existingData.write(to: candidateBackup, options: [.atomic])
+                try atomicWriteRegularFile(
+                    data: existingData,
+                    to: candidateBackup,
+                    permissions: mode_t(0o600)
+                )
                 backupURL = candidateBackup
             } catch {
                 throw MCPConfigMutationError.writeFailed(error.localizedDescription)
@@ -820,7 +837,11 @@ public final class SystemIntegrationService {
         }
 
         do {
-            try updatedData.write(to: revalidatedTarget, options: [.atomic])
+            try atomicWriteRegularFile(
+                data: updatedData,
+                to: revalidatedTarget,
+                permissions: targetPermissions
+            )
         } catch {
             throw MCPConfigMutationError.writeFailed(error.localizedDescription)
         }
@@ -840,6 +861,103 @@ public final class SystemIntegrationService {
             backupURL: backupURL,
             updatedStatus: updatedStatus
         )
+    }
+
+    private nonisolated static func readRegularMCPConfigFile(
+        at canonicalURL: URL
+    ) throws -> (data: Data, permissions: mode_t) {
+        let fd = Darwin.open(canonicalURL.path, O_RDONLY | O_NOFOLLOW)
+        guard fd >= 0 else {
+            throw MCPConfigMutationError.unreadableExistingConfig(canonicalURL.path)
+        }
+        defer { _ = Darwin.close(fd) }
+
+        var st = stat()
+        guard Darwin.fstat(fd, &st) == 0,
+            (st.st_mode & S_IFMT) == S_IFREG,
+            st.st_size >= 0,
+            st.st_size <= Int64(maxReadableMCPConfigBytes)
+        else {
+            throw MCPConfigMutationError.unreadableExistingConfig(canonicalURL.path)
+        }
+
+        var data = Data()
+        data.reserveCapacity(Int(st.st_size))
+        var buffer = [UInt8](repeating: 0, count: 16_384)
+        while true {
+            let bytesRead = buffer.withUnsafeMutableBytes { rawBuffer -> Int in
+                guard let base = rawBuffer.baseAddress else { return 0 }
+                return Darwin.read(fd, base, rawBuffer.count)
+            }
+            if bytesRead < 0 {
+                if errno == EINTR { continue }
+                throw MCPConfigMutationError.unreadableExistingConfig(canonicalURL.path)
+            }
+            if bytesRead == 0 {
+                break
+            }
+            if data.count + bytesRead > maxReadableMCPConfigBytes {
+                throw MCPConfigMutationError.unreadableExistingConfig(canonicalURL.path)
+            }
+            data.append(contentsOf: buffer.prefix(bytesRead))
+        }
+        return (data, mode_t(st.st_mode & 0o777))
+    }
+
+    private nonisolated static func atomicWriteRegularFile(
+        data: Data,
+        to targetURL: URL,
+        permissions: mode_t
+    ) throws {
+        let dirURL = targetURL.deletingLastPathComponent()
+        let tempURL = dirURL.appendingPathComponent(
+            ".\(targetURL.lastPathComponent).gotoo-tmp.\(UUID().uuidString)",
+            isDirectory: false
+        )
+        let fd = Darwin.open(tempURL.path, O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW, mode_t(0o600))
+        guard fd >= 0 else {
+            throw NSError(domain: NSPOSIXErrorDomain, code: Int(errno))
+        }
+
+        var didClose = false
+        var didRename = false
+        defer {
+            if !didClose {
+                _ = Darwin.close(fd)
+            }
+            if !didRename {
+                _ = Darwin.unlink(tempURL.path)
+            }
+        }
+
+        guard Darwin.fchmod(fd, permissions) == 0 else {
+            throw NSError(domain: NSPOSIXErrorDomain, code: Int(errno))
+        }
+
+        try data.withUnsafeBytes { rawBuffer in
+            guard let base = rawBuffer.baseAddress else { return }
+            var totalWritten = 0
+            while totalWritten < rawBuffer.count {
+                let written = Darwin.write(fd, base.advanced(by: totalWritten), rawBuffer.count - totalWritten)
+                if written < 0 {
+                    if errno == EINTR { continue }
+                    throw NSError(domain: NSPOSIXErrorDomain, code: Int(errno))
+                }
+                totalWritten += written
+            }
+        }
+
+        _ = Darwin.fsync(fd)
+        guard Darwin.close(fd) == 0 else {
+            didClose = true
+            throw NSError(domain: NSPOSIXErrorDomain, code: Int(errno))
+        }
+        didClose = true
+
+        guard Darwin.rename(tempURL.path, targetURL.path) == 0 else {
+            throw NSError(domain: NSPOSIXErrorDomain, code: Int(errno))
+        }
+        didRename = true
     }
 
     private nonisolated static func isCanonicalPath(_ candidate: URL, withinCanonicalDirectory root: URL) -> Bool {
@@ -875,25 +993,38 @@ public final class SystemIntegrationService {
         configPath: String
     ) throws -> Data {
         var root: [String: Any]
-        if let existingData,
-            let existingText = String(data: existingData, encoding: .utf8),
-            !existingText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-        {
-            guard let parsed = try? JSONSerialization.jsonObject(with: existingData) as? [String: Any] else {
-                throw MCPConfigMutationError.invalidJSONRoot(configPath)
+        if let existingData, !existingData.isEmpty {
+            guard let existingText = String(data: existingData, encoding: .utf8) else {
+                throw MCPConfigMutationError.unreadableExistingConfig(configPath)
             }
-            root = parsed
+            if !existingText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                guard let parsed = try? JSONSerialization.jsonObject(with: existingData) as? [String: Any] else {
+                    throw MCPConfigMutationError.invalidJSONRoot(configPath)
+                }
+                root = parsed
+            } else {
+                root = [:]
+            }
         } else {
             root = [:]
         }
 
+        let containerKey: String
         var servers: [String: Any]
         if let existingServers = root["mcpServers"] {
             guard let dict = existingServers as? [String: Any] else {
                 throw MCPConfigMutationError.invalidJSONServersContainer(configPath)
             }
+            containerKey = "mcpServers"
+            servers = dict
+        } else if let existingServers = root["servers"] {
+            guard let dict = existingServers as? [String: Any] else {
+                throw MCPConfigMutationError.invalidJSONServersContainer(configPath)
+            }
+            containerKey = "servers"
             servers = dict
         } else {
+            containerKey = "mcpServers"
             servers = [:]
         }
 
@@ -904,7 +1035,7 @@ public final class SystemIntegrationService {
             gotooEntry["type"] = "stdio"
         }
         servers["gotoo"] = gotooEntry
-        root["mcpServers"] = servers
+        root[containerKey] = servers
 
         do {
             var encoded = try JSONSerialization.data(withJSONObject: root, options: [.prettyPrinted, .sortedKeys])
@@ -919,10 +1050,13 @@ public final class SystemIntegrationService {
         _ existingData: Data?,
         configPath: String
     ) throws -> Data {
-        guard let existingData,
-            let existingText = String(data: existingData, encoding: .utf8),
-            !existingText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-        else {
+        guard let existingData, !existingData.isEmpty else {
+            return Data("{}\n".utf8)
+        }
+        guard let existingText = String(data: existingData, encoding: .utf8) else {
+            throw MCPConfigMutationError.unreadableExistingConfig(configPath)
+        }
+        guard !existingText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
             return Data("{}\n".utf8)
         }
 
@@ -936,7 +1070,10 @@ public final class SystemIntegrationService {
             }
             dict.removeValue(forKey: "gotoo")
             root["mcpServers"] = dict
-        } else if var altServers = root["servers"] as? [String: Any] {
+        } else if let existingServers = root["servers"] {
+            guard var altServers = existingServers as? [String: Any] else {
+                throw MCPConfigMutationError.invalidJSONServersContainer(configPath)
+            }
             altServers.removeValue(forKey: "gotoo")
             root["servers"] = altServers
         }
@@ -954,21 +1091,27 @@ public final class SystemIntegrationService {
 
     internal nonisolated static func escapeTOMLBasicString(_ value: String) -> String {
         var out = ""
-        out.reserveCapacity(value.count)
-        for ch in value {
-            switch ch {
-            case "\\":
+        out.reserveCapacity(value.unicodeScalars.count)
+        for scalar in value.unicodeScalars {
+            switch scalar.value {
+            case 0x5C:
                 out.append("\\\\")
-            case "\"":
+            case 0x22:
                 out.append("\\\"")
-            case "\n":
-                out.append("\\n")
-            case "\r":
-                out.append("\\r")
-            case "\t":
+            case 0x08:
+                out.append("\\b")
+            case 0x09:
                 out.append("\\t")
+            case 0x0A:
+                out.append("\\n")
+            case 0x0C:
+                out.append("\\f")
+            case 0x0D:
+                out.append("\\r")
+            case 0x00...0x1F, 0x7F:
+                out.append(String(format: "\\u%04X", scalar.value))
             default:
-                out.append(ch)
+                out.unicodeScalars.append(scalar)
             }
         }
         return out

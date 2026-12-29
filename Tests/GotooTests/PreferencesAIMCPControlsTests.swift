@@ -329,6 +329,301 @@ struct PreferencesAIMCPControlsTests {
         #expect(remainingCards.map(\.name) == ["filesystem"])
     }
 
+    @Test("SystemIntegrationService preserves 0600 permissions on config files and enforces 0600 on backups")
+    func configAndBackupPreserveRestrictivePermissions() throws {
+        let fakeHome = try makeTempDir()
+        defer { try? FileManager.default.removeItem(at: fakeHome) }
+
+        let appBinary = "/Applications/Gotoo.app/Contents/MacOS/Gotoo"
+        let fm = FileManager.default
+
+        // 1. Newly created config defaults to 0600
+        let claudeResult = try SystemIntegrationService.installMCPClient(
+            .claudeCode,
+            executablePath: appBinary,
+            homeDirectory: fakeHome,
+            applicationsDirectories: [],
+            cliSearchDirectories: []
+        )
+        let newAttrs = try fm.attributesOfItem(atPath: claudeResult.configURL.path)
+        let newMode = try #require(newAttrs[.posixPermissions] as? NSNumber).intValue & 0o777
+        #expect(newMode == 0o600)
+
+        // 2. Existing 0600 config with credentials preserves 0600 on both live file and backup
+        let cursorURL = SystemIntegrationService.mcpConfigFileURL(for: .cursor, homeDirectory: fakeHome)
+        try fm.createDirectory(at: cursorURL.deletingLastPathComponent(), withIntermediateDirectories: true)
+        let secretConfig = """
+            {
+              "mcpServers": {
+                "private": {
+                  "command": "/usr/local/bin/mcp-private",
+                  "env": { "API_TOKEN": "top-secret-token" }
+                }
+              }
+            }
+            """
+        try Data(secretConfig.utf8).write(to: cursorURL)
+        try fm.setAttributes([.posixPermissions: 0o600], ofItemAtPath: cursorURL.path)
+
+        let cursorResult = try SystemIntegrationService.installMCPClient(
+            .cursor,
+            executablePath: appBinary,
+            homeDirectory: fakeHome,
+            applicationsDirectories: [],
+            cliSearchDirectories: []
+        )
+        let liveAttrs = try fm.attributesOfItem(atPath: cursorURL.path)
+        let liveMode = try #require(liveAttrs[.posixPermissions] as? NSNumber).intValue & 0o777
+        #expect(liveMode == 0o600)
+
+        let backupURL = try #require(cursorResult.backupURL)
+        let backupAttrs = try fm.attributesOfItem(atPath: backupURL.path)
+        let backupMode = try #require(backupAttrs[.posixPermissions] as? NSNumber).intValue & 0o777
+        #expect(backupMode == 0o600)
+
+        // 3. Existing 0644 config preserves 0644 on live file while enforcing 0600 on backup
+        let windsurfURL = SystemIntegrationService.mcpConfigFileURL(for: .windsurf, homeDirectory: fakeHome)
+        try fm.createDirectory(at: windsurfURL.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try Data("{\"mcpServers\": {}}\n".utf8).write(to: windsurfURL)
+        try fm.setAttributes([.posixPermissions: 0o644], ofItemAtPath: windsurfURL.path)
+
+        let windsurfResult = try SystemIntegrationService.installMCPClient(
+            .windsurf,
+            executablePath: appBinary,
+            homeDirectory: fakeHome,
+            applicationsDirectories: [],
+            cliSearchDirectories: []
+        )
+        let windsurfLiveMode = try #require(try fm.attributesOfItem(atPath: windsurfURL.path)[.posixPermissions] as? NSNumber).intValue & 0o777
+        #expect(windsurfLiveMode == 0o644)
+        let windsurfBackup = try #require(windsurfResult.backupURL)
+        let windsurfBackupMode = try #require(try fm.attributesOfItem(atPath: windsurfBackup.path)[.posixPermissions] as? NSNumber).intValue & 0o777
+        #expect(windsurfBackupMode == 0o600)
+    }
+
+    @Test("SystemIntegrationService fails closed on invalid UTF-8 TOML config without altering file")
+    func invalidUTF8TOMLFailsClosedWithoutAlteringFile() throws {
+        let fakeHome = try makeTempDir()
+        defer { try? FileManager.default.removeItem(at: fakeHome) }
+
+        let appBinary = "/Applications/Gotoo.app/Contents/MacOS/Gotoo"
+        let fm = FileManager.default
+        let codexURL = SystemIntegrationService.mcpConfigFileURL(for: .codex, homeDirectory: fakeHome)
+        try fm.createDirectory(at: codexURL.deletingLastPathComponent(), withIntermediateDirectories: true)
+
+        let invalidBytes = Data([0xFF, 0xFE, 0x00, 0x80, 0xC3, 0x28])
+        try invalidBytes.write(to: codexURL)
+
+        var thrownError: SystemIntegrationService.MCPConfigMutationError?
+        do {
+            _ = try SystemIntegrationService.installMCPClient(
+                .codex,
+                executablePath: appBinary,
+                homeDirectory: fakeHome,
+                applicationsDirectories: [],
+                cliSearchDirectories: []
+            )
+        } catch let error as SystemIntegrationService.MCPConfigMutationError {
+            thrownError = error
+        }
+
+        guard case .unreadableExistingConfig = thrownError else {
+            Issue.record("Expected unreadableExistingConfig, got \(String(describing: thrownError))")
+            return
+        }
+        #expect(try Data(contentsOf: codexURL) == invalidBytes)
+        let codexDirItems = try fm.contentsOfDirectory(atPath: codexURL.deletingLastPathComponent().path)
+        #expect(codexDirItems.filter { $0.contains(".gotoo-backup-") }.isEmpty)
+    }
+
+    @Test("SystemIntegrationService rejects symlink escapes outside homeDirectory and PrivacyGuard-sensitive targets")
+    func symlinkEscapeAndPrivacyGuardSensitiveTargetsRejected() throws {
+        let fakeHome = try makeTempDir()
+        let outsideDir = try makeTempDir()
+        defer {
+            try? FileManager.default.removeItem(at: fakeHome)
+            try? FileManager.default.removeItem(at: outsideDir)
+        }
+
+        let appBinary = "/Applications/Gotoo.app/Contents/MacOS/Gotoo"
+        let fm = FileManager.default
+
+        // 1. Symlink escape outside homeDirectory -> invalidTargetPath
+        let escapedFile = outsideDir.appendingPathComponent("escaped.json", isDirectory: false)
+        let escapedOriginal = Data("{\"untouched\": true}\n".utf8)
+        try escapedOriginal.write(to: escapedFile)
+
+        let cursorURL = SystemIntegrationService.mcpConfigFileURL(for: .cursor, homeDirectory: fakeHome)
+        try fm.createDirectory(at: cursorURL.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try fm.createSymbolicLink(at: cursorURL, withDestinationURL: escapedFile)
+
+        var escapeError: SystemIntegrationService.MCPConfigMutationError?
+        do {
+            _ = try SystemIntegrationService.installMCPClient(
+                .cursor,
+                executablePath: appBinary,
+                homeDirectory: fakeHome,
+                applicationsDirectories: [],
+                cliSearchDirectories: []
+            )
+        } catch let error as SystemIntegrationService.MCPConfigMutationError {
+            escapeError = error
+        }
+
+        guard case .invalidTargetPath = escapeError else {
+            Issue.record("Expected invalidTargetPath for symlink escape, got \(String(describing: escapeError))")
+            return
+        }
+        #expect(try Data(contentsOf: escapedFile) == escapedOriginal)
+
+        // 2. Symlink inside homeDirectory pointing to PrivacyGuard-sensitive .env -> sensitiveTargetPath
+        let sensitiveFile = fakeHome.appendingPathComponent(".env", isDirectory: false)
+        let sensitiveOriginal = Data("SECRET_KEY=do-not-touch\n".utf8)
+        try sensitiveOriginal.write(to: sensitiveFile)
+
+        let windsurfURL = SystemIntegrationService.mcpConfigFileURL(for: .windsurf, homeDirectory: fakeHome)
+        try fm.createDirectory(at: windsurfURL.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try fm.createSymbolicLink(at: windsurfURL, withDestinationURL: sensitiveFile)
+
+        var sensitiveError: SystemIntegrationService.MCPConfigMutationError?
+        do {
+            _ = try SystemIntegrationService.installMCPClient(
+                .windsurf,
+                executablePath: appBinary,
+                homeDirectory: fakeHome,
+                applicationsDirectories: [],
+                cliSearchDirectories: []
+            )
+        } catch let error as SystemIntegrationService.MCPConfigMutationError {
+            sensitiveError = error
+        }
+
+        guard case .sensitiveTargetPath = sensitiveError else {
+            Issue.record("Expected sensitiveTargetPath for PrivacyGuard target, got \(String(describing: sensitiveError))")
+            return
+        }
+        #expect(try Data(contentsOf: sensitiveFile) == sensitiveOriginal)
+    }
+
+    @Test("SystemIntegrationService rejects oversized MCP config files (> 2 MiB) on mutation")
+    func oversizedConfigFileRejectedOnMutation() throws {
+        let fakeHome = try makeTempDir()
+        defer { try? FileManager.default.removeItem(at: fakeHome) }
+
+        let appBinary = "/Applications/Gotoo.app/Contents/MacOS/Gotoo"
+        let fm = FileManager.default
+        let cursorURL = SystemIntegrationService.mcpConfigFileURL(for: .cursor, homeDirectory: fakeHome)
+        try fm.createDirectory(at: cursorURL.deletingLastPathComponent(), withIntermediateDirectories: true)
+
+        let oversizedLength = 2 * 1024 * 1024 + 1
+        let oversizedData = Data(repeating: 0x20, count: oversizedLength)
+        try oversizedData.write(to: cursorURL)
+
+        var thrownError: SystemIntegrationService.MCPConfigMutationError?
+        do {
+            _ = try SystemIntegrationService.installMCPClient(
+                .cursor,
+                executablePath: appBinary,
+                homeDirectory: fakeHome,
+                applicationsDirectories: [],
+                cliSearchDirectories: []
+            )
+        } catch let error as SystemIntegrationService.MCPConfigMutationError {
+            thrownError = error
+        }
+
+        guard case .unreadableExistingConfig = thrownError else {
+            Issue.record("Expected unreadableExistingConfig for oversized file, got \(String(describing: thrownError))")
+            return
+        }
+        let attrs = try fm.attributesOfItem(atPath: cursorURL.path)
+        let size = try #require(attrs[.size] as? NSNumber).intValue
+        #expect(size == oversizedLength)
+        let cursorDirItems = try fm.contentsOfDirectory(atPath: cursorURL.deletingLastPathComponent().path)
+        #expect(cursorDirItems.filter { $0.contains(".gotoo-backup-") }.isEmpty)
+    }
+
+    @Test("SystemIntegrationService updates JSON servers container in place without duplicating into mcpServers")
+    func jsonServersContainerUpdatePathPreservesKeyWithoutDuplicating() throws {
+        let fakeHome = try makeTempDir()
+        defer { try? FileManager.default.removeItem(at: fakeHome) }
+
+        let oldBinary = "/Users/dev/Downloads/Gotoo.app/Contents/MacOS/Gotoo"
+        let appBinary = "/Applications/Gotoo.app/Contents/MacOS/Gotoo"
+        let fm = FileManager.default
+        let copilotURL = SystemIntegrationService.mcpConfigFileURL(for: .copilot, homeDirectory: fakeHome)
+        try fm.createDirectory(at: copilotURL.deletingLastPathComponent(), withIntermediateDirectories: true)
+
+        let originalJSON = """
+            {
+              "servers": {
+                "filesystem": {
+                  "command": "/usr/local/bin/mcp-fs",
+                  "args": ["--readonly"]
+                },
+                "gotoo": {
+                  "command": "\(oldBinary)",
+                  "args": ["--mcp-stdio"]
+                }
+              }
+            }
+            """
+        try Data(originalJSON.utf8).write(to: copilotURL)
+
+        let detectedBefore = SystemIntegrationService.detectMCPClientStatus(
+            for: .copilot,
+            executablePath: appBinary,
+            homeDirectory: fakeHome,
+            applicationsDirectories: [],
+            cliSearchDirectories: []
+        )
+        #expect(detectedBefore.state == .pathOutdated)
+
+        let updateResult = try SystemIntegrationService.updateMCPClientPath(
+            .copilot,
+            executablePath: appBinary,
+            homeDirectory: fakeHome,
+            applicationsDirectories: [],
+            cliSearchDirectories: []
+        )
+        #expect(updateResult.updatedStatus.state == .connected)
+        #expect(updateResult.updatedStatus.configuredCommand == appBinary)
+
+        let updatedObj = try #require(
+            try JSONSerialization.jsonObject(with: Data(contentsOf: copilotURL)) as? [String: Any]
+        )
+        #expect(updatedObj["mcpServers"] == nil)
+        let servers = try #require(updatedObj["servers"] as? [String: Any])
+        #expect(servers["filesystem"] != nil)
+        let gotoo = try #require(servers["gotoo"] as? [String: Any])
+        #expect(gotoo["command"] as? String == appBinary)
+        #expect(gotoo["args"] as? [String] == ["--mcp-stdio"])
+
+        // Non-object `servers` container must fail closed with invalidJSONServersContainer
+        let invalidContainerData = Data("{\"servers\": [\"not-an-object\"]}\n".utf8)
+        #expect(throws: SystemIntegrationService.MCPConfigMutationError.invalidJSONServersContainer(copilotURL.path)) {
+            _ = try SystemIntegrationService.mergeGotooIntoJSON(
+                invalidContainerData,
+                client: .copilot,
+                executablePath: appBinary,
+                configPath: copilotURL.path
+            )
+        }
+        #expect(throws: SystemIntegrationService.MCPConfigMutationError.invalidJSONServersContainer(copilotURL.path)) {
+            _ = try SystemIntegrationService.removeGotooFromJSON(
+                invalidContainerData,
+                configPath: copilotURL.path
+            )
+        }
+    }
+
+    @Test("SystemIntegrationService.escapeTOMLBasicString escapes all TOML 1.0 ASCII control characters")
+    func tomlBasicStringEscapesControlCharacters() {
+        let input = "a\\b\"c\u{0000}\u{0007}\u{0008}\t\n\u{000B}\u{000C}\r\u{001F}\u{007F}\r\n"
+        let escaped = SystemIntegrationService.escapeTOMLBasicString(input)
+        #expect(escaped == "a\\\\b\\\"c\\u0000\\u0007\\b\\t\\n\\u000B\\f\\r\\u001F\\u007F\\r\\n")
+    }
+
     @Test("Preferences and Welcome MCP controls render live status and require confirmation before writing")
     @MainActor
     func preferencesAndWelcomeMCPControlsRequireConfirmation() async throws {
@@ -389,6 +684,16 @@ struct PreferencesAIMCPControlsTests {
             cliSearchDirectories: []
         )
         #expect(statusAfterInstall.state == .connected)
+
+        // Uninstall must pass isDestructive: true to confirmation alert
+        var capturedUninstallDestructive = false
+        WindowSheetCoordinator.confirmHandlerForTesting = { _, _, _, _, _, isDestructive in
+            capturedUninstallDestructive = isDestructive
+            return false
+        }
+        await prefs.performMCPClientAction(client: .cursor, action: .uninstall)
+        #expect(capturedUninstallDestructive)
+        #expect(FileManager.default.fileExists(atPath: cursorURL.path))
 
         // Welcome window asynchronously detects MCP clients and supports confirmed Connect
         let codexDir = fakeHome.appendingPathComponent(".codex", isDirectory: true)
