@@ -98,6 +98,7 @@ public final class MenuBarStatusController: NSObject, NSPopoverDelegate {
     }
 
     public func popoverDidClose(_ notification: Notification) {
+        activeDropBanner = nil
         removeObservers()
     }
 
@@ -410,6 +411,7 @@ internal final class MenuBarPopoverViewController: NSViewController, TextScaleRe
         let currentFocus = captureFocusedControlState()
         _ = rebuildKeyViewLoop(
             restoringIdentifier: currentFocus.identifier,
+            followingIdentifiers: currentFocus.followingIdentifiers,
             fallbackIndex: currentFocus.index,
             assignFirstResponder: !currentFocus.hadFocusInPopover
         )
@@ -425,30 +427,40 @@ internal final class MenuBarPopoverViewController: NSViewController, TextScaleRe
         return scaled
     }
 
-    private func captureFocusedControlState() -> (identifier: NSUserInterfaceItemIdentifier?, index: Int?, hadFocusInPopover: Bool) {
+    private func captureFocusedControlState() -> (
+        identifier: NSUserInterfaceItemIdentifier?,
+        followingIdentifiers: [NSUserInterfaceItemIdentifier],
+        index: Int?,
+        hadFocusInPopover: Bool
+    ) {
         guard let window = rootView.window, let firstResponderView = window.firstResponder as? NSView else {
-            return (nil, nil, false)
+            return (nil, [], nil, false)
         }
         guard firstResponderView.isDescendant(of: rootView) else {
-            return (nil, nil, false)
+            return (nil, [], nil, false)
         }
         let previousFocusables = GotooKeyViewLoop.focusableViews(in: rootView)
         var cursor: NSView? = firstResponderView
         while let current = cursor {
             if let idx = previousFocusables.firstIndex(where: { $0 === current }) {
-                return (current.identifier, idx, true)
+                let following =
+                    idx + 1 < previousFocusables.count
+                    ? previousFocusables[(idx + 1)...].compactMap(\.identifier)
+                    : []
+                return (current.identifier, following, idx, true)
             }
             if current === rootView {
                 break
             }
             cursor = current.superview
         }
-        return (firstResponderView.identifier, nil, true)
+        return (firstResponderView.identifier, [], nil, true)
     }
 
     @discardableResult
     private func rebuildKeyViewLoop(
         restoringIdentifier: NSUserInterfaceItemIdentifier?,
+        followingIdentifiers: [NSUserInterfaceItemIdentifier],
         fallbackIndex: Int?,
         assignFirstResponder: Bool
     ) -> [NSView] {
@@ -456,6 +468,14 @@ internal final class MenuBarPopoverViewController: NSViewController, TextScaleRe
         var target: NSView?
         if let restoringIdentifier {
             target = candidates.first { $0.identifier == restoringIdentifier }
+        }
+        if target == nil {
+            for nextID in followingIdentifiers {
+                if let match = candidates.first(where: { $0.identifier == nextID }) {
+                    target = match
+                    break
+                }
+            }
         }
         if target == nil, let fallbackIndex, !candidates.isEmpty {
             let clampedIndex = min(max(0, fallbackIndex), candidates.count - 1)
@@ -495,19 +515,46 @@ internal final class MenuBarPopoverViewController: NSViewController, TextScaleRe
 
         // 1. Drop confirmation banner (when a drop just happened)
         if let banner = dropBanner {
-            let undoBtn = GotooPillButton(
-                title: GotooL10n.text("menubar.drop.undo", defaultValue: "Undo"),
-                symbol: "arrow.uturn.backward",
-                style: .neutral,
-                tooltip: GotooL10n.text("menubar.drop.undoTooltip", defaultValue: "Remove the dropped items from Stash Shelf")
+            let dismissLabel = GotooL10n.text("menubar.drop.dismiss", defaultValue: "Dismiss")
+            let dismissTooltip = GotooL10n.text("menubar.drop.dismissTooltip", defaultValue: "Dismiss Stash notification")
+            let dismissBtn = GotooPillButton(
+                title: "",
+                symbol: "xmark",
+                style: .ghost,
+                compactIconOnly: true,
+                tooltip: dismissTooltip
             )
-            undoBtn.identifier = NSUserInterfaceItemIdentifier("menubar.drop.undo")
-            undoBtn.controlSize = .small
-            undoBtn.font = DesignTokens.fontMedium(11)
-            undoBtn.sizeToFit()
-            let undoH = max(DesignTokens.minPointerTarget, ceil(undoBtn.intrinsicContentSize.height))
-            let bannerH = max(DesignTokens.scaledDimension(46), undoH + 12)
-            let undoW = min(max(DesignTokens.scaledDimension(62), ceil(undoBtn.frame.width)), floor(innerW * 0.45))
+            dismissBtn.identifier = NSUserInterfaceItemIdentifier("menubar.drop.dismiss")
+            dismissBtn.controlSize = .small
+            dismissBtn.symbolPointSize = 10.5
+            dismissBtn.horizontalPadding = 5
+            dismissBtn.setAccessibilityLabel(dismissLabel)
+            dismissBtn.sizeToFit()
+            let dismissW = max(DesignTokens.minPointerTarget, ceil(dismissBtn.intrinsicContentSize.width))
+            let dismissH = max(DesignTokens.minPointerTarget, ceil(dismissBtn.intrinsicContentSize.height))
+
+            let undoBtn: GotooPillButton?
+            let undoH: CGFloat
+            if !banner.addedEntryIDs.isEmpty {
+                let button = GotooPillButton(
+                    title: GotooL10n.text("menubar.drop.undo", defaultValue: "Undo"),
+                    symbol: "arrow.uturn.backward",
+                    style: .neutral,
+                    tooltip: GotooL10n.text("menubar.drop.undoTooltip", defaultValue: "Remove the dropped items from Stash Shelf")
+                )
+                button.identifier = NSUserInterfaceItemIdentifier("menubar.drop.undo")
+                button.controlSize = .small
+                button.font = DesignTokens.fontMedium(11)
+                button.sizeToFit()
+                undoBtn = button
+                undoH = max(DesignTokens.minPointerTarget, ceil(button.intrinsicContentSize.height))
+            } else {
+                undoBtn = nil
+                undoH = 0
+            }
+
+            let controlsH = max(dismissH, undoH)
+            let bannerH = max(DesignTokens.scaledDimension(46), controlsH + 12)
 
             let card = NSView(frame: NSRect(x: padX, y: y, width: innerW, height: bannerH))
             card.wantsLayer = true
@@ -527,15 +574,30 @@ internal final class MenuBarPopoverViewController: NSViewController, TextScaleRe
             icon.frame = NSRect(x: iconX, y: 0, width: iconW, height: bannerH)
             card.addSubview(icon)
 
-            undoBtn.frame = NSRect(x: innerW - undoW - 8, y: floor((bannerH - undoH) * 0.5), width: undoW, height: undoH)
-            undoBtn.target = self
-            undoBtn.action = #selector(undoDropClicked)
-            undoBtn.isEnabled = !banner.addedEntryIDs.isEmpty
-            card.addSubview(undoBtn)
+            let labelX = iconX + iconW + 4
+            let trailingPad: CGFloat = 8
+            let controlGap: CGFloat = 4
+            let dismissX = innerW - trailingPad - dismissW
+            dismissBtn.frame = NSRect(x: dismissX, y: floor((bannerH - dismissH) * 0.5), width: dismissW, height: dismissH)
+            dismissBtn.target = self
+            dismissBtn.action = #selector(dismissDropBannerClicked)
+
+            var trailingControlMinX = dismissX
+            if let undoBtn {
+                let availableBeforeDismiss = max(0, dismissX - controlGap - labelX - 8)
+                let maxUndoW = max(DesignTokens.minPointerTarget, min(floor(innerW * 0.45), availableBeforeDismiss))
+                let undoW = min(max(DesignTokens.scaledDimension(62), ceil(undoBtn.frame.width)), maxUndoW)
+                let undoX = max(labelX + 8, dismissX - controlGap - undoW)
+                undoBtn.frame = NSRect(x: undoX, y: floor((bannerH - undoH) * 0.5), width: max(0, dismissX - controlGap - undoX), height: undoH)
+                undoBtn.target = self
+                undoBtn.action = #selector(undoDropClicked)
+                card.addSubview(undoBtn)
+                trailingControlMinX = undoBtn.frame.minX
+            }
+            card.addSubview(dismissBtn)
 
             let bannerText = MenuBarStatusController.dropBannerMessage(for: banner)
-            let labelX = iconX + iconW + 4
-            let labelW = max(60, undoBtn.frame.minX - labelX - 8)
+            let labelW = max(0, trailingControlMinX - labelX - 8)
             let msgLabel = NSTextField.gotooOpticallyCenteredLabel(
                 bannerText,
                 font: DesignTokens.fontMedium(11.5),
@@ -551,7 +613,7 @@ internal final class MenuBarPopoverViewController: NSViewController, TextScaleRe
         }
 
         // Active Stash Shelf summary bar
-        if stashCount > 0 || dropBanner != nil {
+        if stashCount > 0 {
             let openStashBtn = GotooPillButton(
                 title: GotooL10n.text("menubar.stash.openInGotoo", defaultValue: "Open in Gotoo"),
                 style: .accent,
@@ -794,6 +856,7 @@ internal final class MenuBarPopoverViewController: NSViewController, TextScaleRe
 
         _ = rebuildKeyViewLoop(
             restoringIdentifier: previousFocus.identifier,
+            followingIdentifiers: previousFocus.followingIdentifiers,
             fallbackIndex: previousFocus.index,
             assignFirstResponder: previousFocus.hadFocusInPopover
         )
@@ -871,6 +934,10 @@ internal final class MenuBarPopoverViewController: NSViewController, TextScaleRe
     @objc private func undoDropClicked() {
         guard let banner = currentDropBanner else { return }
         onUndoDrop?(banner)
+    }
+
+    @objc private func dismissDropBannerClicked() {
+        onDismissDropBanner?()
     }
 
     @objc private func openStashClicked() {
