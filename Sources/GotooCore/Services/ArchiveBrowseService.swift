@@ -308,20 +308,92 @@ public enum ArchiveBrowseService {
         return nil
     }
 
+    private static let rarToolCacheTTL: TimeInterval = 5.0
+    private static let rarToolCache = RarToolProbeCache()
+    private static let taskCancelledError = FileOpError(message: "任务已取消")
+
+    private final class RarToolProbeCache: @unchecked Sendable {
+        enum LookupResult {
+            case miss
+            case hit(ArchiveRarTool?)
+        }
+
+        private struct Entry: Sendable {
+            let pathEnvironment: String
+            let expiresAt: TimeInterval
+            let tool: ArchiveRarTool?
+        }
+
+        private let lock = NSLock()
+        private var entry: Entry?
+
+        func lookup(pathEnvironment: String, now: TimeInterval) -> LookupResult {
+            lock.withLock {
+                guard let entry,
+                    entry.pathEnvironment == pathEnvironment,
+                    now < entry.expiresAt
+                else {
+                    return .miss
+                }
+                return .hit(entry.tool)
+            }
+        }
+
+        func store(_ tool: ArchiveRarTool?, pathEnvironment: String, now: TimeInterval, ttl: TimeInterval) {
+            lock.withLock {
+                entry = Entry(
+                    pathEnvironment: pathEnvironment,
+                    expiresAt: now + max(0, ttl),
+                    tool: tool
+                )
+            }
+        }
+
+        func reset() {
+            lock.withLock {
+                entry = nil
+            }
+        }
+    }
+
+    internal static func resetRarToolCacheForTesting() {
+        rarToolCache.reset()
+    }
+
     /// 查找本机可用的 `.rar` 工具链（优先 `lsar` + `unar`，其次 `7zz`）。
     public static func availableRarTool(
         searchPaths: [String]? = nil,
         fileManager: FileManager = .default
     ) -> ArchiveRarTool? {
+        resolveAvailableRarTool(searchPaths: searchPaths, fileManager: fileManager)
+    }
+
+    internal static func resolveAvailableRarTool(
+        searchPaths: [String]? = nil,
+        fileManager: FileManager = .default,
+        pathEnvironment: String? = nil,
+        now: TimeInterval = ProcessInfo.processInfo.systemUptime,
+        ttl: TimeInterval = rarToolCacheTTL,
+        isExecutable: ((String) -> Bool)? = nil
+    ) -> ArchiveRarTool? {
+        let useDefaultCache = searchPaths == nil && fileManager === FileManager.default
+        let resolvedPathEnv = pathEnvironment ?? (ProcessInfo.processInfo.environment["PATH"] ?? "")
+        if useDefaultCache, case .hit(let cached) = rarToolCache.lookup(pathEnvironment: resolvedPathEnv, now: now) {
+            return cached
+        }
+
         let dirs: [String]
         if let searchPaths {
             dirs = searchPaths
         } else {
-            let envPaths = (ProcessInfo.processInfo.environment["PATH"] ?? "")
+            let envPaths =
+                resolvedPathEnv
                 .split(separator: ":")
                 .map(String.init)
             dirs = ["/opt/homebrew/bin", "/usr/local/bin", "/opt/local/bin", "/usr/bin"] + envPaths
         }
+
+        let executableCheck: (String) -> Bool = isExecutable ?? { fileManager.isExecutableFile(atPath: $0) }
 
         func findExecutable(_ name: String) -> String? {
             var seen = Set<String>()
@@ -329,20 +401,26 @@ public enum ArchiveBrowseService {
                 let cleanDir = dir.trimmingCharacters(in: .whitespacesAndNewlines)
                 guard !cleanDir.isEmpty, seen.insert(cleanDir).inserted else { continue }
                 let candidate = (cleanDir as NSString).appendingPathComponent(name)
-                if fileManager.isExecutableFile(atPath: candidate) {
+                if executableCheck(candidate) {
                     return candidate
                 }
             }
             return nil
         }
 
+        let resolvedTool: ArchiveRarTool?
         if let lsar = findExecutable("lsar"), let unar = findExecutable("unar") {
-            return .unar(lsarPath: lsar, unarPath: unar)
+            resolvedTool = .unar(lsarPath: lsar, unarPath: unar)
+        } else if let sevenZZ = findExecutable("7zz") {
+            resolvedTool = .sevenZZ(path: sevenZZ)
+        } else {
+            resolvedTool = nil
         }
-        if let sevenZZ = findExecutable("7zz") {
-            return .sevenZZ(path: sevenZZ)
+
+        if useDefaultCache {
+            rarToolCache.store(resolvedTool, pathEnvironment: resolvedPathEnv, now: now, ttl: ttl)
         }
-        return nil
+        return resolvedTool
     }
 
     /// 规范化归档相对路径并防 Zip-Slip (`../` 逃逸与绝对路径)。
@@ -931,10 +1009,16 @@ public enum ArchiveBrowseService {
         password: String? = nil
     ) async -> Result<[ArchiveEntry], FileOpError> {
         if Task.isCancelled {
-            return .failure(FileOpError(message: "任务已取消"))
+            return .failure(taskCancelledError)
+        }
+        let contextResult = await BlockingIOExecutor.run(qos: .userInitiated) {
+            prepareArchiveContext(for: archiveURL, password: password)
+        }
+        if Task.isCancelled {
+            return .failure(taskCancelledError)
         }
         let context: ArchiveInputContext
-        switch prepareArchiveContext(for: archiveURL, password: password) {
+        switch contextResult {
         case .success(let ctx):
             context = ctx
         case .failure(let err):
@@ -1910,10 +1994,16 @@ public enum ArchiveBrowseService {
         password: String? = nil
     ) async -> Result<Data, FileOpError> {
         if Task.isCancelled {
-            return .failure(FileOpError(message: "任务已取消"))
+            return .failure(taskCancelledError)
+        }
+        let planResult = await BlockingIOExecutor.run(qos: .userInitiated) {
+            preparePreviewPlan(for: entryPath, in: archiveURL, maxBytes: maxBytes, password: password)
+        }
+        if Task.isCancelled {
+            return .failure(taskCancelledError)
         }
         let plan: PreviewPlan
-        switch preparePreviewPlan(for: entryPath, in: archiveURL, maxBytes: maxBytes, password: password) {
+        switch planResult {
         case .success(let prepared):
             plan = prepared
         case .failure(let err):
@@ -2302,12 +2392,24 @@ public enum ArchiveBrowseService {
 
     private static func listZipEntriesAsync(in url: URL, password: String? = nil) async -> Result<[ArchiveEntry], FileOpError> {
         if Task.isCancelled {
-            return .failure(FileOpError(message: "任务已取消"))
+            return .failure(taskCancelledError)
         }
-        if case .failure(let headerErr) = validateZipHeader(at: url) {
+        let preflightResult: Result<Bool, FileOpError> = await BlockingIOExecutor.run(qos: .userInitiated) {
+            if case .failure(let headerErr) = validateZipHeader(at: url) {
+                return .failure(headerErr)
+            }
+            return .success(zipContainsEncryptedEntries(at: url))
+        }
+        if Task.isCancelled {
+            return .failure(taskCancelledError)
+        }
+        let isEncrypted: Bool
+        switch preflightResult {
+        case .success(let encrypted):
+            isEncrypted = encrypted
+        case .failure(let headerErr):
             return .failure(headerErr)
         }
-        let isEncrypted = zipContainsEncryptedEntries(at: url)
         if isEncrypted && password == nil {
             return .failure(FileOpError.archivePasswordRequired(archiveName: url.lastPathComponent))
         }
@@ -2564,10 +2666,16 @@ public enum ArchiveBrowseService {
         password: String? = nil
     ) async -> Result<[RawRarEntry], FileOpError> {
         if Task.isCancelled {
-            return .failure(FileOpError(message: "任务已取消"))
+            return .failure(taskCancelledError)
+        }
+        let planResult = await BlockingIOExecutor.run(qos: .userInitiated) {
+            buildRarListCommand(for: url, password: password)
+        }
+        if Task.isCancelled {
+            return .failure(taskCancelledError)
         }
         let plan: (spec: ArchiveCommandSpec, backend: RarListBackend)
-        switch buildRarListCommand(for: url, password: password) {
+        switch planResult {
         case .success(let built):
             plan = built
         case .failure(let err):
@@ -2822,10 +2930,7 @@ public enum ArchiveBrowseService {
     private struct ArchiveInputContext: Sendable {
         let kind: ArchiveKind?
         let password: String?
-
-        var shouldUseRarValidationBackend: Bool {
-            kind == .rar || (kind == .sevenZ && password != nil && ArchiveBrowseService.availableRarTool() != nil)
-        }
+        let shouldUseRarValidationBackend: Bool
     }
 
     internal struct ArchivePTYPassword: Sendable, Equatable {
@@ -2922,7 +3027,16 @@ public enum ArchiveBrowseService {
         }
         switch normalizedPassword(password) {
         case .success(let validPassword):
-            return .success(ArchiveInputContext(kind: archiveKind(for: archiveURL), password: validPassword))
+            let kind = archiveKind(for: archiveURL)
+            let shouldUseRarValidationBackend =
+                kind == .rar || (kind == .sevenZ && validPassword != nil && availableRarTool() != nil)
+            return .success(
+                ArchiveInputContext(
+                    kind: kind,
+                    password: validPassword,
+                    shouldUseRarValidationBackend: shouldUseRarValidationBackend
+                )
+            )
         case .failure(let err):
             return .failure(err)
         }

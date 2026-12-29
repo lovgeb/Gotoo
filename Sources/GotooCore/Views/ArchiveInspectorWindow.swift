@@ -30,6 +30,8 @@ public final class ArchiveInspectorWindowController: GotooAccessibleWindowContro
     private var extractTask: Task<Void, Never>?
     private var extractGeneration: UInt64 = 0
     private var isExtracting = false
+    private var extractAllTask: Task<Void, Never>?
+    private var extractAllGeneration: UInt64 = 0
 
     private let mainCard = GotooCardView(frame: .zero)
     private let upBtn = GotooPillButton(title: "上一级", symbol: "chevron.up", style: .neutral)
@@ -78,12 +80,18 @@ public final class ArchiveInspectorWindowController: GotooAccessibleWindowContro
 
     public override func close() {
         cancelReadOnlyTasks()
+        extractAllTask?.cancel()
+        extractAllTask = nil
+        extractAllGeneration &+= 1
         passwordStore.clearSession(passwordSessionID)
         super.close()
     }
 
     public func windowWillClose(_ notification: Notification) {
         cancelReadOnlyTasks()
+        extractAllTask?.cancel()
+        extractAllTask = nil
+        extractAllGeneration &+= 1
         passwordStore.clearSession(passwordSessionID)
     }
 
@@ -683,23 +691,42 @@ public final class ArchiveInspectorWindowController: GotooAccessibleWindowContro
     }
 
     @objc private func extractAllHere() {
-        let entry = FileService.makeEntry(for: archiveURL)
-        let dest = archiveURL.deletingLastPathComponent()
-        let storedPassword = passwordStore.password(for: archiveURL, sessionID: passwordSessionID)
-        if storedPassword == nil && ArchiveBrowseService.zipContainsEncryptedEntries(at: archiveURL) {
-            Task { @MainActor [weak self] in
-                guard let self else { return }
-                guard
-                    let entered = await ArchivePasswordPromptSheetController.presentSheet(
-                        in: self.window,
-                        archiveName: self.archiveURL.lastPathComponent,
-                        isRetry: false
-                    )
-                else {
-                    return
+        let targetArchiveURL = archiveURL
+        let entry = FileService.makeEntry(for: targetArchiveURL)
+        let dest = targetArchiveURL.deletingLastPathComponent()
+        let storedPassword = passwordStore.password(for: targetArchiveURL, sessionID: passwordSessionID)
+        if storedPassword == nil && ArchiveBrowseService.archiveKind(for: targetArchiveURL) == .zip {
+            extractAllTask?.cancel()
+            extractAllGeneration &+= 1
+            let generation = extractAllGeneration
+            extractAllTask = Task { @MainActor [weak self] in
+                let isEncrypted = await BlockingIOExecutor.run(qos: .userInitiated) {
+                    ArchiveBrowseService.zipContainsEncryptedEntries(at: targetArchiveURL)
                 }
-                self.passwordStore.setPassword(entered, for: self.archiveURL, sessionID: self.passwordSessionID)
-                TaskQueue.shared.enqueue([entry], kind: .extract, destination: dest, password: entered)
+                guard let self, !Task.isCancelled, self.extractAllGeneration == generation else { return }
+                defer {
+                    if self.extractAllGeneration == generation {
+                        self.extractAllTask = nil
+                    }
+                }
+                let password: String?
+                if isEncrypted {
+                    guard
+                        let entered = await ArchivePasswordPromptSheetController.presentSheet(
+                            in: self.window,
+                            archiveName: targetArchiveURL.lastPathComponent,
+                            isRetry: false
+                        )
+                    else {
+                        return
+                    }
+                    guard !Task.isCancelled, self.extractAllGeneration == generation else { return }
+                    self.passwordStore.setPassword(entered, for: targetArchiveURL, sessionID: self.passwordSessionID)
+                    password = entered
+                } else {
+                    password = nil
+                }
+                TaskQueue.shared.enqueue([entry], kind: .extract, destination: dest, password: password)
                 let msg = "已将全量解压加入任务队列"
                 self.statsLabel.stringValue = msg
                 self.onExtracted?(msg)
@@ -732,6 +759,10 @@ public final class ArchiveInspectorWindowController: GotooAccessibleWindowContro
         performSelectiveExtract(to: destination)
     }
 
+    internal func extractAllHereForTesting() {
+        extractAllHere()
+    }
+
     internal func waitForLoadForTesting() async {
         await loadTask?.value
     }
@@ -742,6 +773,10 @@ public final class ArchiveInspectorWindowController: GotooAccessibleWindowContro
 
     internal func waitForExtractForTesting() async {
         await extractTask?.value
+    }
+
+    internal func waitForExtractAllForTesting() async {
+        await extractAllTask?.value
     }
 }
 

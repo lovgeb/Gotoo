@@ -659,31 +659,50 @@ public enum FileDragDrop {
         return AppState.activeWindowState.activePane?.id ?? AppState.shared.activePane?.id
     }
 
+    internal enum ArchiveWritePasswordResolution: Equatable, Sendable {
+        case notNeeded
+        case password(String)
+        case cancelled
+    }
+
     @MainActor
     internal static func makeArchiveWritePasswordTaskIfNeeded(
         for archiveURL: URL,
         sessionID: UUID?,
         parentWindow: NSWindow? = nil,
         passwordStore: ArchiveSessionPasswordStore = .shared
-    ) -> (cachedPassword: String?, promptTask: Task<String?, Never>?) {
+    ) -> (cachedPassword: String?, promptTask: Task<ArchiveWritePasswordResolution, Never>?) {
         let stdArchive = archiveURL.standardizedFileURL
         let resolvedSessionID = sessionID ?? resolveArchiveSessionID(for: stdArchive)
         let cachedPassword = resolvedSessionID.flatMap {
             passwordStore.password(for: stdArchive, sessionID: $0)
         }
-        if cachedPassword == nil && ArchiveBrowseService.zipContainsEncryptedEntries(at: stdArchive) {
+        if cachedPassword == nil && ArchiveBrowseService.archiveKind(for: stdArchive) == .zip {
             let hostWindow = parentWindow ?? NSApp?.keyWindow ?? NSApp?.mainWindow
             let archiveName = stdArchive.lastPathComponent
-            let promptTask = Task { @MainActor in
-                let entered = await ArchivePasswordPromptSheetController.presentSheet(
-                    in: hostWindow,
-                    archiveName: archiveName,
-                    isRetry: false
-                )
-                if let entered, let resolvedSessionID {
+            let promptTask = Task { @MainActor () -> ArchiveWritePasswordResolution in
+                let isEncrypted = await BlockingIOExecutor.run(qos: .userInitiated) {
+                    ArchiveBrowseService.zipContainsEncryptedEntries(at: stdArchive)
+                }
+                guard !Task.isCancelled else {
+                    return .cancelled
+                }
+                guard isEncrypted else {
+                    return .notNeeded
+                }
+                guard
+                    let entered = await ArchivePasswordPromptSheetController.presentSheet(
+                        in: hostWindow,
+                        archiveName: archiveName,
+                        isRetry: false
+                    )
+                else {
+                    return .cancelled
+                }
+                if let resolvedSessionID {
                     passwordStore.setPassword(entered, for: stdArchive, sessionID: resolvedSessionID)
                 }
-                return entered
+                return .password(entered)
             }
             return (nil, promptTask)
         }
@@ -695,14 +714,18 @@ public enum FileDragDrop {
         toZipArchive archiveURL: URL,
         inInternalDirectory internalDir: String,
         cachedPassword: String?,
-        promptTask: Task<String?, Never>?
+        promptTask: Task<ArchiveWritePasswordResolution, Never>?
     ) async -> ArchivePromiseWriteOutcome {
         let effectivePassword: String?
         if let promptTask {
-            guard let entered = await promptTask.value else {
+            switch await promptTask.value {
+            case .notNeeded:
+                effectivePassword = nil
+            case .password(let entered):
+                effectivePassword = entered
+            case .cancelled:
                 return .cancelled
             }
-            effectivePassword = entered
         } else {
             effectivePassword = cachedPassword
         }

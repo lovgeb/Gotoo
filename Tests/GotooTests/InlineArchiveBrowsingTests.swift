@@ -1312,13 +1312,17 @@ struct InlineArchiveBrowsingTests {
             parentWindow: win,
             passwordStore: isolatedStore
         )
+        #expect(cancelResolution.cachedPassword == nil)
+        let cancelPromptTask = try #require(cancelResolution.promptTask)
         let cancelOutcome = await FileDragDrop.addStagedFileToArchive(
             promisedFile,
             toZipArchive: zipURL,
             inInternalDirectory: "",
             cachedPassword: cancelResolution.cachedPassword,
-            promptTask: cancelResolution.promptTask
+            promptTask: cancelPromptTask
         )
+        let cancelValue = await cancelPromptTask.value
+        #expect(cancelValue == .cancelled)
         #expect(cancelOutcome == .cancelled)
 
         ArchivePasswordPromptSheetController.testPasswordProvider = { _, _ in secretPassword }
@@ -1328,15 +1332,29 @@ struct InlineArchiveBrowsingTests {
             parentWindow: win,
             passwordStore: isolatedStore
         )
+        #expect(promptResolution.cachedPassword == nil)
+        let promptTask = try #require(promptResolution.promptTask)
         let addedOutcome = await FileDragDrop.addStagedFileToArchive(
             promisedFile,
             toZipArchive: zipURL,
             inInternalDirectory: "",
             cachedPassword: promptResolution.cachedPassword,
-            promptTask: promptResolution.promptTask
+            promptTask: promptTask
         )
+        let promptValue = await promptTask.value
+        #expect(promptValue == .password(secretPassword))
         #expect(addedOutcome == .added)
         #expect(isolatedStore.password(for: zipURL, sessionID: promiseSessionID) == secretPassword)
+
+        let cachedResolution = FileDragDrop.makeArchiveWritePasswordTaskIfNeeded(
+            for: zipURL,
+            sessionID: promiseSessionID,
+            parentWindow: win,
+            passwordStore: isolatedStore
+        )
+        #expect(cachedResolution.cachedPassword == secretPassword)
+        #expect(cachedResolution.promptTask == nil)
+
         let promisedPreviewNoPwd = ArchiveBrowseService.previewDataResult(for: "from-promise.txt", in: zipURL, password: nil)
         guard case .failure(let promisedNoPwdErr) = promisedPreviewNoPwd else {
             Issue.record("Expected from-promise.txt to be encrypted and reject nil password")
@@ -1349,5 +1367,300 @@ struct InlineArchiveBrowsingTests {
         } else {
             Issue.record("Expected from-promise.txt to decrypt with session password")
         }
+    }
+
+    @Test("Unencrypted ZIP promised-file drop resolves .notNeeded without prompting and writes cleanly")
+    func unencryptedZipPromisedDropResolvesNotNeeded() async throws {
+        let fm = FileManager.default
+        let tempRoot = fm.temporaryDirectory.appendingPathComponent("gotoo-unencrypted-drop-\(UUID().uuidString)", isDirectory: true)
+        try fm.createDirectory(at: tempRoot, withIntermediateDirectories: true)
+        defer { try? fm.removeItem(at: tempRoot) }
+
+        let seedFile = tempRoot.appendingPathComponent("seed.txt")
+        try "seed-content".write(to: seedFile, atomically: true, encoding: .utf8)
+        let zipURL = tempRoot.appendingPathComponent("plain.zip")
+        guard case .success = FileService.compress([seedFile], to: zipURL, format: .zip) else {
+            Issue.record("Expected plain ZIP fixture creation to succeed")
+            return
+        }
+
+        let stagedFile = tempRoot.appendingPathComponent("dropped-plain.txt")
+        try "plain-payload".write(to: stagedFile, atomically: true, encoding: .utf8)
+
+        var promptCalls = 0
+        ArchivePasswordPromptSheetController.testPasswordProvider = { _, _ in
+            promptCalls += 1
+            return "unexpected"
+        }
+        defer { ArchivePasswordPromptSheetController.testPasswordProvider = nil }
+
+        let isolatedStore = ArchiveSessionPasswordStore()
+        let sessionID = UUID()
+        let resolution = FileDragDrop.makeArchiveWritePasswordTaskIfNeeded(
+            for: zipURL,
+            sessionID: sessionID,
+            parentWindow: nil,
+            passwordStore: isolatedStore
+        )
+        #expect(resolution.cachedPassword == nil)
+        let promptTask = try #require(resolution.promptTask)
+        let outcome = await FileDragDrop.addStagedFileToArchive(
+            stagedFile,
+            toZipArchive: zipURL,
+            inInternalDirectory: "",
+            cachedPassword: resolution.cachedPassword,
+            promptTask: promptTask
+        )
+        let promptValue = await promptTask.value
+        #expect(promptValue == .notNeeded)
+        #expect(promptCalls == 0)
+        #expect(outcome == .added)
+
+        let preview = ArchiveBrowseService.previewDataResult(for: "dropped-plain.txt", in: zipURL, password: nil)
+        if case .success(let bytes) = preview {
+            #expect(String(data: bytes, encoding: .utf8) == "plain-payload")
+        } else {
+            Issue.record("Expected dropped-plain.txt to be readable without password")
+        }
+    }
+
+    @Test("availableRarTool caches default PATH lookups within TTL and bypasses cache on custom searchPaths")
+    func rarToolProbeCacheReuseAndCustomSearchPathsBypass() throws {
+        ArchiveBrowseService.resetRarToolCacheForTesting()
+        defer { ArchiveBrowseService.resetRarToolCacheForTesting() }
+
+        let fakeBin = "/tmp/gotoo-fake-rar-bin"
+        let fakeSevenZZ = "\(fakeBin)/7zz"
+        var probeCount = 0
+        let probe: (String) -> Bool = { path in
+            probeCount += 1
+            return path == fakeSevenZZ
+        }
+
+        // 1. First default lookup misses cache and probes.
+        let first = ArchiveBrowseService.resolveAvailableRarTool(
+            pathEnvironment: fakeBin,
+            now: 100.0,
+            ttl: 5.0,
+            isExecutable: probe
+        )
+        #expect(first == .sevenZZ(path: fakeSevenZZ))
+        let probesAfterFirst = probeCount
+        #expect(probesAfterFirst > 0)
+
+        // 2. Repeated lookup with same PATH within TTL hits cache without additional probes.
+        let second = ArchiveBrowseService.resolveAvailableRarTool(
+            pathEnvironment: fakeBin,
+            now: 102.0,
+            ttl: 5.0,
+            isExecutable: probe
+        )
+        #expect(second == .sevenZZ(path: fakeSevenZZ))
+        #expect(probeCount == probesAfterFirst)
+
+        // 3. Different PATH invalidates cache and caches nil result as well.
+        let emptyPathResult = ArchiveBrowseService.resolveAvailableRarTool(
+            pathEnvironment: "/tmp/gotoo-empty-bin",
+            now: 102.5,
+            ttl: 5.0,
+            isExecutable: probe
+        )
+        #expect(emptyPathResult == nil)
+        let probesAfterEmptyPath = probeCount
+        #expect(probesAfterEmptyPath > probesAfterFirst)
+
+        let cachedNilResult = ArchiveBrowseService.resolveAvailableRarTool(
+            pathEnvironment: "/tmp/gotoo-empty-bin",
+            now: 104.0,
+            ttl: 5.0,
+            isExecutable: probe
+        )
+        #expect(cachedNilResult == nil)
+        #expect(probeCount == probesAfterEmptyPath)
+
+        // 4. Expired TTL triggers a fresh probe.
+        let expiredResult = ArchiveBrowseService.resolveAvailableRarTool(
+            pathEnvironment: "/tmp/gotoo-empty-bin",
+            now: 110.0,
+            ttl: 5.0,
+            isExecutable: probe
+        )
+        #expect(expiredResult == nil)
+        #expect(probeCount > probesAfterEmptyPath)
+
+        // 5. Custom searchPaths bypasses the default cache and does not overwrite it.
+        let fm = FileManager.default
+        let tempBinDir = fm.temporaryDirectory.appendingPathComponent("gotoo-custom-rar-bin-\(UUID().uuidString)", isDirectory: true)
+        try fm.createDirectory(at: tempBinDir, withIntermediateDirectories: true)
+        defer { try? fm.removeItem(at: tempBinDir) }
+        let customToolURL = tempBinDir.appendingPathComponent("7zz")
+        try "#!/bin/sh\nexit 0\n".write(to: customToolURL, atomically: true, encoding: .utf8)
+        try fm.setAttributes([.posixPermissions: 0o755], ofItemAtPath: customToolURL.path)
+
+        let customTool = ArchiveBrowseService.availableRarTool(searchPaths: [tempBinDir.path])
+        #expect(customTool == .sevenZZ(path: customToolURL.path))
+
+        let probesBeforeRecheck = probeCount
+        let stillCachedNil = ArchiveBrowseService.resolveAvailableRarTool(
+            pathEnvironment: "/tmp/gotoo-empty-bin",
+            now: 111.0,
+            ttl: 5.0,
+            isExecutable: probe
+        )
+        #expect(stillCachedNil == nil)
+        #expect(probeCount == probesBeforeRecheck)
+    }
+
+    @Test("Large central directory ZIP listing and MainActor extraction do not block MainActor")
+    func largeCentralDirectoryZipNonBlockingListingAndExtraction() async throws {
+        let fm = FileManager.default
+        let tempRoot = fm.temporaryDirectory.appendingPathComponent("gotoo-large-cd-zip-\(UUID().uuidString)", isDirectory: true)
+        try fm.createDirectory(at: tempRoot, withIntermediateDirectories: true)
+        defer {
+            TaskQueue.shared.cancelAll()
+            TaskQueue.shared.clearFinished()
+            try? fm.removeItem(at: tempRoot)
+        }
+
+        let largeZipURL = tempRoot.appendingPathComponent("large-cd.zip")
+        try writeLargeCentralDirectoryZip(to: largeZipURL, entryCount: 1_500, commentPaddingLength: 1_024, encrypted: false)
+        let extractDest = tempRoot.appendingPathComponent("out", isDirectory: true)
+        try fm.createDirectory(at: extractDest, withIntermediateDirectories: true)
+
+        // 1. Async listing offloads ZIP header/encryption scan and lists entries cleanly.
+        let listResult = await ArchiveBrowseService.listEntriesAsync(in: largeZipURL)
+        guard case .success(let entries) = listResult else {
+            Issue.record("Expected listEntriesAsync to succeed on large central directory ZIP")
+            return
+        }
+        #expect(entries.count == 1_500)
+        #expect(entries.contains(where: { $0.path == "entry-0.txt" }))
+        #expect(entries.contains(where: { $0.path == "entry-1499.txt" }))
+
+        // 2. MainWindowController.enqueueArchiveExtraction returns immediately on @MainActor with an async task.
+        var initialSettings = UserSettings()
+        initialSettings.motionSpeed = .off
+        let isolatedState = AppState(
+            settingsURL: tempRoot.appendingPathComponent("settings.json"),
+            initialSettings: initialSettings,
+            monitorVolumes: false
+        )
+        defer { isolatedState.detachFromSharedParent() }
+
+        let controller = MainWindowController(state: isolatedState)
+        controller.previewPanel.disableLiveQuickLookView = true
+        let win = try #require(controller.window)
+        _ = isolatedState.addTab(url: tempRoot, layout: .single, activate: true)
+        defer {
+            ArchivePasswordPromptSheetController.testPasswordProvider = nil
+            controller.terminalPanel.terminateSession()
+            win.orderOut(nil)
+        }
+
+        var promptCalls = 0
+        ArchivePasswordPromptSheetController.testPasswordProvider = { _, _ in
+            promptCalls += 1
+            return nil
+        }
+
+        let archiveEntry = FileService.makeEntry(for: largeZipURL)
+        let enqueueTask = controller.enqueueArchiveExtraction(archiveEntry, to: extractDest)
+        #expect(enqueueTask != nil)
+        await enqueueTask?.value
+        #expect(promptCalls == 0)
+        #expect(isolatedState.statusMessage.contains(extractDest.lastPathComponent))
+
+        // 3. ArchiveInspectorWindowController.extractAllHere offloads ZIP scan and completes cleanly.
+        let inspectorStore = ArchiveSessionPasswordStore()
+        let inspector = ArchiveInspectorWindowController(archiveURL: largeZipURL, passwordStore: inspectorStore)
+        defer { inspector.close() }
+        var extractedMessage: String?
+        inspector.onExtracted = { msg in
+            extractedMessage = msg
+        }
+        inspector.extractAllHereForTesting()
+        await inspector.waitForExtractAllForTesting()
+        #expect(promptCalls == 0)
+        #expect(extractedMessage != nil)
+        #expect(inspector.statsTextForTesting == extractedMessage)
+    }
+
+    private func writeLargeCentralDirectoryZip(
+        to url: URL,
+        entryCount: Int,
+        commentPaddingLength: Int,
+        encrypted: Bool
+    ) throws {
+        var localData = Data()
+        var centralDir = Data()
+        let flags: UInt16 = encrypted ? 0x0001 : 0x0000
+        let commentBytes = Data(repeating: 0x41, count: commentPaddingLength)
+
+        func appendUInt16LE(_ value: UInt16, to data: inout Data) {
+            var le = value.littleEndian
+            withUnsafeBytes(of: &le) { data.append(contentsOf: $0) }
+        }
+
+        func appendUInt32LE(_ value: UInt32, to data: inout Data) {
+            var le = value.littleEndian
+            withUnsafeBytes(of: &le) { data.append(contentsOf: $0) }
+        }
+
+        for idx in 0..<entryCount {
+            let nameData = Data("entry-\(idx).txt".utf8)
+            let localOffset = UInt32(localData.count)
+
+            appendUInt32LE(0x0403_4b50, to: &localData)
+            appendUInt16LE(20, to: &localData)
+            appendUInt16LE(flags, to: &localData)
+            appendUInt16LE(0, to: &localData)
+            appendUInt16LE(0, to: &localData)
+            appendUInt16LE(0, to: &localData)
+            appendUInt32LE(0, to: &localData)
+            appendUInt32LE(0, to: &localData)
+            appendUInt32LE(0, to: &localData)
+            appendUInt16LE(UInt16(nameData.count), to: &localData)
+            appendUInt16LE(0, to: &localData)
+            localData.append(nameData)
+
+            appendUInt32LE(0x0201_4b50, to: &centralDir)
+            appendUInt16LE(20, to: &centralDir)
+            appendUInt16LE(20, to: &centralDir)
+            appendUInt16LE(flags, to: &centralDir)
+            appendUInt16LE(0, to: &centralDir)
+            appendUInt16LE(0, to: &centralDir)
+            appendUInt16LE(0, to: &centralDir)
+            appendUInt32LE(0, to: &centralDir)
+            appendUInt32LE(0, to: &centralDir)
+            appendUInt32LE(0, to: &centralDir)
+            appendUInt16LE(UInt16(nameData.count), to: &centralDir)
+            appendUInt16LE(0, to: &centralDir)
+            appendUInt16LE(UInt16(commentBytes.count), to: &centralDir)
+            appendUInt16LE(0, to: &centralDir)
+            appendUInt16LE(0, to: &centralDir)
+            appendUInt32LE(0, to: &centralDir)
+            appendUInt32LE(localOffset, to: &centralDir)
+            centralDir.append(nameData)
+            centralDir.append(commentBytes)
+        }
+
+        let cdOffset = UInt32(localData.count)
+        let cdSize = UInt32(centralDir.count)
+        var eocd = Data()
+        appendUInt32LE(0x0605_4b50, to: &eocd)
+        appendUInt16LE(0, to: &eocd)
+        appendUInt16LE(0, to: &eocd)
+        appendUInt16LE(UInt16(entryCount), to: &eocd)
+        appendUInt16LE(UInt16(entryCount), to: &eocd)
+        appendUInt32LE(cdSize, to: &eocd)
+        appendUInt32LE(cdOffset, to: &eocd)
+        appendUInt16LE(0, to: &eocd)
+
+        var archive = Data()
+        archive.reserveCapacity(localData.count + centralDir.count + eocd.count)
+        archive.append(localData)
+        archive.append(centralDir)
+        archive.append(eocd)
+        try archive.write(to: url, options: .atomic)
     }
 }
