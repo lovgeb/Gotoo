@@ -3368,67 +3368,63 @@ private final class LockedBatchListResults: Sendable {
     }
 }
 
-private final class LockedDownloadStatusMap: @unchecked Sendable {
-    private let lock = NSLock()
-    private var map: [Int: FTPService.BatchDownloadItemStatus] = [:]
+private final class LockedDownloadStatusMap: Sendable {
+    private let map = OSAllocatedUnfairLock(initialState: [Int: FTPService.BatchDownloadItemStatus]())
 
     func set(index: Int, status: FTPService.BatchDownloadItemStatus) {
-        lock.withLock { map[index] = status }
+        map.withLock { $0[index] = status }
     }
 
     func snapshot() -> [Int: FTPService.BatchDownloadItemStatus] {
-        lock.withLock { map }
+        map.withLock { $0 }
     }
 }
 
-private final class LockedDownloadRetryQueue: @unchecked Sendable {
-    private let lock = NSLock()
-    private var items: [(index: Int, item: FTPService.FTPDownloadItem)] = []
+private final class LockedDownloadRetryQueue: Sendable {
+    private let items = OSAllocatedUnfairLock(initialState: [(index: Int, item: FTPService.FTPDownloadItem)]())
 
     func append(contentsOf newItems: [(index: Int, item: FTPService.FTPDownloadItem)]) {
-        lock.withLock { items.append(contentsOf: newItems) }
+        items.withLock { $0.append(contentsOf: newItems) }
     }
 
     func drain() -> [(index: Int, item: FTPService.FTPDownloadItem)] {
-        lock.withLock {
-            let out = items
-            items.removeAll()
+        items.withLock { state in
+            let out = state
+            state.removeAll()
             return out
         }
     }
 }
 
-private final class LockedFileOpError: @unchecked Sendable {
-    private let lock = NSLock()
-    private var _value: FileOpError?
+private final class LockedFileOpError: Sendable {
+    private let storage = OSAllocatedUnfairLock<FileOpError?>(initialState: nil)
 
     var value: FileOpError? {
-        lock.withLock { _value }
+        storage.withLock { $0 }
     }
 
     func setIfNil(_ error: FileOpError) {
-        lock.withLock {
-            if _value == nil {
-                _value = error
+        storage.withLock { state in
+            if state == nil {
+                state = error
             }
         }
     }
 }
 
-private final class LockedObjectIdentifierSet: @unchecked Sendable {
-    private let lock = NSLock()
-    private var values = Set<ObjectIdentifier>()
+private final class LockedObjectIdentifierSet: Sendable {
+    private let values = OSAllocatedUnfairLock(initialState: Set<ObjectIdentifier>())
 
     func insert(_ id: ObjectIdentifier) {
-        lock.withLock { _ = values.insert(id) }
+        values.withLock { _ = $0.insert(id) }
     }
 
     func remove(_ id: ObjectIdentifier) {
-        lock.withLock { _ = values.remove(id) }
+        values.withLock { _ = $0.remove(id) }
     }
 
     func contains(_ id: ObjectIdentifier) -> Bool {
-        lock.withLock { values.contains(id) }
+        values.withLock { $0.contains(id) }
     }
 }
 

@@ -1584,24 +1584,23 @@ public enum FileService {
     }
 
     private static let templateDateRegex = try? NSRegularExpression(pattern: #"\$date\(([^)]+)\)"#)
-    private static let templateDateFormatterLock = NSLock()
-    nonisolated(unsafe) private static var templateDateFormatterCache: [String: DateFormatter] = [:]
+    private static let templateDateFormatterCache = OSAllocatedUnfairLock(uncheckedState: [String: DateFormatter]())
 
     static func formatTemplateDate(_ date: Date, format: String) -> String {
         let trimmed = format.trimmingCharacters(in: .whitespacesAndNewlines)
         let effectiveFormat = trimmed.isEmpty ? "yyyy-MM-dd" : trimmed
-        return templateDateFormatterLock.withLock {
+        return templateDateFormatterCache.withLockUnchecked { cache in
             let fmt: DateFormatter
-            if let cached = templateDateFormatterCache[effectiveFormat] {
+            if let cached = cache[effectiveFormat] {
                 fmt = cached
             } else {
                 let created = DateFormatter()
                 created.locale = Locale(identifier: "en_US_POSIX")
                 created.dateFormat = effectiveFormat
-                if templateDateFormatterCache.count >= 32 {
-                    templateDateFormatterCache.removeAll()
+                if cache.count >= 32 {
+                    cache.removeAll()
                 }
-                templateDateFormatterCache[effectiveFormat] = created
+                cache[effectiveFormat] = created
                 fmt = created
             }
             return fmt.string(from: date)
@@ -4954,14 +4953,17 @@ public enum FileService {
     }
 }
 
-private final class GlobRegexCache: @unchecked Sendable {
-    private let lock = NSLock()
+private final class GlobRegexCache: Sendable {
+    private struct State {
+        var entries: [String: NSRegularExpression] = [:]
+        var order: [String] = []
+    }
+
     private let maxEntries = 512
-    private var entries: [String: NSRegularExpression] = [:]
-    private var order: [String] = []
+    private let state = OSAllocatedUnfairLock(uncheckedState: State())
 
     func regex(for trimmedPattern: String) -> NSRegularExpression? {
-        if let cached = lock.withLock({ entries[trimmedPattern] }) {
+        if let cached = state.withLockUnchecked({ $0.entries[trimmedPattern] }) {
             return cached
         }
         var regex = "^"
@@ -4976,14 +4978,15 @@ private final class GlobRegexCache: @unchecked Sendable {
         guard let compiled = try? NSRegularExpression(pattern: regex, options: [.caseInsensitive]) else {
             return nil
         }
-        lock.withLock {
-            if entries[trimmedPattern] == nil {
-                if order.count >= maxEntries, let oldest = order.first {
-                    order.removeFirst()
-                    entries.removeValue(forKey: oldest)
+        let maxEntries = self.maxEntries
+        state.withLockUnchecked { state in
+            if state.entries[trimmedPattern] == nil {
+                if state.order.count >= maxEntries, let oldest = state.order.first {
+                    state.order.removeFirst()
+                    state.entries.removeValue(forKey: oldest)
                 }
-                entries[trimmedPattern] = compiled
-                order.append(trimmedPattern)
+                state.entries[trimmedPattern] = compiled
+                state.order.append(trimmedPattern)
             }
         }
         return compiled
@@ -5003,13 +5006,16 @@ public struct FolderNoteBadgeState: Equatable, Hashable, Sendable {
 }
 
 /// Lightweight thread-safe cache for local folder note indicator badges across List, Icon, and Column views.
-public final class FolderNoteBadgeCache: @unchecked Sendable {
+public final class FolderNoteBadgeCache: Sendable {
     public static let shared = FolderNoteBadgeCache()
 
-    private let lock = NSLock()
+    private struct State: Sendable {
+        var entries: [String: FolderNoteBadgeState] = [:]
+        var order: [String] = []
+    }
+
     private let maxEntries: Int
-    private var entries: [String: FolderNoteBadgeState] = [:]
-    private var order: [String] = []
+    private let cache = OSAllocatedUnfairLock(initialState: State())
 
     public init(maxEntries: Int = 2048) {
         self.maxEntries = max(1, maxEntries)
@@ -5031,7 +5037,7 @@ public final class FolderNoteBadgeCache: @unchecked Sendable {
     public func cachedBadgeState(for url: URL) -> FolderNoteBadgeState? {
         guard url.isFileURL, !ArchiveLocationURL.isArchiveURL(url) else { return .none }
         let key = Self.cacheKey(for: url)
-        return lock.withLock { entries[key] }
+        return cache.withLock { $0.entries[key] }
     }
 
     public func badgeState(for entry: FileEntry) async -> FolderNoteBadgeState {
@@ -5057,24 +5063,25 @@ public final class FolderNoteBadgeCache: @unchecked Sendable {
     public func setCachedState(_ state: FolderNoteBadgeState, for url: URL) {
         guard url.isFileURL, !ArchiveLocationURL.isArchiveURL(url) else { return }
         let key = Self.cacheKey(for: url)
-        lock.withLock {
-            if entries[key] == nil {
-                if order.count >= maxEntries, let oldest = order.first {
-                    order.removeFirst()
-                    entries.removeValue(forKey: oldest)
+        let maxEntries = self.maxEntries
+        cache.withLock { cacheState in
+            if cacheState.entries[key] == nil {
+                if cacheState.order.count >= maxEntries, let oldest = cacheState.order.first {
+                    cacheState.order.removeFirst()
+                    cacheState.entries.removeValue(forKey: oldest)
                 }
-                order.append(key)
+                cacheState.order.append(key)
             }
-            entries[key] = state
+            cacheState.entries[key] = state
         }
     }
 
     public func invalidate(url: URL) {
         guard url.isFileURL else { return }
         let key = Self.cacheKey(for: url)
-        lock.withLock {
-            if entries.removeValue(forKey: key) != nil {
-                order.removeAll { $0 == key }
+        cache.withLock { cacheState in
+            if cacheState.entries.removeValue(forKey: key) != nil {
+                cacheState.order.removeAll { $0 == key }
             }
         }
     }
@@ -5082,18 +5089,18 @@ public final class FolderNoteBadgeCache: @unchecked Sendable {
     public func invalidate(urls: [URL]) {
         let keys = Set(urls.filter(\.isFileURL).map(Self.cacheKey(for:)))
         guard !keys.isEmpty else { return }
-        lock.withLock {
+        cache.withLock { cacheState in
             for key in keys {
-                entries.removeValue(forKey: key)
+                cacheState.entries.removeValue(forKey: key)
             }
-            order.removeAll { keys.contains($0) }
+            cacheState.order.removeAll { keys.contains($0) }
         }
     }
 
     public func clear() {
-        lock.withLock {
-            entries.removeAll(keepingCapacity: false)
-            order.removeAll(keepingCapacity: false)
+        cache.withLock { cacheState in
+            cacheState.entries.removeAll(keepingCapacity: false)
+            cacheState.order.removeAll(keepingCapacity: false)
         }
     }
 }

@@ -1,5 +1,6 @@
 import Foundation
 import GotooAI
+import os
 
 // MARK: - 云端出站 URL 校验与重定向守卫
 
@@ -825,15 +826,18 @@ internal actor CloudTokenRefreshCoordinator {
     }
 }
 
-private final class LockedTaskBox: @unchecked Sendable {
-    private let lock = NSLock()
-    private var task: URLSessionTask?
-    private var cancelled = false
+private final class LockedTaskBox: Sendable {
+    private struct State: Sendable {
+        var task: URLSessionTask?
+        var cancelled = false
+    }
+
+    private let state = OSAllocatedUnfairLock(initialState: State())
 
     func set(_ task: URLSessionTask) {
-        let shouldCancel: Bool = lock.withLock {
-            self.task = task
-            return cancelled
+        let shouldCancel = state.withLock { state -> Bool in
+            state.task = task
+            return state.cancelled
         }
         if shouldCancel {
             task.cancel()
@@ -841,24 +845,27 @@ private final class LockedTaskBox: @unchecked Sendable {
     }
 
     func cancel() {
-        let current: URLSessionTask? = lock.withLock {
-            cancelled = true
-            return task
+        let current = state.withLock { state -> URLSessionTask? in
+            state.cancelled = true
+            return state.task
         }
         current?.cancel()
     }
 }
 
-internal final class CloudTransferGuard<Value>: @unchecked Sendable {
+internal final class CloudTransferGuard<Value>: Sendable {
+    private struct State: Sendable {
+        var hasCompleted = false
+        var redirectRejectionError: FileOpError?
+    }
+
     private let allowedRedirectHosts: Set<String>
     private let allowedRedirectDomainSuffixes: [String]
     private let allowLoopbackForTesting: Bool
     private let dnsResolver: CloudURLValidator.DNSResolver
     private let suppressHTTP308: Bool
     private let completion: @Sendable (Result<Value, FileOpError>) -> Void
-    private let lock = NSLock()
-    private var hasCompleted = false
-    private var redirectRejectionError: FileOpError?
+    private let state = OSAllocatedUnfairLock(initialState: State())
 
     init(
         allowedRedirectHosts: Set<String>,
@@ -876,12 +883,12 @@ internal final class CloudTransferGuard<Value>: @unchecked Sendable {
         self.completion = completion
     }
 
-    var currentRedirectRejectionError: FileOpError? { lock.withLock { redirectRejectionError } }
+    var currentRedirectRejectionError: FileOpError? { state.withLock { $0.redirectRejectionError } }
 
     func finish(_ result: Result<Value, FileOpError>) {
-        let shouldInvoke: Bool = lock.withLock {
-            if hasCompleted { return false }
-            hasCompleted = true
+        let shouldInvoke = state.withLock { state -> Bool in
+            if state.hasCompleted { return false }
+            state.hasCompleted = true
             return true
         }
         if shouldInvoke { completion(result) }
@@ -914,7 +921,7 @@ internal final class CloudTransferGuard<Value>: @unchecked Sendable {
             case .success(let sanitized):
                 completionHandler(sanitized)
             case .failure(let err):
-                self.lock.withLock { self.redirectRejectionError = err }
+                self.state.withLock { $0.redirectRejectionError = err }
                 task.cancel()
                 completionHandler(nil)
             }
@@ -994,8 +1001,7 @@ public final class CloudDownloadTransferDelegate: NSObject, URLSessionDownloadDe
 public final class CloudUploadTransferDelegate: NSObject, URLSessionDataDelegate, URLSessionTaskDelegate, @unchecked Sendable {
     private let onProgress: @Sendable (Double, Int64, Int64) -> Void
     private let guardState: CloudTransferGuard<(Data, HTTPURLResponse)>
-    private let dataLock = NSLock()
-    private var accumulatedData = Data()
+    private let accumulatedData = OSAllocatedUnfairLock(initialState: Data())
 
     public init(
         allowedRedirectHosts: Set<String> = [],
@@ -1030,7 +1036,7 @@ public final class CloudUploadTransferDelegate: NSObject, URLSessionDataDelegate
     }
 
     public func urlSession(_ session: URLSession, dataTask: URLSessionDataTask, didReceive data: Data) {
-        dataLock.withLock { accumulatedData.append(data) }
+        accumulatedData.withLock { $0.append(data) }
     }
 
     public func urlSession(_ session: URLSession, task: URLSessionTask, didCompleteWithError error: Error?) {
@@ -1042,7 +1048,7 @@ public final class CloudUploadTransferDelegate: NSObject, URLSessionDataDelegate
             guardState.finish(.failure(FileOpError(message: "无效的 HTTP 上传响应")))
             return
         }
-        guardState.finish(.success((dataLock.withLock { accumulatedData }, http)))
+        guardState.finish(.success((accumulatedData.withLock { $0 }, http)))
     }
 }
 
@@ -1081,32 +1087,25 @@ public struct KeychainCloudSecretStore: CloudSecretStore, Sendable {
     }
 }
 
-public final class InMemoryCloudSecretStore: CloudSecretStore, @unchecked Sendable {
-    private let lock = NSLock()
-    private var storage: [String: String] = [:]
+public final class InMemoryCloudSecretStore: CloudSecretStore, Sendable {
+    private let storage: OSAllocatedUnfairLock<[String: String]>
 
     public init(initialSecrets: [String: String] = [:]) {
-        self.storage = initialSecrets
+        self.storage = OSAllocatedUnfairLock(initialState: initialSecrets)
     }
 
     @discardableResult
     public func saveSecret(_ value: String, key: String) -> Bool {
-        lock.withLock {
-            storage[key] = value
-        }
+        storage.withLock { $0[key] = value }
         return true
     }
 
     public func loadSecret(key: String) -> String? {
-        lock.withLock {
-            storage[key]
-        }
+        storage.withLock { $0[key] }
     }
 
     public func deleteSecret(key: String) {
-        _ = lock.withLock {
-            storage.removeValue(forKey: key)
-        }
+        _ = storage.withLock { $0.removeValue(forKey: key) }
     }
 }
 
