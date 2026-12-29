@@ -1,3 +1,4 @@
+import AppKit
 import Foundation
 import Testing
 
@@ -56,6 +57,37 @@ struct SyncletAndFTPPresetTests {
             lock.lock()
             defer { lock.unlock() }
             return value
+        }
+    }
+
+    private final class LookupRecorder: @unchecked Sendable {
+        private let lock = NSLock()
+        private var records: [(account: String, isMainThread: Bool)] = []
+        private var capturedEndpoints: [any SyncEndpoint] = []
+
+        func recordLookup(account: String, isMainThread: Bool) {
+            lock.lock()
+            records.append((account, isMainThread))
+            lock.unlock()
+        }
+
+        func recordEndpoints(_ left: any SyncEndpoint, _ right: any SyncEndpoint) {
+            lock.lock()
+            capturedEndpoints.append(left)
+            capturedEndpoints.append(right)
+            lock.unlock()
+        }
+
+        var allRecords: [(account: String, isMainThread: Bool)] {
+            lock.lock()
+            defer { lock.unlock() }
+            return records
+        }
+
+        var endpoints: [any SyncEndpoint] {
+            lock.lock()
+            defer { lock.unlock() }
+            return capturedEndpoints
         }
     }
 
@@ -414,5 +446,433 @@ struct SyncletAndFTPPresetTests {
         #expect(sheet.pinSidebarLabel.frame.height == sheet.pinSidebarSwitch.frame.height)
         #expect(sheet.allowRemoteDeleteLabel.frame.minY == sheet.allowRemoteDeleteSwitch.frame.minY)
         #expect(sheet.allowRemoteDeleteLabel.frame.height == sheet.allowRemoteDeleteSwitch.frame.height)
+    }
+
+    // MARK: - 6. Decoupled Progress Updates & Off-Main-Thread I/O Regression Tests
+
+    @MainActor
+    @Test("Active Synclet progress ticks update SidebarView in place across windows without disk reads or full sidebar reloads")
+    func activeProgressTicksDecoupledFromSidebarReloadAndDiskReads() async throws {
+        let tempDir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("gotoo-synclet-progress-\(UUID().uuidString)", isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: tempDir) }
+        let fileURL = tempDir.appendingPathComponent("sync-presets.json")
+        let settingsURL = tempDir.appendingPathComponent("settings.json")
+
+        let preset = SyncPreset(
+            name: "Multi-Window Progress Sync",
+            leftEndpoint: .local(path: tempDir.appendingPathComponent("left").path),
+            rightEndpoint: .local(path: tempDir.appendingPathComponent("right").path),
+            showInSidebar: true,
+            schedule: .manual
+        )
+        #expect(SyncPresetStore.save(preset, to: fileURL))
+        defer { SyncPresetStore.clearCacheForTesting(for: fileURL) }
+
+        let parentState = AppState(settingsURL: settingsURL, initialSettings: UserSettings(), monitorVolumes: false)
+        parentState.syncPresetFileURL = fileURL
+        let childState = AppState.makeWindowScoped(parent: parentState, initialTabs: [])
+        defer { childState.detachFromSharedParent() }
+
+        let parentSidebar = SidebarView(frame: NSRect(x: 0, y: 0, width: 240, height: 520))
+        let childSidebar = SidebarView(frame: NSRect(x: 0, y: 0, width: 240, height: 520))
+
+        var prefsLocationsRebuildCount = 0
+        let parentSidebarObserver = parentState.observe(.sidebar, fireImmediately: true) {
+            parentSidebar.setNodes(parentState.sidebarNodes)
+            _ = parentSidebar.preferredFullWidth()
+        }
+        let parentProgressObserver = parentState.observe(.syncletProgress) {
+            if let update = parentState.latestSyncletProgressUpdate {
+                parentSidebar.updateSyncletProgress(presetID: update.presetID, text: update.text)
+            }
+        }
+        let childSidebarObserver = childState.observe(.sidebar, fireImmediately: true) {
+            childSidebar.setNodes(childState.sidebarNodes)
+            _ = childSidebar.preferredFullWidth()
+        }
+        let childProgressObserver = childState.observe(.syncletProgress) {
+            if let update = childState.latestSyncletProgressUpdate {
+                childSidebar.updateSyncletProgress(presetID: update.presetID, text: update.text)
+            }
+        }
+        let prefsLocationsObserver = parentState.observe(.sidebar) {
+            prefsLocationsRebuildCount += 1
+        }
+        defer {
+            parentState.removeObserver(parentSidebarObserver)
+            parentState.removeObserver(parentProgressObserver)
+            parentState.removeObserver(prefsLocationsObserver)
+            childState.removeObserver(childSidebarObserver)
+            childState.removeObserver(childProgressObserver)
+        }
+
+        let mainThreadLoads = AtomicCounter()
+        let mainThreadWrites = AtomicCounter()
+        let backgroundWrites = AtomicCounter()
+        SyncPresetStore.setLoadObserverForTesting { url, isMainThread in
+            if url.standardizedFileURL == fileURL.standardizedFileURL && isMainThread {
+                _ = mainThreadLoads.increment()
+            }
+        }
+        SyncPresetStore.setWriteObserverForTesting { url, isMainThread in
+            guard url.standardizedFileURL == fileURL.standardizedFileURL else { return }
+            if isMainThread {
+                _ = mainThreadWrites.increment()
+            } else {
+                _ = backgroundWrites.increment()
+            }
+        }
+        defer {
+            SyncPresetStore.setLoadObserverForTesting(nil)
+            SyncPresetStore.setWriteObserverForTesting(nil)
+        }
+
+        let syncItem = FolderSyncItem(
+            id: "item.bin",
+            relativePath: "item.bin",
+            status: .onlyLeft,
+            action: .copyToRight,
+            isIncluded: true,
+            leftSize: 1024,
+            rightSize: nil,
+            leftModified: Date(),
+            rightModified: nil
+        )
+
+        let service = SyncletService(
+            presetFileURL: fileURL,
+            appState: parentState,
+            endpointResolver: { ref in
+                if case .local(let path) = ref {
+                    return LocalSyncEndpoint(rootURL: URL(fileURLWithPath: path))
+                }
+                return nil
+            },
+            scanOperation: { _, _, _, _ in
+                FolderSyncPlan(items: [syncItem])
+            },
+            executeOperation: { _, _, _, _, _, onProgress in
+                let total = 10
+                for step in 1...total {
+                    onProgress?(
+                        FolderSyncProgress(
+                            completedCount: step,
+                            totalCount: total,
+                            activePath: "file-\(step).bin",
+                            transferredBytes: Int64(step * 1024),
+                            totalBytes: Int64(total * 1024)
+                        )
+                    )
+                    try? await Task.sleep(for: .milliseconds(85))
+                }
+                return FolderSyncExecutionResult(succeeded: total, failed: 0, errors: [], transactionID: nil)
+            }
+        )
+        service.onStateChanged = {
+            parentState.applySyncPresets(service.cachedPresetsSnapshot(), rebuildSidebar: true)
+        }
+        service.onProgressChanged = { presetID, text in
+            parentState.updateSyncletProgress(presetID: presetID, text: text)
+        }
+
+        let baselineParentSetNodes = parentSidebar.setNodesCallCountForTesting
+        let baselineChildSetNodes = childSidebar.setNodesCallCountForTesting
+        let baselineParentWidthRecomputes = parentSidebar.preferredFullWidthRecomputeCountForTesting
+
+        let runStart = ContinuousClock.now
+        let result = await service.runSynclet(preset, trigger: .manual)
+        await service.flushPendingWritesForTesting()
+        let elapsed = ContinuousClock.now - runStart
+
+        #expect(result.outcome.status == .succeeded)
+        #expect(elapsed > .zero)
+        #expect(mainThreadLoads.current == 0)
+        #expect(mainThreadWrites.current == 0)
+        #expect(backgroundWrites.current >= 1)
+
+        // Full sidebar rebuilds happen only on structural transitions: run start + run completion.
+        #expect(parentSidebar.setNodesCallCountForTesting - baselineParentSetNodes == 2)
+        #expect(childSidebar.setNodesCallCountForTesting - baselineChildSetNodes == 2)
+        #expect(parentSidebar.preferredFullWidthRecomputeCountForTesting - baselineParentWidthRecomputes == 2)
+        #expect(prefsLocationsRebuildCount == 2)
+
+        // Progress ticks propagated in place across both windows.
+        #expect(parentSidebar.syncletProgressUpdateCountForTesting >= 3)
+        #expect(childSidebar.syncletProgressUpdateCountForTesting >= 3)
+
+        // Outcome was persisted asynchronously to disk.
+        SyncPresetStore.setLoadObserverForTesting(nil)
+        let persisted = SyncPresetStore.loadAll(from: fileURL)
+        #expect(persisted.first(where: { $0.id == preset.id })?.lastRunOutcome?.status == .succeeded)
+    }
+
+    @MainActor
+    @Test("Scheduler ticks read cached presets without main-thread disk I/O and trigger due presets accurately")
+    func schedulerTicksReadCachedPresetsWithoutMainThreadDiskIO() async throws {
+        let tempDir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("gotoo-synclet-sched-cache-\(UUID().uuidString)", isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: tempDir) }
+        let fileURL = tempDir.appendingPathComponent("sync-presets.json")
+
+        let preset = SyncPreset(
+            name: "Cached Interval Sync",
+            leftEndpoint: .local(path: tempDir.appendingPathComponent("a").path),
+            rightEndpoint: .local(path: tempDir.appendingPathComponent("b").path),
+            schedule: .interval(minutes: 10)
+        )
+        #expect(SyncPresetStore.save(preset, to: fileURL))
+        defer { SyncPresetStore.clearCacheForTesting(for: fileURL) }
+
+        let mainThreadLoads = AtomicCounter()
+        SyncPresetStore.setLoadObserverForTesting { url, isMainThread in
+            if url.standardizedFileURL == fileURL.standardizedFileURL && isMainThread {
+                _ = mainThreadLoads.increment()
+            }
+        }
+        defer { SyncPresetStore.setLoadObserverForTesting(nil) }
+
+        let t0 = Date(timeIntervalSince1970: 1_700_000_000)
+        var currentTime = t0
+        let service = SyncletService(
+            presetFileURL: fileURL,
+            nowProvider: { currentTime },
+            endpointResolver: { ref in
+                if case .local(let path) = ref {
+                    return LocalSyncEndpoint(rootURL: URL(fileURLWithPath: path))
+                }
+                return nil
+            },
+            scanOperation: { _, _, _, _ in
+                FolderSyncPlan(items: [])
+            },
+            executeOperation: { _, _, _, _, _, _ in
+                FolderSyncExecutionResult(succeeded: 0, failed: 0, errors: [], transactionID: nil)
+            }
+        )
+
+        #expect(service.evaluateScheduledSynclets(now: t0, isLaunch: true).isEmpty)
+        currentTime = t0.addingTimeInterval(5 * 60)
+        #expect(service.evaluateScheduledSynclets(now: currentTime, isLaunch: false).isEmpty)
+        currentTime = t0.addingTimeInterval(11 * 60)
+        let triggered = service.evaluateScheduledSynclets(now: currentTime, isLaunch: false)
+        #expect(triggered == [preset.id])
+        #expect(mainThreadLoads.current == 0)
+
+        service.stopScheduler()
+    }
+
+    @MainActor
+    @Test("Starting remote WebDAV, SFTP, and FTP Synclets resolves Keychain passwords off MainActor")
+    func remoteEndpointAndKeychainResolutionRunsOffMainThread() async throws {
+        let tempDir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("gotoo-synclet-remote-resolve-\(UUID().uuidString)", isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: tempDir) }
+        let fileURL = tempDir.appendingPathComponent("sync-presets.json")
+        let settingsURL = tempDir.appendingPathComponent("settings.json")
+
+        let webdavID = UUID()
+        let ftpID = UUID()
+        let sftpID = UUID()
+        let webdavServer = ServerConnectionConfig(
+            id: webdavID,
+            name: "DAV",
+            kind: .webdav,
+            host: "dav.example.com",
+            port: 443,
+            username: "davuser",
+            basePath: "/dav",
+            useTLS: true
+        )
+        let ftpServer = ServerConnectionConfig(
+            id: ftpID,
+            name: "FTP",
+            kind: .ftp,
+            host: "ftp.example.com",
+            port: 21,
+            username: "ftpuser",
+            basePath: "/pub",
+            useTLS: false
+        )
+        let sftpServer = ServerConnectionConfig(
+            id: sftpID,
+            name: "SFTP",
+            kind: .sftp,
+            host: "sftp.example.com",
+            port: 22,
+            username: "sftpuser",
+            basePath: "/srv"
+        )
+
+        var settings = UserSettings()
+        settings.savedServers = [webdavServer, ftpServer, sftpServer]
+        let state = AppState(settingsURL: settingsURL, initialSettings: settings, monitorVolumes: false)
+
+        let recorder = LookupRecorder()
+        let service = SyncletService(
+            presetFileURL: fileURL,
+            appState: state,
+            endpointResolver: nil,
+            passwordLookup: { account in
+                recorder.recordLookup(account: account, isMainThread: Thread.isMainThread)
+                switch account {
+                case webdavID.uuidString:
+                    return "dav-secret"
+                case ftpID.uuidString:
+                    return "ftp-secret"
+                case sftpID.uuidString:
+                    return "sftp-secret"
+                default:
+                    return nil
+                }
+            },
+            scanOperation: { left, right, _, _ in
+                recorder.recordEndpoints(left, right)
+                return FolderSyncPlan(items: [])
+            },
+            executeOperation: { _, _, _, _, _, _ in
+                FolderSyncExecutionResult(succeeded: 0, failed: 0, errors: [], transactionID: nil)
+            }
+        )
+
+        let davToFTPPreset = SyncPreset(
+            name: "DAV to FTP",
+            leftEndpoint: .webdav(serverID: webdavID, basePath: "/dav/docs"),
+            rightEndpoint: .ftp(serverID: ftpID, basePath: "/pub/mirror")
+        )
+        let sftpToLocalPreset = SyncPreset(
+            name: "SFTP to Local",
+            leftEndpoint: .sftp(serverID: sftpID, basePath: "/srv/data"),
+            rightEndpoint: .local(path: tempDir.path)
+        )
+        #expect(SyncPresetStore.save(davToFTPPreset, to: fileURL))
+        #expect(SyncPresetStore.save(sftpToLocalPreset, to: fileURL))
+        defer { SyncPresetStore.clearCacheForTesting(for: fileURL) }
+
+        let r1 = await service.runSynclet(davToFTPPreset, trigger: .manual)
+        let r2 = await service.runSynclet(sftpToLocalPreset, trigger: .manual)
+        await service.flushPendingWritesForTesting()
+
+        #expect(r1.outcome.status == .noChanges)
+        #expect(r2.outcome.status == .noChanges)
+
+        let lookupRecords = recorder.allRecords
+        #expect(lookupRecords.count == 3)
+        #expect(lookupRecords.allSatisfy { !$0.isMainThread })
+
+        let resolvedEndpoints = recorder.endpoints
+        #expect(resolvedEndpoints.count == 4)
+        let resolvedDAV = resolvedEndpoints[0] as? WebDAVSyncEndpoint
+        let resolvedFTP = resolvedEndpoints[1] as? FTPSyncEndpoint
+        let resolvedSFTP = resolvedEndpoints[2] as? SFTPSyncEndpoint
+        #expect(resolvedDAV?.password == "dav-secret")
+        #expect(resolvedDAV?.basePath == "/dav/docs")
+        #expect(resolvedFTP?.password == "ftp-secret")
+        #expect(resolvedFTP?.basePath == "/pub/mirror")
+        #expect(resolvedSFTP?.password == "sftp-secret")
+        #expect(resolvedSFTP?.basePath == "/srv/data")
+    }
+
+    @MainActor
+    @Test("Pause, resume, cancel, and delete emit at most one state change and serialize writes off MainActor")
+    func managementActionsSingleRebuildAndSerializedBackgroundWrites() async throws {
+        let tempDir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("gotoo-synclet-mgmt-\(UUID().uuidString)", isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: tempDir) }
+        let fileURL = tempDir.appendingPathComponent("sync-presets.json")
+
+        let presetA = SyncPreset(
+            name: "Alpha Sync",
+            leftEndpoint: .local(path: tempDir.appendingPathComponent("a1").path),
+            rightEndpoint: .local(path: tempDir.appendingPathComponent("a2").path),
+            schedule: .interval(minutes: 15)
+        )
+        let presetB = SyncPreset(
+            name: "Beta Sync",
+            leftEndpoint: .local(path: tempDir.appendingPathComponent("b1").path),
+            rightEndpoint: .local(path: tempDir.appendingPathComponent("b2").path),
+            schedule: .interval(minutes: 30)
+        )
+        #expect(SyncPresetStore.save(presetA, to: fileURL))
+        #expect(SyncPresetStore.save(presetB, to: fileURL))
+        defer { SyncPresetStore.clearCacheForTesting(for: fileURL) }
+
+        let mainThreadLoads = AtomicCounter()
+        let mainThreadWrites = AtomicCounter()
+        let backgroundWrites = AtomicCounter()
+        SyncPresetStore.setLoadObserverForTesting { url, isMainThread in
+            if url.standardizedFileURL == fileURL.standardizedFileURL && isMainThread {
+                _ = mainThreadLoads.increment()
+            }
+        }
+        SyncPresetStore.setWriteObserverForTesting { url, isMainThread in
+            guard url.standardizedFileURL == fileURL.standardizedFileURL else { return }
+            if isMainThread {
+                _ = mainThreadWrites.increment()
+            } else {
+                _ = backgroundWrites.increment()
+            }
+        }
+        defer {
+            SyncPresetStore.setLoadObserverForTesting(nil)
+            SyncPresetStore.setWriteObserverForTesting(nil)
+        }
+
+        let service = SyncletService(
+            presetFileURL: fileURL,
+            endpointResolver: { ref in
+                if case .local(let path) = ref {
+                    return LocalSyncEndpoint(rootURL: URL(fileURLWithPath: path))
+                }
+                return nil
+            },
+            scanOperation: { _, _, _, _ in
+                try await Task.sleep(for: .milliseconds(300))
+                return FolderSyncPlan(items: [])
+            },
+            executeOperation: { _, _, _, _, _, _ in
+                FolderSyncExecutionResult(succeeded: 0, failed: 0, errors: [], transactionID: nil)
+            }
+        )
+
+        var stateChanges = 0
+        service.onStateChanged = {
+            stateChanges += 1
+        }
+
+        // Toggle pause -> 1 state change, 0 main-thread disk I/O
+        let paused = service.toggleSchedulePaused(presetID: presetA.id)
+        #expect(paused?.isSchedulePaused == true)
+        #expect(stateChanges == 1)
+
+        // Resume -> 1 state change
+        stateChanges = 0
+        let resumed = service.setSchedulePaused(false, presetID: presetA.id)
+        #expect(resumed?.isSchedulePaused == false)
+        #expect(stateChanges == 1)
+
+        // Delete while running -> cancels silently and emits only 1 state change
+        let runningTask = service.startRunTask(for: presetA, trigger: .manual)
+        try await Task.sleep(for: .milliseconds(20))
+        stateChanges = 0
+        service.deletePreset(id: presetA.id)
+        #expect(stateChanges == 1)
+        _ = await runningTask.value
+
+        // Rapid sequential mutations on presetB must serialize without lost updates
+        _ = service.setSchedulePaused(true, presetID: presetB.id)
+        _ = service.setSchedulePaused(false, presetID: presetB.id)
+        _ = service.setSchedulePaused(true, presetID: presetB.id)
+
+        await service.flushPendingWritesForTesting()
+        #expect(mainThreadLoads.current == 0)
+        #expect(mainThreadWrites.current == 0)
+        #expect(backgroundWrites.current >= 4)
+
+        SyncPresetStore.setLoadObserverForTesting(nil)
+        let onDisk = SyncPresetStore.loadAll(from: fileURL)
+        #expect(onDisk.count == 1)
+        #expect(onDisk[0].id == presetB.id)
+        #expect(onDisk[0].isSchedulePaused == true)
     }
 }

@@ -77,13 +77,17 @@ public final class SyncletService {
     }
     public var transientServerResolver: ((UUID) -> ServerConnectionConfig?)?
     public var endpointResolver: EndpointResolver?
+    public var passwordLookup: @Sendable (String) -> String?
     public var scanOperation: ScanOperation
     public var executeOperation: ExecuteOperation
     public var nowProvider: () -> Date
     public var tickInterval: Duration
     public var onRunCompleted: (@MainActor (SyncPreset, SyncletRunResult) -> Void)?
     public var onStateChanged: (@MainActor () -> Void)?
+    public var onProgressChanged: (@MainActor (UUID, String?) -> Void)?
 
+    private let persistenceActor: SyncPresetPersistenceActor
+    private var persistenceTailTask: Task<Void, Never>?
     private var activeRuns: [UUID: ActiveRun] = [:]
     private var schedulerTask: Task<Void, Never>?
     private var hasEvaluatedLaunchSchedules = false
@@ -99,6 +103,8 @@ public final class SyncletService {
         tickInterval: Duration = .seconds(30),
         nowProvider: @escaping () -> Date = { Date() },
         endpointResolver: EndpointResolver? = nil,
+        passwordLookup: @escaping @Sendable (String) -> String? = { KeychainHelper.loadPassword(account: $0) },
+        persistenceActor: SyncPresetPersistenceActor = .shared,
         scanOperation: @escaping ScanOperation = { left, right, options, isCancelled in
             try await FolderSyncService.scanPlan(left: left, right: right, options: options, isCancelled: isCancelled)
         },
@@ -118,6 +124,8 @@ public final class SyncletService {
         self.tickInterval = tickInterval
         self.nowProvider = nowProvider
         self.endpointResolver = endpointResolver
+        self.passwordLookup = passwordLookup
+        self.persistenceActor = persistenceActor
         self.scanOperation = scanOperation
         self.executeOperation = executeOperation
     }
@@ -152,12 +160,53 @@ public final class SyncletService {
     }
 
     public func loadPresets() -> [SyncPreset] {
-        SyncPresetStore.loadAll(from: presetFileURL)
+        SyncPresetStore.cachedPresets(for: presetFileURL) ?? []
+    }
+
+    public func cachedPresetsSnapshot() -> [SyncPreset] {
+        loadPresets()
+    }
+
+    public func seedCachedPresets(_ presets: [SyncPreset], for url: URL? = nil) {
+        SyncPresetStore.updateCache(presets, for: url ?? presetFileURL)
+    }
+
+    @discardableResult
+    public func refreshPresetsFromDisk() async -> [SyncPreset] {
+        let url = presetFileURL
+        return await persistenceActor.loadAll(from: url)
+    }
+
+    internal func flushPendingWritesForTesting() async {
+        await persistenceTailTask?.value
+    }
+
+    private func enqueueBackgroundWrite(_ presets: [SyncPreset], to url: URL) {
+        let previous = persistenceTailTask
+        let actor = persistenceActor
+        persistenceTailTask = Task.detached(priority: .utility) {
+            await previous?.value
+            _ = await actor.writeAll(presets, to: url)
+        }
+    }
+
+    private func mutateCachedPreset(
+        id: UUID,
+        mutate: (inout SyncPreset) -> Void
+    ) -> SyncPreset? {
+        var all = loadPresets()
+        guard let idx = all.firstIndex(where: { $0.id == id }) else { return nil }
+        mutate(&all[idx])
+        let updated = all[idx]
+        let url = presetFileURL
+        SyncPresetStore.updateCache(all, for: url)
+        enqueueBackgroundWrite(all, to: url)
+        return updated
     }
 
     @discardableResult
     public func setSchedulePaused(_ paused: Bool, presetID: UUID) -> SyncPreset? {
-        let updated = SyncPresetStore.update(id: presetID, in: presetFileURL) { preset in
+        let updated = mutateCachedPreset(id: presetID) { preset in
             preset.isSchedulePaused = paused
         }
         if updated != nil {
@@ -168,7 +217,7 @@ public final class SyncletService {
 
     @discardableResult
     public func toggleSchedulePaused(presetID: UUID) -> SyncPreset? {
-        let updated = SyncPresetStore.update(id: presetID, in: presetFileURL) { preset in
+        let updated = mutateCachedPreset(id: presetID) { preset in
             preset.isSchedulePaused.toggle()
         }
         if updated != nil {
@@ -178,17 +227,27 @@ public final class SyncletService {
     }
 
     public func deletePreset(id: UUID) {
-        cancelRun(presetID: id)
+        cancelRunInternal(presetID: id, notify: false)
         lastScheduledTriggerAt.removeValue(forKey: id)
-        SyncPresetStore.delete(id: id, from: presetFileURL)
+        var all = loadPresets()
+        all.removeAll { $0.id == id }
+        let url = presetFileURL
+        SyncPresetStore.updateCache(all, for: url)
+        enqueueBackgroundWrite(all, to: url)
         notifyStateChanged()
     }
 
     public func cancelRun(presetID: UUID) {
+        cancelRunInternal(presetID: presetID, notify: true)
+    }
+
+    private func cancelRunInternal(presetID: UUID, notify: Bool) {
         guard let run = activeRuns[presetID] else { return }
         run.cancelToken.cancel()
         run.task?.cancel()
-        notifyStateChanged()
+        if notify {
+            notifyStateChanged()
+        }
     }
 
     public func cancelAllRuns() {
@@ -203,19 +262,34 @@ public final class SyncletService {
     public func startScheduler() {
         guard schedulerTask == nil else { return }
         let launchNow = nowProvider()
-        if !hasEvaluatedLaunchSchedules {
+        let needsInitialLoad = SyncPresetStore.cachedPresets(for: presetFileURL) == nil
+        if !needsInitialLoad && !hasEvaluatedLaunchSchedules {
             hasEvaluatedLaunchSchedules = true
             _ = evaluateScheduledSynclets(now: launchNow, isLaunch: true)
         }
         schedulerTask = Task { @MainActor [weak self] in
+            if needsInitialLoad {
+                guard let self else { return }
+                _ = await self.refreshPresetsFromDisk()
+                guard !Task.isCancelled else { return }
+                if !self.hasEvaluatedLaunchSchedules {
+                    self.hasEvaluatedLaunchSchedules = true
+                    _ = self.evaluateScheduledSynclets(now: launchNow, isLaunch: true)
+                }
+            }
             while !Task.isCancelled {
-                guard let self else { break }
+                let interval: Duration
+                if let self {
+                    interval = self.tickInterval
+                } else {
+                    break
+                }
                 do {
-                    try await Task.sleep(for: self.tickInterval)
+                    try await Task.sleep(for: interval)
                 } catch {
                     break
                 }
-                guard !Task.isCancelled else { break }
+                guard let self, !Task.isCancelled else { break }
                 _ = self.evaluateScheduledSynclets(now: self.nowProvider(), isLaunch: false)
             }
         }
@@ -273,6 +347,9 @@ public final class SyncletService {
     /// Runs a saved Synclet by ID and awaits its result.
     @discardableResult
     public func runSynclet(id: UUID, trigger: SyncletTriggerSource = .manual) async -> SyncletRunResult? {
+        if SyncPresetStore.cachedPresets(for: presetFileURL) == nil {
+            _ = await refreshPresetsFromDisk()
+        }
         guard let preset = loadPresets().first(where: { $0.id == id }) else {
             return nil
         }
@@ -297,7 +374,10 @@ public final class SyncletService {
                 failedCount: 0,
                 summary: summary
             )
-            let persisted = SyncPresetStore.updateOutcome(id: preset.id, outcome: outcome, in: presetFileURL) ?? preset
+            let persisted =
+                mutateCachedPreset(id: preset.id) { cached in
+                    cached.lastRunOutcome = outcome
+                } ?? preset
             let result = SyncletRunResult(
                 presetID: preset.id,
                 presetName: preset.name,
@@ -356,7 +436,10 @@ public final class SyncletService {
             }
             let result = await self.performHeadlessRun(preset: preset, trigger: trigger, cancelToken: cancelToken)
             self.activeRuns.removeValue(forKey: preset.id)
-            let persisted = SyncPresetStore.updateOutcome(id: preset.id, outcome: result.outcome, in: self.presetFileURL) ?? preset
+            let persisted =
+                self.mutateCachedPreset(id: preset.id) { cached in
+                    cached.lastRunOutcome = result.outcome
+                } ?? preset
             self.notifyStateChanged()
             self.onRunCompleted?(persisted, result)
             return result
@@ -365,11 +448,36 @@ public final class SyncletService {
         return task
     }
 
-    private func resolveEndpoint(_ reference: SyncEndpointReference) -> (any SyncEndpoint)? {
+    private func resolveEndpointsOffMainActor(
+        left leftRef: SyncEndpointReference,
+        right rightRef: SyncEndpointReference
+    ) async -> ((any SyncEndpoint)?, (any SyncEndpoint)?) {
         if let endpointResolver {
-            return endpointResolver(reference)
+            return (endpointResolver(leftRef), endpointResolver(rightRef))
         }
-        return reference.resolveEndpoint(using: appState, transientServerResolver: transientServerResolver)
+        let snapshot = SyncEndpointResolutionSnapshot.capture(
+            for: [leftRef, rightRef],
+            from: appState,
+            transientServerResolver: transientServerResolver
+        )
+        let lookup = passwordLookup
+        return await Task.detached(priority: .userInitiated) {
+            let resolvedLeft = leftRef.resolveEndpoint(
+                servers: snapshot.servers,
+                cloudAccounts: snapshot.cloudAccounts,
+                cloudService: snapshot.cloudService,
+                tailscaleStatus: snapshot.tailscaleStatus,
+                passwordLookup: lookup
+            )
+            let resolvedRight = rightRef.resolveEndpoint(
+                servers: snapshot.servers,
+                cloudAccounts: snapshot.cloudAccounts,
+                cloudService: snapshot.cloudService,
+                tailscaleStatus: snapshot.tailscaleStatus,
+                passwordLookup: lookup
+            )
+            return (resolvedLeft, resolvedRight)
+        }.value
     }
 
     private func performHeadlessRun(
@@ -377,8 +485,15 @@ public final class SyncletService {
         trigger: SyncletTriggerSource,
         cancelToken: ToolOperationCancelToken
     ) async -> SyncletRunResult {
-        guard let left = resolveEndpoint(preset.leftEndpoint),
-            let right = resolveEndpoint(preset.rightEndpoint)
+        let (resolvedLeft, resolvedRight) = await resolveEndpointsOffMainActor(
+            left: preset.leftEndpoint,
+            right: preset.rightEndpoint
+        )
+        if cancelToken.isCancelled || Task.isCancelled {
+            return makeCancelledResult(preset: preset, trigger: trigger, succeeded: 0)
+        }
+        guard let left = resolvedLeft,
+            let right = resolvedRight
         else {
             let summary = String(
                 format: GotooL10n.text(
@@ -489,11 +604,12 @@ public final class SyncletService {
             }
         }
 
-        activeRuns[preset.id]?.progressText = String(
+        let initialProgress = String(
             format: GotooL10n.text("synclet.status.progress", defaultValue: "0/%d"),
             activeItems.count
         )
-        notifyStateChanged()
+        activeRuns[preset.id]?.progressText = initialProgress
+        notifyProgressChanged(presetID: preset.id, text: initialProgress)
 
         let presetID = preset.id
         let throttler = ToolOperationProgressThrottler(minInterval: 0.15)
@@ -514,7 +630,7 @@ public final class SyncletService {
                     Task { @MainActor [weak self] in
                         guard let self, self.activeRuns[presetID] != nil else { return }
                         self.activeRuns[presetID]?.progressText = opProgress.message
-                        self.notifyStateChanged()
+                        self.notifyProgressChanged(presetID: presetID, text: opProgress.message)
                     }
                 }
             }
@@ -603,5 +719,9 @@ public final class SyncletService {
 
     private func notifyStateChanged() {
         onStateChanged?()
+    }
+
+    private func notifyProgressChanged(presetID: UUID, text: String?) {
+        onProgressChanged?(presetID, text)
     }
 }

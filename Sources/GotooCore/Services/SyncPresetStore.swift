@@ -97,23 +97,81 @@ public enum SyncEndpointReference: Codable, Equatable, Hashable, Sendable {
         using state: AppState = .shared,
         transientServerResolver: ((UUID) -> ServerConnectionConfig?)? = nil
     ) -> (any SyncEndpoint)? {
-        var servers = state.settings.savedServers
-        switch self {
-        case .webdav(let serverID, _), .sftp(let serverID, _), .ftp(let serverID, _):
-            if !servers.contains(where: { $0.id == serverID }),
-                let transient = transientServerResolver?(serverID)
-            {
-                servers.append(transient)
-            }
-        case .local, .cloud:
-            break
-        }
+        let snapshot = SyncEndpointResolutionSnapshot.capture(
+            for: [self],
+            from: state,
+            transientServerResolver: transientServerResolver
+        )
         return resolveEndpoint(
+            servers: snapshot.servers,
+            cloudAccounts: snapshot.cloudAccounts,
+            cloudService: snapshot.cloudService,
+            tailscaleStatus: snapshot.tailscaleStatus,
+            passwordLookup: { KeychainHelper.loadPassword(account: $0) }
+        )
+    }
+
+    public func resolveEndpointAsync(
+        snapshot: SyncEndpointResolutionSnapshot,
+        passwordLookup: @escaping @Sendable (String) -> String? = { KeychainHelper.loadPassword(account: $0) }
+    ) async -> (any SyncEndpoint)? {
+        let reference = self
+        return await Task.detached(priority: .userInitiated) {
+            reference.resolveEndpoint(
+                servers: snapshot.servers,
+                cloudAccounts: snapshot.cloudAccounts,
+                cloudService: snapshot.cloudService,
+                tailscaleStatus: snapshot.tailscaleStatus,
+                passwordLookup: passwordLookup
+            )
+        }.value
+    }
+}
+
+/// Immutable value snapshot captured on `@MainActor` so Keychain lookups and endpoint construction
+/// can execute off the main thread before scanning.
+public struct SyncEndpointResolutionSnapshot: Sendable {
+    public let servers: [ServerConnectionConfig]
+    public let cloudAccounts: [CloudDriveAccount]
+    public let cloudService: CloudDriveService
+    public let tailscaleStatus: TailscaleStatusSnapshot
+
+    public init(
+        servers: [ServerConnectionConfig],
+        cloudAccounts: [CloudDriveAccount],
+        cloudService: CloudDriveService,
+        tailscaleStatus: TailscaleStatusSnapshot
+    ) {
+        self.servers = servers
+        self.cloudAccounts = cloudAccounts
+        self.cloudService = cloudService
+        self.tailscaleStatus = tailscaleStatus
+    }
+
+    @MainActor
+    public static func capture(
+        for references: [SyncEndpointReference],
+        from state: AppState = .shared,
+        transientServerResolver: ((UUID) -> ServerConnectionConfig?)? = nil
+    ) -> SyncEndpointResolutionSnapshot {
+        var servers = state.settings.savedServers
+        for reference in references {
+            switch reference {
+            case .webdav(let serverID, _), .sftp(let serverID, _), .ftp(let serverID, _):
+                if !servers.contains(where: { $0.id == serverID }),
+                    let transient = transientServerResolver?(serverID)
+                {
+                    servers.append(transient)
+                }
+            case .local, .cloud:
+                break
+            }
+        }
+        return SyncEndpointResolutionSnapshot(
             servers: servers,
             cloudAccounts: state.settings.cloudAccounts,
             cloudService: state.cloudDriveService,
-            tailscaleStatus: state.tailscaleStatus,
-            passwordLookup: { KeychainHelper.loadPassword(account: $0) }
+            tailscaleStatus: state.tailscaleStatus
         )
     }
 }
@@ -317,15 +375,102 @@ public struct SyncPreset: Codable, Identifiable, Equatable, Hashable, Sendable {
 }
 
 public enum SyncPresetStore {
+    private final class CacheState: @unchecked Sendable {
+        private let lock = NSLock()
+        private var presetsByURL: [URL: [SyncPreset]] = [:]
+        private var loadObserver: (@Sendable (URL, Bool) -> Void)?
+        private var writeObserver: (@Sendable (URL, Bool) -> Void)?
+
+        func cachedPresets(for url: URL) -> [SyncPreset]? {
+            let key = url.standardizedFileURL
+            lock.lock()
+            defer { lock.unlock() }
+            return presetsByURL[key]
+        }
+
+        func setCachedPresets(_ presets: [SyncPreset], for url: URL) {
+            let key = url.standardizedFileURL
+            lock.lock()
+            presetsByURL[key] = presets
+            lock.unlock()
+        }
+
+        func clearCache(for url: URL?) {
+            lock.lock()
+            if let url {
+                presetsByURL.removeValue(forKey: url.standardizedFileURL)
+            } else {
+                presetsByURL.removeAll()
+            }
+            lock.unlock()
+        }
+
+        func setLoadObserver(_ observer: (@Sendable (URL, Bool) -> Void)?) {
+            lock.lock()
+            loadObserver = observer
+            lock.unlock()
+        }
+
+        func setWriteObserver(_ observer: (@Sendable (URL, Bool) -> Void)?) {
+            lock.lock()
+            writeObserver = observer
+            lock.unlock()
+        }
+
+        func notifyLoad(url: URL, isMainThread: Bool) {
+            lock.lock()
+            let observer = loadObserver
+            lock.unlock()
+            observer?(url, isMainThread)
+        }
+
+        func notifyWrite(url: URL, isMainThread: Bool) {
+            lock.lock()
+            let observer = writeObserver
+            lock.unlock()
+            observer?(url, isMainThread)
+        }
+    }
+
+    private static let cacheState = CacheState()
+
     public static var defaultFileURL: URL {
         SettingsStore.defaultDirectory.appendingPathComponent("sync-presets.json")
     }
 
+    /// Returns cached presets for `url` without performing disk I/O, or `nil` if not yet loaded.
+    public static func cachedPresets(for url: URL = defaultFileURL) -> [SyncPreset]? {
+        cacheState.cachedPresets(for: url)
+    }
+
+    /// Updates the in-memory preset cache for `url` without performing disk I/O.
+    public static func updateCache(_ presets: [SyncPreset], for url: URL = defaultFileURL) {
+        cacheState.setCachedPresets(presets, for: url)
+    }
+
+    internal static func clearCacheForTesting(for url: URL? = nil) {
+        cacheState.clearCache(for: url)
+    }
+
+    internal static func setLoadObserverForTesting(_ observer: (@Sendable (URL, Bool) -> Void)?) {
+        cacheState.setLoadObserver(observer)
+    }
+
+    internal static func setWriteObserverForTesting(_ observer: (@Sendable (URL, Bool) -> Void)?) {
+        cacheState.setWriteObserver(observer)
+    }
+
     public static func loadAll(from url: URL = defaultFileURL) -> [SyncPreset] {
-        guard let data = try? Data(contentsOf: url) else { return [] }
+        cacheState.notifyLoad(url: url, isMainThread: Thread.isMainThread)
+        guard let data = try? Data(contentsOf: url) else {
+            cacheState.setCachedPresets([], for: url)
+            return []
+        }
         let decoder = JSONDecoder()
         decoder.dateDecodingStrategy = .iso8601
-        return (try? decoder.decode([SyncPreset].self, from: data)) ?? []
+        let decoded = (try? decoder.decode([SyncPreset].self, from: data)) ?? []
+        cacheState.setCachedPresets(decoded, for: url)
+        return decoded
     }
 
     @discardableResult
@@ -378,7 +523,13 @@ public enum SyncPresetStore {
         _ = write(all, to: url)
     }
 
+    @discardableResult
+    internal static func writeAll(_ presets: [SyncPreset], to url: URL = defaultFileURL) -> Bool {
+        write(presets, to: url)
+    }
+
     private static func write(_ presets: [SyncPreset], to url: URL) -> Bool {
+        cacheState.notifyWrite(url: url, isMainThread: Thread.isMainThread)
         do {
             try FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
             let encoder = JSONEncoder()
@@ -386,9 +537,39 @@ public enum SyncPresetStore {
             encoder.dateEncodingStrategy = .iso8601
             let data = try encoder.encode(presets)
             try data.write(to: url, options: .atomic)
+            cacheState.setCachedPresets(presets, for: url)
             return true
         } catch {
             return false
         }
+    }
+}
+
+/// Serialized background persistence actor for `sync-presets.json`.
+/// All methods are synchronous on the actor so reads and atomic writes run off `@MainActor`
+/// without reentrancy interleaving.
+public actor SyncPresetPersistenceActor {
+    public static let shared = SyncPresetPersistenceActor()
+
+    public init() {}
+
+    public func loadAll(from url: URL = SyncPresetStore.defaultFileURL) -> [SyncPreset] {
+        SyncPresetStore.loadAll(from: url)
+    }
+
+    @discardableResult
+    public func writeAll(_ presets: [SyncPreset], to url: URL = SyncPresetStore.defaultFileURL) -> Bool {
+        SyncPresetStore.writeAll(presets, to: url)
+    }
+
+    @discardableResult
+    public func save(_ preset: SyncPreset, to url: URL = SyncPresetStore.defaultFileURL) -> [SyncPreset]? {
+        guard SyncPresetStore.save(preset, to: url) else { return nil }
+        return SyncPresetStore.cachedPresets(for: url)
+    }
+
+    public func delete(id: UUID, from url: URL = SyncPresetStore.defaultFileURL) -> [SyncPreset] {
+        SyncPresetStore.delete(id: id, from: url)
+        return SyncPresetStore.cachedPresets(for: url) ?? []
     }
 }

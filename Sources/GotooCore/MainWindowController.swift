@@ -2897,6 +2897,11 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
                 self.syncSidebarWidthToOptimalIfAuto()
             })
         observerIDs.append(
+            state.observe(.syncletProgress) { [weak self] in
+                guard let self, let update = self.state.latestSyncletProgressUpdate else { return }
+                self.sidebarView.updateSyncletProgress(presetID: update.presetID, text: update.text)
+            })
+        observerIDs.append(
             state.observe([.tabs, .activeTab, .layout]) { [weak self] topics in
                 guard let self else { return }
                 self.invalidatePendingPinnedTabCloseConfirmationIfNeeded()
@@ -17860,19 +17865,28 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
         ctrl.window?.makeKeyAndOrderFront(nil)
     }
 
-    public func runSynclet(id: UUID, trigger: SyncletTriggerSource = .manual) {
-        let service = SyncletService.shared
-        service.appState = state
-        service.presetFileURL = state.syncPresetFileURL
+    private func configureSyncletService(_ service: SyncletService) {
+        let rootState = state.sharedParent ?? state
+        service.appState = rootState
+        service.presetFileURL = rootState.syncPresetFileURL
         service.transientServerResolver = { [weak self] srvID in
             self?.resolveServerConfig(id: srvID)
         }
-        service.onStateChanged = { [weak self] in
-            self?.state.reloadSyncPresets(rebuildSidebar: true)
+        service.onStateChanged = { [weak rootState, weak service] in
+            guard let rootState, let service else { return }
+            rootState.applySyncPresets(service.cachedPresetsSnapshot(), rebuildSidebar: true)
+        }
+        service.onProgressChanged = { [weak rootState] presetID, text in
+            rootState?.updateSyncletProgress(presetID: presetID, text: text)
         }
         service.onRunCompleted = { [weak self] preset, result in
             self?.handleSyncletRunCompleted(preset: preset, result: result)
         }
+    }
+
+    public func runSynclet(id: UUID, trigger: SyncletTriggerSource = .manual) {
+        let service = SyncletService.shared
+        configureSyncletService(service)
         if let preset = service.loadPresets().first(where: { $0.id == id }) {
             if !service.isRunning(presetID: id) {
                 state.setStatus(
@@ -17889,9 +17903,8 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
 
     public func toggleSyncletSchedulePaused(id: UUID) {
         let service = SyncletService.shared
-        service.presetFileURL = state.syncPresetFileURL
+        configureSyncletService(service)
         guard let updated = service.toggleSchedulePaused(presetID: id) else { return }
-        state.reloadSyncPresets(rebuildSidebar: true)
         let msg =
             updated.isSchedulePaused
             ? String(
@@ -17907,8 +17920,8 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
 
     public func cancelSynclet(id: UUID) {
         let service = SyncletService.shared
+        configureSyncletService(service)
         service.cancelRun(presetID: id)
-        state.reloadSyncPresets(rebuildSidebar: true)
         state.setStatus(
             GotooL10n.text("synclet.status.cancelling", defaultValue: "Cancelling Synclet run…"),
             severity: .info
@@ -17917,10 +17930,9 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
 
     public func deleteSynclet(id: UUID) {
         let service = SyncletService.shared
-        service.presetFileURL = state.syncPresetFileURL
+        configureSyncletService(service)
         let name = state.syncPresets.first(where: { $0.id == id })?.name ?? ""
         service.deletePreset(id: id)
-        state.reloadSyncPresets(rebuildSidebar: true)
         if !name.isEmpty {
             state.setStatus(
                 String(
@@ -17933,7 +17945,6 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
     }
 
     internal func handleSyncletRunCompleted(preset: SyncPreset, result: SyncletRunResult) {
-        state.reloadSyncPresets(rebuildSidebar: true)
         if result.didModifyFiles {
             refresh()
         }
