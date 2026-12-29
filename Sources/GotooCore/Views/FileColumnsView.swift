@@ -1361,6 +1361,7 @@ private final class MillerColumnView: NSView, NSTableViewDataSource, NSTableView
         }
     }
     private(set) var loadError: DirectoryLoadError?
+    private var activeStripMenuController: FileContextMenu.QuickActionsMenuStripController?
     var columnDepth: Int { depth }
     var cutPaths: Set<String> = [] {
         didSet {
@@ -2400,14 +2401,23 @@ private final class MillerColumnView: NSView, NSTableViewDataSource, NSTableView
         }
         let targets = selectedEntries
         menu.removeAllItems()
+        activeStripMenuController = nil
         if let built = onContextMenuRequested?(targets) {
-            menu.autoenablesItems = built.autoenablesItems
-            let items = built.items
-            built.removeAllItems()
-            for item in items {
-                menu.addItem(item)
-            }
+            activeStripMenuController = FileContextMenu.transferItems(from: built, to: menu)
         }
+    }
+
+    func menuWillOpen(_ menu: NSMenu) {
+        activeStripMenuController?.menuWillOpen(menu)
+    }
+
+    func menu(_ menu: NSMenu, willHighlight item: NSMenuItem?) {
+        activeStripMenuController?.menu(menu, willHighlight: item)
+    }
+
+    func menuDidClose(_ menu: NSMenu) {
+        activeStripMenuController?.menuDidClose(menu)
+        activeStripMenuController = nil
     }
 }
 

@@ -4,11 +4,33 @@ import Foundation
 /// Optically centered icon button used in both `QuickActionsBarPanel` and the
 /// top Quick Actions strip inside `FileContextMenu`.
 @MainActor
-public final class QuickActionIconButton: NSControl {
+public final class QuickActionIconButton: GotooFocusableView {
 
     public let actionModel: ResolvedPinnedQuickAction
     public let slotIndex: Int
     public var onActivate: ((ResolvedPinnedQuickAction) -> Void)?
+
+    public var isEnabled: Bool = true {
+        didSet {
+            setAccessibilityEnabled(isEnabled)
+            if !isEnabled {
+                isHovered = false
+                isPressed = false
+                isMenuKeyboardSelected = false
+                clearKeyboardFocusRing()
+            }
+            needsDisplay = true
+        }
+    }
+
+    /// Highlight state driven by `FileContextMenu` keyboard traversal during modal `NSMenu` tracking.
+    public var isMenuKeyboardSelected: Bool = false {
+        didSet {
+            if oldValue != isMenuKeyboardSelected {
+                needsDisplay = true
+            }
+        }
+    }
 
     private var isHovered = false
     private var isPressed = false
@@ -17,19 +39,40 @@ public final class QuickActionIconButton: NSControl {
     public static let defaultSize = NSSize(width: 30, height: 30)
     public static let defaultSymbolPointSize: CGFloat = 13.5
 
+    public static func scaledSize(for textScale: CGFloat = DesignTokens.activeTextScale) -> NSSize {
+        let side = DesignTokens.scaledDimension(defaultSize.width, for: textScale)
+        return NSSize(width: side, height: side)
+    }
+
+    public static func scaledSymbolPointSize(for textScale: CGFloat = DesignTokens.activeTextScale) -> CGFloat {
+        DesignTokens.scaledDimension(defaultSymbolPointSize, for: textScale)
+    }
+
     public init(action: ResolvedPinnedQuickAction, slotIndex: Int, showNumberHintInTooltip: Bool = false) {
         self.actionModel = action
         self.slotIndex = slotIndex
-        super.init(frame: NSRect(origin: .zero, size: Self.defaultSize))
+        super.init(frame: NSRect(origin: .zero, size: Self.scaledSize()))
         wantsLayer = true
         isEnabled = action.isEnabled
+        setAccessibilityElement(true)
         setAccessibilityRole(.button)
         setAccessibilityLabel(action.title)
+        setAccessibilityEnabled(action.isEnabled)
         updateTooltip(showNumberHint: showNumberHintInTooltip)
     }
 
-    required init?(coder: NSCoder) {
+    public required init?(coder: NSCoder) {
         fatalError("init(coder:) has not been implemented")
+    }
+
+    public override var isKeyboardFocusable: Bool {
+        isEnabled
+    }
+
+    public override func handleKeyboardPrimaryAction() -> Bool {
+        guard isEnabled else { return false }
+        performClick(nil)
+        return true
     }
 
     public func updateTooltip(showNumberHint: Bool) {
@@ -49,7 +92,7 @@ public final class QuickActionIconButton: NSControl {
     }
 
     public override var intrinsicContentSize: NSSize {
-        Self.defaultSize
+        Self.scaledSize()
     }
 
     public override func updateTrackingAreas() {
@@ -80,6 +123,7 @@ public final class QuickActionIconButton: NSControl {
     }
 
     public override func mouseDown(with event: NSEvent) {
+        clearKeyboardFocusRing()
         guard isEnabled else { return }
         isPressed = true
         needsDisplay = true
@@ -96,7 +140,7 @@ public final class QuickActionIconButton: NSControl {
         }
     }
 
-    public override func performClick(_ sender: Any?) {
+    public func performClick(_ sender: Any?) {
         guard isEnabled else { return }
         onActivate?(actionModel)
     }
@@ -115,7 +159,7 @@ public final class QuickActionIconButton: NSControl {
                 theme.controlPressed.setFill()
             }
             path.fill()
-        } else if isHovered {
+        } else if isHovered || isMenuKeyboardSelected {
             if actionModel.isDestructive {
                 theme.danger.withAlphaComponent(0.12).setFill()
             } else {
@@ -127,10 +171,10 @@ public final class QuickActionIconButton: NSControl {
             path.fill()
         }
 
-        // Guardrail: 0.5pt hairline border in default contrast mode; 1.0pt only in increased contrast.
+        // Guardrail 5: 0.5pt hairline border in default contrast mode; 1.0pt only in increased contrast.
         let borderWidth = theme.isIncreasedContrast ? 1.0 : DesignTokens.strokeHairline
         let borderColor: NSColor
-        if isHovered || isPressed {
+        if isHovered || isPressed || isMenuKeyboardSelected {
             borderColor = actionModel.isDestructive ? theme.danger.withAlphaComponent(0.45) : theme.controlBorderHover
         } else {
             borderColor = theme.controlBorder
@@ -142,9 +186,9 @@ public final class QuickActionIconButton: NSControl {
         let iconTint: NSColor
         if !isEnabled {
             iconTint = theme.inkTertiary
-        } else if actionModel.isDestructive && (isHovered || isPressed) {
+        } else if actionModel.isDestructive && (isHovered || isPressed || isMenuKeyboardSelected) {
             iconTint = theme.danger
-        } else if isHovered || isPressed {
+        } else if isHovered || isPressed || isMenuKeyboardSelected {
             iconTint = theme.inkPrimary
         } else {
             iconTint = theme.inkSecondary
@@ -152,7 +196,7 @@ public final class QuickActionIconButton: NSControl {
 
         GotooSymbolMetrics.drawCenteredSymbol(
             actionModel.symbolName,
-            pointSize: Self.defaultSymbolPointSize,
+            pointSize: Self.scaledSymbolPointSize(),
             weight: .medium,
             tint: iconTint,
             in: bounds,
@@ -160,13 +204,21 @@ public final class QuickActionIconButton: NSControl {
             backingScale: window?.backingScaleFactor ?? 2.0,
             isFlipped: isFlipped
         )
+
+        drawKeyboardFocusRingIfNeeded()
+        if !isKeyboardFocused && isMenuKeyboardSelected && isEnabled {
+            let targetRect = focusRingRect
+            if targetRect.width > 1, targetRect.height > 1 {
+                GotooFocusableView.drawFocusRing(in: targetRect, cornerRadius: max(1, focusRingCornerRadius))
+            }
+        }
     }
 }
 
 /// Reusable horizontal strip of up to 6 pinned Quick Action icon buttons.
 /// Shared between `QuickActionsBarPanel` and the top custom `NSMenuItem` of `FileContextMenu`.
 @MainActor
-public final class QuickActionsStripView: NSView {
+public final class QuickActionsStripView: NSView, TextScaleResponsive {
 
     public private(set) var buttons: [QuickActionIconButton] = []
     public var onSelectAction: ((ResolvedPinnedQuickAction) -> Void)?
@@ -175,6 +227,34 @@ public final class QuickActionsStripView: NSView {
     public static let buttonSpacing: CGFloat = 6
     public static let horizontalPadding: CGFloat = 10
     public static let verticalPadding: CGFloat = 6
+
+    public static func scaledButtonSize(for textScale: CGFloat = DesignTokens.activeTextScale) -> NSSize {
+        QuickActionIconButton.scaledSize(for: textScale)
+    }
+
+    public static func scaledButtonSpacing(for textScale: CGFloat = DesignTokens.activeTextScale) -> CGFloat {
+        DesignTokens.scaledDimension(buttonSpacing, for: textScale)
+    }
+
+    public static func scaledHorizontalPadding(for textScale: CGFloat = DesignTokens.activeTextScale) -> CGFloat {
+        DesignTokens.scaledDimension(horizontalPadding, for: textScale)
+    }
+
+    public static func scaledVerticalPadding(for textScale: CGFloat = DesignTokens.activeTextScale) -> CGFloat {
+        DesignTokens.scaledDimension(verticalPadding, for: textScale)
+    }
+
+    public var enabledButtons: [QuickActionIconButton] {
+        buttons.filter(\.isEnabled)
+    }
+
+    public private(set) var isMenuHighlighted: Bool = false
+    public private(set) var highlightedButtonIndex: Int?
+    nonisolated(unsafe) private var menuKeyMonitor: Any?
+
+    public var isMenuKeyMonitorActiveForTesting: Bool {
+        menuKeyMonitor != nil
+    }
 
     private let showNumberHintInTooltip: Bool
 
@@ -187,6 +267,11 @@ public final class QuickActionsStripView: NSView {
         self.onSelectAction = onSelectAction
         super.init(frame: .zero)
         wantsLayer = true
+        setAccessibilityElement(false)
+        setAccessibilityRole(.toolbar)
+        setAccessibilityLabel(
+            GotooL10n.text("contextMenu.quickActions", defaultValue: "Quick Actions")
+        )
         configure(actions: actions)
     }
 
@@ -194,11 +279,18 @@ public final class QuickActionsStripView: NSView {
         fatalError("init(coder:) has not been implemented")
     }
 
-    public func configure(actions: [ResolvedPinnedQuickAction]) {
+    deinit {
+        if let menuKeyMonitor {
+            NSEvent.removeMonitor(menuKeyMonitor)
+        }
+    }
+
+    public func configure(actions: [ResolvedPinnedQuickAction], layoutIfNeeded: Bool = true) {
         for btn in buttons {
             btn.removeFromSuperview()
         }
         buttons.removeAll()
+        highlightedButtonIndex = nil
 
         let capped = Array(actions.prefix(UserSettings.maxPinnedQuickActions))
         for (index, action) in capped.enumerated() {
@@ -215,32 +307,195 @@ public final class QuickActionsStripView: NSView {
         }
 
         frame.size = intrinsicContentSize
+        invalidateIntrinsicContentSize()
+        needsLayout = true
+        if layoutIfNeeded {
+            layoutSubtreeIfNeeded()
+        }
+    }
+
+    public func applyTextScale() {
+        frame.size = intrinsicContentSize
+        invalidateIntrinsicContentSize()
         needsLayout = true
         layoutSubtreeIfNeeded()
+        for button in buttons {
+            button.invalidateIntrinsicContentSize()
+            button.needsDisplay = true
+        }
     }
 
     public override var intrinsicContentSize: NSSize {
         let count = CGFloat(buttons.count)
         guard count > 0 else { return .zero }
+        let scaledBtn = Self.scaledButtonSize()
+        let scaledGap = Self.scaledButtonSpacing()
+        let scaledPadX = Self.scaledHorizontalPadding()
+        let scaledPadY = Self.scaledVerticalPadding()
         let width =
-            Self.horizontalPadding * 2
-            + count * Self.buttonSize.width
-            + max(0, count - 1) * Self.buttonSpacing
-        let height = Self.verticalPadding * 2 + Self.buttonSize.height
+            scaledPadX * 2
+            + count * scaledBtn.width
+            + max(0, count - 1) * scaledGap
+        let height = scaledPadY * 2 + scaledBtn.height
         return NSSize(width: width, height: height)
     }
 
     public override func layout() {
         super.layout()
         guard !buttons.isEmpty else { return }
+        let scaledBtn = Self.scaledButtonSize()
+        let scaledGap = Self.scaledButtonSpacing()
         let totalButtonsW =
-            CGFloat(buttons.count) * Self.buttonSize.width
-            + CGFloat(max(0, buttons.count - 1)) * Self.buttonSpacing
+            CGFloat(buttons.count) * scaledBtn.width
+            + CGFloat(max(0, buttons.count - 1)) * scaledGap
         var x = floor((bounds.width - totalButtonsW) * 0.5)
-        let y = floor((bounds.height - Self.buttonSize.height) * 0.5)
+        let y = floor((bounds.height - scaledBtn.height) * 0.5)
         for button in buttons {
-            button.frame = NSRect(x: x, y: y, width: Self.buttonSize.width, height: Self.buttonSize.height)
-            x += Self.buttonSize.width + Self.buttonSpacing
+            button.frame = NSRect(x: x, y: y, width: scaledBtn.width, height: scaledBtn.height)
+            x += scaledBtn.width + scaledGap
+        }
+    }
+
+    public override func viewDidMoveToWindow() {
+        super.viewDidMoveToWindow()
+        guard enclosingMenuItem != nil else { return }
+        if window != nil {
+            beginMenuKeyboardTracking()
+        } else {
+            endMenuKeyboardTracking()
+        }
+    }
+
+    public func beginMenuKeyboardTracking() {
+        guard menuKeyMonitor == nil else { return }
+        menuKeyMonitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { [weak self] event in
+            guard let self else { return event }
+            return self.handleMenuKeyDown(event) ? nil : event
+        }
+    }
+
+    public func endMenuKeyboardTracking() {
+        if let menuKeyMonitor {
+            NSEvent.removeMonitor(menuKeyMonitor)
+            self.menuKeyMonitor = nil
+        }
+        setMenuHighlighted(false)
+    }
+
+    public func setMenuHighlighted(_ highlighted: Bool) {
+        isMenuHighlighted = highlighted
+        if highlighted {
+            if let current = highlightedButtonIndex,
+                buttons.indices.contains(current),
+                buttons[current].isEnabled
+            {
+                syncMenuSelectionRings()
+            } else {
+                highlightedButtonIndex = buttons.firstIndex(where: \.isEnabled)
+                syncMenuSelectionRings()
+            }
+        } else {
+            highlightedButtonIndex = nil
+            syncMenuSelectionRings()
+        }
+    }
+
+    internal static func cycledIndex(current: Int?, count: Int, delta: Int) -> Int? {
+        guard count > 0 else { return nil }
+        if let current, current >= 0, current < count {
+            return (current + delta % count + count) % count
+        }
+        return delta >= 0 ? 0 : count - 1
+    }
+
+    @discardableResult
+    public func moveMenuHighlight(delta: Int) -> QuickActionIconButton? {
+        let enabledIndices = buttons.indices.filter { buttons[$0].isEnabled }
+        let currentPos = highlightedButtonIndex.flatMap { enabledIndices.firstIndex(of: $0) }
+        guard let nextPos = Self.cycledIndex(current: currentPos, count: enabledIndices.count, delta: delta) else {
+            highlightedButtonIndex = nil
+            syncMenuSelectionRings()
+            return nil
+        }
+        isMenuHighlighted = true
+        highlightedButtonIndex = enabledIndices[nextPos]
+        syncMenuSelectionRings()
+        return buttons[enabledIndices[nextPos]]
+    }
+
+    @discardableResult
+    public func highlightFirstEnabledButton() -> QuickActionIconButton? {
+        guard let firstIdx = buttons.firstIndex(where: \.isEnabled) else {
+            highlightedButtonIndex = nil
+            syncMenuSelectionRings()
+            return nil
+        }
+        isMenuHighlighted = true
+        highlightedButtonIndex = firstIdx
+        syncMenuSelectionRings()
+        return buttons[firstIdx]
+    }
+
+    @discardableResult
+    public func highlightLastEnabledButton() -> QuickActionIconButton? {
+        guard let lastIdx = buttons.lastIndex(where: \.isEnabled) else {
+            highlightedButtonIndex = nil
+            syncMenuSelectionRings()
+            return nil
+        }
+        isMenuHighlighted = true
+        highlightedButtonIndex = lastIdx
+        syncMenuSelectionRings()
+        return buttons[lastIdx]
+    }
+
+    @discardableResult
+    public func activateMenuHighlightedButton() -> Bool {
+        guard let idx = highlightedButtonIndex,
+            buttons.indices.contains(idx),
+            buttons[idx].isEnabled
+        else {
+            return false
+        }
+        let button = buttons[idx]
+        endMenuKeyboardTracking()
+        button.performClick(nil)
+        return true
+    }
+
+    @discardableResult
+    public func handleMenuKeyDown(_ event: NSEvent) -> Bool {
+        let activeHighlight = isMenuHighlighted || (enclosingMenuItem?.isHighlighted == true)
+        guard activeHighlight else { return false }
+        let mods = event.modifierFlags.intersection([.command, .control, .option, .shift])
+        guard mods.isEmpty else { return false }
+
+        switch event.keyCode {
+        case 123:
+            _ = moveMenuHighlight(delta: -1)
+            return true
+        case 124:
+            _ = moveMenuHighlight(delta: 1)
+            return true
+        case 115:
+            _ = highlightFirstEnabledButton()
+            return true
+        case 119:
+            _ = highlightLastEnabledButton()
+            return true
+        case 49, 36, 76:
+            if highlightedButtonIndex == nil {
+                setMenuHighlighted(true)
+            }
+            return activateMenuHighlightedButton()
+        default:
+            return false
+        }
+    }
+
+    private func syncMenuSelectionRings() {
+        for (idx, button) in buttons.enumerated() {
+            button.isMenuKeyboardSelected = isMenuHighlighted && highlightedButtonIndex == idx && button.isEnabled
         }
     }
 }
@@ -248,7 +503,7 @@ public final class QuickActionsStripView: NSView {
 /// Lightweight borderless floating `NSPanel` displaying up to six pinned Quick Actions
 /// anchored directly above or below the active file selection.
 @MainActor
-public final class QuickActionsBarPanel: NSPanel {
+public final class QuickActionsBarPanel: NSPanel, TextScaleResponsive {
 
     public static let anchorGap: CGFloat = 6
     public static let screenMargin: CGFloat = 8
@@ -260,10 +515,16 @@ public final class QuickActionsBarPanel: NSPanel {
     private var onSelectAction: ((ResolvedPinnedQuickAction) -> Void)?
     private var onDismiss: (() -> Void)?
     private weak var hostWindow: NSWindow?
+    private weak var previousFirstResponder: NSResponder?
+    private var lastAnchorRect: NSRect?
     nonisolated(unsafe) private var localEventMonitor: Any?
     nonisolated(unsafe) private var globalEventMonitor: Any?
     nonisolated(unsafe) private var windowObserver: NSObjectProtocol?
     nonisolated(unsafe) private var appObserver: NSObjectProtocol?
+
+    public var savedPreviousFirstResponderForTesting: NSResponder? {
+        previousFirstResponder
+    }
 
     public init() {
         self.stripView = QuickActionsStripView(actions: [], showNumberHintInTooltip: true)
@@ -283,12 +544,18 @@ public final class QuickActionsBarPanel: NSPanel {
         isReleasedWhenClosed = false
         collectionBehavior = [.moveToActiveSpace, .fullScreenAuxiliary, .transient]
 
+        let panelLabel = GotooL10n.text("menu.file.showQuickActionsBar", defaultValue: "Quick Actions Bar")
+        setAccessibilityLabel(panelLabel)
+
         surfaceView.material = .popover
         surfaceView.blendingMode = .behindWindow
         surfaceView.state = .active
         surfaceView.wantsLayer = true
         surfaceView.layer?.cornerRadius = DesignTokens.radiusCard
         surfaceView.layer?.masksToBounds = true
+        surfaceView.setAccessibilityElement(false)
+        surfaceView.setAccessibilityRole(.group)
+        surfaceView.setAccessibilityLabel(panelLabel)
 
         borderLayer.cornerRadius = DesignTokens.radiusCard
         borderLayer.backgroundColor = NSColor.clear.cgColor
@@ -352,6 +619,32 @@ public final class QuickActionsBarPanel: NSPanel {
         stripView.buttons.forEach { $0.needsDisplay = true }
     }
 
+    public func applyTextScale() {
+        stripView.applyTextScale()
+        updatePanelGeometryForCurrentStripSize()
+    }
+
+    private func updatePanelGeometryForCurrentStripSize() {
+        let panelSize = stripView.intrinsicContentSize
+        guard panelSize.width > 0, panelSize.height > 0 else { return }
+
+        if let anchorRect = lastAnchorRect {
+            let screenFrame = resolvedScreenFrame(for: anchorRect, hostWindow: hostWindow)
+            let targetFrame = Self.computePanelFrame(
+                panelSize: panelSize,
+                anchorRect: anchorRect,
+                visibleFrame: screenFrame
+            )
+            setFrame(targetFrame, display: isVisible)
+        } else {
+            setContentSize(panelSize)
+        }
+        surfaceView.frame = NSRect(origin: .zero, size: frame.size)
+        stripView.frame = surfaceView.bounds
+        borderLayer.frame = surfaceView.bounds
+        stripView.layoutSubtreeIfNeeded()
+    }
+
     public func present(
         actions: [ResolvedPinnedQuickAction],
         anchorRect: NSRect,
@@ -361,71 +654,114 @@ public final class QuickActionsBarPanel: NSPanel {
     ) {
         let capped = Array(actions.prefix(UserSettings.maxPinnedQuickActions))
         guard !capped.isEmpty else {
-            dismiss()
+            dismiss(restoreHostFocus: false)
             return
         }
 
         removeMonitorsAndObservers()
-        self.hostWindow = hostWindow
+        let resolvedHost = (hostWindow !== self) ? hostWindow : nil
+        self.hostWindow = resolvedHost
+        self.previousFirstResponder = Self.normalizedResponder(resolvedHost?.firstResponder, in: resolvedHost)
+        self.lastAnchorRect = anchorRect
         self.onSelectAction = onSelect
         self.onDismiss = onDismiss
 
         stripView.onSelectAction = { [weak self] selected in
             guard let self else { return }
             let handler = self.onSelectAction
-            self.dismiss()
+            self.dismiss(restoreHostFocus: true)
             handler?(selected)
         }
-        stripView.configure(actions: capped)
+        stripView.configure(actions: capped, layoutIfNeeded: false)
         applyTheme()
+        updatePanelGeometryForCurrentStripSize()
 
-        let panelSize = stripView.intrinsicContentSize
-        let screenFrame =
-            hostWindow?.screen?.visibleFrame
-            ?? NSScreen.screens.first(where: { $0.frame.intersects(anchorRect) })?.visibleFrame
-            ?? NSScreen.main?.visibleFrame
-            ?? NSRect(x: 0, y: 0, width: 1440, height: 900)
-
-        let targetFrame = Self.computePanelFrame(
-            panelSize: panelSize,
-            anchorRect: anchorRect,
-            visibleFrame: screenFrame
+        let enabledButtons = stripView.enabledButtons
+        GotooKeyViewLoop.rebuild(
+            in: self,
+            orderedRoots: [stripView],
+            preferredInitialFirstResponder: enabledButtons.first
         )
 
-        setFrame(targetFrame, display: false)
-        surfaceView.frame = NSRect(origin: .zero, size: targetFrame.size)
-        stripView.frame = surfaceView.bounds
-        borderLayer.frame = surfaceView.bounds
-
-        installMonitorsAndObservers(for: hostWindow)
+        installMonitorsAndObservers(for: resolvedHost)
         makeKeyAndOrderFront(nil)
+        if let firstButton = enabledButtons.first {
+            _ = makeFirstResponder(firstButton)
+        }
     }
 
-    public func dismiss() {
+    public func dismiss(restoreHostFocus: Bool = false) {
         let wasVisible = isVisible
+        let targetWindow = restoreHostFocus ? hostWindow : nil
+        let targetResponder = restoreHostFocus ? previousFirstResponder : nil
+
         removeMonitorsAndObservers()
-        if wasVisible {
-            orderOut(nil)
-        }
         let dismissCallback = onDismiss
         onSelectAction = nil
         onDismiss = nil
         hostWindow = nil
+        previousFirstResponder = nil
+        lastAnchorRect = nil
+
+        if wasVisible {
+            orderOut(nil)
+        }
+
+        if let targetWindow, targetWindow !== self {
+            if targetWindow.isVisible, NSApp?.isActive == true, !targetWindow.isKeyWindow {
+                targetWindow.makeKey()
+            }
+            if let targetResponder, Self.canRestoreFocus(to: targetResponder, in: targetWindow) {
+                _ = targetWindow.makeFirstResponder(targetResponder)
+            }
+        }
+
         if wasVisible {
             dismissCallback?()
         }
     }
 
     public override func cancelOperation(_ sender: Any?) {
-        dismiss()
+        dismiss(restoreHostFocus: true)
     }
 
     public override func keyDown(with event: NSEvent) {
-        if event.keyCode == 53 {
-            dismiss()
+        let mods = event.modifierFlags.intersection([.command, .control, .option, .shift])
+        if event.keyCode == 53 && mods.isEmpty {
+            dismiss(restoreHostFocus: true)
             return
         }
-        if let chars = event.charactersIgnoringModifiers, chars.count == 1, let digit = Int(chars), digit >= 1, digit <= stripView.buttons.count {
+        if mods.isEmpty {
+            switch event.keyCode {
+            case 123:
+                moveFocus(delta: -1)
+                return
+            case 124:
+                moveFocus(delta: 1)
+                return
+            case 115:
+                focusFirstEnabledButton()
+                return
+            case 119:
+                focusLastEnabledButton()
+                return
+            case 48:
+                moveFocus(delta: 1)
+                return
+            default:
+                break
+            }
+        } else if mods == [.shift], event.keyCode == 48 {
+            moveFocus(delta: -1)
+            return
+        }
+        if mods.isEmpty,
+            let chars = event.charactersIgnoringModifiers,
+            chars.count == 1,
+            let digit = Int(chars),
+            digit >= 1,
+            digit <= stripView.buttons.count
+        {
             let button = stripView.buttons[digit - 1]
             if button.isEnabled {
                 button.performClick(nil)
@@ -437,7 +773,61 @@ public final class QuickActionsBarPanel: NSPanel {
 
     public override func resignKey() {
         super.resignKey()
-        dismiss()
+        dismiss(restoreHostFocus: false)
+    }
+
+    private func moveFocus(delta: Int) {
+        let enabled = stripView.enabledButtons
+        let currentIdx = (firstResponder as? QuickActionIconButton).flatMap { current in
+            enabled.firstIndex(where: { $0 === current })
+        }
+        guard let nextIdx = QuickActionsStripView.cycledIndex(current: currentIdx, count: enabled.count, delta: delta) else {
+            return
+        }
+        _ = makeFirstResponder(enabled[nextIdx])
+    }
+
+    private func focusFirstEnabledButton() {
+        if let first = stripView.enabledButtons.first {
+            _ = makeFirstResponder(first)
+        }
+    }
+
+    private func focusLastEnabledButton() {
+        if let last = stripView.enabledButtons.last {
+            _ = makeFirstResponder(last)
+        }
+    }
+
+    private func resolvedScreenFrame(for anchorRect: NSRect, hostWindow: NSWindow?) -> NSRect {
+        hostWindow?.screen?.visibleFrame
+            ?? NSScreen.screens.first(where: { $0.frame.intersects(anchorRect) })?.visibleFrame
+            ?? NSScreen.main?.visibleFrame
+            ?? NSRect(x: 0, y: 0, width: 1440, height: 900)
+    }
+
+    private static func normalizedResponder(_ responder: NSResponder?, in window: NSWindow?) -> NSResponder? {
+        guard let responder else { return nil }
+        if let textView = responder as? NSTextView,
+            textView.isFieldEditor,
+            let delegate = textView.delegate as? NSResponder
+        {
+            return delegate
+        }
+        if let view = responder as? NSView, view.window !== window {
+            return nil
+        }
+        return responder
+    }
+
+    private static func canRestoreFocus(to responder: NSResponder, in hostWindow: NSWindow) -> Bool {
+        if responder === hostWindow {
+            return true
+        }
+        if let view = responder as? NSView {
+            return view.window === hostWindow && !view.isHiddenOrHasHiddenAncestor
+        }
+        return true
     }
 
     private func installMonitorsAndObservers(for hostWindow: NSWindow?) {
@@ -446,11 +836,11 @@ public final class QuickActionsBarPanel: NSPanel {
         ) { [weak self] event in
             guard let self, self.isVisible else { return event }
             if event.type == .scrollWheel {
-                self.dismiss()
+                self.dismiss(restoreHostFocus: false)
                 return event
             }
             if event.window !== self {
-                self.dismiss()
+                self.dismiss(restoreHostFocus: false)
             }
             return event
         }
@@ -459,7 +849,7 @@ public final class QuickActionsBarPanel: NSPanel {
             matching: [.leftMouseDown, .rightMouseDown, .otherMouseDown]
         ) { [weak self] _ in
             Task { @MainActor [weak self] in
-                self?.dismiss()
+                self?.dismiss(restoreHostFocus: false)
             }
         }
 
@@ -470,7 +860,7 @@ public final class QuickActionsBarPanel: NSPanel {
                 queue: .main
             ) { [weak self] _ in
                 Task { @MainActor [weak self] in
-                    self?.dismiss()
+                    self?.dismiss(restoreHostFocus: false)
                 }
             }
         }
@@ -481,7 +871,7 @@ public final class QuickActionsBarPanel: NSPanel {
             queue: .main
         ) { [weak self] _ in
             Task { @MainActor [weak self] in
-                self?.dismiss()
+                self?.dismiss(restoreHostFocus: false)
             }
         }
     }

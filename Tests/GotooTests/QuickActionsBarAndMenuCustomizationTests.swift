@@ -327,6 +327,25 @@ struct QuickActionsBarAndMenuCustomizationTests {
         )
         #expect(panel.stripView.buttons.count == 2)
 
+        // Shift+2 must not trigger quick action
+        let shiftKey2 = try #require(
+            NSEvent.keyEvent(
+                with: .keyDown,
+                location: .zero,
+                modifierFlags: [.shift],
+                timestamp: 0,
+                windowNumber: 0,
+                context: nil,
+                characters: "@",
+                charactersIgnoringModifiers: "2",
+                isARepeat: false,
+                keyCode: 19
+            )
+        )
+        panel.keyDown(with: shiftKey2)
+        #expect(triggeredIDs.isEmpty)
+        #expect(panel.isVisible)
+
         // Press "2" -> triggers second action and dismisses
         let key2 = try #require(
             NSEvent.keyEvent(
@@ -440,5 +459,501 @@ struct QuickActionsBarAndMenuCustomizationTests {
         prefs.showPage(.quickActions)
         #expect(prefs.selectedPageID == .quickActions)
         #expect(!prefs.bodyDocForTesting.subviews.isEmpty)
+    }
+
+    // MARK: - 8. Quick Actions Keyboard Navigation, Focus Restoration, Menu Strip & Text Scaling
+
+    @MainActor
+    private func makeKeyDownEvent(
+        keyCode: UInt16,
+        characters: String = "",
+        modifiers: NSEvent.ModifierFlags = []
+    ) throws -> NSEvent {
+        try #require(
+            NSEvent.keyEvent(
+                with: .keyDown,
+                location: .zero,
+                modifierFlags: modifiers,
+                timestamp: 0,
+                windowNumber: 0,
+                context: nil,
+                characters: characters,
+                charactersIgnoringModifiers: characters,
+                isARepeat: false,
+                keyCode: keyCode
+            )
+        )
+    }
+
+    private func makeSampleActions() -> [ResolvedPinnedQuickAction] {
+        [
+            ResolvedPinnedQuickAction(
+                id: CoreQuickActionID.quickLook.rawValue,
+                title: "Quick Look",
+                symbolName: "eye",
+                shortcutActionID: .quickLook,
+                isEnabled: true,
+                isDestructive: false,
+                payload: .core(.quickLook)
+            ),
+            ResolvedPinnedQuickAction(
+                id: CoreQuickActionID.rename.rawValue,
+                title: "Rename",
+                symbolName: "pencil",
+                shortcutActionID: .rename,
+                isEnabled: false,
+                isDestructive: false,
+                payload: .core(.rename)
+            ),
+            ResolvedPinnedQuickAction(
+                id: CoreQuickActionID.copy.rawValue,
+                title: "Copy",
+                symbolName: "doc.on.doc",
+                shortcutActionID: .copy,
+                isEnabled: true,
+                isDestructive: false,
+                payload: .core(.copy)
+            ),
+            ResolvedPinnedQuickAction(
+                id: CoreQuickActionID.moveToTrash.rawValue,
+                title: "Move to Trash",
+                symbolName: "trash",
+                shortcutActionID: .moveToTrash,
+                isEnabled: true,
+                isDestructive: true,
+                payload: .core(.moveToTrash)
+            ),
+        ]
+    }
+
+    @MainActor
+    @Test("QuickActionIconButton inherits GotooFocusableView, activates via Space/Return/accessibilityPerformPress, and respects isEnabled")
+    func quickActionIconButtonFocusableAndVoiceOver() throws {
+        _ = NSApplication.shared
+        GotooKeyboardNavigation.fullKeyboardAccessOverrideForTesting = true
+        defer { GotooKeyboardNavigation.fullKeyboardAccessOverrideForTesting = nil }
+
+        let actions = makeSampleActions()
+        let enabledButton = QuickActionIconButton(action: actions[0], slotIndex: 0, showNumberHintInTooltip: true)
+        let disabledButton = QuickActionIconButton(action: actions[1], slotIndex: 1, showNumberHintInTooltip: true)
+
+        #expect((enabledButton as Any) is GotooFocusableView)
+        #expect(enabledButton.isKeyboardFocusable == true)
+        #expect(enabledButton.acceptsFirstResponder == true)
+        #expect(enabledButton.canBecomeKeyView == true)
+        #expect(enabledButton.accessibilityRole() == .button)
+        #expect(enabledButton.accessibilityLabel() == "Quick Look")
+        #expect(enabledButton.accessibilityHelp()?.contains("[1]") == true)
+
+        #expect(disabledButton.isKeyboardFocusable == false)
+        #expect(disabledButton.acceptsFirstResponder == false)
+        #expect(disabledButton.canBecomeKeyView == false)
+
+        var activations: [String] = []
+        enabledButton.onActivate = { activations.append($0.id) }
+        disabledButton.onActivate = { activations.append($0.id) }
+
+        enabledButton.keyDown(with: try makeKeyDownEvent(keyCode: 49, characters: " "))
+        enabledButton.keyDown(with: try makeKeyDownEvent(keyCode: 36, characters: "\r"))
+        enabledButton.keyDown(with: try makeKeyDownEvent(keyCode: 76, characters: "\u{3}"))
+        #expect(enabledButton.accessibilityPerformPress() == true)
+        #expect(activations.count == 4)
+
+        #expect(disabledButton.accessibilityPerformPress() == false)
+        #expect(activations.count == 4)
+    }
+
+    @MainActor
+    @Test("QuickActionsBarPanel builds key-view loop over enabled buttons and supports Arrow, Home, End, Tab, Space, and Return navigation")
+    func quickActionsBarPanelKeyViewLoopAndNavigation() throws {
+        _ = NSApplication.shared
+        GotooKeyboardNavigation.fullKeyboardAccessOverrideForTesting = true
+        defer { GotooKeyboardNavigation.fullKeyboardAccessOverrideForTesting = nil }
+
+        let panel = QuickActionsBarPanel()
+        defer { panel.dismiss(restoreHostFocus: false) }
+
+        let actions = makeSampleActions()
+        var triggeredIDs: [String] = []
+        panel.present(
+            actions: actions,
+            anchorRect: NSRect(x: 400, y: 400, width: 120, height: 24),
+            relativeTo: nil,
+            onSelect: { triggeredIDs.append($0.id) }
+        )
+
+        #expect(panel.stripView.accessibilityRole() == .toolbar)
+        #expect(panel.stripView.accessibilityLabel()?.isEmpty == false)
+        #expect(panel.accessibilityLabel()?.isEmpty == false)
+
+        // Key-view loop includes only enabled buttons in left-to-right order (indices 0, 2, 3)
+        let btn0 = panel.stripView.buttons[0]
+        let btn1Disabled = panel.stripView.buttons[1]
+        let btn2 = panel.stripView.buttons[2]
+        let btn3 = panel.stripView.buttons[3]
+
+        #expect(panel.initialFirstResponder === btn0)
+        #expect(panel.firstResponder === btn0)
+        #expect(btn0.showsKeyboardFocusRing == true)
+        #expect(btn0.nextKeyView === btn2)
+        #expect(btn2.nextKeyView === btn3)
+        #expect(btn3.nextKeyView === btn0)
+        #expect(btn1Disabled.nextKeyView == nil)
+
+        // Right Arrow -> btn2, Right Arrow -> btn3, Right Arrow wraps -> btn0
+        panel.keyDown(with: try makeKeyDownEvent(keyCode: 124))
+        #expect(panel.firstResponder === btn2)
+        panel.keyDown(with: try makeKeyDownEvent(keyCode: 124))
+        #expect(panel.firstResponder === btn3)
+        panel.keyDown(with: try makeKeyDownEvent(keyCode: 124))
+        #expect(panel.firstResponder === btn0)
+
+        // Left Arrow wraps -> btn3
+        panel.keyDown(with: try makeKeyDownEvent(keyCode: 123))
+        #expect(panel.firstResponder === btn3)
+
+        // Home -> btn0, End -> btn3
+        panel.keyDown(with: try makeKeyDownEvent(keyCode: 115))
+        #expect(panel.firstResponder === btn0)
+        panel.keyDown(with: try makeKeyDownEvent(keyCode: 119))
+        #expect(panel.firstResponder === btn3)
+
+        // Shift-Tab -> btn2, Tab -> btn3
+        panel.keyDown(with: try makeKeyDownEvent(keyCode: 48, characters: "\t", modifiers: [.shift]))
+        #expect(panel.firstResponder === btn2)
+        panel.keyDown(with: try makeKeyDownEvent(keyCode: 48, characters: "\t"))
+        #expect(panel.firstResponder === btn3)
+
+        // Return on focused button activates it and dismisses panel
+        btn3.keyDown(with: try makeKeyDownEvent(keyCode: 36, characters: "\r"))
+        #expect(triggeredIDs == [CoreQuickActionID.moveToTrash.rawValue])
+        #expect(!panel.isVisible)
+    }
+
+    @MainActor
+    @Test("QuickActionsBarPanel restores host window firstResponder on Escape and action execution, but not on passive dismissal")
+    func quickActionsBarPanelFocusRestoration() throws {
+        _ = NSApplication.shared
+        GotooKeyboardNavigation.fullKeyboardAccessOverrideForTesting = true
+        defer { GotooKeyboardNavigation.fullKeyboardAccessOverrideForTesting = nil }
+
+        let hostWindow = NSWindow(
+            contentRect: NSRect(x: 100, y: 100, width: 480, height: 320),
+            styleMask: [.titled, .closable],
+            backing: .buffered,
+            defer: false
+        )
+        hostWindow.isReleasedWhenClosed = false
+        let hostContent = NSView(frame: NSRect(x: 0, y: 0, width: 480, height: 320))
+        let priorFocusView = GotooFocusableView(frame: NSRect(x: 20, y: 20, width: 120, height: 30))
+        let otherFocusView = GotooFocusableView(frame: NSRect(x: 160, y: 20, width: 120, height: 30))
+        hostContent.addSubview(priorFocusView)
+        hostContent.addSubview(otherFocusView)
+        hostWindow.contentView = hostContent
+        defer { hostWindow.orderOut(nil) }
+
+        #expect(hostWindow.makeFirstResponder(priorFocusView))
+        #expect(hostWindow.firstResponder === priorFocusView)
+
+        let panel = QuickActionsBarPanel()
+        defer { panel.dismiss(restoreHostFocus: false) }
+
+        // 1. Escape restores priorFocusView
+        panel.present(
+            actions: makeSampleActions(),
+            anchorRect: NSRect(x: 200, y: 200, width: 100, height: 24),
+            relativeTo: hostWindow,
+            onSelect: { _ in }
+        )
+        #expect(panel.savedPreviousFirstResponderForTesting === priorFocusView)
+        #expect(hostWindow.makeFirstResponder(otherFocusView))
+        panel.keyDown(with: try makeKeyDownEvent(keyCode: 53))
+        #expect(!panel.isVisible)
+        #expect(hostWindow.firstResponder === priorFocusView)
+
+        // 2. Action execution restores priorFocusView
+        #expect(hostWindow.makeFirstResponder(priorFocusView))
+        var triggered: [String] = []
+        panel.present(
+            actions: makeSampleActions(),
+            anchorRect: NSRect(x: 200, y: 200, width: 100, height: 24),
+            relativeTo: hostWindow,
+            onSelect: { triggered.append($0.id) }
+        )
+        #expect(hostWindow.makeFirstResponder(otherFocusView))
+        panel.stripView.buttons[0].keyDown(with: try makeKeyDownEvent(keyCode: 49, characters: " "))
+        #expect(triggered == [CoreQuickActionID.quickLook.rawValue])
+        #expect(hostWindow.firstResponder === priorFocusView)
+
+        // 3. Passive dismissal (e.g., app deactivation / clicking another window) does NOT override host firstResponder
+        #expect(hostWindow.makeFirstResponder(priorFocusView))
+        panel.present(
+            actions: makeSampleActions(),
+            anchorRect: NSRect(x: 200, y: 200, width: 100, height: 24),
+            relativeTo: hostWindow,
+            onSelect: { _ in }
+        )
+        #expect(hostWindow.makeFirstResponder(otherFocusView))
+        panel.dismiss(restoreHostFocus: false)
+        #expect(hostWindow.firstResponder === otherFocusView)
+    }
+
+    @MainActor
+    @Test("FileContextMenu quickActionsStrip supports Left/Right Arrow selection, Space/Return activation, and cleans up on menu close")
+    func fileContextMenuQuickActionsStripKeyboardActivation() throws {
+        let dir = try makeTempDir()
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        let fileA = dir.appendingPathComponent("report.txt")
+        try Data("report".utf8).write(to: fileA)
+        let localEntry = FileService.makeEntry(for: fileA)
+
+        let menuBuilder = FileContextMenu()
+        var triggeredActions: [FileContextMenu.ContextAction] = []
+        menuBuilder.onAction = { triggeredActions.append($0) }
+
+        let settings = UserSettings()
+        let menu = menuBuilder.buildMenu(
+            for: [localEntry],
+            directory: dir,
+            hasClipboard: false,
+            hasOtherPane: false,
+            settings: settings
+        )
+
+        let stripItem = try #require(menu.items.first)
+        #expect(stripItem.identifier == NSUserInterfaceItemIdentifier("quickActionsStrip"))
+        let stripView = try #require(stripItem.view as? QuickActionsStripView)
+        let controller = try #require(menuBuilder.activeStripMenuControllerForTesting)
+        #expect(menu.delegate === controller)
+
+        // Open menu -> installs key monitor; highlight strip item -> selects first enabled button
+        controller.menuWillOpen(menu)
+        #expect(stripView.isMenuKeyMonitorActiveForTesting == true)
+
+        controller.menu(menu, willHighlight: stripItem)
+        #expect(stripView.isMenuHighlighted == true)
+        #expect(stripView.highlightedButtonIndex == 0)
+        #expect(stripView.buttons[0].isMenuKeyboardSelected == true)
+
+        // Right Arrow moves selection ring to second enabled button
+        #expect(controller.handleKeyDown(try makeKeyDownEvent(keyCode: 124)) == true)
+        #expect(stripView.highlightedButtonIndex == 1)
+        #expect(stripView.buttons[0].isMenuKeyboardSelected == false)
+        #expect(stripView.buttons[1].isMenuKeyboardSelected == true)
+
+        // Left Arrow moves back to first enabled button
+        #expect(controller.handleKeyDown(try makeKeyDownEvent(keyCode: 123)) == true)
+        #expect(stripView.highlightedButtonIndex == 0)
+        #expect(stripView.buttons[0].isMenuKeyboardSelected == true)
+
+        // Highlighting a different item clears strip highlight and ignores arrow keys
+        let otherItem = menu.items.last
+        controller.menu(menu, willHighlight: otherItem)
+        #expect(stripView.isMenuHighlighted == false)
+        #expect(stripView.buttons.allSatisfy { !$0.isMenuKeyboardSelected })
+        #expect(controller.handleKeyDown(try makeKeyDownEvent(keyCode: 124)) == false)
+
+        // Re-highlight strip item and activate with Return
+        controller.menu(menu, willHighlight: stripItem)
+        #expect(controller.handleKeyDown(try makeKeyDownEvent(keyCode: 36, characters: "\r")) == true)
+        #expect(triggeredActions.count == 1)
+        #expect(stripView.isMenuKeyMonitorActiveForTesting == false)
+
+        // Closing menu always cleans up highlight, key monitor, and retained controller
+        controller.menuWillOpen(menu)
+        controller.menu(menu, willHighlight: stripItem)
+        controller.menuDidClose(menu)
+        #expect(stripView.isMenuHighlighted == false)
+        #expect(stripView.isMenuKeyMonitorActiveForTesting == false)
+        #expect(stripView.buttons.allSatisfy { !$0.isMenuKeyboardSelected })
+        #expect(menuBuilder.activeStripMenuControllerForTesting == nil)
+
+        // Rebuilding a menu without a quick actions strip clears any previously retained controller
+        _ = menuBuilder.buildMenu(
+            for: [localEntry],
+            directory: dir,
+            hasClipboard: false,
+            hasOtherPane: false,
+            settings: settings
+        )
+        #expect(menuBuilder.activeStripMenuControllerForTesting != nil)
+        _ = menuBuilder.buildMenu(
+            for: [],
+            directory: dir,
+            hasClipboard: false,
+            hasOtherPane: false,
+            settings: settings
+        )
+        #expect(menuBuilder.activeStripMenuControllerForTesting == nil)
+    }
+
+    @MainActor
+    @Test("Real file views forward menuWillOpen, willHighlight, and menuDidClose after copying items from FileContextMenu")
+    func fileViewHostMenusForwardStripDelegateAndClearController() throws {
+        let dir = try makeTempDir()
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        let fileA = dir.appendingPathComponent("host-menu.txt")
+        try Data("host-menu".utf8).write(to: fileA)
+        let localEntry = FileService.makeEntry(for: fileA)
+
+        let menuBuilder = FileContextMenu()
+        let settings = UserSettings()
+        let buildForSelection: ([FileEntry]) -> NSMenu = { _ in
+            menuBuilder.buildMenu(
+                for: [localEntry],
+                directory: dir,
+                hasClipboard: false,
+                hasOtherPane: false,
+                settings: settings
+            )
+        }
+
+        func verifyHostMenuLifecycle(menu: NSMenu, delegate: any NSMenuDelegate) throws {
+            delegate.menuNeedsUpdate?(menu)
+            let stripItem = try #require(menu.items.first)
+            #expect(stripItem.identifier == NSUserInterfaceItemIdentifier("quickActionsStrip"))
+            let stripView = try #require(stripItem.view as? QuickActionsStripView)
+            #expect(stripItem.menu === menu)
+            #expect(menuBuilder.activeStripMenuControllerForTesting != nil)
+
+            delegate.menuWillOpen?(menu)
+            #expect(stripView.isMenuKeyMonitorActiveForTesting == true)
+
+            delegate.menu?(menu, willHighlight: stripItem)
+            #expect(stripView.isMenuHighlighted == true)
+            #expect(stripView.highlightedButtonIndex == 0)
+            #expect(stripView.buttons[0].isMenuKeyboardSelected == true)
+
+            #expect(stripView.handleMenuKeyDown(try makeKeyDownEvent(keyCode: 124)) == true)
+            #expect(stripView.highlightedButtonIndex == 1)
+
+            delegate.menu?(menu, willHighlight: menu.items.last)
+            #expect(stripView.isMenuHighlighted == false)
+            #expect(stripView.buttons.allSatisfy { !$0.isMenuKeyboardSelected })
+
+            delegate.menuDidClose?(menu)
+            #expect(stripView.isMenuHighlighted == false)
+            #expect(stripView.isMenuKeyMonitorActiveForTesting == false)
+            #expect(menuBuilder.activeStripMenuControllerForTesting == nil)
+        }
+
+        let listView = FileListView(frame: NSRect(x: 0, y: 0, width: 600, height: 300))
+        listView.onContextMenuRequested = buildForSelection
+        let listHostMenu = NSMenu()
+        listHostMenu.delegate = listView
+        try verifyHostMenuLifecycle(menu: listHostMenu, delegate: listView)
+
+        let iconsView = FileIconsView(frame: NSRect(x: 0, y: 0, width: 600, height: 300))
+        iconsView.onContextMenuRequested = buildForSelection
+        let iconsHostMenu = NSMenu()
+        iconsHostMenu.delegate = iconsView
+        try verifyHostMenuLifecycle(menu: iconsHostMenu, delegate: iconsView)
+
+        let galleryView = FileGalleryView(frame: NSRect(x: 0, y: 0, width: 600, height: 300))
+        galleryView.onContextMenuRequested = buildForSelection
+        let galleryHostMenu = NSMenu()
+        galleryHostMenu.delegate = galleryView
+        try verifyHostMenuLifecycle(menu: galleryHostMenu, delegate: galleryView)
+
+        let columnsView = FileColumnsView(frame: NSRect(x: 0, y: 0, width: 600, height: 300))
+        columnsView.onContextMenuRequested = buildForSelection
+        columnsView.setEntries([localEntry])
+        let colMenu = try #require(columnsView.columnTableForTesting(at: 0)?.menu)
+        let colDelegate = try #require(colMenu.delegate)
+        try verifyHostMenuLifecycle(menu: colMenu, delegate: colDelegate)
+    }
+
+    @MainActor
+    @Test("QuickActionsStripView and QuickActionsBarPanel conform to TextScaleResponsive and scale cleanly up to 200% without clipping")
+    func quickActionsTextScalingUpTo200Percent() throws {
+        let prevScale = DesignTokens.activeTextScale
+        defer { DesignTokens.configureTextScale(prevScale) }
+
+        DesignTokens.configureTextScale(1.0)
+        let panel = QuickActionsBarPanel()
+        defer { panel.dismiss(restoreHostFocus: false) }
+
+        #expect((panel as Any) is any TextScaleResponsive)
+        #expect((panel.stripView as Any) is any TextScaleResponsive)
+
+        let actions = makeSampleActions()
+        panel.present(
+            actions: actions,
+            anchorRect: NSRect(x: 400, y: 400, width: 120, height: 24),
+            relativeTo: nil,
+            onSelect: { _ in }
+        )
+        let size1x = panel.stripView.intrinsicContentSize
+        let buttonSize1x = panel.stripView.buttons[0].frame.size
+        #expect(buttonSize1x == QuickActionIconButton.defaultSize)
+        #expect(QuickActionIconButton.scaledSymbolPointSize() == QuickActionIconButton.defaultSymbolPointSize)
+
+        // Scale to 200%
+        DesignTokens.configureTextScale(2.0)
+        panel.applyTextScale()
+
+        let size2x = panel.stripView.intrinsicContentSize
+        #expect(size2x.width > size1x.width * 1.8)
+        #expect(size2x.height > size1x.height * 1.8)
+        #expect(panel.frame.size == size2x)
+        #expect(QuickActionIconButton.scaledSymbolPointSize() == DesignTokens.scaledDimension(QuickActionIconButton.defaultSymbolPointSize, for: 2.0))
+
+        // Verify no button clipping or horizontal overlap at 200%
+        let buttons = panel.stripView.buttons
+        for idx in buttons.indices {
+            let btnFrame = buttons[idx].frame
+            #expect(btnFrame.width == QuickActionIconButton.scaledSize(for: 2.0).width)
+            #expect(btnFrame.height == QuickActionIconButton.scaledSize(for: 2.0).height)
+            #expect(panel.stripView.bounds.contains(btnFrame))
+            if idx > 0 {
+                #expect(btnFrame.minX >= buttons[idx - 1].frame.maxX)
+            }
+        }
+
+        // Verify Retina 2x optical symbol centering still holds at 200% scale
+        let scaledBtn = buttons[0]
+        let renderSize = scaledBtn.bounds.size
+        let pw = Int(ceil(renderSize.width * 2))
+        let ph = Int(ceil(renderSize.height * 2))
+        let rep = try #require(
+            NSBitmapImageRep(
+                bitmapDataPlanes: nil,
+                pixelsWide: pw,
+                pixelsHigh: ph,
+                bitsPerSample: 8,
+                samplesPerPixel: 4,
+                hasAlpha: true,
+                isPlanar: false,
+                colorSpaceName: .deviceRGB,
+                bytesPerRow: 0,
+                bitsPerPixel: 0
+            )
+        )
+        rep.size = renderSize
+
+        NSGraphicsContext.saveGraphicsState()
+        let ctx = try #require(NSGraphicsContext(bitmapImageRep: rep))
+        NSGraphicsContext.current = ctx
+        NSColor.clear.setFill()
+        scaledBtn.bounds.fill()
+        scaledBtn.draw(scaledBtn.bounds)
+        NSGraphicsContext.restoreGraphicsState()
+
+        var minY = ph
+        var maxY = -1
+        for y in 0..<ph {
+            for x in 0..<pw {
+                if let c = rep.colorAt(x: x, y: y), c.alphaComponent > 0.15 {
+                    if y < minY { minY = y }
+                    if y > maxY { maxY = y }
+                }
+            }
+        }
+        #expect(maxY >= minY)
+        let inkMidY = CGFloat(minY + maxY) / 2.0
+        let centerY = CGFloat(ph - 1) / 2.0
+        #expect(abs(inkMidY - centerY) <= 1.0)
     }
 }

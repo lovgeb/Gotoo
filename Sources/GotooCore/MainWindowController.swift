@@ -3141,6 +3141,7 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
         workspaceGrid.applyTheme(isMultiPane: isMulti)
         palette.applyTheme()
         goToFolderPanel.applyTheme()
+        quickActionsBarPanel.applyTheme()
         inWindowPeekController.applyTheme()
         mainSplitView.needsDisplay = true
         contentSplitView.needsDisplay = true
@@ -3160,6 +3161,7 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
             DesignTokens.refreshFonts(in: goToFolderContent)
         }
         goToFolderPanel.applyTextScale()
+        quickActionsBarPanel.applyTextScale()
         viewOptionsPanelController?.applyTextScale()
         if includeRegisteredWindows {
             GotooThemeRegistry.shared.applyThemeToAll(refreshFonts: true)

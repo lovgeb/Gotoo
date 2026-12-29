@@ -68,6 +68,7 @@ public final class FileGalleryView: NSView {
     private var currentEmptyState: PaneEmptyState?
     private var activeIndex: Int?
     private var dropHighlightIndexPath: IndexPath?
+    private var activeStripMenuController: FileContextMenu.QuickActionsMenuStripController?
     private var dropHighlightHero: Bool = false
     private weak var activeRenameField: InlineRenameOverlayField?
     public private(set) var typographyTier: TypographyTier = .standard
@@ -613,14 +614,23 @@ extension FileGalleryView: NSMenuDelegate {
     public func menuNeedsUpdate(_ menu: NSMenu) {
         onFocused?()
         menu.removeAllItems()
+        activeStripMenuController = nil
         if let built = onContextMenuRequested?(selectedEntries) {
-            menu.autoenablesItems = built.autoenablesItems
-            let items = built.items
-            built.removeAllItems()
-            for item in items {
-                menu.addItem(item)
-            }
+            activeStripMenuController = FileContextMenu.transferItems(from: built, to: menu)
         }
+    }
+
+    public func menuWillOpen(_ menu: NSMenu) {
+        activeStripMenuController?.menuWillOpen(menu)
+    }
+
+    public func menu(_ menu: NSMenu, willHighlight item: NSMenuItem?) {
+        activeStripMenuController?.menu(menu, willHighlight: item)
+    }
+
+    public func menuDidClose(_ menu: NSMenu) {
+        activeStripMenuController?.menuDidClose(menu)
+        activeStripMenuController = nil
     }
 }
 

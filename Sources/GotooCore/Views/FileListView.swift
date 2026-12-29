@@ -75,6 +75,7 @@ public final class FileListView: NSView {
     private let table = FileTableView(frame: .zero)
     private let bottomFadeScrim = BottomFadeScrimView(frame: .zero)
     private let headerMenu = NSMenu()
+    private var activeStripMenuController: FileContextMenu.QuickActionsMenuStripController?
     private let emptyView = EmptyFolderView(frame: .zero)
     private var entries: [FileEntry] = []
     private var displayRows: [DisplayRow] = []
@@ -2072,14 +2073,26 @@ extension FileListView: NSMenuDelegate {
         }
         let targets = selectedEntries
         menu.removeAllItems()
+        activeStripMenuController = nil
         if let built = onContextMenuRequested?(targets) {
-            menu.autoenablesItems = built.autoenablesItems
-            let items = built.items
-            built.removeAllItems()
-            for item in items {
-                menu.addItem(item)
-            }
+            activeStripMenuController = FileContextMenu.transferItems(from: built, to: menu)
         }
+    }
+
+    public func menuWillOpen(_ menu: NSMenu) {
+        guard menu !== headerMenu else { return }
+        activeStripMenuController?.menuWillOpen(menu)
+    }
+
+    public func menu(_ menu: NSMenu, willHighlight item: NSMenuItem?) {
+        guard menu !== headerMenu else { return }
+        activeStripMenuController?.menu(menu, willHighlight: item)
+    }
+
+    public func menuDidClose(_ menu: NSMenu) {
+        guard menu !== headerMenu else { return }
+        activeStripMenuController?.menuDidClose(menu)
+        activeStripMenuController = nil
     }
 
     @objc private func toggleColumnVisibility(_ sender: NSMenuItem) {
