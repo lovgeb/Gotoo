@@ -63753,6 +63753,22 @@
         }
       }
     },
+    "sshHostKey.error.invalidKnownHostsEncoding": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Cannot update known_hosts because the existing file is not valid UTF-8 text."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "无法更新 known_hosts，因为现有文件不是有效的 UTF-8 文本。"
+          }
+        }
+      }
+    },
     "sshHostKey.error.invalidKnownHostsPath": {
       "localizations": {
         "en": {
@@ -63897,6 +63913,54 @@
         }
       }
     },
+    "sshHostKey.sheet.announceLoadedFormat": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Server fingerprint loaded: %@ %@."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "已加载服务器指纹：%@ %@。"
+          }
+        }
+      }
+    },
+    "sshHostKey.sheet.announceLoadedGeneric": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Server fingerprint loaded."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "已加载服务器指纹。"
+          }
+        }
+      }
+    },
+    "sshHostKey.sheet.announceLoading": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Fetching current server SHA-256 fingerprint."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "正在获取当前服务器 SHA-256 指纹。"
+          }
+        }
+      }
+    },
     "sshHostKey.sheet.cancel": {
       "localizations": {
         "en": {
@@ -64005,6 +64069,22 @@
           "stringUnit": {
             "state": "translated",
             "value": "    正在通过 ssh-keyscan 获取当前服务器 SHA-256 指纹…"
+          }
+        }
+      }
+    },
+    "sshHostKey.sheet.loadingFingerprintAccessibilityLabel": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Fetching server SSH host key fingerprint"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "正在获取服务器 SSH 主机密钥指纹"
           }
         }
       }
