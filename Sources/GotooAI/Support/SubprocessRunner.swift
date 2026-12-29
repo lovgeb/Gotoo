@@ -277,16 +277,15 @@ package enum SubprocessRunner {
     ) {
         group.enter()
         handle.readabilityHandler = { readableHandle in
-            let chunk = readableHandle.availableData
-            if chunk.isEmpty {
+            guard let chunk = try? readableHandle.read(upToCount: 65_536), !chunk.isEmpty else {
                 readableHandle.readabilityHandler = nil
                 if buffer.finishOnce() {
                     group.leave()
                 }
-            } else {
-                buffer.append(chunk)
-                onChunk?(chunk)
+                return
             }
+            buffer.append(chunk)
+            onChunk?(chunk)
         }
     }
 }
