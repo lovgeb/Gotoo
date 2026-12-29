@@ -127,8 +127,7 @@ private final class FingerprintKeyViewTextView: NSTextView {
     }
 
     override func keyDown(with event: NSEvent) {
-        let disallowedModifiers = event.modifierFlags.intersection([.control, .option, .command])
-        if disallowedModifiers.isEmpty {
+        if event.modifierFlags.isDisjoint(with: [.control, .option, .command]) {
             let isBacktab = event.charactersIgnoringModifiers == "\u{19}"
             let isTabKey = event.keyCode == 48 || event.charactersIgnoringModifiers == "\t"
             if isBacktab || (isTabKey && event.modifierFlags.contains(.shift)) {
