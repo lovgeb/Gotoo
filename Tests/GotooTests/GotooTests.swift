@@ -7359,11 +7359,16 @@ struct GotooTests {
         #expect((tabRadios[0].accessibilityValue() as? Int) == 1)
         #expect(tabRadios[1].accessibilityPerformPress())
         #expect(selectedTabID == tab2.id)
-        let closeTab2Proxy = tabButtons.first { $0.accessibilityLabel() == "关闭标签页：工作区二" }
+        let expectedCloseTab2Label = String(
+            format: GotooL10n.text("tabBar.a11y.closeTabFormat", defaultValue: "Close Tab: %@"),
+            "工作区二"
+        )
+        let closeTab2Proxy = tabButtons.first { $0.accessibilityLabel() == expectedCloseTab2Label }
         #expect(closeTab2Proxy != nil)
         #expect(closeTab2Proxy?.accessibilityPerformPress() == true)
         #expect(closedTabID == tab2.id)
-        let plusProxy = tabButtons.first { $0.accessibilityLabel() == "新建标签页" }
+        let expectedNewTabLabel = GotooL10n.text("tabBar.a11y.newTab", defaultValue: "New Tab")
+        let plusProxy = tabButtons.first { $0.accessibilityLabel() == expectedNewTabLabel }
         #expect(plusProxy?.accessibilityPerformPress() == true)
         #expect(newTabTriggered)
 

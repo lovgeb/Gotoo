@@ -3,7 +3,7 @@ import AppKit
 /// 窗格顶部紧凑标签栏（28pt 基准高，随字号缩放），当窗格仅有一个标签页时自动隐藏。
 /// 支持在当前窗格内新建、切换、关闭、键盘导航与重排独立标签页。
 @MainActor
-public final class PaneTabStripView: GotooFocusableView, NSTextFieldDelegate {
+public final class PaneTabStripView: GotooFocusableView {
 
     public static let preferredHeight: CGFloat = 28
     public static var scaledPreferredHeight: CGFloat { DesignTokens.scaledDimension(preferredHeight) }
@@ -27,10 +27,6 @@ public final class PaneTabStripView: GotooFocusableView, NSTextFieldDelegate {
     public var onEndPaneTabDrag: ((NSPoint) -> Void)?
     public var canDetachSingleTab: Bool = false
 
-    private enum PaneTabReorderAction {
-        case move(from: Int, to: Int)
-    }
-
     private struct PaneTabTintMenuPayload {
         let tabID: UUID
         let tintColor: TabTintColor?
@@ -46,9 +42,7 @@ public final class PaneTabStripView: GotooFocusableView, NSTextFieldDelegate {
     private var hoverPoint: NSPoint?
     private var trackingArea: NSTrackingArea?
     private var typographyTier: TypographyTier = .standard
-    private var inlineRenameField: NSTextField?
-    private var inlineRenameTabID: UUID?
-    private var isEndingInlineRename = false
+    private let inlineRenameController = TabStripInlineRenameController()
 
     private var pendingDragTabID: UUID?
     private var pendingDragIndex: Int?
@@ -248,9 +242,7 @@ public final class PaneTabStripView: GotooFocusableView, NSTextFieldDelegate {
     public func update(tabs: [PaneTabItem], activeID: UUID?) {
         let tabsChanged = self.tabs.map(\.id) != tabs.map(\.id)
         let activeChanged = self.activeID != activeID
-        if let editingID = inlineRenameTabID, !tabs.contains(where: { $0.id == editingID }) {
-            endInlineRename(commit: false)
-        }
+        inlineRenameController.cancelIfTabRemoved(remainingIDs: tabs.map(\.id))
         self.tabs = tabs
         self.activeID = activeID
         isHidden = !Self.shouldShowStrip(for: tabs)
@@ -475,7 +467,7 @@ public final class PaneTabStripView: GotooFocusableView, NSTextFieldDelegate {
                 .font: isActive ? typeScale.chromeTabMediumFont : typeScale.chromeTabRegularFont,
                 .foregroundColor: textColor,
             ]
-            let isEditingThisTab = inlineRenameTabID == tab.id
+            let isEditingThisTab = inlineRenameController.editingTabID == tab.id
             let textMidY: CGFloat
             if isEditingThisTab {
                 textMidY = rect.midY
@@ -740,63 +732,25 @@ public final class PaneTabStripView: GotooFocusableView, NSTextFieldDelegate {
         endInlineRename(commit: false)
         recomputeRects()
         guard let tab = tabs.first(where: { $0.id == tabID }) else { return }
-        guard let tabRect = tabRects.first(where: { $0.id == tabID })?.rect, window != nil else {
-            onRequestRenamePaneTab?(tabID)
-            return
-        }
-        let field = NSTextField(frame: tabRect.insetBy(dx: 6, dy: 1))
-        field.cell = VerticallyCenteredTextFieldCell(textCell: "")
-        field.isEditable = true
-        field.isSelectable = true
-        field.isBordered = false
-        field.drawsBackground = false
-        field.focusRingType = .none
-        field.font = DesignTokens.typography(for: typographyTier).chromeTabMediumFont
-        field.textColor = AppState.shared.resolvedTheme.inkPrimary
-        field.stringValue = tab.customTitle ?? tab.displayTitle
-        field.delegate = self
-        field.setAccessibilityLabel(GotooL10n.text("tabBar.inlineRename.a11y", defaultValue: "Rename Tab"))
-        addSubview(field)
-        inlineRenameField = field
-        inlineRenameTabID = tabID
-        needsDisplay = true
-        window?.makeFirstResponder(field)
-        field.currentEditor()?.selectAll(nil)
+        let tabRect = tabRects.first(where: { $0.id == tabID })?.rect
+        inlineRenameController.begin(
+            in: self,
+            tabID: tabID,
+            tabRect: tabRect,
+            horizontalInset: 6,
+            typographyTier: typographyTier,
+            initialTitle: tab.customTitle ?? tab.displayTitle,
+            onCommit: { [weak self] id, submittedText in
+                self?.onRenamePaneTab?(id, submittedText)
+            },
+            onFallback: { [weak self] id in
+                self?.onRequestRenamePaneTab?(id)
+            }
+        )
     }
 
     public func endInlineRename(commit: Bool) {
-        guard !isEndingInlineRename else { return }
-        guard let field = inlineRenameField, let tabID = inlineRenameTabID else { return }
-        isEndingInlineRename = true
-        defer { isEndingInlineRename = false }
-
-        let submittedText = field.stringValue
-        inlineRenameField = nil
-        inlineRenameTabID = nil
-        field.delegate = nil
-        field.removeFromSuperview()
-        needsDisplay = true
-
-        if commit {
-            onRenamePaneTab?(tabID, submittedText)
-        }
-    }
-
-    public func control(_ control: NSControl, textView: NSTextView, doCommandBy commandSelector: Selector) -> Bool {
-        if commandSelector == #selector(NSResponder.insertNewline(_:)) {
-            endInlineRename(commit: true)
-            return true
-        }
-        if commandSelector == #selector(NSResponder.cancelOperation(_:)) {
-            endInlineRename(commit: false)
-            return true
-        }
-        return false
-    }
-
-    public func controlTextDidEndEditing(_ obj: Notification) {
-        guard inlineRenameField != nil else { return }
-        endInlineRename(commit: true)
+        inlineRenameController.end(commit: commit)
     }
 
     public func buildContextMenu(for targetTab: PaneTabItem?) -> NSMenu {
@@ -947,62 +901,29 @@ public final class PaneTabStripView: GotooFocusableView, NSTextFieldDelegate {
     }
 
     public func reorderMenu(forTabAt index: Int) -> NSMenu {
-        let menu = NSMenu()
-        menu.autoenablesItems = false
-        addReorderMenuItems(to: menu, forTabAt: index)
-        return menu
+        TabStripReorderMenuBuilder.makeMenu(
+            forTabAt: index,
+            allowedRange: reorderAllowedRange(forTabAt: index),
+            onMove: { [weak self] from, to in
+                self?.onMovePaneTab?(from, to)
+            }
+        )
     }
 
     private func addReorderMenuItems(to menu: NSMenu, forTabAt index: Int) {
-        let lastIndex = max(0, tabs.count - 1)
-        let canMoveLeft = tabs.indices.contains(index) && index > 0
-        let canMoveRight = tabs.indices.contains(index) && index < lastIndex
-
-        menu.addItem(
-            makeReorderItem(
-                GotooL10n.text("paneTabStrip.moveLeft", defaultValue: "Move Tab Left"),
-                from: index,
-                to: max(0, index - 1),
-                enabled: canMoveLeft
-            ))
-        menu.addItem(
-            makeReorderItem(
-                GotooL10n.text("paneTabStrip.moveRight", defaultValue: "Move Tab Right"),
-                from: index,
-                to: min(lastIndex, index + 1),
-                enabled: canMoveRight
-            ))
-        menu.addItem(
-            makeReorderItem(
-                GotooL10n.text("paneTabStrip.moveToFirst", defaultValue: "Move to First"),
-                from: index,
-                to: 0,
-                enabled: canMoveLeft
-            ))
-        menu.addItem(
-            makeReorderItem(
-                GotooL10n.text("paneTabStrip.moveToLast", defaultValue: "Move to Last"),
-                from: index,
-                to: lastIndex,
-                enabled: canMoveRight
-            ))
+        TabStripReorderMenuBuilder.addItems(
+            to: menu,
+            forTabAt: index,
+            allowedRange: reorderAllowedRange(forTabAt: index),
+            onMove: { [weak self] from, to in
+                self?.onMovePaneTab?(from, to)
+            }
+        )
     }
 
-    private func makeReorderItem(_ title: String, from: Int, to: Int, enabled: Bool) -> NSMenuItem {
-        let item = NSMenuItem(title: title, action: #selector(actMovePaneTab(_:)), keyEquivalent: "")
-        item.target = self
-        item.representedObject = PaneTabReorderAction.move(from: from, to: to)
-        item.isEnabled = enabled
-        item.toolTip = title
-        return item
-    }
-
-    @objc private func actMovePaneTab(_ sender: NSMenuItem) {
-        guard let action = sender.representedObject as? PaneTabReorderAction else { return }
-        switch action {
-        case .move(let from, let to):
-            onMovePaneTab?(from, to)
-        }
+    private func reorderAllowedRange(forTabAt index: Int) -> ClosedRange<Int> {
+        guard tabs.indices.contains(index) else { return index...index }
+        return 0...max(0, tabs.count - 1)
     }
 
     private func buildOverflowMenu() -> NSMenu {
@@ -1125,103 +1046,72 @@ public final class PaneTabStripView: GotooFocusableView, NSTextFieldDelegate {
         GotooL10n.text("paneTabStrip.a11y.barLabel", defaultValue: "Pane Tab Bar")
     }
 
-    private func makeTabProxyElements() -> [GotooAccessibilityProxyElement] {
+    private func makeAccessibilityItems() -> [TabStripAccessibilityBuilder.TabItem] {
         recomputeRects()
-        return tabRects.enumerated().compactMap { index, item -> GotooAccessibilityProxyElement? in
+        let canCloseAny = tabs.count > 1
+        return tabRects.enumerated().compactMap { index, item in
             guard let tab = tabs[safe: index] else { return nil }
-            let tabID = tab.id
-            let title = tab.displayTitle
-            let tabRect = item.rect
-            return GotooAccessibilityProxyElement(
-                hostView: self,
-                role: .radioButton,
-                subrole: NSAccessibility.Subrole(rawValue: "AXTabButton"),
-                localFrame: { [weak self] in
-                    self?.tabRects.first(where: { $0.id == tabID })?.rect ?? tabRect
-                },
-                label: { title },
-                value: { [weak self] in (self?.activeID == tabID) ? 1 : 0 },
-                isSelected: { [weak self] in self?.activeID == tabID },
-                onPress: { [weak self] in
-                    self?.onActivatePane?()
-                    self?.onSelectPaneTab?(tabID)
-                    return true
-                }
+            return TabStripAccessibilityBuilder.TabItem(
+                id: tab.id,
+                title: tab.displayTitle,
+                rect: item.rect,
+                isClosable: canCloseAny && !tab.isProtected
             )
         }
+    }
+
+    private func makeAccessibilityConfiguration() -> TabStripAccessibilityBuilder.Configuration {
+        TabStripAccessibilityBuilder.Configuration(
+            hostView: self,
+            currentTabRect: { [weak self] tabID, fallbackRect in
+                self?.tabRects.first(where: { $0.id == tabID })?.rect ?? fallbackRect
+            },
+            isTabSelected: { [weak self] tabID in
+                self?.activeID == tabID
+            },
+            onSelectTab: { [weak self] tabID in
+                self?.onSelectPaneTab?(tabID)
+            },
+            closeButtonRect: { [weak self] rect in
+                self?.closeHitRect(for: rect) ?? .zero
+            },
+            closeButtonLabel: { title in
+                String(
+                    format: GotooL10n.text("paneTabStrip.a11y.closeTabFormat", defaultValue: "Close Pane Tab: %@"),
+                    title
+                )
+            },
+            closeButtonHelp: nil,
+            onCloseTab: { [weak self] tabID in
+                self?.onClosePaneTab?(tabID)
+            },
+            plusButtonRect: { [weak self] in
+                self?.plusRect ?? .zero
+            },
+            plusButtonLabel: {
+                GotooL10n.text("paneTabStrip.a11y.newTab", defaultValue: "New Tab in This Pane")
+            },
+            plusButtonHelp: nil,
+            onNewTab: { [weak self] in
+                self?.onNewPaneTab?()
+            },
+            preActionHook: { [weak self] in
+                self?.onActivatePane?()
+            }
+        )
     }
 
     public override func accessibilityTabs() -> [Any]? {
-        makeTabProxyElements()
+        TabStripAccessibilityBuilder.makeTabProxies(
+            for: makeAccessibilityItems(),
+            configuration: makeAccessibilityConfiguration()
+        )
     }
 
     public override func accessibilityChildren() -> [Any]? {
-        recomputeRects()
-        var children: [Any] = []
-        let canCloseAny = tabs.count > 1
-        for (index, item) in tabRects.enumerated() {
-            guard let tab = tabs[safe: index] else { continue }
-            let tabID = tab.id
-            let title = tab.displayTitle
-            let tabRect = item.rect
-            let tabProxy = GotooAccessibilityProxyElement(
-                hostView: self,
-                role: .radioButton,
-                subrole: NSAccessibility.Subrole(rawValue: "AXTabButton"),
-                localFrame: { [weak self] in
-                    self?.tabRects.first(where: { $0.id == tabID })?.rect ?? tabRect
-                },
-                label: { title },
-                value: { [weak self] in (self?.activeID == tabID) ? 1 : 0 },
-                isSelected: { [weak self] in self?.activeID == tabID },
-                onPress: { [weak self] in
-                    self?.onActivatePane?()
-                    self?.onSelectPaneTab?(tabID)
-                    return true
-                }
-            )
-            children.append(tabProxy)
-
-            if canCloseAny && !tab.isProtected {
-                let closeRect = closeHitRect(for: tabRect)
-                let closeProxy = GotooAccessibilityProxyElement(
-                    hostView: self,
-                    role: .button,
-                    localFrame: { [weak self] in
-                        guard let self else { return closeRect }
-                        if let currentRect = self.tabRects.first(where: { $0.id == tabID })?.rect {
-                            return self.closeHitRect(for: currentRect)
-                        }
-                        return closeRect
-                    },
-                    label: {
-                        String(
-                            format: GotooL10n.text("paneTabStrip.a11y.closeTabFormat", defaultValue: "Close Pane Tab: %@"),
-                            title
-                        )
-                    },
-                    onPress: { [weak self] in
-                        self?.onActivatePane?()
-                        self?.onClosePaneTab?(tabID)
-                        return true
-                    }
-                )
-                children.append(closeProxy)
-            }
-        }
-
-        let plusProxy = GotooAccessibilityProxyElement(
-            hostView: self,
-            role: .button,
-            localFrame: { [weak self] in self?.plusRect ?? .zero },
-            label: { GotooL10n.text("paneTabStrip.a11y.newTab", defaultValue: "New Tab in This Pane") },
-            onPress: { [weak self] in
-                self?.onActivatePane?()
-                self?.onNewPaneTab?()
-                return true
-            }
+        TabStripAccessibilityBuilder.makeChildren(
+            for: makeAccessibilityItems(),
+            configuration: makeAccessibilityConfiguration()
         )
-        children.append(plusProxy)
-        return children
     }
 }

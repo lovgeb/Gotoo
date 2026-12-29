@@ -80,7 +80,7 @@
     "Sources/GotooCore/Views/SpatialCanvasView.swift": 63,
     "Sources/GotooCore/Views/StashPopovers.swift": 33,
     "Sources/GotooCore/Views/StashShelfView.swift": 34,
-    "Sources/GotooCore/Views/TabBarView.swift": 31,
+    "Sources/GotooCore/Views/TabBarView.swift": 22,
     "Sources/GotooCore/Views/TerminalCompletionPopupView.swift": 13,
     "Sources/GotooCore/Views/TerminalSessionTabBarView.swift": 13,
     "Sources/GotooCore/Views/TransactionTimelineWindow.swift": 21,
