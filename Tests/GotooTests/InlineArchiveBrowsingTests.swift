@@ -1379,7 +1379,7 @@ struct InlineArchiveBrowsingTests {
         let seedFile = tempRoot.appendingPathComponent("seed.txt")
         try "seed-content".write(to: seedFile, atomically: true, encoding: .utf8)
         let zipURL = tempRoot.appendingPathComponent("plain.zip")
-        guard case .success = FileService.compress([seedFile], to: zipURL, format: .zip) else {
+        guard case .success = FileService.compress([FileService.makeEntry(for: seedFile)], to: zipURL, format: .zip) else {
             Issue.record("Expected plain ZIP fixture creation to succeed")
             return
         }
