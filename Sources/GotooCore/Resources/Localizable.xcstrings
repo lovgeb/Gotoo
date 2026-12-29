@@ -21175,6 +21175,22 @@
         }
       }
     },
+    "fileInfo.openWith.loading": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Loading…"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "正在读取…"
+          }
+        }
+      }
+    },
     "fileInfo.openWith.mixedPlaceholder": {
       "localizations": {
         "en": {
@@ -21271,6 +21287,22 @@
         }
       }
     },
+    "fileInfo.status.applyingLocalPermissions": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Applying permissions…"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "正在应用权限…"
+          }
+        }
+      }
+    },
     "fileInfo.status.applyingPermissions": {
       "localizations": {
         "en": {
@@ -21283,6 +21315,22 @@
           "stringUnit": {
             "state": "translated",
             "value": "正在更新远程权限…"
+          }
+        }
+      }
+    },
+    "fileInfo.status.clearingTags": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Clearing tags…"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "正在清除标签…"
           }
         }
       }
@@ -21319,6 +21367,22 @@
         }
       }
     },
+    "fileInfo.status.lockingItems": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Locking items…"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "正在锁定项目…"
+          }
+        }
+      }
+    },
     "fileInfo.status.permissionsUpdated": {
       "localizations": {
         "en": {
@@ -21351,6 +21415,22 @@
         }
       }
     },
+    "fileInfo.status.savingComment": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Saving Finder comment…"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "正在保存访达备注…"
+          }
+        }
+      }
+    },
     "fileInfo.status.shownExtensionBatch": {
       "localizations": {
         "en": {
@@ -21363,6 +21443,54 @@
           "stringUnit": {
             "state": "translated",
             "value": "已为 %d 个项目显示扩展名"
+          }
+        }
+      }
+    },
+    "fileInfo.status.unlockingItems": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Unlocking items…"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "正在解除锁定…"
+          }
+        }
+      }
+    },
+    "fileInfo.status.updatingHiddenExtension": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Updating extension visibility…"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "正在更新扩展名显示状态…"
+          }
+        }
+      }
+    },
+    "fileInfo.status.updatingTags": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Updating tags…"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "正在更新标签…"
           }
         }
       }
