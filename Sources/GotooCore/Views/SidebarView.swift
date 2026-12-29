@@ -4192,15 +4192,24 @@ public final class SidebarCellView: NSTableCellView {
     }
 
     public func updateSubtitleText(_ subtitle: String?) {
-        guard !isCompactRail, currentNode?.kind != .section else { return }
+        guard !isCompactRail, let node = currentNode, node.kind != .section else { return }
         let theme = AppState.shared.resolvedTheme
+        let isCapacityNode = (node.kind == .volume || node.kind == .cloudAccount)
+        let stacked = !isCapacityNode && node.usesStackedSubtitleLayout
+        usesStackedSubtitleLayout = stacked
         if let sub = subtitle, !sub.isEmpty {
             subLabel.isHidden = false
             subLabel.stringValue = sub
             subLabel.textColor = theme.inkTertiary
+            subLabel.setAccessibilityLabel(sub)
+            toolTip = stacked ? "\(node.title)\n\(sub)" : "\(node.title) — \(sub)"
+            setAccessibilityValue(sub)
         } else {
             subLabel.isHidden = true
             subLabel.stringValue = ""
+            subLabel.setAccessibilityLabel(nil)
+            toolTip = nil
+            setAccessibilityValue(nil)
         }
         needsLayout = true
     }

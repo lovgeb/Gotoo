@@ -867,12 +867,140 @@ struct SyncletAndFTPPresetTests {
         await service.flushPendingWritesForTesting()
         #expect(mainThreadLoads.current == 0)
         #expect(mainThreadWrites.current == 0)
-        #expect(backgroundWrites.current >= 4)
+        #expect(backgroundWrites.current >= 1)
 
         SyncPresetStore.setLoadObserverForTesting(nil)
         let onDisk = SyncPresetStore.loadAll(from: fileURL)
         #expect(onDisk.count == 1)
         #expect(onDisk[0].id == presetB.id)
         #expect(onDisk[0].isSchedulePaused == true)
+    }
+
+    @MainActor
+    @Test("Interleaved SyncletService writes, SyncPresetStore save/delete, and refreshPresetsFromDisk prevent lost or resurrected presets")
+    func interleavedBackgroundWritesSaveDeleteAndRefreshPreserveAllUpdates() async throws {
+        let tempDir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("gotoo-synclet-interleave-\(UUID().uuidString)", isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: tempDir) }
+        let fileURL = tempDir.appendingPathComponent("sync-presets.json")
+
+        let presetA = SyncPreset(
+            name: "Preset A",
+            leftEndpoint: .local(path: tempDir.appendingPathComponent("a1").path),
+            rightEndpoint: .local(path: tempDir.appendingPathComponent("a2").path),
+            schedule: .interval(minutes: 15),
+            isSchedulePaused: false
+        )
+        let presetB = SyncPreset(
+            name: "Preset B",
+            leftEndpoint: .local(path: tempDir.appendingPathComponent("b1").path),
+            rightEndpoint: .local(path: tempDir.appendingPathComponent("b2").path),
+            schedule: .interval(minutes: 30),
+            isSchedulePaused: false
+        )
+        let presetC = SyncPreset(
+            name: "Preset C",
+            leftEndpoint: .local(path: tempDir.appendingPathComponent("c1").path),
+            rightEndpoint: .local(path: tempDir.appendingPathComponent("c2").path),
+            schedule: .manual,
+            isSchedulePaused: false
+        )
+
+        #expect(SyncPresetStore.save(presetA, to: fileURL))
+        defer { SyncPresetStore.clearCacheForTesting(for: fileURL) }
+
+        let service = SyncletService(presetFileURL: fileURL)
+
+        // 1. Queued SyncletService mutation on A + immediate SyncPresetStore.save(B) must not lose A's mutation or B
+        let pausedA = service.toggleSchedulePaused(presetID: presetA.id)
+        #expect(pausedA?.isSchedulePaused == true)
+        #expect(SyncPresetStore.save(presetB, to: fileURL))
+        await service.flushPendingWritesForTesting()
+
+        let cachedAfterSave = SyncPresetStore.cachedPresets(for: fileURL) ?? []
+        #expect(cachedAfterSave.count == 2)
+        #expect(cachedAfterSave.first(where: { $0.id == presetA.id })?.isSchedulePaused == true)
+        #expect(cachedAfterSave.contains(where: { $0.id == presetB.id }))
+
+        SyncPresetStore.clearCacheForTesting(for: fileURL)
+        let diskAfterSave = SyncPresetStore.loadAll(from: fileURL)
+        #expect(diskAfterSave.count == 2)
+        #expect(diskAfterSave.first(where: { $0.id == presetA.id })?.isSchedulePaused == true)
+        #expect(diskAfterSave.contains(where: { $0.id == presetB.id }))
+
+        // 2. Queued SyncletService mutation on A + immediate SyncPresetStore.delete(A) must not resurrect A
+        let resumedA = service.setSchedulePaused(false, presetID: presetA.id)
+        #expect(resumedA?.isSchedulePaused == false)
+        SyncPresetStore.delete(id: presetA.id, from: fileURL)
+        await service.flushPendingWritesForTesting()
+
+        let cachedAfterDelete = SyncPresetStore.cachedPresets(for: fileURL) ?? []
+        #expect(cachedAfterDelete.map(\.id) == [presetB.id])
+
+        SyncPresetStore.clearCacheForTesting(for: fileURL)
+        let diskAfterDelete = SyncPresetStore.loadAll(from: fileURL)
+        #expect(diskAfterDelete.map(\.id) == [presetB.id])
+
+        // 3. refreshPresetsFromDisk() must await pending writes and never overwrite cache with stale disk data
+        let pausedB = service.setSchedulePaused(true, presetID: presetB.id)
+        #expect(pausedB?.isSchedulePaused == true)
+        let refreshed = await service.refreshPresetsFromDisk()
+        #expect(refreshed.count == 1)
+        #expect(refreshed[0].id == presetB.id)
+        #expect(refreshed[0].isSchedulePaused == true)
+
+        SyncPresetStore.clearCacheForTesting(for: fileURL)
+        let diskAfterRefresh = SyncPresetStore.loadAll(from: fileURL)
+        #expect(diskAfterRefresh.count == 1)
+        #expect(diskAfterRefresh[0].id == presetB.id)
+        #expect(diskAfterRefresh[0].isSchedulePaused == true)
+
+        // 4. Interleaved SyncletService mutation + SyncPresetPersistenceActor save/delete (FolderSyncWindow path)
+        _ = service.setSchedulePaused(false, presetID: presetB.id)
+        let savedViaActor = await SyncPresetPersistenceActor.shared.save(presetC, to: fileURL)
+        await service.flushPendingWritesForTesting()
+        #expect(savedViaActor?.count == 2)
+        #expect(SyncPresetStore.cachedPresets(for: fileURL)?.first(where: { $0.id == presetB.id })?.isSchedulePaused == false)
+        #expect(SyncPresetStore.cachedPresets(for: fileURL)?.contains(where: { $0.id == presetC.id }) == true)
+
+        _ = service.setSchedulePaused(true, presetID: presetC.id)
+        let afterActorDelete = await SyncPresetPersistenceActor.shared.delete(id: presetC.id, from: fileURL)
+        await service.flushPendingWritesForTesting()
+        #expect(afterActorDelete.map(\.id) == [presetB.id])
+
+        SyncPresetStore.clearCacheForTesting(for: fileURL)
+        let finalOnDisk = SyncPresetStore.loadAll(from: fileURL)
+        #expect(finalOnDisk.map(\.id) == [presetB.id])
+        #expect(finalOnDisk[0].isSchedulePaused == false)
+    }
+
+    @MainActor
+    @Test("SidebarCellView.updateSubtitleText refreshes tooltip and accessibility value")
+    func sidebarCellViewUpdateSubtitleTextRefreshesTooltipAndAccessibility() {
+        let presetID = UUID()
+        let node = SidebarNode(
+            id: "synclet-\(presetID.uuidString)",
+            kind: .synclet,
+            title: "Docs Mirror",
+            iconName: "arrow.triangle.2.circlepath",
+            subtitle: nil,
+            syncPresetID: presetID
+        )
+        let cell = SidebarCellView(frame: NSRect(x: 0, y: 0, width: 220, height: 28))
+        cell.configure(node: node, selected: false)
+        #expect(cell.subtitleTextForTesting.isEmpty)
+        #expect(cell.toolTip == nil)
+
+        node.subtitle = "3/10"
+        cell.updateSubtitleText("3/10")
+        #expect(cell.subtitleTextForTesting == "3/10")
+        #expect(cell.toolTip == "Docs Mirror — 3/10")
+        #expect((cell.accessibilityValue() as? String) == "3/10")
+
+        node.subtitle = nil
+        cell.updateSubtitleText(nil)
+        #expect(cell.subtitleTextForTesting.isEmpty)
+        #expect(cell.toolTip == nil)
+        #expect(cell.accessibilityValue() == nil)
     }
 }

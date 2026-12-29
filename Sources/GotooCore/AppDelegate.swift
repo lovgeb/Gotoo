@@ -202,7 +202,9 @@ public final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate,
         let service = SyncletService.shared
         service.appState = state
         service.presetFileURL = state.syncPresetFileURL
-        service.seedCachedPresets(state.syncPresets, for: state.syncPresetFileURL)
+        if !state.syncPresets.isEmpty {
+            service.seedCachedPresets(state.syncPresets, for: state.syncPresetFileURL)
+        }
         service.transientServerResolver = { [weak self] id in
             self?.activeController?.resolveServerConfig(id: id)
         }

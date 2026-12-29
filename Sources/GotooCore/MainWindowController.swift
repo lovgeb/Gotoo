@@ -17887,9 +17887,10 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
     public func runSynclet(id: UUID, trigger: SyncletTriggerSource = .manual) {
         let service = SyncletService.shared
         configureSyncletService(service)
-        if let preset = service.loadPresets().first(where: { $0.id == id }) {
+        let startPreset: @MainActor (SyncPreset) -> Void = { [weak self] preset in
+            guard let self else { return }
             if !service.isRunning(presetID: id) {
-                state.setStatus(
+                self.state.setStatus(
                     String(
                         format: GotooL10n.text("synclet.status.started", defaultValue: "Running Synclet \"%@\"…"),
                         preset.name
@@ -17898,6 +17899,18 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
                 )
             }
             _ = service.startRunTask(for: preset, trigger: trigger)
+        }
+        if let preset = service.loadPresets().first(where: { $0.id == id }) {
+            startPreset(preset)
+            return
+        }
+        guard SyncPresetStore.cachedPresets(for: service.presetFileURL) == nil else { return }
+        Task { @MainActor [weak self] in
+            guard self != nil else { return }
+            let loaded = await service.refreshPresetsFromDisk()
+            if let preset = loaded.first(where: { $0.id == id }) {
+                startPreset(preset)
+            }
         }
     }
 

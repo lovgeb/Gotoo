@@ -88,6 +88,7 @@ public final class SyncletService {
 
     private let persistenceActor: SyncPresetPersistenceActor
     private var persistenceTailTask: Task<Void, Never>?
+    private var persistenceTailSequence: UInt64 = 0
     private var activeRuns: [UUID: ActiveRun] = [:]
     private var schedulerTask: Task<Void, Never>?
     private var hasEvaluatedLaunchSchedules = false
@@ -173,20 +174,32 @@ public final class SyncletService {
 
     @discardableResult
     public func refreshPresetsFromDisk() async -> [SyncPreset] {
+        await awaitPendingWrites()
         let url = presetFileURL
         return await persistenceActor.loadAll(from: url)
     }
 
     internal func flushPendingWritesForTesting() async {
-        await persistenceTailTask?.value
+        await awaitPendingWrites()
     }
 
-    private func enqueueBackgroundWrite(_ presets: [SyncPreset], to url: URL) {
+    private func awaitPendingWrites() async {
+        while let pending = persistenceTailTask {
+            let sequence = persistenceTailSequence
+            await pending.value
+            if persistenceTailSequence == sequence {
+                break
+            }
+        }
+    }
+
+    private func enqueueBackgroundWrite(_ presets: [SyncPreset], expectedRevision: UInt64, to url: URL) {
         let previous = persistenceTailTask
         let actor = persistenceActor
+        persistenceTailSequence &+= 1
         persistenceTailTask = Task.detached(priority: .utility) {
             await previous?.value
-            _ = await actor.writeAll(presets, to: url)
+            _ = await actor.writeAll(presets, to: url, expectedRevision: expectedRevision)
         }
     }
 
@@ -194,14 +207,18 @@ public final class SyncletService {
         id: UUID,
         mutate: (inout SyncPreset) -> Void
     ) -> SyncPreset? {
-        var all = loadPresets()
-        guard let idx = all.firstIndex(where: { $0.id == id }) else { return nil }
-        mutate(&all[idx])
-        let updated = all[idx]
         let url = presetFileURL
-        SyncPresetStore.updateCache(all, for: url)
-        enqueueBackgroundWrite(all, to: url)
-        return updated
+        guard
+            let result = SyncPresetStore.mutateCache(for: url, mutate: { all -> SyncPreset? in
+                guard let idx = all.firstIndex(where: { $0.id == id }) else { return nil }
+                mutate(&all[idx])
+                return all[idx]
+            })
+        else {
+            return nil
+        }
+        enqueueBackgroundWrite(result.presets, expectedRevision: result.revision, to: url)
+        return result.value
     }
 
     @discardableResult
@@ -229,11 +246,13 @@ public final class SyncletService {
     public func deletePreset(id: UUID) {
         cancelRunInternal(presetID: id, notify: false)
         lastScheduledTriggerAt.removeValue(forKey: id)
-        var all = loadPresets()
-        all.removeAll { $0.id == id }
         let url = presetFileURL
-        SyncPresetStore.updateCache(all, for: url)
-        enqueueBackgroundWrite(all, to: url)
+        if let result = SyncPresetStore.mutateCache(for: url, mutate: { all -> Bool? in
+            all.removeAll { $0.id == id }
+            return true
+        }) {
+            enqueueBackgroundWrite(result.presets, expectedRevision: result.revision, to: url)
+        }
         notifyStateChanged()
     }
 

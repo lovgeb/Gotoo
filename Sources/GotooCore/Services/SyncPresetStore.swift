@@ -376,31 +376,111 @@ public struct SyncPreset: Codable, Identifiable, Equatable, Hashable, Sendable {
 
 public enum SyncPresetStore {
     private final class CacheState: @unchecked Sendable {
+        private struct Entry {
+            var presets: [SyncPreset]
+            var revision: UInt64
+        }
+
         private let lock = NSLock()
-        private var presetsByURL: [URL: [SyncPreset]] = [:]
+        private let diskIOLock = NSLock()
+        private var entriesByURL: [URL: Entry] = [:]
+        private var revisionsByURL: [URL: UInt64] = [:]
         private var loadObserver: (@Sendable (URL, Bool) -> Void)?
         private var writeObserver: (@Sendable (URL, Bool) -> Void)?
+
+        func withDiskIOLock<T>(_ body: () -> T) -> T {
+            diskIOLock.lock()
+            defer { diskIOLock.unlock() }
+            return body()
+        }
 
         func cachedPresets(for url: URL) -> [SyncPreset]? {
             let key = url.standardizedFileURL
             lock.lock()
             defer { lock.unlock() }
-            return presetsByURL[key]
+            return entriesByURL[key]?.presets
         }
 
-        func setCachedPresets(_ presets: [SyncPreset], for url: URL) {
+        func currentRevision(for url: URL) -> UInt64 {
             let key = url.standardizedFileURL
             lock.lock()
-            presetsByURL[key] = presets
-            lock.unlock()
+            defer { lock.unlock() }
+            return revisionsByURL[key] ?? 0
+        }
+
+        @discardableResult
+        func setCachedPresets(_ presets: [SyncPreset], for url: URL) -> UInt64 {
+            let key = url.standardizedFileURL
+            lock.lock()
+            defer { lock.unlock() }
+            let nextRevision = (revisionsByURL[key] ?? 0) &+ 1
+            revisionsByURL[key] = nextRevision
+            entriesByURL[key] = Entry(presets: presets, revision: nextRevision)
+            return nextRevision
+        }
+
+        func mutateCachedPresets<T>(
+            for url: URL,
+            mutate: (inout [SyncPreset]) -> T?
+        ) -> (presets: [SyncPreset], revision: UInt64, value: T)? {
+            let key = url.standardizedFileURL
+            lock.lock()
+            defer { lock.unlock() }
+            var current = entriesByURL[key]?.presets ?? []
+            guard let value = mutate(&current) else {
+                return nil
+            }
+            let nextRevision = (revisionsByURL[key] ?? 0) &+ 1
+            revisionsByURL[key] = nextRevision
+            entriesByURL[key] = Entry(presets: current, revision: nextRevision)
+            return (current, nextRevision, value)
+        }
+
+        func commitLoadedPresets(
+            _ loaded: [SyncPreset],
+            for url: URL,
+            ifRevisionMatches expectedRevision: UInt64
+        ) -> [SyncPreset] {
+            let key = url.standardizedFileURL
+            lock.lock()
+            defer { lock.unlock() }
+            let currentRevision = revisionsByURL[key] ?? 0
+            if currentRevision != expectedRevision, let newer = entriesByURL[key]?.presets {
+                return newer
+            }
+            let nextRevision = currentRevision &+ 1
+            revisionsByURL[key] = nextRevision
+            entriesByURL[key] = Entry(presets: loaded, revision: nextRevision)
+            return loaded
+        }
+
+        func rollbackIfRevisionMatches(
+            _ expectedRevision: UInt64,
+            previousPresets: [SyncPreset]?,
+            for url: URL
+        ) {
+            let key = url.standardizedFileURL
+            lock.lock()
+            defer { lock.unlock() }
+            guard revisionsByURL[key] == expectedRevision else { return }
+            let nextRevision = expectedRevision &+ 1
+            revisionsByURL[key] = nextRevision
+            if let previousPresets {
+                entriesByURL[key] = Entry(presets: previousPresets, revision: nextRevision)
+            } else {
+                entriesByURL.removeValue(forKey: key)
+            }
         }
 
         func clearCache(for url: URL?) {
             lock.lock()
             if let url {
-                presetsByURL.removeValue(forKey: url.standardizedFileURL)
+                let key = url.standardizedFileURL
+                entriesByURL.removeValue(forKey: key)
+                revisionsByURL.removeValue(forKey: key)
             } else {
-                presetsByURL.removeAll()
+                entriesByURL.removeAll()
+                revisionsByURL.removeAll()
             }
             lock.unlock()
         }
@@ -445,7 +525,15 @@ public enum SyncPresetStore {
 
     /// Updates the in-memory preset cache for `url` without performing disk I/O.
     public static func updateCache(_ presets: [SyncPreset], for url: URL = defaultFileURL) {
-        cacheState.setCachedPresets(presets, for: url)
+        _ = cacheState.setCachedPresets(presets, for: url)
+    }
+
+    /// Atomically mutates the in-memory preset cache for `url` and returns the updated snapshot and revision.
+    internal static func mutateCache<T>(
+        for url: URL = defaultFileURL,
+        mutate: (inout [SyncPreset]) -> T?
+    ) -> (presets: [SyncPreset], revision: UInt64, value: T)? {
+        cacheState.mutateCachedPresets(for: url, mutate: mutate)
     }
 
     internal static func clearCacheForTesting(for url: URL? = nil) {
@@ -461,16 +549,54 @@ public enum SyncPresetStore {
     }
 
     public static func loadAll(from url: URL = defaultFileURL) -> [SyncPreset] {
+        cacheState.withDiskIOLock {
+            loadAllLocked(from: url)
+        }
+    }
+
+    private static func loadAllLocked(from url: URL) -> [SyncPreset] {
+        let revisionBeforeLoad = cacheState.currentRevision(for: url)
+        let decoded = readFromDisk(url: url)
+        return cacheState.commitLoadedPresets(decoded, for: url, ifRevisionMatches: revisionBeforeLoad)
+    }
+
+    private static func readFromDisk(url: URL) -> [SyncPreset] {
         cacheState.notifyLoad(url: url, isMainThread: Thread.isMainThread)
         guard let data = try? Data(contentsOf: url) else {
-            cacheState.setCachedPresets([], for: url)
             return []
         }
         let decoder = JSONDecoder()
         decoder.dateDecodingStrategy = .iso8601
-        let decoded = (try? decoder.decode([SyncPreset].self, from: data)) ?? []
-        cacheState.setCachedPresets(decoded, for: url)
-        return decoded
+        return (try? decoder.decode([SyncPreset].self, from: data)) ?? []
+    }
+
+    private static func ensureCachePopulatedLocked(for url: URL) {
+        if cacheState.cachedPresets(for: url) == nil {
+            _ = loadAllLocked(from: url)
+        }
+    }
+
+    private static func mutateAndPersist<T>(
+        for url: URL,
+        mutate: (inout [SyncPreset]) -> T?
+    ) -> (wrote: Bool, value: T?) {
+        cacheState.withDiskIOLock {
+            ensureCachePopulatedLocked(for: url)
+            let previousPresets = cacheState.cachedPresets(for: url)
+            guard let mutated = cacheState.mutateCachedPresets(for: url, mutate: mutate) else {
+                return (false, nil)
+            }
+            let wrote = writeDataToDisk(mutated.presets, to: url)
+            if !wrote {
+                cacheState.rollbackIfRevisionMatches(
+                    mutated.revision,
+                    previousPresets: previousPresets,
+                    for: url
+                )
+                return (false, nil)
+            }
+            return (true, mutated.value)
+        }
     }
 
     @discardableResult
@@ -479,18 +605,19 @@ public enum SyncPresetStore {
         guard !trimmedName.isEmpty else { return false }
         var normalized = preset
         normalized.name = trimmedName
-        var all = loadAll(from: url)
-        if let idx = all.firstIndex(where: { $0.id == normalized.id }) {
-            normalized.createdAt = all[idx].createdAt
-            all[idx] = normalized
-        } else if let idx = all.firstIndex(where: { $0.name == trimmedName }) {
-            normalized.id = all[idx].id
-            normalized.createdAt = Date()
-            all[idx] = normalized
-        } else {
-            all.append(normalized)
-        }
-        return write(all, to: url)
+        return mutateAndPersist(for: url) { all -> Bool? in
+            if let idx = all.firstIndex(where: { $0.id == normalized.id }) {
+                normalized.createdAt = all[idx].createdAt
+                all[idx] = normalized
+            } else if let idx = all.firstIndex(where: { $0.name == trimmedName }) {
+                normalized.id = all[idx].id
+                normalized.createdAt = Date()
+                all[idx] = normalized
+            } else {
+                all.append(normalized)
+            }
+            return true
+        }.wrote
     }
 
     @discardableResult
@@ -499,11 +626,12 @@ public enum SyncPresetStore {
         in url: URL = defaultFileURL,
         mutate: (inout SyncPreset) -> Void
     ) -> SyncPreset? {
-        var all = loadAll(from: url)
-        guard let idx = all.firstIndex(where: { $0.id == id }) else { return nil }
-        mutate(&all[idx])
-        guard write(all, to: url) else { return nil }
-        return all[idx]
+        let result = mutateAndPersist(for: url) { all -> SyncPreset? in
+            guard let idx = all.firstIndex(where: { $0.id == id }) else { return nil }
+            mutate(&all[idx])
+            return all[idx]
+        }
+        return result.wrote ? result.value : nil
     }
 
     @discardableResult
@@ -518,17 +646,40 @@ public enum SyncPresetStore {
     }
 
     public static func delete(id: UUID, from url: URL = defaultFileURL) {
-        var all = loadAll(from: url)
-        all.removeAll { $0.id == id }
-        _ = write(all, to: url)
+        _ = mutateAndPersist(for: url) { all -> Bool? in
+            all.removeAll { $0.id == id }
+            return true
+        }
     }
 
     @discardableResult
-    internal static func writeAll(_ presets: [SyncPreset], to url: URL = defaultFileURL) -> Bool {
-        write(presets, to: url)
+    internal static func writeAll(
+        _ presets: [SyncPreset],
+        to url: URL = defaultFileURL,
+        expectedRevision: UInt64? = nil
+    ) -> Bool {
+        cacheState.withDiskIOLock {
+            if let expectedRevision {
+                guard cacheState.currentRevision(for: url) == expectedRevision else {
+                    return true
+                }
+                return writeDataToDisk(presets, to: url)
+            }
+            let previousPresets = cacheState.cachedPresets(for: url)
+            let revision = cacheState.setCachedPresets(presets, for: url)
+            let wrote = writeDataToDisk(presets, to: url)
+            if !wrote {
+                cacheState.rollbackIfRevisionMatches(
+                    revision,
+                    previousPresets: previousPresets,
+                    for: url
+                )
+            }
+            return wrote
+        }
     }
 
-    private static func write(_ presets: [SyncPreset], to url: URL) -> Bool {
+    private static func writeDataToDisk(_ presets: [SyncPreset], to url: URL) -> Bool {
         cacheState.notifyWrite(url: url, isMainThread: Thread.isMainThread)
         do {
             try FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
@@ -537,7 +688,6 @@ public enum SyncPresetStore {
             encoder.dateEncodingStrategy = .iso8601
             let data = try encoder.encode(presets)
             try data.write(to: url, options: .atomic)
-            cacheState.setCachedPresets(presets, for: url)
             return true
         } catch {
             return false
@@ -558,8 +708,12 @@ public actor SyncPresetPersistenceActor {
     }
 
     @discardableResult
-    public func writeAll(_ presets: [SyncPreset], to url: URL = SyncPresetStore.defaultFileURL) -> Bool {
-        SyncPresetStore.writeAll(presets, to: url)
+    public func writeAll(
+        _ presets: [SyncPreset],
+        to url: URL = SyncPresetStore.defaultFileURL,
+        expectedRevision: UInt64? = nil
+    ) -> Bool {
+        SyncPresetStore.writeAll(presets, to: url, expectedRevision: expectedRevision)
     }
 
     @discardableResult
