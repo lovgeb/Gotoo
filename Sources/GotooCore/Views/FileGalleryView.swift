@@ -22,6 +22,11 @@ public final class FileGalleryView: NSView {
 
     public var currentDirectory: URL? {
         didSet {
+            let nextScopeKey = Self.directoryCacheScopeKey(for: currentDirectory)
+            if nextScopeKey != cachedDirectoryScopeKey {
+                clearFolderCountCache()
+                cachedDirectoryScopeKey = nextScopeKey
+            }
             updateDraggingSourceOperationMasks()
         }
     }
@@ -62,6 +67,14 @@ public final class FileGalleryView: NSView {
     private let stripTrailingFade = GalleryTrailingFadeView(frame: .zero)
     private let emptyView = EmptyFolderView(frame: .zero)
 
+    private struct FolderCountCacheKey: Hashable, Sendable {
+        let standardizedPath: String
+        let modificationDate: Date?
+        let showHiddenFiles: Bool
+    }
+
+    private static let maxFolderCountCacheEntries = 128
+
     private var entries: [FileEntry] = []
     private var hasLoadedOnce: Bool = false
     private var currentEmptyMessage: String?
@@ -71,12 +84,26 @@ public final class FileGalleryView: NSView {
     private var activeStripMenuController: FileContextMenu.QuickActionsMenuStripController?
     private var dropHighlightHero: Bool = false
     private weak var activeRenameField: InlineRenameOverlayField?
+    nonisolated(unsafe) private var folderCountTask: Task<Void, Never>?
+    private var folderCountToken = UUID()
+    private var folderCountCache: [FolderCountCacheKey: Int] = [:]
+    private var folderCountCacheOrder: [FolderCountCacheKey] = []
+    private var cachedDirectoryScopeKey: String?
+    private var cachedEntriesParentPath: String?
     public private(set) var typographyTier: TypographyTier = .standard
     private var effectiveGalleryTier: TypographyTier = .standard
     internal var heroTitleTextForTesting: String { heroTitleLabel.stringValue }
+    internal var heroMetaTextForTesting: String { heroMetaLabel.stringValue }
+    internal var folderCountCacheSizeForTesting: Int { folderCountCache.count }
     internal var activeRenameFieldForTesting: InlineRenameOverlayField? { activeRenameField }
     internal var heroSurfaceForTesting: InlineQuickLookSurface { heroSurface }
     internal var heroDisplayModeForTesting: InlineQuickLookSurface.DisplayMode { heroSurface.displayMode }
+
+    internal func waitForPendingFolderCountForTesting() async {
+        if let task = folderCountTask {
+            await task.value
+        }
+    }
 
     public func setTypographyTier(_ tier: TypographyTier) {
         guard typographyTier != tier else { return }
@@ -120,6 +147,10 @@ public final class FileGalleryView: NSView {
     }
 
     required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
+
+    deinit {
+        folderCountTask?.cancel()
+    }
 
     private func setup() {
         wantsLayer = true
@@ -373,6 +404,19 @@ public final class FileGalleryView: NSView {
         {
             return
         }
+        let nextScopeKey = Self.directoryCacheScopeKey(for: currentDirectory)
+        let nextEntriesParentPath = Self.inferredEntriesParentPath(for: newEntries)
+        if nextScopeKey != cachedDirectoryScopeKey
+            || (nextEntriesParentPath != nil && cachedEntriesParentPath != nil && nextEntriesParentPath != cachedEntriesParentPath)
+        {
+            clearFolderCountCache()
+        }
+        cachedDirectoryScopeKey = nextScopeKey
+        if let nextEntriesParentPath {
+            cachedEntriesParentPath = nextEntriesParentPath
+        } else if nextScopeKey == nil {
+            cachedEntriesParentPath = nil
+        }
         hasLoadedOnce = true
         currentEmptyMessage = emptyMessage
         currentEmptyState = emptyState
@@ -392,6 +436,7 @@ public final class FileGalleryView: NSView {
             refreshVisibleSelections()
             onSelectionChanged?(selectedEntries)
         } else {
+            cancelFolderCountTask()
             activeRenameField?.removeFromSuperview()
             activeRenameField = nil
             heroTitleLabel.isHidden = false
@@ -589,24 +634,113 @@ public final class FileGalleryView: NSView {
         return FileDragDrop.acceptDrop(info: info, hoveredEntry: nil, fallbackDirectory: currentDirectory, allowPromises: false, onDropURLs: onDropURLs)
     }
 
+    private static func directoryCacheScopeKey(for url: URL?) -> String? {
+        guard let url else { return nil }
+        return url.isFileURL ? url.standardizedFileURL.path : url.absoluteString
+    }
+
+    private static func inferredEntriesParentPath(for entries: [FileEntry]) -> String? {
+        guard let first = entries.first,
+            first.url.isFileURL,
+            !first.isRemote,
+            !first.isArchiveMember
+        else {
+            return nil
+        }
+        return first.url.standardizedFileURL.deletingLastPathComponent().path
+    }
+
+    private func cancelFolderCountTask() {
+        folderCountTask?.cancel()
+        folderCountTask = nil
+        folderCountToken = UUID()
+    }
+
+    private func clearFolderCountCache() {
+        folderCountCache.removeAll()
+        folderCountCacheOrder.removeAll()
+    }
+
+    private func storeFolderCount(_ count: Int, for key: FolderCountCacheKey) {
+        if folderCountCache[key] != nil {
+            folderCountCache[key] = count
+            return
+        }
+        while folderCountCache.count >= Self.maxFolderCountCacheEntries, !folderCountCacheOrder.isEmpty {
+            let oldestKey = folderCountCacheOrder.removeFirst()
+            folderCountCache.removeValue(forKey: oldestKey)
+        }
+        folderCountCache[key] = count
+        folderCountCacheOrder.append(key)
+    }
+
+    private func heroMetaString(for entry: FileEntry, sizeOrCountText: String) -> String {
+        "\(entry.localizedKind) · \(sizeOrCountText) · \(entry.formattedDate)"
+    }
+
+    private func formattedFolderCount(_ count: Int) -> String {
+        "\(count) 项"
+    }
+
+    private func isEligibleForLocalFolderCount(_ entry: FileEntry) -> Bool {
+        entry.isDirectory
+            && !entry.isRemote
+            && !entry.isArchiveMember
+            && entry.cloudSyncState != .cloudOnly
+            && entry.url.isFileURL
+    }
+
     private func updateHero(index: Int) {
+        cancelFolderCountTask()
         activeIndex = index
         guard let entry = entries[safe: index] else { return }
         heroTitleLabel.stringValue = entry.name
-        let sizeOrCountText: String
-        if entry.isDirectory {
-            let options: FileManager.DirectoryEnumerationOptions = AppState.shared.settings.showHiddenFiles ? [] : [.skipsHiddenFiles]
-            if let children = try? FileManager.default.contentsOfDirectory(at: entry.url, includingPropertiesForKeys: nil, options: options) {
-                sizeOrCountText = "\(children.count) 项"
-            } else {
-                sizeOrCountText = entry.formattedSize
-            }
-        } else {
-            sizeOrCountText = entry.formattedSize
-        }
-        heroMetaLabel.stringValue = "\(entry.localizedKind) · \(sizeOrCountText) · \(entry.formattedDate)"
+        heroMetaLabel.stringValue = heroMetaString(for: entry, sizeOrCountText: entry.formattedSize)
         heroSurface.disableLiveQuickLookView = disableLiveQuickLookView
         heroSurface.display(entry: entry)
+
+        guard isEligibleForLocalFolderCount(entry) else { return }
+
+        let showHiddenFiles = AppState.shared.settings.showHiddenFiles
+        let standardizedPath = entry.url.standardizedFileURL.path
+        let cacheKey = FolderCountCacheKey(
+            standardizedPath: standardizedPath,
+            modificationDate: entry.modificationDate,
+            showHiddenFiles: showHiddenFiles
+        )
+        if let cachedCount = folderCountCache[cacheKey] {
+            heroMetaLabel.stringValue = heroMetaString(for: entry, sizeOrCountText: formattedFolderCount(cachedCount))
+            return
+        }
+
+        let token = UUID()
+        folderCountToken = token
+        let folderURL = entry.url
+        let entryID = entry.id
+        folderCountTask = Task { @MainActor [weak self] in
+            let count = await Task.detached(priority: .userInitiated) { () -> Int? in
+                guard !Task.isCancelled else { return nil }
+                let options: FileManager.DirectoryEnumerationOptions = showHiddenFiles ? [] : [.skipsHiddenFiles]
+                let children = try? FileManager.default.contentsOfDirectory(
+                    at: folderURL,
+                    includingPropertiesForKeys: nil,
+                    options: options
+                )
+                return children?.count
+            }.value
+            guard let self,
+                !Task.isCancelled,
+                self.folderCountToken == token,
+                self.entries[safe: self.activeIndex ?? -1]?.id == entryID
+            else {
+                return
+            }
+            self.folderCountTask = nil
+            if let count {
+                self.storeFolderCount(count, for: cacheKey)
+                self.heroMetaLabel.stringValue = self.heroMetaString(for: entry, sizeOrCountText: self.formattedFolderCount(count))
+            }
+        }
     }
 }
 
