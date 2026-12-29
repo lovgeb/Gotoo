@@ -712,4 +712,228 @@ struct LivePreviewAndMillerColumnsTests {
             #expect(overlayHit === handle)
         }
     }
+
+    @MainActor
+    @Test("FileGalleryView populates local folder counts asynchronously, respects hidden-file setting, and caches per directory")
+    func galleryHeroAsyncFolderCountAndCache() async throws {
+        _ = NSApplication.shared
+        let state = AppState.shared
+        let origShowHidden = state.settings.showHiddenFiles
+        defer {
+            state.updateSettings { $0.showHiddenFiles = origShowHidden }
+        }
+        state.updateSettings { $0.showHiddenFiles = false }
+
+        let dirA = try makeTempDir(prefix: "gotoo-gallery-count-a")
+        let dirB = try makeTempDir(prefix: "gotoo-gallery-count-b")
+        defer {
+            try? FileManager.default.removeItem(at: dirA)
+            try? FileManager.default.removeItem(at: dirB)
+        }
+
+        let folderA = dirA.appendingPathComponent("a-docs", isDirectory: true)
+        let folderB = dirA.appendingPathComponent("b-empty", isDirectory: true)
+        try FileManager.default.createDirectory(at: folderA, withIntermediateDirectories: true)
+        try FileManager.default.createDirectory(at: folderB, withIntermediateDirectories: true)
+        try Data("1".utf8).write(to: folderA.appendingPathComponent("one.txt"))
+        try Data("2".utf8).write(to: folderA.appendingPathComponent("two.txt"))
+        try Data("hidden".utf8).write(to: folderA.appendingPathComponent(".secret"))
+
+        let folderInDirB = dirB.appendingPathComponent("other", isDirectory: true)
+        try FileManager.default.createDirectory(at: folderInDirB, withIntermediateDirectories: true)
+        try Data("x".utf8).write(to: folderInDirB.appendingPathComponent("x.txt"))
+
+        let gallery = FileGalleryView(frame: NSRect(x: 0, y: 0, width: 720, height: 420))
+        gallery.disableLiveQuickLookView = true
+        gallery.currentDirectory = dirA
+
+        let entriesA = FileService.loadEntries(at: dirA).sorted { $0.name < $1.name }
+        gallery.setEntries(entriesA)
+        gallery.layoutSubtreeIfNeeded()
+
+        let firstEntry = try #require(entriesA.first)
+        #expect(gallery.heroTitleTextForTesting == "a-docs")
+        // Initial meta uses entry.formattedSize synchronously before async count finishes.
+        #expect(gallery.heroMetaTextForTesting == "\(firstEntry.localizedKind) · \(firstEntry.formattedSize) · \(firstEntry.formattedDate)")
+
+        await gallery.waitForPendingFolderCountForTesting()
+        #expect(gallery.heroMetaTextForTesting == "\(firstEntry.localizedKind) · 2 项 · \(firstEntry.formattedDate)")
+        #expect(gallery.folderCountCacheSizeForTesting == 1)
+
+        // Step to second folder and wait for its count (0 items).
+        let rightArrow = try #require(makeKeyEvent(keyCode: 124))
+        let leftArrow = try #require(makeKeyEvent(keyCode: 123))
+        gallery.forwardKeyDown(rightArrow)
+        #expect(gallery.heroTitleTextForTesting == "b-empty")
+        await gallery.waitForPendingFolderCountForTesting()
+        let secondEntry = entriesA[1]
+        #expect(gallery.heroMetaTextForTesting == "\(secondEntry.localizedKind) · 0 项 · \(secondEntry.formattedDate)")
+        #expect(gallery.folderCountCacheSizeForTesting == 2)
+
+        // Stepping back to a-docs hits the cache synchronously without awaiting a background scan.
+        gallery.forwardKeyDown(leftArrow)
+        #expect(gallery.heroTitleTextForTesting == "a-docs")
+        #expect(gallery.heroMetaTextForTesting == "\(firstEntry.localizedKind) · 2 项 · \(firstEntry.formattedDate)")
+
+        // Changing showHiddenFiles misses the previous cache key and includes hidden files (3 items).
+        state.updateSettings { $0.showHiddenFiles = true }
+        gallery.forwardKeyDown(rightArrow)
+        gallery.forwardKeyDown(leftArrow)
+        await gallery.waitForPendingFolderCountForTesting()
+        #expect(gallery.heroMetaTextForTesting == "\(firstEntry.localizedKind) · 3 项 · \(firstEntry.formattedDate)")
+
+        // Switching currentDirectory clears the folder count cache.
+        gallery.currentDirectory = dirB
+        #expect(gallery.folderCountCacheSizeForTesting == 0)
+        gallery.setEntries(FileService.loadEntries(at: dirB))
+        await gallery.waitForPendingFolderCountForTesting()
+        #expect(gallery.heroMetaTextForTesting.contains("1 项"))
+    }
+
+    @MainActor
+    @Test("FileGalleryView rapid arrow stepping cancels stale folder counts and empty setEntries cancels pending work")
+    func galleryHeroRapidArrowSteppingCancelsStaleCounts() async throws {
+        _ = NSApplication.shared
+        let dir = try makeTempDir(prefix: "gotoo-gallery-rapid-step")
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        let largeDir = dir.appendingPathComponent("a-large", isDirectory: true)
+        let smallDir = dir.appendingPathComponent("b-small", isDirectory: true)
+        let leafFile = dir.appendingPathComponent("c-note.txt")
+        try FileManager.default.createDirectory(at: largeDir, withIntermediateDirectories: true)
+        try FileManager.default.createDirectory(at: smallDir, withIntermediateDirectories: true)
+        for idx in 0..<400 {
+            try Data().write(to: largeDir.appendingPathComponent("item-\(idx).txt"))
+        }
+        try Data("hi".utf8).write(to: smallDir.appendingPathComponent("only.txt"))
+        try Data("leaf".utf8).write(to: leafFile)
+
+        let gallery = FileGalleryView(frame: NSRect(x: 0, y: 0, width: 720, height: 420))
+        gallery.disableLiveQuickLookView = true
+        gallery.currentDirectory = dir
+
+        let entries = FileService.loadEntries(at: dir).sorted { $0.name < $1.name }
+        let rightArrow = try #require(makeKeyEvent(keyCode: 124))
+        let leftArrow = try #require(makeKeyEvent(keyCode: 123))
+
+        gallery.setEntries(entries)
+        // Step immediately past a-large -> b-small -> c-note.txt before a-large completes.
+        gallery.forwardKeyDown(rightArrow)
+        gallery.forwardKeyDown(rightArrow)
+        #expect(gallery.heroTitleTextForTesting == "c-note.txt")
+
+        let fileEntry = entries[2]
+        await gallery.waitForPendingFolderCountForTesting()
+        try await Task.sleep(for: .milliseconds(60))
+        #expect(gallery.heroTitleTextForTesting == "c-note.txt")
+        #expect(gallery.heroMetaTextForTesting == "\(fileEntry.localizedKind) · \(fileEntry.formattedSize) · \(fileEntry.formattedDate)")
+
+        // Step back to b-small and confirm its count populates without stale a-large overwrite.
+        gallery.forwardKeyDown(leftArrow)
+        await gallery.waitForPendingFolderCountForTesting()
+        let smallEntry = entries[1]
+        #expect(gallery.heroTitleTextForTesting == "b-small")
+        #expect(gallery.heroMetaTextForTesting == "\(smallEntry.localizedKind) · 1 项 · \(smallEntry.formattedDate)")
+
+        // Step to a-large and immediately clear entries -> empty state must stay blank and not be overwritten.
+        gallery.forwardKeyDown(leftArrow)
+        gallery.setEntries([])
+        await gallery.waitForPendingFolderCountForTesting()
+        try await Task.sleep(for: .milliseconds(60))
+        #expect(gallery.heroMetaTextForTesting.isEmpty)
+    }
+
+    @MainActor
+    @Test("FileGalleryView skips enumeration for remote, archive, cloud-only, and unreadable folders")
+    func galleryHeroSkipsNonLocalAndUnreadableFolders() async throws {
+        _ = NSApplication.shared
+        let dir = try makeTempDir(prefix: "gotoo-gallery-nonlocal")
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        let now = Date()
+        let remoteFolder = FileEntry(
+            url: URL(string: "gotoo-cloud://googleDrive/\(UUID().uuidString)/folder/remote")!,
+            name: "1-remote-folder",
+            isDirectory: true,
+            modificationDate: now,
+            localizedKind: "Folder",
+            isRemote: true
+        )
+        let cloudOnlyFolder = FileEntry(
+            url: dir.appendingPathComponent("2-cloud-only-folder", isDirectory: true),
+            name: "2-cloud-only-folder",
+            isDirectory: true,
+            modificationDate: now,
+            localizedKind: "Folder",
+            cloudSyncState: .cloudOnly
+        )
+        // Create files inside 2-cloud-only-folder to prove cloud-only folders are never enumerated.
+        try FileManager.default.createDirectory(at: cloudOnlyFolder.url, withIntermediateDirectories: true)
+        try Data("should-not-count".utf8).write(to: cloudOnlyFolder.url.appendingPathComponent("child.txt"))
+
+        let archiveFolder = FileEntry(
+            url: ArchiveLocationURL.make(archiveURL: dir.appendingPathComponent("bundle.zip"), internalPath: "nested"),
+            name: "3-archive-folder",
+            isDirectory: true,
+            modificationDate: now,
+            localizedKind: "Folder"
+        )
+        let missingLocalFolder = FileEntry(
+            url: dir.appendingPathComponent("4-deleted-folder", isDirectory: true),
+            name: "4-deleted-folder",
+            isDirectory: true,
+            modificationDate: now,
+            localizedKind: "Folder"
+        )
+
+        let gallery = FileGalleryView(frame: NSRect(x: 0, y: 0, width: 720, height: 420))
+        gallery.disableLiveQuickLookView = true
+        gallery.currentDirectory = dir
+        let entries = [remoteFolder, cloudOnlyFolder, archiveFolder, missingLocalFolder]
+        gallery.setEntries(entries)
+
+        let rightArrow = try #require(makeKeyEvent(keyCode: 124))
+        for (idx, entry) in entries.enumerated() {
+            if idx > 0 {
+                gallery.forwardKeyDown(rightArrow)
+            }
+            await gallery.waitForPendingFolderCountForTesting()
+            try await Task.sleep(for: .milliseconds(30))
+            let expected = "\(entry.localizedKind) · \(entry.formattedSize) · \(entry.formattedDate)"
+            #expect(gallery.heroMetaTextForTesting == expected)
+        }
+        #expect(gallery.folderCountCacheSizeForTesting == 0)
+    }
+
+    @MainActor
+    @Test("FileGalleryView updateHero returns in O(1) main-actor time on a directory with thousands of files")
+    func galleryHeroReturnsQuicklyOnLargeDirectory() async throws {
+        _ = NSApplication.shared
+        let dir = try makeTempDir(prefix: "gotoo-gallery-large-dir")
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        let hugeFolder = dir.appendingPathComponent("huge-folder", isDirectory: true)
+        try FileManager.default.createDirectory(at: hugeFolder, withIntermediateDirectories: true)
+        let fileCount = 2_500
+        for idx in 0..<fileCount {
+            try Data().write(to: hugeFolder.appendingPathComponent("f-\(idx).txt"))
+        }
+
+        let gallery = FileGalleryView(frame: NSRect(x: 0, y: 0, width: 720, height: 420))
+        gallery.disableLiveQuickLookView = true
+        gallery.currentDirectory = dir
+        let entries = FileService.loadEntries(at: dir)
+        let folderEntry = try #require(entries.first)
+
+        let start = ContinuousClock.now
+        gallery.setEntries(entries)
+        let elapsed = start.duration(to: .now)
+
+        // Synchronous updateHero path must not block the main actor enumerating 2,500 files.
+        #expect(elapsed < .milliseconds(250))
+        #expect(gallery.heroMetaTextForTesting == "\(folderEntry.localizedKind) · \(folderEntry.formattedSize) · \(folderEntry.formattedDate)")
+
+        await gallery.waitForPendingFolderCountForTesting()
+        #expect(gallery.heroMetaTextForTesting == "\(folderEntry.localizedKind) · \(fileCount) 项 · \(folderEntry.formattedDate)")
+    }
 }
