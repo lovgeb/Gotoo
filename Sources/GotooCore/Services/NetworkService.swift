@@ -4046,13 +4046,13 @@ public enum NetworkService {
         password: String? = nil,
         tailscaleRoute: TailscaleDialRoute? = nil,
         inactivityTimeout: TimeInterval = 60,
-        isCancelled: @Sendable () -> Bool = { false },
-        isPaused: @Sendable () -> Bool = { false },
-        waitIfPaused: @Sendable () -> Bool = { true },
+        isCancelled: @escaping @Sendable () -> Bool = { false },
+        isPaused: @escaping @Sendable () -> Bool = { false },
+        waitIfPaused: @escaping @Sendable () -> Bool = { true },
         onProgress: (@Sendable (Double, Int64, Int64) -> Void)? = nil,
         onProcessCreated: (@Sendable (Process) -> Void)? = nil
-    ) -> OpResult {
-        FTPService.downloadFTPDirectory(
+    ) async -> OpResult {
+        await FTPService.downloadFTPDirectory(
             config: config,
             remotePath: remotePath,
             to: destinationDir,
@@ -4265,9 +4265,9 @@ public enum NetworkService {
         maxConcurrency: Int = FTPService.defaultMaxConcurrency,
         listBatchSize: Int = FTPService.defaultListBatchSize,
         quoteChunkSize: Int = FTPService.defaultQuoteChunkSize,
-        isCancelled: @Sendable () -> Bool = { false }
-    ) -> FTPService.FTPBatchDeleteResult {
-        FTPService.deleteFTPBatch(
+        isCancelled: @escaping @Sendable () -> Bool = { false }
+    ) async -> FTPService.FTPBatchDeleteResult {
+        await FTPService.deleteFTPBatch(
             config: config,
             targets: targets,
             password: password,

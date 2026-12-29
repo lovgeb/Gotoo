@@ -882,16 +882,14 @@ public enum PasteRoutingService {
                 )
             }
             let concurrency = maxConcurrency ?? FTPService.defaultMaxConcurrency
-            let result = await BlockingIOExecutor.run {
-                NetworkService.deleteFTPBatch(
-                    config: config,
-                    targets: ftpTargets,
-                    password: password,
-                    tailscaleRoute: tailscaleRoute,
-                    maxConcurrency: concurrency,
-                    isCancelled: isCancelled
-                )
-            }
+            let result = await NetworkService.deleteFTPBatch(
+                config: config,
+                targets: ftpTargets,
+                password: password,
+                tailscaleRoute: tailscaleRoute,
+                maxConcurrency: concurrency,
+                isCancelled: isCancelled
+            )
             if Task.isCancelled || isCancelled() {
                 return RemoteBatchOperationResult(succeededCount: result.succeededCount, failures: [], wasCancelled: true)
             }

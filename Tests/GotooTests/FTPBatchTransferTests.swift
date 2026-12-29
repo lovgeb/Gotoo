@@ -630,7 +630,7 @@ struct FTPBatchTransferTests {
     }
 
     @Test("downloadFTPDirectoryBatched discovers multi-level trees in batches, creates empty dirs, skips symlinks/cycles, and quarantines files")
-    func batchedDirectoryDiscoveryAndQuarantine() throws {
+    func batchedDirectoryDiscoveryAndQuarantine() async throws {
         let tempRoot = FileManager.default.temporaryDirectory
             .appendingPathComponent("gotoo-ftp-batch-dl-\(UUID().uuidString)", isDirectory: true)
         try FileManager.default.createDirectory(at: tempRoot, withIntermediateDirectories: true)
@@ -688,7 +688,7 @@ struct FTPBatchTransferTests {
 
         let recorder = DiscoveryRecorder()
         let destDir = tempRoot.appendingPathComponent("root", isDirectory: true)
-        let res = FTPService.downloadFTPDirectoryBatched(
+        let res = await FTPService.downloadFTPDirectoryBatched(
             config: config,
             remotePath: "/root",
             to: destDir,
@@ -752,7 +752,7 @@ struct FTPBatchTransferTests {
     }
 
     @Test("downloadFTPDirectoryBatched handles pause/resume with -C - and cancellation cleanly")
-    func batchedDownloadPauseResumeAndCancel() throws {
+    func batchedDownloadPauseResumeAndCancel() async throws {
         let tempRoot = FileManager.default.temporaryDirectory
             .appendingPathComponent("gotoo-ftp-batch-pause-\(UUID().uuidString)", isDirectory: true)
         try FileManager.default.createDirectory(at: tempRoot, withIntermediateDirectories: true)
@@ -801,7 +801,7 @@ struct FTPBatchTransferTests {
 
         let pauseState = PauseTestState()
         let destDir = tempRoot.appendingPathComponent("resumed", isDirectory: true)
-        let res = FTPService.downloadFTPDirectoryBatched(
+        let res = await FTPService.downloadFTPDirectoryBatched(
             config: config,
             remotePath: "/dir",
             to: destDir,
@@ -851,7 +851,7 @@ struct FTPBatchTransferTests {
         let cancelState = PauseTestState()
         cancelState.setCancelled(true)
         let cancelDir = tempRoot.appendingPathComponent("cancelled", isDirectory: true)
-        let cancelRes = FTPService.downloadFTPDirectoryBatched(
+        let cancelRes = await FTPService.downloadFTPDirectoryBatched(
             config: config,
             remotePath: "/dir",
             to: cancelDir,
@@ -869,7 +869,7 @@ struct FTPBatchTransferTests {
     }
 
     @Test("downloadFTPDirectoryBatched drops to concurrency 1 and retries rejected items on FTP 421 connection limit")
-    func batchedDownloadConnectionLimitFallback() throws {
+    func batchedDownloadConnectionLimitFallback() async throws {
         let tempRoot = FileManager.default.temporaryDirectory
             .appendingPathComponent("gotoo-ftp-batch-421-\(UUID().uuidString)", isDirectory: true)
         try FileManager.default.createDirectory(at: tempRoot, withIntermediateDirectories: true)
@@ -925,7 +925,7 @@ struct FTPBatchTransferTests {
 
         let state = FallbackState()
         let destDir = tempRoot.appendingPathComponent("fallback", isDirectory: true)
-        let res = FTPService.downloadFTPDirectoryBatched(
+        let res = await FTPService.downloadFTPDirectoryBatched(
             config: config,
             remotePath: "/dir",
             to: destDir,

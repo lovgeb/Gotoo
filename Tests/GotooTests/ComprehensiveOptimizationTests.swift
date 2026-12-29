@@ -565,18 +565,18 @@ struct ComprehensiveOptimizationTests {
             settingsUpdater: { mutate in mutate(&settingsBox.value) }
         )
 
-        let pluginInstallResult = manager.installPlugin(from: polyglotZip)
+        let pluginInstallResult = await manager.installPluginAsync(from: polyglotZip)
         if case .failure(.unsafeArchive) = pluginInstallResult {
             // Expected
         } else {
-            Issue.record("Expected PluginManager.installPlugin to reject TAR+ZIP polyglot with unsafeArchive, got \(pluginInstallResult)")
+            Issue.record("Expected PluginManager.installPluginAsync to reject TAR+ZIP polyglot with unsafeArchive, got \(pluginInstallResult)")
         }
         #expect(!fm.fileExists(atPath: outerCanary.path))
     }
 
     @MainActor
-    @Test("PluginManager.installPlugin rejects ZIP archives containing any symlink entry")
-    func pluginManagerRejectsZipWithAnySymlink() throws {
+    @Test("PluginManager.installPluginAsync rejects ZIP archives containing any symlink entry")
+    func pluginManagerRejectsZipWithAnySymlink() async throws {
         let dir = try makeTempDir()
         defer { try? FileManager.default.removeItem(at: dir) }
 
@@ -617,11 +617,11 @@ struct ComprehensiveOptimizationTests {
             settingsUpdater: { mutate in mutate(&settingsBox.value) }
         )
 
-        let installResult = manager.installPlugin(from: symlinkPluginZip)
+        let installResult = await manager.installPluginAsync(from: symlinkPluginZip)
         if case .failure(.unsafeArchive) = installResult {
             // Expected
         } else {
-            Issue.record("Expected PluginManager.installPlugin to reject ZIP containing symlink entry, got \(installResult)")
+            Issue.record("Expected PluginManager.installPluginAsync to reject ZIP containing symlink entry, got \(installResult)")
         }
         #expect(manager.plugin(id: "com.gotoo.symlinkplugin") == nil)
         #expect(!FileManager.default.fileExists(atPath: installedDir.appendingPathComponent("com.gotoo.symlinkplugin").path))

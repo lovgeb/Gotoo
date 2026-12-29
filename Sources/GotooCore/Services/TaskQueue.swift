@@ -1615,7 +1615,7 @@ public final class TaskQueue {
                             )))
                 }
                 let tailscaleRoute = TailscaleService.resolveDialRoute(forHost: config.host, snapshot: resolvedServer.tailscale)
-                return Self.executeRehydratedServerTransfer(
+                return await Self.executeRehydratedServerTransfer(
                     spec: spec,
                     targetKind: targetKind,
                     config: config,
@@ -1723,7 +1723,7 @@ public final class TaskQueue {
         tailscaleRoute: TailscaleDialRoute?,
         taskItem: TaskItem,
         report: @escaping @Sendable (Double, Int64, Int64) -> Void
-    ) -> OpResult {
+    ) async -> OpResult {
         if targetKind == .serverDownload {
             guard let remotePath = spec.remoteSourcePaths.first, !remotePath.isEmpty else {
                 return .failure(FileOpError(message: GotooL10n.text("taskQueue.error.missingRemoteSource", defaultValue: "Remote source path is missing.")))
@@ -1761,7 +1761,7 @@ public final class TaskQueue {
                 )
             case .ftp:
                 if spec.isRemoteDirectory {
-                    return NetworkService.downloadFTPDirectory(
+                    return await NetworkService.downloadFTPDirectory(
                         config: config,
                         remotePath: remotePath,
                         to: localDest,

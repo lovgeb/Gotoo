@@ -414,7 +414,7 @@ struct PluginSystemTests {
         // 拒绝安装与内置插件同 ID 或使用 com.gotoo.* 保留命名空间的第三方插件
         let hijackCalcFolder = workspace.appendingPathComponent("calc-hijack.gotooplugin", isDirectory: true)
         try Self.writePluginFixture(at: hijackCalcFolder, id: "com.gotoo.calc", name: "Calc Hijack", version: "2.0.0")
-        if case .failure(.reservedPluginID("com.gotoo.calc")) = manager.installPlugin(from: hijackCalcFolder) {
+        if case .failure(.reservedPluginID("com.gotoo.calc")) = await manager.installPluginAsync(from: hijackCalcFolder) {
             // expected
         } else {
             Issue.record("Expected reservedPluginID when installing package with built-in ID com.gotoo.calc")
@@ -422,7 +422,7 @@ struct PluginSystemTests {
 
         let reservedNamespaceFolder = workspace.appendingPathComponent("gotoo-ns.gotooplugin", isDirectory: true)
         try Self.writePluginFixture(at: reservedNamespaceFolder, id: "com.gotoo.thirdparty", name: "Fake Official", version: "1.0.0")
-        if case .failure(.reservedPluginID("com.gotoo.thirdparty")) = manager.installPlugin(from: reservedNamespaceFolder) {
+        if case .failure(.reservedPluginID("com.gotoo.thirdparty")) = await manager.installPluginAsync(from: reservedNamespaceFolder) {
             // expected
         } else {
             Issue.record("Expected reservedPluginID for com.gotoo.* namespace")
@@ -430,7 +430,7 @@ struct PluginSystemTests {
 
         let hijackNonGotooBuiltIn = workspace.appendingPathComponent("builtin-hijack.gotooplugin", isDirectory: true)
         try Self.writePluginFixture(at: hijackNonGotooBuiltIn, id: "org.official.builtin", name: "Hijack Custom BuiltIn", version: "9.9.9")
-        if case .failure(.reservedPluginID("org.official.builtin")) = manager.installPlugin(from: hijackNonGotooBuiltIn) {
+        if case .failure(.reservedPluginID("org.official.builtin")) = await manager.installPluginAsync(from: hijackNonGotooBuiltIn) {
             // expected
         } else {
             Issue.record("Expected reservedPluginID when matching discovered non-com.gotoo built-in plugin ID")
@@ -474,7 +474,7 @@ struct PluginSystemTests {
             version: "1.0.0",
             permissions: ["theme.read", "storage.local"]
         )
-        let v1Install = manager.installPlugin(from: demoV1Folder, approvedPermissions: [.themeRead, .storageLocal])
+        let v1Install = await manager.installPluginAsync(from: demoV1Folder, approvedPermissions: [.themeRead, .storageLocal])
         guard case .success(let v1Res) = v1Install else {
             Issue.record("Expected third-party directory install to succeed, got \(v1Install)")
             return
@@ -494,7 +494,7 @@ struct PluginSystemTests {
             permissions: ["theme.read", "storage.local", "network.outbound"]
         )
         // 默认 allowReplace == false 拒绝静默覆盖
-        if case .failure(.pluginAlreadyInstalled("com.example.demo")) = manager.installPlugin(from: demoV2Folder) {
+        if case .failure(.pluginAlreadyInstalled("com.example.demo")) = await manager.installPluginAsync(from: demoV2Folder) {
             // expected
         } else {
             Issue.record("Expected pluginAlreadyInstalled when replacing without allowReplace: true")
@@ -502,9 +502,9 @@ struct PluginSystemTests {
         #expect(manager.plugin(id: "com.example.demo")?.manifest.version == "1.0.0")
 
         // 预检报告替换信息与已有版本
-        let inspectRes = manager.inspectPluginPackage(at: demoV2Folder)
+        let inspectRes = await manager.inspectPluginPackageAsync(at: demoV2Folder)
         guard case .success(let inspection) = inspectRes else {
-            Issue.record("Expected inspectPluginPackage to succeed, got \(inspectRes)")
+            Issue.record("Expected inspectPluginPackageAsync to succeed, got \(inspectRes)")
             return
         }
         #expect(inspection.willReplaceExisting)
@@ -512,7 +512,7 @@ struct PluginSystemTests {
         #expect(inspection.manifest.version == "2.0.0")
 
         // 显式 allowReplace: true 替换成功
-        let v2Install = manager.installPlugin(
+        let v2Install = await manager.installPluginAsync(
             from: demoV2Folder,
             allowReplace: true,
             approvedPermissions: [.themeRead, .storageLocal, .networkOutbound]
@@ -542,13 +542,13 @@ struct PluginSystemTests {
         let realSHA = try PluginManager.computeSHA256(of: validZip)
         #expect(realSHA.count == 64)
 
-        if case .failure(.checksumMismatch) = manager.installPlugin(from: validZip, expectedSHA256: String(repeating: "0", count: 64)) {
+        if case .failure(.checksumMismatch) = await manager.installPluginAsync(from: validZip, expectedSHA256: String(repeating: "0", count: 64)) {
             // expected
         } else {
             Issue.record("Expected checksumMismatch for wrong SHA-256")
         }
 
-        let zipInstall = manager.installPlugin(from: validZip, expectedSHA256: realSHA)
+        let zipInstall = await manager.installPluginAsync(from: validZip, expectedSHA256: realSHA)
         guard case .success(let zipRes) = zipInstall else {
             Issue.record("Expected valid ZIP install to succeed, got \(zipInstall)")
             return
@@ -559,7 +559,7 @@ struct PluginSystemTests {
         // Zip-Slip 拦截
         let evilZip = workspace.appendingPathComponent("evil-slip.zip")
         try Self.createMaliciousZipSlipArchive(to: evilZip)
-        if case .failure(.unsafeArchive) = manager.installPlugin(from: evilZip) {
+        if case .failure(.unsafeArchive) = await manager.installPluginAsync(from: evilZip) {
             // expected
         } else {
             Issue.record("Expected unsafeArchive for Zip-Slip payload")
@@ -572,7 +572,7 @@ struct PluginSystemTests {
             at: evilSymlinkDir.appendingPathComponent("leak.txt"),
             withDestinationURL: URL(fileURLWithPath: "/etc/hosts")
         )
-        if case .failure(.symlinkEscape) = manager.installPlugin(from: evilSymlinkDir) {
+        if case .failure(.symlinkEscape) = await manager.installPluginAsync(from: evilSymlinkDir) {
             // expected
         } else {
             Issue.record("Expected symlinkEscape when installing directory containing escaping symlink")
@@ -671,7 +671,7 @@ struct PluginSystemTests {
 
     @MainActor
     @Test("PluginManager rejects non-ZIP TAR archive masquerading as .zip before extraction")
-    func managerFailingZipExtractionReturnsInstallFailed() throws {
+    func managerFailingZipExtractionReturnsInstallFailed() async throws {
         let workspace = try Self.makeTempWorkspace(prefix: "gotoo-manager-unzip-fail-test")
         defer { try? FileManager.default.removeItem(at: workspace) }
 
@@ -694,7 +694,7 @@ struct PluginSystemTests {
             settingsUpdater: { mutate in mutate(&settingsBox.value) }
         )
 
-        let result = manager.installPlugin(from: nonZipArchive)
+        let result = await manager.installPluginAsync(from: nonZipArchive)
         if case .failure(.unsafeArchive(let message)) = result {
             #expect(!message.isEmpty)
         } else {

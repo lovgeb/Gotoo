@@ -14818,13 +14818,13 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
             isRemoteDirectory: true,
             requiresKeychainPassword: !(password?.isEmpty ?? true)
         )
-        _ = TaskQueue.shared.enqueueRemoteTransfer(
+        _ = TaskQueue.shared.enqueueAsyncRemoteTransfer(
             kind: .download,
             title: title,
             destination: destinationDir,
             persistedSpec: spec
         ) { [weak self] taskItem, onProgress in
-            let res = NetworkService.downloadFTPDirectory(
+            let res = await NetworkService.downloadFTPDirectory(
                 config: config,
                 remotePath: remotePath,
                 to: destinationDir,
@@ -14839,7 +14839,7 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
                 }
             )
             let wasCancelled = taskItem.isCancelled
-            Task { @MainActor [weak self] in
+            await MainActor.run { [weak self] in
                 guard let self, !wasCancelled else { return }
                 switch res {
                 case .success:
@@ -14882,7 +14882,7 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
             resumeExisting: resumeExisting && !isDirectory,
             requiresKeychainPassword: !(password?.isEmpty ?? true)
         )
-        _ = TaskQueue.shared.enqueueRemoteTransfer(
+        _ = TaskQueue.shared.enqueueAsyncRemoteTransfer(
             kind: .download,
             title: title,
             destination: destination,
@@ -14891,37 +14891,41 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
             let res: OpResult
             switch config.kind {
             case .webdav:
-                res = NetworkService.downloadWebDAVStreaming(
-                    config: config,
-                    remotePath: remotePath,
-                    password: password,
-                    to: destination,
-                    tailscaleRoute: tailscaleRoute,
-                    onProgress: onProgress,
-                    onTaskCreated: { urlTask in
-                        taskItem.bindURLSessionTask(urlTask)
-                    }
-                )
+                res = await BlockingIOExecutor.run {
+                    NetworkService.downloadWebDAVStreaming(
+                        config: config,
+                        remotePath: remotePath,
+                        password: password,
+                        to: destination,
+                        tailscaleRoute: tailscaleRoute,
+                        onProgress: onProgress,
+                        onTaskCreated: { urlTask in
+                            taskItem.bindURLSessionTask(urlTask)
+                        }
+                    )
+                }
             case .sftp:
-                res = NetworkService.downloadSFTP(
-                    config: config,
-                    remotePath: remotePath,
-                    to: destination,
-                    isDirectory: isDirectory,
-                    password: password,
-                    tailscaleRoute: tailscaleRoute,
-                    resumeExisting: resumeExisting && !isDirectory,
-                    isCancelled: { taskItem.isCancelled },
-                    isPaused: { taskItem.isPaused },
-                    waitIfPaused: { taskItem.pauseGate.waitIfPaused() },
-                    onProgress: onProgress,
-                    onProcessCreated: { proc in
-                        taskItem.bindSubprocess(proc, pauseMode: .cancelAndResume)
-                    }
-                )
+                res = await BlockingIOExecutor.run {
+                    NetworkService.downloadSFTP(
+                        config: config,
+                        remotePath: remotePath,
+                        to: destination,
+                        isDirectory: isDirectory,
+                        password: password,
+                        tailscaleRoute: tailscaleRoute,
+                        resumeExisting: resumeExisting && !isDirectory,
+                        isCancelled: { taskItem.isCancelled },
+                        isPaused: { taskItem.isPaused },
+                        waitIfPaused: { taskItem.pauseGate.waitIfPaused() },
+                        onProgress: onProgress,
+                        onProcessCreated: { proc in
+                            taskItem.bindSubprocess(proc, pauseMode: .cancelAndResume)
+                        }
+                    )
+                }
             case .ftp:
                 if isDirectory {
-                    res = NetworkService.downloadFTPDirectory(
+                    res = await NetworkService.downloadFTPDirectory(
                         config: config,
                         remotePath: remotePath,
                         to: destination,
@@ -14936,26 +14940,28 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
                         }
                     )
                 } else {
-                    res = NetworkService.downloadFTP(
-                        config: config,
-                        remotePath: remotePath,
-                        to: destination,
-                        password: password,
-                        tailscaleRoute: tailscaleRoute,
-                        resumeExisting: resumeExisting,
-                        isCancelled: { taskItem.isCancelled },
-                        isPaused: { taskItem.isPaused },
-                        waitIfPaused: { taskItem.pauseGate.waitIfPaused() },
-                        onProgress: onProgress,
-                        onProcessCreated: { proc in
-                            taskItem.bindSubprocess(proc, pauseMode: .cancelAndResume)
-                        }
-                    )
+                    res = await BlockingIOExecutor.run {
+                        NetworkService.downloadFTP(
+                            config: config,
+                            remotePath: remotePath,
+                            to: destination,
+                            password: password,
+                            tailscaleRoute: tailscaleRoute,
+                            resumeExisting: resumeExisting,
+                            isCancelled: { taskItem.isCancelled },
+                            isPaused: { taskItem.isPaused },
+                            waitIfPaused: { taskItem.pauseGate.waitIfPaused() },
+                            onProgress: onProgress,
+                            onProcessCreated: { proc in
+                                taskItem.bindSubprocess(proc, pauseMode: .cancelAndResume)
+                            }
+                        )
+                    }
                 }
             default:
                 res = .failure(FileOpError(message: "当前协议请通过访达挂载卷下载"))
             }
-            DispatchQueue.main.async {
+            await MainActor.run {
                 if !taskItem.isCancelled {
                     onComplete(res)
                 }
@@ -15644,40 +15650,42 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
                     self.reloadPane(pid)
                 }
             } else if cfg.kind == .sftp || cfg.kind == .ftp {
-                let resSummary: (succeeded: Int, lastError: FileOpError?) = await BlockingIOExecutor.run {
-                    if cfg.kind == .ftp {
-                        let deleteTargets = itemSpecs.map {
-                            FTPService.FTPDeleteTarget(
-                                remotePath: $0.path,
-                                isDirectory: $0.isDirectory,
-                                isSymlink: $0.isSymlink
+                let resSummary: (succeeded: Int, lastError: FileOpError?)
+                if cfg.kind == .ftp {
+                    let deleteTargets = itemSpecs.map {
+                        FTPService.FTPDeleteTarget(
+                            remotePath: $0.path,
+                            isDirectory: $0.isDirectory,
+                            isSymlink: $0.isSymlink
+                        )
+                    }
+                    let batchRes = await NetworkService.deleteFTPBatch(
+                        config: cfg,
+                        targets: deleteTargets,
+                        password: pwd,
+                        tailscaleRoute: tailscaleRoute
+                    )
+                    resSummary = (batchRes.succeededCount, batchRes.lastError)
+                } else {
+                    resSummary = await BlockingIOExecutor.run {
+                        var succeeded = 0
+                        var lastError: FileOpError?
+                        for spec in itemSpecs {
+                            let res = NetworkService.deleteSFTP(
+                                config: cfg,
+                                remotePath: spec.path,
+                                isDirectory: spec.isDirectory,
+                                isSymlink: spec.isSymlink,
+                                password: pwd,
+                                tailscaleRoute: tailscaleRoute
                             )
+                            switch res {
+                            case .success: succeeded += 1
+                            case .failure(let err): lastError = err
+                            }
                         }
-                        let batchRes = NetworkService.deleteFTPBatch(
-                            config: cfg,
-                            targets: deleteTargets,
-                            password: pwd,
-                            tailscaleRoute: tailscaleRoute
-                        )
-                        return (batchRes.succeededCount, batchRes.lastError)
+                        return (succeeded, lastError)
                     }
-                    var succeeded = 0
-                    var lastError: FileOpError?
-                    for spec in itemSpecs {
-                        let res = NetworkService.deleteSFTP(
-                            config: cfg,
-                            remotePath: spec.path,
-                            isDirectory: spec.isDirectory,
-                            isSymlink: spec.isSymlink,
-                            password: pwd,
-                            tailscaleRoute: tailscaleRoute
-                        )
-                        switch res {
-                        case .success: succeeded += 1
-                        case .failure(let err): lastError = err
-                        }
-                    }
-                    return (succeeded, lastError)
                 }
                 if let err = resSummary.lastError {
                     self.state.setStatus(

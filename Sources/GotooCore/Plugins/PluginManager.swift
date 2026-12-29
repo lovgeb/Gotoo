@@ -810,34 +810,6 @@ public final class PluginManager {
         }
     }
 
-    /// 预检本地插件目录或归档包，校验安全边界、保留 ID 与是否将覆盖已有插件，供安装前确认弹窗展示（同步兼容接口）。
-    public func inspectPluginPackage(
-        at sourceURL: URL,
-        expectedSHA256: String? = nil
-    ) -> Result<PluginInstallInspection, PluginValidationError> {
-        let loadedBuiltInIDs = Set(plugins.filter { $0.source == .builtIn }.map { $0.id.lowercased() })
-        let loadedVersionByID = Dictionary(uniqueKeysWithValues: plugins.map { ($0.id, $0.manifest.version) })
-
-        switch Self.stagePluginPackageSync(
-            from: sourceURL,
-            expectedSHA256: expectedSHA256,
-            installedDirectoryURL: installedDirectoryURL,
-            fileManager: fileManager
-        ) {
-        case .failure(let err):
-            return .failure(err)
-        case .success(let staged):
-            return Self.buildInspection(
-                for: staged,
-                loadedBuiltInIDs: loadedBuiltInIDs,
-                loadedVersionByID: loadedVersionByID,
-                explicitBuiltInDirectory: explicitBuiltInDirectory,
-                installedDirectoryURL: installedDirectoryURL,
-                fileManager: fileManager
-            )
-        }
-    }
-
     /// 异步安全安装本地未打包插件目录（含 `.gotooplugin`）或 `.zip`/`.gotooplugin.zip` 归档。
     /// 默认拒绝覆盖已安装插件（需显式传入 `allowReplace: true`）并拒绝保留的内置或 `com.gotoo.*` ID。
     /// 所有哈希计算、目录拷贝、路径越界校验与归档子进程均在后台执行，不阻塞 `@MainActor`。
@@ -882,49 +854,6 @@ public final class PluginManager {
                 }
             }
             await reloadAllAsync()
-        }
-        return installResult
-    }
-
-    /// 安全安装本地未打包插件目录（含 `.gotooplugin`）或 `.zip`/`.gotooplugin.zip` 归档（同步兼容接口）。
-    /// 默认拒绝覆盖已安装插件（需显式传入 `allowReplace: true`）并拒绝保留的内置或 `com.gotoo.*` ID。
-    public func installPlugin(
-        from sourceURL: URL,
-        expectedSHA256: String? = nil,
-        allowReplace: Bool = false,
-        approvedPermissions: [PluginPermission]? = nil
-    ) -> Result<PluginInstallResult, PluginValidationError> {
-        let loadedBuiltInIDs = Set(plugins.filter { $0.source == .builtIn }.map { $0.id.lowercased() })
-
-        let staged: StagedPluginPackage
-        switch Self.stagePluginPackageSync(
-            from: sourceURL,
-            expectedSHA256: expectedSHA256,
-            installedDirectoryURL: installedDirectoryURL,
-            fileManager: fileManager
-        ) {
-        case .success(let pkg):
-            staged = pkg
-        case .failure(let err):
-            return .failure(err)
-        }
-
-        let installResult = Self.commitStagedInstall(
-            staged,
-            loadedBuiltInIDs: loadedBuiltInIDs,
-            explicitBuiltInDirectory: explicitBuiltInDirectory,
-            installedDirectoryURL: installedDirectoryURL,
-            allowReplace: allowReplace,
-            fileManager: fileManager
-        )
-
-        if case .success(let res) = installResult {
-            if let approvedPermissions {
-                settingsUpdater { settings in
-                    settings.setApprovedPermissions(approvedPermissions, for: res.pluginID)
-                }
-            }
-            reloadAll()
         }
         return installResult
     }
@@ -1040,59 +969,6 @@ public final class PluginManager {
                 }
                 return result
             }
-        }
-    }
-
-    private nonisolated static func stagePluginPackageSync(
-        from sourceURL: URL,
-        expectedSHA256: String?,
-        installedDirectoryURL: URL,
-        fileManager: FileManager
-    ) -> Result<StagedPluginPackage, PluginValidationError> {
-        guard sourceURL.isFileURL else {
-            return .failure(
-                .unsupportedPackageFormat(
-                    GotooL10n.text("plugin.manager.error.localOnly", defaultValue: "Only local files or directories are supported")
-                )
-            )
-        }
-
-        let prepared = Self.preparePluginPackageStep(
-            from: sourceURL,
-            expectedSHA256: expectedSHA256,
-            installedDirectoryURL: installedDirectoryURL,
-            fileManager: fileManager
-        )
-
-        switch prepared {
-        case .staged(let pkg):
-            return .success(pkg)
-        case .failed(let error):
-            return .failure(error)
-        case .archiveReady(let stagingRoot, let extractDir, let computedSHA256):
-            if case .failure(let safetyErr) = ArchiveBrowseService.validateSafeExtraction(
-                of: sourceURL,
-                to: extractDir,
-                allowSymlinks: false
-            ) {
-                try? fileManager.removeItem(at: stagingRoot)
-                return .failure(.unsafeArchive(safetyErr.message))
-            }
-            let unzipResult = Self.extractZipArchiveSynchronouslyForCompatibility(sourceURL, to: extractDir)
-            if case .failure(let unzipErr) = unzipResult {
-                try? fileManager.removeItem(at: stagingRoot)
-                return .failure(unzipErr)
-            }
-            let result = Self.finalizeExtractedArchiveStage(
-                stagingRoot: stagingRoot,
-                extractDir: extractDir,
-                computedSHA256: computedSHA256,
-                fileManager: fileManager
-            )
-            if case .failure = result {
-                try? fileManager.removeItem(at: stagingRoot)
-            }
-            return result
         }
     }
 
@@ -1584,28 +1460,6 @@ public final class PluginManager {
         }
         return .success(())
     }
-
-    private nonisolated static func extractZipArchiveSynchronouslyForCompatibility(
-        _ archiveURL: URL,
-        to destination: URL
-    ) -> Result<Void, PluginValidationError> {
-        let box = SyncBridgeBox<Result<Void, PluginValidationError>>()
-        let semaphore = DispatchSemaphore(value: 0)
-        Task.detached(priority: .userInitiated) {
-            box.value = await Self.extractZipArchiveAsync(archiveURL, to: destination)
-            semaphore.signal()
-        }
-        semaphore.wait()
-        return box.value
-            ?? .failure(
-                .installFailed(
-                    String(
-                        format: GotooL10n.text("plugin.manager.error.unzipFailed", defaultValue: "unzip extraction failed (exit code %lld)"),
-                        Int64(-1)
-                    )
-                )
-            )
-    }
 }
 
 private struct ScannedPluginEntry: Sendable {
@@ -1632,8 +1486,4 @@ private enum PreparedInstallStep: Sendable {
     case staged(StagedPluginPackage)
     case archiveReady(stagingRoot: URL, extractDir: URL, sha256: String)
     case failed(PluginValidationError)
-}
-
-private final class SyncBridgeBox<T: Sendable>: @unchecked Sendable {
-    var value: T?
 }
