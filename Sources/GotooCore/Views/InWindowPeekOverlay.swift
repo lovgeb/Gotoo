@@ -34,6 +34,13 @@ public enum InWindowPeekPolicy {
     /// Card width threshold below which top action bar buttons collapse to icon-only controls.
     public static let narrowActionBarThreshold: CGFloat = 700
 
+    /// Returns true if `url` resides inside a macOS iCloud Drive or FileProvider CloudStorage container.
+    public static func isCloudManagedPath(_ url: URL) -> Bool {
+        guard url.isFileURL else { return false }
+        let path = url.path
+        return path.contains("/Library/Mobile Documents/") || path.contains("/Library/CloudStorage/")
+    }
+
     /// Determines whether an entry represents an active download, cloud-only stub,
     /// unmaterialized remote/archive item, folder, Markdown file, or general local file
     /// without triggering any network or disk download.
@@ -79,7 +86,7 @@ public enum InWindowPeekPolicy {
                 entryPath: parsedArchive.internalPath,
                 in: parsedArchive.archiveURL
             ) {
-                if MarkdownDocumentService.isMarkdownFile(for: cached) {
+                if MarkdownDocumentService.hasMarkdownExtension(for: cached) {
                     return .markdown(cached)
                 }
                 return .quickLook(cached)
@@ -89,7 +96,7 @@ public enum InWindowPeekPolicy {
 
         if entry.isRemote {
             if let materialized = materializedLocalURLProvider(entry) {
-                if MarkdownDocumentService.isMarkdownFile(for: materialized) {
+                if !entry.isEffectiveFolder && MarkdownDocumentService.hasMarkdownExtension(for: materialized) {
                     return .markdown(materialized)
                 }
                 return .quickLook(materialized)
@@ -102,7 +109,7 @@ public enum InWindowPeekPolicy {
         }
 
         if let resolved = materializedLocalURLProvider(entry) {
-            if MarkdownDocumentService.isMarkdownFile(for: resolved) {
+            if MarkdownDocumentService.hasMarkdownExtension(for: resolved) {
                 return .markdown(resolved)
             }
             return .quickLook(resolved)
@@ -210,7 +217,11 @@ public final class InWindowPeekOverlayView: NSView {
     }
 
     /// Injectable hook for deterministic unit tests without hitting FileProvider/iCloud APIs.
-    internal var ubiquitousStateProviderForTesting: ((URL) -> CloudSyncState?)?
+    internal var ubiquitousStateProviderForTesting: (@Sendable (URL) -> CloudSyncState?)?
+    /// Injectable hook for deterministic unit tests without hitting `FileManager.attributesOfItem`.
+    internal var posixPermissionsProviderForTesting: (@Sendable (URL) -> Int?)?
+    /// Injectable hook for deterministic unit tests simulating slow or custom Markdown disk reads.
+    internal var markdownDocumentLoaderForTesting: (@Sendable (URL) throws -> MarkdownLoadedDocument)?
     /// Optional provider resolving already-cached local preview URLs (e.g. `RemotePreviewCache`).
     public var materializedLocalURLProvider: ((FileEntry) -> URL?)?
 
@@ -237,8 +248,18 @@ public final class InWindowPeekOverlayView: NSView {
     private var markdownRawText: String = ""
     private var markdownIsTruncatedLargeFile: Bool = false
     private var markdownFileSizeBytes: Int64 = 0
-    nonisolated(unsafe) private var folderCountTask: Task<Void, Never>?
+    private var isMarkdownDocumentLoaded: Bool = false
+    private var isAwaitingCloudProbe: Bool = false
+    private var loadedPermissionsEntryID: String?
+    private var displayToken = UUID()
     private var folderCountToken = UUID()
+    private var permissionsToken = UUID()
+    private var markdownRenderToken = UUID()
+    nonisolated(unsafe) private var folderCountTask: Task<Void, Never>?
+    nonisolated(unsafe) private var cloudProbeTask: Task<Void, Never>?
+    nonisolated(unsafe) private var permissionsTask: Task<Void, Never>?
+    nonisolated(unsafe) private var markdownLoadTask: Task<Void, Never>?
+    nonisolated(unsafe) private var markdownRenderTask: Task<Void, Never>?
     private var activeMenuTargetEntry: FileEntry?
 
     // MARK: - Subviews
@@ -445,6 +466,10 @@ public final class InWindowPeekOverlayView: NSView {
 
     deinit {
         folderCountTask?.cancel()
+        cloudProbeTask?.cancel()
+        permissionsTask?.cancel()
+        markdownLoadTask?.cancel()
+        markdownRenderTask?.cancel()
     }
 
     // MARK: - Setup
@@ -594,35 +619,81 @@ public final class InWindowPeekOverlayView: NSView {
     // MARK: - Display & State Updates
 
     public func display(entry: FileEntry, index: Int, total: Int) {
-        cancelFolderCountTask()
+        cancelAllBackgroundTasks()
         currentEntry = entry
         currentIndex = index
         totalCount = total
         isShowingMarkdownSource = false
         markdownSourceBtn.isToggledOn = false
+        loadedPermissionsEntryID = nil
+        markdownRawText = ""
+        markdownIsTruncatedLargeFile = false
+        markdownFileSizeBytes = 0
 
         titleLabel.stringValue = entry.name
         counterLabel.stringValue = InWindowPeekPolicy.formatCounter(index: index, total: total)
         stepPrevBtn.isEnabled = index > 0
         stepNextBtn.isEnabled = index + 1 < total
 
-        let kind = InWindowPeekPolicy.resolveContentKind(
+        let initialKind = InWindowPeekPolicy.resolveContentKind(
             for: entry,
-            ubiquitousStateProvider: ubiquitousStateProviderForTesting ?? { FileService.ubiquitousSyncState(for: $0) },
+            ubiquitousStateProvider: { _ in nil },
             materializedLocalURLProvider: materializedLocalURLProvider
                 ?? { InWindowPeekPolicy.resolvedMaterializedURLWithoutDownloading(for: $0) }
         )
-        currentContentKind = kind
-
-        let canReveal = !entry.isRemote && entry.url.isFileURL && !ArchiveLocationURL.isArchiveURL(entry.url)
-        revealBtn.isEnabled = canReveal
-        let canShare = !entry.isRemote && entry.url.isFileURL && !ArchiveLocationURL.isArchiveURL(entry.url) && !kind.isNonDownloadingPlaceholder
-        shareBtn.isEnabled = canShare
-        openWithBtn.isEnabled = !entry.isEffectiveFolder && kind != .activeDownload
-        openBtn.isEnabled = kind != .activeDownload
-
+        currentContentKind = initialKind
+        applyActionButtonStates(for: entry, contentKind: initialKind)
         hideAllContentSurfaces()
 
+        let needsCloudProbe =
+            entry.cloudSyncState == nil
+            && !entry.isRemote
+            && entry.url.isFileURL
+            && !ArchiveLocationURL.isArchiveURL(entry.url)
+            && !initialKind.isNonDownloadingPlaceholder
+
+        let deferPresentationForCloudProbe: Bool
+        switch initialKind {
+        case .markdown, .quickLook:
+            deferPresentationForCloudProbe = needsCloudProbe && InWindowPeekPolicy.isCloudManagedPath(entry.url)
+        case .activeDownload, .cloudOnly, .unmaterializedRemote, .unmaterializedArchive, .folder:
+            deferPresentationForCloudProbe = false
+        }
+
+        if deferPresentationForCloudProbe {
+            isAwaitingCloudProbe = true
+            markdownSourceBtn.isHidden = true
+            markdownEditBtn.isHidden = true
+        } else {
+            presentContent(for: entry, kind: initialKind)
+        }
+
+        updateInfoDrawer(for: entry, contentKind: initialKind, folderItemCount: nil)
+        if needsCloudProbe {
+            startCloudProbe(
+                for: entry,
+                initialKind: initialKind,
+                deferredPresentation: deferPresentationForCloudProbe
+            )
+        }
+        refreshTooltips()
+        needsLayout = true
+    }
+
+    private func applyActionButtonStates(for entry: FileEntry, contentKind: InWindowPeekContentKind) {
+        let canReveal = !entry.isRemote && entry.url.isFileURL && !ArchiveLocationURL.isArchiveURL(entry.url)
+        revealBtn.isEnabled = canReveal
+        let canShare =
+            !entry.isRemote
+            && entry.url.isFileURL
+            && !ArchiveLocationURL.isArchiveURL(entry.url)
+            && !contentKind.isNonDownloadingPlaceholder
+        shareBtn.isEnabled = canShare
+        openWithBtn.isEnabled = !entry.isEffectiveFolder && contentKind != .activeDownload
+        openBtn.isEnabled = contentKind != .activeDownload
+    }
+
+    private func presentContent(for entry: FileEntry, kind: InWindowPeekContentKind) {
         switch kind {
         case .activeDownload:
             markdownSourceBtn.isHidden = true
@@ -674,10 +745,68 @@ public final class InWindowPeekOverlayView: NSView {
             quickLookSurface.isHidden = false
             quickLookSurface.display(entry: entry)
         }
+    }
 
-        updateInfoDrawer(for: entry, contentKind: kind, folderItemCount: nil)
-        refreshTooltips()
-        needsLayout = true
+    private func startCloudProbe(
+        for entry: FileEntry,
+        initialKind: InWindowPeekContentKind,
+        deferredPresentation: Bool
+    ) {
+        let token = displayToken
+        let entryID = entry.id
+        let probeURL = entry.url
+        let provider = ubiquitousStateProviderForTesting ?? { FileService.ubiquitousSyncState(for: $0) }
+        cloudProbeTask = Task { @MainActor [weak self] in
+            let detached = Task.detached(priority: .userInitiated) { () -> CloudSyncState? in
+                if Task.isCancelled { return nil }
+                return provider(probeURL)
+            }
+            let probed = await withTaskCancellationHandler {
+                await detached.value
+            } onCancel: {
+                detached.cancel()
+            }
+            guard let self, !Task.isCancelled, self.displayToken == token, self.currentEntry?.id == entryID else {
+                return
+            }
+            self.cloudProbeTask = nil
+            self.isAwaitingCloudProbe = false
+
+            let placeholderKind: InWindowPeekContentKind?
+            switch probed {
+            case .downloading:
+                placeholderKind = .activeDownload
+            case .cloudOnly:
+                placeholderKind = .cloudOnly
+            case .none, .local, .materialized, .uploading, .conflict, .error:
+                placeholderKind = nil
+            }
+
+            if let placeholderKind {
+                self.cancelFolderCountTask()
+                self.cancelPermissionsTask()
+                self.cancelMarkdownTasks()
+                self.currentContentKind = placeholderKind
+                self.applyActionButtonStates(for: entry, contentKind: placeholderKind)
+                self.hideAllContentSurfaces()
+                self.presentContent(for: entry, kind: placeholderKind)
+                self.availabilityRow.setValue(InWindowPeekPolicy.availabilityLabel(for: entry, contentKind: placeholderKind))
+                if entry.posixPermissions == nil {
+                    self.permissionsRow.setValue("—")
+                    self.loadedPermissionsEntryID = nil
+                }
+                self.needsLayout = true
+                return
+            }
+
+            if deferredPresentation {
+                self.presentContent(for: entry, kind: initialKind)
+                if self.isInfoDrawerVisible {
+                    self.loadPOSIXPermissionsIfNeeded()
+                }
+                self.needsLayout = true
+            }
+        }
     }
 
     public func setInfoDrawerVisible(_ visible: Bool) {
@@ -686,6 +815,11 @@ public final class InWindowPeekOverlayView: NSView {
         infoBtn.isToggledOn = visible
         infoDivider.isHidden = !visible
         infoDrawerScroll.isHidden = !visible
+        if visible {
+            loadPOSIXPermissionsIfNeeded()
+        } else {
+            cancelPermissionsTask()
+        }
         needsLayout = true
     }
 
@@ -768,19 +902,27 @@ public final class InWindowPeekOverlayView: NSView {
 
         let token = UUID()
         folderCountToken = token
+        let stepToken = displayToken
         let folderURL = entry.url
         folderCountTask = Task { @MainActor [weak self] in
-            let count = await Task.detached(priority: .userInitiated) { () -> Int? in
+            let detached = Task.detached(priority: .userInitiated) { () -> Int? in
+                if Task.isCancelled { return nil }
                 let contents = try? FileManager.default.contentsOfDirectory(
                     at: folderURL,
                     includingPropertiesForKeys: nil,
                     options: [.skipsHiddenFiles]
                 )
                 return contents?.count
-            }.value
-            guard let self, !Task.isCancelled, self.folderCountToken == token, self.currentEntry?.id == entry.id else {
+            }
+            let count = await withTaskCancellationHandler {
+                await detached.value
+            } onCancel: {
+                detached.cancel()
+            }
+            guard let self, !Task.isCancelled, self.displayToken == stepToken, self.folderCountToken == token, self.currentEntry?.id == entry.id else {
                 return
             }
+            self.folderCountTask = nil
             if let count {
                 let format =
                     count == 1
@@ -796,43 +938,106 @@ public final class InWindowPeekOverlayView: NSView {
     }
 
     private func showMarkdownPreview(for url: URL) {
-        do {
-            let loaded = try MarkdownDocumentService.loadDocument(from: url)
-            markdownRawText = loaded.text
-            markdownIsTruncatedLargeFile = loaded.isTruncatedLargeFile
-            markdownFileSizeBytes = loaded.fileSizeBytes
-        } catch {
-            markdownRawText = error.localizedDescription
-            markdownIsTruncatedLargeFile = false
-            markdownFileSizeBytes = 0
-        }
+        cancelMarkdownTasks()
+        markdownRawText = ""
+        markdownIsTruncatedLargeFile = false
+        markdownFileSizeBytes = 0
+        isMarkdownDocumentLoaded = false
+        markdownTextView.textStorage?.setAttributedString(NSAttributedString())
         markdownScrollView.isHidden = false
-        renderMarkdownContent()
+
+        let token = displayToken
+        let entryID = currentEntry?.id
+        let loader = markdownDocumentLoaderForTesting ?? { try MarkdownDocumentService.loadDocument(from: $0) }
+        markdownLoadTask = Task { @MainActor [weak self] in
+            let detached = Task.detached(priority: .userInitiated) { () -> Result<MarkdownLoadedDocument, Error>? in
+                if Task.isCancelled { return nil }
+                do {
+                    return .success(try loader(url))
+                } catch {
+                    return .failure(error)
+                }
+            }
+            let loadedResult = await withTaskCancellationHandler {
+                await detached.value
+            } onCancel: {
+                detached.cancel()
+            }
+            guard let self, !Task.isCancelled, self.displayToken == token, self.currentEntry?.id == entryID,
+                let loadedResult
+            else {
+                return
+            }
+            self.markdownLoadTask = nil
+            switch loadedResult {
+            case .success(let loaded):
+                self.markdownRawText = loaded.text
+                self.markdownIsTruncatedLargeFile = loaded.isTruncatedLargeFile
+                self.markdownFileSizeBytes = loaded.fileSizeBytes
+            case .failure(let error):
+                self.markdownRawText = error.localizedDescription
+                self.markdownIsTruncatedLargeFile = false
+                self.markdownFileSizeBytes = 0
+            }
+            self.isMarkdownDocumentLoaded = true
+            self.renderMarkdownContent()
+        }
     }
 
     private func renderMarkdownContent() {
+        cancelMarkdownRenderTask()
+        guard isMarkdownDocumentLoaded, !markdownScrollView.isHidden else { return }
+
+        let token = displayToken
+        let renderToken = UUID()
+        markdownRenderToken = renderToken
+        let entryID = currentEntry?.id
+        let rawText = markdownRawText
+        let isTruncated = markdownIsTruncatedLargeFile
+        let fileSizeBytes = markdownFileSizeBytes
+        let showSource = isShowingMarkdownSource
         let theme = AppState.shared.resolvedTheme
-        if isShowingMarkdownSource {
-            let style = NSMutableParagraphStyle()
-            style.lineSpacing = 2.5
-            let attrs: [NSAttributedString.Key: Any] = [
-                .font: DesignTokens.fontMonospace(12.0),
-                .foregroundColor: theme.inkPrimary,
-                .paragraphStyle: style,
-            ]
-            markdownTextView.textStorage?.setAttributedString(NSAttributedString(string: markdownRawText, attributes: attrs))
-        } else {
-            let notice =
-                markdownIsTruncatedLargeFile
-                ? MarkdownDocumentService.largeFileNotice(fileSizeBytes: markdownFileSizeBytes)
-                : nil
-            let rendered = MarkdownDocumentService.render(
-                markdownRawText,
-                theme: theme,
-                baseFontSize: 13.0,
-                largeFileNotice: notice
-            )
-            markdownTextView.textStorage?.setAttributedString(rendered.attributedString)
+        let fonts = MarkdownDocumentService.RenderFontSet.resolve(baseFontSize: 13.0)
+
+        markdownRenderTask = Task { @MainActor [weak self] in
+            let detached = Task.detached(priority: .userInitiated) { () -> MarkdownBackgroundRenderResult? in
+                if Task.isCancelled { return nil }
+                if showSource {
+                    return MarkdownDocumentService.renderSourceInBackground(
+                        rawText,
+                        theme: theme,
+                        baseFontSize: 13.0,
+                        fonts: fonts
+                    )
+                }
+                let notice =
+                    isTruncated
+                    ? MarkdownDocumentService.largeFileNotice(fileSizeBytes: fileSizeBytes)
+                    : nil
+                return MarkdownDocumentService.renderInBackground(
+                    rawText,
+                    theme: theme,
+                    baseFontSize: 13.0,
+                    fonts: fonts,
+                    largeFileNotice: notice
+                )
+            }
+            let rendered = await withTaskCancellationHandler {
+                await detached.value
+            } onCancel: {
+                detached.cancel()
+            }
+            guard let self,
+                !Task.isCancelled,
+                self.displayToken == token,
+                self.markdownRenderToken == renderToken,
+                self.currentEntry?.id == entryID,
+                let rendered
+            else {
+                return
+            }
+            self.markdownRenderTask = nil
+            self.markdownTextView.textStorage?.setAttributedString(rendered.attributedString)
         }
     }
 
@@ -858,15 +1063,61 @@ public final class InWindowPeekOverlayView: NSView {
         pathRow.setValue(displayPath(for: entry))
         tagsRow.setValue(entry.tagNames.isEmpty ? "—" : entry.tagNames.joined(separator: ", "))
 
-        let permissions: Int?
         if let existing = entry.posixPermissions {
-            permissions = existing
-        } else if !contentKind.isNonDownloadingPlaceholder && !entry.isRemote && entry.url.isFileURL && !ArchiveLocationURL.isArchiveURL(entry.url) {
-            permissions = FileService.readPOSIXPermissions(for: entry.url)
+            loadedPermissionsEntryID = entry.id
+            permissionsRow.setValue(InWindowPeekPolicy.formatPOSIXPermissions(existing))
         } else {
-            permissions = nil
+            permissionsRow.setValue("—")
+            if isInfoDrawerVisible {
+                loadPOSIXPermissionsIfNeeded()
+            }
         }
-        permissionsRow.setValue(InWindowPeekPolicy.formatPOSIXPermissions(permissions))
+    }
+
+    private func loadPOSIXPermissionsIfNeeded() {
+        guard isInfoDrawerVisible,
+            !isAwaitingCloudProbe,
+            let entry = currentEntry,
+            let contentKind = currentContentKind,
+            entry.posixPermissions == nil,
+            loadedPermissionsEntryID != entry.id,
+            !contentKind.isNonDownloadingPlaceholder,
+            !entry.isRemote,
+            entry.url.isFileURL,
+            !ArchiveLocationURL.isArchiveURL(entry.url)
+        else {
+            return
+        }
+        cancelPermissionsTask()
+        let token = displayToken
+        let permToken = UUID()
+        permissionsToken = permToken
+        let entryID = entry.id
+        let targetURL = entry.url
+        let provider = posixPermissionsProviderForTesting ?? { FileService.readPOSIXPermissions(for: $0) }
+        permissionsTask = Task { @MainActor [weak self] in
+            let detached = Task.detached(priority: .userInitiated) { () -> Int? in
+                if Task.isCancelled { return nil }
+                return provider(targetURL)
+            }
+            let permissions = await withTaskCancellationHandler {
+                await detached.value
+            } onCancel: {
+                detached.cancel()
+            }
+            guard let self,
+                !Task.isCancelled,
+                self.displayToken == token,
+                self.permissionsToken == permToken,
+                self.currentEntry?.id == entryID,
+                self.isInfoDrawerVisible
+            else {
+                return
+            }
+            self.permissionsTask = nil
+            self.loadedPermissionsEntryID = entryID
+            self.permissionsRow.setValue(InWindowPeekPolicy.formatPOSIXPermissions(permissions))
+        }
     }
 
     private func displayPath(for entry: FileEntry) -> String {
@@ -876,10 +1127,43 @@ public final class InWindowPeekOverlayView: NSView {
         return entry.url.absoluteString
     }
 
+    internal func cancelAllBackgroundTasks() {
+        displayToken = UUID()
+        cancelFolderCountTask()
+        cancelCloudProbeTask()
+        cancelPermissionsTask()
+        cancelMarkdownTasks()
+    }
+
     private func cancelFolderCountTask() {
         folderCountToken = UUID()
         folderCountTask?.cancel()
         folderCountTask = nil
+    }
+
+    private func cancelCloudProbeTask() {
+        cloudProbeTask?.cancel()
+        cloudProbeTask = nil
+        isAwaitingCloudProbe = false
+    }
+
+    private func cancelPermissionsTask() {
+        permissionsToken = UUID()
+        permissionsTask?.cancel()
+        permissionsTask = nil
+    }
+
+    private func cancelMarkdownTasks() {
+        markdownLoadTask?.cancel()
+        markdownLoadTask = nil
+        isMarkdownDocumentLoaded = false
+        cancelMarkdownRenderTask()
+    }
+
+    private func cancelMarkdownRenderTask() {
+        markdownRenderToken = UUID()
+        markdownRenderTask?.cancel()
+        markdownRenderTask = nil
     }
 
     // MARK: - Layout
@@ -1428,6 +1712,7 @@ public final class InWindowPeekOverlayController {
 
     public func dismiss() {
         guard let view = overlayView, view.superview != nil else { return }
+        view.cancelAllBackgroundTasks()
         view.inlineQuickLookSurfaceForTesting.clear()
         view.removeFromSuperview()
         entries = []
