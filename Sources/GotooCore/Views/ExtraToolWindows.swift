@@ -2354,7 +2354,8 @@ public final class FileInfoWindowController: GotooAccessibleWindowController, Go
         let entryCountAtStart = entries.count
         isWritingLock = true
         lockedCheck.isEnabled = false
-        statusHintLabel.stringValue = locked
+        statusHintLabel.stringValue =
+            locked
             ? GotooL10n.text("fileInfo.status.lockingItems", defaultValue: "Locking items…")
             : GotooL10n.text("fileInfo.status.unlockingItems", defaultValue: "Unlocking items…")
         statusHintLabel.textColor = AppState.shared.resolvedTheme.inkTertiary
