@@ -1,5 +1,6 @@
 import Foundation
 import GotooAI
+import os
 
 /// 批量重命名规则（添加/替换/正则/移除/范围截取/模板 $n/序号/大小写/日期）。
 public struct BatchRenameRule: Codable, Sendable, Equatable {
@@ -612,37 +613,35 @@ public enum RenamePresetStore {
     }
 
     static let templateSeqRegex = try? NSRegularExpression(pattern: #"\$(n+)"#)
-    private static let regexLock = NSLock()
-    nonisolated(unsafe) private static var regexCache: [String: NSRegularExpression?] = [:]
-    private static let dateFormatterLock = NSLock()
-    nonisolated(unsafe) private static var dateFormatterCache: [String: DateFormatter] = [:]
+    private static let regexCache = OSAllocatedUnfairLock(uncheckedState: [String: NSRegularExpression?]())
+    private static let dateFormatterCache = OSAllocatedUnfairLock(uncheckedState: [String: DateFormatter]())
 
     static func cachedRegex(pattern: String) -> NSRegularExpression? {
-        regexLock.withLock {
-            if let cached = regexCache[pattern] {
+        regexCache.withLockUnchecked { cache in
+            if let cached = cache[pattern] {
                 return cached
             }
             let compiled = try? NSRegularExpression(pattern: pattern)
-            if regexCache.count >= 32 {
-                regexCache.removeAll()
+            if cache.count >= 32 {
+                cache.removeAll()
             }
-            regexCache.updateValue(compiled, forKey: pattern)
+            cache.updateValue(compiled, forKey: pattern)
             return compiled
         }
     }
 
     static func formatDate(_ date: Date, format: String) -> String {
-        dateFormatterLock.withLock {
+        dateFormatterCache.withLockUnchecked { cache in
             let fmt: DateFormatter
-            if let cached = dateFormatterCache[format] {
+            if let cached = cache[format] {
                 fmt = cached
             } else {
                 let created = DateFormatter()
                 created.dateFormat = format
-                if dateFormatterCache.count >= 32 {
-                    dateFormatterCache.removeAll()
+                if cache.count >= 32 {
+                    cache.removeAll()
                 }
-                dateFormatterCache[format] = created
+                cache[format] = created
                 fmt = created
             }
             return fmt.string(from: date)

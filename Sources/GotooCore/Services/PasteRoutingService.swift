@@ -1,4 +1,5 @@
 import Foundation
+import os
 
 /// 粘贴目标位置分类：覆盖本地、远程服务器、云盘与只读归档目录。
 public enum PasteDestination: Equatable, Sendable {
@@ -481,48 +482,45 @@ public enum PasteRoutingService {
         }
     }
 
-    private final class LockedObjectIDBox: @unchecked Sendable {
-        private let lock = NSLock()
-        private var current: ObjectIdentifier?
+    private final class LockedObjectIDBox: Sendable {
+        private let storage = OSAllocatedUnfairLock<ObjectIdentifier?>(initialState: nil)
 
         func replace(with next: ObjectIdentifier) -> ObjectIdentifier? {
-            lock.withLock {
-                let prev = current
-                current = next
+            storage.withLock { state in
+                let prev = state
+                state = next
                 return prev
             }
         }
 
         var value: ObjectIdentifier? {
-            lock.withLock { current }
+            storage.withLock { $0 }
         }
     }
 
-    private final class LockedTaskIDBox: @unchecked Sendable {
-        private let lock = NSLock()
-        private var current: Int?
+    private final class LockedTaskIDBox: Sendable {
+        private let storage = OSAllocatedUnfairLock<Int?>(initialState: nil)
 
         func replace(with next: Int) -> Int? {
-            lock.withLock {
-                let prev = current
-                current = next
+            storage.withLock { state in
+                let prev = state
+                state = next
                 return prev
             }
         }
 
         var value: Int? {
-            lock.withLock { current }
+            storage.withLock { $0 }
         }
     }
 
-    private final class LockedCompletedCounter: @unchecked Sendable {
-        private let lock = NSLock()
-        private var count = 0
+    private final class LockedCompletedCounter: Sendable {
+        private let count = OSAllocatedUnfairLock(initialState: 0)
 
         func add(_ delta: Int) -> Int {
-            lock.withLock {
-                count += delta
-                return count
+            count.withLock { state in
+                state += delta
+                return state
             }
         }
     }
