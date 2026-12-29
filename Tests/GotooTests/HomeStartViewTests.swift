@@ -932,4 +932,248 @@ struct HomeStartViewTests {
         #expect(standaloneSearch.themeOverride == nil)
         #expect(standaloneSearch.textFieldForTesting.appearance == nil)
     }
+
+    @MainActor
+    private func writeSolidTestPNG(to url: URL, color: NSColor, size: Int = 64) throws {
+        let rep = try #require(
+            NSBitmapImageRep(
+                bitmapDataPlanes: nil,
+                pixelsWide: size,
+                pixelsHigh: size,
+                bitsPerSample: 8,
+                samplesPerPixel: 4,
+                hasAlpha: true,
+                isPlanar: false,
+                colorSpaceName: .calibratedRGB,
+                bytesPerRow: 0,
+                bitsPerPixel: 0
+            )
+        )
+        NSGraphicsContext.saveGraphicsState()
+        NSGraphicsContext.current = NSGraphicsContext(bitmapImageRep: rep)
+        color.setFill()
+        NSRect(x: 0, y: 0, width: size, height: size).fill()
+        NSGraphicsContext.restoreGraphicsState()
+        let data = try #require(rep.representation(using: .png, properties: [:]))
+        try data.write(to: url)
+    }
+
+    @MainActor
+    @Test("HomeBackgroundRenderer reuses decoded wallpaper across blur changes and invalidates cache on file edit or deletion")
+    func homeBackgroundRendererCachesDecodedImageAcrossBlurChangesAndInvalidatesOnEditOrDelete() throws {
+        HomeBackgroundRenderer.clearCustomImageCacheForTesting()
+        defer { HomeBackgroundRenderer.clearCustomImageCacheForTesting() }
+
+        let tempDir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("gotoo-bg-cache-test-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: tempDir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: tempDir) }
+
+        let imageURL = tempDir.appendingPathComponent("wallpaper.png")
+        try writeSolidTestPNG(
+            to: imageURL,
+            color: NSColor(srgbRed: 0.10, green: 0.16, blue: 0.28, alpha: 1.0)
+        )
+
+        let unblurred = try #require(HomeBackgroundRenderer.loadCustomImageSync(path: imageURL.path, blurRadius: 0))
+        #expect(HomeBackgroundRenderer.relativeLuminance(of: unblurred.averageRGB) < 0.2)
+        #expect(HomeBackgroundRenderer.customImageDecodeCountForTesting == 1)
+        #expect(HomeBackgroundRenderer.customImageBlurCountForTesting == 0)
+
+        for blur: Double in [4, 8, 12] {
+            let blurred = HomeBackgroundRenderer.loadCustomImageSync(path: imageURL.path, blurRadius: blur)
+            #expect(blurred != nil)
+        }
+        #expect(HomeBackgroundRenderer.customImageDecodeCountForTesting == 1)
+        #expect(HomeBackgroundRenderer.customImageBlurCountForTesting == 3)
+
+        // Repeated request at an already-rendered blur radius hits the blurred result cache.
+        let cachedBlur = HomeBackgroundRenderer.loadCustomImageSync(path: imageURL.path, blurRadius: 8)
+        #expect(cachedBlur != nil)
+        #expect(HomeBackgroundRenderer.customImageDecodeCountForTesting == 1)
+        #expect(HomeBackgroundRenderer.customImageBlurCountForTesting == 3)
+
+        // Editing the wallpaper at the same path invalidates both decoded and blurred caches.
+        try writeSolidTestPNG(
+            to: imageURL,
+            color: NSColor(srgbRed: 0.94, green: 0.92, blue: 0.78, alpha: 1.0),
+            size: 72
+        )
+        try FileManager.default.setAttributes(
+            [.modificationDate: Date().addingTimeInterval(5)],
+            ofItemAtPath: imageURL.path
+        )
+        let edited = try #require(HomeBackgroundRenderer.loadCustomImageSync(path: imageURL.path, blurRadius: 8))
+        #expect(HomeBackgroundRenderer.relativeLuminance(of: edited.averageRGB) > 0.5)
+        #expect(HomeBackgroundRenderer.customImageDecodeCountForTesting == 2)
+        #expect(HomeBackgroundRenderer.customImageBlurCountForTesting == 4)
+
+        // Deleting the file invalidates the cache and returns nil for graceful fallback to None.
+        try FileManager.default.removeItem(at: imageURL)
+        #expect(HomeBackgroundRenderer.loadCustomImageSync(path: imageURL.path, blurRadius: 8) == nil)
+    }
+
+    @MainActor
+    @Test("HomeBackgroundRenderer.loadCustomImage exits early when task is already cancelled")
+    func homeBackgroundRendererLoadCustomImageRespectsTaskCancellation() async throws {
+        HomeBackgroundRenderer.clearCustomImageCacheForTesting()
+        defer { HomeBackgroundRenderer.clearCustomImageCacheForTesting() }
+
+        let tempDir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("gotoo-bg-cancel-test-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: tempDir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: tempDir) }
+
+        let imageURL = tempDir.appendingPathComponent("wallpaper.png")
+        try writeSolidTestPNG(
+            to: imageURL,
+            color: NSColor(srgbRed: 0.20, green: 0.30, blue: 0.45, alpha: 1.0)
+        )
+
+        let cancelledResult: HomeCustomImageResult? = await withTaskGroup(of: HomeCustomImageResult?.self) { group in
+            group.cancelAll()
+            group.addTask {
+                await HomeBackgroundRenderer.loadCustomImage(path: imageURL.path, blurRadius: 8)
+            }
+            return await group.next() ?? nil
+        }
+
+        #expect(cancelledResult == nil)
+        #expect(HomeBackgroundRenderer.customImageDecodeCountForTesting == 0)
+        #expect(HomeBackgroundRenderer.customImageBlurCountForTesting == 0)
+    }
+
+    @MainActor
+    @Test("HomeCustomizePopoverController rounds blur slider values and skips unchanged rounded ticks")
+    func homeCustomizePopoverBlurSliderSkipsUnchangedRoundedTicks() throws {
+        let view = HomeStartView(frame: NSRect(x: 0, y: 0, width: 980, height: 700))
+        var initial = HomeCustomizationSettings.defaults
+        initial.background = HomeBackgroundConfig(
+            mode: .customImage,
+            customImagePath: "/tmp/gotoo-blur-slider-test.png",
+            blurRadius: 4,
+            tintOpacity: 0.18
+        )
+        view.applyCustomization(initial)
+
+        var persistedChanges: [HomeCustomizationSettings] = []
+        view.onCustomizationChanged = { persistedChanges.append($0) }
+
+        view.customizeButtonForTesting.performClick(nil)
+        let controller = try #require(view.customizePopoverPresenterForTesting.activeController)
+        let slider = controller.blurSliderForTesting
+
+        slider.doubleValue = 4.2
+        #expect(slider.sendAction(slider.action, to: slider.target))
+        #expect(persistedChanges.isEmpty)
+
+        slider.doubleValue = 4.4
+        #expect(slider.sendAction(slider.action, to: slider.target))
+        #expect(persistedChanges.isEmpty)
+
+        slider.doubleValue = 4.6
+        #expect(slider.sendAction(slider.action, to: slider.target))
+        #expect(persistedChanges.count == 1)
+        #expect(persistedChanges.last?.background.blurRadius == 5)
+        #expect(view.customization.background.blurRadius == 5)
+
+        slider.doubleValue = 5.3
+        #expect(slider.sendAction(slider.action, to: slider.target))
+        #expect(persistedChanges.count == 1)
+
+        slider.doubleValue = 0.2
+        #expect(slider.sendAction(slider.action, to: slider.target))
+        #expect(persistedChanges.count == 2)
+        #expect(persistedChanges.last?.background.blurRadius == 0)
+        #expect(view.customization.background.blurRadius == 0)
+    }
+
+    @MainActor
+    @Test("HomeStartView coalesces rapid blur drags and reuses a single disk decode across split panes")
+    func homeStartViewCoalescesRapidBlurDragsAndReusesSingleDecodeAcrossSplitPanes() async throws {
+        HomeBackgroundRenderer.clearCustomImageCacheForTesting()
+        defer { HomeBackgroundRenderer.clearCustomImageCacheForTesting() }
+
+        let tempDir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("gotoo-bg-split-drag-test-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: tempDir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: tempDir) }
+
+        let imageAURL = tempDir.appendingPathComponent("wallpaper-a.png")
+        let imageBURL = tempDir.appendingPathComponent("wallpaper-b.png")
+        try writeSolidTestPNG(
+            to: imageAURL,
+            color: NSColor(srgbRed: 0.14, green: 0.24, blue: 0.36, alpha: 1.0)
+        )
+        try writeSolidTestPNG(
+            to: imageBURL,
+            color: NSColor(srgbRed: 0.85, green: 0.80, blue: 0.72, alpha: 1.0)
+        )
+
+        let paneA = HomeStartView(frame: NSRect(x: 0, y: 0, width: 640, height: 500))
+        let paneB = HomeStartView(frame: NSRect(x: 0, y: 0, width: 640, height: 500))
+
+        var settings = HomeCustomizationSettings.defaults
+        settings.background = HomeBackgroundConfig(
+            mode: .customImage,
+            customImagePath: imageAURL.path,
+            blurRadius: 0,
+            tintOpacity: 0.2
+        )
+
+        paneA.applyCustomization(settings)
+        let paneALoaded = await waitUntil(timeoutMilliseconds: 1500) {
+            paneA.isCustomBackgroundLoadedForTesting
+                && paneA.loadedCustomBackgroundCacheKeyForTesting == "\(imageAURL.path)|0"
+        }
+        #expect(paneALoaded == true)
+
+        paneB.applyCustomization(settings)
+        let paneBLoaded = await waitUntil(timeoutMilliseconds: 1500) {
+            paneB.isCustomBackgroundLoadedForTesting
+                && paneB.loadedCustomBackgroundCacheKeyForTesting == "\(imageAURL.path)|0"
+        }
+        #expect(paneBLoaded == true)
+        #expect(HomeBackgroundRenderer.customImageDecodeCountForTesting == 1)
+        #expect(HomeBackgroundRenderer.customImageBlurCountForTesting == 0)
+
+        // Rapidly drag blur from 1 to 12 across both split panes; debounce coalesces intermediate steps.
+        for step in 1...12 {
+            var dragged = settings
+            dragged.background.blurRadius = Double(step)
+            paneA.applyCustomization(dragged)
+            paneB.applyCustomization(dragged)
+        }
+        // Duplicate rounded blur key while pending should not restart work.
+        var duplicateTick = settings
+        duplicateTick.background.blurRadius = 12.2
+        paneA.applyCustomization(duplicateTick)
+        paneB.applyCustomization(duplicateTick)
+
+        let finalKey = "\(imageAURL.path)|12"
+        let dragSettled = await waitUntil(timeoutMilliseconds: 1500) {
+            paneA.loadedCustomBackgroundCacheKeyForTesting == finalKey
+                && paneB.loadedCustomBackgroundCacheKeyForTesting == finalKey
+        }
+        #expect(dragSettled == true)
+        #expect(HomeBackgroundRenderer.customImageDecodeCountForTesting == 1)
+        #expect(HomeBackgroundRenderer.customImageBlurCountForTesting <= 2)
+
+        // Selecting a different image path loads immediately without waiting for blur debounce.
+        var pathChanged = settings
+        pathChanged.background.customImagePath = imageBURL.path
+        pathChanged.background.blurRadius = 0
+        paneA.applyCustomization(pathChanged)
+        let switchedPath = await waitUntil(timeoutMilliseconds: 1500) {
+            paneA.loadedCustomBackgroundCacheKeyForTesting == "\(imageBURL.path)|0"
+        }
+        #expect(switchedPath == true)
+        #expect(HomeBackgroundRenderer.customImageDecodeCountForTesting == 2)
+
+        // Falling back to None clears custom background immediately.
+        var noneSettings = pathChanged
+        noneSettings.background.mode = .none
+        paneA.applyCustomization(noneSettings)
+        #expect(paneA.isCustomBackgroundLoadedForTesting == false)
+    }
 }

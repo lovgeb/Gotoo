@@ -3,6 +3,7 @@ import CoreGraphics
 import CoreImage
 import Foundation
 import ImageIO
+import os
 
 /// Pure value sRGB color triple safe to pass across Swift 6 concurrency domains.
 public struct HomeBackgroundRGB: Equatable, Sendable {
@@ -364,6 +365,96 @@ public enum HomeBackgroundRenderer {
         )
     }
 
+    private struct SharedCIContextBox: @unchecked Sendable {
+        let context = CIContext(options: [.useSoftwareRenderer: false])
+    }
+
+    private struct DecodedImageCacheKey: Hashable, Sendable {
+        let path: String
+        let maxPixelSize: Int
+        let modificationTimestamp: TimeInterval
+        let fileSize: UInt64
+    }
+
+    private struct BlurredImageCacheKey: Hashable, Sendable {
+        let decodedKey: DecodedImageCacheKey
+        let roundedBlurRadius: Int
+    }
+
+    private struct CachedDecodedImage: Sendable {
+        let cgImage: CGImage
+        var lastAccessTick: UInt64
+    }
+
+    private struct CachedBlurredImage: Sendable {
+        let result: HomeCustomImageResult
+        var lastAccessTick: UInt64
+    }
+
+    private struct CustomImageCacheState: Sendable {
+        var decodedImages: [DecodedImageCacheKey: CachedDecodedImage] = [:]
+        var blurredImages: [BlurredImageCacheKey: CachedBlurredImage] = [:]
+        var accessTick: UInt64 = 0
+        var decodeCount: Int = 0
+        var blurCount: Int = 0
+
+        mutating func nextTick() -> UInt64 {
+            accessTick &+= 1
+            return accessTick
+        }
+
+        mutating func evictEntries(forPath path: String) {
+            decodedImages = decodedImages.filter { $0.key.path != path }
+            blurredImages = blurredImages.filter { $0.key.decodedKey.path != path }
+        }
+
+        mutating func evictStaleEntries(for decodedKey: DecodedImageCacheKey) {
+            decodedImages = decodedImages.filter { $0.key.path != decodedKey.path || $0.key == decodedKey }
+            blurredImages = blurredImages.filter { $0.key.decodedKey.path != decodedKey.path || $0.key.decodedKey == decodedKey }
+        }
+
+        mutating func trimDecodedCache(maxEntries: Int) {
+            while decodedImages.count > maxEntries {
+                guard let oldestKey = decodedImages.min(by: { $0.value.lastAccessTick < $1.value.lastAccessTick })?.key else {
+                    break
+                }
+                decodedImages.removeValue(forKey: oldestKey)
+            }
+        }
+
+        mutating func trimBlurredCache(maxEntries: Int) {
+            while blurredImages.count > maxEntries {
+                guard let oldestKey = blurredImages.min(by: { $0.value.lastAccessTick < $1.value.lastAccessTick })?.key else {
+                    break
+                }
+                blurredImages.removeValue(forKey: oldestKey)
+            }
+        }
+    }
+
+    private static let sharedCIContextBox = SharedCIContextBox()
+    private static let maxCachedDecodedImages: Int = 4
+    private static let maxCachedBlurredImages: Int = 8
+    private static let customImageCache = OSAllocatedUnfairLock(initialState: CustomImageCacheState())
+
+    internal nonisolated static func clearCustomImageCacheForTesting() {
+        customImageCache.withLock { state in
+            state.decodedImages.removeAll()
+            state.blurredImages.removeAll()
+            state.accessTick = 0
+            state.decodeCount = 0
+            state.blurCount = 0
+        }
+    }
+
+    internal nonisolated static var customImageDecodeCountForTesting: Int {
+        customImageCache.withLock { $0.decodeCount }
+    }
+
+    internal nonisolated static var customImageBlurCountForTesting: Int {
+        customImageCache.withLock { $0.blurCount }
+    }
+
     /// Loads, validates, downscales, and optionally blurs a local custom image off the main thread.
     /// Returns `nil` if the file is missing, is a directory, or cannot be decoded as an image.
     public static func loadCustomImage(
@@ -371,17 +462,21 @@ public enum HomeBackgroundRenderer {
         blurRadius: Double,
         maxPixelSize: Int = defaultMaxCustomImagePixels
     ) async -> HomeCustomImageResult? {
+        guard !Task.isCancelled else { return nil }
         let clampedBlur = HomeBackgroundConfig.clampBlurRadius(blurRadius)
         let clampedMaxPixels = max(64, maxPixelSize)
-        return await withCheckedContinuation { continuation in
-            DispatchQueue.global(qos: .userInitiated).async {
-                let result = loadCustomImageSync(
-                    path: path,
-                    blurRadius: clampedBlur,
-                    maxPixelSize: clampedMaxPixels
-                )
-                continuation.resume(returning: result)
-            }
+        let worker = Task.detached(priority: .userInitiated) {
+            loadCustomImageInternal(
+                path: path,
+                blurRadius: clampedBlur,
+                maxPixelSize: clampedMaxPixels,
+                checkCancellation: true
+            )
+        }
+        return await withTaskCancellationHandler {
+            await worker.value
+        } onCancel: {
+            worker.cancel()
         }
     }
 
@@ -390,6 +485,23 @@ public enum HomeBackgroundRenderer {
         blurRadius: Double = 0,
         maxPixelSize: Int = defaultMaxCustomImagePixels
     ) -> HomeCustomImageResult? {
+        loadCustomImageInternal(
+            path: path,
+            blurRadius: blurRadius,
+            maxPixelSize: maxPixelSize,
+            checkCancellation: false
+        )
+    }
+
+    private nonisolated static func loadCustomImageInternal(
+        path: String,
+        blurRadius: Double,
+        maxPixelSize: Int,
+        checkCancellation: Bool
+    ) -> HomeCustomImageResult? {
+        if checkCancellation && Task.isCancelled {
+            return nil
+        }
         let trimmed = path.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return nil }
         let expanded = (trimmed as NSString).expandingTildeInPath
@@ -399,36 +511,114 @@ public enum HomeBackgroundRenderer {
         let fm = FileManager.default
         var isDir: ObjCBool = false
         guard fm.fileExists(atPath: url.path, isDirectory: &isDir), !isDir.boolValue, fm.isReadableFile(atPath: url.path) else {
+            customImageCache.withLock { state in
+                state.evictEntries(forPath: url.path)
+            }
             return nil
         }
 
-        let sourceOptions: [CFString: Any] = [
-            kCGImageSourceShouldCache: false
-        ]
-        guard let imageSource = CGImageSourceCreateWithURL(url as CFURL, sourceOptions as CFDictionary) else {
+        let clampedMaxPixels = max(64, maxPixelSize)
+        let clampedBlur = HomeBackgroundConfig.clampBlurRadius(blurRadius)
+        let roundedBlur = clampedBlur > 0.5 ? Int(clampedBlur.rounded()) : 0
+
+        let attributes = try? fm.attributesOfItem(atPath: url.path)
+        let modificationTimestamp = (attributes?[.modificationDate] as? Date)?.timeIntervalSinceReferenceDate ?? 0
+        let fileSize = (attributes?[.size] as? NSNumber)?.uint64Value ?? 0
+
+        let decodedKey = DecodedImageCacheKey(
+            path: url.path,
+            maxPixelSize: clampedMaxPixels,
+            modificationTimestamp: modificationTimestamp,
+            fileSize: fileSize
+        )
+        let blurredKey = BlurredImageCacheKey(
+            decodedKey: decodedKey,
+            roundedBlurRadius: roundedBlur
+        )
+
+        if let cachedResult = customImageCache.withLock({ state -> HomeCustomImageResult? in
+            guard var entry = state.blurredImages[blurredKey] else { return nil }
+            entry.lastAccessTick = state.nextTick()
+            state.blurredImages[blurredKey] = entry
+            return entry.result
+        }) {
+            return cachedResult
+        }
+
+        if checkCancellation && Task.isCancelled {
             return nil
         }
 
-        let thumbOptions: [CFString: Any] = [
-            kCGImageSourceCreateThumbnailFromImageAlways: true,
-            kCGImageSourceCreateThumbnailWithTransform: true,
-            kCGImageSourceShouldCacheImmediately: true,
-            kCGImageSourceThumbnailMaxPixelSize: max(64, maxPixelSize),
-        ]
-        guard let downscaled = CGImageSourceCreateThumbnailAtIndex(imageSource, 0, thumbOptions as CFDictionary) else {
+        let downscaled: CGImage
+        if let cachedDecoded = customImageCache.withLock({ state -> CGImage? in
+            guard var entry = state.decodedImages[decodedKey] else { return nil }
+            entry.lastAccessTick = state.nextTick()
+            state.decodedImages[decodedKey] = entry
+            return entry.cgImage
+        }) {
+            downscaled = cachedDecoded
+        } else {
+            let sourceOptions: [CFString: Any] = [
+                kCGImageSourceShouldCache: false
+            ]
+            guard let imageSource = CGImageSourceCreateWithURL(url as CFURL, sourceOptions as CFDictionary) else {
+                customImageCache.withLock { state in
+                    state.evictEntries(forPath: url.path)
+                }
+                return nil
+            }
+
+            let thumbOptions: [CFString: Any] = [
+                kCGImageSourceCreateThumbnailFromImageAlways: true,
+                kCGImageSourceCreateThumbnailWithTransform: true,
+                kCGImageSourceShouldCacheImmediately: true,
+                kCGImageSourceThumbnailMaxPixelSize: clampedMaxPixels,
+            ]
+            guard let decoded = CGImageSourceCreateThumbnailAtIndex(imageSource, 0, thumbOptions as CFDictionary) else {
+                customImageCache.withLock { state in
+                    state.evictEntries(forPath: url.path)
+                }
+                return nil
+            }
+
+            downscaled = decoded
+            customImageCache.withLock { state in
+                state.decodeCount += 1
+                state.evictStaleEntries(for: decodedKey)
+                let tick = state.nextTick()
+                state.decodedImages[decodedKey] = CachedDecodedImage(cgImage: decoded, lastAccessTick: tick)
+                state.trimDecodedCache(maxEntries: maxCachedDecodedImages)
+            }
+        }
+
+        if checkCancellation && Task.isCancelled {
             return nil
         }
 
         let finalImage: CGImage
-        let clampedBlur = HomeBackgroundConfig.clampBlurRadius(blurRadius)
-        if clampedBlur > 0.5, let blurred = applyGaussianBlur(to: downscaled, radius: clampedBlur) {
-            finalImage = blurred
+        if roundedBlur > 0 {
+            let blurred = applyGaussianBlur(to: downscaled, radius: Double(roundedBlur))
+            customImageCache.withLock { state in
+                state.blurCount += 1
+            }
+            finalImage = blurred ?? downscaled
         } else {
             finalImage = downscaled
         }
 
+        if checkCancellation && Task.isCancelled {
+            return nil
+        }
+
         let avg = averageRGB(of: finalImage)
-        return HomeCustomImageResult(cgImage: finalImage, averageRGB: avg)
+        let result = HomeCustomImageResult(cgImage: finalImage, averageRGB: avg)
+        customImageCache.withLock { state in
+            state.evictStaleEntries(for: decodedKey)
+            let tick = state.nextTick()
+            state.blurredImages[blurredKey] = CachedBlurredImage(result: result, lastAccessTick: tick)
+            state.trimBlurredCache(maxEntries: maxCachedBlurredImages)
+        }
+        return result
     }
 
     private nonisolated static func applyGaussianBlur(to cgImage: CGImage, radius: Double) -> CGImage? {
@@ -439,8 +629,7 @@ public enum HomeBackgroundRenderer {
         filter.setValue(ciImage.clampedToExtent(), forKey: kCIInputImageKey)
         filter.setValue(radius, forKey: kCIInputRadiusKey)
         guard let output = filter.outputImage?.cropped(to: extent) else { return nil }
-        let context = CIContext(options: [.useSoftwareRenderer: false])
-        return context.createCGImage(output, from: extent)
+        return sharedCIContextBox.context.createCGImage(output, from: extent)
     }
 
     /// Samples a downscaled 8×8 sRGB representation of a `CGImage` to compute average color for contrast decisions.

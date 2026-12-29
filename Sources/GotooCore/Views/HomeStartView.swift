@@ -67,11 +67,16 @@ public final class HomeStartView: NSView {
     private var inlineSearchGeneration: Int = 0
     internal var inlineSearchHandlerForTesting: ((String, Int, @escaping @MainActor ([FileEntry]) -> Void) -> Void)?
 
+    internal static let defaultCustomBackgroundBlurDebounce: Duration = .milliseconds(60)
+    internal var customBackgroundBlurDebounceForTesting: Duration = defaultCustomBackgroundBlurDebounce
+
     private var customBackgroundLoadTask: Task<Void, Never>?
     private var pinnedFolderLoadTask: Task<Void, Never>?
     private var loadedCustomBackgroundImage: CGImage?
     private var loadedCustomBackgroundAverageRGB: HomeBackgroundRGB?
     private var loadedCustomBackgroundCacheKey: String = ""
+    private var pendingCustomBackgroundCacheKey: String = ""
+    private var loadedCustomBackgroundPath: String = ""
 
     private let heroIcon = GotooCenteredSymbolView(
         symbol: "sparkles.rectangle.stack",
@@ -165,6 +170,7 @@ public final class HomeStartView: NSView {
     internal var pinnedOpenFolderButtonForTesting: GotooPillButton { pinnedOpenFolderButton }
     internal var downloadsOpenFolderButtonForTesting: GotooPillButton { downloadsOpenFolderButton }
     internal var isCustomBackgroundLoadedForTesting: Bool { loadedCustomBackgroundImage != nil }
+    internal var loadedCustomBackgroundCacheKeyForTesting: String { loadedCustomBackgroundCacheKey }
 
     internal var searchFieldForTesting: GotooCapsuleSearchField {
         searchField
@@ -554,27 +560,33 @@ public final class HomeStartView: NSView {
     /// Synchronously reloads custom image background (used for immediate deterministic testing and fallback verification).
     internal func reloadCustomBackgroundSynchronouslyForTesting() {
         customBackgroundLoadTask?.cancel()
+        customBackgroundLoadTask = nil
+        pendingCustomBackgroundCacheKey = ""
         let bg = customization.background
         guard bg.mode == .customImage, !bg.customImagePath.isEmpty else {
             loadedCustomBackgroundImage = nil
             loadedCustomBackgroundAverageRGB = nil
             loadedCustomBackgroundCacheKey = ""
+            loadedCustomBackgroundPath = ""
             backdropView.customImage = nil
             backdropView.config = bg
             applyTheme(activeThemeOverride)
             return
         }
-        let cacheKey = "\(bg.customImagePath)|\(Int(bg.blurRadius.rounded()))"
+        let roundedBlur = Int(HomeBackgroundConfig.clampBlurRadius(bg.blurRadius).rounded())
+        let cacheKey = "\(bg.customImagePath)|\(roundedBlur)"
         if let result = HomeBackgroundRenderer.loadCustomImageSync(path: bg.customImagePath, blurRadius: bg.blurRadius) {
             loadedCustomBackgroundImage = result.cgImage
             loadedCustomBackgroundAverageRGB = result.averageRGB
             loadedCustomBackgroundCacheKey = cacheKey
+            loadedCustomBackgroundPath = bg.customImagePath
             backdropView.customImage = result.cgImage
             backdropView.customImageIsDark = HomeBackgroundRenderer.relativeLuminance(of: result.averageRGB) < 0.45
         } else {
             loadedCustomBackgroundImage = nil
             loadedCustomBackgroundAverageRGB = nil
             loadedCustomBackgroundCacheKey = ""
+            loadedCustomBackgroundPath = ""
             backdropView.customImage = nil
         }
         backdropView.config = bg
@@ -582,25 +594,47 @@ public final class HomeStartView: NSView {
     }
 
     private func syncCustomBackgroundIfNeeded() {
-        customBackgroundLoadTask?.cancel()
         let bg = customization.background
         backdropView.config = bg
         guard bg.mode == .customImage, !bg.customImagePath.isEmpty else {
+            customBackgroundLoadTask?.cancel()
+            customBackgroundLoadTask = nil
+            pendingCustomBackgroundCacheKey = ""
             loadedCustomBackgroundImage = nil
             loadedCustomBackgroundAverageRGB = nil
             loadedCustomBackgroundCacheKey = ""
+            loadedCustomBackgroundPath = ""
             backdropView.customImage = nil
             return
         }
-        let cacheKey = "\(bg.customImagePath)|\(Int(bg.blurRadius.rounded()))"
+        let roundedBlur = Int(HomeBackgroundConfig.clampBlurRadius(bg.blurRadius).rounded())
+        let cacheKey = "\(bg.customImagePath)|\(roundedBlur)"
         if cacheKey == loadedCustomBackgroundCacheKey, loadedCustomBackgroundImage != nil {
+            customBackgroundLoadTask?.cancel()
+            customBackgroundLoadTask = nil
+            pendingCustomBackgroundCacheKey = ""
             return
         }
+        if cacheKey == pendingCustomBackgroundCacheKey, customBackgroundLoadTask != nil {
+            return
+        }
+        customBackgroundLoadTask?.cancel()
         let path = bg.customImagePath
-        let blur = bg.blurRadius
+        let blur = Double(roundedBlur)
+        let shouldDebounce = loadedCustomBackgroundImage != nil && loadedCustomBackgroundPath == path
+        let debounceDuration = shouldDebounce ? customBackgroundBlurDebounceForTesting : .zero
+        pendingCustomBackgroundCacheKey = cacheKey
         customBackgroundLoadTask = Task { @MainActor [weak self] in
+            if debounceDuration > .zero {
+                try? await Task.sleep(for: debounceDuration)
+                guard !Task.isCancelled else { return }
+            }
             let loaded = await HomeBackgroundRenderer.loadCustomImage(path: path, blurRadius: blur)
             guard !Task.isCancelled, let self else { return }
+            if self.pendingCustomBackgroundCacheKey == cacheKey {
+                self.pendingCustomBackgroundCacheKey = ""
+                self.customBackgroundLoadTask = nil
+            }
             guard self.customization.background.mode == .customImage,
                 self.customization.background.customImagePath == path
             else { return }
@@ -608,6 +642,7 @@ public final class HomeStartView: NSView {
                 self.loadedCustomBackgroundImage = loaded.cgImage
                 self.loadedCustomBackgroundAverageRGB = loaded.averageRGB
                 self.loadedCustomBackgroundCacheKey = cacheKey
+                self.loadedCustomBackgroundPath = path
                 self.backdropView.customImage = loaded.cgImage
                 self.backdropView.customImageIsDark = HomeBackgroundRenderer.relativeLuminance(of: loaded.averageRGB) < 0.45
             } else {
@@ -615,6 +650,7 @@ public final class HomeStartView: NSView {
                 self.loadedCustomBackgroundImage = nil
                 self.loadedCustomBackgroundAverageRGB = nil
                 self.loadedCustomBackgroundCacheKey = ""
+                self.loadedCustomBackgroundPath = ""
                 self.backdropView.customImage = nil
             }
             self.backdropView.config = self.customization.background
