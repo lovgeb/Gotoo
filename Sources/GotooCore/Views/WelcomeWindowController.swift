@@ -9,6 +9,11 @@ public final class WelcomeWindowController: GotooAccessibleWindowController, NSW
     public typealias FullDiskAccessChecker = @MainActor () -> Bool
     public typealias FullDiskAccessSettingsOpener = @MainActor () -> Bool
     public typealias LocalRuntimeDetectorClosure = @Sendable () async -> [LocalModelRuntimeKind: LocalRuntimeStatus]
+    public typealias MCPClientDetectorClosure = @Sendable () async -> [SystemIntegrationService.MCPClientStatus]
+    public typealias MCPClientInstallerClosure = @Sendable (
+        SystemIntegrationService.MCPClientKind,
+        SystemIntegrationService.MCPConfigMutationAction
+    ) throws -> SystemIntegrationService.MCPConfigMutationResult
 
     private final class FlippedContentView: NSView {
         var onCancel: (() -> Void)?
@@ -119,11 +124,123 @@ public final class WelcomeWindowController: GotooAccessibleWindowController, NSW
         }
     }
 
+    private final class MCPClientRowView: NSView {
+        let client: SystemIntegrationService.MCPClientKind
+        let nameLabel = NSTextField.gotooOpticallyCenteredLabel()
+        let statusBadge = GotooStatusBadge(frame: .zero)
+        let actionButton: GotooPillButton
+        var currentAction: SystemIntegrationService.MCPConfigMutationAction = .install
+        var onAction: ((SystemIntegrationService.MCPClientKind, SystemIntegrationService.MCPConfigMutationAction) -> Void)?
+
+        init(client: SystemIntegrationService.MCPClientKind) {
+            self.client = client
+            self.actionButton = GotooPillButton(
+                title: GotooL10n.text("welcome.mcp.connectButton", defaultValue: "Connect"),
+                symbol: "link.badge.plus",
+                style: .accent
+            )
+            super.init(frame: .zero)
+            wantsLayer = true
+
+            nameLabel.stringValue = client.displayName
+            actionButton.controlSize = .small
+            actionButton.identifier = NSUserInterfaceItemIdentifier("welcome.mcp.action.\(client.rawValue)")
+            actionButton.target = self
+            actionButton.action = #selector(actionClicked)
+            addSubview(nameLabel)
+            addSubview(statusBadge)
+            addSubview(actionButton)
+        }
+
+        required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
+
+        override var isFlipped: Bool { true }
+
+        @objc private func actionClicked() {
+            onAction?(client, currentAction)
+        }
+
+        func update(status: SystemIntegrationService.MCPClientStatus, isBusy: Bool) {
+            let text: String
+            let tone: SemanticChipTone
+            switch status.state {
+            case .connected:
+                text = GotooL10n.text("prefs.ai.mcp.status.connected", defaultValue: "Connected")
+                tone = .success
+                actionButton.isHidden = true
+                actionButton.isEnabled = false
+            case .pathOutdated:
+                text = GotooL10n.text("prefs.ai.mcp.status.pathOutdated", defaultValue: "Path Outdated")
+                tone = .warning
+                currentAction = .updatePath
+                actionButton.title = GotooL10n.text("prefs.ai.mcp.btn.updatePath", defaultValue: "Update Path")
+                actionButton.symbolName = "arrow.triangle.2.circlepath"
+                actionButton.isHidden = false
+                actionButton.isEnabled = !isBusy
+            case .installed:
+                text = GotooL10n.text("prefs.ai.mcp.status.installed", defaultValue: "Installed")
+                tone = .accent
+                currentAction = .install
+                actionButton.title = GotooL10n.text("welcome.mcp.connectButton", defaultValue: "Connect")
+                actionButton.symbolName = "link.badge.plus"
+                actionButton.isHidden = false
+                actionButton.isEnabled = !isBusy
+            case .notInstalled:
+                text = GotooL10n.text("prefs.ai.mcp.status.notInstalled", defaultValue: "Not Installed")
+                tone = .neutralSecondary
+                currentAction = .install
+                actionButton.isHidden = true
+                actionButton.isEnabled = false
+            }
+            actionButton.setAccessibilityLabel("\(client.displayName) — \(actionButton.title)")
+            statusBadge.configure(
+                text: text,
+                tone: tone,
+                surface: .surfaceRaised,
+                style: .compact,
+                showsDefaultHairline: false,
+                cornerRadius: 5
+            )
+            layoutSubtree()
+        }
+
+        func layoutSubtree() {
+            let h = bounds.height
+            var rightCursor = bounds.width
+            if !actionButton.isHidden {
+                let btnH = min(h, max(24, DesignTokens.scaledDimension(24)))
+                let btnW = max(76, ceil(actionButton.intrinsicContentSize.width) + 14)
+                rightCursor -= btnW
+                actionButton.frame = NSRect(x: rightCursor, y: floor((h - btnH) / 2), width: btnW, height: btnH)
+                rightCursor -= 8
+            } else {
+                actionButton.frame = .zero
+            }
+
+            let badgeSize = statusBadge.intrinsicContentSize
+            let badgeW = min(max(78, ceil(badgeSize.width)), max(78, bounds.width * 0.40))
+            let badgeH = min(h, max(DesignTokens.scaledDimension(20), ceil(badgeSize.height)))
+            rightCursor -= badgeW
+            statusBadge.frame = NSRect(x: rightCursor, y: floor((h - badgeH) / 2), width: badgeW, height: badgeH)
+            nameLabel.frame = NSRect(x: 0, y: 0, width: max(60, rightCursor - 8), height: h)
+        }
+
+        func applyTheme(_ theme: ResolvedTheme) {
+            nameLabel.font = DesignTokens.fontMedium(12)
+            nameLabel.textColor = theme.inkPrimary
+            statusBadge.applyTheme()
+            actionButton.applyTheme()
+            layoutSubtree()
+        }
+    }
+
     private let state: AppState
     private let defaultFileManagerService: DefaultFileManagerService
     private let fullDiskAccessChecker: FullDiskAccessChecker
     private let openFullDiskAccessSettingsAction: FullDiskAccessSettingsOpener
     private let localRuntimeDetector: LocalRuntimeDetectorClosure
+    private let mcpClientDetector: MCPClientDetectorClosure
+    private let mcpClientInstaller: MCPClientInstallerClosure
 
     public var announcementService: AccessibilityAnnouncementService = .shared
     public var onOpenAIPreferences: (() -> Void)?
@@ -137,13 +254,21 @@ public final class WelcomeWindowController: GotooAccessibleWindowController, NSW
     private var localRuntimeStatuses: [LocalModelRuntimeKind: LocalRuntimeStatus] = [:]
     private var isDetectingLocalRuntimes: Bool = false
     private var localRuntimeDetectGeneration: UInt64 = 0
+    private var mcpClientStatuses: [SystemIntegrationService.MCPClientStatus] = []
+    private var isDetectingMCPClients: Bool = false
+    private var isMutatingMCPClient: Bool = false
+    private var mcpClientDetectGeneration: UInt64 = 0
+    private var mcpFeedback: String?
+    private var mcpFeedbackIsError: Bool = false
     private var didPersistCompletion: Bool = false
 
     nonisolated(unsafe) private var appDidBecomeActiveObserver: (any NSObjectProtocol)?
     nonisolated(unsafe) private var shortcutsObserverID: UUID?
     nonisolated(unsafe) private var observedState: AppState?
     nonisolated(unsafe) private var localAIDetectionTask: Task<Void, Never>?
+    nonisolated(unsafe) private var mcpDetectionTask: Task<Void, Never>?
     private var defaultFileManagerTask: Task<Void, Never>?
+    private var mcpMutationTask: Task<Void, Never>?
 
     private let rootView = FlippedContentView(frame: .zero)
     private let scrollView = NSScrollView(frame: .zero)
@@ -187,6 +312,16 @@ public final class WelcomeWindowController: GotooAccessibleWindowController, NSW
     private let aiRuntimeRows: [RuntimeRowView]
     private let openAIPrefsButton: GotooPillButton
 
+    // Card 5: MCP Clients
+    private let mcpCard = SetupCardView(frame: .zero)
+    private let mcpIconView = GotooCenteredSymbolView(symbol: "bolt.horizontal.circle", pointSize: 15, weight: .medium)
+    private let mcpTitleLabel = NSTextField.gotooOpticallyCenteredLabel()
+    private let mcpDescriptionLabel = NSTextField(wrappingLabelWithString: "")
+    private let mcpEmptyOrLoadingLabel = NSTextField(wrappingLabelWithString: "")
+    private let mcpFeedbackLabel = NSTextField(wrappingLabelWithString: "")
+    private var mcpClientRows: [MCPClientRowView] = []
+    private let openMCPPrefsButton: GotooPillButton
+
     // Footer
     private let skipButton: GotooPillButton
     private let getStartedButton: GotooPillButton
@@ -207,6 +342,15 @@ public final class WelcomeWindowController: GotooAccessibleWindowController, NSW
     internal var fdaOpenSettingsButtonForTesting: GotooPillButton { fdaOpenSettingsButton }
     internal var setDefaultFMButtonForTesting: GotooPillButton { setDefaultFMButton }
     internal var openAIPrefsButtonForTesting: GotooPillButton { openAIPrefsButton }
+    internal var mcpClientStatusesForTesting: [SystemIntegrationService.MCPClientStatus] { mcpClientStatuses }
+    internal var mcpClientBadgesForTesting: [SystemIntegrationService.MCPClientKind: GotooStatusBadge] {
+        Dictionary(uniqueKeysWithValues: mcpClientRows.map { ($0.client, $0.statusBadge) })
+    }
+    internal var mcpClientActionButtonsForTesting: [SystemIntegrationService.MCPClientKind: GotooPillButton] {
+        Dictionary(uniqueKeysWithValues: mcpClientRows.map { ($0.client, $0.actionButton) })
+    }
+    internal var openMCPPrefsButtonForTesting: GotooPillButton { openMCPPrefsButton }
+    internal var mcpFeedbackTextForTesting: String? { mcpFeedback }
 
     internal func triggerOpenFullDiskAccessSettingsForTesting() {
         openFullDiskAccessSettingsClicked()
@@ -240,6 +384,19 @@ public final class WelcomeWindowController: GotooAccessibleWindowController, NSW
         }
     }
 
+    internal func waitForMCPClientDetectionForTesting() async {
+        if let task = mcpDetectionTask {
+            await task.value
+        }
+    }
+
+    internal func triggerConnectMCPClientForTesting(
+        _ client: SystemIntegrationService.MCPClientKind,
+        action: SystemIntegrationService.MCPConfigMutationAction = .install
+    ) async {
+        await performMCPClientConnect(client: client, action: action)
+    }
+
     // MARK: - Init
 
     public init(
@@ -250,7 +407,9 @@ public final class WelcomeWindowController: GotooAccessibleWindowController, NSW
         localRuntimeDetector: LocalRuntimeDetectorClosure? = nil,
         announcementService: AccessibilityAnnouncementService = .shared,
         onOpenAIPreferences: (() -> Void)? = nil,
-        onDismissed: (() -> Void)? = nil
+        onDismissed: (() -> Void)? = nil,
+        mcpClientDetector: MCPClientDetectorClosure? = nil,
+        mcpClientInstaller: MCPClientInstallerClosure? = nil
     ) {
         self.state = state
         self.defaultFileManagerService = defaultFileManagerService
@@ -262,6 +421,18 @@ public final class WelcomeWindowController: GotooAccessibleWindowController, NSW
             localRuntimeDetector
             ?? {
                 await LocalRuntimeDetector.detectAll(activeEndpointURL: activeEndpoint)
+            }
+        self.mcpClientDetector =
+            mcpClientDetector
+            ?? {
+                await Task.detached(priority: .utility) {
+                    SystemIntegrationService.detectAllMCPClientStatuses()
+                }.value
+            }
+        self.mcpClientInstaller =
+            mcpClientInstaller
+            ?? { client, action in
+                try SystemIntegrationService.mutateMCPClientConfig(client: client, action: action)
             }
         self.onOpenAIPreferences = onOpenAIPreferences
         self.onDismissed = onDismissed
@@ -292,6 +463,15 @@ public final class WelcomeWindowController: GotooAccessibleWindowController, NSW
             tooltip: GotooL10n.text(
                 "welcome.ai.openPrefsTooltip",
                 defaultValue: "Configure local or cloud AI providers in Settings"
+            )
+        )
+        self.openMCPPrefsButton = GotooPillButton(
+            title: GotooL10n.text("welcome.mcp.openPrefsButton", defaultValue: "Open AI Preferences…"),
+            symbol: "slider.horizontal.3",
+            style: .neutral,
+            tooltip: GotooL10n.text(
+                "welcome.mcp.openPrefsTooltip",
+                defaultValue: "Manage all MCP clients, config snippets, and live handshake tests in AI Preferences"
             )
         )
         self.skipButton = GotooPillButton(
@@ -325,6 +505,7 @@ public final class WelcomeWindowController: GotooAccessibleWindowController, NSW
         installObservers()
         refreshLiveStatus()
         detectLocalRuntimesAsync()
+        detectMCPClientsAsync()
         applyTheme()
         rebuildKeyViewLoop()
     }
@@ -336,6 +517,7 @@ public final class WelcomeWindowController: GotooAccessibleWindowController, NSW
             NotificationCenter.default.removeObserver(observer)
         }
         localAIDetectionTask?.cancel()
+        mcpDetectionTask?.cancel()
         if let id = shortcutsObserverID, let stateRef = observedState {
             Task { @MainActor in
                 stateRef.removeObserver(id)
@@ -346,14 +528,19 @@ public final class WelcomeWindowController: GotooAccessibleWindowController, NSW
     // MARK: - Window Lifecycle & Accessibility
 
     public override func keyViewLoopRoots() -> [NSView] {
-        [
+        var roots: [NSView] = [
             fdaOpenSettingsButton,
             shortcutPresetSeg,
             setDefaultFMButton,
             openAIPrefsButton,
-            skipButton,
-            getStartedButton,
         ]
+        for row in mcpClientRows where !row.actionButton.isHidden && row.actionButton.isEnabled {
+            roots.append(row.actionButton)
+        }
+        roots.append(openMCPPrefsButton)
+        roots.append(skipButton)
+        roots.append(getStartedButton)
+        return roots
     }
 
     public override func preferredInitialFirstResponder() -> NSView? {
@@ -364,8 +551,12 @@ public final class WelcomeWindowController: GotooAccessibleWindowController, NSW
         markOnboardingCompletedIfNeeded()
         localAIDetectionTask?.cancel()
         localAIDetectionTask = nil
+        mcpDetectionTask?.cancel()
+        mcpDetectionTask = nil
         defaultFileManagerTask?.cancel()
         defaultFileManagerTask = nil
+        mcpMutationTask?.cancel()
+        mcpMutationTask = nil
         announcementService.cancelPending(for: .welcome)
         cleanupObservers()
         onDismissed?()
@@ -401,6 +592,25 @@ public final class WelcomeWindowController: GotooAccessibleWindowController, NSW
         }
     }
 
+    public func detectMCPClientsAsync() {
+        mcpClientDetectGeneration &+= 1
+        let generation = mcpClientDetectGeneration
+        isDetectingMCPClients = true
+        updateMCPClientsUI()
+
+        mcpDetectionTask?.cancel()
+        let detector = mcpClientDetector
+        mcpDetectionTask = Task { @MainActor [weak self] in
+            let detected = await detector()
+            guard let self, !Task.isCancelled, self.mcpClientDetectGeneration == generation else { return }
+            self.isDetectingMCPClients = false
+            self.mcpClientStatuses = detected
+            self.updateMCPClientsUI()
+            self.applyTheme()
+            self.rebuildKeyViewLoop()
+        }
+    }
+
     // MARK: - Theme & Text Scale
 
     public func applyTheme() {
@@ -421,7 +631,7 @@ public final class WelcomeWindowController: GotooAccessibleWindowController, NSW
 
         let cardBorderWidth = theme.isIncreasedContrast ? DesignTokens.strokeRegular : DesignTokens.strokeHairline
         let cardBorderColor = theme.isIncreasedContrast ? theme.strokeStrong.cgColor : theme.hairline.cgColor
-        for card in [fdaCard, shortcutCard, defaultFMCard, aiCard] {
+        for card in [fdaCard, shortcutCard, defaultFMCard, aiCard, mcpCard] {
             card.wantsLayer = true
             card.layer?.cornerRadius = DesignTokens.radiusCard
             card.layer?.backgroundColor = theme.surfaceRaised.cgColor
@@ -467,6 +677,21 @@ public final class WelcomeWindowController: GotooAccessibleWindowController, NSW
             row.applyTheme(theme)
         }
         openAIPrefsButton.applyTheme()
+
+        // MCP Clients card
+        mcpIconView.tintColor = theme.accent
+        mcpTitleLabel.font = DesignTokens.fontMedium(13)
+        mcpTitleLabel.textColor = theme.inkPrimary
+        mcpDescriptionLabel.font = DesignTokens.fontBody(12)
+        mcpDescriptionLabel.textColor = theme.inkSecondary
+        mcpEmptyOrLoadingLabel.font = DesignTokens.fontSmall(11.5)
+        mcpEmptyOrLoadingLabel.textColor = theme.inkSecondary
+        mcpFeedbackLabel.font = DesignTokens.fontSmall(11.5)
+        mcpFeedbackLabel.textColor = mcpFeedbackIsError ? theme.danger : theme.success
+        for row in mcpClientRows {
+            row.applyTheme(theme)
+        }
+        openMCPPrefsButton.applyTheme()
 
         // Footer
         footerDivider.wantsLayer = true
@@ -582,6 +807,28 @@ public final class WelcomeWindowController: GotooAccessibleWindowController, NSW
         aiCard.addSubview(openAIPrefsButton)
         documentView.addSubview(aiCard)
 
+        // Card 5: MCP Clients
+        mcpTitleLabel.stringValue = GotooL10n.text("welcome.mcp.title", defaultValue: "MCP Clients")
+        mcpDescriptionLabel.stringValue = GotooL10n.text(
+            "welcome.mcp.description",
+            defaultValue: "Connect detected AI assistants to Gotoo's local --mcp-stdio server with one click."
+        )
+        mcpEmptyOrLoadingLabel.stringValue = GotooL10n.text(
+            "welcome.mcp.checking",
+            defaultValue: "Checking installed MCP clients…"
+        )
+        mcpFeedbackLabel.isHidden = true
+        openMCPPrefsButton.target = self
+        openMCPPrefsButton.action = #selector(openAIPreferencesClicked)
+        openMCPPrefsButton.identifier = NSUserInterfaceItemIdentifier("welcome.mcp.openPrefsBtn")
+        mcpCard.addSubview(mcpIconView)
+        mcpCard.addSubview(mcpTitleLabel)
+        mcpCard.addSubview(mcpDescriptionLabel)
+        mcpCard.addSubview(mcpEmptyOrLoadingLabel)
+        mcpCard.addSubview(mcpFeedbackLabel)
+        mcpCard.addSubview(openMCPPrefsButton)
+        documentView.addSubview(mcpCard)
+
         // Footer
         skipButton.target = self
         skipButton.action = #selector(skipClicked)
@@ -635,7 +882,10 @@ public final class WelcomeWindowController: GotooAccessibleWindowController, NSW
         y = layoutDefaultFileManagerCard(x: padX, y: y, width: cardW, pad: cardPad) + cardGap
 
         // Card 4: Local AI Readiness
-        y = layoutLocalAICard(x: padX, y: y, width: cardW, pad: cardPad) + 18
+        y = layoutLocalAICard(x: padX, y: y, width: cardW, pad: cardPad) + cardGap
+
+        // Card 5: MCP Clients
+        y = layoutMCPClientsCard(x: padX, y: y, width: cardW, pad: cardPad) + 18
 
         documentView.frame = NSRect(x: 0, y: 0, width: docW, height: max(scrollView.bounds.height, y))
     }
@@ -783,6 +1033,61 @@ public final class WelcomeWindowController: GotooAccessibleWindowController, NSW
 
         let cardH = cursorY + btnH + pad
         aiCard.frame = NSRect(x: x, y: y, width: width, height: cardH)
+        return y + cardH
+    }
+
+    private func layoutMCPClientsCard(x: CGFloat, y: CGFloat, width: CGFloat, pad: CGFloat) -> CGFloat {
+        let innerW = width - pad * 2
+        let titleRowH = max(22, DesignTokens.scaledDimension(22))
+
+        mcpIconView.frame = NSRect(x: pad, y: pad, width: 18, height: titleRowH)
+        mcpTitleLabel.frame = NSRect(
+            x: mcpIconView.frame.maxX + 8,
+            y: pad,
+            width: max(80, innerW - 26),
+            height: titleRowH
+        )
+
+        var cursorY = pad + titleRowH + 6
+        let descH = measuredWrappingHeight(mcpDescriptionLabel, width: innerW)
+        mcpDescriptionLabel.frame = NSRect(x: pad, y: cursorY, width: innerW, height: descH)
+        cursorY += descH + 8
+
+        if mcpClientRows.isEmpty {
+            mcpEmptyOrLoadingLabel.isHidden = false
+            let emptyH = measuredWrappingHeight(mcpEmptyOrLoadingLabel, width: innerW)
+            mcpEmptyOrLoadingLabel.frame = NSRect(x: pad, y: cursorY, width: innerW, height: emptyH)
+            cursorY += emptyH + 6
+        } else {
+            mcpEmptyOrLoadingLabel.isHidden = true
+            mcpEmptyOrLoadingLabel.frame = .zero
+            let rowH = max(28, DesignTokens.scaledDimension(28))
+            for row in mcpClientRows {
+                row.frame = NSRect(x: pad, y: cursorY, width: innerW, height: rowH)
+                row.layoutSubtree()
+                cursorY += rowH + 4
+            }
+        }
+
+        if let feedback = mcpFeedback, !feedback.isEmpty {
+            mcpFeedbackLabel.isHidden = false
+            mcpFeedbackLabel.stringValue = feedback
+            cursorY += 4
+            let feedbackH = measuredWrappingHeight(mcpFeedbackLabel, width: innerW)
+            mcpFeedbackLabel.frame = NSRect(x: pad, y: cursorY, width: innerW, height: feedbackH)
+            cursorY += feedbackH + 4
+        } else {
+            mcpFeedbackLabel.isHidden = true
+            mcpFeedbackLabel.frame = .zero
+        }
+
+        let btnH = max(26, DesignTokens.scaledDimension(26))
+        let btnW = max(144, ceil(openMCPPrefsButton.intrinsicContentSize.width) + 18)
+        cursorY += 4
+        openMCPPrefsButton.frame = NSRect(x: pad, y: cursorY, width: btnW, height: btnH)
+
+        let cardH = cursorY + btnH + pad
+        mcpCard.frame = NSRect(x: x, y: y, width: width, height: cardH)
         return y + cardH
     }
 
@@ -954,6 +1259,148 @@ public final class WelcomeWindowController: GotooAccessibleWindowController, NSW
         for row in aiRuntimeRows {
             row.update(status: localRuntimeStatuses[row.runtime], isChecking: isDetectingLocalRuntimes)
         }
+    }
+
+    private func updateMCPClientsUI() {
+        for row in mcpClientRows {
+            row.removeFromSuperview()
+        }
+        mcpClientRows.removeAll()
+
+        if isDetectingMCPClients && mcpClientStatuses.isEmpty {
+            mcpEmptyOrLoadingLabel.stringValue = GotooL10n.text(
+                "welcome.mcp.checking",
+                defaultValue: "Checking installed MCP clients…"
+            )
+            return
+        }
+
+        let detected = mcpClientStatuses.filter { $0.state != .notInstalled }
+        if detected.isEmpty {
+            mcpEmptyOrLoadingLabel.stringValue = GotooL10n.text(
+                "welcome.mcp.noneDetected",
+                defaultValue: "No supported MCP clients detected yet. You can configure any client later in AI Preferences."
+            )
+            return
+        }
+
+        let theme = state.resolvedTheme
+        for status in detected {
+            let row = MCPClientRowView(client: status.client)
+            row.update(status: status, isBusy: isMutatingMCPClient)
+            row.applyTheme(theme)
+            row.onAction = { [weak self] client, action in
+                self?.connectMCPClientClicked(client: client, action: action)
+            }
+            mcpCard.addSubview(row)
+            mcpClientRows.append(row)
+        }
+    }
+
+    private func connectMCPClientClicked(
+        client: SystemIntegrationService.MCPClientKind,
+        action: SystemIntegrationService.MCPConfigMutationAction
+    ) {
+        guard !isMutatingMCPClient else { return }
+        mcpMutationTask?.cancel()
+        mcpMutationTask = Task { @MainActor [weak self] in
+            await self?.performMCPClientConnect(client: client, action: action)
+        }
+    }
+
+    private func performMCPClientConnect(
+        client: SystemIntegrationService.MCPClientKind,
+        action: SystemIntegrationService.MCPConfigMutationAction
+    ) async {
+        guard !isMutatingMCPClient else { return }
+        let targetURL =
+            mcpClientStatuses.first(where: { $0.client == client })?.configURL
+            ?? SystemIntegrationService.mcpConfigFileURL(for: client)
+        let targetDisplay = (targetURL.path as NSString).abbreviatingWithTildeInPath
+
+        let confirmTitle: String
+        let confirmMessage: String
+        let confirmButtonTitle: String
+        if action == .updatePath {
+            confirmTitle = String(
+                format: GotooL10n.text("prefs.ai.mcp.confirm.updateTitle", defaultValue: "Update Gotoo MCP Path for %@?"),
+                client.displayName
+            )
+            confirmMessage = String(
+                format: GotooL10n.text(
+                    "prefs.ai.mcp.confirm.updateMessage",
+                    defaultValue: """
+                        Gotoo will update the "gotoo" executable path in:
+                        %@
+
+                        All other settings and MCP servers will be preserved, \
+                        and a backup will be created before writing.
+                        """
+                ),
+                targetDisplay
+            )
+            confirmButtonTitle = GotooL10n.text("prefs.ai.mcp.btn.updatePath", defaultValue: "Update Path")
+        } else {
+            confirmTitle = String(
+                format: GotooL10n.text("prefs.ai.mcp.confirm.installTitle", defaultValue: "Install Gotoo MCP for %@?"),
+                client.displayName
+            )
+            confirmMessage = String(
+                format: GotooL10n.text(
+                    "prefs.ai.mcp.confirm.installMessage",
+                    defaultValue: """
+                        Gotoo will update only the "gotoo" MCP server entry in:
+                        %@
+
+                        Existing settings, sibling MCP servers, and comments will be preserved, \
+                        and a backup will be created if the file already exists.
+                        """
+                ),
+                targetDisplay
+            )
+            confirmButtonTitle = GotooL10n.text("welcome.mcp.connectButton", defaultValue: "Connect")
+        }
+
+        let confirmed = await WindowSheetCoordinator.confirm(
+            in: window,
+            title: confirmTitle,
+            message: confirmMessage,
+            confirmTitle: confirmButtonTitle,
+            cancelTitle: GotooL10n.text("prefs.common.cancel", defaultValue: "Cancel"),
+            style: .informational
+        )
+        guard confirmed else { return }
+
+        isMutatingMCPClient = true
+        updateMCPClientsUI()
+        applyTheme()
+
+        do {
+            let result = try mcpClientInstaller(client, action)
+            isMutatingMCPClient = false
+            if let idx = mcpClientStatuses.firstIndex(where: { $0.client == client }) {
+                mcpClientStatuses[idx] = result.updatedStatus
+            } else {
+                mcpClientStatuses.append(result.updatedStatus)
+            }
+            mcpFeedbackIsError = false
+            mcpFeedback = String(
+                format: GotooL10n.text("welcome.mcp.connectedFeedback", defaultValue: "Connected %@ to Gotoo MCP."),
+                client.displayName
+            )
+        } catch {
+            isMutatingMCPClient = false
+            mcpFeedbackIsError = true
+            mcpFeedback = String(
+                format: GotooL10n.text("prefs.ai.mcp.status.mutationFailed", defaultValue: "✕ %@ MCP update failed: %@"),
+                client.displayName,
+                error.localizedDescription
+            )
+        }
+
+        updateMCPClientsUI()
+        applyTheme()
+        rebuildKeyViewLoop()
     }
 
     private func announceLocalRuntimeDetectionSummary(_ detected: [LocalModelRuntimeKind: LocalRuntimeStatus]) {

@@ -71997,6 +71997,567 @@
           }
         }
       }
+    },
+    "mcp.installer.error.invalidJSONRoot": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Existing config file is not a valid JSON object: %@"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "现有配置文件不是有效的 JSON 对象：%@"
+          }
+        }
+      }
+    },
+    "mcp.installer.error.invalidJSONServersContainer": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Existing mcpServers field is not a JSON object: %@"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "现有的 mcpServers 字段不是 JSON 对象：%@"
+          }
+        }
+      }
+    },
+    "mcp.installer.error.invalidTargetPath": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Target config path could not be validated safely: %@"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "无法安全校验目标配置路径：%@"
+          }
+        }
+      }
+    },
+    "mcp.installer.error.sensitiveTargetPath": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Target config path is protected by PrivacyGuard: %@"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "目标配置路径受 PrivacyGuard 保护，禁止写入：%@"
+          }
+        }
+      }
+    },
+    "mcp.installer.error.serializationFailed": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Could not serialize updated MCP config: %@"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "无法序列化更新后的 MCP 配置：%@"
+          }
+        }
+      }
+    },
+    "mcp.installer.error.unreadableExistingConfig": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Could not read existing MCP config file: %@"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "无法读取现有的 MCP 配置文件：%@"
+          }
+        }
+      }
+    },
+    "mcp.installer.error.writeFailed": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Could not write MCP config file: %@"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "无法写入 MCP 配置文件：%@"
+          }
+        }
+      }
+    },
+    "prefs.ai.mcp.btn.install": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Install"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "安装"
+          }
+        }
+      }
+    },
+    "prefs.ai.mcp.btn.uninstall": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Uninstall"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "卸载"
+          }
+        }
+      }
+    },
+    "prefs.ai.mcp.btn.updatePath": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Update Path"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "更新路径"
+          }
+        }
+      }
+    },
+    "prefs.ai.mcp.confirm.installMessage": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Gotoo will update only the \"gotoo\" MCP server entry in:\n%@\n\nExisting settings, sibling MCP servers, and comments will be preserved, and a backup will be created if the file already exists."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Gotoo 仅会在以下文件中更新 \"gotoo\" MCP 服务条目：\n%@\n\n现有配置、其他 MCP 服务及注释均会完整保留；若文件已存在，写入前将自动创建备份。"
+          }
+        }
+      }
+    },
+    "prefs.ai.mcp.confirm.installTitle": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Install Gotoo MCP for %@?"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "为 %@ 安装 Gotoo MCP？"
+          }
+        }
+      }
+    },
+    "prefs.ai.mcp.confirm.uninstallMessage": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Gotoo will remove only the \"gotoo\" entry from:\n%@\n\nAll other settings and sibling MCP servers will remain intact, and a backup will be created before writing."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Gotoo 仅会从以下文件中移除 \"gotoo\" 条目：\n%@\n\n其他所有配置与同级 MCP 服务均保持不变，写入前将自动创建备份。"
+          }
+        }
+      }
+    },
+    "prefs.ai.mcp.confirm.uninstallTitle": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Uninstall Gotoo MCP from %@?"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "从 %@ 卸载 Gotoo MCP？"
+          }
+        }
+      }
+    },
+    "prefs.ai.mcp.confirm.updateMessage": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Gotoo will update the \"gotoo\" executable path in:\n%@\n\nAll other settings and MCP servers will be preserved, and a backup will be created before writing."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Gotoo 将在以下文件中更新 \"gotoo\" 可执行文件路径：\n%@\n\n其他所有配置与 MCP 服务均会保留，写入前将自动创建备份。"
+          }
+        }
+      }
+    },
+    "prefs.ai.mcp.confirm.updateTitle": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Update Gotoo MCP Path for %@?"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "更新 %@ 的 Gotoo MCP 路径？"
+          }
+        }
+      }
+    },
+    "prefs.ai.mcp.status.connected": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Connected"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "已连接"
+          }
+        }
+      }
+    },
+    "prefs.ai.mcp.status.installed": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Installed"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "已安装"
+          }
+        }
+      }
+    },
+    "prefs.ai.mcp.status.installedSuccess": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "✓ Installed Gotoo MCP for %@"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "✓ 已为 %@ 安装 Gotoo MCP"
+          }
+        }
+      }
+    },
+    "prefs.ai.mcp.status.mutationFailed": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "✕ %@ MCP update failed: %@"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "✕ %@ MCP 更新失败：%@"
+          }
+        }
+      }
+    },
+    "prefs.ai.mcp.status.notInstalled": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Not Installed"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "未安装"
+          }
+        }
+      }
+    },
+    "prefs.ai.mcp.status.pathOutdated": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Path Outdated"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "路径已过期"
+          }
+        }
+      }
+    },
+    "prefs.ai.mcp.status.uninstalledSuccess": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "✓ Removed Gotoo MCP from %@"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "✓ 已从 %@ 移除 Gotoo MCP"
+          }
+        }
+      }
+    },
+    "prefs.ai.mcp.status.updatedSuccess": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "✓ Updated Gotoo MCP path for %@"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "✓ 已更新 %@ 的 Gotoo MCP 路径"
+          }
+        }
+      }
+    },
+    "prefs.ai.mcpCopiedTOMLForClientStatus": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "✓ Copied %@ MCP config TOML to clipboard"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "✓ 已复制 %@ 的 MCP 配置 TOML 到剪贴板"
+          }
+        }
+      }
+    },
+    "welcome.mcp.checking": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Checking installed MCP clients…"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "正在检测已安装的 MCP 客户端…"
+          }
+        }
+      }
+    },
+    "welcome.mcp.connectButton": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Connect"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "连接"
+          }
+        }
+      }
+    },
+    "welcome.mcp.connectedFeedback": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Connected %@ to Gotoo MCP."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "已将 %@ 连接到 Gotoo MCP。"
+          }
+        }
+      }
+    },
+    "welcome.mcp.description": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Connect detected AI assistants to Gotoo's local --mcp-stdio server with one click."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "一键将已检测到的 AI 助手连接到 Gotoo 本地 --mcp-stdio 服务。"
+          }
+        }
+      }
+    },
+    "welcome.mcp.noneDetected": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "No supported MCP clients detected yet. You can configure any client later in AI Preferences."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "暂未检测到受支持的 MCP 客户端，您可稍后在 AI 偏好设置中手动配置。"
+          }
+        }
+      }
+    },
+    "welcome.mcp.openPrefsButton": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Open AI Preferences…"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "打开 AI 偏好设置…"
+          }
+        }
+      }
+    },
+    "welcome.mcp.openPrefsTooltip": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Manage all MCP clients, config snippets, and live handshake tests in AI Preferences"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "在 AI 偏好设置中管理全部 MCP 客户端、配置片段与实时握手测试"
+          }
+        }
+      }
+    },
+    "welcome.mcp.title": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "MCP Clients"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "MCP 客户端"
+          }
+        }
+      }
     }
   },
   "version": "1.0"
