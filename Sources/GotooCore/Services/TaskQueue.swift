@@ -875,7 +875,9 @@ public final class TaskQueue {
                         processHandler: { proc in
                             taskItem.activeProcess = proc
                             if taskItem.isCancelled {
-                                proc.terminate()
+                                if proc.isRunning {
+                                    proc.terminate()
+                                }
                             } else if taskItem.isPaused && proc.isRunning && proc.processIdentifier > 0 {
                                 _ = kill(proc.processIdentifier, SIGSTOP)
                             }
@@ -904,7 +906,9 @@ public final class TaskQueue {
                         processHandler: { proc in
                             taskItem.activeProcess = proc
                             if taskItem.isCancelled {
-                                proc.terminate()
+                                if proc.isRunning {
+                                    proc.terminate()
+                                }
                             } else if taskItem.isPaused && proc.isRunning && proc.processIdentifier > 0 {
                                 _ = kill(proc.processIdentifier, SIGSTOP)
                             }
