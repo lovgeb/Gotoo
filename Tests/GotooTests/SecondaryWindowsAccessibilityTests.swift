@@ -462,4 +462,314 @@ struct SecondaryWindowsAccessibilityTests {
         #expect(missingHarness.poster.posted.count == 1)
         #expect(missingHarness.poster.posted.first?.priority == .high)
     }
+
+    // MARK: - 5. ArchiveInspectorWindowController
+
+    @MainActor
+    private func makeKeyEvent(
+        keyCode: UInt16,
+        characters: String = "",
+        modifiers: NSEvent.ModifierFlags = []
+    ) throws -> NSEvent {
+        try #require(
+            NSEvent.keyEvent(
+                with: .keyDown,
+                location: .zero,
+                modifierFlags: modifiers,
+                timestamp: 0,
+                windowNumber: 0,
+                context: nil,
+                characters: characters,
+                charactersIgnoringModifiers: characters,
+                isARepeat: false,
+                keyCode: keyCode
+            )
+        )
+    }
+
+    private func makeArchiveFixture(in dir: URL) throws -> URL {
+        let src = dir.appendingPathComponent("ArchiveFixtureSrc", isDirectory: true)
+        let docsDir = src.appendingPathComponent("docs", isDirectory: true)
+        try FileManager.default.createDirectory(at: docsDir, withIntermediateDirectories: true)
+
+        let nestedURL = docsDir.appendingPathComponent("nested.txt")
+        let readmeURL = src.appendingPathComponent("readme.txt")
+        let notesURL = src.appendingPathComponent("notes.txt")
+        let pixelURL = src.appendingPathComponent("pixel.png")
+
+        try Data("nested-body".utf8).write(to: nestedURL)
+        try Data("readme-body".utf8).write(to: readmeURL)
+        try Data("notes-body".utf8).write(to: notesURL)
+        let pngBase64 = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII="
+        let pngData = try #require(Data(base64Encoded: pngBase64))
+        try pngData.write(to: pixelURL)
+
+        let zipURL = dir.appendingPathComponent("fixture.zip")
+        let entries = [docsDir, readmeURL, notesURL, pixelURL].map { FileService.makeEntry(for: $0) }
+        _ = try FileService.compress(entries, to: zipURL, format: .zip).get()
+        return zipURL
+    }
+
+    @MainActor
+    @Test("ArchiveInspectorWindowController supports keyboard directory navigation and guards edge cases")
+    func archiveInspectorKeyboardNavigationAndEdgeCases() async throws {
+        _ = NSApplication.shared
+        let dir = try makeTempDir(prefix: "gotoo-a11y-archive-kb")
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        let zipURL = try makeArchiveFixture(in: dir)
+        let harness = makeAnnouncementHarness()
+        let controller = ArchiveInspectorWindowController(archiveURL: zipURL, announcementService: harness.service)
+        defer { controller.close() }
+        await controller.waitForLoadForTesting()
+
+        let table = controller.tableViewForTesting
+        let names = controller.displayedEntryNamesForTesting
+        let docsRow = try #require(names.firstIndex(of: "docs"))
+        let readmeRow = try #require(names.firstIndex(of: "readme.txt"))
+
+        // Backspace and Cmd-Up at archive root are safe no-ops.
+        #expect(controller.currentDirPathForTesting.isEmpty)
+        table.keyDown(with: try makeKeyEvent(keyCode: 51))
+        table.keyDown(with: try makeKeyEvent(keyCode: 126, modifiers: [.command, .numericPad, .function]))
+        #expect(controller.currentDirPathForTesting.isEmpty)
+
+        // Return, Enter, and Cmd-Down on a file row do not navigate.
+        table.selectRowIndexes(IndexSet(integer: readmeRow), byExtendingSelection: false)
+        table.keyDown(with: try makeKeyEvent(keyCode: 36, characters: "\r"))
+        table.keyDown(with: try makeKeyEvent(keyCode: 76, characters: "\u{3}", modifiers: [.numericPad]))
+        table.keyDown(with: try makeKeyEvent(keyCode: 125, modifiers: [.command, .numericPad, .function]))
+        #expect(controller.currentDirPathForTesting.isEmpty)
+
+        // Multi-select (including a folder) does not navigate.
+        table.selectRowIndexes(IndexSet([docsRow, readmeRow]), byExtendingSelection: false)
+        table.keyDown(with: try makeKeyEvent(keyCode: 36, characters: "\r"))
+        table.keyDown(with: try makeKeyEvent(keyCode: 76, characters: "\u{3}", modifiers: [.numericPad]))
+        table.keyDown(with: try makeKeyEvent(keyCode: 125, modifiers: [.command, .numericPad, .function]))
+        #expect(controller.currentDirPathForTesting.isEmpty)
+
+        // Return enters the selected directory.
+        table.selectRowIndexes(IndexSet(integer: docsRow), byExtendingSelection: false)
+        table.keyDown(with: try makeKeyEvent(keyCode: 36, characters: "\r"))
+        #expect(controller.currentDirPathForTesting == "docs")
+        #expect(controller.displayedEntryNamesForTesting == ["nested.txt"])
+
+        // Backspace and Cmd-Up are safe no-ops while a search filter is active.
+        controller.setSearchQueryForTesting("nested")
+        table.keyDown(with: try makeKeyEvent(keyCode: 51))
+        table.keyDown(with: try makeKeyEvent(keyCode: 126, modifiers: [.command, .numericPad, .function]))
+        #expect(controller.currentDirPathForTesting == "docs")
+
+        // Clearing search allows Backspace to return to root.
+        controller.setSearchQueryForTesting("")
+        table.keyDown(with: try makeKeyEvent(keyCode: 51))
+        #expect(controller.currentDirPathForTesting.isEmpty)
+
+        // Enter (numpad) enters directory, and Cmd-Up returns to root.
+        let docsRowAfterBack = try #require(controller.displayedEntryNamesForTesting.firstIndex(of: "docs"))
+        table.selectRowIndexes(IndexSet(integer: docsRowAfterBack), byExtendingSelection: false)
+        table.keyDown(with: try makeKeyEvent(keyCode: 76, characters: "\u{3}", modifiers: [.numericPad]))
+        #expect(controller.currentDirPathForTesting == "docs")
+
+        table.keyDown(with: try makeKeyEvent(keyCode: 126, modifiers: [.command, .numericPad, .function]))
+        #expect(controller.currentDirPathForTesting.isEmpty)
+
+        // Cmd-Down enters directory.
+        let docsRowForCmdDown = try #require(controller.displayedEntryNamesForTesting.firstIndex(of: "docs"))
+        table.selectRowIndexes(IndexSet(integer: docsRowForCmdDown), byExtendingSelection: false)
+        table.keyDown(with: try makeKeyEvent(keyCode: 125, modifiers: [.command, .numericPad, .function]))
+        #expect(controller.currentDirPathForTesting == "docs")
+    }
+
+    @MainActor
+    @Test("ArchiveInspectorWindowController scales labels, buttons, searchField, header layout, and row cells at 200%")
+    func archiveInspectorTextScalingAt200Percent() async throws {
+        _ = NSApplication.shared
+        let prevScale = DesignTokens.activeTextScale
+        defer { DesignTokens.configureTextScale(prevScale) }
+        DesignTokens.configureTextScale(1.0)
+
+        let dir = try makeTempDir(prefix: "gotoo-a11y-archive-scale")
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        let zipURL = try makeArchiveFixture(in: dir)
+        let harness = makeAnnouncementHarness()
+        let controller = ArchiveInspectorWindowController(archiveURL: zipURL, announcementService: harness.service)
+        defer { controller.close() }
+        await controller.waitForLoadForTesting()
+
+        let responsive: any TextScaleResponsive = controller
+        let table = controller.tableViewForTesting
+        let col = try #require(table.tableColumns.first)
+        let fileRow = try #require(controller.displayedEntryNamesForTesting.firstIndex(of: "readme.txt"))
+
+        let basePathSize = controller.pathLabelForTesting.font?.pointSize ?? 0
+        let baseStatsSize = controller.statsLabelForTesting.font?.pointSize ?? 0
+        let basePreviewTitleSize = controller.previewTitleLabelForTesting.font?.pointSize ?? 0
+        let basePreviewTextSize = controller.previewTextLabelForTesting.font?.pointSize ?? 0
+        let baseSelectionSummarySize = controller.selectionSummaryLabelForTesting.font?.pointSize ?? 0
+        let baseUpBtnSize = controller.upButtonForTesting.font?.pointSize ?? 0
+        let baseExtractPrimarySize = controller.extractPrimaryButtonForTesting.font?.pointSize ?? 0
+        let baseExtractToSize = controller.extractToButtonForTesting.font?.pointSize ?? 0
+        let baseSearchFontSize = controller.searchFieldForTesting.textFieldForTesting.font?.pointSize ?? 0
+
+        #expect(controller.searchFieldHeightConstraintForTesting?.constant == 26)
+        #expect(table.rowHeight == 36)
+
+        let baseCell = try #require(controller.tableView(table, viewFor: col, row: fileRow))
+        baseCell.frame = NSRect(x: 0, y: 0, width: 520, height: table.rowHeight)
+        baseCell.layoutSubtreeIfNeeded()
+        let baseCellLabels = baseCell.subviews.compactMap { $0 as? NSTextField }.sorted { $0.frame.minX < $1.frame.minX }
+        #expect(baseCellLabels.count == 2)
+        let baseCellNameSize = baseCellLabels[0].font?.pointSize ?? 0
+        let baseCellMetaSize = baseCellLabels[1].font?.pointSize ?? 0
+        let baseCellMetaWidth = baseCellLabels[1].frame.width
+
+        // Switch to 200% text scale.
+        DesignTokens.configureTextScale(2.0)
+        responsive.applyTextScale()
+        controller.window?.contentView?.layoutSubtreeIfNeeded()
+
+        #expect((controller.pathLabelForTesting.font?.pointSize ?? 0) > basePathSize)
+        #expect((controller.statsLabelForTesting.font?.pointSize ?? 0) > baseStatsSize)
+        #expect((controller.previewTitleLabelForTesting.font?.pointSize ?? 0) > basePreviewTitleSize)
+        #expect((controller.previewTextLabelForTesting.font?.pointSize ?? 0) > basePreviewTextSize)
+        #expect((controller.selectionSummaryLabelForTesting.font?.pointSize ?? 0) > baseSelectionSummarySize)
+        #expect((controller.upButtonForTesting.font?.pointSize ?? 0) > baseUpBtnSize)
+        #expect((controller.extractPrimaryButtonForTesting.font?.pointSize ?? 0) > baseExtractPrimarySize)
+        #expect((controller.extractToButtonForTesting.font?.pointSize ?? 0) > baseExtractToSize)
+        #expect((controller.searchFieldForTesting.textFieldForTesting.font?.pointSize ?? 0) > baseSearchFontSize)
+        #expect(
+            controller.searchFieldHeightConstraintForTesting?.constant
+                == controller.searchFieldForTesting.intrinsicContentSize.height
+        )
+        #expect((controller.searchFieldHeightConstraintForTesting?.constant ?? 0) >= 52)
+        #expect(table.rowHeight == DesignTokens.scaledRowHeight(36))
+        #expect(table.rowHeight == 72)
+
+        // Header controls and mainCard must remain non-overlapping at 200% scale.
+        let mainCardFrame = controller.mainCardForTesting.frame
+        let pathFrame = controller.pathLabelForTesting.frame
+        let statsFrame = controller.statsLabelForTesting.frame
+        let searchFrame = controller.searchFieldForTesting.frame
+        let upFrame = controller.upButtonForTesting.frame
+        #expect(mainCardFrame.maxY < statsFrame.minY)
+        #expect(mainCardFrame.maxY < searchFrame.minY)
+        #expect(mainCardFrame.maxY < upFrame.minY)
+        #expect(statsFrame.maxY <= pathFrame.minY)
+
+        // ArchiveRowCell scales fonts, iconView size, and metaLabel width without overlap.
+        let scaledCell = try #require(controller.tableView(table, viewFor: col, row: fileRow))
+        scaledCell.frame = NSRect(x: 0, y: 0, width: 520, height: table.rowHeight)
+        scaledCell.layoutSubtreeIfNeeded()
+        let scaledIcon = try #require(scaledCell.subviews.compactMap { $0 as? NSImageView }.first)
+        let scaledCellLabels = scaledCell.subviews.compactMap { $0 as? NSTextField }.sorted { $0.frame.minX < $1.frame.minX }
+        #expect(scaledCellLabels.count == 2)
+        #expect((scaledCellLabels[0].font?.pointSize ?? 0) > baseCellNameSize)
+        #expect((scaledCellLabels[1].font?.pointSize ?? 0) > baseCellMetaSize)
+        #expect(scaledIcon.frame.width == DesignTokens.scaledDimension(18))
+        #expect(scaledIcon.frame.height == DesignTokens.scaledDimension(18))
+        #expect(scaledCellLabels[1].frame.width > baseCellMetaWidth)
+        #expect(scaledCellLabels[0].frame.maxX <= scaledCellLabels[1].frame.minX)
+    }
+
+    @MainActor
+    @Test("ArchiveInspectorWindowController announces filter counts, queued extraction, preview errors, and sets accessible names")
+    func archiveInspectorAnnouncementsAndAccessibleNames() async throws {
+        _ = NSApplication.shared
+        let dir = try makeTempDir(prefix: "gotoo-a11y-archive-announce")
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        let zipURL = try makeArchiveFixture(in: dir)
+        let harness = makeAnnouncementHarness()
+        let controller = ArchiveInspectorWindowController(archiveURL: zipURL, announcementService: harness.service)
+        defer { controller.close() }
+        await controller.waitForLoadForTesting()
+
+        // Non-search load emits only operationBar.stop(...) completion (no duplicate filter announcement).
+        harness.scheduler.advance(by: 0.30)
+        let countAfterLoad = harness.poster.posted.count
+        #expect(countAfterLoad == 1)
+
+        // Non-search navigation reloads must not emit filter announcements.
+        let table = controller.tableViewForTesting
+        let docsRow = try #require(controller.displayedEntryNamesForTesting.firstIndex(of: "docs"))
+        table.selectRowIndexes(IndexSet(integer: docsRow), byExtendingSelection: false)
+        table.keyDown(with: try makeKeyEvent(keyCode: 36, characters: "\r"))
+        table.keyDown(with: try makeKeyEvent(keyCode: 51))
+        harness.scheduler.advance(by: 0.30)
+        #expect(harness.poster.posted.count == countAfterLoad)
+
+        // Search filter announces debounced match count on .fileTools with element == window.
+        controller.setSearchQueryForTesting("readme")
+        harness.scheduler.advance(by: 0.10)
+        #expect(harness.poster.posted.count == countAfterLoad)
+        harness.scheduler.advance(by: 0.20)
+        #expect(harness.poster.posted.count == countAfterLoad + 1)
+        let filterAnnouncement = try #require(harness.poster.posted.last)
+        #expect(filterAnnouncement.priority == .medium)
+        #expect(filterAnnouncement.message == "匹配 1 项")
+        #expect((filterAnnouncement.element as AnyObject?) === controller.window)
+
+        // Clearing search back to non-search view does not emit an extra filter announcement.
+        controller.setSearchQueryForTesting("")
+        harness.scheduler.advance(by: 0.30)
+        #expect(harness.poster.posted.count == countAfterLoad + 1)
+
+        // ArchiveRowCell marks iconView ignored and exposes item type, display name, size, and date.
+        let col = try #require(table.tableColumns.first)
+        let folderRowIdx = try #require(controller.displayedEntryNamesForTesting.firstIndex(of: "docs"))
+        let fileRowIdx = try #require(controller.displayedEntryNamesForTesting.firstIndex(of: "readme.txt"))
+
+        let expectedFolderKind = GotooL10n.text("appUninstall.sheet.badgeFolder", defaultValue: "Folder")
+        let expectedFileKind = GotooL10n.text("appUninstall.sheet.badgeFile", defaultValue: "File")
+
+        let folderCell = try #require(controller.tableView(table, viewFor: col, row: folderRowIdx))
+        let folderIcon = try #require(folderCell.subviews.compactMap { $0 as? NSImageView }.first)
+        #expect(folderIcon.isAccessibilityElement() == false)
+        let folderLabel = try #require(folderCell.accessibilityLabel())
+        #expect(folderLabel.contains(expectedFolderKind))
+        #expect(folderLabel.contains("docs"))
+
+        let fileCell = try #require(controller.tableView(table, viewFor: col, row: fileRowIdx))
+        let fileIcon = try #require(fileCell.subviews.compactMap { $0 as? NSImageView }.first)
+        #expect(fileIcon.isAccessibilityElement() == false)
+        let fileLabel = try #require(fileCell.accessibilityLabel())
+        #expect(fileLabel.contains(expectedFileKind))
+        #expect(fileLabel.contains("readme.txt"))
+        #expect(fileLabel.contains(FileSizeFormatter.formatCompact(Int64("readme-body".utf8.count))))
+
+        // Image preview sets previewImageView accessibilityLabel with filename and clears it when hidden.
+        #expect(controller.selectEntry(named: "pixel.png") == true)
+        await controller.waitForPreviewForTesting()
+        #expect(controller.previewImageViewForTesting.isHidden == false)
+        #expect(controller.previewImageViewForTesting.accessibilityLabel()?.contains("pixel.png") == true)
+
+        #expect(controller.selectEntry(named: "readme.txt") == true)
+        await controller.waitForPreviewForTesting()
+        #expect(controller.previewImageViewForTesting.isHidden == true)
+        #expect(controller.previewImageViewForTesting.accessibilityLabel() == nil)
+
+        // Preview load failure announces immediately at .high priority.
+        try FileManager.default.removeItem(at: zipURL)
+        let countBeforePreviewError = harness.poster.posted.count
+        #expect(controller.selectEntry(named: "notes.txt") == true)
+        await controller.waitForPreviewForTesting()
+        #expect(harness.poster.posted.count == countBeforePreviewError + 1)
+        let previewErrorAnnouncement = try #require(harness.poster.posted.last)
+        #expect(previewErrorAnnouncement.priority == .high)
+        #expect(!previewErrorAnnouncement.message.isEmpty)
+        #expect(previewErrorAnnouncement.message == controller.previewTextForTesting)
+        #expect((previewErrorAnnouncement.element as AnyObject?) === controller.window)
+
+        // Queued full-archive extraction announces at .medium priority.
+        let countBeforeExtract = harness.poster.posted.count
+        controller.triggerExtractAllHereForTesting()
+        harness.scheduler.advance(by: 0.30)
+        #expect(harness.poster.posted.count == countBeforeExtract + 1)
+        let extractAnnouncement = try #require(harness.poster.posted.last)
+        #expect(extractAnnouncement.priority == .medium)
+        #expect(extractAnnouncement.message == "已将全量解压加入任务队列")
+        #expect((extractAnnouncement.element as AnyObject?) === controller.window)
+    }
 }
