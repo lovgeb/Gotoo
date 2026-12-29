@@ -2014,12 +2014,17 @@ public final class SpotlightSearchSession {
     nonisolated(unsafe) private var metadataQuery: NSMetadataQuery?
     nonisolated(unsafe) private var observer: (any NSObjectProtocol)?
     nonisolated(unsafe) private var activeHydrationCancellation: CancellationToken?
+    nonisolated(unsafe) private var activeSnippetCancellation: CancellationToken?
+    nonisolated(unsafe) private var activeSnippetTask: Task<Void, Never>?
     private var activeToken = UUID()
+    internal var snippetExtractorForTesting: (@Sendable (FileEntry, [String], (@Sendable () -> Bool)?) -> SearchContentSnippet?)?
 
     public init() {}
 
     deinit {
         activeHydrationCancellation?.cancel()
+        activeSnippetCancellation?.cancel()
+        activeSnippetTask?.cancel()
         if let observer {
             NotificationCenter.default.removeObserver(observer)
         }
@@ -2032,10 +2037,18 @@ public final class SpotlightSearchSession {
         }
     }
 
+    public func cancelSnippetExtraction() {
+        activeSnippetCancellation?.cancel()
+        activeSnippetCancellation = nil
+        activeSnippetTask?.cancel()
+        activeSnippetTask = nil
+    }
+
     public func stop() {
         activeToken = UUID()
         activeHydrationCancellation?.cancel()
         activeHydrationCancellation = nil
+        cancelSnippetExtraction()
         if let observer {
             NotificationCenter.default.removeObserver(observer)
             self.observer = nil
@@ -2163,53 +2176,97 @@ public final class SpotlightSearchSession {
                     }
                 }
                 self.stop()
-                let hydrationCancel = CancellationToken()
-                self.activeHydrationCancellation = hydrationCancel
-                let capturedPaths = paths
-                let snippetTerms: [String] =
-                    matchContent
-                    ? SearchContentSnippetExtractor.positiveTextTerms(from: searchQuery ?? SearchQuery(rawQuery: queryText))
-                    : []
-                DispatchQueue.global(qos: .userInitiated).async { [weak self] in
-                    if hydrationCancel.isCancelled { return }
-                    let keys = Set(FileService.standardResourceKeys)
-                    var entries: [FileEntry] = []
-                    entries.reserveCapacity(capturedPaths.count)
-                    for path in capturedPaths {
-                        if hydrationCancel.isCancelled { return }
-                        entries.append(FileService.makeEntry(for: URL(fileURLWithPath: path), keys: keys))
-                    }
-                    let snippets: [URL: SearchContentSnippet]
-                    if !snippetTerms.isEmpty && !hydrationCancel.isCancelled {
-                        snippets = SearchContentSnippetExtractor.extractSnippets(
-                            for: entries,
-                            terms: snippetTerms,
-                            maxEntries: SearchContentSnippetExtractor.defaultBatchLimit,
-                            isCancelled: { hydrationCancel.isCancelled }
-                        )
-                    } else {
-                        snippets = [:]
-                    }
-                    if hydrationCancel.isCancelled { return }
-                    let page = SearchResultPage(
-                        entries: entries,
-                        isTruncated: reachedLimit,
-                        totalAvailableCount: totalCount,
-                        reachedLimit: reachedLimit,
-                        reachedDepthLimit: false,
-                        contentSnippets: snippets
-                    )
-                    DispatchQueue.main.async {
-                        guard !hydrationCancel.isCancelled else { return }
-                        onComplete(page)
-                        _ = self
-                    }
-                }
+                self.deliverHydratedPaths(
+                    paths,
+                    totalCount: totalCount,
+                    reachedLimit: reachedLimit,
+                    onComplete: onComplete
+                )
             }
         }
 
         metadataQuery = mq
         mq.start()
+    }
+
+    internal func deliverHydratedPaths(
+        _ paths: [String],
+        totalCount: Int,
+        reachedLimit: Bool,
+        onComplete: @escaping @MainActor (SearchResultPage) -> Void
+    ) {
+        let hydrationCancel = CancellationToken()
+        activeHydrationCancellation = hydrationCancel
+        let capturedPaths = paths
+        DispatchQueue.global(qos: .userInitiated).async { [weak self] in
+            if hydrationCancel.isCancelled { return }
+            let keys = Set(FileService.standardResourceKeys)
+            var entries: [FileEntry] = []
+            entries.reserveCapacity(capturedPaths.count)
+            for path in capturedPaths {
+                if hydrationCancel.isCancelled { return }
+                entries.append(FileService.makeEntry(for: URL(fileURLWithPath: path), keys: keys))
+            }
+            if hydrationCancel.isCancelled { return }
+            let page = SearchResultPage(
+                entries: entries,
+                isTruncated: reachedLimit,
+                totalAvailableCount: totalCount,
+                reachedLimit: reachedLimit,
+                reachedDepthLimit: false,
+                contentSnippets: [:]
+            )
+            DispatchQueue.main.async {
+                guard !hydrationCancel.isCancelled else { return }
+                onComplete(page)
+                _ = self
+            }
+        }
+    }
+
+    public func extractSnippetsInBackground(
+        for entries: [FileEntry],
+        terms: [String],
+        excluding existingURLs: Set<URL> = [],
+        maxEntries: Int = SearchContentSnippetExtractor.defaultBatchLimit,
+        initialBatchSize: Int = SearchContentSnippetExtractor.initialProgressiveBatchSize,
+        batchSize: Int = SearchContentSnippetExtractor.defaultProgressiveBatchSize,
+        maxConcurrency: Int = SearchContentSnippetExtractor.defaultMaxConcurrentExtractions,
+        onBatch: @escaping @MainActor ([URL: SearchContentSnippet]) -> Void,
+        onComplete: (@MainActor () -> Void)? = nil
+    ) {
+        cancelSnippetExtraction()
+        guard !entries.isEmpty, !terms.isEmpty, maxEntries > 0 else {
+            onComplete?()
+            return
+        }
+
+        let snippetCancel = CancellationToken()
+        activeSnippetCancellation = snippetCancel
+        let customExtractor = snippetExtractorForTesting
+
+        activeSnippetTask = Task(priority: .utility) { [weak self] in
+            await SearchContentSnippetExtractor.runProgressiveSnippetExtraction(
+                for: entries,
+                terms: terms,
+                excluding: existingURLs,
+                maxEntries: maxEntries,
+                initialBatchSize: initialBatchSize,
+                batchSize: batchSize,
+                maxConcurrency: maxConcurrency,
+                isCancelled: { snippetCancel.isCancelled || Task.isCancelled },
+                extractor: customExtractor
+            ) { batch in
+                guard !snippetCancel.isCancelled, !Task.isCancelled else { return }
+                onBatch(batch)
+            }
+            guard !snippetCancel.isCancelled, !Task.isCancelled else { return }
+            if let self, self.activeSnippetCancellation === snippetCancel {
+                self.activeSnippetCancellation = nil
+                self.activeSnippetTask = nil
+            }
+            onComplete?()
+        }
     }
 }
 
