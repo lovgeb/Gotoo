@@ -1030,14 +1030,14 @@ struct GotooAITests {
             ))
         #expect(
             OpenAICompatibleProvider.isAllowedRedirect(
-                from: URL(string: "https://api.openai.com/v1/chat/completions"),
-                to: URL(string: "https://api2.openai.com/v1/chat/completions"),
+                from: URL(string: "https://192.0.2.1/v1/chat/completions"),
+                to: URL(string: "https://198.51.100.2/v1/chat/completions"),
                 isCloud: true
             ))
         #expect(
             !OpenAICompatibleProvider.isAllowedRedirect(
-                from: URL(string: "https://api.openai.com/v1/chat/completions"),
-                to: URL(string: "http://api.openai.com/v1/chat/completions"),
+                from: URL(string: "https://192.0.2.1/v1/chat/completions"),
+                to: URL(string: "http://192.0.2.1/v1/chat/completions"),
                 isCloud: true
             ))
     }
@@ -1391,7 +1391,7 @@ struct GotooAITests {
             providerID: "cloud-byok",
             displayName: "云端模型 (BYOK)",
             isCloud: true,
-            baseURL: "https://api.example.com/v1",
+            baseURL: "https://192.0.2.1/v1",
             modelName: "gpt-4o-mini",
             apiKey: "sk-valid-test",
             sessionOverride: mockSession
@@ -1403,7 +1403,7 @@ struct GotooAITests {
             providerID: "cloud-byok",
             displayName: "云端模型 (BYOK)",
             isCloud: true,
-            baseURL: "https://api.example.com/v1",
+            baseURL: "https://192.0.2.1/v1",
             modelName: "gpt-4o-mini",
             apiKey: "sk-wrong-key",
             sessionOverride: mockSession
@@ -1416,7 +1416,7 @@ struct GotooAITests {
             providerID: "cloud-byok",
             displayName: "云端模型 (BYOK)",
             isCloud: true,
-            baseURL: "https://api.example.com/v1",
+            baseURL: "https://192.0.2.1/v1",
             modelName: "gpt-5-nonexistent",
             apiKey: "sk-valid-test",
             sessionOverride: mockSession
@@ -1826,7 +1826,7 @@ extension GotooAITests {
             "2130706433",
         ]
 
-        let sourceURL = try #require(URL(string: "https://api.openai.com/v1/chat/completions"))
+        let sourceURL = try #require(URL(string: "https://192.0.2.1/v1/chat/completions"))
 
         for host in forbiddenHosts {
             let baseURL = "https://\(host)/v1"
@@ -1867,8 +1867,8 @@ extension GotooAITests {
         #expect(OutboundHostPolicy.isForbiddenHost("[fe80::1%en0]"))
         #expect(OutboundHostPolicy.isForbiddenHost("sub.localhost."))
 
-        // Public HTTPS endpoints and redirects remain allowed
-        let publicRedirect = try #require(URL(string: "https://api2.openai.com/v1/chat/completions"))
+        // Public HTTPS endpoints and redirects remain allowed (using RFC 5737 TEST-NET IP literals for offline determinism)
+        let publicRedirect = try #require(URL(string: "https://198.51.100.2/v1/chat/completions"))
         #expect(OpenAICompatibleProvider.isAllowedRedirect(from: sourceURL, to: publicRedirect, isCloud: true))
 
         let testNetURL = try #require(URL(string: "https://192.0.2.1:11434/v1/chat/completions"))
@@ -1932,7 +1932,7 @@ extension GotooAITests {
             ) == nil
         )
 
-        let sameOriginURL = try #require(URL(string: "https://api.openai.com/v2/chat/completions"))
+        let sameOriginURL = try #require(URL(string: "https://192.0.2.1/v2/chat/completions"))
         var sameOriginPost = URLRequest(url: sameOriginURL)
         sameOriginPost.httpMethod = "POST"
         sameOriginPost.httpBody = Data(#"{"messages":[]}"#.utf8)
@@ -1964,6 +1964,98 @@ extension GotooAITests {
                 request: metadataGet
             ) == nil
         )
+    }
+
+    @Test("OutboundHostPolicy fails closed on DNS errors/empty/invalid results and blocks IPv6 transition prefixes")
+    func outboundHostPolicyFailClosedDNSAndIPv6Prefixes() throws {
+        // 1. Fail-closed DNS validation: empty results, resolver errors, non-IP literals, and unresolvable hosts
+        #expect(OutboundHostPolicy.resolvesToForbiddenIP("unresolvable.invalid", resolver: { _ in [] }))
+        #expect(
+            OutboundHostPolicy.resolvesToForbiddenIP("error.invalid") { host in
+                throw OutboundHostPolicy.DNSResolutionError(host: host, status: -1, detail: "simulated dns failure")
+            }
+        )
+        #expect(OutboundHostPolicy.resolvesToForbiddenIP("invalid-entry.example.test", resolver: { _ in ["not-an-ip"] }))
+        #expect(OutboundHostPolicy.resolvesToForbiddenIP("blank-entry.example.test", resolver: { _ in [""] }))
+        #expect(
+            OutboundHostPolicy.resolvesToForbiddenIP("mixed-invalid.example.test", resolver: { _ in ["192.0.2.1", "localhost"] })
+        )
+        #expect(OutboundHostPolicy.resolvesToForbiddenIP("nonexistent.invalid"))
+
+        // allowLoopbackForTesting preserves local test server access on 127.0.0.0/8 and ::1
+        #expect(!OutboundHostPolicy.resolvesToForbiddenIP("127.0.0.1", allowLoopbackForTesting: true))
+        #expect(!OutboundHostPolicy.resolvesToForbiddenIP("::1", allowLoopbackForTesting: true))
+        #expect(
+            !OutboundHostPolicy.resolvesToForbiddenIP(
+                "local-alias.test",
+                allowLoopbackForTesting: true,
+                resolver: { _ in ["127.0.0.1", "::1"] }
+            )
+        )
+        #expect(
+            OutboundHostPolicy.resolvesToForbiddenIP(
+                "local-alias.test",
+                allowLoopbackForTesting: false,
+                resolver: { _ in ["127.0.0.1"] }
+            )
+        )
+        #expect(!OutboundHostPolicy.isPrivateOrLinkLocalIPHost("::1"))
+        #expect(OutboundHostPolicy.isForbiddenHost("::1"))
+        #expect(!OutboundHostPolicy.isForbiddenHost("::1", allowLoopbackForTesting: true))
+
+        // 2. Non-public IPv6 transition & special-purpose prefixes are blocked in both host checks and DNS results
+        let forbiddenIPv6Hosts = [
+            "64:ff9b::169.254.169.254",
+            "64:ff9b::1",
+            "64:ff9b:1::1",
+            "64:ff9b:1:ffff::1",
+            "2002:a9fe:a9fe::",
+            "2002:7f00:0001::",
+            "2001:0000::1",
+            "2001::1",
+            "fec0::1",
+            "feff::1",
+            "100::1",
+            "100::ffff",
+            "::169.254.169.254",
+            "::127.0.0.1",
+            "::0.0.0.2",
+            "::ffff:0:169.254.169.254",
+            "::ffff:0:0:1",
+        ]
+
+        for host in forbiddenIPv6Hosts {
+            #expect(OutboundHostPolicy.isPrivateOrLinkLocalIPHost(host), "Expected isPrivateOrLinkLocalIPHost to block \(host)")
+            #expect(OutboundHostPolicy.isForbiddenHost(host), "Expected isForbiddenHost to block \(host)")
+            #expect(
+                OutboundHostPolicy.isForbiddenHost("[\(host)]"),
+                "Expected isForbiddenHost to block bracketed [\(host)]"
+            )
+            #expect(
+                OutboundHostPolicy.isForbiddenHost(host, allowLoopbackForTesting: true),
+                "Expected isForbiddenHost(allowLoopbackForTesting: true) to still block \(host)"
+            )
+            #expect(
+                OutboundHostPolicy.resolvesToForbiddenIP("ipv6-target.example.test", resolver: { _ in [host] }),
+                "Expected resolvesToForbiddenIP to block DNS result \(host)"
+            )
+        }
+
+        // 3. Public IPv6 addresses (including 2001:db8::1 fixture and public IPv4-mapped) remain allowed
+        let allowedIPv6Hosts = [
+            "2001:db8::1",
+            "2001:4860:4860::8888",
+            "2606:4700:4700::1111",
+            "::ffff:192.0.2.1",
+        ]
+        for host in allowedIPv6Hosts {
+            #expect(!OutboundHostPolicy.isPrivateOrLinkLocalIPHost(host), "Expected \(host) to be allowed")
+            #expect(!OutboundHostPolicy.isForbiddenHost(host), "Expected \(host) to be allowed")
+            #expect(
+                !OutboundHostPolicy.resolvesToForbiddenIP("public-v6.example.test", resolver: { _ in [host] }),
+                "Expected resolvesToForbiddenIP to allow \(host)"
+            )
+        }
     }
 
     @Test("PrivacyGuard per-path AI permissions honor longest prefix override, symlink fail-closed, and sensitive file blocking")
@@ -2318,7 +2410,7 @@ extension GotooAITests {
             providerID: "cloud-byok",
             displayName: "Cloud BYOK",
             isCloud: true,
-            baseURL: AIProviderPreset.openAI.baseURL,
+            baseURL: "https://192.0.2.1/v1",
             modelName: "gpt-4o-mini",
             apiKey: "sk-discover-key",
             sessionOverride: mockSession

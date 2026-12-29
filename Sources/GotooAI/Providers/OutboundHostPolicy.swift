@@ -70,19 +70,20 @@ public enum OutboundHostPolicy: Sendable {
         return parseIPv4HostOrder(normalized) != nil || parseIPv6Bytes(normalized) != nil
     }
 
-    /// 校验主机名本身或其 DNS 解析结果（`getaddrinfo`）是否命中禁止访问的非公网地址。
+    /// 校验主机名本身或其 DNS 解析结果（`getaddrinfo`）是否命中禁止访问的非公网地址；
+    /// DNS 解析失败、结果为空或包含非 IP 字面量时一律按禁止访问处理（fail closed）。
     public static func resolvesToForbiddenIP(_ host: String, allowLoopbackForTesting: Bool = false) -> Bool {
         resolvesToForbiddenIP(
             host,
             allowLoopbackForTesting: allowLoopbackForTesting,
-            resolver: resolveIPAddresses(for:)
+            resolver: resolveHostAddresses(_:)
         )
     }
 
     internal static func resolvesToForbiddenIP(
         _ host: String,
         allowLoopbackForTesting: Bool = false,
-        resolver: (String) -> [String]
+        resolver: (String) throws -> [String]
     ) -> Bool {
         let normalized = normalizedHost(host)
         guard !normalized.isEmpty else { return true }
@@ -92,9 +93,21 @@ public enum OutboundHostPolicy: Sendable {
         if isIPLiteral(normalized) {
             return false
         }
-        let resolvedAddresses = resolver(normalized)
-        return resolvedAddresses.contains {
-            isForbiddenHost($0, allowLoopbackForTesting: allowLoopbackForTesting)
+        let resolvedAddresses: [String]
+        do {
+            resolvedAddresses = try resolver(normalized)
+        } catch {
+            return true
+        }
+        guard !resolvedAddresses.isEmpty else {
+            return true
+        }
+        return resolvedAddresses.contains { rawIP in
+            let normalizedIP = normalizedHost(rawIP)
+            guard !normalizedIP.isEmpty, isIPLiteral(normalizedIP) else {
+                return true
+            }
+            return isForbiddenHost(normalizedIP, allowLoopbackForTesting: allowLoopbackForTesting)
         }
     }
 
@@ -162,10 +175,6 @@ public enum OutboundHostPolicy: Sendable {
         return addresses
     }
 
-    private static func resolveIPAddresses(for host: String) -> [String] {
-        (try? resolveHostAddresses(host)) ?? []
-    }
-
     private static func parseIPv4HostOrder(_ host: String) -> UInt32? {
         var addr = in_addr()
         if inet_pton(AF_INET, host, &addr) == 1 {
@@ -215,10 +224,33 @@ public enum OutboundHostPolicy: Sendable {
     private static func isNonPublicIPv6(_ bytes: [UInt8], includeLoopback: Bool) -> Bool {
         guard bytes.count == 16 else { return false }
         if bytes.allSatisfy({ $0 == 0 }) { return true }  // :: unspecified
-        if includeLoopback && bytes[0..<15].allSatisfy({ $0 == 0 }) && bytes[15] == 1 { return true }  // ::1 loopback
+        if bytes[0..<15].allSatisfy({ $0 == 0 }) && bytes[15] == 1 {
+            return includeLoopback  // ::1 loopback (handled by isLoopbackHost when includeLoopback is false)
+        }
         if bytes[0] == 0xFE && (bytes[1] & 0xC0) == 0x80 { return true }  // fe80::/10 link-local
+        if bytes[0] == 0xFE && (bytes[1] & 0xC0) == 0xC0 { return true }  // fec0::/10 deprecated site-local (RFC 3879)
         if (bytes[0] & 0xFE) == 0xFC { return true }  // fc00::/7 unique local
         if bytes[0] == 0xFF { return true }  // ff00::/8 multicast
+        if bytes[0] == 0x00 && bytes[1] == 0x64 && bytes[2] == 0xFF && bytes[3] == 0x9B {
+            if bytes[4..<12].allSatisfy({ $0 == 0 }) { return true }  // 64:ff9b::/96 NAT64 well-known (RFC 6052)
+            if bytes[4] == 0x00 && bytes[5] == 0x01 { return true }  // 64:ff9b:1::/48 NAT64 local-use (RFC 8215)
+        }
+        if bytes[0] == 0x20 && bytes[1] == 0x02 { return true }  // 2002::/16 6to4 (RFC 3056)
+        if bytes[0] == 0x20 && bytes[1] == 0x01 && bytes[2] == 0x00 && bytes[3] == 0x00 {
+            return true  // 2001:0000::/32 Teredo (RFC 4380)
+        }
+        if bytes[0] == 0x01 && bytes[1] == 0x00 && bytes[2..<8].allSatisfy({ $0 == 0 }) {
+            return true  // 100::/64 discard-only (RFC 6666)
+        }
+        if bytes[0..<12].allSatisfy({ $0 == 0 }) { return true }  // ::/96 deprecated IPv4-compatible
+        if bytes[0..<8].allSatisfy({ $0 == 0 })
+            && bytes[8] == 0xFF
+            && bytes[9] == 0xFF
+            && bytes[10] == 0x00
+            && bytes[11] == 0x00
+        {
+            return true  // ::ffff:0:0:0/96 IPv4-translated (RFC 2765)
+        }
         if let mappedV4 = ipv4MappedFromIPv6(bytes) {
             return isNonPublicIPv4(mappedV4, includeLoopback: includeLoopback)
         }
