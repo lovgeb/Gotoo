@@ -761,6 +761,239 @@ struct MediaConversionAndUndoTests {
         #expect(multiFailStatus.severity == .error)
         #expect(multiFailStatus.message.contains("2"))
     }
+
+    @Test("Mixed-batch conversion reports monotonic progress across standalone images, standalone PDFs, combined PDFs, and local videos")
+    func mixedBatchProgressAcrossAllFourModes() async throws {
+        // 1. Shrink mode covering Stage 1 (standalone image), Stage 2 (standalone PDF), and Stage 4 (local video)
+        let shrinkDir = try makeTempDir()
+        defer { try? FileManager.default.removeItem(at: shrinkDir) }
+
+        let img1 = shrinkDir.appendingPathComponent("photo.png")
+        let pdf1 = shrinkDir.appendingPathComponent("report.pdf")
+        let video1 = shrinkDir.appendingPathComponent("clip.mov")
+        try writePNG(to: img1)
+        try writeImageHeavyPDF(to: pdf1, pageCount: 2)
+        try await writeSyntheticVideo(to: video1)
+
+        let shrinkProgressBox = TestLockedBox<[ToolOperationProgress]>([])
+        let shrinkResult = await MediaConversionService.convertBatch(
+            entries: [
+                FileEntry(url: video1, isDirectory: false),
+                FileEntry(url: pdf1, isDirectory: false),
+                FileEntry(url: img1, isDirectory: false),
+            ],
+            options: MediaConversionOptions(
+                imageFormat: .jpeg,
+                pdfMode: .shrink,
+                pdfShrinkPreset: .compact,
+                videoPreset: .mp4720p,
+                destinationMode: .nextToOriginals
+            )
+        ) { snapshot in
+            shrinkProgressBox.withLock { $0.append(snapshot) }
+        }
+
+        #expect(shrinkResult.failures.isEmpty)
+        #expect(!shrinkResult.wasCancelled)
+        #expect(shrinkResult.processedCount == 3)
+        #expect(shrinkResult.createdURLs.count == 3)
+        // Verify sequential stage order: image -> standalone PDF -> video
+        #expect(shrinkResult.createdURLs[0].pathExtension.lowercased() == "jpg")
+        #expect(shrinkResult.createdURLs[1].pathExtension.lowercased() == "pdf")
+        #expect(shrinkResult.createdURLs[2].pathExtension.lowercased() == "mp4")
+
+        let shrinkSnapshots = shrinkProgressBox.withLock { $0 }
+        #expect(!shrinkSnapshots.isEmpty)
+        #expect(shrinkSnapshots.allSatisfy { $0.total == 3 })
+        #expect(shrinkSnapshots.allSatisfy { $0.fraction >= 0.0 && $0.fraction <= 1.0 })
+        for idx in 1..<shrinkSnapshots.count {
+            #expect(shrinkSnapshots[idx].fraction >= shrinkSnapshots[idx - 1].fraction - 0.0001)
+        }
+        #expect(shrinkSnapshots.contains { $0.completed == 1 && $0.fraction > (1.0 / 3.0) })
+        let finalShrinkSnapshot = try #require(shrinkSnapshots.last)
+        #expect(finalShrinkSnapshot.completed == 3)
+        #expect(finalShrinkSnapshot.fraction == 1.0)
+        #expect(finalShrinkSnapshot.message == "3 / 3")
+
+        let shrinkContents = try FileManager.default.contentsOfDirectory(atPath: shrinkDir.path)
+        #expect(!shrinkContents.contains { $0.hasPrefix(".gotoo-convert-") })
+
+        // 2. Combine mode covering Stage 1 (standalone image), Stage 3 (combined PDF), and Stage 4 (local video)
+        let combineDir = try makeTempDir()
+        defer { try? FileManager.default.removeItem(at: combineDir) }
+
+        let cImg = combineDir.appendingPathComponent("cover.png")
+        let cPdf1 = combineDir.appendingPathComponent("part1.pdf")
+        let cPdf2 = combineDir.appendingPathComponent("part2.pdf")
+        let cVideo = combineDir.appendingPathComponent("trailer.mov")
+        try writePNG(to: cImg)
+        try writeImageHeavyPDF(to: cPdf1, pageCount: 1)
+        try writeImageHeavyPDF(to: cPdf2, pageCount: 1)
+        try await writeSyntheticVideo(to: cVideo)
+
+        let combineProgressBox = TestLockedBox<[ToolOperationProgress]>([])
+        let combineResult = await MediaConversionService.convertBatch(
+            entries: [
+                FileEntry(url: cImg, isDirectory: false),
+                FileEntry(url: cPdf1, isDirectory: false),
+                FileEntry(url: cPdf2, isDirectory: false),
+                FileEntry(url: cVideo, isDirectory: false),
+            ],
+            options: MediaConversionOptions(
+                imageFormat: .jpeg,
+                pdfMode: .combine,
+                pdfShrinkPreset: .compact,
+                shrinkCombinedPDF: true,
+                includeImagesInCombinedPDF: false,
+                videoPreset: .mp4720p,
+                destinationMode: .nextToOriginals
+            )
+        ) { snapshot in
+            combineProgressBox.withLock { $0.append(snapshot) }
+        }
+
+        #expect(combineResult.failures.isEmpty)
+        #expect(!combineResult.wasCancelled)
+        #expect(combineResult.processedCount == 3)
+        #expect(combineResult.createdURLs.count == 3)
+        #expect(combineResult.createdURLs[0].pathExtension.lowercased() == "jpg")
+        #expect(combineResult.createdURLs[1].lastPathComponent.contains("Combined"))
+        #expect(combineResult.createdURLs[1].pathExtension.lowercased() == "pdf")
+        #expect(combineResult.createdURLs[2].pathExtension.lowercased() == "mp4")
+
+        let combineSnapshots = combineProgressBox.withLock { $0 }
+        #expect(!combineSnapshots.isEmpty)
+        #expect(combineSnapshots.allSatisfy { $0.total == 3 })
+        for idx in 1..<combineSnapshots.count {
+            #expect(combineSnapshots[idx].fraction >= combineSnapshots[idx - 1].fraction - 0.0001)
+        }
+        let finalCombineSnapshot = try #require(combineSnapshots.last)
+        #expect(finalCombineSnapshot.completed == 3)
+        #expect(finalCombineSnapshot.fraction == 1.0)
+        #expect(finalCombineSnapshot.message == "3 / 3")
+
+        let combineContents = try FileManager.default.contentsOfDirectory(atPath: combineDir.path)
+        #expect(!combineContents.contains { $0.hasPrefix(".gotoo-convert-") })
+    }
+
+    @Test("Cancellation leaves no staging files and preserves originals across all four conversion modes")
+    func cancellationCleanupAcrossAllFourModes() async throws {
+        // 1. Mid-batch cancellation after Stage 1 stops before Stage 2 (standalone PDF) and Stage 4 (video)
+        let shrinkDir = try makeTempDir()
+        defer { try? FileManager.default.removeItem(at: shrinkDir) }
+
+        let img = shrinkDir.appendingPathComponent("first.png")
+        let pdf = shrinkDir.appendingPathComponent("second.pdf")
+        let video = shrinkDir.appendingPathComponent("third.mov")
+        try writePNG(to: img)
+        try writeImageHeavyPDF(to: pdf, pageCount: 2)
+        try await writeSyntheticVideo(to: video)
+
+        let shrinkToken = ToolOperationCancelToken()
+        let shrinkResult = await MediaConversionService.convertBatch(
+            entries: [
+                FileEntry(url: img, isDirectory: false),
+                FileEntry(url: pdf, isDirectory: false),
+                FileEntry(url: video, isDirectory: false),
+            ],
+            options: MediaConversionOptions(
+                imageFormat: .jpeg,
+                pdfMode: .shrink,
+                videoPreset: .mp4720p,
+                destinationMode: .nextToOriginals
+            ),
+            cancelToken: shrinkToken
+        ) { snapshot in
+            if snapshot.completed >= 1 {
+                shrinkToken.cancel()
+            }
+        }
+
+        #expect(shrinkResult.wasCancelled)
+        #expect(shrinkResult.processedCount == 1)
+        #expect(shrinkResult.createdURLs.count == 1)
+        #expect(shrinkResult.createdURLs[0].pathExtension.lowercased() == "jpg")
+        #expect(FileManager.default.fileExists(atPath: pdf.path))
+        #expect(FileManager.default.fileExists(atPath: video.path))
+        let shrinkContents = try FileManager.default.contentsOfDirectory(atPath: shrinkDir.path)
+        #expect(!shrinkContents.contains { $0.hasPrefix(".gotoo-convert-") })
+
+        // 2. Mid-batch cancellation after Stage 1 stops before Stage 3 (combined PDF) and Stage 4 (video)
+        let combineDir = try makeTempDir()
+        defer { try? FileManager.default.removeItem(at: combineDir) }
+
+        let cImg = combineDir.appendingPathComponent("first.png")
+        let cPdf1 = combineDir.appendingPathComponent("part1.pdf")
+        let cPdf2 = combineDir.appendingPathComponent("part2.pdf")
+        let cVideo = combineDir.appendingPathComponent("clip.mov")
+        try writePNG(to: cImg)
+        try writeImageHeavyPDF(to: cPdf1, pageCount: 1)
+        try writeImageHeavyPDF(to: cPdf2, pageCount: 1)
+        try await writeSyntheticVideo(to: cVideo)
+
+        let combineToken = ToolOperationCancelToken()
+        let combineProgressBox = TestLockedBox<[ToolOperationProgress]>([])
+        let combineResult = await MediaConversionService.convertBatch(
+            entries: [
+                FileEntry(url: cImg, isDirectory: false),
+                FileEntry(url: cPdf1, isDirectory: false),
+                FileEntry(url: cPdf2, isDirectory: false),
+                FileEntry(url: cVideo, isDirectory: false),
+            ],
+            options: MediaConversionOptions(
+                imageFormat: .jpeg,
+                pdfMode: .combine,
+                includeImagesInCombinedPDF: false,
+                videoPreset: .mp4720p,
+                destinationMode: .nextToOriginals
+            ),
+            cancelToken: combineToken
+        ) { snapshot in
+            combineProgressBox.withLock { $0.append(snapshot) }
+            if snapshot.completed >= 1 {
+                combineToken.cancel()
+            }
+        }
+
+        #expect(combineResult.wasCancelled)
+        #expect(combineResult.processedCount == 1)
+        #expect(combineResult.createdURLs.count == 1)
+        #expect(combineResult.createdURLs[0].pathExtension.lowercased() == "jpg")
+        #expect(combineProgressBox.withLock { $0 }.allSatisfy { $0.completed <= 1 })
+        let combineContents = try FileManager.default.contentsOfDirectory(atPath: combineDir.path)
+        #expect(!combineContents.contains { $0.hasPrefix(".gotoo-convert-") })
+
+        // 3. Pre-cancelled Stage 3 (combined PDF) and Stage 4 (video) emit no completed units and leave originals intact
+        let preCancelToken = ToolOperationCancelToken()
+        preCancelToken.cancel()
+        let preCancelProgressBox = TestLockedBox<[ToolOperationProgress]>([])
+        let preCancelResult = await MediaConversionService.convertBatch(
+            entries: [
+                FileEntry(url: cPdf1, isDirectory: false),
+                FileEntry(url: cPdf2, isDirectory: false),
+                FileEntry(url: cVideo, isDirectory: false),
+            ],
+            options: MediaConversionOptions(
+                pdfMode: .combine,
+                videoPreset: .mp4720p,
+                destinationMode: .replaceOriginals
+            ),
+            cancelToken: preCancelToken
+        ) { snapshot in
+            preCancelProgressBox.withLock { $0.append(snapshot) }
+        }
+
+        #expect(preCancelResult.wasCancelled)
+        #expect(preCancelResult.processedCount == 0)
+        #expect(preCancelResult.createdURLs.isEmpty)
+        #expect(preCancelResult.trashedOriginals.isEmpty)
+        #expect(preCancelProgressBox.withLock { $0 }.isEmpty)
+        #expect(FileManager.default.fileExists(atPath: cPdf1.path))
+        #expect(FileManager.default.fileExists(atPath: cPdf2.path))
+        #expect(FileManager.default.fileExists(atPath: cVideo.path))
+        let finalContents = try FileManager.default.contentsOfDirectory(atPath: combineDir.path)
+        #expect(!finalContents.contains { $0.hasPrefix(".gotoo-convert-") })
+    }
 }
 
 private final class TestLockedBox<Value>: @unchecked Sendable {

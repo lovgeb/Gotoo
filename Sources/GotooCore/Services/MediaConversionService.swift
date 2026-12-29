@@ -811,6 +811,126 @@ public enum MediaConversionService {
         makeBatchPlan(entries: entries, options: options).totalUnits
     }
 
+    private struct BatchExecutionState {
+        var createdURLs: [URL] = []
+        var trashedOriginals: [(original: URL, trashed: URL)] = []
+        var failures: [String] = []
+        var failureDetails: [MediaConversionFailure] = []
+        var completedUnits = 0
+        var processedCount = 0
+        var wasCancelled = false
+
+        mutating func recordFailure(fileName: String, reason: String) {
+            let detail = MediaConversionFailure(fileName: fileName, reason: reason)
+            failureDetails.append(detail)
+            failures.append(detail.displayText)
+        }
+    }
+
+    private static func isCancelled(_ cancelToken: ToolOperationCancelToken?) -> Bool {
+        cancelToken?.isCancelled == true || Task.isCancelled
+    }
+
+    private static func makeSubUnitProgress(
+        baseCompleted: Int,
+        totalUnits: Int,
+        onProgress: (@Sendable (ToolOperationProgress) -> Void)?
+    ) -> @Sendable (Double) -> Void {
+        { unitFraction in
+            let overall = (Double(baseCompleted) + unitFraction) / Double(totalUnits)
+            onProgress?(
+                ToolOperationProgress(
+                    fraction: overall,
+                    completed: Int64(baseCompleted),
+                    total: Int64(totalUnits),
+                    message: "\(baseCompleted) / \(totalUnits)"
+                )
+            )
+        }
+    }
+
+    private static func emitUnitProgress(
+        completedUnits: Int,
+        totalUnits: Int,
+        unitFraction: Double = 0.0,
+        onProgress: (@Sendable (ToolOperationProgress) -> Void)?
+    ) {
+        let overall = (Double(completedUnits) + max(0.0, min(1.0, unitFraction))) / Double(totalUnits)
+        let msg = "\(min(completedUnits + (unitFraction >= 1.0 ? 1 : 0), totalUnits)) / \(totalUnits)"
+        onProgress?(
+            ToolOperationProgress(
+                fraction: overall,
+                completed: Int64(completedUnits),
+                total: Int64(totalUnits),
+                message: msg
+            )
+        )
+    }
+
+    @discardableResult
+    private static func runStagedUnit(
+        state: inout BatchExecutionState,
+        totalUnits: Int,
+        targetDirectory: URL,
+        fileExtension: String,
+        desiredFilename: String,
+        failureFileName: String,
+        originalsToReplace: [URL],
+        destinationMode: ConversionDestinationMode,
+        processedCountDelta: Int = 1,
+        errorAction: String,
+        cancelToken: ToolOperationCancelToken?,
+        onProgress: (@Sendable (ToolOperationProgress) -> Void)?,
+        convert: (URL, @Sendable (Double) -> Void) async -> OpResult
+    ) async -> Bool {
+        if isCancelled(cancelToken) {
+            state.wasCancelled = true
+            return false
+        }
+        let subUnitProgress = makeSubUnitProgress(
+            baseCompleted: state.completedUnits,
+            totalUnits: totalUnits,
+            onProgress: onProgress
+        )
+        do {
+            let stagingURL = try makeStagingURL(in: targetDirectory, fileExtension: fileExtension)
+            let result = await convert(stagingURL, subUnitProgress)
+            if isCancelled(cancelToken) {
+                try? FileManager.default.removeItem(at: stagingURL)
+                state.wasCancelled = true
+                return false
+            }
+            switch result {
+            case .success:
+                switch finalizeStagedOutput(
+                    stagingURL: stagingURL,
+                    targetDirectory: targetDirectory,
+                    desiredFilename: desiredFilename,
+                    originalsToReplace: originalsToReplace,
+                    mode: destinationMode
+                ) {
+                case .success(let outcome):
+                    state.createdURLs.append(outcome.created)
+                    state.trashedOriginals.append(contentsOf: outcome.trashed)
+                    state.processedCount += processedCountDelta
+                case .failure(let err):
+                    state.recordFailure(fileName: failureFileName, reason: err.message)
+                }
+            case .failure(let err):
+                try? FileManager.default.removeItem(at: stagingURL)
+                state.recordFailure(fileName: failureFileName, reason: err.message)
+            }
+        } catch {
+            state.recordFailure(
+                fileName: failureFileName,
+                reason: FileOpError.from(error, action: errorAction).message
+            )
+        }
+        state.completedUnits += 1
+        emitUnitProgress(completedUnits: state.completedUnits, totalUnits: totalUnits, onProgress: onProgress)
+        return true
+    }
+
     public static func convertBatch(
         entries: [FileEntry],
         options: MediaConversionOptions,
@@ -830,50 +950,27 @@ public enum MediaConversionService {
             )
         }
 
-        var createdURLs: [URL] = []
-        var trashedOriginals: [(original: URL, trashed: URL)] = []
-        var failures: [String] = []
-        var failureDetails: [MediaConversionFailure] = []
-        var completedUnits = 0
-        var processedCount = 0
-        var wasCancelled = false
-
-        func recordFailure(fileName: String, reason: String) {
-            let detail = MediaConversionFailure(fileName: fileName, reason: reason)
-            failureDetails.append(detail)
-            failures.append(detail.displayText)
-        }
-
-        func emitUnitProgress(unitFraction: Double = 0.0) {
-            let overall = (Double(completedUnits) + max(0.0, min(1.0, unitFraction))) / Double(totalUnits)
-            let msg = "\(min(completedUnits + (unitFraction >= 1.0 ? 1 : 0), totalUnits)) / \(totalUnits)"
-            onProgress?(
-                ToolOperationProgress(
-                    fraction: overall,
-                    completed: Int64(completedUnits),
-                    total: Int64(totalUnits),
-                    message: msg
-                )
-            )
-        }
-
-        func isCancelledNow() -> Bool {
-            cancelToken?.isCancelled == true || Task.isCancelled
-        }
+        var state = BatchExecutionState()
 
         // 1. Standalone Images
         for entry in plan.standaloneImages {
-            if isCancelledNow() {
-                wasCancelled = true
-                break
-            }
-            let fileName = entry.url.lastPathComponent
-            let targetDir = targetDirectory(for: entry.url, mode: options.destinationMode)
             let stem = entry.url.deletingPathExtension().lastPathComponent
-            let desiredName = "\(stem).\(options.imageFormat.fileExtension)"
-            do {
-                let stagingURL = try makeStagingURL(in: targetDir, fileExtension: options.imageFormat.fileExtension)
-                let res = ImageToolsService.convertImage(
+            let ext = options.imageFormat.fileExtension
+            let shouldContinue = await runStagedUnit(
+                state: &state,
+                totalUnits: totalUnits,
+                targetDirectory: targetDirectory(for: entry.url, mode: options.destinationMode),
+                fileExtension: ext,
+                desiredFilename: "\(stem).\(ext)",
+                failureFileName: entry.url.lastPathComponent,
+                originalsToReplace: [entry.url],
+                destinationMode: options.destinationMode,
+                processedCountDelta: 1,
+                errorAction: "convertImage",
+                cancelToken: cancelToken,
+                onProgress: onProgress
+            ) { stagingURL, _ in
+                ImageToolsService.convertImage(
                     at: entry.url,
                     to: stagingURL,
                     format: options.imageFormat,
@@ -881,226 +978,110 @@ public enum MediaConversionService {
                     quality: options.imageQuality,
                     stripMetadata: options.stripImageMetadata
                 )
-                if isCancelledNow() {
-                    try? FileManager.default.removeItem(at: stagingURL)
-                    wasCancelled = true
-                    break
-                }
-                switch res {
-                case .success:
-                    switch finalizeStagedOutput(
-                        stagingURL: stagingURL,
-                        targetDirectory: targetDir,
-                        desiredFilename: desiredName,
-                        originalsToReplace: [entry.url],
-                        mode: options.destinationMode
-                    ) {
-                    case .success(let outcome):
-                        createdURLs.append(outcome.created)
-                        trashedOriginals.append(contentsOf: outcome.trashed)
-                        processedCount += 1
-                    case .failure(let err):
-                        recordFailure(fileName: fileName, reason: err.message)
-                    }
-                case .failure(let err):
-                    try? FileManager.default.removeItem(at: stagingURL)
-                    recordFailure(fileName: fileName, reason: err.message)
-                }
-            } catch {
-                recordFailure(fileName: fileName, reason: FileOpError.from(error, action: "convertImage").message)
             }
-            completedUnits += 1
-            emitUnitProgress(unitFraction: 0.0)
+            if !shouldContinue { break }
         }
 
         // 2. Standalone PDFs (Shrink mode)
-        if !wasCancelled {
+        if !state.wasCancelled {
             for entry in plan.standalonePDFs {
-                if isCancelledNow() {
-                    wasCancelled = true
-                    break
-                }
-                let fileName = entry.url.lastPathComponent
-                let targetDir = targetDirectory(for: entry.url, mode: options.destinationMode)
                 let stem = entry.url.deletingPathExtension().lastPathComponent
-                let desiredName = "\(stem).pdf"
-                let baseCompleted = completedUnits
-                do {
-                    let stagingURL = try makeStagingURL(in: targetDir, fileExtension: "pdf")
-                    let res = shrinkPDF(
+                let shouldContinue = await runStagedUnit(
+                    state: &state,
+                    totalUnits: totalUnits,
+                    targetDirectory: targetDirectory(for: entry.url, mode: options.destinationMode),
+                    fileExtension: "pdf",
+                    desiredFilename: "\(stem).pdf",
+                    failureFileName: entry.url.lastPathComponent,
+                    originalsToReplace: [entry.url],
+                    destinationMode: options.destinationMode,
+                    processedCountDelta: 1,
+                    errorAction: "shrinkPDF",
+                    cancelToken: cancelToken,
+                    onProgress: onProgress
+                ) { stagingURL, subUnitProgress in
+                    shrinkPDF(
                         at: entry.url,
                         to: stagingURL,
                         preset: options.pdfShrinkPreset,
-                        cancelToken: cancelToken
-                    ) { pageFraction in
-                        let overall = (Double(baseCompleted) + pageFraction) / Double(totalUnits)
-                        onProgress?(
-                            ToolOperationProgress(
-                                fraction: overall,
-                                completed: Int64(baseCompleted),
-                                total: Int64(totalUnits),
-                                message: "\(baseCompleted) / \(totalUnits)"
-                            )
-                        )
-                    }
-                    if isCancelledNow() {
-                        try? FileManager.default.removeItem(at: stagingURL)
-                        wasCancelled = true
-                        break
-                    }
-                    switch res {
-                    case .success:
-                        switch finalizeStagedOutput(
-                            stagingURL: stagingURL,
-                            targetDirectory: targetDir,
-                            desiredFilename: desiredName,
-                            originalsToReplace: [entry.url],
-                            mode: options.destinationMode
-                        ) {
-                        case .success(let outcome):
-                            createdURLs.append(outcome.created)
-                            trashedOriginals.append(contentsOf: outcome.trashed)
-                            processedCount += 1
-                        case .failure(let err):
-                            recordFailure(fileName: fileName, reason: err.message)
-                        }
-                    case .failure(let err):
-                        try? FileManager.default.removeItem(at: stagingURL)
-                        recordFailure(fileName: fileName, reason: err.message)
-                    }
-                } catch {
-                    recordFailure(fileName: fileName, reason: FileOpError.from(error, action: "shrinkPDF").message)
+                        cancelToken: cancelToken,
+                        onProgress: subUnitProgress
+                    )
                 }
-                completedUnits += 1
-                emitUnitProgress(unitFraction: 0.0)
+                if !shouldContinue { break }
             }
         }
 
         // 3. Combined PDF (Combine mode)
-        if !wasCancelled, plan.shouldCombinePDFs, let firstSource = plan.combineSources.first {
-            if isCancelledNow() {
-                wasCancelled = true
-            } else {
-                let targetDir = targetDirectory(for: firstSource.url, mode: options.destinationMode)
-                let rawStem = firstSource.url.deletingPathExtension().lastPathComponent
-                let baseStem = rawStem.isEmpty ? "Combined" : "\(rawStem) Combined"
-                let desiredName = "\(baseStem).pdf"
-                let sourceURLs = plan.combineSources.map(\.url)
-                do {
-                    let stagingURL = try makeStagingURL(in: targetDir, fileExtension: "pdf")
-                    let shrinkPreset: PDFShrinkPreset? = options.shrinkCombinedPDF ? options.pdfShrinkPreset : nil
-                    let res = QuickActionsService.createPDF(
-                        from: sourceURLs,
-                        destinationURL: stagingURL,
-                        shrinkPreset: shrinkPreset,
-                        cancelToken: cancelToken
-                    )
-                    if isCancelledNow() {
-                        try? FileManager.default.removeItem(at: stagingURL)
-                        wasCancelled = true
-                    } else {
-                        switch res {
-                        case .success:
-                            switch finalizeStagedOutput(
-                                stagingURL: stagingURL,
-                                targetDirectory: targetDir,
-                                desiredFilename: desiredName,
-                                originalsToReplace: sourceURLs,
-                                mode: options.destinationMode
-                            ) {
-                            case .success(let outcome):
-                                createdURLs.append(outcome.created)
-                                trashedOriginals.append(contentsOf: outcome.trashed)
-                                processedCount += 1
-                            case .failure(let err):
-                                recordFailure(fileName: desiredName, reason: err.message)
-                            }
-                        case .failure(let err):
-                            try? FileManager.default.removeItem(at: stagingURL)
-                            recordFailure(fileName: desiredName, reason: err.message)
-                        }
-                    }
-                } catch {
-                    recordFailure(fileName: desiredName, reason: FileOpError.from(error, action: "combinePDF").message)
-                }
-                completedUnits += 1
-                emitUnitProgress(unitFraction: 0.0)
+        if !state.wasCancelled, plan.shouldCombinePDFs, let firstSource = plan.combineSources.first {
+            let rawStem = firstSource.url.deletingPathExtension().lastPathComponent
+            let baseStem = rawStem.isEmpty ? "Combined" : "\(rawStem) Combined"
+            let desiredName = "\(baseStem).pdf"
+            let sourceURLs = plan.combineSources.map(\.url)
+            let shrinkPreset: PDFShrinkPreset? = options.shrinkCombinedPDF ? options.pdfShrinkPreset : nil
+            await runStagedUnit(
+                state: &state,
+                totalUnits: totalUnits,
+                targetDirectory: targetDirectory(for: firstSource.url, mode: options.destinationMode),
+                fileExtension: "pdf",
+                desiredFilename: desiredName,
+                failureFileName: desiredName,
+                originalsToReplace: sourceURLs,
+                destinationMode: options.destinationMode,
+                processedCountDelta: 1,
+                errorAction: "combinePDF",
+                cancelToken: cancelToken,
+                onProgress: onProgress
+            ) { stagingURL, _ in
+                QuickActionsService.createPDF(
+                    from: sourceURLs,
+                    destinationURL: stagingURL,
+                    shrinkPreset: shrinkPreset,
+                    cancelToken: cancelToken
+                ).map { _ in () }
             }
         }
 
         // 4. Local Videos
-        if !wasCancelled {
+        if !state.wasCancelled {
             for entry in plan.videoEntries {
-                if isCancelledNow() {
-                    wasCancelled = true
-                    break
-                }
-                let fileName = entry.url.lastPathComponent
-                let targetDir = targetDirectory(for: entry.url, mode: options.destinationMode)
                 let stem = entry.url.deletingPathExtension().lastPathComponent
                 let ext = options.videoPreset.fileExtension
-                let desiredName = "\(stem).\(ext)"
-                let baseCompleted = completedUnits
-                do {
-                    let stagingURL = try makeStagingURL(in: targetDir, fileExtension: ext)
-                    let res = await convertVideo(
+                let shouldContinue = await runStagedUnit(
+                    state: &state,
+                    totalUnits: totalUnits,
+                    targetDirectory: targetDirectory(for: entry.url, mode: options.destinationMode),
+                    fileExtension: ext,
+                    desiredFilename: "\(stem).\(ext)",
+                    failureFileName: entry.url.lastPathComponent,
+                    originalsToReplace: [entry.url],
+                    destinationMode: options.destinationMode,
+                    processedCountDelta: 1,
+                    errorAction: "convertVideo",
+                    cancelToken: cancelToken,
+                    onProgress: onProgress
+                ) { stagingURL, subUnitProgress in
+                    await convertVideo(
                         at: entry.url,
                         to: stagingURL,
                         preset: options.videoPreset,
                         gifFrameRate: options.gifFrameRate,
                         gifMaxWidth: options.gifMaxWidth,
-                        cancelToken: cancelToken
-                    ) { videoFraction in
-                        let overall = (Double(baseCompleted) + videoFraction) / Double(totalUnits)
-                        onProgress?(
-                            ToolOperationProgress(
-                                fraction: overall,
-                                completed: Int64(baseCompleted),
-                                total: Int64(totalUnits),
-                                message: "\(baseCompleted) / \(totalUnits)"
-                            )
-                        )
-                    }
-                    if isCancelledNow() {
-                        try? FileManager.default.removeItem(at: stagingURL)
-                        wasCancelled = true
-                        break
-                    }
-                    switch res {
-                    case .success:
-                        switch finalizeStagedOutput(
-                            stagingURL: stagingURL,
-                            targetDirectory: targetDir,
-                            desiredFilename: desiredName,
-                            originalsToReplace: [entry.url],
-                            mode: options.destinationMode
-                        ) {
-                        case .success(let outcome):
-                            createdURLs.append(outcome.created)
-                            trashedOriginals.append(contentsOf: outcome.trashed)
-                            processedCount += 1
-                        case .failure(let err):
-                            recordFailure(fileName: fileName, reason: err.message)
-                        }
-                    case .failure(let err):
-                        try? FileManager.default.removeItem(at: stagingURL)
-                        recordFailure(fileName: fileName, reason: err.message)
-                    }
-                } catch {
-                    recordFailure(fileName: fileName, reason: FileOpError.from(error, action: "convertVideo").message)
+                        cancelToken: cancelToken,
+                        onProgress: subUnitProgress
+                    )
                 }
-                completedUnits += 1
-                emitUnitProgress(unitFraction: 0.0)
+                if !shouldContinue { break }
             }
         }
 
         return MediaConversionBatchResult(
-            createdURLs: createdURLs,
-            trashedOriginals: trashedOriginals,
-            processedCount: processedCount,
-            failures: failures,
-            failureDetails: failureDetails,
-            wasCancelled: wasCancelled || isCancelledNow()
+            createdURLs: state.createdURLs,
+            trashedOriginals: state.trashedOriginals,
+            processedCount: state.processedCount,
+            failures: state.failures,
+            failureDetails: state.failureDetails,
+            wasCancelled: state.wasCancelled || isCancelled(cancelToken)
         )
     }
 }
