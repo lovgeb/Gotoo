@@ -498,6 +498,32 @@ public enum PasteRoutingService {
         }
     }
 
+    internal static func runTrackedSubprocess<T: Sendable>(
+        processRegistry: ActiveTransferRegistry<ObjectIdentifier, Process>?,
+        taskItem: TaskQueue.TaskItem?,
+        _ work: @escaping @Sendable (@escaping @Sendable (Process) -> Void) -> T
+    ) async -> T {
+        let procIDBox = LockedObjectIDBox()
+        let onProcessCreated: @Sendable (Process) -> Void = { proc in
+            if let processRegistry {
+                let key = ObjectIdentifier(proc)
+                if let prev = procIDBox.replace(with: key) {
+                    processRegistry.unregister(key: prev)
+                }
+                processRegistry.register(proc, key: key)
+            } else {
+                taskItem?.bindSubprocess(proc, pauseMode: .cancelAndResume)
+            }
+        }
+        let result = await BlockingIOExecutor.run {
+            work(onProcessCreated)
+        }
+        if let processRegistry, let key = procIDBox.value {
+            processRegistry.unregister(key: key)
+        }
+        return result
+    }
+
     private final class LockedTaskIDBox: Sendable {
         private let storage = OSAllocatedUnfairLock<Int?>(initialState: nil)
 
@@ -647,31 +673,21 @@ public enum PasteRoutingService {
             if let taskItem {
                 processRegistry.bind(to: taskItem)
             }
-            let procIDBox = LockedObjectIDBox()
             let completedCounter = LockedCompletedCounter()
             let ftpTargets = targets.map { FTPService.FTPRenameTarget(fromPath: $0.fromPath, toPath: $0.toPath) }
-            let result = await BlockingIOExecutor.run {
+            let result = await runTrackedSubprocess(processRegistry: processRegistry, taskItem: taskItem) { onProcessCreated in
                 NetworkService.renameFTPBatch(
                     config: config,
                     targets: ftpTargets,
                     password: password,
                     tailscaleRoute: tailscaleRoute,
                     isCancelled: { taskItem?.isCancelled == true },
-                    onProcessCreated: { proc in
-                        let key = ObjectIdentifier(proc)
-                        if let prev = procIDBox.replace(with: key) {
-                            processRegistry.unregister(key: prev)
-                        }
-                        processRegistry.register(proc, key: key)
-                    },
+                    onProcessCreated: onProcessCreated,
                     onChunkCompleted: { chunkDone in
                         let done = min(total, completedCounter.add(chunkDone))
                         onProgress?(Double(done) / Double(max(1, total)), Int64(done), Int64(total))
                     }
                 )
-            }
-            if let key = procIDBox.value {
-                processRegistry.unregister(key: key)
             }
             if result.wasCancelled || Task.isCancelled || taskItem?.isCancelled == true {
                 return RemoteBatchOperationResult(succeededCount: result.succeededCount, failures: [], wasCancelled: true)
@@ -1078,8 +1094,7 @@ public enum PasteRoutingService {
             }
             return res
         case .sftp:
-            let procIDBox = LockedObjectIDBox()
-            let res = await BlockingIOExecutor.run {
+            return await runTrackedSubprocess(processRegistry: processRegistry, taskItem: taskItem) { onProcessCreated in
                 NetworkService.downloadSFTP(
                     config: config,
                     remotePath: remotePath,
@@ -1091,26 +1106,11 @@ public enum PasteRoutingService {
                     isPaused: { taskItem.isPaused },
                     waitIfPaused: { taskItem.pauseGate.waitIfPaused() },
                     onProgress: onProgress,
-                    onProcessCreated: { proc in
-                        if let processRegistry {
-                            let key = ObjectIdentifier(proc)
-                            if let prev = procIDBox.replace(with: key) {
-                                processRegistry.unregister(key: prev)
-                            }
-                            processRegistry.register(proc, key: key)
-                        } else {
-                            taskItem.bindSubprocess(proc, pauseMode: .cancelAndResume)
-                        }
-                    }
+                    onProcessCreated: onProcessCreated
                 )
             }
-            if let processRegistry, let key = procIDBox.value {
-                processRegistry.unregister(key: key)
-            }
-            return res
         case .ftp:
-            let procIDBox = LockedObjectIDBox()
-            let res = await BlockingIOExecutor.run {
+            return await runTrackedSubprocess(processRegistry: processRegistry, taskItem: taskItem) { onProcessCreated in
                 NetworkService.downloadFTP(
                     config: config,
                     remotePath: remotePath,
@@ -1121,23 +1121,9 @@ public enum PasteRoutingService {
                     isPaused: { taskItem.isPaused },
                     waitIfPaused: { taskItem.pauseGate.waitIfPaused() },
                     onProgress: onProgress,
-                    onProcessCreated: { proc in
-                        if let processRegistry {
-                            let key = ObjectIdentifier(proc)
-                            if let prev = procIDBox.replace(with: key) {
-                                processRegistry.unregister(key: prev)
-                            }
-                            processRegistry.register(proc, key: key)
-                        } else {
-                            taskItem.bindSubprocess(proc, pauseMode: .cancelAndResume)
-                        }
-                    }
+                    onProcessCreated: onProcessCreated
                 )
             }
-            if let processRegistry, let key = procIDBox.value {
-                processRegistry.unregister(key: key)
-            }
-            return res
         default:
             return .failure(
                 FileOpError(
@@ -1303,8 +1289,7 @@ public enum PasteRoutingService {
                 }
                 return .success(())
             }
-            let procIDBox = LockedObjectIDBox()
-            let res = await BlockingIOExecutor.run {
+            return await runTrackedSubprocess(processRegistry: processRegistry, taskItem: taskItem) { onProcessCreated in
                 NetworkService.uploadFTP(
                     localURL: localURL,
                     config: config,
@@ -1315,23 +1300,9 @@ public enum PasteRoutingService {
                     isPaused: { taskItem.isPaused },
                     waitIfPaused: { taskItem.pauseGate.waitIfPaused() },
                     onProgress: onProgress,
-                    onProcessCreated: { proc in
-                        if let processRegistry {
-                            let key = ObjectIdentifier(proc)
-                            if let prev = procIDBox.replace(with: key) {
-                                processRegistry.unregister(key: prev)
-                            }
-                            processRegistry.register(proc, key: key)
-                        } else {
-                            taskItem.bindSubprocess(proc, pauseMode: .cancelAndResume)
-                        }
-                    }
+                    onProcessCreated: onProcessCreated
                 )
             }
-            if let processRegistry, let key = procIDBox.value {
-                processRegistry.unregister(key: key)
-            }
-            return res
         case .sftp:
             if !activeSkipRules.isEmpty {
                 let rootCandidate = TransferSkipCandidate(localURL: localURL, relativePath: localURL.lastPathComponent)
@@ -1344,8 +1315,7 @@ public enum PasteRoutingService {
                     && TransferSkipRuleEngine.directoryContainsSkippedItem(at: localURL, rules: activeSkipRules)
                 {
                     let sftpItem = NetworkService.SFTPUploadItem(localURL: localURL, remotePath: remotePath)
-                    let procIDBox = LockedObjectIDBox()
-                    let res = await BlockingIOExecutor.run {
+                    return await runTrackedSubprocess(processRegistry: processRegistry, taskItem: taskItem) { onProcessCreated in
                         NetworkService.uploadSFTPBatch(
                             items: [sftpItem],
                             config: config,
@@ -1355,27 +1325,12 @@ public enum PasteRoutingService {
                             skipRules: activeSkipRules,
                             isCancelled: { taskItem.isCancelled },
                             onProgress: onProgress,
-                            onProcessCreated: { proc in
-                                if let processRegistry {
-                                    let key = ObjectIdentifier(proc)
-                                    if let prev = procIDBox.replace(with: key) {
-                                        processRegistry.unregister(key: prev)
-                                    }
-                                    processRegistry.register(proc, key: key)
-                                } else {
-                                    taskItem.bindSubprocess(proc, pauseMode: .cancelAndResume)
-                                }
-                            }
+                            onProcessCreated: onProcessCreated
                         )
                     }
-                    if let processRegistry, let key = procIDBox.value {
-                        processRegistry.unregister(key: key)
-                    }
-                    return res
                 }
             }
-            let procIDBox = LockedObjectIDBox()
-            let res = await BlockingIOExecutor.run {
+            return await runTrackedSubprocess(processRegistry: processRegistry, taskItem: taskItem) { onProcessCreated in
                 NetworkService.uploadSFTP(
                     localURL: localURL,
                     config: config,
@@ -1386,23 +1341,9 @@ public enum PasteRoutingService {
                     isPaused: { taskItem.isPaused },
                     waitIfPaused: { taskItem.pauseGate.waitIfPaused() },
                     onProgress: onProgress,
-                    onProcessCreated: { proc in
-                        if let processRegistry {
-                            let key = ObjectIdentifier(proc)
-                            if let prev = procIDBox.replace(with: key) {
-                                processRegistry.unregister(key: prev)
-                            }
-                            processRegistry.register(proc, key: key)
-                        } else {
-                            taskItem.bindSubprocess(proc, pauseMode: .cancelAndResume)
-                        }
-                    }
+                    onProcessCreated: onProcessCreated
                 )
             }
-            if let processRegistry, let key = procIDBox.value {
-                processRegistry.unregister(key: key)
-            }
-            return res
         default:
             return .failure(
                 FileOpError(

@@ -408,6 +408,106 @@ struct RemotePasteBatchConcurrencyTests {
         #expect(h3.snapshot() == ["cancel"])
     }
 
+    @Test("runTrackedSubprocess registers a subprocess in processRegistry during execution and unregisters it on completion")
+    func runTrackedSubprocessRegistersAndUnregistersSingleProcess() async {
+        let pausedIDs = LockedEventLog<ObjectIdentifier>()
+        let cancelledIDs = LockedEventLog<ObjectIdentifier>()
+        let registry = ActiveTransferRegistry<ObjectIdentifier, Process>(
+            retainOnPause: true,
+            onCancel: { cancelledIDs.append(ObjectIdentifier($0)) },
+            onPause: { pausedIDs.append(ObjectIdentifier($0)) }
+        )
+
+        let createdID = await PasteRoutingService.runTrackedSubprocess(
+            processRegistry: registry,
+            taskItem: nil
+        ) { onProcessCreated in
+            let proc = Process()
+            let procID = ObjectIdentifier(proc)
+            onProcessCreated(proc)
+            registry.pauseAll()
+            registry.resumeAll()
+            return procID
+        }
+
+        #expect(pausedIDs.snapshot() == [createdID])
+
+        registry.cancelAll()
+        #expect(cancelledIDs.snapshot().isEmpty)
+    }
+
+    @Test("runTrackedSubprocess unregisters previous subprocess before registering replacement and cleans up the final process")
+    func runTrackedSubprocessReplacesPreviousProcessSequentially() async {
+        let pausedIDs = LockedEventLog<ObjectIdentifier>()
+        let cancelledIDs = LockedEventLog<ObjectIdentifier>()
+        let registry = ActiveTransferRegistry<ObjectIdentifier, Process>(
+            retainOnPause: true,
+            onCancel: { cancelledIDs.append(ObjectIdentifier($0)) },
+            onPause: { pausedIDs.append(ObjectIdentifier($0)) }
+        )
+
+        let createdIDs = await PasteRoutingService.runTrackedSubprocess(
+            processRegistry: registry,
+            taskItem: nil
+        ) { onProcessCreated in
+            let first = Process()
+            let firstID = ObjectIdentifier(first)
+            onProcessCreated(first)
+            registry.pauseAll()
+            registry.resumeAll()
+
+            let second = Process()
+            let secondID = ObjectIdentifier(second)
+            onProcessCreated(second)
+            registry.pauseAll()
+            registry.resumeAll()
+
+            // Re-registering the same process verifies the previous key is unregistered before re-registering.
+            onProcessCreated(second)
+            registry.pauseAll()
+            registry.resumeAll()
+
+            return [firstID, secondID]
+        }
+
+        #expect(createdIDs.count == 2)
+        #expect(pausedIDs.snapshot() == [createdIDs[0], createdIDs[1], createdIDs[1]])
+
+        registry.cancelAll()
+        #expect(cancelledIDs.snapshot().isEmpty)
+    }
+
+    @Test("runTrackedSubprocess binds subprocess to taskItem with cancelAndResume when processRegistry is nil")
+    func runTrackedSubprocessFallsBackToTaskItemBindSubprocess() async throws {
+        let taskItem = TaskQueue.TaskItem(
+            kind: .download,
+            title: "Tracked Subprocess Fallback",
+            destination: URL(fileURLWithPath: NSTemporaryDirectory())
+        )
+
+        let expectedProcessID = await PasteRoutingService.runTrackedSubprocess(
+            processRegistry: nil,
+            taskItem: taskItem
+        ) { onProcessCreated in
+            let proc = Process()
+            onProcessCreated(proc)
+            return ObjectIdentifier(proc)
+        }
+
+        let boundProcess = try #require(taskItem.activeProcess)
+        #expect(ObjectIdentifier(boundProcess) == expectedProcessID)
+        #expect(taskItem.subprocessPauseMode == .cancelAndResume)
+
+        let nilFallbackResult = await PasteRoutingService.runTrackedSubprocess(
+            processRegistry: nil,
+            taskItem: nil
+        ) { onProcessCreated in
+            onProcessCreated(Process())
+            return "ok"
+        }
+        #expect(nilFallbackResult == "ok")
+    }
+
     @Test("downloadWebDAVBatch runs bounded concurrent downloads, reuses pooled session, and is faster than sequential")
     func webDAVBatchDownloadConcurrencyAndSpeedup() async throws {
         let dir = try makeTempDir(prefix: "gotoo-webdav-dl-batch")
