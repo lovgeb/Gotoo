@@ -202,11 +202,17 @@ public final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate,
         let service = SyncletService.shared
         service.appState = state
         service.presetFileURL = state.syncPresetFileURL
+        if !state.syncPresets.isEmpty {
+            service.seedCachedPresets(state.syncPresets, for: state.syncPresetFileURL)
+        }
         service.transientServerResolver = { [weak self] id in
             self?.activeController?.resolveServerConfig(id: id)
         }
         service.onStateChanged = { [weak self] in
-            self?.state.reloadSyncPresets(rebuildSidebar: true)
+            self?.state.applySyncPresets(SyncletService.shared.cachedPresetsSnapshot(), rebuildSidebar: true)
+        }
+        service.onProgressChanged = { [weak self] presetID, text in
+            self?.state.updateSyncletProgress(presetID: presetID, text: text)
         }
         service.onRunCompleted = { [weak self] preset, result in
             guard let self else { return }

@@ -1455,6 +1455,7 @@ public final class SidebarView: NSView, NSTextFieldDelegate {
     }
 
     public func setNodes(_ newNodes: [SidebarNode]) {
+        setNodesCallCountForTesting += 1
         isSuppressingSelectionCallback = true
         defer { isSuppressingSelectionCallback = false }
         nodes = newNodes
@@ -1479,6 +1480,40 @@ public final class SidebarView: NSView, NSTextFieldDelegate {
         refreshSearchUIState()
         bottomFadeScrim.refreshVisibility()
         needsLayout = true
+    }
+
+    internal private(set) var setNodesCallCountForTesting: Int = 0
+    internal private(set) var syncletProgressUpdateCountForTesting: Int = 0
+
+    /// Updates the progress subtitle of matching Synclet row(s) in place without calling `outline.reloadData()`
+    /// or invalidating `cachedPreferredFullWidth`.
+    public func updateSyncletProgress(presetID: UUID, text: String?) {
+        syncletProgressUpdateCountForTesting += 1
+        let resolvedText = text ?? GotooL10n.text("synclet.status.syncing", defaultValue: "Syncing…")
+        func updateMatchingNodes(in list: [SidebarNode]) {
+            for node in list {
+                if node.kind == .synclet && node.syncPresetID == presetID {
+                    node.subtitle = resolvedText
+                }
+                if !node.children.isEmpty {
+                    updateMatchingNodes(in: node.children)
+                }
+            }
+        }
+        updateMatchingNodes(in: nodes)
+
+        let rowCount = outline.numberOfRows
+        guard rowCount > 0 else { return }
+        for row in 0..<rowCount {
+            guard let node = outline.item(atRow: row) as? SidebarNode,
+                node.kind == .synclet,
+                node.syncPresetID == presetID
+            else { continue }
+            node.subtitle = resolvedText
+            if let cell = outline.view(atColumn: 0, row: row, makeIfNecessary: false) as? SidebarCellView {
+                cell.updateSubtitleText(resolvedText)
+            }
+        }
     }
 
     public func preferredFullWidth() -> CGFloat {
@@ -3471,6 +3506,7 @@ public final class SidebarCellView: NSTableCellView {
 
     internal var titleFrameForTesting: NSRect { titleLabel.frame }
     internal var subtitleFrameForTesting: NSRect { subLabel.frame }
+    internal var subtitleTextForTesting: String { subLabel.stringValue }
     internal var subtitleAlignmentForTesting: NSTextAlignment { subLabel.alignment }
     internal var usesStackedSubtitleLayoutForTesting: Bool { usesStackedSubtitleLayout }
     internal var actionButtonFrameForTesting: NSRect { actionBtn.frame }
@@ -4151,6 +4187,29 @@ public final class SidebarCellView: NSTableCellView {
                     toolTip = nil
                 }
             }
+        }
+        needsLayout = true
+    }
+
+    public func updateSubtitleText(_ subtitle: String?) {
+        guard !isCompactRail, let node = currentNode, node.kind != .section else { return }
+        let theme = AppState.shared.resolvedTheme
+        let isCapacityNode = (node.kind == .volume || node.kind == .cloudAccount)
+        let stacked = !isCapacityNode && node.usesStackedSubtitleLayout
+        usesStackedSubtitleLayout = stacked
+        if let sub = subtitle, !sub.isEmpty {
+            subLabel.isHidden = false
+            subLabel.stringValue = sub
+            subLabel.textColor = theme.inkTertiary
+            subLabel.setAccessibilityLabel(sub)
+            toolTip = stacked ? "\(node.title)\n\(sub)" : nil
+            setAccessibilityValue(sub)
+        } else {
+            subLabel.isHidden = true
+            subLabel.stringValue = ""
+            subLabel.setAccessibilityLabel(nil)
+            toolTip = nil
+            setAccessibilityValue(nil)
         }
         needsLayout = true
     }

@@ -895,7 +895,10 @@ public final class CommandPaletteView: AccessibleFloatingPanel, NSTextFieldDeleg
         }
 
         // 2.15 已保存的 Synclets（一键后台同步）
-        let syncPresets = state.syncPresets.isEmpty ? SyncPresetStore.loadAll(from: state.syncPresetFileURL) : state.syncPresets
+        let syncPresets =
+            state.syncPresets.isEmpty
+            ? (SyncPresetStore.cachedPresets(for: state.syncPresetFileURL) ?? [])
+            : state.syncPresets
         for preset in syncPresets {
             let isRunning = SyncletService.shared.isRunning(presetID: preset.id)
             let statusPart: String

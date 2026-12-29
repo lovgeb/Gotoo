@@ -114,9 +114,20 @@ public final class AppState {
     public static var activeWindowState: AppState { focusedWindowState ?? shared }
     public static let projectHubAvailabilityDidChangeNotification = Notification.Name("GotooProjectHubAvailabilityDidChange")
 
+    public struct SyncletProgressUpdate: Equatable, Sendable {
+        public let presetID: UUID
+        public let text: String?
+
+        public init(presetID: UUID, text: String?) {
+            self.presetID = presetID
+            self.text = text
+        }
+    }
+
     public enum ChangeTopic: Hashable {
         case theme
         case sidebar
+        case syncletProgress
         case tabs
         case activeTab
         case status
@@ -136,12 +147,15 @@ public final class AppState {
     public private(set) var resolvedTheme: ResolvedTheme
 
     public private(set) var sidebarNodes: [SidebarNode] = []
+    public private(set) var latestSyncletProgressUpdate: SyncletProgressUpdate?
     public var syncPresetFileURL: URL {
         didSet {
             reloadSyncPresets()
         }
     }
     public private(set) var syncPresets: [SyncPreset] = []
+    private var syncPresetLoadGeneration: UInt64 = 0
+    private var syncPresetLoadTask: Task<Void, Never>?
     public var sidebarFilter: String = "" {
         didSet { rebuildSidebarNodes() }
     }
@@ -472,8 +486,11 @@ public final class AppState {
         ) { [weak self] _ in
             Task { @MainActor in self?.rebuildSidebarNodes() }
         }
-        self.syncPresets = SyncPresetStore.loadAll(from: self.syncPresetFileURL)
+        self.syncPresets = SyncPresetStore.cachedPresets(for: self.syncPresetFileURL) ?? []
         rebuildSidebarNodes()
+        if SyncPresetStore.cachedPresets(for: self.syncPresetFileURL) == nil {
+            refreshSyncPresetsFromDiskAsync(rebuildSidebar: true)
+        }
         let a11yToken = NSWorkspace.shared.notificationCenter.addObserver(
             forName: NSWorkspace.accessibilityDisplayOptionsDidChangeNotification,
             object: nil,
@@ -601,6 +618,7 @@ public final class AppState {
         parentObserverID = parent.observe([
             .theme,
             .sidebar,
+            .syncletProgress,
             .stash,
             .layout,
             .workspace,
@@ -622,6 +640,11 @@ public final class AppState {
                 } else {
                     self.rebuildSidebarNodes()
                 }
+            }
+            if topics.contains(.syncletProgress), let update = parent.latestSyncletProgressUpdate {
+                self.latestSyncletProgressUpdate = update
+                self.applySyncletProgressToSidebarNodes(presetID: update.presetID, text: update.text)
+                self.emit(.syncletProgress)
             }
             if topics.contains(.status), Self.activeWindowState === self {
                 self.statusMessage = parent.statusMessage
@@ -5073,14 +5096,77 @@ public final class AppState {
 
     // MARK: - 侧栏树构建
 
+    public func applySyncPresets(_ presets: [SyncPreset], rebuildSidebar: Bool = true) {
+        if let sharedParent {
+            sharedParent.applySyncPresets(presets, rebuildSidebar: rebuildSidebar)
+            return
+        }
+        syncPresets = presets
+        if rebuildSidebar {
+            rebuildSidebarNodes()
+        }
+    }
+
+    public func updateSyncletProgress(presetID: UUID, text: String?) {
+        if let sharedParent {
+            sharedParent.updateSyncletProgress(presetID: presetID, text: text)
+            return
+        }
+        latestSyncletProgressUpdate = SyncletProgressUpdate(presetID: presetID, text: text)
+        applySyncletProgressToSidebarNodes(presetID: presetID, text: text)
+        emit(.syncletProgress)
+    }
+
+    private func applySyncletProgressToSidebarNodes(presetID: UUID, text: String?) {
+        let resolvedText = text ?? GotooL10n.text("synclet.status.syncing", defaultValue: "Syncing…")
+        func updateMatching(in nodes: [SidebarNode]) {
+            for node in nodes {
+                if node.kind == .synclet && node.syncPresetID == presetID {
+                    node.subtitle = resolvedText
+                }
+                if !node.children.isEmpty {
+                    updateMatching(in: node.children)
+                }
+            }
+        }
+        updateMatching(in: sidebarNodes)
+    }
+
     public func reloadSyncPresets(rebuildSidebar: Bool = true) {
         if let sharedParent {
             sharedParent.reloadSyncPresets(rebuildSidebar: rebuildSidebar)
             return
         }
-        syncPresets = SyncPresetStore.loadAll(from: syncPresetFileURL)
-        if rebuildSidebar {
-            rebuildSidebarNodes()
+        if let cached = SyncPresetStore.cachedPresets(for: syncPresetFileURL) {
+            syncPresets = cached
+            if rebuildSidebar {
+                rebuildSidebarNodes()
+            }
+        } else {
+            refreshSyncPresetsFromDiskAsync(rebuildSidebar: rebuildSidebar)
+        }
+    }
+
+    private func refreshSyncPresetsFromDiskAsync(rebuildSidebar: Bool) {
+        syncPresetLoadGeneration &+= 1
+        let generation = syncPresetLoadGeneration
+        let targetURL = syncPresetFileURL
+        syncPresetLoadTask?.cancel()
+        syncPresetLoadTask = Task { @MainActor [weak self] in
+            if SyncletService.shared.presetFileURL.standardizedFileURL == targetURL.standardizedFileURL {
+                await SyncletService.shared.awaitPendingWrites()
+            }
+            let loaded = await SyncPresetPersistenceActor.shared.loadAll(from: targetURL)
+            guard let self,
+                !Task.isCancelled,
+                self.syncPresetLoadGeneration == generation,
+                self.syncPresetFileURL.standardizedFileURL == targetURL.standardizedFileURL
+            else { return }
+            let changed = self.syncPresets != loaded
+            self.syncPresets = loaded
+            if rebuildSidebar && (changed || !loaded.isEmpty) {
+                self.rebuildSidebarNodes()
+            }
         }
     }
 

@@ -1079,7 +1079,12 @@ public final class FolderSyncWindowController: GotooAccessibleWindowController, 
     }
 
     public func reloadPresets() {
-        presets = SyncPresetStore.loadAll(from: presetFileURL)
+        let loaded = SyncPresetStore.cachedPresets(for: presetFileURL) ?? SyncPresetStore.loadAll(from: presetFileURL)
+        applyLoadedPresets(loaded)
+    }
+
+    private func applyLoadedPresets(_ loaded: [SyncPreset]) {
+        presets = loaded
         if presets.isEmpty {
             presetPopUp.setItems(
                 [GotooL10n.text("folderSync.preset.empty", defaultValue: "No saved presets")],
@@ -1181,7 +1186,9 @@ public final class FolderSyncWindowController: GotooAccessibleWindowController, 
                 .split(separator: ",")
                 .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
                 .filter { !$0.isEmpty }
-            let matchingExisting = self.presets.first(where: { $0.name == trimmedName })
+            let targetURL = self.presetFileURL
+            let latestPresets = SyncPresetStore.cachedPresets(for: targetURL) ?? self.presets
+            let matchingExisting = latestPresets.first(where: { $0.name == trimmedName })
             let preset = SyncPreset(
                 id: matchingExisting?.id ?? UUID(),
                 name: trimmedName,
@@ -1200,8 +1207,8 @@ public final class FolderSyncWindowController: GotooAccessibleWindowController, 
                 allowUnattendedRemoteDelete: config.allowUnattendedRemoteDelete,
                 lastRunOutcome: matchingExisting?.lastRunOutcome
             )
-            if SyncPresetStore.save(preset, to: self.presetFileURL) {
-                self.reloadPresets()
+            if let updatedPresets = await SyncPresetPersistenceActor.shared.save(preset, to: targetURL) {
+                self.applyLoadedPresets(updatedPresets)
                 self.presetPopUp.selectItem(withTitle: trimmedName)
                 self.onPresetsChanged?()
                 self.summaryLabel.setAccessibleStatus(
@@ -1230,19 +1237,23 @@ public final class FolderSyncWindowController: GotooAccessibleWindowController, 
         guard !presets.isEmpty else { return }
         let idx = presetPopUp.indexOfSelectedItem
         guard idx >= 0, let preset = presets[safe: idx] else { return }
-        SyncPresetStore.delete(id: preset.id, from: presetFileURL)
-        reloadPresets()
-        onPresetsChanged?()
-        summaryLabel.setAccessibleStatus(
-            String(
-                format: GotooL10n.text("folderSync.preset.deleted", defaultValue: "Deleted sync preset \"%@\""),
-                preset.name
-            ),
-            priority: .medium,
-            channel: .folderSync,
-            service: announcementService,
-            element: window
-        )
+        let targetURL = presetFileURL
+        Task { @MainActor [weak self] in
+            let updatedPresets = await SyncPresetPersistenceActor.shared.delete(id: preset.id, from: targetURL)
+            guard let self else { return }
+            self.applyLoadedPresets(updatedPresets)
+            self.onPresetsChanged?()
+            self.summaryLabel.setAccessibleStatus(
+                String(
+                    format: GotooL10n.text("folderSync.preset.deleted", defaultValue: "Deleted sync preset \"%@\""),
+                    preset.name
+                ),
+                priority: .medium,
+                channel: .folderSync,
+                service: self.announcementService,
+                element: self.window
+            )
+        }
     }
 
     private func makeSyncEndpoint(for pane: PaneState) -> (any SyncEndpoint)? {
