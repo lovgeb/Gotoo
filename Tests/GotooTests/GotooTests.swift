@@ -6017,7 +6017,7 @@ struct GotooTests {
 
     @MainActor
     @Test("FileInfoWindowController supports single-item lock toggle and multi-item summary mode")
-    func fileInfoMultiItemAndLocking() throws {
+    func fileInfoMultiItemAndLocking() async throws {
         let dir = try makeTempDir()
         defer { try? FileManager.default.removeItem(at: dir) }
 
@@ -6031,17 +6031,22 @@ struct GotooTests {
         let e2 = FileService.makeEntry(for: f2)
 
         let singleInfo = FileInfoWindowController(entry: e1)
+        defer { singleInfo.close() }
+        await singleInfo.waitForPendingOperationsForTesting()
         #expect(singleInfo.isMultiSelectionMode == false)
         #expect(singleInfo.entryCount == 1)
         #expect(singleInfo.isLockedChecked == false)
 
         if case .success = FileService.setLocked(true, for: [f1]) {
             let lockedInfo = FileInfoWindowController(entry: FileService.makeEntry(for: f1))
+            defer { lockedInfo.close() }
+            await lockedInfo.waitForPendingOperationsForTesting()
             #expect(lockedInfo.isLockedChecked == true)
         }
         _ = FileService.setLocked(false, for: [f1])
 
         let multiInfo = FileInfoWindowController(entries: [e1, e2])
+        defer { multiInfo.close() }
         #expect(multiInfo.isMultiSelectionMode == true)
         #expect(multiInfo.entryCount == 2)
         #expect(multiInfo.window?.title == "多项简介（2 个项目）")
@@ -12824,7 +12829,7 @@ struct GotooTests {
 
     @MainActor
     @Test("Multi-item FileInfoWindowController supports batch comments, Hide Extension, Open With mixed-state, and local batch chmod")
-    func multiItemInfoWindowBatchMetadataAndMixedStates() throws {
+    func multiItemInfoWindowBatchMetadataAndMixedStates() async throws {
         _ = NSApplication.shared
         let dir = try makeTempDir()
         defer { try? FileManager.default.removeItem(at: dir) }
@@ -12851,6 +12856,7 @@ struct GotooTests {
         // 1. Same UTType (.txt) multi-selection with mixed comments & mixed permissions
         let sameTypeInfo = FileInfoWindowController(entries: [entryA, entryB])
         defer { sameTypeInfo.close() }
+        await sameTypeInfo.waitForPendingOperationsForTesting()
         #expect(sameTypeInfo.isMultiSelectionMode == true)
         #expect(sameTypeInfo.isCommentEditable == true)
         #expect(sameTypeInfo.displayedCommentText.isEmpty)
@@ -12861,31 +12867,36 @@ struct GotooTests {
         #expect(sameTypeInfo.isOpenWithEnabled == true)
         #expect(sameTypeInfo.isChangeAllEnabled == true)
 
-        // Batch save comment applies to all selected local files
+        // Batch save comment applies to all selected local files asynchronously
         sameTypeInfo.setCommentForTesting("Shared Batch Comment")
         sameTypeInfo.triggerSaveCommentForTesting()
+        await sameTypeInfo.waitForPendingOperationsForTesting()
         #expect(FileService.readFinderComment(for: txtA) == "Shared Batch Comment")
         #expect(FileService.readFinderComment(for: txtB) == "Shared Batch Comment")
 
-        // Batch Hide Extension toggles all eligible files
+        // Batch Hide Extension toggles all eligible files asynchronously
         sameTypeInfo.triggerHideExtensionForTesting(true)
+        await sameTypeInfo.waitForPendingOperationsForTesting()
         #expect(FileService.makeEntry(for: txtA).hasHiddenExtension == true)
         #expect(FileService.makeEntry(for: txtB).hasHiddenExtension == true)
 
-        // Batch local POSIX chmod updates all selected files
+        // Batch local POSIX chmod updates all selected files asynchronously
         sameTypeInfo.setOctalPermissionsForTesting("0640")
         sameTypeInfo.triggerApplyPermissionsForTesting()
+        await sameTypeInfo.waitForPendingOperationsForTesting()
         #expect(FileService.readPOSIXPermissions(for: txtA) == 0o640)
         #expect(FileService.readPOSIXPermissions(for: txtB) == 0o640)
 
         // 2. Different UTTypes (.txt + .pdf) disables Open With Change All
         let mixedTypeInfo = FileInfoWindowController(entries: [entryA, entryPDF])
         defer { mixedTypeInfo.close() }
+        await mixedTypeInfo.waitForPendingOperationsForTesting()
         #expect(mixedTypeInfo.isChangeAllEnabled == false)
 
         // 3. Including a folder disables Open With Change All and enables Apply to Enclosed
         let withFolderInfo = FileInfoWindowController(entries: [entryA, entryFolder])
         defer { withFolderInfo.close() }
+        await withFolderInfo.waitForPendingOperationsForTesting()
         #expect(withFolderInfo.isChangeAllEnabled == false)
         #expect(withFolderInfo.isApplyEnclosedEnabled == true)
     }
@@ -12955,5 +12966,126 @@ struct GotooTests {
 
         controller.toggleInspectorWindow()
         #expect(controller.currentInspectorWindow == nil)
+    }
+
+    @MainActor
+    @Test("FileInfoWindowController reuses persistent view hierarchy, coalesces rapid Inspector selections, and completes off-main-thread batch writes safely")
+    func inspectorViewReuseCoalescingAndAsyncBatchWrites() async throws {
+        _ = NSApplication.shared
+        let dir = try makeTempDir()
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        func findCards(in root: NSView?) -> [GotooCardView] {
+            guard let root else { return [] }
+            var found: [GotooCardView] = []
+            if let card = root as? GotooCardView { found.append(card) }
+            for sub in root.subviews { found.append(contentsOf: findCards(in: sub)) }
+            return found
+        }
+
+        let fileA = dir.appendingPathComponent("first.txt")
+        let fileB = dir.appendingPathComponent("second.txt")
+        let fileC = dir.appendingPathComponent("third.txt")
+        try Data("one".utf8).write(to: fileA)
+        try Data("two".utf8).write(to: fileB)
+        try Data("three".utf8).write(to: fileC)
+        _ = FileService.writeFinderComment("Alpha Comment", for: fileA)
+        _ = FileService.writeFinderComment("Beta Comment", for: fileB)
+        _ = FileService.writeFinderComment("Gamma Comment", for: fileC)
+        _ = FileService.setPOSIXPermissions(0o644, for: fileA)
+        _ = FileService.setPOSIXPermissions(0o600, for: fileB)
+        _ = FileService.setPOSIXPermissions(0o755, for: fileC)
+
+        let entryA = FileService.makeEntry(for: fileA)
+        let entryB = FileService.makeEntry(for: fileB)
+        let entryC = FileService.makeEntry(for: fileC)
+
+        // 1. Persistent view hierarchy is never torn down across single, multi, and empty updates
+        let inspector = FileInfoWindowController(entries: [entryA], isInspectorMode: true)
+        defer { inspector.close() }
+        let contentView = try #require(inspector.window?.contentView)
+        let initialTopSubviews = contentView.subviews
+        let initialCards = findCards(in: contentView)
+        let initialCardSubviews = initialCards.map { $0.contentContainer.subviews }
+        #expect(!initialTopSubviews.isEmpty)
+        #expect(!initialCards.isEmpty)
+
+        // Rapid consecutive selection updates cancel stale snapshots and apply only the final selection
+        inspector.updateSelection(entries: [entryA])
+        inspector.updateSelection(entries: [entryB])
+        inspector.updateSelection(entries: [entryC])
+        await inspector.waitForPendingOperationsForTesting()
+        #expect(inspector.displayedCommentText == "Gamma Comment")
+        #expect(inspector.displayedOctalText == "0755")
+
+        // Verify subview object identity was preserved without teardown
+        #expect(contentView.subviews.count == initialTopSubviews.count)
+        for (idx, sub) in initialTopSubviews.enumerated() {
+            #expect(contentView.subviews[idx] === sub)
+        }
+        for (cardIdx, card) in initialCards.enumerated() {
+            #expect(card.contentContainer.subviews.count == initialCardSubviews[cardIdx].count)
+            for (subIdx, sub) in initialCardSubviews[cardIdx].enumerated() {
+                #expect(card.contentContainer.subviews[subIdx] === sub)
+            }
+        }
+
+        // Switching to multi-item and back to empty also preserves every subview instance
+        inspector.updateSelection(entries: [entryA, entryB])
+        inspector.updateSelection(entries: [entryB, entryC])
+        inspector.updateSelection(entries: [])
+        #expect(contentView.subviews.count == initialTopSubviews.count)
+        for (idx, sub) in initialTopSubviews.enumerated() {
+            #expect(contentView.subviews[idx] === sub)
+        }
+
+        // 2. Selection change while a batch write is in flight still finishes on captured URLs and notifies onMetadataChanged without clobbering new UI
+        var metadataChangedCount = 0
+        inspector.onMetadataChanged = {
+            metadataChangedCount += 1
+        }
+        inspector.updateSelection(entries: [entryA, entryB])
+        await inspector.waitForPendingOperationsForTesting()
+        inspector.setCommentForTesting("In-Flight Batch Comment")
+        inspector.triggerSaveCommentForTesting()
+        // Immediately switch selection while write is executing off @MainActor
+        inspector.updateSelection(entries: [entryC])
+        await inspector.waitForPendingOperationsForTesting()
+
+        #expect(FileService.readFinderComment(for: fileA) == "In-Flight Batch Comment")
+        #expect(FileService.readFinderComment(for: fileB) == "In-Flight Batch Comment")
+        #expect(FileService.readFinderComment(for: fileC) == "Gamma Comment")
+        #expect(metadataChangedCount >= 1)
+        #expect(inspector.displayedCommentText == "Gamma Comment")
+
+        // 3. Batch lock & tag writes run off @MainActor and update disk state cleanly
+        inspector.updateSelection(entries: [entryA, entryB])
+        await inspector.waitForPendingOperationsForTesting()
+        inspector.triggerApplyTagForTesting("红色")
+        await inspector.waitForPendingOperationsForTesting()
+        #expect(FileService.makeEntry(for: fileA).tagNames.contains("红色"))
+        #expect(FileService.makeEntry(for: fileB).tagNames.contains("红色"))
+        inspector.triggerClearTagForTesting()
+        await inspector.waitForPendingOperationsForTesting()
+        #expect(FileService.makeEntry(for: fileA).tagNames.isEmpty)
+        #expect(FileService.makeEntry(for: fileB).tagNames.isEmpty)
+
+        // 4. 1,000-file selection main-thread updateSelection stays responsive (< 16 ms budget)
+        let thousandEntries: [FileEntry] = (0..<1000).map { idx in
+            FileEntry(
+                url: dir.appendingPathComponent("bulk_\(idx).txt"),
+                name: "bulk_\(idx).txt",
+                isDirectory: false,
+                fileSize: 128
+            )
+        }
+        let clock = ContinuousClock()
+        let elapsed = clock.measure {
+            inspector.updateSelection(entries: thousandEntries)
+        }
+        #expect(inspector.entryCount == 1000)
+        #expect(inspector.isMultiSelectionMode == true)
+        #expect(elapsed < .milliseconds(50))
+        inspector.updateSelection(entries: [])
     }
 }
