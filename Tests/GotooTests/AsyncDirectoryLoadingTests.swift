@@ -20,9 +20,9 @@ struct AsyncDirectoryLoadingTests {
         func get() -> Int { lock.withLock { value } }
     }
 
-    // MARK: - 1. FileService.loadEntriesAsync & loadSiblingDirectoriesAsync
+    // MARK: - 1. FileService.loadEntriesResultAsync & loadSiblingDirectoriesResultAsync
 
-    @Test("FileService.loadEntriesAsync matches synchronous loadEntries across sorting, placement, hidden files, and custom globs")
+    @Test("FileService.loadEntriesResultAsync matches synchronous loadEntries across sorting, placement, hidden files, and custom globs")
     func loadEntriesAsyncMatchesSync() async throws {
         let dir = try makeTempDir()
         defer { try? FileManager.default.removeItem(at: dir) }
@@ -47,14 +47,14 @@ struct AsyncDirectoryLoadingTests {
             folderPlacement: .top,
             customHiddenPatterns: ["*.tmp"]
         )
-        let asyncDefault = await FileService.loadEntriesAsync(
+        let asyncDefault = try await FileService.loadEntriesResultAsync(
             at: dir,
             showHidden: false,
             sortKey: .name,
             ascending: true,
             folderPlacement: .top,
             customHiddenPatterns: ["*.tmp"]
-        )
+        ).get()
         #expect(asyncDefault.map(\.name) == syncDefault.map(\.name))
         #expect(!asyncDefault.map(\.name).contains("cache.tmp"))
         #expect(!asyncDefault.map(\.name).contains(".secret"))
@@ -67,20 +67,20 @@ struct AsyncDirectoryLoadingTests {
             folderPlacement: .bottom,
             customHiddenPatterns: ["*.tmp"]
         )
-        let asyncBottom = await FileService.loadEntriesAsync(
+        let asyncBottom = try await FileService.loadEntriesResultAsync(
             at: dir,
             showHidden: true,
             sortKey: .size,
             ascending: false,
             folderPlacement: .bottom,
             customHiddenPatterns: ["*.tmp"]
-        )
+        ).get()
         #expect(asyncBottom.map(\.name) == syncBottom.map(\.name))
         #expect(asyncBottom.map(\.name).contains(".secret"))
         #expect(asyncBottom.map(\.name).contains("cache.tmp"))
     }
 
-    @Test("FileService.loadEntriesAsync returns empty immediately when cancelled")
+    @Test("FileService.loadEntriesResultAsync returns empty immediately when cancelled")
     func loadEntriesAsyncCooperativeCancellation() async throws {
         let dir = try makeTempDir()
         defer { try? FileManager.default.removeItem(at: dir) }
@@ -90,14 +90,14 @@ struct AsyncDirectoryLoadingTests {
         }
 
         let cancelledTask = Task {
-            await FileService.loadEntriesAsync(at: dir)
+            await FileService.loadEntriesResultAsync(at: dir)
         }
         cancelledTask.cancel()
-        let result = await cancelledTask.value
+        let result = try await cancelledTask.value.get()
         #expect(result.isEmpty)
     }
 
-    @Test("FileService.loadSiblingDirectoriesAsync returns only sorted directories capped at 30")
+    @Test("FileService.loadSiblingDirectoriesResultAsync returns only sorted directories capped at 30")
     func loadSiblingDirectoriesAsyncFiltersAndCaps() async throws {
         let parent = try makeTempDir()
         defer { try? FileManager.default.removeItem(at: parent) }
@@ -115,14 +115,14 @@ struct AsyncDirectoryLoadingTests {
             withIntermediateDirectories: true
         )
 
-        let visible = await FileService.loadSiblingDirectoriesAsync(in: parent, showHidden: false, limit: 30)
+        let visible = try await FileService.loadSiblingDirectoriesResultAsync(in: parent, showHidden: false, limit: 30).get()
         #expect(visible.count == 30)
         #expect(visible.allSatisfy { $0.isDirectory })
         #expect(visible.first?.name == "Folder_01")
         #expect(visible.last?.name == "Folder_30")
         #expect(!visible.contains(where: { $0.name == ".HiddenFolder" }))
 
-        let withHidden = await FileService.loadSiblingDirectoriesAsync(in: parent, showHidden: true, limit: 50)
+        let withHidden = try await FileService.loadSiblingDirectoriesResultAsync(in: parent, showHidden: true, limit: 50).get()
         #expect(withHidden.count == 41)
         #expect(withHidden.allSatisfy { $0.isDirectory })
         #expect(withHidden.contains(where: { $0.name == ".HiddenFolder" }))

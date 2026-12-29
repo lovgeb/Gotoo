@@ -282,19 +282,25 @@ struct AsyncProcessRunnerAndIOBridgeTests {
         #expect(entries.contains(where: { $0.path == "docs/large.txt" }))
 
         let cap = 2048
-        let preview = await ArchiveBrowseService.previewDataAsync(
+        let preview = await ArchiveBrowseService.previewDataResultAsync(
             for: "docs/large.txt",
             in: zipURL,
             maxBytes: cap
         )
-        #expect(preview?.count == cap)
+        guard case .success(let previewData) = preview else {
+            Issue.record("Expected archive preview to succeed")
+            return
+        }
+        #expect(previewData.count == cap)
 
-        let cancelledPreviewTask = Task<Data?, Never> {
-            await ArchiveBrowseService.previewDataAsync(for: "docs/large.txt", in: zipURL, maxBytes: cap)
+        let cancelledPreviewTask = Task<Result<Data, FileOpError>, Never> {
+            await ArchiveBrowseService.previewDataResultAsync(for: "docs/large.txt", in: zipURL, maxBytes: cap)
         }
         cancelledPreviewTask.cancel()
         let cancelledPreview = await cancelledPreviewTask.value
-        #expect(cancelledPreview == nil)
+        if case .success = cancelledPreview {
+            Issue.record("Expected cancelled previewDataResultAsync to fail")
+        }
 
         let cancelledListTask = Task<Result<[ArchiveEntry], FileOpError>, Never> {
             await ArchiveBrowseService.listEntriesAsync(in: zipURL)
@@ -403,7 +409,7 @@ struct AsyncProcessRunnerAndIOBridgeTests {
             for _ in 0..<max(2, saturatingCount / 4) {
                 group.addTask {
                     _ = await ArchiveBrowseService.listEntriesAsync(in: zipURL)
-                    _ = await ArchiveBrowseService.previewDataAsync(
+                    _ = await ArchiveBrowseService.previewDataResultAsync(
                         for: "docs/large.txt",
                         in: zipURL,
                         maxBytes: 1024

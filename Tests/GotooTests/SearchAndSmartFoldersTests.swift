@@ -117,7 +117,7 @@ struct SearchAndSmartFoldersTests {
         #expect(legacyDecoded.showHiddenFiles == true)
     }
 
-    @Test("SearchService.searchRemoteDirectory traverses SFTP/WebDAV recursively with cancellation")
+    @Test("SearchService.searchRemoteDirectoryPage traverses SFTP/WebDAV recursively with cancellation")
     func remoteDirectoryRecursiveSearch() async throws {
         let serverID = UUID()
         let config = ServerConnectionConfig(
@@ -158,7 +158,7 @@ struct SearchAndSmartFoldersTests {
         }
 
         let pdfQuery = SearchQuery(rawQuery: "ext:pdf")
-        let searchResult = await SearchService.searchRemoteDirectory(
+        let searchResult = await SearchService.searchRemoteDirectoryPage(
             config: config,
             rootPath: "/srv",
             query: pdfQuery,
@@ -166,12 +166,12 @@ struct SearchAndSmartFoldersTests {
             isCancelled: { false },
             listDirectory: lister
         )
-        let hits = try searchResult.get()
+        let hits = try searchResult.get().entries
         #expect(hits.contains(where: { $0.name == "design.pdf" && $0.formattedLocation == "/srv/docs" }))
         #expect(hits.contains(where: { $0.name == ".secret.pdf" && $0.formattedLocation == "/srv" }))
 
         // Cancellation returns immediately with empty results.
-        let cancelledResult = await SearchService.searchRemoteDirectory(
+        let cancelledResult = await SearchService.searchRemoteDirectoryPage(
             config: config,
             rootPath: "/srv",
             query: pdfQuery,
@@ -179,7 +179,7 @@ struct SearchAndSmartFoldersTests {
             isCancelled: { true },
             listDirectory: lister
         )
-        let cancelledHits = try cancelledResult.get()
+        let cancelledHits = try cancelledResult.get().entries
         #expect(cancelledHits.isEmpty)
     }
 

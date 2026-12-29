@@ -1774,34 +1774,6 @@ public enum SearchService {
         let listing: Result<[FileEntry], FileOpError>
     }
 
-    /// 可取消的远程 SFTP / WebDAV 递归目录搜索，完整支持 `SearchQuery` 结构化语法。
-    public static func searchRemoteDirectory(
-        config: ServerConnectionConfig,
-        rootPath: String,
-        query: SearchQuery,
-        password: String?,
-        tailscaleRoute: TailscaleDialRoute? = nil,
-        maxDepth: Int = 4,
-        limit: Int = 300,
-        maxConcurrency: Int? = nil,
-        isCancelled: @Sendable @escaping () -> Bool,
-        listDirectory: @escaping RemoteDirectoryLister = defaultRemoteDirectoryLister
-    ) async -> Result<[FileEntry], FileOpError> {
-        let res = await searchRemoteDirectoryPage(
-            config: config,
-            rootPath: rootPath,
-            query: query,
-            password: password,
-            tailscaleRoute: tailscaleRoute,
-            maxDepth: maxDepth,
-            limit: limit,
-            maxConcurrency: maxConcurrency,
-            isCancelled: isCancelled,
-            listDirectory: listDirectory
-        )
-        return res.map(\.entries)
-    }
-
     /// 可取消的远程 SFTP / WebDAV 递归目录搜索，返回包含截断元数据的 `SearchResultPage`。
     public static func searchRemoteDirectoryPage(
         config: ServerConnectionConfig,

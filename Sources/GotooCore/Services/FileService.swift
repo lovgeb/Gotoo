@@ -852,29 +852,6 @@ public enum FileService {
         return result.map(\.entries)
     }
 
-    /// 异步、可协作取消的目录条目加载：在后台执行目录枚举、通配符过滤、元数据构造与排序，避免阻塞主线程。
-    public static func loadEntriesAsync(
-        at url: URL,
-        showHidden: Bool = false,
-        sortKey: SortKey = .name,
-        ascending: Bool = true,
-        folderPlacement: FolderPlacement = .top,
-        customHiddenPatterns: [String] = []
-    ) async -> [FileEntry] {
-        let result = await loadEntriesResultAsync(
-            at: url,
-            showHidden: showHidden,
-            sortKey: sortKey,
-            ascending: ascending,
-            folderPlacement: folderPlacement,
-            customHiddenPatterns: customHiddenPatterns
-        )
-        if case .success(let entries) = result {
-            return entries
-        }
-        return []
-    }
-
     /// 面向路径栏同级目录菜单的轻量异步加载（返回类型化 Result）：仅读取目录与隐藏属性，按名称排序并截断上限。
     /// 任务取消时返回 `.success([])`，不将取消误判为 `DirectoryLoadError`。
     public static func loadSiblingDirectoriesResultAsync(
@@ -956,23 +933,6 @@ public enum FileService {
         } onCancel: {
             cancelledFlag.withLock { $0 = true }
         }
-    }
-
-    /// 面向路径栏同级目录菜单的轻量异步加载：仅读取目录与隐藏属性，在构造 FileEntry 前跳过非目录项，按名称排序并截断上限。
-    public static func loadSiblingDirectoriesAsync(
-        in parentURL: URL,
-        showHidden: Bool = false,
-        limit: Int = 30
-    ) async -> [FileEntry] {
-        let result = await loadSiblingDirectoriesResultAsync(
-            in: parentURL,
-            showHidden: showHidden,
-            limit: limit
-        )
-        if case .success(let directories) = result {
-            return directories
-        }
-        return []
     }
 
     public static func makeEntry(for url: URL, keys: Set<URLResourceKey> = Set(standardResourceKeys)) -> FileEntry {
