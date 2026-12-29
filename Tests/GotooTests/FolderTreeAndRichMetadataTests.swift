@@ -512,9 +512,9 @@ struct FolderTreeAndRichMetadataTests {
                     depth: 0,
                     itemCount: 3,
                     children: [
-                        FolderTreeNode(name: "Views", url: grandchildURL, depth: 1, itemCount: 2),
+                        FolderTreeNode(name: "Views", url: grandchildURL, depth: 1, itemCount: 2)
                     ]
-                ),
+                )
             ],
             looseFileCount: 2
         )
@@ -701,7 +701,7 @@ struct FolderTreeAndRichMetadataTests {
                 FolderBreadcrumbSegment(title: "Current", url: currentURL, isCurrent: true),
             ],
             subfolders: [
-                FolderTreeNode(name: "Subfolder", url: childURL, depth: 0, itemCount: 4),
+                FolderTreeNode(name: "Subfolder", url: childURL, depth: 0, itemCount: 4)
             ],
             looseFileCount: 3
         )
