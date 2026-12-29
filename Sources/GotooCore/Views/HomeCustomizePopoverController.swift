@@ -574,9 +574,12 @@ public final class HomeCustomizePopoverController: NSViewController {
     }
 
     @objc private func blurSliderChanged(_ sender: NSSlider) {
-        let value = HomeBackgroundConfig.clampBlurRadius(sender.doubleValue)
+        let roundedValue = HomeBackgroundConfig.clampBlurRadius(sender.doubleValue).rounded()
+        guard roundedValue != customization.background.blurRadius else {
+            return
+        }
         mutateCustomization {
-            $0.background.blurRadius = value
+            $0.background.blurRadius = roundedValue
         }
     }
 
