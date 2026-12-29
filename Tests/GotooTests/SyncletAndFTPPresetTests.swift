@@ -878,7 +878,7 @@ struct SyncletAndFTPPresetTests {
 
     @MainActor
     @Test("Interleaved SyncletService writes, SyncPresetStore save/delete, and refreshPresetsFromDisk prevent lost or resurrected presets")
-    func interleavedBackgroundWritesSaveDeleteAndRefreshPreserveAllUpdates() async throws {
+    func interleavedBackgroundWritesSaveDeleteAndRefreshPreserveAllUpdates() async {
         let tempDir = FileManager.default.temporaryDirectory
             .appendingPathComponent("gotoo-synclet-interleave-\(UUID().uuidString)", isDirectory: true)
         defer { try? FileManager.default.removeItem(at: tempDir) }

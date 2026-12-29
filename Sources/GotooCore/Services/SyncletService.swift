@@ -208,13 +208,12 @@ public final class SyncletService {
         mutate: (inout SyncPreset) -> Void
     ) -> SyncPreset? {
         let url = presetFileURL
-        guard
-            let result = SyncPresetStore.mutateCache(for: url, mutate: { all -> SyncPreset? in
-                guard let idx = all.firstIndex(where: { $0.id == id }) else { return nil }
-                mutate(&all[idx])
-                return all[idx]
-            })
-        else {
+        let result = SyncPresetStore.mutateCache(for: url) { all -> SyncPreset? in
+            guard let idx = all.firstIndex(where: { $0.id == id }) else { return nil }
+            mutate(&all[idx])
+            return all[idx]
+        }
+        guard let result else {
             return nil
         }
         enqueueBackgroundWrite(result.presets, expectedRevision: result.revision, to: url)
@@ -247,10 +246,11 @@ public final class SyncletService {
         cancelRunInternal(presetID: id, notify: false)
         lastScheduledTriggerAt.removeValue(forKey: id)
         let url = presetFileURL
-        if let result = SyncPresetStore.mutateCache(for: url, mutate: { all -> Bool? in
+        let result = SyncPresetStore.mutateCache(for: url) { all -> Bool? in
             all.removeAll { $0.id == id }
             return true
-        }) {
+        }
+        if let result {
             enqueueBackgroundWrite(result.presets, expectedRevision: result.revision, to: url)
         }
         notifyStateChanged()
