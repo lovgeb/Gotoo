@@ -12424,34 +12424,45 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
         }
     }
 
-    private func enqueueArchiveExtraction(_ entry: FileEntry, to destination: URL) {
+    @discardableResult
+    internal func enqueueArchiveExtraction(_ entry: FileEntry, to destination: URL) -> Task<Void, Never>? {
         let archiveURL = entry.url.standardizedFileURL
         let sessionID = state.activePane?.id
         let cachedPassword = sessionID.flatMap {
             ArchiveSessionPasswordStore.shared.password(for: archiveURL, sessionID: $0)
         }
-        if cachedPassword == nil && ArchiveBrowseService.zipContainsEncryptedEntries(at: archiveURL) {
-            Task { @MainActor [weak self] in
-                guard let self else { return }
-                guard
-                    let entered = await ArchivePasswordPromptSheetController.presentSheet(
-                        in: self.window,
-                        archiveName: archiveURL.lastPathComponent,
-                        isRetry: false
-                    )
-                else {
-                    return
+        if cachedPassword == nil && ArchiveBrowseService.archiveKind(for: archiveURL) == .zip {
+            return Task { @MainActor [weak self] in
+                let isEncrypted = await BlockingIOExecutor.run(qos: .userInitiated) {
+                    ArchiveBrowseService.zipContainsEncryptedEntries(at: archiveURL)
                 }
-                if let sessionID {
-                    ArchiveSessionPasswordStore.shared.setPassword(entered, for: archiveURL, sessionID: sessionID)
+                guard let self, !Task.isCancelled else { return }
+                let password: String?
+                if isEncrypted {
+                    guard
+                        let entered = await ArchivePasswordPromptSheetController.presentSheet(
+                            in: self.window,
+                            archiveName: archiveURL.lastPathComponent,
+                            isRetry: false
+                        )
+                    else {
+                        return
+                    }
+                    guard !Task.isCancelled else { return }
+                    if let sessionID {
+                        ArchiveSessionPasswordStore.shared.setPassword(entered, for: archiveURL, sessionID: sessionID)
+                    }
+                    password = entered
+                } else {
+                    password = nil
                 }
-                TaskQueue.shared.enqueue([entry], kind: .extract, destination: destination, password: entered)
+                TaskQueue.shared.enqueue([entry], kind: .extract, destination: destination, password: password)
                 self.state.setStatus("已加入解压任务队列 → \(destination.lastPathComponent)", severity: .info)
             }
-            return
         }
         TaskQueue.shared.enqueue([entry], kind: .extract, destination: destination, password: cachedPassword)
         state.setStatus("已加入解压任务队列 → \(destination.lastPathComponent)", severity: .info)
+        return nil
     }
 
     public var currentArchiveInspectorWindow: ArchiveInspectorWindowController? { archiveInspectorWindow }
