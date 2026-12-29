@@ -18,6 +18,10 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
     public var defaultFileManagerService: DefaultFileManagerService = .shared
     public var announcementService: AccessibilityAnnouncementService = .shared
     public var mcpProbeRunnerForTesting: (() async -> SystemIntegrationService.MCPProbeResult)?
+    public var mcpClientHomeDirectoryForTesting: URL?
+    public var mcpClientExecutablePathForTesting: String?
+    public var mcpClientApplicationsDirectoriesForTesting: [URL]?
+    public var mcpClientCLISearchDirectoriesForTesting: [URL]?
     public var openURLHandlerForTesting: ((URL) -> Void)?
     public var hardwareProfileOverrideForTesting: LocalHardwareProfile?
     public var localRuntimeDetectorForTesting: (() async -> [LocalModelRuntimeKind: LocalRuntimeStatus])?
@@ -262,6 +266,11 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
     private var testMCPBtn: GotooPillButton?
     private var serviceHubTestMCPBtn: GotooPillButton?
     private var selectedMCPClient: SystemIntegrationService.MCPClientKind = .claudeDesktop
+    private var mcpClientStatuses: [SystemIntegrationService.MCPClientKind: SystemIntegrationService.MCPClientStatus] = [:]
+    private var mcpStatusRefreshTask: Task<Void, Never>?
+    private var mcpStatusRefreshGeneration: UInt64 = 0
+    private var skipNextMCPStatusRefresh = false
+    private var isMutatingMCPClientConfig = false
     private var lastMCPProbeResult: SystemIntegrationService.MCPProbeResult?
     private var mcpProbeGeneration: UInt64 = 0
     private var defaultFileManagerStatusLabel: NSTextField?
@@ -424,6 +433,8 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
         let pmObs = pluginManagerObserverID
         let pullTask = ollamaPullTask
         pullTask?.cancel()
+        let mcpRefreshTask = mcpStatusRefreshTask
+        mcpRefreshTask?.cancel()
         NotificationCenter.default.removeObserver(self)
         Task { @MainActor in
             for id in obs {
@@ -4440,7 +4451,7 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
         revealMCPBtn.target = self
         revealMCPBtn.action = #selector(revealMCPConfigClicked)
 
-        let mcpExe = SystemIntegrationService.mcpExecutablePath()
+        let mcpExe = SystemIntegrationService.mcpExecutablePath(bundleExecutablePath: mcpClientExecutablePathForTesting)
         let mcpOutsideApps = !SystemIntegrationService.isExecutableInApplicationsApp(executablePath: mcpExe)
         let mcpBinarySubtitle =
             mcpOutsideApps
@@ -4449,33 +4460,67 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
                     "prefs.ai.mcpOutsideAppsWarning",
                     defaultValue: "Outside /Applications/Gotoo.app — move app to /Applications for a stable MCP path")
             : "\(mcpExe) --mcp-stdio"
+        let effectiveHome = mcpClientHomeDirectoryForTesting ?? FileManager.default.homeDirectoryForCurrentUser
         let selectedConfigPath =
-            (SystemIntegrationService.mcpConfigFileURL(for: selectedMCPClient).path as NSString).abbreviatingWithTildeInPath
+            (SystemIntegrationService.mcpConfigFileURL(for: selectedMCPClient, homeDirectory: effectiveHome).path as NSString).abbreviatingWithTildeInPath
         let clientTitles = SystemIntegrationService.MCPClientKind.allCases.map(\.displayName)
         let selectedClientIdx = SystemIntegrationService.MCPClientKind.allCases.firstIndex(of: selectedMCPClient) ?? 0
 
-        y = addSettingGroup(
-            [
-                .statusAction(
-                    title: GotooL10n.text("prefs.ai.mcpLiveStatusTitle", defaultValue: "MCP Server Status (--mcp-stdio)"),
-                    statusLabel: mcpLbl,
-                    buttons: [testMCPAIBtn]
-                ),
-                .segmented(
-                    title: GotooL10n.text("prefs.ai.mcpClientPickerTitle", defaultValue: "Target MCP Client"),
-                    subtitle: selectedConfigPath,
-                    titles: clientTitles,
-                    selectedIndex: selectedClientIdx
-                ) { [weak self] idx in
-                    guard let client = SystemIntegrationService.MCPClientKind.allCases[safe: idx] else { return }
-                    self?.selectMCPClient(client)
-                },
-                .action(
-                    title: GotooL10n.text("prefs.ai.externalAssistantTitle", defaultValue: "External Assistant Setup"),
-                    subtitle: mcpBinarySubtitle,
-                    buttons: [revealMCPBtn, copyMCPBtn]
-                ),
-            ], to: doc, x: cardX, y: y, width: cardW, theme: theme)
+        if skipNextMCPStatusRefresh {
+            skipNextMCPStatusRefresh = false
+        } else {
+            refreshMCPClientStatuses()
+        }
+
+        var mcpRows: [SettingRow] = [
+            .statusAction(
+                title: GotooL10n.text("prefs.ai.mcpLiveStatusTitle", defaultValue: "MCP Server Status (--mcp-stdio)"),
+                statusLabel: mcpLbl,
+                buttons: [testMCPAIBtn]
+            ),
+            .segmented(
+                title: GotooL10n.text("prefs.ai.mcpClientPickerTitle", defaultValue: "Target MCP Client"),
+                subtitle: selectedConfigPath,
+                titles: clientTitles,
+                selectedIndex: selectedClientIdx
+            ) { [weak self] idx in
+                guard let client = SystemIntegrationService.MCPClientKind.allCases[safe: idx] else { return }
+                self?.selectMCPClient(client)
+            },
+            .action(
+                title: GotooL10n.text("prefs.ai.externalAssistantTitle", defaultValue: "External Assistant Setup"),
+                subtitle: mcpBinarySubtitle,
+                buttons: [revealMCPBtn, copyMCPBtn]
+            ),
+        ]
+
+        let clientRowH = max(52, DesignTokens.scaledDimension(52))
+        for client in SystemIntegrationService.MCPClientKind.allCases {
+            let status =
+                mcpClientStatuses[client]
+                ?? SystemIntegrationService.MCPClientStatus(
+                    client: client,
+                    state: .notInstalled,
+                    configURL: client.configFileURL(homeDirectory: effectiveHome),
+                    configFileExists: false,
+                    configuredCommand: nil,
+                    configuredArgs: [],
+                    expectedCommand: mcpExe
+                )
+            mcpRows.append(
+                .customView(height: clientRowH) { [weak self] rowView, rowWidth, rowTheme in
+                    self?.populateMCPClientRow(
+                        in: rowView,
+                        width: rowWidth,
+                        height: clientRowH,
+                        status: status,
+                        theme: rowTheme
+                    )
+                }
+            )
+        }
+
+        y = addSettingGroup(mcpRows, to: doc, x: cardX, y: y, width: cardW, theme: theme)
 
         refreshIndexCountAsync()
         probeEnginesAsync()
@@ -6998,6 +7043,8 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
         pendingConflict = nil
         ollamaPullTask?.cancel()
         ollamaPullTask = nil
+        mcpStatusRefreshTask?.cancel()
+        mcpStatusRefreshTask = nil
     }
 
     public override func cancelOperation(_ sender: Any?) {
@@ -8977,19 +9024,371 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
     }
 
     @objc private func copyMCPConfig() {
-        let json = SystemIntegrationService.mcpConfigSnippetJSON(for: selectedMCPClient)
-        NSPasteboard.general.clearContents()
-        NSPasteboard.general.setString(json, forType: .string)
-        let statusText = String(
-            format: GotooL10n.text("prefs.ai.mcpCopiedForClientStatus", defaultValue: "✓ Copied %@ MCP config JSON to clipboard"),
-            selectedMCPClient.displayName
+        let snippet = SystemIntegrationService.mcpConfigSnippet(
+            for: selectedMCPClient,
+            executablePath: mcpClientExecutablePathForTesting
         )
+        NSPasteboard.general.clearContents()
+        NSPasteboard.general.setString(snippet, forType: .string)
+        let statusText: String
+        if selectedMCPClient.configFormat == .toml {
+            statusText = String(
+                format: GotooL10n.text("prefs.ai.mcpCopiedTOMLForClientStatus", defaultValue: "✓ Copied %@ MCP config TOML to clipboard"),
+                selectedMCPClient.displayName
+            )
+        } else {
+            statusText = String(
+                format: GotooL10n.text("prefs.ai.mcpCopiedForClientStatus", defaultValue: "✓ Copied %@ MCP config JSON to clipboard"),
+                selectedMCPClient.displayName
+            )
+        }
         let col = AppState.shared.resolvedTheme.success
         mcpStatusLabel?.stringValue = statusText
         mcpStatusLabel?.textColor = col
         serviceHubMCPStatusLabel?.stringValue = statusText
         serviceHubMCPStatusLabel?.textColor = col
         AppState.shared.setStatus(statusText, severity: .success)
+    }
+
+    public func refreshMCPClientStatuses() {
+        mcpStatusRefreshGeneration &+= 1
+        let generation = mcpStatusRefreshGeneration
+        let effectiveHome = mcpClientHomeDirectoryForTesting ?? FileManager.default.homeDirectoryForCurrentUser
+        let executablePath = mcpClientExecutablePathForTesting
+        let applicationsDirectories = mcpClientApplicationsDirectoriesForTesting
+        let cliSearchDirectories = mcpClientCLISearchDirectoriesForTesting
+
+        mcpStatusRefreshTask?.cancel()
+        mcpStatusRefreshTask = Task { @MainActor [weak self] in
+            let statuses = await Task.detached(priority: .utility) {
+                SystemIntegrationService.detectAllMCPClientStatuses(
+                    executablePath: executablePath,
+                    homeDirectory: effectiveHome,
+                    applicationsDirectories: applicationsDirectories,
+                    cliSearchDirectories: cliSearchDirectories
+                )
+            }.value
+            guard let self, !Task.isCancelled, self.mcpStatusRefreshGeneration == generation else { return }
+            let updated = Dictionary(uniqueKeysWithValues: statuses.map { ($0.client, $0) })
+            guard updated != self.mcpClientStatuses else { return }
+            self.mcpClientStatuses = updated
+            if self.selectedPage == .ai {
+                self.skipNextMCPStatusRefresh = true
+                self.showPage(.ai, preserveScroll: true)
+            }
+        }
+    }
+
+    internal func waitForMCPStatusRefreshForTesting() async {
+        if let task = mcpStatusRefreshTask {
+            await task.value
+        }
+    }
+
+    private func mcpClientStateBadgeSpec(
+        _ state: SystemIntegrationService.MCPClientConnectionState
+    ) -> (text: String, tone: SemanticChipTone) {
+        switch state {
+        case .connected:
+            return (
+                GotooL10n.text("prefs.ai.mcp.status.connected", defaultValue: "Connected"),
+                .success
+            )
+        case .pathOutdated:
+            return (
+                GotooL10n.text("prefs.ai.mcp.status.pathOutdated", defaultValue: "Path Outdated"),
+                .warning
+            )
+        case .installed:
+            return (
+                GotooL10n.text("prefs.ai.mcp.status.installed", defaultValue: "Installed"),
+                .accent
+            )
+        case .notInstalled:
+            return (
+                GotooL10n.text("prefs.ai.mcp.status.notInstalled", defaultValue: "Not Installed"),
+                .neutralSecondary
+            )
+        }
+    }
+
+    private func populateMCPClientRow(
+        in rowView: NSView,
+        width: CGFloat,
+        height: CGFloat,
+        status: SystemIntegrationService.MCPClientStatus,
+        theme: ResolvedTheme
+    ) {
+        let padX: CGFloat = 14
+        let btnH = max(24, DesignTokens.scaledDimension(24))
+        let btnY = max(2, floor((height - btnH) / 2))
+
+        var actionButtons: [GotooPillButton] = []
+        switch status.state {
+        case .notInstalled, .installed:
+            let installBtn = GotooPillButton(
+                title: GotooL10n.text("prefs.ai.mcp.btn.install", defaultValue: "Install"),
+                symbol: "plus.circle",
+                style: status.state == .installed ? .accent : .neutral
+            )
+            installBtn.controlSize = .small
+            installBtn.isEnabled = !isMutatingMCPClientConfig
+            installBtn.identifier = NSUserInterfaceItemIdentifier("mcp-action:install:\(status.client.rawValue)")
+            installBtn.setAccessibilityLabel("\(status.client.displayName) — \(installBtn.title)")
+            installBtn.target = self
+            installBtn.action = #selector(mcpClientActionClicked(_:))
+            actionButtons.append(installBtn)
+
+        case .pathOutdated:
+            let updateBtn = GotooPillButton(
+                title: GotooL10n.text("prefs.ai.mcp.btn.updatePath", defaultValue: "Update Path"),
+                symbol: "arrow.triangle.2.circlepath",
+                style: .accent
+            )
+            updateBtn.controlSize = .small
+            updateBtn.isEnabled = !isMutatingMCPClientConfig
+            updateBtn.identifier = NSUserInterfaceItemIdentifier("mcp-action:updatePath:\(status.client.rawValue)")
+            updateBtn.setAccessibilityLabel("\(status.client.displayName) — \(updateBtn.title)")
+            updateBtn.target = self
+            updateBtn.action = #selector(mcpClientActionClicked(_:))
+            actionButtons.append(updateBtn)
+
+            let uninstallBtn = GotooPillButton(
+                title: GotooL10n.text("prefs.ai.mcp.btn.uninstall", defaultValue: "Uninstall"),
+                symbol: "minus.circle",
+                style: .neutral
+            )
+            uninstallBtn.controlSize = .small
+            uninstallBtn.isEnabled = !isMutatingMCPClientConfig
+            uninstallBtn.identifier = NSUserInterfaceItemIdentifier("mcp-action:uninstall:\(status.client.rawValue)")
+            uninstallBtn.setAccessibilityLabel("\(status.client.displayName) — \(uninstallBtn.title)")
+            uninstallBtn.target = self
+            uninstallBtn.action = #selector(mcpClientActionClicked(_:))
+            actionButtons.append(uninstallBtn)
+
+        case .connected:
+            let uninstallBtn = GotooPillButton(
+                title: GotooL10n.text("prefs.ai.mcp.btn.uninstall", defaultValue: "Uninstall"),
+                symbol: "minus.circle",
+                style: .neutral
+            )
+            uninstallBtn.controlSize = .small
+            uninstallBtn.isEnabled = !isMutatingMCPClientConfig
+            uninstallBtn.identifier = NSUserInterfaceItemIdentifier("mcp-action:uninstall:\(status.client.rawValue)")
+            uninstallBtn.setAccessibilityLabel("\(status.client.displayName) — \(uninstallBtn.title)")
+            uninstallBtn.target = self
+            uninstallBtn.action = #selector(mcpClientActionClicked(_:))
+            actionButtons.append(uninstallBtn)
+        }
+
+        var rightCursor = width - padX
+        for btn in actionButtons.reversed() {
+            let bw = max(72, ceil(btn.intrinsicContentSize.width) + 14)
+            rightCursor -= bw
+            btn.frame = NSRect(x: rightCursor, y: btnY, width: bw, height: btnH)
+            rowView.addSubview(btn)
+            rightCursor -= 6
+        }
+
+        let badgeSpec = mcpClientStateBadgeSpec(status.state)
+        let badge = GotooStatusBadge(frame: .zero)
+        badge.configure(
+            text: badgeSpec.text,
+            tone: badgeSpec.tone,
+            surface: .surfaceRaised,
+            style: .compact,
+            showsDefaultHairline: false,
+            cornerRadius: 5
+        )
+        let badgeSize = badge.intrinsicContentSize
+        let badgeW = min(max(78, ceil(badgeSize.width)), 132)
+        let badgeH = max(DesignTokens.scaledDimension(20), ceil(badgeSize.height))
+        rightCursor -= badgeW
+        badge.frame = NSRect(x: rightCursor, y: max(2, floor((height - badgeH) / 2)), width: badgeW, height: badgeH)
+        rowView.addSubview(badge)
+        rightCursor -= 10
+
+        let textW = max(100, rightCursor - padX)
+        let titleH = DesignTokens.scaledDimension(18)
+        let subH = DesignTokens.scaledDimension(15)
+        let blockH = titleH + 2 + subH
+        let topY = max(4, floor((height - blockH) / 2))
+
+        let titleLbl = NSTextField.gotooOpticallyCenteredLabel(status.client.displayName)
+        titleLbl.font = DesignTokens.fontMedium(12.5)
+        titleLbl.textColor = theme.inkPrimary
+        titleLbl.lineBreakMode = .byTruncatingTail
+        titleLbl.frame = NSRect(x: padX, y: topY, width: textW, height: titleH)
+        rowView.addSubview(titleLbl)
+
+        let pathDisplay = (status.configURL.path as NSString).abbreviatingWithTildeInPath
+        let formatLabel = status.client.configFormat == .toml ? "TOML" : "JSON"
+        let subLbl = NSTextField.gotooOpticallyCenteredLabel("\(pathDisplay) · \(formatLabel)")
+        subLbl.font = DesignTokens.fontSmall(11)
+        subLbl.textColor = theme.inkSecondary
+        subLbl.lineBreakMode = .byTruncatingMiddle
+        subLbl.frame = NSRect(x: padX, y: topY + titleH + 2, width: textW, height: subH)
+        rowView.addSubview(subLbl)
+    }
+
+    @objc private func mcpClientActionClicked(_ sender: NSButton) {
+        guard let rawID = sender.identifier?.rawValue else { return }
+        let parts = rawID.split(separator: ":").map(String.init)
+        guard parts.count == 3,
+            parts[0] == "mcp-action",
+            let action = SystemIntegrationService.MCPConfigMutationAction(rawValue: parts[1]),
+            let client = SystemIntegrationService.MCPClientKind(rawValue: parts[2])
+        else {
+            return
+        }
+        Task { @MainActor [weak self] in
+            await self?.performMCPClientAction(client: client, action: action)
+        }
+    }
+
+    internal func performMCPClientAction(
+        client: SystemIntegrationService.MCPClientKind,
+        action: SystemIntegrationService.MCPConfigMutationAction
+    ) async {
+        guard !isMutatingMCPClientConfig else { return }
+        let effectiveHome = mcpClientHomeDirectoryForTesting ?? FileManager.default.homeDirectoryForCurrentUser
+        let targetURL = SystemIntegrationService.mcpConfigFileURL(for: client, homeDirectory: effectiveHome)
+        let targetDisplay = (targetURL.path as NSString).abbreviatingWithTildeInPath
+
+        let confirmTitle: String
+        let confirmMessage: String
+        let confirmButtonTitle: String
+        let alertStyle: NSAlert.Style
+
+        switch action {
+        case .install:
+            confirmTitle = String(
+                format: GotooL10n.text("prefs.ai.mcp.confirm.installTitle", defaultValue: "Install Gotoo MCP for %@?"),
+                client.displayName
+            )
+            confirmMessage = String(
+                format: GotooL10n.text(
+                    "prefs.ai.mcp.confirm.installMessage",
+                    defaultValue: """
+                        Gotoo will update only the "gotoo" MCP server entry in:
+                        %@
+
+                        Existing settings, sibling MCP servers, and comments will be preserved, \
+                        and a backup will be created if the file already exists.
+                        """
+                ),
+                targetDisplay
+            )
+            confirmButtonTitle = GotooL10n.text("prefs.ai.mcp.btn.install", defaultValue: "Install")
+            alertStyle = .informational
+
+        case .updatePath:
+            confirmTitle = String(
+                format: GotooL10n.text("prefs.ai.mcp.confirm.updateTitle", defaultValue: "Update Gotoo MCP Path for %@?"),
+                client.displayName
+            )
+            confirmMessage = String(
+                format: GotooL10n.text(
+                    "prefs.ai.mcp.confirm.updateMessage",
+                    defaultValue: """
+                        Gotoo will update the "gotoo" executable path in:
+                        %@
+
+                        All other settings and MCP servers will be preserved, \
+                        and a backup will be created before writing.
+                        """
+                ),
+                targetDisplay
+            )
+            confirmButtonTitle = GotooL10n.text("prefs.ai.mcp.btn.updatePath", defaultValue: "Update Path")
+            alertStyle = .informational
+
+        case .uninstall:
+            confirmTitle = String(
+                format: GotooL10n.text("prefs.ai.mcp.confirm.uninstallTitle", defaultValue: "Uninstall Gotoo MCP from %@?"),
+                client.displayName
+            )
+            confirmMessage = String(
+                format: GotooL10n.text(
+                    "prefs.ai.mcp.confirm.uninstallMessage",
+                    defaultValue: """
+                        Gotoo will remove only the "gotoo" entry from:
+                        %@
+
+                        All other settings and sibling MCP servers will remain intact, \
+                        and a backup will be created before writing.
+                        """
+                ),
+                targetDisplay
+            )
+            confirmButtonTitle = GotooL10n.text("prefs.ai.mcp.btn.uninstall", defaultValue: "Uninstall")
+            alertStyle = .warning
+        }
+
+        let confirmed = await WindowSheetCoordinator.confirm(
+            in: window,
+            title: confirmTitle,
+            message: confirmMessage,
+            confirmTitle: confirmButtonTitle,
+            cancelTitle: GotooL10n.text("prefs.common.cancel", defaultValue: "Cancel"),
+            style: alertStyle,
+            isDestructive: action == .uninstall
+        )
+        guard confirmed else { return }
+
+        isMutatingMCPClientConfig = true
+        defer { isMutatingMCPClientConfig = false }
+
+        do {
+            let result = try SystemIntegrationService.mutateMCPClientConfig(
+                client: client,
+                action: action,
+                executablePath: mcpClientExecutablePathForTesting,
+                homeDirectory: effectiveHome,
+                applicationsDirectories: mcpClientApplicationsDirectoriesForTesting,
+                cliSearchDirectories: mcpClientCLISearchDirectoriesForTesting
+            )
+            mcpClientStatuses[client] = result.updatedStatus
+            let statusMessage: String
+            switch action {
+            case .install:
+                statusMessage = String(
+                    format: GotooL10n.text("prefs.ai.mcp.status.installedSuccess", defaultValue: "✓ Installed Gotoo MCP for %@"),
+                    client.displayName
+                )
+            case .updatePath:
+                statusMessage = String(
+                    format: GotooL10n.text("prefs.ai.mcp.status.updatedSuccess", defaultValue: "✓ Updated Gotoo MCP path for %@"),
+                    client.displayName
+                )
+            case .uninstall:
+                statusMessage = String(
+                    format: GotooL10n.text("prefs.ai.mcp.status.uninstalledSuccess", defaultValue: "✓ Removed Gotoo MCP from %@"),
+                    client.displayName
+                )
+            }
+            AppState.shared.setStatus(statusMessage, severity: .success)
+            if selectedPage == .ai {
+                showPage(.ai, preserveScroll: true)
+            }
+            let col = AppState.shared.resolvedTheme.success
+            mcpStatusLabel?.stringValue = statusMessage
+            mcpStatusLabel?.textColor = col
+            serviceHubMCPStatusLabel?.stringValue = statusMessage
+            serviceHubMCPStatusLabel?.textColor = col
+        } catch {
+            let errorMessage = String(
+                format: GotooL10n.text("prefs.ai.mcp.status.mutationFailed", defaultValue: "✕ %@ MCP update failed: %@"),
+                client.displayName,
+                error.localizedDescription
+            )
+            let col = AppState.shared.resolvedTheme.danger
+            mcpStatusLabel?.stringValue = errorMessage
+            mcpStatusLabel?.textColor = col
+            serviceHubMCPStatusLabel?.stringValue = errorMessage
+            serviceHubMCPStatusLabel?.textColor = col
+            AppState.shared.setStatus(errorMessage, severity: .error)
+        }
     }
 
     public func selectMCPClient(_ client: SystemIntegrationService.MCPClientKind) {
@@ -9004,7 +9403,8 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
     }
 
     public func revealSelectedMCPConfig() {
-        let target = SystemIntegrationService.revealTargetURLForMCPConfig(for: selectedMCPClient)
+        let effectiveHome = mcpClientHomeDirectoryForTesting ?? FileManager.default.homeDirectoryForCurrentUser
+        let target = SystemIntegrationService.revealTargetURLForMCPConfig(for: selectedMCPClient, homeDirectory: effectiveHome)
         NSWorkspace.shared.activateFileViewerSelecting([target])
     }
 
