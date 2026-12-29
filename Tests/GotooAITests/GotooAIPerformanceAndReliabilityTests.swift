@@ -2946,4 +2946,193 @@ struct GotooAIPerformanceAndReliabilityTests {
         // 6 verified in findSimilarImages + 2 additional semantic hits = 8 total (no re-stat of visual hits)
         #expect(imgChecks == 8)
     }
+
+    // MARK: - 13. Batched indexedInfoMap Lookups, Deduplication, Chunking & Multi-Folder Benchmark
+
+    @Test("indexedInfoMap batches multi-folder lookups in 500-item chunks, deduplicates paths, and excludes unrequested siblings")
+    func indexedInfoMapBatchedChunkedLookupAndMultiFolderBenchmark() async throws {
+        let dir = try makeTempDir()
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        let db = try SQLiteDatabase(url: dir.appendingPathComponent("indexed-info-map-batch.sqlite"))
+        let store = SemanticIndexStore(database: db)
+
+        // 1. Empty input returns immediately without touching SQLite
+        db.resetDebugQueryCount()
+        let emptyResult = await store.indexedInfoMap(for: [])
+        #expect(emptyResult.isEmpty)
+        #expect(db.debugQueryCount == 0)
+
+        // 2. Seed 25 directories x 20 files = 500 rows (2 requested + 18 siblings per folder)
+        let folderCount = 25
+        let filesPerFolder = 20
+        var requestedPaths: [String] = []
+        requestedPaths.reserveCapacity(folderCount * 2)
+        var allSeededPaths: [String] = []
+        allSeededPaths.reserveCapacity(folderCount * filesPerFolder)
+        var expectedByPath: [String: (kind: String, ocr: String?, brief: String?)] = [:]
+        expectedByPath.reserveCapacity(folderCount * filesPerFolder)
+
+        let longOCR = String(repeating: "INVOICE ACME REIMBURSEMENT CONTRACT 2026 ", count: 30)
+        try db.inTransaction {
+            var nextInode: Int64 = 10_000
+            for folderIdx in 0..<folderCount {
+                let parentPath = dir.appendingPathComponent("folder_\(folderIdx)", isDirectory: true).standardizedFileURL.path
+                for fileIdx in 0..<filesPerFolder {
+                    let fileName = String(format: "file_%02d_%02d.txt", folderIdx, fileIdx)
+                    let fullPath = "\(parentPath)/\(fileName)"
+                    let kind = (fileIdx % 3 == 0) ? "pdf" : ((fileIdx % 3 == 1) ? "image" : "doc")
+                    let ocr: String? = (fileIdx == 0) ? "\(longOCR)f\(folderIdx)" : ((fileIdx == 1) ? nil : "sibling_ocr_\(folderIdx)_\(fileIdx)")
+                    let brief: String? = (fileIdx == 1) ? nil : "brief_\(folderIdx)_\(fileIdx)"
+                    try db.execute(
+                        """
+                        INSERT INTO indexed_files
+                        (path, inode, parent_path, file_name, ext, size_bytes, modified_at, ctime, content_hash, kind, ocr_text, summary_brief, indexed_at)
+                        VALUES (?, ?, ?, ?, 'txt', 128, 1700000000.0, 1700000000.0, NULL, ?, ?, ?, 1700000000.0);
+                        """,
+                        bindings: [
+                            .text(fullPath),
+                            .int(nextInode),
+                            .text(parentPath),
+                            .text(fileName),
+                            .text(kind),
+                            ocr.map { .text($0) } ?? .null,
+                            brief.map { .text($0) } ?? .null,
+                        ]
+                    )
+                    nextInode += 1
+                    allSeededPaths.append(fullPath)
+                    expectedByPath[fullPath] = (kind: kind, ocr: ocr, brief: brief)
+                    if fileIdx < 2 {
+                        requestedPaths.append(fullPath)
+                    }
+                }
+            }
+        }
+
+        // 3. 50 paths across 25 populated directories: 1 SQLite query, exact key filtering (no sibling leakage)
+        db.resetDebugQueryCount()
+        let multiFolderInfo = await store.indexedInfoMap(for: requestedPaths)
+        #expect(db.debugQueryCount == 1)
+        #expect(multiFolderInfo.count == 50)
+        #expect(Set(multiFolderInfo.keys) == Set(requestedPaths))
+        for path in requestedPaths {
+            let actual = try #require(multiFolderInfo[path])
+            let expected = try #require(expectedByPath[path])
+            #expect(actual.kind == expected.kind)
+            #expect(actual.ocr == expected.ocr)
+            #expect(actual.brief == expected.brief)
+        }
+
+        // 4. Deduplication: 500 unique paths repeated twice (1000 inputs) still execute 1 query
+        let duplicated500 = allSeededPaths + allSeededPaths
+        db.resetDebugQueryCount()
+        let dedupInfo = await store.indexedInfoMap(for: duplicated500)
+        #expect(db.debugQueryCount == 1)
+        #expect(dedupInfo.count == 500)
+        #expect(Set(dedupInfo.keys) == Set(allSeededPaths))
+
+        // 5. Unindexed paths are omitted cleanly; 501 unique paths execute ceil(501 / 500) == 2 queries
+        let unindexedPath = dir.appendingPathComponent("missing/not_indexed.txt").standardizedFileURL.path
+        db.resetDebugQueryCount()
+        let boundary501Info = await store.indexedInfoMap(for: allSeededPaths + [unindexedPath])
+        #expect(db.debugQueryCount == 2)
+        #expect(boundary501Info.count == 500)
+        #expect(boundary501Info[unindexedPath] == nil)
+
+        // 6. Seed 50 more indexed rows (total 550 unique paths) to verify >500-item chunking returns all matching rows
+        var extraPaths: [String] = []
+        extraPaths.reserveCapacity(50)
+        try db.inTransaction {
+            for extraIdx in 0..<50 {
+                let parentPath = dir.appendingPathComponent("extra_\(extraIdx)", isDirectory: true).standardizedFileURL.path
+                let fileName = String(format: "extra_%02d.txt", extraIdx)
+                let fullPath = "\(parentPath)/\(fileName)"
+                let ocr = "extra_ocr_\(extraIdx)"
+                let brief = "extra_brief_\(extraIdx)"
+                try db.execute(
+                    """
+                    INSERT INTO indexed_files
+                    (path, inode, parent_path, file_name, ext, size_bytes, modified_at, ctime, content_hash, kind, ocr_text, summary_brief, indexed_at)
+                    VALUES (?, ?, ?, ?, 'txt', 64, 1700000001.0, 1700000001.0, NULL, 'doc', ?, ?, 1700000001.0);
+                    """,
+                    bindings: [
+                        .text(fullPath),
+                        .int(Int64(20_000 + extraIdx)),
+                        .text(parentPath),
+                        .text(fileName),
+                        .text(ocr),
+                        .text(brief),
+                    ]
+                )
+                extraPaths.append(fullPath)
+                expectedByPath[fullPath] = (kind: "doc", ocr: ocr, brief: brief)
+            }
+        }
+
+        let all550Paths = allSeededPaths + extraPaths
+        db.resetDebugQueryCount()
+        let chunked550Info = await store.indexedInfoMap(for: all550Paths + [unindexedPath, all550Paths[0]])
+        #expect(db.debugQueryCount == 2)
+        #expect(chunked550Info.count == 550)
+        #expect(chunked550Info[unindexedPath] == nil)
+        for path in extraPaths {
+            let actual = try #require(chunked550Info[path])
+            let expected = try #require(expectedByPath[path])
+            #expect(actual.kind == expected.kind)
+            #expect(actual.ocr == expected.ocr)
+            #expect(actual.brief == expected.brief)
+        }
+
+        // 7. Verify SQLite uses the unique index on indexed_files.path for WHERE path IN (...)
+        let planDetails = try db.query(
+            "EXPLAIN QUERY PLAN SELECT path, kind, ocr_text, summary_brief FROM indexed_files WHERE path IN (?, ?);",
+            bindings: [.text(requestedPaths[0]), .text(requestedPaths[1])]
+        ) { $0.text(3) ?? "" }
+        let usesPathUniqueIndex = planDetails.contains { $0.contains("sqlite_autoindex_indexed_files_1") }
+        #expect(usesPathUniqueIndex, "Unexpected query plan for indexedInfoMap: \(planDetails)")
+
+        // 8. Multi-folder benchmark: batched indexedInfoMap vs legacy per-parent WHERE parent_path = ? scan
+        let clock = ContinuousClock()
+        db.resetDebugQueryCount()
+        var legacyRows = 0
+        var legacyMap: [String: (kind: String, ocr: String?, brief: String?)] = [:]
+        let legacyDuration = try clock.measure {
+            let parents = Set(requestedPaths.map { URL(fileURLWithPath: $0).deletingLastPathComponent().path })
+            for parent in parents {
+                let rows = try db.query(
+                    "SELECT path, kind, ocr_text, summary_brief FROM indexed_files WHERE parent_path = ?;",
+                    bindings: [.text(parent)]
+                ) { row in
+                    (path: row.text(0) ?? "", kind: row.text(1) ?? "", ocr: row.text(2), brief: row.text(3))
+                }
+                legacyRows += rows.count
+                for r in rows {
+                    legacyMap[r.path] = (r.kind, r.ocr, r.brief)
+                }
+            }
+        }
+        let legacyQueryCount = db.debugQueryCount
+
+        db.resetDebugQueryCount()
+        var batchedMap: [String: (kind: String, ocr: String?, brief: String?)] = [:]
+        let batchedDuration = await clock.measure {
+            batchedMap = await store.indexedInfoMap(for: requestedPaths)
+        }
+        let batchedQueryCount = db.debugQueryCount
+
+        #expect(legacyQueryCount == folderCount)
+        #expect(batchedQueryCount == 1)
+        #expect(legacyRows == folderCount * filesPerFolder)
+        #expect(batchedMap.count == requestedPaths.count)
+        #expect(batchedMap.count < legacyRows)
+        #expect(batchedDuration < .seconds(2.0), "Batched indexedInfoMap took \(batchedDuration) vs legacy \(legacyDuration)")
+        for path in requestedPaths {
+            let batched = try #require(batchedMap[path])
+            let legacy = try #require(legacyMap[path])
+            #expect(batched.kind == legacy.kind)
+            #expect(batched.ocr == legacy.ocr)
+            #expect(batched.brief == legacy.brief)
+        }
+    }
 }

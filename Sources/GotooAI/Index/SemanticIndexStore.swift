@@ -1657,18 +1657,22 @@ public actor SemanticIndexStore {
 
     public func indexedInfoMap(for paths: [String]) -> [String: (kind: String, ocr: String?, brief: String?)] {
         guard !paths.isEmpty else { return [:] }
-        var map: [String: (String, String?, String?)] = [:]
-        // 查询单个父目录更快；若路径混合则按需逐批查
-        let parents = Set(paths.map { URL(fileURLWithPath: $0).deletingLastPathComponent().path })
-        for parent in parents {
+        let uniquePaths = Array(Set(paths))
+        var map: [String: (kind: String, ocr: String?, brief: String?)] = [:]
+        map.reserveCapacity(uniquePaths.count)
+        let chunkSize = 500
+        for start in stride(from: 0, to: uniquePaths.count, by: chunkSize) {
+            let chunk = uniquePaths[start..<min(uniquePaths.count, start + chunkSize)]
+            let placeholders = Array(repeating: "?", count: chunk.count).joined(separator: ", ")
+            let bindings = chunk.map { SQLiteDatabase.BindValue.text($0) }
             let rows =
                 (try? db.query(
-                    "SELECT path, kind, ocr_text, summary_brief FROM indexed_files WHERE parent_path = ?;",
-                    bindings: [.text(parent)]
+                    "SELECT path, kind, ocr_text, summary_brief FROM indexed_files WHERE path IN (\(placeholders));",
+                    bindings: bindings
                 ) { row in
                     (path: row.text(0) ?? "", kind: row.text(1) ?? "", ocr: row.text(2), brief: row.text(3))
                 }) ?? []
-            for r in rows {
+            for r in rows where !r.path.isEmpty {
                 map[r.path] = (r.kind, r.ocr, r.brief)
             }
         }
