@@ -747,6 +747,24 @@ public enum SmartCleanService {
         let allowPackageRoot: Bool
     }
 
+    private struct DatedDirectoryCandidate: Sendable {
+        let url: URL
+        let modDate: Date
+    }
+
+    private struct UnusedAppCandidate: Sendable {
+        let url: URL
+        let lastUsed: Date
+        let sizeHint: Int64?
+    }
+
+    private struct OldDownloadCandidate: Sendable {
+        let url: URL
+        let isDir: Bool
+        let modDate: Date
+        let fileSize: Int64
+    }
+
     private struct ConcurrentStagesOutcome: Sendable {
         let cacheCategories: [SmartCleanCategory]
         let installerItems: [SmartCleanItem]
@@ -756,6 +774,7 @@ public enum SmartCleanService {
         let bigStaleItems: [SmartCleanItem]
         let unusedAppItems: [SmartCleanItem]
         let screenRecordingItems: [SmartCleanItem]
+        let oldDownloadItems: [SmartCleanItem]
         let staleNodeModulesItems: [SmartCleanItem]
     }
 
@@ -874,22 +893,8 @@ public enum SmartCleanService {
         let bigStaleItems = stagesOutcome.bigStaleItems
         let unusedAppItems = stagesOutcome.unusedAppItems
         let screenRecordingItems = stagesOutcome.screenRecordingItems
+        let oldDownloadItems = stagesOutcome.oldDownloadItems
         let staleNodeModulesItems = stagesOutcome.staleNodeModulesItems
-        let installerPaths = Set(stagesOutcome.installerItems.map { $0.url.standardizedFileURL.path })
-        let oldDownloadItems = await runOldDownloadsStage(
-            environment: environment,
-            excludedPaths: installerPaths,
-            isCancelled: isCancelled,
-            progressAggregator: progressAggregator,
-            onStageEvent: onStageEvent
-        )
-        if isCancelled() {
-            return cancelledResult(
-                volumeURL: environment.volumeTargetURL,
-                totalBytes: totalBytes,
-                availableBytes: availableBytes
-            )
-        }
         if !mailItems.isEmpty {
             categories.append(SmartCleanCategory(kind: .mailAttachments, items: mailItems, isExpanded: false))
         }
@@ -944,7 +949,7 @@ public enum SmartCleanService {
             progressAggregator: progressAggregator,
             onStageEvent: onStageEvent
         )
-        async let installerItems = runRedundantInstallersStage(
+        async let installersAndOldDownloads = runInstallersAndOldDownloadsStages(
             environment: environment,
             isCancelled: isCancelled,
             progressAggregator: progressAggregator,
@@ -992,6 +997,7 @@ public enum SmartCleanService {
             progressAggregator: progressAggregator,
             onStageEvent: onStageEvent
         )
+        let (installerItems, oldDownloadItems) = await installersAndOldDownloads
         return await ConcurrentStagesOutcome(
             cacheCategories: cacheCategories,
             installerItems: installerItems,
@@ -1001,8 +1007,35 @@ public enum SmartCleanService {
             bigStaleItems: bigStaleItems,
             unusedAppItems: unusedAppItems,
             screenRecordingItems: screenRecordingItems,
+            oldDownloadItems: oldDownloadItems,
             staleNodeModulesItems: staleNodeModulesItems
         )
+    }
+
+    private static func runInstallersAndOldDownloadsStages(
+        environment: SmartCleanEnvironment,
+        isCancelled: @escaping @Sendable () -> Bool,
+        progressAggregator: ScanProgressAggregator,
+        onStageEvent: (@Sendable (ScanStage, Bool) -> Void)?
+    ) async -> (installerItems: [SmartCleanItem], oldDownloadItems: [SmartCleanItem]) {
+        let installerItems = await runRedundantInstallersStage(
+            environment: environment,
+            isCancelled: isCancelled,
+            progressAggregator: progressAggregator,
+            onStageEvent: onStageEvent
+        )
+        if isCancelled() {
+            return (installerItems: installerItems, oldDownloadItems: [])
+        }
+        let installerPaths = Set(installerItems.map { $0.url.standardizedFileURL.path })
+        let oldDownloadItems = await runOldDownloadsStage(
+            environment: environment,
+            excludedPaths: installerPaths,
+            isCancelled: isCancelled,
+            progressAggregator: progressAggregator,
+            onStageEvent: onStageEvent
+        )
+        return (installerItems: installerItems, oldDownloadItems: oldDownloadItems)
     }
 
     private static func runDeveloperCachesStage(
@@ -1290,33 +1323,86 @@ public enum SmartCleanService {
         }
     }
 
-    private static func addSizingTask(
-        for target: CacheSizingTarget,
+    private static func addDirectorySizingTask<Candidate: Sendable>(
+        for candidate: Candidate,
         environment: SmartCleanEnvironment,
         isCancelled: @escaping @Sendable () -> Bool,
+        urlForCandidate: @escaping @Sendable (Candidate) -> URL,
+        allowPackageRoot: @escaping @Sendable (Candidate) -> Bool,
+        makeItem: @escaping @Sendable (Candidate, DirectorySizeResult) -> SmartCleanItem?,
         into group: inout TaskGroup<SmartCleanItem?>
     ) {
         group.addTask {
             guard !isCancelled() else { return nil }
             let sized = await environment.directorySizeCache.size(
-                for: target.url,
-                allowPackageRoot: target.allowPackageRoot
+                for: urlForCandidate(candidate),
+                allowPackageRoot: allowPackageRoot(candidate)
             )
             guard let sized, sized.bytes > 0 else { return nil }
             guard !isCancelled() else { return nil }
-            return SmartCleanItem(
-                url: target.url,
-                displayName: target.displayName,
-                detail: abbreviatedPath(target.url, home: environment.homeDirectory),
-                sizeBytes: sized.bytes,
-                itemCount: max(1, sized.itemCount),
-                isDirectory: true,
-                allowPackageRoot: target.allowPackageRoot,
-                tier: target.categoryKind.tier,
-                categoryKind: target.categoryKind,
-                isSelected: target.categoryKind.tier.isSelectedByDefault
-            )
+            return makeItem(candidate, sized)
         }
+    }
+
+    private static func sizeDirectoriesInParallel<Candidate: Sendable>(
+        candidates: [Candidate],
+        environment: SmartCleanEnvironment,
+        isCancelled: @escaping @Sendable () -> Bool,
+        urlForCandidate: @escaping @Sendable (Candidate) -> URL,
+        allowPackageRoot: @escaping @Sendable (Candidate) -> Bool = { _ in false },
+        makeItem: @escaping @Sendable (Candidate, DirectorySizeResult) -> SmartCleanItem?
+    ) async -> [SmartCleanItem] {
+        guard !isCancelled(), !candidates.isEmpty else { return [] }
+
+        let maxConcurrency = max(1, environment.directorySizeCache.maxConcurrentScans)
+        var items: [SmartCleanItem] = []
+        items.reserveCapacity(candidates.count)
+
+        await withTaskGroup(of: SmartCleanItem?.self) { group in
+            var nextIndex = 0
+            let initialBatch = min(maxConcurrency, candidates.count)
+            while nextIndex < initialBatch && !isCancelled() {
+                addDirectorySizingTask(
+                    for: candidates[nextIndex],
+                    environment: environment,
+                    isCancelled: isCancelled,
+                    urlForCandidate: urlForCandidate,
+                    allowPackageRoot: allowPackageRoot,
+                    makeItem: makeItem,
+                    into: &group
+                )
+                nextIndex += 1
+            }
+
+            if isCancelled() {
+                group.cancelAll()
+            }
+
+            while let maybeItem = await group.next() {
+                if isCancelled() {
+                    group.cancelAll()
+                    break
+                }
+                if let item = maybeItem {
+                    items.append(item)
+                }
+                if nextIndex < candidates.count && !isCancelled() {
+                    addDirectorySizingTask(
+                        for: candidates[nextIndex],
+                        environment: environment,
+                        isCancelled: isCancelled,
+                        urlForCandidate: urlForCandidate,
+                        allowPackageRoot: allowPackageRoot,
+                        makeItem: makeItem,
+                        into: &group
+                    )
+                    nextIndex += 1
+                }
+            }
+        }
+
+        guard !isCancelled() else { return [] }
+        return items
     }
 
     private static func scanDeveloperCaches(
@@ -1368,43 +1454,34 @@ public enum SmartCleanService {
 
         guard !isCancelled(), !targets.isEmpty else { return [] }
 
-        let maxConcurrency = max(1, environment.directorySizeCache.maxConcurrentScans)
-        var itemsByCategory: [SmartCleanCategoryKind: [SmartCleanItem]] = [:]
-
-        await withTaskGroup(of: SmartCleanItem?.self) { group in
-            var nextIndex = 0
-            let initialBatch = min(maxConcurrency, targets.count)
-            while nextIndex < initialBatch && !isCancelled() {
-                addSizingTask(
-                    for: targets[nextIndex],
-                    environment: environment,
-                    isCancelled: isCancelled,
-                    into: &group
+        let sizedItems = await sizeDirectoriesInParallel(
+            candidates: targets,
+            environment: environment,
+            isCancelled: isCancelled,
+            urlForCandidate: { $0.url },
+            allowPackageRoot: { $0.allowPackageRoot },
+            makeItem: { target, sized in
+                SmartCleanItem(
+                    url: target.url,
+                    displayName: target.displayName,
+                    detail: abbreviatedPath(target.url, home: environment.homeDirectory),
+                    sizeBytes: sized.bytes,
+                    itemCount: max(1, sized.itemCount),
+                    isDirectory: true,
+                    allowPackageRoot: target.allowPackageRoot,
+                    tier: target.categoryKind.tier,
+                    categoryKind: target.categoryKind,
+                    isSelected: target.categoryKind.tier.isSelectedByDefault
                 )
-                nextIndex += 1
             }
-
-            while let maybeItem = await group.next() {
-                if isCancelled() {
-                    group.cancelAll()
-                    break
-                }
-                if let item = maybeItem {
-                    itemsByCategory[item.categoryKind, default: []].append(item)
-                }
-                if nextIndex < targets.count && !isCancelled() {
-                    addSizingTask(
-                        for: targets[nextIndex],
-                        environment: environment,
-                        isCancelled: isCancelled,
-                        into: &group
-                    )
-                    nextIndex += 1
-                }
-            }
-        }
+        )
 
         guard !isCancelled() else { return [] }
+
+        var itemsByCategory: [SmartCleanCategoryKind: [SmartCleanItem]] = [:]
+        for item in sizedItems {
+            itemsByCategory[item.categoryKind, default: []].append(item)
+        }
 
         let orderedKinds: [SmartCleanCategoryKind] = [
             .xcodeDerivedData,
@@ -2089,7 +2166,7 @@ public enum SmartCleanService {
             }
         )
 
-        let candidates: [(url: URL, modDate: Date)] = await BlockingIOExecutor.run(qos: .userInitiated) {
+        let candidates: [DatedDirectoryCandidate] = await BlockingIOExecutor.run(qos: .userInitiated) {
             guard !isCancelled() else { return [] }
             let uninstallEnv = AppUninstallEnvironment(
                 userHomeDirectory: environment.homeDirectory,
@@ -2111,7 +2188,7 @@ public enum SmartCleanService {
                 "Logs",
             ]
             let fm = FileManager.default
-            var found: [(url: URL, modDate: Date)] = []
+            var found: [DatedDirectoryCandidate] = []
 
             for subpath in subpaths {
                 if isCancelled() { return [] }
@@ -2151,25 +2228,24 @@ public enum SmartCleanService {
                     else {
                         continue
                     }
-                    found.append((url: child, modDate: modDate))
+                    found.append(DatedDirectoryCandidate(url: child, modDate: modDate))
                 }
             }
             return found
         }
 
-        var results: [SmartCleanItem] = []
-        for candidate in candidates {
-            if isCancelled() { return [] }
-            guard let sized = await environment.directorySizeCache.size(for: candidate.url), sized.bytes > 0 else {
-                continue
-            }
-            let detail = formatAgeDetail(
-                since: candidate.modDate,
-                now: now,
-                prefix: abbreviatedPath(candidate.url, home: environment.homeDirectory)
-            )
-            results.append(
-                SmartCleanItem(
+        let results = await sizeDirectoriesInParallel(
+            candidates: candidates,
+            environment: environment,
+            isCancelled: isCancelled,
+            urlForCandidate: { $0.url },
+            makeItem: { candidate, sized in
+                let detail = formatAgeDetail(
+                    since: candidate.modDate,
+                    now: now,
+                    prefix: abbreviatedPath(candidate.url, home: environment.homeDirectory)
+                )
+                return SmartCleanItem(
                     url: candidate.url,
                     displayName: candidate.url.lastPathComponent,
                     detail: detail,
@@ -2180,9 +2256,9 @@ public enum SmartCleanService {
                     categoryKind: .appLeftovers,
                     isSelected: false
                 )
-            )
-        }
-        return results.sorted { $0.sizeBytes > $1.sizeBytes }
+            }
+        )
+        return sortItemsDeterministically(results)
     }
 
     private static func scanBigStaleFiles(
@@ -2331,10 +2407,10 @@ public enum SmartCleanService {
             selfBundleIdentifier: environment.selfBundleIdentifier
         )
 
-        let candidates: [(url: URL, lastUsed: Date, sizeHint: Int64?)]
+        let candidates: [UnusedAppCandidate]
         if let spotlightRecords = await environment.spotlightQueryProvider(.unusedApps, environment) {
             candidates = await BlockingIOExecutor.run(qos: .userInitiated) {
-                var list: [(url: URL, lastUsed: Date, sizeHint: Int64?)] = []
+                var list: [UnusedAppCandidate] = []
                 var seen: Set<String> = []
                 for record in spotlightRecords {
                     if isCancelled() { return [] }
@@ -2350,14 +2426,14 @@ public enum SmartCleanService {
                     else {
                         continue
                     }
-                    list.append((url: url, lastUsed: lastUsed, sizeHint: record.sizeBytes))
+                    list.append(UnusedAppCandidate(url: url, lastUsed: lastUsed, sizeHint: record.sizeBytes))
                 }
                 return list
             }
         } else {
             candidates = await BlockingIOExecutor.run(qos: .userInitiated) {
                 let fm = FileManager.default
-                var list: [(url: URL, lastUsed: Date, sizeHint: Int64?)] = []
+                var list: [UnusedAppCandidate] = []
                 var seen: Set<String> = []
                 for dir in environment.managedApplicationsDirectories {
                     if isCancelled() { return [] }
@@ -2380,50 +2456,74 @@ public enum SmartCleanService {
                         guard let lastUsed = dates.lastUsedDate ?? dates.modificationDate, lastUsed <= cutoff else {
                             continue
                         }
-                        list.append((url: url, lastUsed: lastUsed, sizeHint: nil))
+                        list.append(UnusedAppCandidate(url: url, lastUsed: lastUsed, sizeHint: nil))
                     }
                 }
                 return list
             }
         }
 
+        let lastOpenedPrefix = GotooL10n.text("smartClean.unusedApp.lastOpened", defaultValue: "Last opened")
         var results: [SmartCleanItem] = []
+        var candidatesToSize: [UnusedAppCandidate] = []
         for candidate in candidates {
             if isCancelled() { return [] }
-            let sizeBytes: Int64
-            let itemCount: Int
             if let hint = candidate.sizeHint, hint > 0 {
-                sizeBytes = hint
-                itemCount = 1
-            } else if let sized = await environment.directorySizeCache.size(for: candidate.url, allowPackageRoot: true), sized.bytes > 0 {
-                sizeBytes = sized.bytes
-                itemCount = max(1, sized.itemCount)
+                let appName = candidate.url.deletingPathExtension().lastPathComponent
+                let detail = formatAgeDetail(
+                    since: candidate.lastUsed,
+                    now: now,
+                    prefix: lastOpenedPrefix
+                )
+                results.append(
+                    SmartCleanItem(
+                        url: candidate.url,
+                        displayName: appName,
+                        detail: detail,
+                        sizeBytes: hint,
+                        itemCount: 1,
+                        isDirectory: true,
+                        allowPackageRoot: true,
+                        tier: .yourCall,
+                        categoryKind: .unusedApps,
+                        isSelected: false
+                    )
+                )
             } else {
-                continue
+                candidatesToSize.append(candidate)
             }
+        }
 
-            let appName = candidate.url.deletingPathExtension().lastPathComponent
-            let detail = formatAgeDetail(
-                since: candidate.lastUsed,
-                now: now,
-                prefix: GotooL10n.text("smartClean.unusedApp.lastOpened", defaultValue: "Last opened")
-            )
-            results.append(
-                SmartCleanItem(
+        let sizedItems = await sizeDirectoriesInParallel(
+            candidates: candidatesToSize,
+            environment: environment,
+            isCancelled: isCancelled,
+            urlForCandidate: { $0.url },
+            allowPackageRoot: { _ in true },
+            makeItem: { candidate, sized in
+                let appName = candidate.url.deletingPathExtension().lastPathComponent
+                let detail = formatAgeDetail(
+                    since: candidate.lastUsed,
+                    now: now,
+                    prefix: lastOpenedPrefix
+                )
+                return SmartCleanItem(
                     url: candidate.url,
                     displayName: appName,
                     detail: detail,
-                    sizeBytes: sizeBytes,
-                    itemCount: itemCount,
+                    sizeBytes: sized.bytes,
+                    itemCount: max(1, sized.itemCount),
                     isDirectory: true,
                     allowPackageRoot: true,
                     tier: .yourCall,
                     categoryKind: .unusedApps,
                     isSelected: false
                 )
-            )
-        }
-        return results.sorted { $0.sizeBytes > $1.sizeBytes }
+            }
+        )
+        guard !isCancelled() else { return [] }
+        results.append(contentsOf: sizedItems)
+        return sortItemsDeterministically(results)
     }
 
     private static func isScreenRecordingFile(at url: URL, isSpotlightScreenCapture: Bool) -> Bool {
@@ -2577,7 +2677,7 @@ public enum SmartCleanService {
         let now = environment.nowProvider()
         let cutoff = now.addingTimeInterval(-ninetyDaysSeconds)
 
-        let candidates: [(url: URL, isDir: Bool, modDate: Date, fileSize: Int64)] = await BlockingIOExecutor.run(qos: .userInitiated) {
+        let candidates: [OldDownloadCandidate] = await BlockingIOExecutor.run(qos: .userInitiated) {
             guard !isCancelled() else { return [] }
             let fm = FileManager.default
             guard DirectorySizeCache.isEligibleDirectory(at: environment.downloadsDirectory),
@@ -2598,7 +2698,7 @@ public enum SmartCleanService {
                     options: [.skipsHiddenFiles]
                 )) ?? []
 
-            var list: [(url: URL, isDir: Bool, modDate: Date, fileSize: Int64)] = []
+            var list: [OldDownloadCandidate] = []
             for entry in entries {
                 if isCancelled() { return [] }
                 let stdPath = entry.standardizedFileURL.path
@@ -2616,56 +2716,75 @@ public enum SmartCleanService {
 
                 if rv?.isDirectory == true {
                     guard DirectorySizeCache.isEligibleDirectory(at: entry, allowPackageRoot: true) else { continue }
-                    list.append((url: entry, isDir: true, modDate: modDate, fileSize: 0))
+                    list.append(OldDownloadCandidate(url: entry, isDir: true, modDate: modDate, fileSize: 0))
                 } else {
                     guard isEligibleFile(at: entry) else { continue }
                     let size = Int64(rv?.fileSize ?? 0)
                     guard size > 0 else { continue }
-                    list.append((url: entry, isDir: false, modDate: modDate, fileSize: size))
+                    list.append(OldDownloadCandidate(url: entry, isDir: false, modDate: modDate, fileSize: size))
                 }
             }
             return list
         }
 
         var results: [SmartCleanItem] = []
+        var directoryCandidates: [OldDownloadCandidate] = []
         for candidate in candidates {
             if isCancelled() { return [] }
-            let sizeBytes: Int64
-            let itemCount: Int
             if candidate.isDir {
-                guard let sized = await environment.directorySizeCache.size(for: candidate.url, allowPackageRoot: true),
-                    sized.bytes > 0
-                else {
-                    continue
-                }
-                sizeBytes = sized.bytes
-                itemCount = max(1, sized.itemCount)
+                directoryCandidates.append(candidate)
             } else {
-                sizeBytes = candidate.fileSize
-                itemCount = 1
+                let detail = formatAgeDetail(
+                    since: candidate.modDate,
+                    now: now,
+                    prefix: abbreviatedPath(candidate.url, home: environment.homeDirectory)
+                )
+                results.append(
+                    SmartCleanItem(
+                        url: candidate.url,
+                        displayName: candidate.url.lastPathComponent,
+                        detail: detail,
+                        sizeBytes: candidate.fileSize,
+                        itemCount: 1,
+                        isDirectory: false,
+                        allowPackageRoot: false,
+                        tier: .yourCall,
+                        categoryKind: .oldDownloads,
+                        isSelected: false
+                    )
+                )
             }
+        }
 
-            let detail = formatAgeDetail(
-                since: candidate.modDate,
-                now: now,
-                prefix: abbreviatedPath(candidate.url, home: environment.homeDirectory)
-            )
-            results.append(
-                SmartCleanItem(
+        let sizedDirectories = await sizeDirectoriesInParallel(
+            candidates: directoryCandidates,
+            environment: environment,
+            isCancelled: isCancelled,
+            urlForCandidate: { $0.url },
+            allowPackageRoot: { _ in true },
+            makeItem: { candidate, sized in
+                let detail = formatAgeDetail(
+                    since: candidate.modDate,
+                    now: now,
+                    prefix: abbreviatedPath(candidate.url, home: environment.homeDirectory)
+                )
+                return SmartCleanItem(
                     url: candidate.url,
                     displayName: candidate.url.lastPathComponent,
                     detail: detail,
-                    sizeBytes: sizeBytes,
-                    itemCount: itemCount,
-                    isDirectory: candidate.isDir,
-                    allowPackageRoot: candidate.isDir,
+                    sizeBytes: sized.bytes,
+                    itemCount: max(1, sized.itemCount),
+                    isDirectory: true,
+                    allowPackageRoot: true,
                     tier: .yourCall,
                     categoryKind: .oldDownloads,
                     isSelected: false
                 )
-            )
-        }
-        return results.sorted { $0.sizeBytes > $1.sizeBytes }
+            }
+        )
+        guard !isCancelled() else { return [] }
+        results.append(contentsOf: sizedDirectories)
+        return sortItemsDeterministically(results)
     }
 
     private static func scanStaleNodeModules(
@@ -2675,9 +2794,9 @@ public enum SmartCleanService {
         let now = environment.nowProvider()
         let cutoff = now.addingTimeInterval(-sixMonthsSeconds)
 
-        let candidates: [(url: URL, modDate: Date)] = await BlockingIOExecutor.run(qos: .userInitiated) {
+        let candidates: [DatedDirectoryCandidate] = await BlockingIOExecutor.run(qos: .userInitiated) {
             let fm = FileManager.default
-            var found: [(url: URL, modDate: Date)] = []
+            var found: [DatedDirectoryCandidate] = []
             var seenPaths: Set<String> = []
             let maxEntries = 20_000
             var visited = 0
@@ -2727,7 +2846,7 @@ public enum SmartCleanService {
                         guard seenPaths.insert(stdPath).inserted else { continue }
                         guard DirectorySizeCache.isEligibleDirectory(at: next) else { continue }
                         guard let modDate = rv?.contentModificationDate, modDate <= cutoff else { continue }
-                        found.append((url: next, modDate: modDate))
+                        found.append(DatedDirectoryCandidate(url: next, modDate: modDate))
                         continue
                     }
 
@@ -2739,21 +2858,20 @@ public enum SmartCleanService {
             return found
         }
 
-        var results: [SmartCleanItem] = []
-        for candidate in candidates {
-            if isCancelled() { return [] }
-            guard let sized = await environment.directorySizeCache.size(for: candidate.url), sized.bytes > 0 else {
-                continue
-            }
-            let parentName = candidate.url.deletingLastPathComponent().lastPathComponent
-            let displayName = parentName.isEmpty ? "node_modules" : "\(parentName)/node_modules"
-            let detail = formatAgeDetail(
-                since: candidate.modDate,
-                now: now,
-                prefix: abbreviatedPath(candidate.url, home: environment.homeDirectory)
-            )
-            results.append(
-                SmartCleanItem(
+        let results = await sizeDirectoriesInParallel(
+            candidates: candidates,
+            environment: environment,
+            isCancelled: isCancelled,
+            urlForCandidate: { $0.url },
+            makeItem: { candidate, sized in
+                let parentName = candidate.url.deletingLastPathComponent().lastPathComponent
+                let displayName = parentName.isEmpty ? "node_modules" : "\(parentName)/node_modules"
+                let detail = formatAgeDetail(
+                    since: candidate.modDate,
+                    now: now,
+                    prefix: abbreviatedPath(candidate.url, home: environment.homeDirectory)
+                )
+                return SmartCleanItem(
                     url: candidate.url,
                     displayName: displayName,
                     detail: detail,
@@ -2764,8 +2882,8 @@ public enum SmartCleanService {
                     categoryKind: .staleNodeModules,
                     isSelected: false
                 )
-            )
-        }
-        return results.sorted { $0.sizeBytes > $1.sizeBytes }
+            }
+        )
+        return sortItemsDeterministically(results)
     }
 }
