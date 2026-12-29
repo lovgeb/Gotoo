@@ -3,7 +3,7 @@ import AppKit
 /// 顶部标签栏（30pt 高）。
 /// 顶部标签栏（32pt 高），包含胶囊标签轨道与标签页组上下文菜单。
 @MainActor
-public final class TabBarView: GotooFocusableView, NSSpringLoadingDestination, NSTextFieldDelegate {
+public final class TabBarView: GotooFocusableView, NSSpringLoadingDestination {
 
     public weak var stateOverride: AppState?
     public var onSelectTab: ((UUID) -> Void)?
@@ -31,10 +31,6 @@ public final class TabBarView: GotooFocusableView, NSSpringLoadingDestination, N
         case newTab
     }
 
-    private enum TabReorderAction {
-        case move(from: Int, to: Int)
-    }
-
     private struct TabCombineMenuPayload {
         let tabID: UUID
         let edge: PaneDropEdge
@@ -45,9 +41,7 @@ public final class TabBarView: GotooFocusableView, NSSpringLoadingDestination, N
         let tintColor: TabTintColor?
     }
 
-    private var inlineRenameField: NSTextField?
-    private var inlineRenameTabID: UUID?
-    private var isEndingInlineRename = false
+    private let inlineRenameController = TabStripInlineRenameController()
 
     private var tabs: [WindowTab] = []
     private var activeID: UUID?
@@ -265,9 +259,7 @@ public final class TabBarView: GotooFocusableView, NSSpringLoadingDestination, N
     }
 
     public func setTabs(_ newTabs: [WindowTab], activeID newActiveID: UUID?) {
-        if let editingID = inlineRenameTabID, !newTabs.contains(where: { $0.id == editingID }) {
-            endInlineRename(commit: false)
-        }
+        inlineRenameController.cancelIfTabRemoved(remainingIDs: newTabs.map(\.id))
         let tabsChanged = tabs.map(\.id) != newTabs.map(\.id)
         let activeChanged = activeID != newActiveID
         tabs = newTabs
@@ -557,7 +549,7 @@ public final class TabBarView: GotooFocusableView, NSSpringLoadingDestination, N
                 .font: isActive ? typeScale.chromeTabMediumFont : typeScale.chromeTabRegularFont,
                 .foregroundColor: textColor,
             ]
-            let isEditingThisTab = inlineRenameTabID == tab.id
+            let isEditingThisTab = inlineRenameController.editingTabID == tab.id
             let textMidY: CGFloat
             if isEditingThisTab {
                 textMidY = rect.midY
@@ -925,63 +917,25 @@ public final class TabBarView: GotooFocusableView, NSSpringLoadingDestination, N
         endInlineRename(commit: false)
         recomputeRects()
         guard let tab = tabs.first(where: { $0.id == tabID }) else { return }
-        guard let tabRect = tabRects.first(where: { $0.id == tabID })?.rect, window != nil else {
-            onRequestRenameTab?(tabID)
-            return
-        }
-        let field = NSTextField(frame: tabRect.insetBy(dx: 8, dy: 1))
-        field.cell = VerticallyCenteredTextFieldCell(textCell: "")
-        field.isEditable = true
-        field.isSelectable = true
-        field.isBordered = false
-        field.drawsBackground = false
-        field.focusRingType = .none
-        field.font = DesignTokens.typography(for: typographyTier).chromeTabMediumFont
-        field.textColor = AppState.shared.resolvedTheme.inkPrimary
-        field.stringValue = tab.customTitle ?? tab.displayTitle
-        field.delegate = self
-        field.setAccessibilityLabel(GotooL10n.text("tabBar.inlineRename.a11y", defaultValue: "Rename Tab"))
-        addSubview(field)
-        inlineRenameField = field
-        inlineRenameTabID = tabID
-        needsDisplay = true
-        window?.makeFirstResponder(field)
-        field.currentEditor()?.selectAll(nil)
+        let tabRect = tabRects.first(where: { $0.id == tabID })?.rect
+        inlineRenameController.begin(
+            in: self,
+            tabID: tabID,
+            tabRect: tabRect,
+            horizontalInset: 8,
+            typographyTier: typographyTier,
+            initialTitle: tab.customTitle ?? tab.displayTitle,
+            onCommit: { [weak self] id, submittedText in
+                self?.onRenameTab?(id, submittedText)
+            },
+            onFallback: { [weak self] id in
+                self?.onRequestRenameTab?(id)
+            }
+        )
     }
 
     public func endInlineRename(commit: Bool) {
-        guard !isEndingInlineRename else { return }
-        guard let field = inlineRenameField, let tabID = inlineRenameTabID else { return }
-        isEndingInlineRename = true
-        defer { isEndingInlineRename = false }
-
-        let submittedText = field.stringValue
-        inlineRenameField = nil
-        inlineRenameTabID = nil
-        field.delegate = nil
-        field.removeFromSuperview()
-        needsDisplay = true
-
-        if commit {
-            onRenameTab?(tabID, submittedText)
-        }
-    }
-
-    public func control(_ control: NSControl, textView: NSTextView, doCommandBy commandSelector: Selector) -> Bool {
-        if commandSelector == #selector(NSResponder.insertNewline(_:)) {
-            endInlineRename(commit: true)
-            return true
-        }
-        if commandSelector == #selector(NSResponder.cancelOperation(_:)) {
-            endInlineRename(commit: false)
-            return true
-        }
-        return false
-    }
-
-    public func controlTextDidEndEditing(_ obj: Notification) {
-        guard inlineRenameField != nil else { return }
-        endInlineRename(commit: true)
+        inlineRenameController.end(commit: commit)
     }
 
     private func buildContextMenu(for targetTab: WindowTab?) -> NSMenu {
@@ -1101,62 +1055,24 @@ public final class TabBarView: GotooFocusableView, NSSpringLoadingDestination, N
     }
 
     public func reorderMenu(forTabAt index: Int) -> NSMenu {
-        let menu = NSMenu()
-        menu.autoenablesItems = false
-        addReorderMenuItems(to: menu, forTabAt: index)
-        return menu
+        TabStripReorderMenuBuilder.makeMenu(
+            forTabAt: index,
+            allowedRange: Self.allowedMoveRange(forIndex: index, in: tabs) ?? index...index,
+            onMove: { [weak self] from, to in
+                self?.onMoveTab?(from, to)
+            }
+        )
     }
 
     private func addReorderMenuItems(to menu: NSMenu, forTabAt index: Int) {
-        let range = Self.allowedMoveRange(forIndex: index, in: tabs) ?? index...index
-        let canMoveLeft = index > range.lowerBound
-        let canMoveRight = index < range.upperBound
-
-        menu.addItem(
-            makeReorderItem(
-                "向左移动标签页",
-                from: index,
-                to: max(range.lowerBound, index - 1),
-                enabled: canMoveLeft
-            ))
-        menu.addItem(
-            makeReorderItem(
-                "向右移动标签页",
-                from: index,
-                to: min(range.upperBound, index + 1),
-                enabled: canMoveRight
-            ))
-        menu.addItem(
-            makeReorderItem(
-                "移至最前",
-                from: index,
-                to: range.lowerBound,
-                enabled: canMoveLeft
-            ))
-        menu.addItem(
-            makeReorderItem(
-                "移至最后",
-                from: index,
-                to: range.upperBound,
-                enabled: canMoveRight
-            ))
-    }
-
-    private func makeReorderItem(_ title: String, from: Int, to: Int, enabled: Bool) -> NSMenuItem {
-        let item = NSMenuItem(title: title, action: #selector(actMoveTab(_:)), keyEquivalent: "")
-        item.target = self
-        item.representedObject = TabReorderAction.move(from: from, to: to)
-        item.isEnabled = enabled
-        item.toolTip = title
-        return item
-    }
-
-    @objc private func actMoveTab(_ sender: NSMenuItem) {
-        guard let action = sender.representedObject as? TabReorderAction else { return }
-        switch action {
-        case .move(let from, let to):
-            onMoveTab?(from, to)
-        }
+        TabStripReorderMenuBuilder.addItems(
+            to: menu,
+            forTabAt: index,
+            allowedRange: Self.allowedMoveRange(forIndex: index, in: tabs) ?? index...index,
+            onMove: { [weak self] from, to in
+                self?.onMoveTab?(from, to)
+            }
+        )
     }
 
     @objc private func actNewTab() { onNewTab?() }
@@ -1191,106 +1107,90 @@ public final class TabBarView: GotooFocusableView, NSSpringLoadingDestination, N
 
     public override func isAccessibilityElement() -> Bool { true }
     public override func accessibilityRole() -> NSAccessibility.Role? { .tabGroup }
-    public override func accessibilityLabel() -> String? { "标签栏" }
+    public override func accessibilityLabel() -> String? {
+        GotooL10n.text("tabBar.a11y.barLabel", defaultValue: "Tab Bar")
+    }
 
     private func closeButtonRect(for tabRect: NSRect) -> NSRect {
         NSRect(x: tabRect.maxX - 20, y: tabRect.midY - 8, width: 16, height: 16)
     }
 
-    private func makeTabProxyElements() -> [GotooAccessibilityProxyElement] {
+    private func makeAccessibilityItems() -> [TabStripAccessibilityBuilder.TabItem] {
         if tabRects.count != tabs.count {
             recomputeRects()
         }
-        return tabRects.enumerated().compactMap { index, item -> GotooAccessibilityProxyElement? in
+        let canCloseAny = tabs.count > 1
+        return tabRects.enumerated().compactMap { index, item in
             guard let tab = tabs[safe: index] else { return nil }
-            let tabID = tab.id
-            let title = tab.displayTitle
-            let tabRect = item.rect
-            return GotooAccessibilityProxyElement(
-                hostView: self,
-                role: .radioButton,
-                subrole: NSAccessibility.Subrole(rawValue: "AXTabButton"),
-                localFrame: { [weak self] in
-                    self?.tabRects.first(where: { $0.id == tabID })?.rect ?? tabRect
-                },
-                label: { title },
-                value: { [weak self] in (self?.activeID == tabID) ? 1 : 0 },
-                isSelected: { [weak self] in self?.activeID == tabID },
-                onPress: { [weak self] in
-                    self?.onSelectTab?(tabID)
-                    return true
-                }
+            return TabStripAccessibilityBuilder.TabItem(
+                id: tab.id,
+                title: tab.displayTitle,
+                rect: item.rect,
+                isClosable: !tab.isPinned && canCloseAny
             )
         }
+    }
+
+    private func makeAccessibilityConfiguration() -> TabStripAccessibilityBuilder.Configuration {
+        TabStripAccessibilityBuilder.Configuration(
+            hostView: self,
+            currentTabRect: { [weak self] tabID, fallbackRect in
+                self?.tabRects.first(where: { $0.id == tabID })?.rect ?? fallbackRect
+            },
+            isTabSelected: { [weak self] tabID in
+                self?.activeID == tabID
+            },
+            onSelectTab: { [weak self] tabID in
+                self?.onSelectTab?(tabID)
+            },
+            closeButtonRect: { [weak self] rect in
+                self?.closeButtonRect(for: rect) ?? .zero
+            },
+            closeButtonLabel: { title in
+                String(
+                    format: GotooL10n.text("tabBar.a11y.closeTabFormat", defaultValue: "Close Tab: %@"),
+                    title
+                )
+            },
+            closeButtonHelp: {
+                GotooTooltipController.tooltipText(
+                    GotooL10n.text("tabBar.a11y.closeTabTooltip", defaultValue: "Close Tab"),
+                    action: .closeTab
+                )
+            },
+            onCloseTab: { [weak self] tabID in
+                self?.onCloseTab?(tabID)
+            },
+            plusButtonRect: { [weak self] in
+                self?.plusRect ?? .zero
+            },
+            plusButtonLabel: {
+                GotooL10n.text("tabBar.a11y.newTab", defaultValue: "New Tab")
+            },
+            plusButtonHelp: {
+                GotooTooltipController.tooltipText(
+                    GotooL10n.text("tabBar.a11y.newTab", defaultValue: "New Tab"),
+                    action: .newTab
+                )
+            },
+            onNewTab: { [weak self] in
+                self?.onNewTab?()
+            },
+            preActionHook: nil
+        )
     }
 
     public override func accessibilityTabs() -> [Any]? {
-        makeTabProxyElements()
+        TabStripAccessibilityBuilder.makeTabProxies(
+            for: makeAccessibilityItems(),
+            configuration: makeAccessibilityConfiguration()
+        )
     }
 
     public override func accessibilityChildren() -> [Any]? {
-        if tabRects.count != tabs.count {
-            recomputeRects()
-        }
-        var children: [Any] = []
-        let canCloseAny = tabs.count > 1
-        for (index, item) in tabRects.enumerated() {
-            guard let tab = tabs[safe: index] else { continue }
-            let tabID = tab.id
-            let title = tab.displayTitle
-            let tabRect = item.rect
-            let tabProxy = GotooAccessibilityProxyElement(
-                hostView: self,
-                role: .radioButton,
-                subrole: NSAccessibility.Subrole(rawValue: "AXTabButton"),
-                localFrame: { [weak self] in
-                    self?.tabRects.first(where: { $0.id == tabID })?.rect ?? tabRect
-                },
-                label: { title },
-                value: { [weak self] in (self?.activeID == tabID) ? 1 : 0 },
-                isSelected: { [weak self] in self?.activeID == tabID },
-                onPress: { [weak self] in
-                    self?.onSelectTab?(tabID)
-                    return true
-                }
-            )
-            children.append(tabProxy)
-
-            if !tab.isPinned && canCloseAny {
-                let closeRect = closeButtonRect(for: tabRect)
-                let closeProxy = GotooAccessibilityProxyElement(
-                    hostView: self,
-                    role: .button,
-                    localFrame: { [weak self] in
-                        guard let self else { return closeRect }
-                        if let currentRect = self.tabRects.first(where: { $0.id == tabID })?.rect {
-                            return self.closeButtonRect(for: currentRect)
-                        }
-                        return closeRect
-                    },
-                    label: { "关闭标签页：\(title)" },
-                    help: { GotooTooltipController.tooltipText("关闭标签页", action: .closeTab) },
-                    onPress: { [weak self] in
-                        self?.onCloseTab?(tabID)
-                        return true
-                    }
-                )
-                children.append(closeProxy)
-            }
-        }
-
-        let plusProxy = GotooAccessibilityProxyElement(
-            hostView: self,
-            role: .button,
-            localFrame: { [weak self] in self?.plusRect ?? .zero },
-            label: { "新建标签页" },
-            help: { GotooTooltipController.tooltipText("新建标签页", action: .newTab) },
-            onPress: { [weak self] in
-                self?.onNewTab?()
-                return true
-            }
+        TabStripAccessibilityBuilder.makeChildren(
+            for: makeAccessibilityItems(),
+            configuration: makeAccessibilityConfiguration()
         )
-        children.append(plusProxy)
-        return children
     }
 }

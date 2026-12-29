@@ -468,4 +468,138 @@ struct TabRenameTintAndFolderNoteTests {
         let afterClear = await FolderNoteBadgeCache.shared.badgeState(for: notedEntry)
         #expect(!afterClear.hasNote)
     }
+
+    @Test("TabBarView and PaneTabStripView inline rename falls back without a window, commits or cancels, and cancels when edited tab is removed")
+    func tabStripInlineRenameLifecycleAndTabRemovalCancellation() throws {
+        // 1. TabBarView without a window triggers fallback sheet callback
+        let detachedTabBar = TabBarView(frame: NSRect(x: 0, y: 0, width: 420, height: DesignTokens.tabBarHeight))
+        let t1 = WindowTab(customTitle: "Alpha", panes: [PaneState(currentURL: URL(fileURLWithPath: "/tmp"))])
+        let t2 = WindowTab(customTitle: "Beta", panes: [PaneState(currentURL: URL(fileURLWithPath: "/var"))])
+        detachedTabBar.setTabs([t1, t2], activeID: t1.id)
+        var fallbackTabID: UUID?
+        detachedTabBar.onRequestRenameTab = { fallbackTabID = $0 }
+        detachedTabBar.beginInlineRename(for: t1.id)
+        #expect(fallbackTabID == t1.id)
+        #expect(detachedTabBar.subviews.isEmpty)
+
+        // 2. TabBarView attached to window creates inline field, commits on endInlineRename(commit: true), and cancels on tab removal
+        let window = NSWindow(
+            contentRect: NSRect(x: 0, y: 0, width: 520, height: 120),
+            styleMask: [.titled],
+            backing: .buffered,
+            defer: false
+        )
+        let tabBar = TabBarView(frame: NSRect(x: 0, y: 0, width: 420, height: DesignTokens.tabBarHeight))
+        window.contentView?.addSubview(tabBar)
+        tabBar.setTabs([t1, t2], activeID: t1.id)
+
+        var renamedTab: (UUID, String?)?
+        tabBar.onRenameTab = { id, title in renamedTab = (id, title) }
+        tabBar.beginInlineRename(for: t1.id)
+        let tabField = try #require(tabBar.subviews.first as? NSTextField)
+        #expect(tabField.stringValue == "Alpha")
+        tabField.stringValue = "Renamed Alpha"
+        tabBar.endInlineRename(commit: true)
+        #expect(tabBar.subviews.isEmpty)
+        #expect(renamedTab?.0 == t1.id)
+        #expect(renamedTab?.1 == "Renamed Alpha")
+
+        // Removing the tab currently being edited cancels inline rename without committing
+        renamedTab = nil
+        tabBar.beginInlineRename(for: t2.id)
+        #expect(tabBar.subviews.count == 1)
+        tabBar.setTabs([t1], activeID: t1.id)
+        #expect(tabBar.subviews.isEmpty)
+        #expect(renamedTab == nil)
+
+        // 3. PaneTabStripView parity: fallback without window + commit + cancel on tab removal
+        let detachedStrip = PaneTabStripView(frame: NSRect(x: 0, y: 0, width: 420, height: PaneTabStripView.preferredHeight))
+        let p1 = PaneTabItem(currentURL: URL(fileURLWithPath: "/tmp"), customTitle: "One")
+        let p2 = PaneTabItem(currentURL: URL(fileURLWithPath: "/var"), customTitle: "Two")
+        detachedStrip.update(tabs: [p1, p2], activeID: p1.id)
+        var fallbackPaneTabID: UUID?
+        detachedStrip.onRequestRenamePaneTab = { fallbackPaneTabID = $0 }
+        detachedStrip.beginInlineRename(for: p1.id)
+        #expect(fallbackPaneTabID == p1.id)
+        #expect(detachedStrip.subviews.isEmpty)
+
+        let strip = PaneTabStripView(frame: NSRect(x: 0, y: 0, width: 420, height: PaneTabStripView.preferredHeight))
+        window.contentView?.addSubview(strip)
+        strip.update(tabs: [p1, p2], activeID: p1.id)
+
+        var renamedPaneTab: (UUID, String?)?
+        strip.onRenamePaneTab = { id, title in renamedPaneTab = (id, title) }
+        strip.beginInlineRename(for: p1.id)
+        let paneField = try #require(strip.subviews.first as? NSTextField)
+        #expect(paneField.stringValue == "One")
+        paneField.stringValue = "Renamed One"
+        strip.endInlineRename(commit: true)
+        #expect(strip.subviews.isEmpty)
+        #expect(renamedPaneTab?.0 == p1.id)
+        #expect(renamedPaneTab?.1 == "Renamed One")
+
+        renamedPaneTab = nil
+        strip.beginInlineRename(for: p2.id)
+        #expect(strip.subviews.count == 1)
+        strip.update(tabs: [p1], activeID: p1.id)
+        #expect(strip.subviews.isEmpty)
+        #expect(renamedPaneTab == nil)
+    }
+
+    @Test("PaneTabStripView VoiceOver actions activate pane before tab callbacks and TabBarView exposes localized accessibilityTabs and reorder titles")
+    func tabStripSharedAccessibilityAndLocalizedReorderMenu() throws {
+        // 1. PaneTabStripView VoiceOver activation ordering
+        let p1 = PaneTabItem(currentURL: URL(fileURLWithPath: "/tmp"), customTitle: "Pane A")
+        let p2 = PaneTabItem(currentURL: URL(fileURLWithPath: "/var"), customTitle: "Pane B")
+        let strip = PaneTabStripView(frame: NSRect(x: 0, y: 0, width: 420, height: PaneTabStripView.preferredHeight))
+        var events: [String] = []
+        strip.onActivatePane = { events.append("activate") }
+        strip.onSelectPaneTab = { _ in events.append("select") }
+        strip.onClosePaneTab = { _ in events.append("close") }
+        strip.onNewPaneTab = { events.append("new") }
+        strip.update(tabs: [p1, p2], activeID: p1.id)
+
+        let stripChildren = try #require(strip.accessibilityChildren() as? [GotooAccessibilityProxyElement])
+        let stripRadios = stripChildren.filter { $0.accessibilityRole() == .radioButton }
+        let stripButtons = stripChildren.filter { $0.accessibilityRole() == .button }
+
+        #expect(stripRadios[1].accessibilityPerformPress() == true)
+        #expect(events == ["activate", "select"])
+
+        events.removeAll()
+        let closePaneLabel = String(
+            format: GotooL10n.text("paneTabStrip.a11y.closeTabFormat", defaultValue: "Close Pane Tab: %@"),
+            "Pane B"
+        )
+        let closePaneBtn = try #require(stripButtons.first { $0.accessibilityLabel() == closePaneLabel })
+        #expect(closePaneBtn.accessibilityPerformPress() == true)
+        #expect(events == ["activate", "close"])
+
+        events.removeAll()
+        let newPaneLabel = GotooL10n.text("paneTabStrip.a11y.newTab", defaultValue: "New Tab in This Pane")
+        let newPaneBtn = try #require(stripButtons.first { $0.accessibilityLabel() == newPaneLabel })
+        #expect(newPaneBtn.accessibilityPerformPress() == true)
+        #expect(events == ["activate", "new"])
+
+        // 2. TabBarView localized accessibility label, accessibilityTabs, and localized reorder menu titles
+        let t1 = WindowTab(customTitle: "Tab A", panes: [PaneState(currentURL: URL(fileURLWithPath: "/tmp"))])
+        let t2 = WindowTab(customTitle: "Tab B", panes: [PaneState(currentURL: URL(fileURLWithPath: "/var"))])
+        let tabBar = TabBarView(frame: NSRect(x: 0, y: 0, width: 420, height: DesignTokens.tabBarHeight))
+        tabBar.setTabs([t1, t2], activeID: t1.id)
+
+        #expect(tabBar.accessibilityLabel() == GotooL10n.text("tabBar.a11y.barLabel", defaultValue: "Tab Bar"))
+        let axTabs = try #require(tabBar.accessibilityTabs() as? [GotooAccessibilityProxyElement])
+        #expect(axTabs.count == 2)
+        #expect(axTabs[0].accessibilityRole() == .radioButton)
+        #expect(axTabs[0].accessibilitySubrole() == NSAccessibility.Subrole(rawValue: "AXTabButton"))
+        #expect(axTabs[0].accessibilityLabel() == "Tab A")
+        #expect(axTabs[1].accessibilityLabel() == "Tab B")
+
+        let reorderMenu = tabBar.reorderMenu(forTabAt: 0)
+        #expect(reorderMenu.items.count == 4)
+        #expect(reorderMenu.items[0].title == GotooL10n.text("paneTabStrip.moveLeft", defaultValue: "Move Tab Left"))
+        #expect(reorderMenu.items[1].title == GotooL10n.text("paneTabStrip.moveRight", defaultValue: "Move Tab Right"))
+        #expect(reorderMenu.items[2].title == GotooL10n.text("paneTabStrip.moveToFirst", defaultValue: "Move to First"))
+        #expect(reorderMenu.items[3].title == GotooL10n.text("paneTabStrip.moveToLast", defaultValue: "Move to Last"))
+    }
 }
