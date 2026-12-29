@@ -37,7 +37,8 @@ public final class ArchiveInspectorWindowController: GotooAccessibleWindowContro
     private let statsLabel = NSTextField(labelWithString: "")
     private let searchField = GotooCapsuleSearchField(frame: .zero)
 
-    private let tableView = NSTableView(frame: .zero)
+    private let tableView = ArchiveInspectorTableView(frame: .zero)
+    private var searchFieldHeightConstraint: NSLayoutConstraint?
     private let dividerLine = HairlineView(frame: .zero)
     private let previewTitleLabel = NSTextField(labelWithString: "选择文件预览内容")
     private let previewHeaderDivider = HairlineView(frame: .zero)
@@ -53,9 +54,14 @@ public final class ArchiveInspectorWindowController: GotooAccessibleWindowContro
     private let extractPrimaryBtn = GotooPillButton(title: "全部解压", symbol: "archivebox", style: .accent)
     private let extractToBtn = GotooPillButton(title: "解压到…", symbol: "folder.badge.plus", style: .neutral)
 
-    public init(archiveURL: URL, passwordStore: ArchiveSessionPasswordStore = .shared) {
+    public init(
+        archiveURL: URL,
+        passwordStore: ArchiveSessionPasswordStore = .shared,
+        announcementService: AccessibilityAnnouncementService = .shared
+    ) {
         self.archiveURL = archiveURL.standardizedFileURL
         self.passwordStore = passwordStore
+        self.announcementService = announcementService
         let window = NSWindow(
             contentRect: NSRect(x: 0, y: 0, width: 840, height: 550),
             styleMask: [.titled, .closable, .resizable],
@@ -264,10 +270,19 @@ public final class ArchiveInspectorWindowController: GotooAccessibleWindowContro
         let fileCount = allEntries.filter { !$0.isDirectory }.count
         let totalBytes = allEntries.filter { !$0.isDirectory }.reduce(Int64(0)) { $0 + $1.uncompressedSize }
         let formatted = FileSizeFormatter.formatCompact(totalBytes)
-        statsLabel.stringValue =
+        let statsText =
             trimmed.isEmpty
             ? "共 \(fileCount) 个文件 · 未压缩 \(formatted)"
             : "匹配 \(displayedEntries.count) 项"
+        statsLabel.stringValue = statsText
+        if !trimmed.isEmpty {
+            announcementService.announce(
+                statsText,
+                priority: .medium,
+                channel: .fileTools,
+                element: window
+            )
+        }
 
         tableView.reloadData()
         updateActionButtons()
@@ -275,6 +290,16 @@ public final class ArchiveInspectorWindowController: GotooAccessibleWindowContro
     }
 
     public func applyTextScale() {
+        pathLabel.font = DesignTokens.fontSection(12.5)
+        statsLabel.font = DesignTokens.fontSmall(11)
+        previewTitleLabel.font = DesignTokens.fontMedium(12.5)
+        previewTextLabel.font = DesignTokens.fontMonospace(11.5)
+        selectionSummaryLabel.font = DesignTokens.fontSmall(11.5)
+        upBtn.font = DesignTokens.fontMedium(11)
+        extractPrimaryBtn.font = DesignTokens.fontMedium(11)
+        extractToBtn.font = DesignTokens.fontMedium(11)
+        searchField.applyTextScale()
+        searchFieldHeightConstraint?.constant = searchField.intrinsicContentSize.height
         operationBar.applyTextScale()
         operationBarMinHeightConstraint?.constant = operationBar.preferredHeight()
         tableView.rowHeight = DesignTokens.scaledRowHeight(36)
@@ -323,9 +348,12 @@ public final class ArchiveInspectorWindowController: GotooAccessibleWindowContro
         pathLabel.font = DesignTokens.fontSection(12.5)
         pathLabel.textColor = theme.inkPrimary
         pathLabel.lineBreakMode = .byTruncatingMiddle
+        pathLabel.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
 
         statsLabel.font = DesignTokens.fontSmall(11)
         statsLabel.textColor = theme.inkTertiary
+        statsLabel.lineBreakMode = .byTruncatingTail
+        statsLabel.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
 
         searchField.placeholderString = "过滤归档内文件…"
         searchField.onTextChanged = { [weak self] q in
@@ -356,6 +384,12 @@ public final class ArchiveInspectorWindowController: GotooAccessibleWindowContro
         GotooAccessibilityHelpers.labelTable(tableView, label: "归档内容列表")
         tableView.target = self
         tableView.doubleAction = #selector(rowDoubleClicked)
+        tableView.onOpenSelectedDirectory = { [weak self] in
+            self?.openSelectedDirectory()
+        }
+        tableView.onNavigateUp = { [weak self] in
+            self?.goUpClicked()
+        }
 
         let tableScroll = GotooScrollView(frame: .zero)
         tableScroll.documentView = tableView
@@ -421,11 +455,21 @@ public final class ArchiveInspectorWindowController: GotooAccessibleWindowContro
         let operationBarMinH = operationBar.heightAnchor.constraint(greaterThanOrEqualToConstant: operationBar.preferredHeight())
         operationBarMinHeightConstraint = operationBarMinH
 
+        let searchFieldHeight = searchField.heightAnchor.constraint(equalToConstant: searchField.intrinsicContentSize.height)
+        searchFieldHeightConstraint = searchFieldHeight
+
+        let upBtnTopPreferred = upBtn.topAnchor.constraint(equalTo: root.topAnchor, constant: 12)
+        upBtnTopPreferred.priority = .defaultHigh
+
+        let mainCardTopPreferred = mainCard.topAnchor.constraint(equalTo: upBtn.bottomAnchor, constant: 12)
+        mainCardTopPreferred.priority = .defaultHigh
+
         NSLayoutConstraint.activate([
-            upBtn.topAnchor.constraint(equalTo: root.topAnchor, constant: 12),
+            upBtnTopPreferred,
+            upBtn.topAnchor.constraint(greaterThanOrEqualTo: root.topAnchor, constant: 12),
             upBtn.leadingAnchor.constraint(equalTo: root.leadingAnchor, constant: 16),
 
-            pathLabel.centerYAnchor.constraint(equalTo: upBtn.centerYAnchor, constant: -6),
+            pathLabel.topAnchor.constraint(equalTo: root.topAnchor, constant: 10),
             pathLabel.leadingAnchor.constraint(equalTo: upBtn.trailingAnchor, constant: 10),
             pathLabel.trailingAnchor.constraint(lessThanOrEqualTo: searchField.leadingAnchor, constant: -12),
 
@@ -434,11 +478,15 @@ public final class ArchiveInspectorWindowController: GotooAccessibleWindowContro
             statsLabel.trailingAnchor.constraint(lessThanOrEqualTo: searchField.leadingAnchor, constant: -12),
 
             searchField.centerYAnchor.constraint(equalTo: upBtn.centerYAnchor),
+            searchField.topAnchor.constraint(greaterThanOrEqualTo: root.topAnchor, constant: 10),
             searchField.trailingAnchor.constraint(equalTo: root.trailingAnchor, constant: -16),
             searchField.widthAnchor.constraint(equalToConstant: 230),
-            searchField.heightAnchor.constraint(equalToConstant: 26),
+            searchFieldHeight,
 
-            mainCard.topAnchor.constraint(equalTo: upBtn.bottomAnchor, constant: 12),
+            mainCardTopPreferred,
+            mainCard.topAnchor.constraint(greaterThanOrEqualTo: upBtn.bottomAnchor, constant: 12),
+            mainCard.topAnchor.constraint(greaterThanOrEqualTo: statsLabel.bottomAnchor, constant: 10),
+            mainCard.topAnchor.constraint(greaterThanOrEqualTo: searchField.bottomAnchor, constant: 10),
             mainCard.leadingAnchor.constraint(equalTo: root.leadingAnchor, constant: 16),
             mainCard.trailingAnchor.constraint(equalTo: root.trailingAnchor, constant: -16),
             mainCard.bottomAnchor.constraint(equalTo: footerDivider.topAnchor, constant: -12),
@@ -567,16 +615,25 @@ public final class ArchiveInspectorWindowController: GotooAccessibleWindowContro
                 data = previewData
             case .failure(let err):
                 self.showPreviewMessage(err.message)
+                self.announcementService.announce(
+                    err.message,
+                    priority: .high,
+                    channel: .fileTools,
+                    element: self.window
+                )
                 return
             }
 
             if imageExts.contains(ext), let img = NSImage(data: data) {
                 self.previewImageView.image = img
+                let previewLabel = GotooL10n.text("markdown.mode.preview", defaultValue: "Preview")
+                self.previewImageView.setAccessibilityLabel("\(previewLabel): \(entryName)")
                 self.previewImageView.isHidden = false
                 self.previewTextScroll.isHidden = true
                 return
             }
 
+            self.previewImageView.setAccessibilityLabel(nil)
             self.previewImageView.isHidden = true
             self.previewTextScroll.isHidden = false
             let isBinaryZero = data.prefix(2048).contains(0)
@@ -591,25 +648,36 @@ public final class ArchiveInspectorWindowController: GotooAccessibleWindowContro
     }
 
     private func showPreviewMessage(_ text: String) {
+        previewImageView.setAccessibilityLabel(nil)
         previewImageView.isHidden = true
         previewTextScroll.isHidden = false
         previewTextLabel.stringValue = text
     }
 
     @objc private func goUpClicked() {
-        guard !currentDirPath.isEmpty else { return }
+        let trimmed = searchQuery.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !currentDirPath.isEmpty, trimmed.isEmpty else { return }
         let parent = (currentDirPath as NSString).deletingLastPathComponent
         currentDirPath = (parent == "." || parent == currentDirPath) ? "" : parent
         reloadDisplayedEntries()
     }
 
-    @objc private func rowDoubleClicked() {
-        let row = tableView.clickedRow
+    private func enterDirectory(at row: Int) {
         guard let entry = displayedEntries[safe: row], entry.isDirectory else { return }
         searchQuery = ""
         searchField.stringValue = ""
         currentDirPath = entry.path
         reloadDisplayedEntries()
+    }
+
+    private func openSelectedDirectory() {
+        let selected = tableView.selectedRowIndexes
+        guard selected.count == 1, let row = selected.first else { return }
+        enterDirectory(at: row)
+    }
+
+    @objc private func rowDoubleClicked() {
+        enterDirectory(at: tableView.clickedRow)
     }
 
     @objc private func extractPrimaryClicked() {
@@ -702,6 +770,12 @@ public final class ArchiveInspectorWindowController: GotooAccessibleWindowContro
                 TaskQueue.shared.enqueue([entry], kind: .extract, destination: dest, password: entered)
                 let msg = "已将全量解压加入任务队列"
                 self.statsLabel.stringValue = msg
+                self.announcementService.announce(
+                    msg,
+                    priority: .medium,
+                    channel: .fileTools,
+                    element: self.window
+                )
                 self.onExtracted?(msg)
             }
             return
@@ -709,6 +783,12 @@ public final class ArchiveInspectorWindowController: GotooAccessibleWindowContro
         TaskQueue.shared.enqueue([entry], kind: .extract, destination: dest, password: storedPassword)
         let msg = "已将全量解压加入任务队列"
         statsLabel.stringValue = msg
+        announcementService.announce(
+            msg,
+            priority: .medium,
+            channel: .fileTools,
+            element: window
+        )
         onExtracted?(msg)
     }
 
@@ -727,6 +807,30 @@ public final class ArchiveInspectorWindowController: GotooAccessibleWindowContro
     internal var previewTextForTesting: String { previewTextLabel.stringValue }
     internal var isExtractPrimaryEnabledForTesting: Bool { extractPrimaryBtn.isEnabled }
     internal var isExtractToEnabledForTesting: Bool { extractToBtn.isEnabled }
+    internal var tableViewForTesting: NSTableView { tableView }
+    internal var currentDirPathForTesting: String { currentDirPath }
+    internal var pathLabelForTesting: NSTextField { pathLabel }
+    internal var statsLabelForTesting: NSTextField { statsLabel }
+    internal var previewTitleLabelForTesting: NSTextField { previewTitleLabel }
+    internal var previewTextLabelForTesting: NSTextField { previewTextLabel }
+    internal var selectionSummaryLabelForTesting: NSTextField { selectionSummaryLabel }
+    internal var upButtonForTesting: GotooPillButton { upBtn }
+    internal var extractPrimaryButtonForTesting: GotooPillButton { extractPrimaryBtn }
+    internal var extractToButtonForTesting: GotooPillButton { extractToBtn }
+    internal var searchFieldForTesting: GotooCapsuleSearchField { searchField }
+    internal var searchFieldHeightConstraintForTesting: NSLayoutConstraint? { searchFieldHeightConstraint }
+    internal var mainCardForTesting: GotooCardView { mainCard }
+    internal var previewImageViewForTesting: NSImageView { previewImageView }
+
+    internal func setSearchQueryForTesting(_ query: String) {
+        searchQuery = query
+        searchField.stringValue = query
+        reloadDisplayedEntries()
+    }
+
+    internal func triggerExtractAllHereForTesting() {
+        extractAllHere()
+    }
 
     internal func performSelectiveExtractForTesting(to destination: URL) {
         performSelectiveExtract(to: destination)
@@ -775,6 +879,32 @@ extension ArchiveInspectorWindowController: NSTableViewDataSource, NSTableViewDe
 }
 
 @MainActor
+private final class ArchiveInspectorTableView: NSTableView {
+    var onOpenSelectedDirectory: (() -> Void)?
+    var onNavigateUp: (() -> Void)?
+
+    override func keyDown(with event: NSEvent) {
+        let mods = event.modifierFlags.intersection([.command, .option, .control, .shift])
+        switch event.keyCode {
+        case 36 where mods.isEmpty, 76 where mods.isEmpty:
+            onOpenSelectedDirectory?()
+            return
+        case 125 where mods == .command:
+            onOpenSelectedDirectory?()
+            return
+        case 51 where mods.isEmpty:
+            onNavigateUp?()
+            return
+        case 126 where mods == .command:
+            onNavigateUp?()
+            return
+        default:
+            super.keyDown(with: event)
+        }
+    }
+}
+
+@MainActor
 private final class ArchiveRowCell: NSTableCellView {
     private let iconView = NSImageView(frame: .zero)
     private let nameLabel = NSTextField.gotooOpticallyCenteredLabel("", font: DesignTokens.fontBody(12.5), lineBreakMode: .byTruncatingMiddle)
@@ -783,6 +913,7 @@ private final class ArchiveRowCell: NSTableCellView {
     override init(frame frameRect: NSRect) {
         super.init(frame: frameRect)
         iconView.imageScaling = .scaleProportionallyUpOrDown
+        iconView.setAccessibilityElement(false)
         for v: NSView in [iconView, nameLabel, metaLabel] { addSubview(v) }
     }
 
@@ -792,30 +923,49 @@ private final class ArchiveRowCell: NSTableCellView {
         super.layout()
         let w = bounds.width
         let h = bounds.height
-        iconView.frame = NSRect(x: 10, y: round(((h - 18) / 2) * 2) / 2, width: 18, height: 18)
-        metaLabel.frame = NSRect(x: w - 202, y: 0, width: 190, height: h)
-        nameLabel.frame = NSRect(x: 34, y: 0, width: max(80, w - 246), height: h)
+        let iconSize = DesignTokens.scaledDimension(18)
+        let iconX: CGFloat = 10
+        let nameX = iconX + iconSize + 6
+        let trailingPad: CGFloat = 12
+        let gap: CGFloat = 10
+        let maxMetaWidth = max(80, floor((w - nameX - trailingPad - gap) * 0.55))
+        let metaWidth = min(DesignTokens.scaledDimension(190), maxMetaWidth)
+        iconView.frame = NSRect(x: iconX, y: round(((h - iconSize) / 2) * 2) / 2, width: iconSize, height: iconSize)
+        metaLabel.frame = NSRect(x: w - trailingPad - metaWidth, y: 0, width: metaWidth, height: h)
+        nameLabel.frame = NSRect(x: nameX, y: 0, width: max(80, w - nameX - trailingPad - metaWidth - gap), height: h)
     }
 
     func configure(entry: ArchiveEntry, showFullPath: Bool, isSelected: Bool) {
         let theme = AppState.shared.resolvedTheme
         let sym = entry.isDirectory ? "folder.fill" : "doc.text"
+        iconView.setAccessibilityElement(false)
         if let img = NSImage(systemSymbolName: sym, accessibilityDescription: nil) {
-            let cfg = NSImage.SymbolConfiguration(pointSize: 13, weight: .medium)
+            let cfg = NSImage.SymbolConfiguration(pointSize: DesignTokens.scaledDimension(13), weight: .medium)
             let styled = img.withSymbolConfiguration(cfg) ?? img
             styled.isTemplate = true
             iconView.image = styled
         }
         iconView.contentTintColor = entry.isDirectory ? theme.accent : theme.inkSecondary
-        nameLabel.stringValue = showFullPath ? entry.path : entry.name
+        let displayName = showFullPath ? entry.path : entry.name
+        nameLabel.font = DesignTokens.fontBody(12.5)
+        nameLabel.stringValue = displayName
         nameLabel.textColor = theme.inkPrimary
+        metaLabel.font = DesignTokens.fontMonoDigits(11)
 
         if entry.isDirectory {
             metaLabel.stringValue = "文件夹"
+            let folderKind = GotooL10n.text("appUninstall.sheet.badgeFolder", defaultValue: "Folder")
+            setAccessibilityLabel("\(folderKind), \(displayName)")
         } else {
             let sz = FileSizeFormatter.formatCompact(entry.uncompressedSize)
             let dateTxt = Self.formatArchiveDate(entry.modifiedText)
             metaLabel.stringValue = dateTxt.isEmpty ? sz : "\(sz) · \(dateTxt)"
+            let fileKind = GotooL10n.text("appUninstall.sheet.badgeFile", defaultValue: "File")
+            if dateTxt.isEmpty {
+                setAccessibilityLabel("\(fileKind), \(displayName), \(sz)")
+            } else {
+                setAccessibilityLabel("\(fileKind), \(displayName), \(sz), \(dateTxt)")
+            }
         }
         metaLabel.textColor = isSelected ? theme.inkSecondary : theme.inkTertiary
         needsLayout = true
