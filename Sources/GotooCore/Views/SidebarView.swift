@@ -4202,7 +4202,7 @@ public final class SidebarCellView: NSTableCellView {
             subLabel.stringValue = sub
             subLabel.textColor = theme.inkTertiary
             subLabel.setAccessibilityLabel(sub)
-            toolTip = stacked ? "\(node.title)\n\(sub)" : "\(node.title) — \(sub)"
+            toolTip = stacked ? "\(node.title)\n\(sub)" : nil
             setAccessibilityValue(sub)
         } else {
             subLabel.isHidden = true

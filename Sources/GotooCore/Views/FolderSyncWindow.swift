@@ -1186,7 +1186,9 @@ public final class FolderSyncWindowController: GotooAccessibleWindowController, 
                 .split(separator: ",")
                 .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
                 .filter { !$0.isEmpty }
-            let matchingExisting = self.presets.first(where: { $0.name == trimmedName })
+            let targetURL = self.presetFileURL
+            let latestPresets = SyncPresetStore.cachedPresets(for: targetURL) ?? self.presets
+            let matchingExisting = latestPresets.first(where: { $0.name == trimmedName })
             let preset = SyncPreset(
                 id: matchingExisting?.id ?? UUID(),
                 name: trimmedName,
@@ -1205,7 +1207,6 @@ public final class FolderSyncWindowController: GotooAccessibleWindowController, 
                 allowUnattendedRemoteDelete: config.allowUnattendedRemoteDelete,
                 lastRunOutcome: matchingExisting?.lastRunOutcome
             )
-            let targetURL = self.presetFileURL
             if let updatedPresets = await SyncPresetPersistenceActor.shared.save(preset, to: targetURL) {
                 self.applyLoadedPresets(updatedPresets)
                 self.presetPopUp.selectItem(withTitle: trimmedName)

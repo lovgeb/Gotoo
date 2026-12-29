@@ -376,9 +376,10 @@ public struct SyncPreset: Codable, Identifiable, Equatable, Hashable, Sendable {
 
 public enum SyncPresetStore {
     private final class CacheState: @unchecked Sendable {
-        private struct Entry {
+        struct Entry {
             var presets: [SyncPreset]
             var revision: UInt64
+            var hasPendingWrite: Bool
         }
 
         private let lock = NSLock()
@@ -401,6 +402,23 @@ public enum SyncPresetStore {
             return entriesByURL[key]?.presets
         }
 
+        func cachedEntry(for url: URL) -> Entry? {
+            let key = url.standardizedFileURL
+            lock.lock()
+            defer { lock.unlock() }
+            return entriesByURL[key]
+        }
+
+        func dirtyCachedPresets(for url: URL) -> [SyncPreset]? {
+            let key = url.standardizedFileURL
+            lock.lock()
+            defer { lock.unlock() }
+            guard let entry = entriesByURL[key], entry.hasPendingWrite else {
+                return nil
+            }
+            return entry.presets
+        }
+
         func currentRevision(for url: URL) -> UInt64 {
             let key = url.standardizedFileURL
             lock.lock()
@@ -409,31 +427,46 @@ public enum SyncPresetStore {
         }
 
         @discardableResult
-        func setCachedPresets(_ presets: [SyncPreset], for url: URL) -> UInt64 {
+        func setCachedPresets(_ presets: [SyncPreset], for url: URL, hasPendingWrite: Bool = false) -> UInt64 {
             let key = url.standardizedFileURL
             lock.lock()
             defer { lock.unlock() }
             let nextRevision = (revisionsByURL[key] ?? 0) &+ 1
             revisionsByURL[key] = nextRevision
-            entriesByURL[key] = Entry(presets: presets, revision: nextRevision)
+            entriesByURL[key] = Entry(presets: presets, revision: nextRevision, hasPendingWrite: hasPendingWrite)
             return nextRevision
         }
 
         func mutateCachedPresets<T>(
             for url: URL,
+            markDirty: Bool,
             mutate: (inout [SyncPreset]) -> T?
-        ) -> (presets: [SyncPreset], revision: UInt64, value: T)? {
+        ) -> (presets: [SyncPreset], revision: UInt64, value: T, previousEntry: Entry)? {
             let key = url.standardizedFileURL
             lock.lock()
             defer { lock.unlock() }
-            var current = entriesByURL[key]?.presets ?? []
+            guard let existing = entriesByURL[key] else {
+                return nil
+            }
+            var current = existing.presets
             guard let value = mutate(&current) else {
                 return nil
             }
             let nextRevision = (revisionsByURL[key] ?? 0) &+ 1
             revisionsByURL[key] = nextRevision
-            entriesByURL[key] = Entry(presets: current, revision: nextRevision)
-            return (current, nextRevision, value)
+            entriesByURL[key] = Entry(presets: current, revision: nextRevision, hasPendingWrite: markDirty)
+            return (current, nextRevision, value, existing)
+        }
+
+        func clearPendingWriteIfRevisionMatches(_ expectedRevision: UInt64, for url: URL) {
+            let key = url.standardizedFileURL
+            lock.lock()
+            defer { lock.unlock() }
+            guard var existing = entriesByURL[key], existing.revision == expectedRevision else {
+                return
+            }
+            existing.hasPendingWrite = false
+            entriesByURL[key] = existing
         }
 
         func commitLoadedPresets(
@@ -444,19 +477,22 @@ public enum SyncPresetStore {
             let key = url.standardizedFileURL
             lock.lock()
             defer { lock.unlock() }
+            if let existing = entriesByURL[key], existing.hasPendingWrite {
+                return existing.presets
+            }
             let currentRevision = revisionsByURL[key] ?? 0
             if currentRevision != expectedRevision, let newer = entriesByURL[key]?.presets {
                 return newer
             }
             let nextRevision = currentRevision &+ 1
             revisionsByURL[key] = nextRevision
-            entriesByURL[key] = Entry(presets: loaded, revision: nextRevision)
+            entriesByURL[key] = Entry(presets: loaded, revision: nextRevision, hasPendingWrite: false)
             return loaded
         }
 
         func rollbackIfRevisionMatches(
             _ expectedRevision: UInt64,
-            previousPresets: [SyncPreset]?,
+            previousEntry: Entry?,
             for url: URL
         ) {
             let key = url.standardizedFileURL
@@ -465,8 +501,12 @@ public enum SyncPresetStore {
             guard revisionsByURL[key] == expectedRevision else { return }
             let nextRevision = expectedRevision &+ 1
             revisionsByURL[key] = nextRevision
-            if let previousPresets {
-                entriesByURL[key] = Entry(presets: previousPresets, revision: nextRevision)
+            if let previousEntry {
+                entriesByURL[key] = Entry(
+                    presets: previousEntry.presets,
+                    revision: nextRevision,
+                    hasPendingWrite: previousEntry.hasPendingWrite
+                )
             } else {
                 entriesByURL.removeValue(forKey: key)
             }
@@ -529,11 +569,15 @@ public enum SyncPresetStore {
     }
 
     /// Atomically mutates the in-memory preset cache for `url` and returns the updated snapshot and revision.
+    /// Returns `nil` when the cache has not been populated yet so callers never overwrite disk with an empty snapshot.
     internal static func mutateCache<T>(
         for url: URL = defaultFileURL,
         mutate: (inout [SyncPreset]) -> T?
     ) -> (presets: [SyncPreset], revision: UInt64, value: T)? {
-        cacheState.mutateCachedPresets(for: url, mutate: mutate)
+        guard let result = cacheState.mutateCachedPresets(for: url, markDirty: true, mutate: mutate) else {
+            return nil
+        }
+        return (result.presets, result.revision, result.value)
     }
 
     internal static func clearCacheForTesting(for url: URL? = nil) {
@@ -555,6 +599,9 @@ public enum SyncPresetStore {
     }
 
     private static func loadAllLocked(from url: URL) -> [SyncPreset] {
+        if let dirtySnapshot = cacheState.dirtyCachedPresets(for: url) {
+            return dirtySnapshot
+        }
         let revisionBeforeLoad = cacheState.currentRevision(for: url)
         let decoded = readFromDisk(url: url)
         return cacheState.commitLoadedPresets(decoded, for: url, ifRevisionMatches: revisionBeforeLoad)
@@ -579,33 +626,37 @@ public enum SyncPresetStore {
     private static func mutateAndPersist<T>(
         for url: URL,
         mutate: (inout [SyncPreset]) -> T?
-    ) -> (wrote: Bool, value: T?) {
+    ) -> (wrote: Bool, presets: [SyncPreset]?, value: T?) {
         cacheState.withDiskIOLock {
             ensureCachePopulatedLocked(for: url)
-            let previousPresets = cacheState.cachedPresets(for: url)
-            guard let mutated = cacheState.mutateCachedPresets(for: url, mutate: mutate) else {
-                return (false, nil)
+            guard let mutated = cacheState.mutateCachedPresets(for: url, markDirty: true, mutate: mutate) else {
+                return (false, cacheState.cachedPresets(for: url), nil)
             }
             let wrote = writeDataToDisk(mutated.presets, to: url)
             if !wrote {
                 cacheState.rollbackIfRevisionMatches(
                     mutated.revision,
-                    previousPresets: previousPresets,
+                    previousEntry: mutated.previousEntry,
                     for: url
                 )
-                return (false, nil)
+                return (false, mutated.previousEntry.presets, nil)
             }
-            return (true, mutated.value)
+            cacheState.clearPendingWriteIfRevisionMatches(mutated.revision, for: url)
+            return (true, mutated.presets, mutated.value)
         }
     }
 
     @discardableResult
     public static func save(_ preset: SyncPreset, to url: URL = defaultFileURL) -> Bool {
+        saveReturningSnapshot(preset, to: url) != nil
+    }
+
+    internal static func saveReturningSnapshot(_ preset: SyncPreset, to url: URL = defaultFileURL) -> [SyncPreset]? {
         let trimmedName = preset.name.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmedName.isEmpty else { return false }
+        guard !trimmedName.isEmpty else { return nil }
         var normalized = preset
         normalized.name = trimmedName
-        return mutateAndPersist(for: url) { all -> Bool? in
+        let result = mutateAndPersist(for: url) { all -> Bool? in
             if let idx = all.firstIndex(where: { $0.id == normalized.id }) {
                 normalized.createdAt = all[idx].createdAt
                 all[idx] = normalized
@@ -617,7 +668,8 @@ public enum SyncPresetStore {
                 all.append(normalized)
             }
             return true
-        }.wrote
+        }
+        return result.wrote ? result.presets : nil
     }
 
     @discardableResult
@@ -646,10 +698,15 @@ public enum SyncPresetStore {
     }
 
     public static func delete(id: UUID, from url: URL = defaultFileURL) {
-        _ = mutateAndPersist(for: url) { all -> Bool? in
+        _ = deleteReturningSnapshot(id: id, from: url)
+    }
+
+    internal static func deleteReturningSnapshot(id: UUID, from url: URL = defaultFileURL) -> [SyncPreset] {
+        let result = mutateAndPersist(for: url) { all -> Bool? in
             all.removeAll { $0.id == id }
             return true
         }
+        return result.presets ?? []
     }
 
     @discardableResult
@@ -663,15 +720,21 @@ public enum SyncPresetStore {
                 guard cacheState.currentRevision(for: url) == expectedRevision else {
                     return true
                 }
-                return writeDataToDisk(presets, to: url)
+                let wrote = writeDataToDisk(presets, to: url)
+                if wrote {
+                    cacheState.clearPendingWriteIfRevisionMatches(expectedRevision, for: url)
+                }
+                return wrote
             }
-            let previousPresets = cacheState.cachedPresets(for: url)
-            let revision = cacheState.setCachedPresets(presets, for: url)
+            let previousEntry = cacheState.cachedEntry(for: url)
+            let revision = cacheState.setCachedPresets(presets, for: url, hasPendingWrite: true)
             let wrote = writeDataToDisk(presets, to: url)
-            if !wrote {
+            if wrote {
+                cacheState.clearPendingWriteIfRevisionMatches(revision, for: url)
+            } else {
                 cacheState.rollbackIfRevisionMatches(
                     revision,
-                    previousPresets: previousPresets,
+                    previousEntry: previousEntry,
                     for: url
                 )
             }
@@ -718,12 +781,10 @@ public actor SyncPresetPersistenceActor {
 
     @discardableResult
     public func save(_ preset: SyncPreset, to url: URL = SyncPresetStore.defaultFileURL) -> [SyncPreset]? {
-        guard SyncPresetStore.save(preset, to: url) else { return nil }
-        return SyncPresetStore.cachedPresets(for: url)
+        SyncPresetStore.saveReturningSnapshot(preset, to: url)
     }
 
     public func delete(id: UUID, from url: URL = SyncPresetStore.defaultFileURL) -> [SyncPreset] {
-        SyncPresetStore.delete(id: id, from: url)
-        return SyncPresetStore.cachedPresets(for: url) ?? []
+        SyncPresetStore.deleteReturningSnapshot(id: id, from: url)
     }
 }

@@ -975,6 +975,109 @@ struct SyncletAndFTPPresetTests {
     }
 
     @MainActor
+    @Test("Cold-cache SyncletService.deletePreset loads disk before removing and preserves other presets")
+    func coldCacheDeletePresetLoadsDiskBeforeRemovingAndPreservesOtherPresets() async {
+        let tempDir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("gotoo-synclet-cold-delete-\(UUID().uuidString)", isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: tempDir) }
+        let fileURL = tempDir.appendingPathComponent("sync-presets.json")
+
+        let presetA = SyncPreset(
+            name: "Preset A",
+            leftEndpoint: .local(path: tempDir.appendingPathComponent("a1").path),
+            rightEndpoint: .local(path: tempDir.appendingPathComponent("a2").path)
+        )
+        let presetB = SyncPreset(
+            name: "Preset B",
+            leftEndpoint: .local(path: tempDir.appendingPathComponent("b1").path),
+            rightEndpoint: .local(path: tempDir.appendingPathComponent("b2").path)
+        )
+
+        #expect(SyncPresetStore.save(presetA, to: fileURL))
+        #expect(SyncPresetStore.save(presetB, to: fileURL))
+        defer { SyncPresetStore.clearCacheForTesting(for: fileURL) }
+
+        // Simulate cold startup cache before initial async load completes
+        SyncPresetStore.clearCacheForTesting(for: fileURL)
+        #expect(SyncPresetStore.cachedPresets(for: fileURL) == nil)
+
+        var stateChanges = 0
+        let service = SyncletService(presetFileURL: fileURL)
+        service.onStateChanged = { stateChanges += 1 }
+
+        service.deletePreset(id: presetA.id)
+        await service.flushPendingWritesForTesting()
+
+        #expect(stateChanges == 1)
+        let cachedAfterDelete = SyncPresetStore.cachedPresets(for: fileURL) ?? []
+        #expect(cachedAfterDelete.map(\.id) == [presetB.id])
+
+        SyncPresetStore.clearCacheForTesting(for: fileURL)
+        let diskAfterDelete = SyncPresetStore.loadAll(from: fileURL)
+        #expect(diskAfterDelete.map(\.id) == [presetB.id])
+    }
+
+    @MainActor
+    @Test("Stale disk loadAll never overwrites dirty cache mutation or cancels queued write")
+    func staleDiskLoadAllDoesNotOverwriteDirtyCacheMutationOrCancelQueuedWrite() async {
+        let tempDir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("gotoo-synclet-dirty-load-\(UUID().uuidString)", isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: tempDir) }
+        let fileURL = tempDir.appendingPathComponent("sync-presets.json")
+
+        let presetA = SyncPreset(
+            name: "Preset A",
+            leftEndpoint: .local(path: tempDir.appendingPathComponent("a1").path),
+            rightEndpoint: .local(path: tempDir.appendingPathComponent("a2").path),
+            schedule: .interval(minutes: 15),
+            isSchedulePaused: false
+        )
+
+        #expect(SyncPresetStore.save(presetA, to: fileURL))
+        defer { SyncPresetStore.clearCacheForTesting(for: fileURL) }
+
+        // 1. Mutate cache in memory (marks entry dirty) before any background writeAll runs
+        let mutated = SyncPresetStore.mutateCache(for: fileURL) { all -> SyncPreset? in
+            guard let idx = all.firstIndex(where: { $0.id == presetA.id }) else { return nil }
+            all[idx].isSchedulePaused = true
+            return all[idx]
+        }
+        #expect(mutated != nil)
+
+        // 2. Interleaved loadAll while disk still holds stale isSchedulePaused == false
+        let loadedWhileDirty = await SyncPresetPersistenceActor.shared.loadAll(from: fileURL)
+        #expect(loadedWhileDirty.count == 1)
+        #expect(loadedWhileDirty[0].isSchedulePaused == true)
+        #expect(SyncPresetStore.cachedPresets(for: fileURL)?.first?.isSchedulePaused == true)
+
+        // 3. Queued writeAll with expectedRevision must still match revision and persist to disk
+        if let mutated {
+            let wrote = await SyncPresetPersistenceActor.shared.writeAll(
+                mutated.presets,
+                to: fileURL,
+                expectedRevision: mutated.revision
+            )
+            #expect(wrote)
+        }
+
+        SyncPresetStore.clearCacheForTesting(for: fileURL)
+        let persistedOnDisk = SyncPresetStore.loadAll(from: fileURL)
+        #expect(persistedOnDisk.count == 1)
+        #expect(persistedOnDisk[0].isSchedulePaused == true)
+
+        // 4. Same guarantee through SyncletService mutation + immediate SyncPresetPersistenceActor.loadAll
+        let service = SyncletService(presetFileURL: fileURL)
+        _ = service.setSchedulePaused(false, presetID: presetA.id)
+        let interleavedLoad = await SyncPresetPersistenceActor.shared.loadAll(from: fileURL)
+        #expect(interleavedLoad.first?.isSchedulePaused == false)
+        await service.flushPendingWritesForTesting()
+
+        SyncPresetStore.clearCacheForTesting(for: fileURL)
+        let finalOnDisk = SyncPresetStore.loadAll(from: fileURL)
+        #expect(finalOnDisk.first?.isSchedulePaused == false)
+    }
+
+    @MainActor
     @Test("SidebarCellView.updateSubtitleText refreshes tooltip and accessibility value")
     func sidebarCellViewUpdateSubtitleTextRefreshesTooltipAndAccessibility() {
         let presetID = UUID()
@@ -994,7 +1097,7 @@ struct SyncletAndFTPPresetTests {
         node.subtitle = "3/10"
         cell.updateSubtitleText("3/10")
         #expect(cell.subtitleTextForTesting == "3/10")
-        #expect(cell.toolTip == "Docs Mirror — 3/10")
+        #expect(cell.toolTip == nil)
         #expect((cell.accessibilityValue() as? String) == "3/10")
 
         node.subtitle = nil
@@ -1002,5 +1105,26 @@ struct SyncletAndFTPPresetTests {
         #expect(cell.subtitleTextForTesting.isEmpty)
         #expect(cell.toolTip == nil)
         #expect(cell.accessibilityValue() == nil)
+
+        let serverNode = SidebarNode(
+            id: "server-\(UUID().uuidString)",
+            kind: .server,
+            title: "NAS",
+            iconName: "externaldrive.connected.to.line.below",
+            subtitle: "10.0.0.5"
+        )
+        let stackedCell = SidebarCellView(frame: NSRect(x: 0, y: 0, width: 220, height: 36))
+        stackedCell.configure(node: serverNode, selected: false)
+        serverNode.subtitle = "10.0.0.6"
+        stackedCell.updateSubtitleText("10.0.0.6")
+        #expect(stackedCell.subtitleTextForTesting == "10.0.0.6")
+        #expect(stackedCell.toolTip == "NAS\n10.0.0.6")
+        #expect((stackedCell.accessibilityValue() as? String) == "10.0.0.6")
+
+        serverNode.subtitle = nil
+        stackedCell.updateSubtitleText(nil)
+        #expect(stackedCell.subtitleTextForTesting.isEmpty)
+        #expect(stackedCell.toolTip == nil)
+        #expect(stackedCell.accessibilityValue() == nil)
     }
 }

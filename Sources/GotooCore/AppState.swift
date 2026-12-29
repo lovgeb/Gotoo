@@ -5153,6 +5153,9 @@ public final class AppState {
         let targetURL = syncPresetFileURL
         syncPresetLoadTask?.cancel()
         syncPresetLoadTask = Task { @MainActor [weak self] in
+            if SyncletService.shared.presetFileURL.standardizedFileURL == targetURL.standardizedFileURL {
+                await SyncletService.shared.awaitPendingWrites()
+            }
             let loaded = await SyncPresetPersistenceActor.shared.loadAll(from: targetURL)
             guard let self,
                 !Task.isCancelled,

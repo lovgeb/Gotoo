@@ -183,7 +183,7 @@ public final class SyncletService {
         await awaitPendingWrites()
     }
 
-    private func awaitPendingWrites() async {
+    internal func awaitPendingWrites() async {
         while let pending = persistenceTailTask {
             let sequence = persistenceTailSequence
             await pending.value
@@ -200,6 +200,19 @@ public final class SyncletService {
         persistenceTailTask = Task.detached(priority: .utility) {
             await previous?.value
             _ = await actor.writeAll(presets, to: url, expectedRevision: expectedRevision)
+        }
+    }
+
+    private func enqueueColdCacheDelete(id: UUID, from url: URL) {
+        let previous = persistenceTailTask
+        let actor = persistenceActor
+        persistenceTailSequence &+= 1
+        persistenceTailTask = Task.detached(priority: .utility) { [weak self] in
+            await previous?.value
+            _ = await actor.delete(id: id, from: url)
+            await MainActor.run {
+                self?.notifyStateChanged()
+            }
         }
     }
 
@@ -252,8 +265,10 @@ public final class SyncletService {
         }
         if let result {
             enqueueBackgroundWrite(result.presets, expectedRevision: result.revision, to: url)
+            notifyStateChanged()
+        } else {
+            enqueueColdCacheDelete(id: id, from: url)
         }
-        notifyStateChanged()
     }
 
     public func cancelRun(presetID: UUID) {
