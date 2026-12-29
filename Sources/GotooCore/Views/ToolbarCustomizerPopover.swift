@@ -37,7 +37,7 @@ private final class ToolbarCustomizerTableView: NSTableView {
 }
 
 @MainActor
-private final class ToolbarCustomizerRowCellView: NSTableCellView {
+internal final class ToolbarCustomizerRowCellView: NSTableCellView, TextScaleResponsive {
     private let dragHandleView = GotooCenteredSymbolView(
         symbol: "line.3.horizontal",
         pointSize: 10.5,
@@ -76,6 +76,14 @@ private final class ToolbarCustomizerRowCellView: NSTableCellView {
     var onMoveDown: (() -> Void)?
     var onPrimaryAction: (() -> Void)?
 
+    internal var dragHandleViewForTesting: GotooCenteredSymbolView { dragHandleView }
+    internal var iconViewForTesting: GotooCenteredSymbolView { iconView }
+    internal var titleLabelForTesting: NSTextField { titleLabel }
+    internal var shortcutLabelForTesting: NSTextField { shortcutLabel }
+    internal var moveUpButtonForTesting: IconToolButton { moveUpButton }
+    internal var moveDownButtonForTesting: IconToolButton { moveDownButton }
+    internal var actionButtonForTesting: IconToolButton { actionButton }
+
     override init(frame frameRect: NSRect) {
         super.init(frame: frameRect)
         setup()
@@ -84,9 +92,9 @@ private final class ToolbarCustomizerRowCellView: NSTableCellView {
     required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
 
     private func setup() {
-        moveUpButton.symbolPointSize = 10.5
-        moveDownButton.symbolPointSize = 10.5
-        actionButton.symbolPointSize = 12
+        dragHandleView.setAccessibilityElement(false)
+        iconView.setAccessibilityElement(false)
+        iconView.accessibilityLabel = nil
 
         moveUpButton.onClick = { [weak self] in self?.onMoveUp?() }
         moveDownButton.onClick = { [weak self] in self?.onMoveDown?() }
@@ -103,6 +111,18 @@ private final class ToolbarCustomizerRowCellView: NSTableCellView {
         ] {
             addSubview(subview)
         }
+        applyTextScale()
+    }
+
+    func applyTextScale() {
+        titleLabel.font = DesignTokens.fontBody(12.5)
+        shortcutLabel.font = DesignTokens.fontMonoDigits(10.5)
+        dragHandleView.pointSize = DesignTokens.scaledDimension(10.5)
+        iconView.pointSize = DesignTokens.scaledDimension(13)
+        moveUpButton.symbolPointSize = DesignTokens.scaledDimension(10.5)
+        moveDownButton.symbolPointSize = DesignTokens.scaledDimension(10.5)
+        actionButton.symbolPointSize = DesignTokens.scaledDimension(12)
+        needsLayout = true
     }
 
     func configure(
@@ -112,15 +132,19 @@ private final class ToolbarCustomizerRowCellView: NSTableCellView {
         canMoveDown: Bool,
         theme: ResolvedTheme
     ) {
+        applyTextScale()
         showsReorderControls = isActiveList
         dragHandleView.isHidden = !isActiveList
         dragHandleView.tintColor = theme.inkTertiary
+        dragHandleView.setAccessibilityElement(false)
 
         iconView.symbolName = action.symbolName
         iconView.tintColor = theme.inkPrimary
-        iconView.accessibilityLabel = action.localizedTitle
+        iconView.accessibilityLabel = nil
+        iconView.setAccessibilityElement(false)
 
-        titleLabel.stringValue = action.localizedTitle
+        let actionTitle = action.localizedTitle
+        titleLabel.stringValue = actionTitle
         titleLabel.textColor = theme.inkPrimary
 
         if let shortcutID = action.shortcutActionID {
@@ -133,17 +157,27 @@ private final class ToolbarCustomizerRowCellView: NSTableCellView {
         }
         shortcutLabel.textColor = theme.inkTertiary
 
+        let moveUpLabel = "\(GotooL10n.text("toolbar.customizer.moveUp", defaultValue: "Move Up")): \(actionTitle)"
+        let moveDownLabel = "\(GotooL10n.text("toolbar.customizer.moveDown", defaultValue: "Move Down")): \(actionTitle)"
         moveUpButton.isHidden = !isActiveList
         moveDownButton.isHidden = !isActiveList
         moveUpButton.isEnabled = canMoveUp
         moveDownButton.isEnabled = canMoveDown
+        moveUpButton.toolTip = moveUpLabel
+        moveUpButton.setAccessibilityLabel(moveUpLabel)
+        moveDownButton.toolTip = moveDownLabel
+        moveDownButton.setAccessibilityLabel(moveDownLabel)
 
         if isActiveList {
+            let removeLabel = "\(GotooL10n.text("toolbar.customizer.removeAction", defaultValue: "Remove from Toolbar")): \(actionTitle)"
             actionButton.symbolName = "minus.circle"
-            actionButton.toolTip = GotooL10n.text("toolbar.customizer.removeAction", defaultValue: "Remove from Toolbar")
+            actionButton.toolTip = removeLabel
+            actionButton.setAccessibilityLabel(removeLabel)
         } else {
+            let addLabel = "\(GotooL10n.text("toolbar.customizer.addAction", defaultValue: "Add to Toolbar")): \(actionTitle)"
             actionButton.symbolName = "plus.circle"
-            actionButton.toolTip = GotooL10n.text("toolbar.customizer.addAction", defaultValue: "Add to Toolbar")
+            actionButton.toolTip = addLabel
+            actionButton.setAccessibilityLabel(addLabel)
         }
         needsLayout = true
     }
@@ -152,43 +186,52 @@ private final class ToolbarCustomizerRowCellView: NSTableCellView {
         super.layout()
         let h = bounds.height
         let w = bounds.width
-        var x: CGFloat = 8
+        let padLeft = DesignTokens.scaledDimension(8)
+        let padRight = DesignTokens.scaledDimension(6)
+        var x = padLeft
 
         if showsReorderControls {
-            dragHandleView.frame = NSRect(x: x, y: 0, width: 14, height: h)
-            x += 18
+            let dragW = DesignTokens.scaledDimension(14)
+            dragHandleView.frame = NSRect(x: x, y: 0, width: dragW, height: h)
+            x += DesignTokens.scaledDimension(18)
         } else {
             dragHandleView.frame = .zero
         }
 
-        iconView.frame = NSRect(x: x, y: 0, width: 18, height: h)
-        x += 24
+        let iconW = DesignTokens.scaledDimension(18)
+        iconView.frame = NSRect(x: x, y: 0, width: iconW, height: h)
+        x += DesignTokens.scaledDimension(24)
 
-        let btnSize: CGFloat = 22
+        let btnSize = max(DesignTokens.minPointerTarget, DesignTokens.scaledDimension(24))
+        let btnGap = max(2, DesignTokens.scaledDimension(2))
         let btnY = floor((h - btnSize) / 2)
-        var rightX = w - 6
+        var rightX = w - padRight
 
         rightX -= btnSize
         actionButton.frame = NSRect(x: rightX, y: btnY, width: btnSize, height: btnSize)
 
         if showsReorderControls {
-            rightX -= 2 + btnSize
+            rightX -= btnGap + btnSize
             moveDownButton.frame = NSRect(x: rightX, y: btnY, width: btnSize, height: btnSize)
-            rightX -= 2 + btnSize
+            rightX -= btnGap + btnSize
             moveUpButton.frame = NSRect(x: rightX, y: btnY, width: btnSize, height: btnSize)
         } else {
             moveUpButton.frame = .zero
             moveDownButton.frame = .zero
         }
 
+        let labelGap = DesignTokens.scaledDimension(6)
         if !shortcutLabel.isHidden {
-            let shortcutW: CGFloat = 52
-            rightX -= 6 + shortcutW
+            let baseShortcutW = DesignTokens.scaledDimension(52)
+            let measuredShortcutW = ceil(shortcutLabel.intrinsicContentSize.width) + DesignTokens.scaledDimension(4)
+            let maxShortcutW = max(baseShortcutW, floor(max(0, rightX - x - labelGap * 2 - DesignTokens.scaledDimension(60))))
+            let shortcutW = min(maxShortcutW, max(baseShortcutW, measuredShortcutW))
+            rightX -= labelGap + shortcutW
             shortcutLabel.frame = NSRect(x: rightX, y: 0, width: shortcutW, height: h)
-            rightX -= 6
+            rightX -= labelGap
         } else {
             shortcutLabel.frame = .zero
-            rightX -= 6
+            rightX -= labelGap
         }
 
         titleLabel.frame = NSRect(x: x, y: 0, width: max(40, rightX - x), height: h)
@@ -197,12 +240,13 @@ private final class ToolbarCustomizerRowCellView: NSTableCellView {
 
 /// Native AppKit popover for customizing optional center-strip actions in `ToolbarView`.
 @MainActor
-public final class ToolbarCustomizerPopoverController: NSViewController, NSPopoverDelegate, NSTableViewDataSource, NSTableViewDelegate {
+public final class ToolbarCustomizerPopoverController: NSViewController, NSPopoverDelegate, NSTableViewDataSource, NSTableViewDelegate, TextScaleResponsive {
 
     public static let preferredPopoverSize = NSSize(width: 392, height: 486)
-    private static let rowHeight: CGFloat = 30
+    private static let baseRowHeight: CGFloat = 30
 
     public var onDidClose: (() -> Void)?
+    public var announcementService: AccessibilityAnnouncementService = .shared
 
     public var isShown: Bool { popover.isShown }
 
@@ -212,12 +256,11 @@ public final class ToolbarCustomizerPopoverController: NSViewController, NSPopov
         GotooL10n.text("toolbar.customizer.title", defaultValue: "Customize Toolbar"),
         font: DesignTokens.fontTitle(14)
     )
-    private let subtitleLabel = NSTextField.gotooOpticallyCenteredLabel(
-        GotooL10n.text(
+    private let subtitleLabel = NSTextField(
+        wrappingLabelWithString: GotooL10n.text(
             "toolbar.customizer.subtitle",
             defaultValue: "Drag or use Option+Up/Down to reorder active buttons."
-        ),
-        font: DesignTokens.fontSmall(11)
+        )
     )
     private let headerDivider = HairlineView(frame: .zero)
 
@@ -228,13 +271,11 @@ public final class ToolbarCustomizerPopoverController: NSViewController, NSPopov
     private let activeListCard = BackgroundView(frame: .zero)
     private let activeScrollView = NSScrollView(frame: .zero)
     private let activeTableView = ToolbarCustomizerTableView(frame: .zero)
-    private let activeEmptyLabel = NSTextField.gotooOpticallyCenteredLabel(
-        GotooL10n.text(
+    private let activeEmptyLabel = NSTextField(
+        wrappingLabelWithString: GotooL10n.text(
             "toolbar.customizer.activeEmpty",
             defaultValue: "No optional buttons pinned. Add actions below or reset defaults."
-        ),
-        font: DesignTokens.fontSmall(11),
-        alignment: .center
+        )
     )
 
     private let availableSectionLabel = NSTextField.gotooOpticallyCenteredLabel(
@@ -244,22 +285,19 @@ public final class ToolbarCustomizerPopoverController: NSViewController, NSPopov
     private let availableListCard = BackgroundView(frame: .zero)
     private let availableScrollView = NSScrollView(frame: .zero)
     private let availableTableView = ToolbarCustomizerTableView(frame: .zero)
-    private let availableEmptyLabel = NSTextField.gotooOpticallyCenteredLabel(
-        GotooL10n.text(
+    private let availableEmptyLabel = NSTextField(
+        wrappingLabelWithString: GotooL10n.text(
             "toolbar.customizer.availableEmpty",
             defaultValue: "All optional actions are currently on the toolbar."
-        ),
-        font: DesignTokens.fontSmall(11),
-        alignment: .center
+        )
     )
 
     private let footerDivider = HairlineView(frame: .zero)
-    private let pinnedNoteLabel = NSTextField.gotooOpticallyCenteredLabel(
-        GotooL10n.text(
+    private let pinnedNoteLabel = NSTextField(
+        wrappingLabelWithString: GotooL10n.text(
             "toolbar.customizer.pinnedNote",
             defaultValue: "Top-right panel switchers remain pinned."
-        ),
-        font: DesignTokens.fontMicro(10.5)
+        )
     )
     private let resetButton = GotooPillButton(
         title: GotooL10n.text("toolbar.customizer.resetDefault", defaultValue: "Reset to Default"),
@@ -274,6 +312,10 @@ public final class ToolbarCustomizerPopoverController: NSViewController, NSPopov
     private var activeActions: [ToolbarActionID] = []
     private var availableActions: [ToolbarActionID] = []
     private var observerIDs: [UUID] = []
+    private weak var triggerPositioningView: NSView?
+    private weak var previousFirstResponder: NSResponder?
+    private weak var previousFirstResponderWindow: NSWindow?
+    internal var screenVisibleFrameOverrideForTesting: NSRect?
 
     public init() {
         super.init(nibName: nil, bundle: nil)
@@ -281,19 +323,20 @@ public final class ToolbarCustomizerPopoverController: NSViewController, NSPopov
         popover.animates = true
         popover.delegate = self
         popover.contentViewController = self
-        popover.contentSize = Self.preferredPopoverSize
+        popover.contentSize = resolvedPopoverSize(for: nil)
     }
 
     public required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
 
     public override func loadView() {
-        rootView.frame = NSRect(origin: .zero, size: Self.preferredPopoverSize)
+        rootView.frame = NSRect(origin: .zero, size: resolvedPopoverSize(for: nil))
         view = rootView
     }
 
     public override func viewDidLoad() {
         super.viewDidLoad()
         setupViews()
+        applyTextScale()
         reloadData()
         applyTheme()
     }
@@ -301,6 +344,7 @@ public final class ToolbarCustomizerPopoverController: NSViewController, NSPopov
     public override func viewWillAppear() {
         super.viewWillAppear()
         startObserving()
+        applyTextScale()
         reloadData()
         applyTheme()
     }
@@ -316,12 +360,18 @@ public final class ToolbarCustomizerPopoverController: NSViewController, NSPopov
     }
 
     public func show(relativeTo positioningRect: NSRect, of positioningView: NSView, preferredEdge: NSRectEdge = .minY) {
+        triggerPositioningView = positioningView
+        previousFirstResponder = positioningView.window?.firstResponder
+        previousFirstResponderWindow = positioningView.window
+
         loadViewIfNeeded()
+        applyTextScale()
         reloadData()
         applyTheme()
         popover.appearance = AppState.shared.resolvedTheme.appearance
-        popover.contentSize = Self.preferredPopoverSize
+        popover.contentSize = resolvedPopoverSize(for: positioningView)
         popover.show(relativeTo: positioningRect, of: positioningView, preferredEdge: preferredEdge)
+        rebuildKeyViewLoop(assignInitialFocus: true)
     }
 
     public func closePopover() {
@@ -333,7 +383,137 @@ public final class ToolbarCustomizerPopoverController: NSViewController, NSPopov
 
     public func popoverDidClose(_ notification: Notification) {
         stopObserving()
+        restoreFocusAfterClose()
         onDidClose?()
+    }
+
+    private static func fontLineHeight(_ font: NSFont) -> CGFloat {
+        ceil(font.ascender - font.descender + font.leading)
+    }
+
+    private static func resolvedRowHeight() -> CGFloat {
+        let scaledBase = DesignTokens.scaledDimension(baseRowHeight)
+        let minForButtons = max(DesignTokens.minPointerTarget, DesignTokens.scaledDimension(24)) + 6
+        let titleLineH = fontLineHeight(DesignTokens.fontBody(12.5)) + 8
+        return max(scaledBase, minForButtons, titleLineH)
+    }
+
+    private func resolvedPopoverSize(for anchorView: NSView? = nil) -> NSSize {
+        let targetW = DesignTokens.scaledDimension(Self.preferredPopoverSize.width)
+        let targetH = DesignTokens.scaledDimension(Self.preferredPopoverSize.height)
+        let visibleFrame =
+            screenVisibleFrameOverrideForTesting
+            ?? anchorView?.window?.screen?.visibleFrame
+            ?? (isViewLoaded ? view.window?.screen?.visibleFrame : nil)
+            ?? NSScreen.main?.visibleFrame
+        guard let visibleFrame, visibleFrame.width > 0, visibleFrame.height > 0 else {
+            return NSSize(width: targetW, height: targetH)
+        }
+        let margin: CGFloat = 24
+        let maxW = max(240, floor(visibleFrame.width - margin))
+        let maxH = max(260, floor(visibleFrame.height - margin))
+        return NSSize(width: min(targetW, maxW), height: min(targetH, maxH))
+    }
+
+    public func applyTextScale() {
+        titleLabel.font = DesignTokens.fontTitle(14)
+        subtitleLabel.font = DesignTokens.fontSmall(11)
+        activeSectionLabel.font = DesignTokens.fontSection(11)
+        availableSectionLabel.font = DesignTokens.fontSection(11)
+        activeEmptyLabel.font = DesignTokens.fontSmall(11)
+        availableEmptyLabel.font = DesignTokens.fontSmall(11)
+        pinnedNoteLabel.font = DesignTokens.fontMicro(10.5)
+        resetButton.font = DesignTokens.fontSmall(11.5)
+        resetButton.symbolPointSize = DesignTokens.scaledDimension(11.5)
+        doneButton.font = DesignTokens.fontSmall(11.5)
+
+        let rowH = Self.resolvedRowHeight()
+        let intercellH = max(2, DesignTokens.scaledDimension(2))
+        for tableView in [activeTableView, availableTableView] {
+            tableView.rowHeight = rowH
+            tableView.intercellSpacing = NSSize(width: 0, height: intercellH)
+            let count = tableView.numberOfRows
+            if count > 0 {
+                tableView.noteHeightOfRows(withIndexesChanged: IndexSet(integersIn: 0..<count))
+            }
+            tableView.enumerateAvailableRowViews { rowView, _ in
+                rowView.needsLayout = true
+                for col in 0..<rowView.numberOfColumns {
+                    if let cell = rowView.view(atColumn: col) as? ToolbarCustomizerRowCellView {
+                        cell.applyTextScale()
+                    }
+                }
+            }
+        }
+
+        let targetSize = resolvedPopoverSize(for: triggerPositioningView)
+        popover.contentSize = targetSize
+        if isViewLoaded {
+            if !popover.isShown {
+                rootView.frame.size = targetSize
+            }
+            layoutSubviews()
+            rootView.needsLayout = true
+            activeTableView.reloadData()
+            availableTableView.reloadData()
+        }
+    }
+
+    private func preferredInitialFocusView() -> NSView {
+        if !activeActions.isEmpty {
+            return activeTableView
+        }
+        if !availableActions.isEmpty {
+            return availableTableView
+        }
+        if resetButton.isEnabled {
+            return resetButton
+        }
+        return doneButton
+    }
+
+    @discardableResult
+    internal func rebuildKeyViewLoop(assignInitialFocus: Bool = false) -> [NSView] {
+        guard isViewLoaded else { return [] }
+        let preferred = preferredInitialFocusView()
+        let loop = GotooKeyViewLoop.rebuild(
+            in: view.window,
+            orderedRoots: [rootView],
+            preferredInitialFirstResponder: preferred
+        )
+        if assignInitialFocus, let targetWindow = view.window {
+            let focusTarget = targetWindow.initialFirstResponder ?? preferred
+            targetWindow.makeFirstResponder(focusTarget)
+        }
+        return loop
+    }
+
+    private func restoreFocusAfterClose() {
+        let triggerView = triggerPositioningView
+        let prevResponder = previousFirstResponder
+        let prevWindow = previousFirstResponderWindow
+        triggerPositioningView = nil
+        previousFirstResponder = nil
+        previousFirstResponderWindow = nil
+
+        if let triggerView, let targetWindow = triggerView.window {
+            if triggerView.acceptsFirstResponder && targetWindow.makeFirstResponder(triggerView) {
+                return
+            }
+            if let prevView = prevResponder as? NSView, prevView.window === targetWindow {
+                _ = targetWindow.makeFirstResponder(prevView)
+                return
+            }
+            if let prevResponder, prevWindow === targetWindow {
+                _ = targetWindow.makeFirstResponder(prevResponder)
+                return
+            }
+            return
+        }
+
+        if let prevView = prevResponder as? NSView, let targetWindow = prevView.window {
+            _ = targetWindow.makeFirstResponder(prevView)
+        }
     }
 
     private func startObserving() {
@@ -363,6 +543,24 @@ public final class ToolbarCustomizerPopoverController: NSViewController, NSPopov
     }
 
     private func setupViews() {
+        subtitleLabel.font = DesignTokens.fontSmall(11)
+        subtitleLabel.lineBreakMode = .byWordWrapping
+        subtitleLabel.maximumNumberOfLines = 0
+
+        activeEmptyLabel.font = DesignTokens.fontSmall(11)
+        activeEmptyLabel.alignment = .center
+        activeEmptyLabel.lineBreakMode = .byWordWrapping
+        activeEmptyLabel.maximumNumberOfLines = 0
+
+        availableEmptyLabel.font = DesignTokens.fontSmall(11)
+        availableEmptyLabel.alignment = .center
+        availableEmptyLabel.lineBreakMode = .byWordWrapping
+        availableEmptyLabel.maximumNumberOfLines = 0
+
+        pinnedNoteLabel.font = DesignTokens.fontMicro(10.5)
+        pinnedNoteLabel.lineBreakMode = .byWordWrapping
+        pinnedNoteLabel.maximumNumberOfLines = 0
+
         configureTableView(activeTableView, in: activeScrollView, isActiveList: true)
         configureTableView(availableTableView, in: availableScrollView, isActiveList: false)
 
@@ -417,8 +615,8 @@ public final class ToolbarCustomizerPopoverController: NSViewController, NSPopov
         column.resizingMask = .autoresizingMask
         tableView.addTableColumn(column)
         tableView.headerView = nil
-        tableView.rowHeight = Self.rowHeight
-        tableView.intercellSpacing = NSSize(width: 0, height: 2)
+        tableView.rowHeight = Self.resolvedRowHeight()
+        tableView.intercellSpacing = NSSize(width: 0, height: max(2, DesignTokens.scaledDimension(2)))
         tableView.backgroundColor = .clear
         tableView.usesAlternatingRowBackgroundColors = false
         tableView.selectionHighlightStyle = .regular
@@ -426,6 +624,13 @@ public final class ToolbarCustomizerPopoverController: NSViewController, NSPopov
         tableView.allowsMultipleSelection = false
         tableView.dataSource = self
         tableView.delegate = self
+
+        let sectionLabel = isActiveList ? activeSectionLabel : availableSectionLabel
+        let fallbackLabel =
+            isActiveList
+            ? String(format: GotooL10n.text("toolbar.customizer.activeSection", defaultValue: "On Toolbar (%lld)"), Int64(activeActions.count))
+            : String(format: GotooL10n.text("toolbar.customizer.availableSection", defaultValue: "Available Actions (%lld)"), Int64(availableActions.count))
+        GotooAccessibilityHelpers.associateLabel(sectionLabel, with: tableView, fallbackLabel: fallbackLabel)
 
         scrollView.documentView = tableView
         scrollView.drawsBackground = false
@@ -449,12 +654,16 @@ public final class ToolbarCustomizerPopoverController: NSViewController, NSPopov
             format: GotooL10n.text("toolbar.customizer.availableSection", defaultValue: "Available Actions (%lld)"),
             Int64(availableActions.count)
         )
+        GotooAccessibilityHelpers.associateLabel(activeSectionLabel, with: activeTableView)
+        GotooAccessibilityHelpers.associateLabel(availableSectionLabel, with: availableTableView)
+
         activeEmptyLabel.isHidden = !activeActions.isEmpty
         availableEmptyLabel.isHidden = !availableActions.isEmpty
         resetButton.isEnabled = (activeActions != ToolbarActionID.defaultOrder)
 
         activeTableView.reloadData()
         availableTableView.reloadData()
+        rebuildKeyViewLoop(assignInitialFocus: false)
     }
 
     public func applyTheme() {
@@ -487,61 +696,122 @@ public final class ToolbarCustomizerPopoverController: NSViewController, NSPopov
         doneButton.needsDisplay = true
     }
 
+    private static func measuredSingleLineHeight(for label: NSTextField, baseHeight: CGFloat) -> CGFloat {
+        let fontH = label.font.map { fontLineHeight($0) + 2 } ?? 0
+        let intrinsicH = ceil(label.intrinsicContentSize.height)
+        return max(DesignTokens.scaledDimension(baseHeight), fontH, intrinsicH)
+    }
+
+    private static func measuredWrappingHeight(for label: NSTextField, width: CGFloat, baseHeight: CGFloat) -> CGFloat {
+        let safeW = max(40, width)
+        let fittedH = ceil(label.sizeThatFits(NSSize(width: safeW, height: .greatestFiniteMagnitude)).height)
+        let fontH = label.font.map { fontLineHeight($0) + 2 } ?? 0
+        return max(DesignTokens.scaledDimension(baseHeight), fontH, fittedH)
+    }
+
     private func layoutSubviews() {
         let w = rootView.bounds.width
         let h = rootView.bounds.height
-        let padX: CGFloat = 14
+        let padX = DesignTokens.scaledDimension(14)
         let contentW = max(120, w - padX * 2)
 
         // Non-flipped coordinate system (y = 0 at bottom)
-        let footerH: CGFloat = 52
+        let btnY = DesignTokens.scaledDimension(10)
+        let btnH = max(
+            DesignTokens.minPointerTarget,
+            DesignTokens.scaledDimension(24),
+            ceil(resetButton.intrinsicContentSize.height),
+            ceil(doneButton.intrinsicContentSize.height)
+        )
+        let buttonPadExtra = DesignTokens.scaledDimension(8)
+        let buttonGap = DesignTokens.scaledDimension(8)
+        let doneW = min(
+            max(DesignTokens.scaledDimension(62), ceil(doneButton.intrinsicContentSize.width) + buttonPadExtra),
+            max(DesignTokens.scaledDimension(62), floor(contentW * 0.4))
+        )
+        let maxResetW = max(DesignTokens.scaledDimension(80), contentW - doneW - buttonGap)
+        let resetW = min(
+            maxResetW,
+            max(DesignTokens.scaledDimension(116), ceil(resetButton.intrinsicContentSize.width) + buttonPadExtra)
+        )
+        let pinnedNoteGap = DesignTokens.scaledDimension(2)
+        let pinnedNoteH = Self.measuredWrappingHeight(for: pinnedNoteLabel, width: contentW, baseHeight: 14)
+        let footerTopPad = DesignTokens.scaledDimension(4)
+        let footerH = max(
+            DesignTokens.scaledDimension(52),
+            btnY + btnH + pinnedNoteGap + pinnedNoteH + footerTopPad
+        )
         footerDivider.frame = NSRect(x: 0, y: footerH, width: w, height: DesignTokens.strokeHairline)
 
-        let doneW = max(62, ceil(doneButton.intrinsicContentSize.width) + 8)
-        let resetW = max(116, ceil(resetButton.intrinsicContentSize.width) + 8)
-        let btnH: CGFloat = 24
-        let btnY: CGFloat = 10
         doneButton.frame = NSRect(x: w - padX - doneW, y: btnY, width: doneW, height: btnH)
         resetButton.frame = NSRect(x: padX, y: btnY, width: resetW, height: btnH)
-        pinnedNoteLabel.frame = NSRect(x: padX, y: btnY + btnH + 2, width: contentW, height: 14)
+        pinnedNoteLabel.frame = NSRect(x: padX, y: btnY + btnH + pinnedNoteGap, width: contentW, height: pinnedNoteH)
 
-        let headerTop = h - 12
-        titleLabel.frame = NSRect(x: padX, y: headerTop - 20, width: contentW, height: 20)
-        subtitleLabel.frame = NSRect(x: padX, y: headerTop - 36, width: contentW, height: 15)
-        let headerDividerY = headerTop - 44
+        let headerTopPad = DesignTokens.scaledDimension(12)
+        let headerTop = h - headerTopPad
+        let titleH = Self.measuredSingleLineHeight(for: titleLabel, baseHeight: 20)
+        let subtitleGap = DesignTokens.scaledDimension(1)
+        let subtitleH = Self.measuredWrappingHeight(for: subtitleLabel, width: contentW, baseHeight: 15)
+        let headerBottomPad = DesignTokens.scaledDimension(8)
+
+        titleLabel.frame = NSRect(x: padX, y: headerTop - titleH, width: contentW, height: titleH)
+        subtitleLabel.frame = NSRect(x: padX, y: titleLabel.frame.minY - subtitleGap - subtitleH, width: contentW, height: subtitleH)
+        let headerDividerY = subtitleLabel.frame.minY - headerBottomPad
         headerDivider.frame = NSRect(x: 0, y: headerDividerY, width: w, height: DesignTokens.strokeHairline)
 
-        let bodyTop = headerDividerY - 10
-        let bodyBottom = footerH + 10
-        let totalBodyH = max(140, bodyTop - bodyBottom)
-        let labelH: CGFloat = 16
-        let sectionGap: CGFloat = 10
-        let listTotalH = max(80, totalBodyH - labelH * 2 - 8 - sectionGap)
+        let bodyMargin = DesignTokens.scaledDimension(10)
+        let bodyTop = headerDividerY - bodyMargin
+        let bodyBottom = footerH + bodyMargin
+        let totalBodyH = max(120, bodyTop - bodyBottom)
+        let labelH = max(
+            Self.measuredSingleLineHeight(for: activeSectionLabel, baseHeight: 16),
+            Self.measuredSingleLineHeight(for: availableSectionLabel, baseHeight: 16)
+        )
+        let labelToCardGap = DesignTokens.scaledDimension(4)
+        let sectionGap = DesignTokens.scaledDimension(10)
+        let listTotalH = max(80, totalBodyH - labelH * 2 - labelToCardGap * 2 - sectionGap)
         let activeListH = floor(listTotalH * 0.52)
         let availableListH = max(40, listTotalH - activeListH)
 
         activeSectionLabel.frame = NSRect(x: padX, y: bodyTop - labelH, width: contentW, height: labelH)
-        let activeCardY = activeSectionLabel.frame.minY - 4 - activeListH
+        let activeCardY = activeSectionLabel.frame.minY - labelToCardGap - activeListH
         activeListCard.frame = NSRect(x: padX, y: activeCardY, width: contentW, height: activeListH)
         activeScrollView.frame = activeListCard.bounds.insetBy(dx: 2, dy: 2)
-        activeEmptyLabel.frame = activeListCard.bounds.insetBy(dx: 12, dy: 0)
+        layoutEmptyLabel(activeEmptyLabel, in: activeListCard.bounds)
         if let col = activeTableView.tableColumns.first {
             col.width = max(80, activeScrollView.bounds.width)
         }
 
         availableSectionLabel.frame = NSRect(x: padX, y: activeCardY - sectionGap - labelH, width: contentW, height: labelH)
-        let availableCardY = max(bodyBottom, availableSectionLabel.frame.minY - 4 - availableListH)
-        availableListCard.frame = NSRect(x: padX, y: availableCardY, width: contentW, height: max(40, availableSectionLabel.frame.minY - 4 - availableCardY))
+        let availableCardY = max(bodyBottom, availableSectionLabel.frame.minY - labelToCardGap - availableListH)
+        availableListCard.frame = NSRect(
+            x: padX,
+            y: availableCardY,
+            width: contentW,
+            height: max(40, availableSectionLabel.frame.minY - labelToCardGap - availableCardY)
+        )
         availableScrollView.frame = availableListCard.bounds.insetBy(dx: 2, dy: 2)
-        availableEmptyLabel.frame = availableListCard.bounds.insetBy(dx: 12, dy: 0)
+        layoutEmptyLabel(availableEmptyLabel, in: availableListCard.bounds)
         if let col = availableTableView.tableColumns.first {
             col.width = max(80, availableScrollView.bounds.width)
         }
     }
 
+    private func layoutEmptyLabel(_ label: NSTextField, in cardBounds: NSRect) {
+        let insetX = DesignTokens.scaledDimension(12)
+        let insetY = DesignTokens.scaledDimension(6)
+        let availW = max(40, cardBounds.width - insetX * 2)
+        let availH = max(20, cardBounds.height - insetY * 2)
+        let measuredH = Self.measuredWrappingHeight(for: label, width: availW, baseHeight: 16)
+        let labelH = min(availH, measuredH)
+        let y = floor((cardBounds.height - labelH) / 2)
+        label.frame = NSRect(x: insetX, y: y, width: availW, height: labelH)
+    }
+
     // MARK: - Actions & Mutations
 
     public func addAction(_ action: ToolbarActionID) {
+        let wasActive = activeActions.contains(action)
         AppState.shared.updateSettings { settings in
             settings.addToolbarAction(action)
         }
@@ -550,13 +820,30 @@ public final class ToolbarCustomizerPopoverController: NSViewController, NSPopov
             activeTableView.selectRowIndexes(IndexSet(integer: idx), byExtendingSelection: false)
             activeTableView.scrollRowToVisible(idx)
         }
+        if !wasActive {
+            let prefix = GotooL10n.text("toolbar.customizer.addAction", defaultValue: "Add to Toolbar")
+            announcementService.announceStatus(
+                "\(prefix): \(action.localizedTitle)",
+                severity: .success,
+                element: view.window
+            )
+        }
     }
 
     public func removeAction(_ action: ToolbarActionID) {
+        let wasActive = activeActions.contains(action)
         AppState.shared.updateSettings { settings in
             settings.removeToolbarAction(action)
         }
         reloadData()
+        if wasActive {
+            let prefix = GotooL10n.text("toolbar.customizer.removeAction", defaultValue: "Remove from Toolbar")
+            announcementService.announceStatus(
+                "\(prefix): \(action.localizedTitle)",
+                severity: .success,
+                element: view.window
+            )
+        }
     }
 
     public func moveAction(from sourceIndex: Int, to destinationIndex: Int) {
@@ -564,12 +851,22 @@ public final class ToolbarCustomizerPopoverController: NSViewController, NSPopov
             activeActions.indices.contains(destinationIndex),
             sourceIndex != destinationIndex
         else { return }
+        let movedAction = activeActions[sourceIndex]
         AppState.shared.updateSettings { settings in
             settings.moveToolbarAction(from: sourceIndex, to: destinationIndex)
         }
         reloadData()
         activeTableView.selectRowIndexes(IndexSet(integer: destinationIndex), byExtendingSelection: false)
         activeTableView.scrollRowToVisible(destinationIndex)
+        let directionLabel =
+            destinationIndex < sourceIndex
+            ? GotooL10n.text("toolbar.customizer.moveUp", defaultValue: "Move Up")
+            : GotooL10n.text("toolbar.customizer.moveDown", defaultValue: "Move Down")
+        announcementService.announceStatus(
+            "\(directionLabel): \(movedAction.localizedTitle)",
+            severity: .success,
+            element: view.window
+        )
     }
 
     public func moveSelectedUp() {
@@ -589,6 +886,11 @@ public final class ToolbarCustomizerPopoverController: NSViewController, NSPopov
             settings.resetToolbarActionsToDefault()
         }
         reloadData()
+        announcementService.announceStatus(
+            GotooL10n.text("toolbar.customizer.resetDefault", defaultValue: "Reset to Default"),
+            severity: .success,
+            element: view.window
+        )
     }
 
     private func removeSelectedActiveAction() {
@@ -718,6 +1020,26 @@ public final class ToolbarCustomizerPopoverController: NSViewController, NSPopov
     internal var activeActionIDsForTesting: [ToolbarActionID] { activeActions }
     internal var availableActionIDsForTesting: [ToolbarActionID] { availableActions }
     internal var resetButtonForTesting: GotooPillButton { resetButton }
+    internal var doneButtonForTesting: GotooPillButton { doneButton }
+    internal var activeTableViewForTesting: NSTableView { activeTableView }
+    internal var availableTableViewForTesting: NSTableView { availableTableView }
+    internal var activeSectionLabelForTesting: NSTextField { activeSectionLabel }
+    internal var availableSectionLabelForTesting: NSTextField { availableSectionLabel }
+    internal var activeEmptyLabelForTesting: NSTextField { activeEmptyLabel }
+    internal var availableEmptyLabelForTesting: NSTextField { availableEmptyLabel }
+    internal var titleLabelForTesting: NSTextField { titleLabel }
+    internal var subtitleLabelForTesting: NSTextField { subtitleLabel }
+    internal var pinnedNoteLabelForTesting: NSTextField { pinnedNoteLabel }
+    internal var activeScrollViewForTesting: NSScrollView { activeScrollView }
+    internal var availableScrollViewForTesting: NSScrollView { availableScrollView }
+    internal var activeListCardForTesting: BackgroundView { activeListCard }
+    internal var availableListCardForTesting: BackgroundView { availableListCard }
+    internal var popoverContentSizeForTesting: NSSize { popover.contentSize }
+    internal func rowCellForTesting(isActiveList: Bool, row: Int) -> ToolbarCustomizerRowCellView? {
+        let table = isActiveList ? activeTableView : availableTableView
+        let column = table.tableColumns.first
+        return tableView(table, viewFor: column, row: row) as? ToolbarCustomizerRowCellView
+    }
     internal func selectActiveRowForTesting(_ row: Int) {
         guard activeActions.indices.contains(row) else { return }
         activeTableView.selectRowIndexes(IndexSet(integer: row), byExtendingSelection: false)
