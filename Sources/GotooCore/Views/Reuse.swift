@@ -1890,7 +1890,17 @@ public final class GotooPillButton: NSButton {
         onAccessibilityNotificationPostedForTesting?(.titleChanged)
     }
 
-    public func applyTheme() {
+    public var themeOverride: ResolvedTheme? {
+        didSet { needsDisplay = true }
+    }
+
+    internal var borderWidthForTesting: CGFloat {
+        let theme = themeOverride ?? AppState.shared.resolvedTheme
+        return theme.isIncreasedContrast ? DesignTokens.strokeRegular : DesignTokens.strokeHairline
+    }
+
+    public func applyTheme(_ overrideTheme: ResolvedTheme? = nil) {
+        themeOverride = overrideTheme
         needsDisplay = true
     }
 
@@ -2141,7 +2151,7 @@ public final class GotooPillButton: NSButton {
     }
 
     public override func draw(_ dirtyRect: NSRect) {
-        let theme = AppState.shared.resolvedTheme
+        let theme = themeOverride ?? AppState.shared.resolvedTheme
         let pillBounds: NSRect
         if let vh = visualHeight, vh > 0, vh < bounds.height {
             let py = floor((bounds.height - vh) / 2)
@@ -2284,7 +2294,7 @@ public final class GotooPillButton: NSButton {
         }
         if let border {
             border.setStroke()
-            path.lineWidth = DesignTokens.strokeHairline
+            path.lineWidth = theme.isIncreasedContrast ? DesignTokens.strokeRegular : DesignTokens.strokeHairline
             path.stroke()
         }
 
@@ -3618,9 +3628,20 @@ public final class GotooCapsuleSearchField: NSView, NSTextFieldDelegate, TextSca
         }
     }
 
+    public var themeOverride: ResolvedTheme? {
+        didSet {
+            applyResolvedTheme()
+        }
+    }
+
+    private var storedPlaceholderString: String?
+
     public var placeholderString: String? {
-        get { textField.placeholderString }
-        set { textField.placeholderString = newValue }
+        get { storedPlaceholderString ?? textField.placeholderString ?? textField.placeholderAttributedString?.string }
+        set {
+            storedPlaceholderString = newValue
+            updatePlaceholderAppearance(with: themeOverride ?? AppState.shared.resolvedTheme)
+        }
     }
 
     let bgView = BackgroundView(frame: .zero)
@@ -3655,7 +3676,7 @@ public final class GotooCapsuleSearchField: NSView, NSTextFieldDelegate, TextSca
         textField.onFocusChanged = { [weak self] focused in
             guard let self else { return }
             self.isFocusedField = focused
-            self.applyTheme()
+            self.applyResolvedTheme()
         }
         bgView.addSubview(textField)
 
@@ -3667,7 +3688,7 @@ public final class GotooCapsuleSearchField: NSView, NSTextFieldDelegate, TextSca
         clearBtn.isHidden = true
         bgView.addSubview(clearBtn)
 
-        applyTheme()
+        applyResolvedTheme()
     }
 
     public override var intrinsicContentSize: NSSize {
@@ -3698,40 +3719,58 @@ public final class GotooCapsuleSearchField: NSView, NSTextFieldDelegate, TextSca
         } else {
             textField.font = DesignTokens.fontSmall(12)
         }
+        updatePlaceholderAppearance(with: themeOverride ?? AppState.shared.resolvedTheme)
         invalidateIntrinsicContentSize()
         needsLayout = true
         needsDisplay = true
     }
 
-    public func applyTheme() {
-        let theme = AppState.shared.resolvedTheme
+    public func applyTheme(_ overrideTheme: ResolvedTheme? = nil) {
+        themeOverride = overrideTheme
+    }
+
+    private func applyResolvedTheme() {
+        let theme = themeOverride ?? AppState.shared.resolvedTheme
         bgView.backgroundColor = isFocusedField ? theme.surfaceRaised : theme.controlBg
         bgView.borderColor =
             isFocusedField
             ? theme.accent.withAlphaComponent(0.85)
-            : theme.hairline.scalingAlpha(by: 0.75)
-        bgView.borderWidth = isFocusedField ? 1.5 : (theme.isIncreasedContrast ? 1.0 : DesignTokens.strokeHairline)
+            : (theme.isIncreasedContrast ? theme.strokeStrong : theme.hairline.scalingAlpha(by: 0.75))
+        bgView.borderWidth = isFocusedField ? 1.5 : (theme.isIncreasedContrast ? DesignTokens.strokeRegular : DesignTokens.strokeHairline)
         iconView.tintColor = theme.inkTertiary
         textField.textColor = theme.inkPrimary
+        textField.appearance = themeOverride?.appearance
         if let cur = textField.font {
             textField.font = DesignTokens.remappedFont(from: cur)
         } else {
             textField.font = DesignTokens.fontSmall(12)
         }
-        clearBtn.applyTheme()
+        updatePlaceholderAppearance(with: theme)
+        clearBtn.applyTheme(themeOverride)
         invalidateIntrinsicContentSize()
         needsLayout = true
     }
 
+    private func updatePlaceholderAppearance(with theme: ResolvedTheme) {
+        let placeholderText = storedPlaceholderString ?? textField.placeholderString ?? textField.placeholderAttributedString?.string
+        guard let placeholderText, !placeholderText.isEmpty else {
+            textField.placeholderAttributedString = nil
+            textField.placeholderString = placeholderText
+            return
+        }
+        let font = textField.font ?? DesignTokens.fontSmall(12)
+        textField.setTruncatedPlaceholder(placeholderText, font: font, color: theme.inkTertiary)
+    }
+
     public func controlTextDidBeginEditing(_ obj: Notification) {
         isFocusedField = true
-        applyTheme()
+        applyResolvedTheme()
     }
 
     public func controlTextDidEndEditing(_ obj: Notification) {
         if textField.isUpdatingPlaceholder { return }
         isFocusedField = false
-        applyTheme()
+        applyResolvedTheme()
     }
 
     public func controlTextDidChange(_ obj: Notification) {
