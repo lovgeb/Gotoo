@@ -3190,6 +3190,9 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
                 if let responsiveVC = win.contentViewController as? any TextScaleResponsive {
                     responsiveVC.applyTextScale()
                 }
+                if let responsiveWC = win.windowController as? any TextScaleResponsive, responsiveWC !== self {
+                    responsiveWC.applyTextScale()
+                }
             }
         }
         if let wsView = workspacePopover?.view {

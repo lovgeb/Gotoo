@@ -2328,5 +2328,95 @@ struct SearchAndSmartFoldersTests {
         let rootCard = try #require(controller.renderedGroupCardForTesting(groupID: rootID))
         #expect(controller.metadataCardForTesting.borderWidth == expectedStroke)
         #expect(rootCard.borderWidth == expectedStroke)
+
+        // Cross-control optical midline between Match/of labels and opPopUp stays aligned at 200% scale.
+        let headerLabels = rootCard.subviews.compactMap { $0 as? NSTextField }.filter { !$0.isHidden }
+        let opPopUp = try #require(rootCard.subviews.compactMap { $0 as? GotooPopUpButton }.first)
+        #expect(headerLabels.count >= 2)
+        for label in headerLabels {
+            #expect(abs(label.frame.midY - opPopUp.frame.midY) <= 0.5)
+        }
+
+        // contentMinSize reflects scaled minimum height.
+        #expect(win.contentMinSize.height >= 600)
+
+        // Resizing adjusts rendered group width in place without recreating focused rule text fields.
+        let editedRowID = controller.addRule(toGroupID: rootID, row: .init(attribute: .ext, textValue: "swift"))
+        let activeRootCard = try #require(controller.renderedGroupCardForTesting(groupID: rootID))
+        let fieldBefore = try #require(controller.renderedRowTextFieldsForTesting(rowID: editedRowID).first)
+        #expect(win.makeFirstResponder(fieldBefore.textField) == true)
+        if let editor = win.firstResponder as? NSTextView {
+            editor.setSelectedRange(NSRange(location: 2, length: 2))
+        }
+        let widthBefore = activeRootCard.frame.width
+        let targetContentW = max(win.contentLayoutRect.width + 120, widthBefore + 160)
+        win.setContentSize(NSSize(width: targetContentW, height: max(win.contentLayoutRect.height, win.contentMinSize.height)))
+        controller.windowDidResize(Notification(name: NSWindow.didResizeNotification, object: win))
+        let fieldAfter = try #require(controller.renderedRowTextFieldsForTesting(rowID: editedRowID).first)
+        #expect(fieldAfter === fieldBefore)
+        #expect(activeRootCard.frame.width > widthBefore)
+        if let editorAfter = win.firstResponder as? NSTextView {
+            #expect(editorAfter.selectedRange() == NSRange(location: 2, length: 2))
+        }
+    }
+
+    @MainActor
+    @Test("SmartFolderPredicateSheetController prioritizes invalid rule focus over blank name to match summary announcement")
+    func smartFolderPredicateSheetFocusMatchesAnnouncementPrecedence() throws {
+        let controller = SmartFolderPredicateSheetController(
+            mode: .editSmartFolder,
+            name: "   ",
+            query: "ext:pdf",
+            ruleGroup: nil,
+            scope: .spotlight,
+            scopePath: nil,
+            matchContent: false,
+            rawSpotlightPredicate: nil,
+            rawSpotlightScopes: nil,
+            isRemoteBackend: false
+        )
+        let win = try #require(controller.window)
+        let invalidRowID = controller.addRule(toGroupID: controller.rootGroupModel.id, row: .init(attribute: .ext, textValue: ""))
+        #expect(
+            controller.summaryLabelForTesting.stringValue.contains("invalid rule") == true
+                || controller.summaryLabelForTesting.stringValue.contains("无效") == true)
+        controller.saveAction()
+        let invalidField = try #require(controller.renderedRowTextFieldsForTesting(rowID: invalidRowID).first)
+        let responder = win.firstResponder
+        let focusedInvalidField: Bool
+        if let tv = responder as? NSTextView {
+            focusedInvalidField = (tv.delegate as AnyObject?) === invalidField.textField
+        } else {
+            focusedInvalidField = responder === invalidField.textField
+        }
+        #expect(focusedInvalidField == true)
+    }
+
+    @MainActor
+    @Test("MainWindowController.applyThemeToAll dispatches live applyTextScale to TextScaleResponsive window controllers")
+    func mainWindowControllerDispatchesLiveTextScaleToWindowControllers() throws {
+        @MainActor
+        final class MockResponsiveWC: NSWindowController, TextScaleResponsive {
+            var scaleCallCount = 0
+
+            func applyTextScale() {
+                scaleCallCount += 1
+            }
+        }
+
+        let mainWC = MainWindowController()
+        let win = NSWindow(
+            contentRect: NSRect(x: 0, y: 0, width: 200, height: 120),
+            styleMask: [.titled],
+            backing: .buffered,
+            defer: false
+        )
+        win.isReleasedWhenClosed = false
+        let mockWC = MockResponsiveWC(window: win)
+        win.orderFront(nil)
+        defer { win.orderOut(nil) }
+
+        mainWC.applyThemeToAll(includeRegisteredWindows: false)
+        #expect(mockWC.scaleCallCount >= 1)
     }
 }

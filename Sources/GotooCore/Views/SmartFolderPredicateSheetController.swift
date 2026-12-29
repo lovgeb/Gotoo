@@ -793,7 +793,7 @@ public final class SmartFolderPredicateSheetController: GotooAccessibleWindowCon
     private final class RenderedRowViews {
         let rowID: UUID
         let container: NSView
-        let width: CGFloat
+        var width: CGFloat
         var popUps: [GotooPopUpButton] = []
         var textFields: [GotooCapsuleTextField] = []
         var secondaryLabels: [NSTextField] = []
@@ -842,7 +842,7 @@ public final class SmartFolderPredicateSheetController: GotooAccessibleWindowCon
     private final class RenderedGroupViews {
         let groupID: UUID
         let depth: Int
-        let width: CGFloat
+        var width: CGFloat
         let card: BackgroundView
         let headerLabels: [NSTextField]
         let opPopUp: GotooPopUpButton
@@ -1658,7 +1658,7 @@ public final class SmartFolderPredicateSheetController: GotooAccessibleWindowCon
         chooseFolderButton.isHidden = !showPath
     }
 
-    private func layoutSheet() {
+    private func layoutSheet(allowWindowGrow: Bool = true) {
         guard let win = window, let contentView = win.contentView else { return }
         let pad: CGFloat = 18
         let headerTitleH = DesignTokens.scaledDimension(22)
@@ -1682,7 +1682,11 @@ public final class SmartFolderPredicateSheetController: GotooAccessibleWindowCon
         let minRulesAreaH = DesignTokens.scaledDimension(140)
         let minRequiredH = 16 + headerTitleH + headerGap + metaH + 12 + minRulesAreaH + areaBottom
 
-        if contentView.bounds.height < minRequiredH - 0.5 {
+        let newMinSize = NSSize(width: 560, height: minRequiredH)
+        if win.contentMinSize != newMinSize {
+            win.contentMinSize = newMinSize
+        }
+        if allowWindowGrow && contentView.bounds.height < minRequiredH - 0.5 {
             isAdjustingWindowSize = true
             win.setContentSize(NSSize(width: contentView.bounds.width, height: minRequiredH))
             isAdjustingWindowSize = false
@@ -1865,6 +1869,43 @@ public final class SmartFolderPredicateSheetController: GotooAccessibleWindowCon
         syncValidationAccessibility()
     }
 
+    private func resizeRenderedGroup(_ groupViews: RenderedGroupViews, model: RuleGroupModel, newWidth: CGFloat) {
+        let minW = minimumGroupWidth(for: model, depth: groupViews.depth)
+        let newCardW = max(minW, newWidth)
+        let deltaW = newCardW - groupViews.width
+        if abs(deltaW) > 0.01 {
+            groupViews.width = newCardW
+            for button in groupViews.headerButtons {
+                button.frame.origin.x += deltaW
+            }
+        }
+
+        let childTargetW = newCardW - 20
+        let subGroupsByID = Dictionary(
+            uniqueKeysWithValues: model.nodes.compactMap { node -> (UUID, RuleGroupModel)? in
+                guard case .group(let sub) = node else { return nil }
+                return (sub.id, sub)
+            }
+        )
+
+        for child in groupViews.children {
+            switch child {
+            case .row(let rowViews):
+                let rowDelta = childTargetW - rowViews.width
+                if abs(rowDelta) > 0.01 {
+                    rowViews.width = childTargetW
+                    for button in [rowViews.moveUpButton, rowViews.moveDownButton, rowViews.removeButton].compactMap({ $0 }) {
+                        button.frame.origin.x += rowDelta
+                    }
+                }
+            case .group(let subViews):
+                if let subModel = subGroupsByID[subViews.groupID] {
+                    resizeRenderedGroup(subViews, model: subModel, newWidth: childTargetW)
+                }
+            }
+        }
+    }
+
     @discardableResult
     private func layoutRenderedGroup(_ groupViews: RenderedGroupViews, originX: CGFloat, startY: CGFloat) -> CGFloat {
         let headerH = DesignTokens.scaledDimension(32)
@@ -1964,7 +2005,8 @@ public final class SmartFolderPredicateSheetController: GotooAccessibleWindowCon
         matchLabel.frame = NSRect(x: 10, y: y, width: matchW, height: labelH)
         card.addSubview(matchLabel)
 
-        let opPopUp = GotooPopUpButton(frame: NSRect(x: 10 + matchW + 4, y: y - 1, width: opW, height: popUpH))
+        let popUpY = y - floor((popUpH - labelH) * 0.5)
+        let opPopUp = GotooPopUpButton(frame: NSRect(x: 10 + matchW + 4, y: popUpY, width: opW, height: popUpH))
         let ops = SearchCompoundOperator.allCases
         opPopUp.setCases(ops, selected: group.match) { $0.localizedTitle }
         opPopUp.setAccessibilityLabel(
@@ -2769,15 +2811,15 @@ public final class SmartFolderPredicateSheetController: GotooAccessibleWindowCon
 
     private func focusFirstInvalidControl() {
         guard let win = window else { return }
-        if !hasValidFolderName && mode == .editSmartFolder && !nameField.isHidden {
-            _ = win.makeFirstResponder(nameField.textField)
+        if !isPreservingRawSpotlightPredicate, let rootViews = renderedRootGroup, let invalidControl = firstInvalidControl(in: rootViews) {
+            let rectInDoc = rulesDocumentView.convert(invalidControl.bounds, from: invalidControl)
+            rulesDocumentView.scrollToVisible(rectInDoc.insetBy(dx: -8, dy: -8))
+            _ = win.makeFirstResponder(focusableResponder(for: invalidControl))
             return
         }
-        guard !isPreservingRawSpotlightPredicate, let rootViews = renderedRootGroup else { return }
-        guard let invalidControl = firstInvalidControl(in: rootViews) else { return }
-        let rectInDoc = rulesDocumentView.convert(invalidControl.bounds, from: invalidControl)
-        rulesDocumentView.scrollToVisible(rectInDoc.insetBy(dx: -8, dy: -8))
-        _ = win.makeFirstResponder(focusableResponder(for: invalidControl))
+        if !hasValidFolderName && mode == .editSmartFolder && !nameField.isHidden {
+            _ = win.makeFirstResponder(nameField.textField)
+        }
     }
 
     // MARK: - Actions
@@ -2856,11 +2898,17 @@ public final class SmartFolderPredicateSheetController: GotooAccessibleWindowCon
     public func windowDidResize(_ notification: Notification) {
         guard !isAdjustingWindowSize else { return }
         let previousScrollW = lastLaidOutScrollWidth
-        layoutSheet()
+        layoutSheet(allowWindowGrow: false)
         if !isPreservingRawSpotlightPredicate {
             let scrollW = rulesScrollView.bounds.width
             if abs(scrollW - previousScrollW) > 1 {
-                rebuildRuleTreeViews()
+                if let rootViews = renderedRootGroup {
+                    let baseWidth = max(560, scrollW > 0 ? scrollW : 648)
+                    resizeRenderedGroup(rootViews, model: rootGroupModel, newWidth: baseWidth)
+                    relayoutRuleTreeViews()
+                } else {
+                    rebuildRuleTreeViews()
+                }
             }
         }
     }
