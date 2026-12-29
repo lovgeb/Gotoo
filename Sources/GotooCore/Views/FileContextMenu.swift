@@ -123,6 +123,43 @@ public final class FileContextMenu: NSObject {
         QuickActionsService.shared.availableActions(for: entries)
     }
 
+    /// `NSMenuDelegate` controller bridging modal menu tracking to `QuickActionsStripView` keyboard navigation.
+    @MainActor
+    public final class QuickActionsMenuStripController: NSObject, NSMenuDelegate {
+        public private(set) weak var stripMenuItem: NSMenuItem?
+        public let stripView: QuickActionsStripView
+
+        public init(stripMenuItem: NSMenuItem, stripView: QuickActionsStripView) {
+            self.stripMenuItem = stripMenuItem
+            self.stripView = stripView
+            super.init()
+        }
+
+        public func menuWillOpen(_ menu: NSMenu) {
+            stripView.beginMenuKeyboardTracking()
+        }
+
+        public func menu(_ menu: NSMenu, willHighlight item: NSMenuItem?) {
+            let isTarget = item != nil && item === stripMenuItem
+            stripView.setMenuHighlighted(isTarget)
+        }
+
+        public func menuDidClose(_ menu: NSMenu) {
+            stripView.endMenuKeyboardTracking()
+        }
+
+        @discardableResult
+        public func handleKeyDown(_ event: NSEvent) -> Bool {
+            stripView.handleMenuKeyDown(event)
+        }
+    }
+
+    private var activeStripMenuController: QuickActionsMenuStripController?
+
+    public var activeStripMenuControllerForTesting: QuickActionsMenuStripController? {
+        activeStripMenuController
+    }
+
     public func buildMenu(
         for entries: [FileEntry],
         directory: URL?,
@@ -520,8 +557,16 @@ public final class FileContextMenu: NSObject {
                         self?.onAction?(selected.contextAction)
                     }
                     stripMenuItem.view = stripView
+                    let controller = QuickActionsMenuStripController(
+                        stripMenuItem: stripMenuItem,
+                        stripView: stripView
+                    )
+                    activeStripMenuController = controller
+                    menu.delegate = controller
                     menu.addItem(stripMenuItem)
                     menu.addItem(.separator())
+                } else {
+                    activeStripMenuController = nil
                 }
             }
 
