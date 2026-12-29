@@ -2247,4 +2247,480 @@ struct SmartCleanTests {
         #expect(cleaningAnnouncements.count == 1)
         #expect(cleaningAnnouncements.first?.priority == .medium)
     }
+
+    private func makeTrackingSizeCache(
+        maxConcurrentScans: Int,
+        delaySeconds: TimeInterval = 0.06,
+        bytes: Int64 = 2048
+    ) -> (cache: DirectorySizeCache, stats: LockedBox<(active: Int, maxActive: Int, sizedPaths: [String])>) {
+        let stats = LockedBox<(active: Int, maxActive: Int, sizedPaths: [String])>((0, 0, []))
+        let cache = DirectorySizeCache(maxConcurrentScans: maxConcurrentScans) { url, isCancelled in
+            guard !isCancelled() else { return (bytes: 0, itemCount: 0) }
+            stats.modify { state in
+                state.active += 1
+                if state.active > state.maxActive {
+                    state.maxActive = state.active
+                }
+                state.sizedPaths.append(url.standardizedFileURL.path)
+            }
+            defer {
+                stats.modify { state in
+                    state.active -= 1
+                }
+            }
+            Thread.sleep(forTimeInterval: delaySeconds)
+            guard !isCancelled() else { return (bytes: 0, itemCount: 0) }
+            return (bytes: bytes, itemCount: 1)
+        }
+        return (cache, stats)
+    }
+
+    private func durationSeconds(_ duration: Duration) -> Double {
+        Double(duration.components.seconds) + Double(duration.components.attoseconds) / 1_000_000_000_000_000_000.0
+    }
+
+    @Test("scanAppLeftovers, scanUnusedApps, scanOldDownloads, and scanStaleNodeModules use concurrent DirectorySizeCache slots")
+    func yourCallDirectoryScannersUseConcurrentDirectorySizeCacheSlots() async throws {
+        let now = Date(timeIntervalSince1970: 1_760_000_000)
+        let oldDate = now.addingTimeInterval(-210 * 24 * 60 * 60)
+
+        // 1. scanAppLeftovers
+        do {
+            let root = try makeTempDir(prefix: "gotoo-par-leftovers")
+            defer { try? FileManager.default.removeItem(at: root) }
+
+            let home = root.appendingPathComponent("Home", isDirectory: true)
+            let appSupport = home.appendingPathComponent("Library/Application Support", isDirectory: true)
+            let names = ["com.example.zeta", "com.example.alpha", "com.example.mid", "com.example.beta", "com.example.gamma"]
+            var expectedPaths: [String] = []
+            for name in names {
+                let dir = appSupport.appendingPathComponent(name, isDirectory: true)
+                try writeBytes(2048, to: dir.appendingPathComponent("state.db"))
+                try setModificationDate(oldDate, for: dir)
+                expectedPaths.append(dir.standardizedFileURL.path)
+            }
+
+            let (sizeCache, stats) = makeTrackingSizeCache(maxConcurrentScans: 3)
+            let env = SmartCleanEnvironment(
+                homeDirectory: home,
+                downloadsDirectory: home.appendingPathComponent("Downloads", isDirectory: true),
+                managedApplicationsDirectories: [],
+                volumeTargetURL: root,
+                duplicateScanDirectories: [],
+                mailDownloadsDirectories: [],
+                screenRecordingsDirectories: [],
+                projectSearchDirectories: [],
+                nowProvider: { now },
+                spotlightQueryProvider: { _, _ in [] },
+                volumeCapacityProvider: { _ in (available: 100_000_000, total: 500_000_000) },
+                directorySizeCache: sizeCache
+            )
+
+            let result = await SmartCleanService.scan(environment: env)
+            #expect(!result.wasCancelled)
+            let observed = stats.get()
+            #expect(observed.maxActive >= 2)
+            #expect(observed.maxActive <= 3)
+
+            let category = try #require(result.categories.first(where: { $0.kind == .appLeftovers }))
+            #expect(category.tier == .yourCall)
+            #expect(category.items.allSatisfy { !$0.isSelected })
+            #expect(category.items.map(\.url.path) == expectedPaths.sorted())
+        }
+
+        // 2. scanUnusedApps (parallel sizing + Spotlight sizeHint fast path)
+        do {
+            let root = try makeTempDir(prefix: "gotoo-par-unused-apps")
+            defer { try? FileManager.default.removeItem(at: root) }
+
+            let home = root.appendingPathComponent("Home", isDirectory: true)
+            let appsDir = root.appendingPathComponent("Applications", isDirectory: true)
+            try FileManager.default.createDirectory(at: appsDir, withIntermediateDirectories: true)
+
+            let hintedApp = try makeFakeAppBundle(named: "HintedApp", in: appsDir)
+            var unsizedApps: [URL] = []
+            for name in ["ZetaApp", "AlphaApp", "MidApp", "BetaApp", "GammaApp"] {
+                unsizedApps.append(try makeFakeAppBundle(named: name, in: appsDir))
+            }
+
+            let records: [SmartCleanSpotlightRecord] =
+                [SmartCleanSpotlightRecord(url: hintedApp, sizeBytes: 4096, lastUsedDate: oldDate)]
+                + unsizedApps.map { SmartCleanSpotlightRecord(url: $0, sizeBytes: nil, lastUsedDate: oldDate) }
+
+            let (sizeCache, stats) = makeTrackingSizeCache(maxConcurrentScans: 3, bytes: 2048)
+            let env = SmartCleanEnvironment(
+                homeDirectory: home,
+                downloadsDirectory: home.appendingPathComponent("Downloads", isDirectory: true),
+                managedApplicationsDirectories: [appsDir],
+                volumeTargetURL: root,
+                duplicateScanDirectories: [],
+                mailDownloadsDirectories: [],
+                screenRecordingsDirectories: [],
+                projectSearchDirectories: [],
+                nowProvider: { now },
+                spotlightQueryProvider: { kind, _ in
+                    kind == .unusedApps ? records : []
+                },
+                volumeCapacityProvider: { _ in (available: 100_000_000, total: 500_000_000) },
+                directorySizeCache: sizeCache
+            )
+
+            let result = await SmartCleanService.scan(environment: env)
+            #expect(!result.wasCancelled)
+            let observed = stats.get()
+            #expect(observed.maxActive >= 2)
+            #expect(observed.maxActive <= 3)
+            #expect(!observed.sizedPaths.contains(hintedApp.standardizedFileURL.path))
+
+            let category = try #require(result.categories.first(where: { $0.kind == .unusedApps }))
+            #expect(category.items.count == 6)
+            #expect(category.items.first?.url == hintedApp.standardizedFileURL)
+            #expect(category.items.first?.sizeBytes == 4096)
+            let expectedUnsizedPaths = unsizedApps.map { $0.standardizedFileURL.path }.sorted()
+            #expect(category.items.dropFirst().map(\.url.path) == expectedUnsizedPaths)
+        }
+
+        // 3. scanOldDownloads (parallel directory sizing + regular-file fast path)
+        do {
+            let root = try makeTempDir(prefix: "gotoo-par-old-downloads")
+            defer { try? FileManager.default.removeItem(at: root) }
+
+            let home = root.appendingPathComponent("Home", isDirectory: true)
+            let downloads = home.appendingPathComponent("Downloads", isDirectory: true)
+            try FileManager.default.createDirectory(at: downloads, withIntermediateDirectories: true)
+
+            let regularFile = downloads.appendingPathComponent("archive.zip")
+            try writeBytes(4096, to: regularFile)
+            try setModificationDate(oldDate, for: regularFile)
+
+            var dirURLs: [URL] = []
+            for name in ["FolderZ", "FolderA", "FolderM", "FolderB", "FolderG"] {
+                let dir = downloads.appendingPathComponent(name, isDirectory: true)
+                try writeBytes(2048, to: dir.appendingPathComponent("item.bin"))
+                try setModificationDate(oldDate, for: dir)
+                dirURLs.append(dir)
+            }
+
+            let (sizeCache, stats) = makeTrackingSizeCache(maxConcurrentScans: 3, bytes: 2048)
+            let env = SmartCleanEnvironment(
+                homeDirectory: home,
+                downloadsDirectory: downloads,
+                managedApplicationsDirectories: [],
+                volumeTargetURL: root,
+                duplicateScanDirectories: [],
+                mailDownloadsDirectories: [],
+                screenRecordingsDirectories: [],
+                projectSearchDirectories: [],
+                nowProvider: { now },
+                spotlightQueryProvider: { _, _ in [] },
+                volumeCapacityProvider: { _ in (available: 100_000_000, total: 500_000_000) },
+                directorySizeCache: sizeCache
+            )
+
+            let result = await SmartCleanService.scan(environment: env)
+            #expect(!result.wasCancelled)
+            let observed = stats.get()
+            #expect(observed.maxActive >= 2)
+            #expect(observed.maxActive <= 3)
+            #expect(!observed.sizedPaths.contains(regularFile.standardizedFileURL.path))
+
+            let category = try #require(result.categories.first(where: { $0.kind == .oldDownloads }))
+            #expect(category.items.count == 6)
+            #expect(category.items.first?.url == regularFile.standardizedFileURL)
+            #expect(category.items.first?.isDirectory == false)
+            let expectedDirPaths = dirURLs.map { $0.standardizedFileURL.path }.sorted()
+            #expect(category.items.dropFirst().map(\.url.path) == expectedDirPaths)
+        }
+
+        // 4. scanStaleNodeModules
+        do {
+            let root = try makeTempDir(prefix: "gotoo-par-node-modules")
+            defer { try? FileManager.default.removeItem(at: root) }
+
+            let home = root.appendingPathComponent("Home", isDirectory: true)
+            let projects = home.appendingPathComponent("Projects", isDirectory: true)
+            var nodeModulePaths: [String] = []
+            for name in ["proj-z", "proj-a", "proj-m", "proj-b", "proj-g"] {
+                let nmDir = projects.appendingPathComponent("\(name)/node_modules", isDirectory: true)
+                try writeBytes(2048, to: nmDir.appendingPathComponent("pkg/index.js"))
+                try setModificationDate(oldDate, for: nmDir)
+                nodeModulePaths.append(nmDir.standardizedFileURL.path)
+            }
+
+            let (sizeCache, stats) = makeTrackingSizeCache(maxConcurrentScans: 3, bytes: 2048)
+            let env = SmartCleanEnvironment(
+                homeDirectory: home,
+                downloadsDirectory: home.appendingPathComponent("Downloads", isDirectory: true),
+                managedApplicationsDirectories: [],
+                volumeTargetURL: root,
+                duplicateScanDirectories: [],
+                mailDownloadsDirectories: [],
+                screenRecordingsDirectories: [],
+                projectSearchDirectories: [projects],
+                nowProvider: { now },
+                spotlightQueryProvider: { _, _ in [] },
+                volumeCapacityProvider: { _ in (available: 100_000_000, total: 500_000_000) },
+                directorySizeCache: sizeCache
+            )
+
+            let result = await SmartCleanService.scan(environment: env)
+            #expect(!result.wasCancelled)
+            let observed = stats.get()
+            #expect(observed.maxActive >= 2)
+            #expect(observed.maxActive <= 3)
+
+            let category = try #require(result.categories.first(where: { $0.kind == .staleNodeModules }))
+            #expect(category.tier == .yourCall)
+            #expect(category.items.allSatisfy { !$0.isSelected })
+            #expect(category.items.map(\.url.path) == nodeModulePaths.sorted())
+        }
+    }
+
+    @Test("oldDownloads stage starts after redundantInstallers finishes and overlaps with slower in-flight stages")
+    func oldDownloadsChainsAfterInstallersAndOverlapsWithInFlightStages() async throws {
+        let root = try makeTempDir(prefix: "gotoo-old-downloads-overlap")
+        defer { try? FileManager.default.removeItem(at: root) }
+
+        let now = Date(timeIntervalSince1970: 1_760_000_000)
+        let oldDate = now.addingTimeInterval(-120 * 24 * 60 * 60)
+
+        let home = root.appendingPathComponent("Home", isDirectory: true)
+        let downloads = home.appendingPathComponent("Downloads", isDirectory: true)
+        let appsDir = root.appendingPathComponent("Applications", isDirectory: true)
+        try FileManager.default.createDirectory(at: downloads, withIntermediateDirectories: true)
+        try FileManager.default.createDirectory(at: appsDir, withIntermediateDirectories: true)
+
+        _ = try makeFakeAppBundle(named: "Firefox", in: appsDir)
+        let installerDmg = downloads.appendingPathComponent("Firefox-128.0.dmg")
+        try writeBytes(5000, to: installerDmg)
+        try setModificationDate(oldDate, for: installerDmg)
+
+        let oldFolder = downloads.appendingPathComponent("OldArchive", isDirectory: true)
+        try writeBytes(4096, to: oldFolder.appendingPathComponent("payload.bin"))
+        try setModificationDate(oldDate, for: oldFolder)
+
+        struct OverlapTracking: Sendable {
+            var active: Set<SmartCleanService.ScanStage> = []
+            var installersFinished = false
+            var oldDownloadsStartedAfterInstallers = false
+            var oldDownloadsOverlappedWithBigStale = false
+            var signaled = false
+        }
+
+        let bigStaleStarted = DispatchSemaphore(value: 0)
+        let oldDownloadsStarted = DispatchSemaphore(value: 0)
+        let tracking = LockedBox(OverlapTracking())
+        let bigStaleSawOldDownloads = LockedBox<Bool>(false)
+        let oldDownloadsSawBigStale = LockedBox<Bool>(false)
+        let progressEvents = LockedBox<[ToolOperationProgress]>([])
+
+        let sizeCache = DirectorySizeCache(maxConcurrentScans: 2) { _, _ in
+            let outcome = bigStaleStarted.wait(timeout: .now() + 5.0)
+            oldDownloadsSawBigStale.set(outcome == .success)
+            return (bytes: 4096, itemCount: 1)
+        }
+
+        let env = SmartCleanEnvironment(
+            homeDirectory: home,
+            downloadsDirectory: downloads,
+            managedApplicationsDirectories: [appsDir],
+            volumeTargetURL: root,
+            duplicateScanDirectories: [],
+            mailDownloadsDirectories: [],
+            screenRecordingsDirectories: [],
+            projectSearchDirectories: [],
+            nowProvider: { now },
+            spotlightQueryProvider: { kind, _ in
+                if kind == .bigStaleFiles {
+                    let outcome = await BlockingIOExecutor.run(qos: .userInitiated) {
+                        oldDownloadsStarted.wait(timeout: .now() + 5.0)
+                    }
+                    bigStaleSawOldDownloads.set(outcome == .success)
+                }
+                return []
+            },
+            volumeCapacityProvider: { _ in (available: 100_000_000, total: 500_000_000) },
+            directorySizeCache: sizeCache
+        )
+
+        let result = await SmartCleanService.scanForTesting(
+            environment: env,
+            onProgress: { progress in
+                progressEvents.modify { $0.append(progress) }
+            },
+            onStageEvent: { stage, isStarting in
+                let signalFlags = tracking.modify { state -> (signalBigStale: Bool, signalOldDownloads: Bool) in
+                    if isStarting {
+                        state.active.insert(stage)
+                        if stage == .bigStaleFiles {
+                            if state.active.contains(.oldDownloads) {
+                                state.oldDownloadsOverlappedWithBigStale = true
+                            }
+                            return (true, false)
+                        }
+                        if stage == .oldDownloads {
+                            state.oldDownloadsStartedAfterInstallers = state.installersFinished
+                            if state.active.contains(.bigStaleFiles) {
+                                state.oldDownloadsOverlappedWithBigStale = true
+                            }
+                            if !state.signaled {
+                                state.signaled = true
+                                return (false, true)
+                            }
+                        }
+                    } else {
+                        state.active.remove(stage)
+                        if stage == .redundantInstallers {
+                            state.installersFinished = true
+                        }
+                    }
+                    return (false, false)
+                }
+                if signalFlags.signalBigStale {
+                    bigStaleStarted.signal()
+                }
+                if signalFlags.signalOldDownloads {
+                    oldDownloadsStarted.signal()
+                }
+            }
+        )
+
+        #expect(!result.wasCancelled)
+        #expect(bigStaleSawOldDownloads.get(), ".oldDownloads should start while .bigStaleFiles is still in flight")
+        #expect(oldDownloadsSawBigStale.get(), ".bigStaleFiles should be in flight while .oldDownloads is sizing directories")
+        let observed = tracking.get()
+        #expect(observed.oldDownloadsStartedAfterInstallers)
+        #expect(observed.oldDownloadsOverlappedWithBigStale)
+
+        let installerCat = try #require(result.categories.first(where: { $0.kind == .redundantInstallers }))
+        let oldDownloadsCat = try #require(result.categories.first(where: { $0.kind == .oldDownloads }))
+        #expect(installerCat.items.contains(where: { $0.url == installerDmg.standardizedFileURL }))
+        #expect(!oldDownloadsCat.items.contains(where: { $0.url == installerDmg.standardizedFileURL }))
+        #expect(oldDownloadsCat.items.contains(where: { $0.url == oldFolder.standardizedFileURL }))
+
+        let events = progressEvents.get()
+        #expect(events.first?.completed == 0)
+        for idx in 1..<events.count {
+            #expect(events[idx].completed >= events[idx - 1].completed)
+            #expect(events[idx].total == events[idx - 1].total)
+        }
+        let last = try #require(events.last)
+        #expect(last.completed == last.total)
+        #expect(last.message == GotooL10n.text("smartClean.progress.complete", defaultValue: "Scan complete"))
+    }
+
+    @Test("Cancelling scan during redundantInstallers skips oldDownloads stage")
+    func cancellingDuringInstallersSkipsOldDownloadsStage() async throws {
+        let root = try makeTempDir(prefix: "gotoo-cancel-old-downloads")
+        defer { try? FileManager.default.removeItem(at: root) }
+
+        let now = Date(timeIntervalSince1970: 1_760_000_000)
+        let oldDate = now.addingTimeInterval(-120 * 24 * 60 * 60)
+
+        let home = root.appendingPathComponent("Home", isDirectory: true)
+        let downloads = home.appendingPathComponent("Downloads", isDirectory: true)
+        try FileManager.default.createDirectory(at: downloads, withIntermediateDirectories: true)
+
+        let oldFolder = downloads.appendingPathComponent("OldArchive", isDirectory: true)
+        try writeBytes(4096, to: oldFolder.appendingPathComponent("payload.bin"))
+        try setModificationDate(oldDate, for: oldFolder)
+
+        let cancelToken = ToolOperationCancelToken()
+        let oldDownloadsStarted = LockedBox<Bool>(false)
+
+        let env = SmartCleanEnvironment(
+            homeDirectory: home,
+            downloadsDirectory: downloads,
+            managedApplicationsDirectories: [],
+            volumeTargetURL: root,
+            duplicateScanDirectories: [],
+            mailDownloadsDirectories: [],
+            screenRecordingsDirectories: [],
+            projectSearchDirectories: [],
+            nowProvider: { now },
+            spotlightQueryProvider: { _, _ in [] },
+            volumeCapacityProvider: { _ in (available: 100_000_000, total: 500_000_000) },
+            directorySizeCache: DirectorySizeCache(maxConcurrentScans: 2)
+        )
+
+        let result = await SmartCleanService.scanForTesting(
+            environment: env,
+            cancelToken: cancelToken,
+            onStageEvent: { stage, isStarting in
+                if stage == .redundantInstallers && isStarting {
+                    cancelToken.cancel()
+                }
+                if stage == .oldDownloads && isStarting {
+                    oldDownloadsStarted.set(true)
+                }
+            }
+        )
+
+        #expect(result.wasCancelled)
+        #expect(!oldDownloadsStarted.get())
+    }
+
+    @Test("Parallel directory sizing achieves measurable wall-clock speedup over sequential sizing")
+    func parallelDirectorySizingBeatsSequentialBaseline() async throws {
+        let root = try makeTempDir(prefix: "gotoo-sizing-benchmark")
+        defer { try? FileManager.default.removeItem(at: root) }
+
+        let now = Date(timeIntervalSince1970: 1_760_000_000)
+        let oldDate = now.addingTimeInterval(-210 * 24 * 60 * 60)
+
+        let home = root.appendingPathComponent("Home", isDirectory: true)
+        let projects = home.appendingPathComponent("Projects", isDirectory: true)
+        for index in 0..<6 {
+            let nmDir = projects.appendingPathComponent("project-\(index)/node_modules", isDirectory: true)
+            try writeBytes(2048, to: nmDir.appendingPathComponent("pkg/index.js"))
+            try setModificationDate(oldDate, for: nmDir)
+        }
+
+        func makeEnvironment(maxConcurrentScans: Int) -> SmartCleanEnvironment {
+            let (sizeCache, _) = makeTrackingSizeCache(
+                maxConcurrentScans: maxConcurrentScans,
+                delaySeconds: 0.05,
+                bytes: 2048
+            )
+            return SmartCleanEnvironment(
+                homeDirectory: home,
+                downloadsDirectory: home.appendingPathComponent("Downloads", isDirectory: true),
+                managedApplicationsDirectories: [],
+                volumeTargetURL: root,
+                duplicateScanDirectories: [],
+                mailDownloadsDirectories: [],
+                screenRecordingsDirectories: [],
+                projectSearchDirectories: [projects],
+                nowProvider: { now },
+                spotlightQueryProvider: { _, _ in [] },
+                volumeCapacityProvider: { _ in (available: 100_000_000, total: 500_000_000) },
+                directorySizeCache: sizeCache
+            )
+        }
+
+        let clock = ContinuousClock()
+        var sequentialResult: SmartCleanScanResult?
+        let sequentialDuration = await clock.measure {
+            sequentialResult = await SmartCleanService.scan(environment: makeEnvironment(maxConcurrentScans: 1))
+        }
+
+        var parallelResult: SmartCleanScanResult?
+        let parallelDuration = await clock.measure {
+            parallelResult = await SmartCleanService.scan(environment: makeEnvironment(maxConcurrentScans: 3))
+        }
+
+        let seq = try #require(sequentialResult)
+        let par = try #require(parallelResult)
+        #expect(!seq.wasCancelled)
+        #expect(!par.wasCancelled)
+
+        let seqPaths = seq.categories.first(where: { $0.kind == .staleNodeModules })?.items.map(\.url.path) ?? []
+        let parPaths = par.categories.first(where: { $0.kind == .staleNodeModules })?.items.map(\.url.path) ?? []
+        #expect(seqPaths.count == 6)
+        #expect(parPaths == seqPaths)
+
+        let seqSec = durationSeconds(sequentialDuration)
+        let parSec = durationSeconds(parallelDuration)
+        #expect(parSec < seqSec * 0.8, "Expected parallel sizing (\(parSec)s) to be meaningfully faster than sequential (\(seqSec)s)")
+    }
 }
