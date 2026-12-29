@@ -183,11 +183,26 @@ public struct MediaConversionOptions: Sendable, Equatable {
     }
 }
 
+public struct MediaConversionFailure: Sendable, Equatable {
+    public let fileName: String
+    public let reason: String
+
+    public init(fileName: String, reason: String) {
+        self.fileName = fileName
+        self.reason = reason
+    }
+
+    public var displayText: String {
+        fileName.isEmpty ? reason : "\(fileName) — \(reason)"
+    }
+}
+
 public struct MediaConversionBatchResult: Sendable {
     public let createdURLs: [URL]
     public let trashedOriginals: [(original: URL, trashed: URL)]
     public let processedCount: Int
     public let failures: [String]
+    public let failureDetails: [MediaConversionFailure]
     public let wasCancelled: Bool
 
     public init(
@@ -195,12 +210,16 @@ public struct MediaConversionBatchResult: Sendable {
         trashedOriginals: [(original: URL, trashed: URL)],
         processedCount: Int,
         failures: [String],
+        failureDetails: [MediaConversionFailure]? = nil,
         wasCancelled: Bool
     ) {
         self.createdURLs = createdURLs
         self.trashedOriginals = trashedOriginals
         self.processedCount = processedCount
         self.failures = failures
+        self.failureDetails =
+            failureDetails
+            ?? failures.map { MediaConversionFailure(fileName: "", reason: $0) }
         self.wasCancelled = wasCancelled
     }
 
@@ -752,12 +771,19 @@ public enum MediaConversionService {
 
     // MARK: - Unified Batch Execution
 
-    public static func convertBatch(
-        entries: [FileEntry],
-        options: MediaConversionOptions,
-        cancelToken: ToolOperationCancelToken? = nil,
-        onProgress: (@Sendable (ToolOperationProgress) -> Void)? = nil
-    ) async -> MediaConversionBatchResult {
+    private struct BatchPlan {
+        let standaloneImages: [FileEntry]
+        let standalonePDFs: [FileEntry]
+        let shouldCombinePDFs: Bool
+        let combineSources: [FileEntry]
+        let videoEntries: [FileEntry]
+
+        var totalUnits: Int {
+            standaloneImages.count + standalonePDFs.count + (shouldCombinePDFs ? 1 : 0) + videoEntries.count
+        }
+    }
+
+    private static func makeBatchPlan(entries: [FileEntry], options: MediaConversionOptions) -> BatchPlan {
         let localEntries = entries.filter(\.isConvertibleMedia)
         let pdfEntries = localEntries.filter(\.isPDF)
         let videoEntries = localEntries.filter(\.isVideo)
@@ -772,13 +798,34 @@ public enum MediaConversionService {
             (shouldCombinePDFs && options.includeImagesInCombinedPDF) ? [] : allImageEntries
         let standalonePDFs: [FileEntry] = shouldCombinePDFs ? [] : pdfEntries
 
-        let totalUnits = standaloneImages.count + standalonePDFs.count + (shouldCombinePDFs ? 1 : 0) + videoEntries.count
+        return BatchPlan(
+            standaloneImages: standaloneImages,
+            standalonePDFs: standalonePDFs,
+            shouldCombinePDFs: shouldCombinePDFs,
+            combineSources: combineSources,
+            videoEntries: videoEntries
+        )
+    }
+
+    public static func plannedUnitCount(entries: [FileEntry], options: MediaConversionOptions) -> Int {
+        makeBatchPlan(entries: entries, options: options).totalUnits
+    }
+
+    public static func convertBatch(
+        entries: [FileEntry],
+        options: MediaConversionOptions,
+        cancelToken: ToolOperationCancelToken? = nil,
+        onProgress: (@Sendable (ToolOperationProgress) -> Void)? = nil
+    ) async -> MediaConversionBatchResult {
+        let plan = makeBatchPlan(entries: entries, options: options)
+        let totalUnits = plan.totalUnits
         guard totalUnits > 0 else {
             return MediaConversionBatchResult(
                 createdURLs: [],
                 trashedOriginals: [],
                 processedCount: 0,
                 failures: [],
+                failureDetails: [],
                 wasCancelled: false
             )
         }
@@ -786,9 +833,16 @@ public enum MediaConversionService {
         var createdURLs: [URL] = []
         var trashedOriginals: [(original: URL, trashed: URL)] = []
         var failures: [String] = []
+        var failureDetails: [MediaConversionFailure] = []
         var completedUnits = 0
         var processedCount = 0
         var wasCancelled = false
+
+        func recordFailure(fileName: String, reason: String) {
+            let detail = MediaConversionFailure(fileName: fileName, reason: reason)
+            failureDetails.append(detail)
+            failures.append(detail.displayText)
+        }
 
         func emitUnitProgress(unitFraction: Double = 0.0) {
             let overall = (Double(completedUnits) + max(0.0, min(1.0, unitFraction))) / Double(totalUnits)
@@ -808,11 +862,12 @@ public enum MediaConversionService {
         }
 
         // 1. Standalone Images
-        for entry in standaloneImages {
+        for entry in plan.standaloneImages {
             if isCancelledNow() {
                 wasCancelled = true
                 break
             }
+            let fileName = entry.url.lastPathComponent
             let targetDir = targetDirectory(for: entry.url, mode: options.destinationMode)
             let stem = entry.url.deletingPathExtension().lastPathComponent
             let desiredName = "\(stem).\(options.imageFormat.fileExtension)"
@@ -845,14 +900,14 @@ public enum MediaConversionService {
                         trashedOriginals.append(contentsOf: outcome.trashed)
                         processedCount += 1
                     case .failure(let err):
-                        failures.append(err.message)
+                        recordFailure(fileName: fileName, reason: err.message)
                     }
                 case .failure(let err):
                     try? FileManager.default.removeItem(at: stagingURL)
-                    failures.append(err.message)
+                    recordFailure(fileName: fileName, reason: err.message)
                 }
             } catch {
-                failures.append(FileOpError.from(error, action: "convertImage").message)
+                recordFailure(fileName: fileName, reason: FileOpError.from(error, action: "convertImage").message)
             }
             completedUnits += 1
             emitUnitProgress(unitFraction: 0.0)
@@ -860,11 +915,12 @@ public enum MediaConversionService {
 
         // 2. Standalone PDFs (Shrink mode)
         if !wasCancelled {
-            for entry in standalonePDFs {
+            for entry in plan.standalonePDFs {
                 if isCancelledNow() {
                     wasCancelled = true
                     break
                 }
+                let fileName = entry.url.lastPathComponent
                 let targetDir = targetDirectory(for: entry.url, mode: options.destinationMode)
                 let stem = entry.url.deletingPathExtension().lastPathComponent
                 let desiredName = "\(stem).pdf"
@@ -906,14 +962,14 @@ public enum MediaConversionService {
                             trashedOriginals.append(contentsOf: outcome.trashed)
                             processedCount += 1
                         case .failure(let err):
-                            failures.append(err.message)
+                            recordFailure(fileName: fileName, reason: err.message)
                         }
                     case .failure(let err):
                         try? FileManager.default.removeItem(at: stagingURL)
-                        failures.append(err.message)
+                        recordFailure(fileName: fileName, reason: err.message)
                     }
                 } catch {
-                    failures.append(FileOpError.from(error, action: "shrinkPDF").message)
+                    recordFailure(fileName: fileName, reason: FileOpError.from(error, action: "shrinkPDF").message)
                 }
                 completedUnits += 1
                 emitUnitProgress(unitFraction: 0.0)
@@ -921,7 +977,7 @@ public enum MediaConversionService {
         }
 
         // 3. Combined PDF (Combine mode)
-        if !wasCancelled, shouldCombinePDFs, let firstSource = combineSources.first {
+        if !wasCancelled, plan.shouldCombinePDFs, let firstSource = plan.combineSources.first {
             if isCancelledNow() {
                 wasCancelled = true
             } else {
@@ -929,7 +985,7 @@ public enum MediaConversionService {
                 let rawStem = firstSource.url.deletingPathExtension().lastPathComponent
                 let baseStem = rawStem.isEmpty ? "Combined" : "\(rawStem) Combined"
                 let desiredName = "\(baseStem).pdf"
-                let sourceURLs = combineSources.map(\.url)
+                let sourceURLs = plan.combineSources.map(\.url)
                 do {
                     let stagingURL = try makeStagingURL(in: targetDir, fileExtension: "pdf")
                     let shrinkPreset: PDFShrinkPreset? = options.shrinkCombinedPDF ? options.pdfShrinkPreset : nil
@@ -955,17 +1011,17 @@ public enum MediaConversionService {
                             case .success(let outcome):
                                 createdURLs.append(outcome.created)
                                 trashedOriginals.append(contentsOf: outcome.trashed)
-                                processedCount += sourceURLs.count
+                                processedCount += 1
                             case .failure(let err):
-                                failures.append(err.message)
+                                recordFailure(fileName: desiredName, reason: err.message)
                             }
                         case .failure(let err):
                             try? FileManager.default.removeItem(at: stagingURL)
-                            failures.append(err.message)
+                            recordFailure(fileName: desiredName, reason: err.message)
                         }
                     }
                 } catch {
-                    failures.append(FileOpError.from(error, action: "combinePDF").message)
+                    recordFailure(fileName: desiredName, reason: FileOpError.from(error, action: "combinePDF").message)
                 }
                 completedUnits += 1
                 emitUnitProgress(unitFraction: 0.0)
@@ -974,11 +1030,12 @@ public enum MediaConversionService {
 
         // 4. Local Videos
         if !wasCancelled {
-            for entry in videoEntries {
+            for entry in plan.videoEntries {
                 if isCancelledNow() {
                     wasCancelled = true
                     break
                 }
+                let fileName = entry.url.lastPathComponent
                 let targetDir = targetDirectory(for: entry.url, mode: options.destinationMode)
                 let stem = entry.url.deletingPathExtension().lastPathComponent
                 let ext = options.videoPreset.fileExtension
@@ -1023,14 +1080,14 @@ public enum MediaConversionService {
                             trashedOriginals.append(contentsOf: outcome.trashed)
                             processedCount += 1
                         case .failure(let err):
-                            failures.append(err.message)
+                            recordFailure(fileName: fileName, reason: err.message)
                         }
                     case .failure(let err):
                         try? FileManager.default.removeItem(at: stagingURL)
-                        failures.append(err.message)
+                        recordFailure(fileName: fileName, reason: err.message)
                     }
                 } catch {
-                    failures.append(FileOpError.from(error, action: "convertVideo").message)
+                    recordFailure(fileName: fileName, reason: FileOpError.from(error, action: "convertVideo").message)
                 }
                 completedUnits += 1
                 emitUnitProgress(unitFraction: 0.0)
@@ -1042,6 +1099,7 @@ public enum MediaConversionService {
             trashedOriginals: trashedOriginals,
             processedCount: processedCount,
             failures: failures,
+            failureDetails: failureDetails,
             wasCancelled: wasCancelled || isCancelledNow()
         )
     }

@@ -460,4 +460,320 @@ struct MediaConversionAndUndoTests {
         #expect(opts.destinationMode == .nextToOriginals)
         wc.applyTheme()
     }
+
+    @Test("plannedUnitCount and Combine PDF progress keep a stable denominator without mid-run jumps")
+    func plannedUnitCountAndCombinePDFProgress() async throws {
+        let dir = try makeTempDir()
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        let pdf1 = dir.appendingPathComponent("part1.pdf")
+        let pdf2 = dir.appendingPathComponent("part2.pdf")
+        let img1 = dir.appendingPathComponent("extra.png")
+        let video1 = dir.appendingPathComponent("clip.mov")
+        try writeImageHeavyPDF(to: pdf1, pageCount: 1)
+        try writeImageHeavyPDF(to: pdf2, pageCount: 1)
+        try writePNG(to: img1)
+        try Data().write(to: video1)
+
+        let pdfEntries = [
+            FileEntry(url: pdf1, isDirectory: false),
+            FileEntry(url: pdf2, isDirectory: false),
+        ]
+        let mixedEntries =
+            pdfEntries + [
+                FileEntry(url: img1, isDirectory: false),
+                FileEntry(url: video1, isDirectory: false),
+            ]
+
+        #expect(
+            MediaConversionService.plannedUnitCount(
+                entries: pdfEntries,
+                options: MediaConversionOptions(pdfMode: .combine)
+            ) == 1
+        )
+        #expect(
+            MediaConversionService.plannedUnitCount(
+                entries: pdfEntries,
+                options: MediaConversionOptions(pdfMode: .shrink)
+            ) == 2
+        )
+        #expect(
+            MediaConversionService.plannedUnitCount(
+                entries: mixedEntries,
+                options: MediaConversionOptions(pdfMode: .combine, includeImagesInCombinedPDF: true)
+            ) == 2
+        )
+        #expect(
+            MediaConversionService.plannedUnitCount(
+                entries: mixedEntries,
+                options: MediaConversionOptions(pdfMode: .combine, includeImagesInCombinedPDF: false)
+            ) == 3
+        )
+
+        let progressBox = TestLockedBox<[ToolOperationProgress]>([])
+        let result = await MediaConversionService.convertBatch(
+            entries: pdfEntries,
+            options: MediaConversionOptions(pdfMode: .combine, destinationMode: .nextToOriginals)
+        ) { snapshot in
+            progressBox.withLock { $0.append(snapshot) }
+        }
+
+        #expect(result.failures.isEmpty)
+        #expect(result.createdURLs.count == 1)
+        #expect(result.processedCount == 1)
+        let snapshots = progressBox.withLock { $0 }
+        #expect(!snapshots.isEmpty)
+        #expect(snapshots.allSatisfy { $0.total == 1 })
+    }
+
+    @Test("MediaConversionService preserves structured per-item failure details across multiple failures")
+    func structuredMultiFailureDetails() async throws {
+        let dir = try makeTempDir()
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        let bad1 = dir.appendingPathComponent("corrupt1.png")
+        let bad2 = dir.appendingPathComponent("corrupt2.png")
+        try Data("not-an-image".utf8).write(to: bad1)
+        try Data("also-not-an-image".utf8).write(to: bad2)
+
+        let result = await MediaConversionService.convertBatch(
+            entries: [
+                FileEntry(url: bad1, isDirectory: false),
+                FileEntry(url: bad2, isDirectory: false),
+            ],
+            options: MediaConversionOptions(imageFormat: .jpeg, destinationMode: .nextToOriginals)
+        )
+
+        #expect(result.processedCount == 0)
+        #expect(result.failures.count == 2)
+        #expect(result.failureDetails.count == 2)
+        #expect(result.failureDetails[0].fileName == "corrupt1.png")
+        #expect(!result.failureDetails[0].reason.isEmpty)
+        #expect(result.failureDetails[1].fileName == "corrupt2.png")
+        #expect(!result.failureDetails[1].reason.isEmpty)
+        #expect(result.failures[0] == result.failureDetails[0].displayText)
+        #expect(result.failures[1] == result.failureDetails[1].displayText)
+    }
+
+    @MainActor
+    @Test("Closing ConvertAndShrinkWindowController mid-batch cancels work and invokes onBatchFinished once for partial undo")
+    func midBatchWindowClosePreservesUndoOnce() async throws {
+        let dir = try makeTempDir()
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        let img1 = dir.appendingPathComponent("one.png")
+        let img2 = dir.appendingPathComponent("two.png")
+        let created1 = dir.appendingPathComponent("one.jpg")
+        let trashed1 = dir.appendingPathComponent("one-trashed.png")
+        try writePNG(to: img1)
+        try writePNG(to: img2)
+        try Data("out".utf8).write(to: created1)
+        try Data("orig".utf8).write(to: trashed1)
+
+        let startedBox = TestLockedBox<Bool>(false)
+        let sawCancelBox = TestLockedBox<Bool>(false)
+        let undoService = UndoService()
+        var callbackCount = 0
+        var receivedOutcome: MediaConversionBatchResult?
+
+        var wc: ConvertAndShrinkWindowController? = ConvertAndShrinkWindowController(
+            entries: [
+                FileEntry(url: img1, isDirectory: false),
+                FileEntry(url: img2, isDirectory: false),
+            ]
+        )
+        wc?.batchRunnerForTesting = { _, _, cancelToken, _ in
+            startedBox.withLock { $0 = true }
+            for _ in 0..<200 {
+                if cancelToken?.isCancelled == true {
+                    sawCancelBox.withLock { $0 = true }
+                    break
+                }
+                try? await Task.sleep(for: .milliseconds(5))
+            }
+            return MediaConversionBatchResult(
+                createdURLs: [created1],
+                trashedOriginals: [(original: img1, trashed: trashed1)],
+                processedCount: 1,
+                failures: [],
+                failureDetails: [],
+                wasCancelled: true
+            )
+        }
+        wc?.onBatchFinished = { outcome in
+            callbackCount += 1
+            receivedOutcome = outcome
+            if let action = outcome.undoAction() {
+                undoService.record(action)
+            }
+        }
+
+        wc?.startConvertForTesting()
+
+        for _ in 0..<100 where !startedBox.withLock({ $0 }) {
+            try await Task.sleep(for: .milliseconds(5))
+        }
+        #expect(startedBox.withLock { $0 })
+
+        // Close window mid-batch and release controller reference just like MainWindowController does.
+        wc?.window?.close()
+        wc = nil
+
+        for _ in 0..<200 where callbackCount == 0 {
+            try await Task.sleep(for: .milliseconds(5))
+        }
+
+        #expect(sawCancelBox.withLock { $0 })
+        #expect(callbackCount == 1)
+        #expect(receivedOutcome?.wasCancelled == true)
+        #expect(receivedOutcome?.processedCount == 1)
+        #expect(receivedOutcome?.trashedOriginals.count == 1)
+        #expect(undoService.canUndo)
+    }
+
+    @MainActor
+    @Test("ConvertAndShrinkWindowController stays open on multi-failure batches with accessible inline summary and media-neutral copy")
+    func multiFailureInlineSummaryAndMediaNeutralCopy() async throws {
+        let dir = try makeTempDir()
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        let pdf1 = dir.appendingPathComponent("report1.pdf")
+        let pdf2 = dir.appendingPathComponent("report2.pdf")
+        try writeImageHeavyPDF(to: pdf1, pageCount: 1)
+        try writeImageHeavyPDF(to: pdf2, pageCount: 1)
+
+        let wc = ConvertAndShrinkWindowController(
+            entries: [
+                FileEntry(url: pdf1, isDirectory: false),
+                FileEntry(url: pdf2, isDirectory: false),
+            ]
+        )
+        defer { wc.window?.close() }
+
+        let initialHeight = try #require(wc.window?.contentView?.bounds.height)
+        let failure1 = MediaConversionFailure(fileName: "report1.pdf", reason: "Corrupted PDF stream")
+        let failure2 = MediaConversionFailure(fileName: "report2.pdf", reason: "Permission denied")
+
+        var callbackCount = 0
+        wc.batchRunnerForTesting = { _, _, _, _ in
+            MediaConversionBatchResult(
+                createdURLs: [],
+                trashedOriginals: [],
+                processedCount: 0,
+                failures: [failure1.displayText, failure2.displayText],
+                failureDetails: [failure1, failure2],
+                wasCancelled: false
+            )
+        }
+        wc.onBatchFinished = { _ in
+            callbackCount += 1
+        }
+
+        wc.startConvertForTesting()
+        for _ in 0..<200 where callbackCount == 0 || wc.isConvertingForTesting {
+            try await Task.sleep(for: .milliseconds(5))
+        }
+
+        #expect(callbackCount == 1)
+        #expect(wc.failureSummaryVisibleForTesting)
+        #expect(wc.failureRowTextsForTesting == [failure1.displayText, failure2.displayText])
+        #expect(wc.failureSummaryCopyTextForTesting == "\(failure1.displayText)\n\(failure2.displayText)")
+        #expect(!wc.progressTextForTesting.localizedCaseInsensitiveContains("images"))
+
+        let expandedHeight = try #require(wc.window?.contentView?.bounds.height)
+        #expect(expandedHeight > initialHeight)
+
+        // Verify key-view loop includes failure summary buttons and theme/text-scale updates work cleanly.
+        let loop = wc.rebuildKeyViewLoop()
+        #expect(loop.contains { $0 === wc.copyErrorsButtonForTesting })
+        #expect(loop.contains { $0 === wc.closeFailureButtonForTesting })
+        wc.applyTheme()
+        wc.applyTextScale()
+    }
+
+    @MainActor
+    @Test("MainWindowController status bar messages distinguish full success, partial cancellation with undo, and failure counts")
+    func mainWindowConversionStatusMessages() {
+        let fakeURL = URL(fileURLWithPath: "/tmp/out.pdf")
+
+        let successResult = MediaConversionBatchResult(
+            createdURLs: [fakeURL],
+            trashedOriginals: [],
+            processedCount: 1,
+            failures: [],
+            failureDetails: [],
+            wasCancelled: false
+        )
+        let successStatus = MainWindowController.conversionStatusMessage(for: successResult, undoKey: "⌘Z")
+        #expect(successStatus.severity == .success)
+        #expect(successStatus.message.contains("⌘Z"))
+        #expect(!successStatus.message.localizedCaseInsensitiveContains("images"))
+
+        let cancelledPartialResult = MediaConversionBatchResult(
+            createdURLs: [fakeURL],
+            trashedOriginals: [],
+            processedCount: 1,
+            failures: [],
+            failureDetails: [],
+            wasCancelled: true
+        )
+        let cancelledPartialStatus = MainWindowController.conversionStatusMessage(for: cancelledPartialResult, undoKey: "⌘Z")
+        #expect(cancelledPartialStatus.severity == .info)
+        #expect(cancelledPartialStatus.message.contains("1"))
+        #expect(cancelledPartialStatus.message.contains("⌘Z"))
+
+        let cancelledEmptyResult = MediaConversionBatchResult(
+            createdURLs: [],
+            trashedOriginals: [],
+            processedCount: 0,
+            failures: [],
+            failureDetails: [],
+            wasCancelled: true
+        )
+        let cancelledEmptyStatus = MainWindowController.conversionStatusMessage(for: cancelledEmptyResult, undoKey: "⌘Z")
+        #expect(cancelledEmptyStatus.severity == .info)
+
+        let singleFailure = MediaConversionFailure(fileName: "clip.mov", reason: "No audio track")
+        let singleFailResult = MediaConversionBatchResult(
+            createdURLs: [],
+            trashedOriginals: [],
+            processedCount: 0,
+            failures: [singleFailure.displayText],
+            failureDetails: [singleFailure],
+            wasCancelled: false
+        )
+        let singleFailStatus = MainWindowController.conversionStatusMessage(for: singleFailResult, undoKey: "⌘Z")
+        #expect(singleFailStatus.severity == .error)
+        #expect(singleFailStatus.message.contains("clip.mov"))
+
+        let multiFailResult = MediaConversionBatchResult(
+            createdURLs: [fakeURL],
+            trashedOriginals: [],
+            processedCount: 1,
+            failures: ["a.pdf — Error A", "b.mov — Error B"],
+            failureDetails: [
+                MediaConversionFailure(fileName: "a.pdf", reason: "Error A"),
+                MediaConversionFailure(fileName: "b.mov", reason: "Error B"),
+            ],
+            wasCancelled: false
+        )
+        let multiFailStatus = MainWindowController.conversionStatusMessage(for: multiFailResult, undoKey: "⌘Z")
+        #expect(multiFailStatus.severity == .error)
+        #expect(multiFailStatus.message.contains("2"))
+    }
+}
+
+private final class TestLockedBox<Value>: @unchecked Sendable {
+    private let lock = NSLock()
+    private var value: Value
+
+    init(_ value: Value) {
+        self.value = value
+    }
+
+    func withLock<R>(_ body: (inout Value) -> R) -> R {
+        lock.lock()
+        defer { lock.unlock() }
+        return body(&value)
+    }
 }
