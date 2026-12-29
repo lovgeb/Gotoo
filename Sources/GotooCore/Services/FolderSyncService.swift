@@ -3322,30 +3322,6 @@ public enum FolderSyncService {
         return map
     }
 
-    static func collectRemoteSnapshotsBFS(
-        rootKey: String,
-        concurrencyLimit: Int,
-        options: FolderSyncOptions,
-        serverConfig: ServerConnectionConfig? = nil,
-        skipSymlinks: Bool = false,
-        isCancelled: @escaping @Sendable () -> Bool,
-        listDirectory: @escaping @Sendable (String) async throws -> [FileEntry],
-        childDirectoryKey: @escaping @Sendable (FileEntry, String) -> String?,
-        makeSnapshot: @escaping @Sendable (FileEntry) -> SyncFileSnapshot
-    ) async throws -> [String: SyncFileSnapshot] {
-        try await collectRemoteSnapshotsBFSWithSkipCount(
-            rootKey: rootKey,
-            concurrencyLimit: concurrencyLimit,
-            options: options,
-            serverConfig: serverConfig,
-            skipSymlinks: skipSymlinks,
-            isCancelled: isCancelled,
-            listDirectory: listDirectory,
-            childDirectoryKey: childDirectoryKey,
-            makeSnapshot: makeSnapshot
-        ).snapshots
-    }
-
     static func collectRemoteSnapshotsBFSWithSkipCount(
         rootKey: String,
         concurrencyLimit: Int,
