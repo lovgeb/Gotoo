@@ -283,10 +283,6 @@ public final class ToolOperationBar: NSView, GotooThemeable, TextScaleResponsive
         }
     }
 
-    public func updateDeterminate(fraction: Double, status: String) {
-        update(progress: ToolOperationProgress(fraction: fraction, message: status))
-    }
-
     public func updateIndeterminate(status: String) {
         update(progress: .indeterminate(status))
     }

@@ -121,10 +121,6 @@ public final class AboutThisMacView: NSView {
     internal var diskBarTrackForTesting: BackgroundView { diskBarTrack }
     internal var diskBarFillForTesting: BackgroundView { diskBarFill }
 
-    internal func formattedPlainTextForTesting() -> String {
-        snapshot?.formattedPlainText(hideNames: isHidingNames) ?? ""
-    }
-
     internal func toggleHideNamesForTesting() {
         handleHideNamesClicked()
     }

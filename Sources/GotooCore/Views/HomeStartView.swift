@@ -65,7 +65,6 @@ public final class HomeStartView: NSView {
     private let inlineSearchService = SpotlightSearchSession()
     private let inlineSearchDebouncer = SearchQueryDebouncer()
     private var inlineSearchGeneration: Int = 0
-    private var activeInlineQuery: String = ""
     internal var inlineSearchHandlerForTesting: ((String, Int, @escaping @MainActor ([FileEntry]) -> Void) -> Void)?
 
     private var customBackgroundLoadTask: Task<Void, Never>?
@@ -1346,7 +1345,6 @@ public final class HomeStartView: NSView {
         inlineSearchService.stop()
         inlineSearchGeneration += 1
         let generation = inlineSearchGeneration
-        activeInlineQuery = query
         isInlineSearchActive = true
         isInlineSearchLoading = true
         selectedInlineResultIndex = nil
@@ -1395,7 +1393,6 @@ public final class HomeStartView: NSView {
         inlineSearchDebouncer.cancel()
         inlineSearchService.stop()
         inlineSearchGeneration += 1
-        activeInlineQuery = ""
         isInlineSearchActive = false
         isInlineSearchLoading = false
         inlineSearchResults = []

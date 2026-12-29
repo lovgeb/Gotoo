@@ -93,10 +93,6 @@ public final class SyncletService {
         schedulerTask != nil
     }
 
-    public var activePresetIDs: Set<UUID> {
-        Set(activeRuns.keys)
-    }
-
     public init(
         presetFileURL: URL = SyncPresetStore.defaultFileURL,
         appState: AppState? = nil,

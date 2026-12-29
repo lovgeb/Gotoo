@@ -52,7 +52,6 @@ public final class FileInfoWindowController: GotooAccessibleWindowController, Go
     public var displayedOwnerGroupText: String { ownerGroupValLabel.stringValue }
     public var displayedOriginalTargetText: String { origValLabel.stringValue }
     public var displayedSizeText: String { sizeValLabel.stringValue }
-    public var displayedStatusHintText: String { statusHintLabel.stringValue }
 
     public var onRenamed: ((FileEntry, String) -> Void)?
     public var onMetadataChanged: (() -> Void)?
@@ -2020,7 +2019,6 @@ public typealias ConvertImageWindowController = ConvertAndShrinkWindowController
 @MainActor
 public final class ConvertAndShrinkWindowController: GotooAccessibleWindowController, NSWindowDelegate, GotooThemeable, TextScaleResponsive {
 
-    private let allEntries: [FileEntry]
     private let convertibleEntries: [FileEntry]
     private let imageEntries: [FileEntry]
     private let pdfEntries: [FileEntry]
@@ -2159,7 +2157,6 @@ public final class ConvertAndShrinkWindowController: GotooAccessibleWindowContro
     }
 
     public init(entries: [FileEntry]) {
-        self.allEntries = entries
         let supported = entries.filter(\.isConvertibleMedia)
         self.convertibleEntries = supported
         self.imageEntries = supported.filter(\.isImage)

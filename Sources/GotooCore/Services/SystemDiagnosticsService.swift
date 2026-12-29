@@ -339,10 +339,6 @@ public struct SystemDiagnosticsSnapshot: Equatable, Sendable {
         hideNames ? Self.redactedHostName : hostName
     }
 
-    public func displayUserName(hideNames: Bool) -> String {
-        hideNames ? Self.redactedUserName : userName
-    }
-
     public func displayIdentity(hideNames: Bool) -> String {
         if hideNames {
             return Self.redactedIdentity

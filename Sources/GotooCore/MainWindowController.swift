@@ -5431,11 +5431,6 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
         controller.toggle(relativeTo: window, pane: state.activePane, settings: state.settings)
     }
 
-    public func showViewOptionsPanel() {
-        let controller = ensureViewOptionsPanelController()
-        controller.show(relativeTo: window, pane: state.activePane, settings: state.settings)
-    }
-
     public func hideViewOptionsPanel(restoreFocus: Bool = true) {
         viewOptionsPanelController?.close(restoreFocus: restoreFocus)
     }
