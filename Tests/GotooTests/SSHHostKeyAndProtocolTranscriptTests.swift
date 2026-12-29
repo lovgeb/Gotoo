@@ -1176,10 +1176,13 @@ struct SSHHostKeyAndProtocolTranscriptTests {
     @MainActor
     @Test("applyTextScale at 200% expands warning card, labels, and footer buttons without clipping")
     func textScale200ExpandsSheetWithoutClipping() {
-        let prevScale = DesignTokens.activeTextScale
-        defer { DesignTokens.activeTextScale = prevScale }
+        let originalSettings = AppState.shared.settings
+        defer {
+            AppState.shared.replaceSettings(originalSettings)
+            SettingsStore.save(originalSettings)
+        }
 
-        DesignTokens.activeTextScale = 1.0
+        AppState.shared.applyTextScale(1.0)
         let info = SSHHostKeyMismatchInfo(
             host: "scale.example.com",
             port: 2222,
@@ -1201,7 +1204,7 @@ struct SSHHostKeyAndProtocolTranscriptTests {
         let baseTranscriptWidth = controller.viewTranscriptButton.frame.width
         let baseConfirmWidth = controller.confirmButton.frame.width
 
-        DesignTokens.activeTextScale = 2.0
+        AppState.shared.applyTextScale(2.0)
         controller.applyTextScale()
 
         #expect(controller.warningCardForTesting.frame.height > baseWarningCardHeight)
