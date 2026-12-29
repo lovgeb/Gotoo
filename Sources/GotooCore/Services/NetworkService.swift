@@ -2193,42 +2193,6 @@ public enum NetworkService {
         )
     }
 
-    public static func downloadSFTPBatch(
-        items: [SFTPDownloadItem],
-        config: ServerConnectionConfig,
-        password: String? = nil,
-        tailscaleRoute: TailscaleDialRoute? = nil,
-        bandwidthLimitKBps: Int? = nil,
-        isCancelled: (@Sendable () -> Bool)? = nil,
-        onProgress: (@Sendable (Double, Int64, Int64) -> Void)? = nil,
-        onProcessCreated: (@Sendable (Process) -> Void)? = nil
-    ) -> OpResult {
-        let results = downloadSFTPBatchPerItem(
-            items: items,
-            config: config,
-            password: password,
-            tailscaleRoute: tailscaleRoute,
-            bandwidthLimitKBps: bandwidthLimitKBps,
-            executableURL: URL(fileURLWithPath: "/usr/bin/sftp"),
-            isCancelled: isCancelled,
-            onAskpassCreated: nil,
-            onProgress: onProgress,
-            onItemCompleted: nil,
-            onProcessCreated: onProcessCreated
-        )
-        if results.cancelled {
-            return .failure(
-                FileOpError(
-                    message: GotooL10n.text("fileOp.error.taskCancelled", defaultValue: "Task cancelled")
-                )
-            )
-        }
-        if let firstErr = results.failedErrors.sorted(by: { $0.key < $1.key }).first?.value {
-            return .failure(firstErr)
-        }
-        return .success(())
-    }
-
     internal static func downloadSFTPBatchPerItem(
         items: [SFTPDownloadItem],
         config: ServerConnectionConfig,
@@ -3038,38 +3002,6 @@ public enum NetworkService {
                 timeoutSeconds: 120
             ).map { _ in () }
         }
-    }
-
-    public static func deleteSFTPBatch(
-        config: ServerConnectionConfig,
-        remotePaths: [String],
-        password: String? = nil,
-        tailscaleRoute: TailscaleDialRoute? = nil,
-        isCancelled: (@Sendable () -> Bool)? = nil,
-        onProcessCreated: (@Sendable (Process) -> Void)? = nil
-    ) -> OpResult {
-        let results = deleteSFTPBatchPerItem(
-            config: config,
-            remotePaths: remotePaths,
-            password: password,
-            tailscaleRoute: tailscaleRoute,
-            executableURL: URL(fileURLWithPath: "/usr/bin/sftp"),
-            isCancelled: isCancelled,
-            onAskpassCreated: nil,
-            onItemCompleted: nil,
-            onProcessCreated: onProcessCreated
-        )
-        if results.cancelled {
-            return .failure(
-                FileOpError(
-                    message: GotooL10n.text("fileOp.error.taskCancelled", defaultValue: "Task cancelled")
-                )
-            )
-        }
-        if let firstErr = results.failedErrors.sorted(by: { $0.key < $1.key }).first?.value {
-            return .failure(firstErr)
-        }
-        return .success(())
     }
 
     internal static func deleteSFTPBatchPerItem(
