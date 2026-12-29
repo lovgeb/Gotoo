@@ -456,4 +456,289 @@ struct FolderTreeAndRichMetadataTests {
         #expect(preview.isFolderTreeVisibleForTesting == false)
         #expect(preview.richMetaValuesForTesting["textStats"] != nil)
     }
+
+    // MARK: - 4. FolderTreePreviewView Accessibility, Target Size, and Text Scale
+
+    @MainActor
+    private final class FolderTreeKeyableWindow: NSWindow {
+        override var canBecomeKey: Bool { true }
+        override var isKeyWindow: Bool { true }
+    }
+
+    @MainActor
+    private func makeKeyEvent(
+        keyCode: UInt16,
+        characters: String = "",
+        modifiers: NSEvent.ModifierFlags = []
+    ) throws -> NSEvent {
+        try #require(
+            NSEvent.keyEvent(
+                with: .keyDown,
+                location: .zero,
+                modifierFlags: modifiers,
+                timestamp: 0,
+                windowNumber: 0,
+                context: nil,
+                characters: characters,
+                charactersIgnoringModifiers: characters,
+                isARepeat: false,
+                keyCode: keyCode
+            )
+        )
+    }
+
+    @MainActor
+    @Test("FolderTreePreviewView breadcrumbs and rows support GotooFocusableView keyboard activation, VoiceOver press, and focus preservation")
+    func folderTreeKeyboardVoiceOverAndFocusPreservation() throws {
+        _ = NSApplication.shared
+        GotooKeyboardNavigation.fullKeyboardAccessOverrideForTesting = true
+        defer { GotooKeyboardNavigation.fullKeyboardAccessOverrideForTesting = nil }
+
+        let parentURL = URL(fileURLWithPath: "/tmp/gotoo-a11y/Projects", isDirectory: true)
+        let currentURL = parentURL.appendingPathComponent("Gotoo", isDirectory: true)
+        let childURL = currentURL.appendingPathComponent("Sources", isDirectory: true)
+        let grandchildURL = childURL.appendingPathComponent("Views", isDirectory: true)
+
+        let snapshot = FolderPreviewTreeSnapshot(
+            rootURL: currentURL,
+            breadcrumbs: [
+                FolderBreadcrumbSegment(title: "Projects", url: parentURL, isCurrent: false),
+                FolderBreadcrumbSegment(title: "Gotoo", url: currentURL, isCurrent: true),
+            ],
+            subfolders: [
+                FolderTreeNode(
+                    name: "Sources",
+                    url: childURL,
+                    depth: 0,
+                    itemCount: 3,
+                    children: [
+                        FolderTreeNode(name: "Views", url: grandchildURL, depth: 1, itemCount: 2)
+                    ]
+                )
+            ],
+            looseFileCount: 2
+        )
+
+        let treeView = FolderTreePreviewView(frame: NSRect(x: 0, y: 0, width: 260, height: 320))
+        let window = FolderTreeKeyableWindow(
+            contentRect: NSRect(x: 0, y: 0, width: 260, height: 320),
+            styleMask: [.titled, .closable],
+            backing: .buffered,
+            defer: false
+        )
+        window.isReleasedWhenClosed = false
+        window.contentView = treeView
+
+        var selectedURLs: [URL] = []
+        treeView.onSelectURL = { selectedURLs.append($0) }
+        treeView.display(snapshot: snapshot)
+        treeView.layoutSubtreeIfNeeded()
+
+        let crumbs = treeView.breadcrumbViewsForTesting
+        let rows = treeView.treeRowViewsForTesting
+        #expect(crumbs.count == 2)
+        #expect(rows.count == 2)
+
+        let firstCrumb = crumbs[0]
+        #expect(firstCrumb.isAccessibilityElement() == true)
+        #expect(firstCrumb.accessibilityRole() == .button)
+        #expect(firstCrumb.focusRingCornerRadius == DesignTokens.radiusMicro)
+        #expect(firstCrumb.acceptsFirstResponder == true)
+        #expect(firstCrumb.canBecomeKeyView == true)
+
+        #expect(window.makeFirstResponder(firstCrumb) == true)
+        #expect(firstCrumb.isKeyboardFocused == true)
+
+        // Redundant layout with unchanged breadcrumbs/width/scale must preserve breadcrumb view identity and focus
+        treeView.needsLayout = true
+        treeView.layoutSubtreeIfNeeded()
+        #expect(treeView.breadcrumbViewsForTesting.first === firstCrumb)
+        #expect(firstCrumb.isKeyboardFocused == true)
+
+        firstCrumb.keyDown(with: try makeKeyEvent(keyCode: 49, characters: " "))
+        firstCrumb.keyDown(with: try makeKeyEvent(keyCode: 36, characters: "\r"))
+        firstCrumb.keyDown(with: try makeKeyEvent(keyCode: 76, characters: "\r"))
+        #expect(firstCrumb.accessibilityPerformPress() == true)
+        #expect(selectedURLs == [parentURL, parentURL, parentURL, parentURL])
+
+        selectedURLs.removeAll()
+        let firstRow = rows[0]
+        #expect(firstRow.isAccessibilityElement() == true)
+        #expect(firstRow.accessibilityRole() == .button)
+        #expect(firstRow.focusRingCornerRadius == DesignTokens.radiusMicro)
+        #expect(firstRow.acceptsFirstResponder == true)
+        #expect(firstRow.canBecomeKeyView == true)
+
+        #expect(window.makeFirstResponder(firstRow) == true)
+        #expect(firstRow.isKeyboardFocused == true)
+
+        firstRow.keyDown(with: try makeKeyEvent(keyCode: 49, characters: " "))
+        firstRow.keyDown(with: try makeKeyEvent(keyCode: 36, characters: "\r"))
+        firstRow.keyDown(with: try makeKeyEvent(keyCode: 76, characters: "\r"))
+        #expect(firstRow.accessibilityPerformPress() == true)
+        #expect(selectedURLs == [childURL, childURL, childURL, childURL])
+    }
+
+    @MainActor
+    @Test("Collapsed ancestor breadcrumbs expose descriptive localized accessibility labels including root fallback")
+    func collapsedBreadcrumbDescriptiveAccessibilityLabels() throws {
+        _ = NSApplication.shared
+
+        let homeURL = URL(fileURLWithPath: "/tmp/example-home", isDirectory: true)
+        let docsURL = homeURL.appendingPathComponent("Documents", isDirectory: true)
+        let projectsURL = docsURL.appendingPathComponent("Projects", isDirectory: true)
+        let workspaceURL = projectsURL.appendingPathComponent("VeryLongWorkspaceDirectory", isDirectory: true)
+        let currentURL = workspaceURL.appendingPathComponent("VeryLongGotooTargetFolder", isDirectory: true)
+
+        let deepSnapshot = FolderPreviewTreeSnapshot(
+            rootURL: currentURL,
+            breadcrumbs: [
+                FolderBreadcrumbSegment(title: "~", url: homeURL, isCurrent: false),
+                FolderBreadcrumbSegment(title: "Documents", url: docsURL, isCurrent: false),
+                FolderBreadcrumbSegment(title: "Projects", url: projectsURL, isCurrent: false),
+                FolderBreadcrumbSegment(title: "VeryLongWorkspaceDirectory", url: workspaceURL, isCurrent: false),
+                FolderBreadcrumbSegment(title: "VeryLongGotooTargetFolder", url: currentURL, isCurrent: true),
+            ],
+            subfolders: [],
+            looseFileCount: 0
+        )
+
+        let treeView = FolderTreePreviewView(frame: NSRect(x: 0, y: 0, width: DesignTokens.previewCompactMinWidth, height: 240))
+        treeView.display(snapshot: deepSnapshot)
+        treeView.layoutSubtreeIfNeeded()
+
+        #expect(treeView.displayedBreadcrumbTitlesForTesting.first == "…")
+        let collapsedView = try #require(treeView.breadcrumbViewsForTesting.first)
+        let collapsedLabel = try #require(collapsedView.accessibilityLabel())
+        #expect(collapsedLabel != "…")
+        #expect(collapsedLabel.contains("Projects"))
+
+        // Root path ("/") fallback uses generic localized ancestor label instead of literal "/" or "…"
+        let rootURL = URL(fileURLWithPath: "/", isDirectory: true)
+        let optURL = URL(fileURLWithPath: "/VeryLongOptFolderName", isDirectory: true)
+        let leafURL = optURL.appendingPathComponent("VeryLongLeafFolderName", isDirectory: true)
+        let rootSnapshot = FolderPreviewTreeSnapshot(
+            rootURL: leafURL,
+            breadcrumbs: [
+                FolderBreadcrumbSegment(title: "/", url: rootURL, isCurrent: false),
+                FolderBreadcrumbSegment(title: "VeryLongOptFolderName", url: optURL, isCurrent: false),
+                FolderBreadcrumbSegment(title: "VeryLongLeafFolderName", url: leafURL, isCurrent: true),
+            ],
+            subfolders: [],
+            looseFileCount: 0
+        )
+
+        treeView.display(snapshot: rootSnapshot)
+        treeView.layoutSubtreeIfNeeded()
+
+        #expect(treeView.displayedBreadcrumbTitlesForTesting.first == "…")
+        let rootCollapsedView = try #require(treeView.breadcrumbViewsForTesting.first)
+        let expectedFallback = GotooL10n.text("preview.folderTree.collapsedAncestor", defaultValue: "Parent folder")
+        #expect(rootCollapsedView.accessibilityLabel() == expectedFallback)
+        #expect(rootCollapsedView.accessibilityLabel() != "…")
+    }
+
+    @MainActor
+    @Test("Breadcrumb targets maintain >= 24pt minimum width without overflow at 208pt, 220pt, and ultra-narrow widths")
+    func breadcrumbMinimumTargetSizeAndOverflowFreeNarrowWidths() {
+        _ = NSApplication.shared
+        let prevScale = DesignTokens.activeTextScale
+        defer { DesignTokens.configureTextScale(prevScale) }
+        DesignTokens.configureTextScale(1.0)
+
+        let aURL = URL(fileURLWithPath: "/tmp/a", isDirectory: true)
+        let bURL = aURL.appendingPathComponent("VeryLongAncestorFolderName", isDirectory: true)
+        let cURL = bURL.appendingPathComponent("VeryLongParentFolderName", isDirectory: true)
+        let dURL = cURL.appendingPathComponent("VeryLongCurrentFolderName", isDirectory: true)
+
+        let snapshot = FolderPreviewTreeSnapshot(
+            rootURL: dURL,
+            breadcrumbs: [
+                FolderBreadcrumbSegment(title: "a", url: aURL, isCurrent: false),
+                FolderBreadcrumbSegment(title: "VeryLongAncestorFolderName", url: bURL, isCurrent: false),
+                FolderBreadcrumbSegment(title: "VeryLongParentFolderName", url: cURL, isCurrent: false),
+                FolderBreadcrumbSegment(title: "VeryLongCurrentFolderName", url: dURL, isCurrent: true),
+            ],
+            subfolders: [],
+            looseFileCount: 1
+        )
+
+        let treeView = FolderTreePreviewView(frame: NSRect(x: 0, y: 0, width: DesignTokens.previewCompactMinWidth, height: 240))
+        treeView.display(snapshot: snapshot)
+
+        for width in [DesignTokens.previewCompactMinWidth, DesignTokens.previewMinWidth, CGFloat(96)] {
+            treeView.frame = NSRect(x: 0, y: 0, width: width, height: 240)
+            treeView.layoutSubtreeIfNeeded()
+
+            let frames = treeView.breadcrumbFramesForTesting
+            #expect(!frames.isEmpty)
+            for frame in frames {
+                #expect(frame.width >= DesignTokens.minPointerTarget)
+                #expect(frame.height >= DesignTokens.minPointerTarget)
+                #expect(frame.maxX <= treeView.breadcrumbBarWidthForTesting + 0.5)
+            }
+            if width == 96 {
+                #expect(frames.count < 3)
+            }
+        }
+    }
+
+    @MainActor
+    @Test("FolderTreePreviewView conforms to TextScaleResponsive and scales bar, row, and summary heights at 200%")
+    func folderTreeTextScaleResponsiveAt200Percent() throws {
+        _ = NSApplication.shared
+        let prevScale = DesignTokens.activeTextScale
+        defer { DesignTokens.configureTextScale(prevScale) }
+
+        let parentURL = URL(fileURLWithPath: "/tmp/scale-test/Parent", isDirectory: true)
+        let currentURL = parentURL.appendingPathComponent("Current", isDirectory: true)
+        let childURL = currentURL.appendingPathComponent("Subfolder", isDirectory: true)
+
+        let snapshot = FolderPreviewTreeSnapshot(
+            rootURL: currentURL,
+            breadcrumbs: [
+                FolderBreadcrumbSegment(title: "Parent", url: parentURL, isCurrent: false),
+                FolderBreadcrumbSegment(title: "Current", url: currentURL, isCurrent: true),
+            ],
+            subfolders: [
+                FolderTreeNode(name: "Subfolder", url: childURL, depth: 0, itemCount: 4)
+            ],
+            looseFileCount: 3
+        )
+
+        DesignTokens.configureTextScale(1.0)
+        let treeView = FolderTreePreviewView(frame: NSRect(x: 0, y: 0, width: DesignTokens.previewMinWidth, height: 320))
+        #expect(treeView is any TextScaleResponsive)
+
+        treeView.display(snapshot: snapshot)
+        treeView.layoutSubtreeIfNeeded()
+
+        let baseBarH = treeView.breadcrumbBarHeightForTesting
+        let baseRowH = try #require(treeView.treeRowFramesForTesting.first?.height)
+        let baseSummaryH = try #require(treeView.summaryRowFrameForTesting?.height)
+        #expect(baseBarH == 24)
+        #expect(baseRowH == DesignTokens.minPointerTarget)
+        #expect(baseSummaryH == 22)
+
+        DesignTokens.configureTextScale(2.0)
+        DesignTokens.refreshFonts(in: treeView)
+        treeView.layoutSubtreeIfNeeded()
+
+        let scaledBarH = treeView.breadcrumbBarHeightForTesting
+        let scaledRowH = try #require(treeView.treeRowFramesForTesting.first?.height)
+        let scaledSummaryH = try #require(treeView.summaryRowFrameForTesting?.height)
+
+        #expect(scaledBarH == max(DesignTokens.minPointerTarget, DesignTokens.scaledDimension(24)))
+        #expect(scaledBarH > baseBarH)
+        #expect(scaledRowH == max(DesignTokens.minPointerTarget, DesignTokens.scaledDimension(DesignTokens.minPointerTarget)))
+        #expect(scaledRowH > baseRowH)
+        #expect(scaledSummaryH == DesignTokens.scaledDimension(22))
+        #expect(scaledSummaryH > baseSummaryH)
+
+        for frame in treeView.breadcrumbFramesForTesting {
+            #expect(frame.width >= DesignTokens.minPointerTarget)
+            #expect(frame.height >= scaledBarH - 0.5)
+            #expect(frame.maxX <= treeView.breadcrumbBarWidthForTesting + 0.5)
+        }
+    }
 }

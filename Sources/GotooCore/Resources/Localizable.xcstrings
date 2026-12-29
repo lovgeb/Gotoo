@@ -55113,6 +55113,38 @@
         }
       }
     },
+    "preview.folderTree.collapsedAncestor": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Parent folder"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "上级文件夹"
+          }
+        }
+      }
+    },
+    "preview.folderTree.collapsedAncestorNamed": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Parent folder: %@"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "上级文件夹：%@"
+          }
+        }
+      }
+    },
     "preview.folderTree.empty": {
       "localizations": {
         "en": {

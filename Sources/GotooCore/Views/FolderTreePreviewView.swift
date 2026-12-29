@@ -4,11 +4,20 @@ import AppKit
 /// Displays a clickable parent breadcrumb strip, a scrollable two-level subfolder tree with per-folder
 /// item counts, and a trailing loose-file summary row.
 @MainActor
-public final class FolderTreePreviewView: NSView {
+public final class FolderTreePreviewView: NSView, TextScaleResponsive {
+    private struct BreadcrumbLayoutSignature: Equatable {
+        let breadcrumbs: [FolderBreadcrumbSegment]
+        let typographyScale: TypographyScale
+        let textScale: CGFloat
+        let availWidth: CGFloat
+        let barHeight: CGFloat
+    }
+
     public var onSelectURL: ((URL) -> Void)?
 
     private let cardView = BackgroundView(frame: .zero)
     private let breadcrumbBar = NSView(frame: .zero)
+    private var breadcrumbBarHeightConstraint: NSLayoutConstraint?
     private let breadcrumbDivider = HairlineView(frame: .zero)
     private let treeScroll = GotooScrollView(frame: .zero)
     private let treeDocView = FlippedView(frame: .zero)
@@ -16,6 +25,7 @@ public final class FolderTreePreviewView: NSView {
 
     private var currentSnapshot: FolderPreviewTreeSnapshot?
     private var activeBreadcrumbs: [FolderBreadcrumbSegment] = []
+    private var lastBreadcrumbLayoutSignature: BreadcrumbLayoutSignature?
     private var isLoading: Bool = false
     private var typographyScale: TypographyScale = DesignTokens.typography(for: .standard)
 
@@ -63,8 +73,24 @@ public final class FolderTreePreviewView: NSView {
         breadcrumbBar.bounds.width
     }
 
+    internal var breadcrumbBarHeightForTesting: CGFloat {
+        breadcrumbBarHeightConstraint?.constant ?? breadcrumbBar.bounds.height
+    }
+
     internal var treeDocumentWidthForTesting: CGFloat {
         treeDocView.bounds.width
+    }
+
+    internal var breadcrumbViewsForTesting: [GotooFocusableView] {
+        breadcrumbItemViews.filter { !$0.isHidden }
+    }
+
+    internal var treeRowViewsForTesting: [GotooFocusableView] {
+        treeRowViews
+    }
+
+    internal var summaryRowFrameForTesting: NSRect? {
+        summaryRowView?.frame
     }
 
     internal func triggerBreadcrumbClickForTesting(at index: Int) {
@@ -121,6 +147,11 @@ public final class FolderTreePreviewView: NSView {
         cardView.addSubview(treeScroll)
         cardView.addSubview(treeBottomFade)
 
+        let barHeightConstraint = breadcrumbBar.heightAnchor.constraint(
+            equalToConstant: max(DesignTokens.minPointerTarget, DesignTokens.scaledDimension(24))
+        )
+        breadcrumbBarHeightConstraint = barHeightConstraint
+
         NSLayoutConstraint.activate([
             cardView.topAnchor.constraint(equalTo: topAnchor),
             cardView.leadingAnchor.constraint(equalTo: leadingAnchor),
@@ -130,7 +161,7 @@ public final class FolderTreePreviewView: NSView {
             breadcrumbBar.topAnchor.constraint(equalTo: cardView.topAnchor, constant: 4),
             breadcrumbBar.leadingAnchor.constraint(equalTo: cardView.leadingAnchor, constant: 6),
             breadcrumbBar.trailingAnchor.constraint(equalTo: cardView.trailingAnchor, constant: -6),
-            breadcrumbBar.heightAnchor.constraint(equalToConstant: 24),
+            barHeightConstraint,
 
             breadcrumbDivider.topAnchor.constraint(equalTo: breadcrumbBar.bottomAnchor, constant: 3),
             breadcrumbDivider.leadingAnchor.constraint(equalTo: cardView.leadingAnchor, constant: 8),
@@ -182,8 +213,13 @@ public final class FolderTreePreviewView: NSView {
         treeBottomFade.isHidden = true
     }
 
+    public func applyTextScale() {
+        applyTypography(typographyScale)
+    }
+
     public func applyTypography(_ scale: TypographyScale) {
         typographyScale = scale
+        breadcrumbBarHeightConstraint?.constant = max(DesignTokens.minPointerTarget, DesignTokens.scaledDimension(24))
         for item in breadcrumbItemViews {
             item.applyTypography(scale)
         }
@@ -236,80 +272,168 @@ public final class FolderTreePreviewView: NSView {
         for v in breadcrumbChevronViews { v.removeFromSuperview() }
         breadcrumbItemViews.removeAll(keepingCapacity: true)
         breadcrumbChevronViews.removeAll(keepingCapacity: true)
+        lastBreadcrumbLayoutSignature = nil
+    }
+
+    private static func collapsedBreadcrumbAccessibilityLabel(for targetURL: URL) -> String {
+        let folderName = targetURL.lastPathComponent.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !folderName.isEmpty && folderName != "/" {
+            let fmt = GotooL10n.text(
+                "preview.folderTree.collapsedAncestorNamed",
+                defaultValue: "Parent folder: %@"
+            )
+            return String(format: fmt, folderName)
+        }
+        return GotooL10n.text(
+            "preview.folderTree.collapsedAncestor",
+            defaultValue: "Parent folder"
+        )
     }
 
     private func layoutBreadcrumbs() {
-        clearBreadcrumbViews()
-        guard !activeBreadcrumbs.isEmpty else { return }
+        guard !activeBreadcrumbs.isEmpty else {
+            clearBreadcrumbViews()
+            return
+        }
 
         let fallbackW = cardView.bounds.width > 12 ? cardView.bounds.width - 12 : bounds.width - 12
         let availW = max(0, breadcrumbBar.bounds.width > 12 ? breadcrumbBar.bounds.width : fallbackW)
-        let barH = breadcrumbBar.bounds.height > 0 ? breadcrumbBar.bounds.height : 24
-        guard availW > 12 else { return }
+        let scaledBarH = max(DesignTokens.minPointerTarget, DesignTokens.scaledDimension(24))
+        let barH = breadcrumbBar.bounds.height > 0 ? breadcrumbBar.bounds.height : scaledBarH
+        guard availW > 12 else {
+            clearBreadcrumbViews()
+            return
+        }
+
+        let signature = BreadcrumbLayoutSignature(
+            breadcrumbs: activeBreadcrumbs,
+            typographyScale: typographyScale,
+            textScale: DesignTokens.activeTextScale,
+            availWidth: (availW * 2).rounded() / 2,
+            barHeight: (barH * 2).rounded() / 2
+        )
+        if signature == lastBreadcrumbLayoutSignature && !breadcrumbItemViews.isEmpty {
+            return
+        }
+
+        clearBreadcrumbViews()
+        lastBreadcrumbLayoutSignature = signature
 
         let theme = AppState.shared.resolvedTheme
+        let minTarget = DesignTokens.minPointerTarget
         let chevronW: CGFloat = 10
         let gap: CGFloat = 2
+        let sepW = chevronW + gap * 2
         let font = typographyScale.microFont
 
         func idealWidth(for title: String) -> CGFloat {
             let textW = ceil((title as NSString).size(withAttributes: [.font: font]).width)
-            return max(18, textW + 10)
+            return max(minTarget, textW + 10)
+        }
+
+        struct DisplaySegment {
+            let title: String
+            let accessibilityLabel: String
+            let url: URL
+            let isCurrent: Bool
+            let isCollapsed: Bool
         }
 
         // Determine visible segments, collapsing middle ancestors into an ellipsis if needed.
-        var displaySegments: [(title: String, url: URL, isCurrent: Bool)] = activeBreadcrumbs.map {
-            ($0.title, $0.url, $0.isCurrent)
+        var displaySegments: [DisplaySegment] = activeBreadcrumbs.map {
+            DisplaySegment(
+                title: $0.title,
+                accessibilityLabel: $0.title,
+                url: $0.url,
+                isCurrent: $0.isCurrent,
+                isCollapsed: false
+            )
         }
 
-        func totalWidth(for segs: [(title: String, url: URL, isCurrent: Bool)]) -> CGFloat {
+        func totalWidth(for segs: [DisplaySegment]) -> CGFloat {
             guard !segs.isEmpty else { return 0 }
             let segSum = segs.reduce(CGFloat(0)) { $0 + idealWidth(for: $1.title) }
-            let sepSum = CGFloat(max(0, segs.count - 1)) * (chevronW + gap * 2)
+            let sepSum = CGFloat(max(0, segs.count - 1)) * sepW
             return segSum + sepSum
+        }
+
+        func minimumRequiredWidth(for count: Int) -> CGFloat {
+            guard count > 0 else { return 0 }
+            return CGFloat(count) * minTarget + CGFloat(max(0, count - 1)) * sepW
         }
 
         if totalWidth(for: displaySegments) > availW && displaySegments.count > 2 {
             let tail = Array(displaySegments.suffix(2))
             let collapsedTarget = displaySegments[displaySegments.count - 3].url
-            let ellipsisSeg = (title: "…", url: collapsedTarget, isCurrent: false)
-            if totalWidth(for: [ellipsisSeg] + tail) <= availW || displaySegments.count >= 3 {
-                displaySegments = [ellipsisSeg] + tail
+            let ellipsisSeg = DisplaySegment(
+                title: "…",
+                accessibilityLabel: Self.collapsedBreadcrumbAccessibilityLabel(for: collapsedTarget),
+                url: collapsedTarget,
+                isCurrent: false,
+                isCollapsed: true
+            )
+            displaySegments = [ellipsisSeg] + tail
+        }
+
+        // Drop intermediate segments when availW cannot fit all segments at 24pt minimum plus chevrons.
+        while displaySegments.count > 1 && minimumRequiredWidth(for: displaySegments.count) > availW {
+            if displaySegments.count > 2 {
+                let dropped = displaySegments.remove(at: displaySegments.count - 2)
+                if displaySegments[0].isCollapsed {
+                    displaySegments[0] = DisplaySegment(
+                        title: "…",
+                        accessibilityLabel: Self.collapsedBreadcrumbAccessibilityLabel(for: dropped.url),
+                        url: dropped.url,
+                        isCurrent: false,
+                        isCollapsed: true
+                    )
+                }
+            } else {
+                displaySegments.removeFirst()
             }
         }
 
-        // If still wider than availW with 3 segments (ellipsis + parent + current), allocate bounded widths.
+        // Allocate bounded widths guaranteeing >= 24pt per segment (when availW >= 24pt) and zero overflow.
         let sepCount = max(0, displaySegments.count - 1)
-        let sepTotalW = CGFloat(sepCount) * (chevronW + gap * 2)
-        let contentBudget = max(24, availW - sepTotalW)
+        let sepTotalW = CGFloat(sepCount) * sepW
+        let contentBudget = max(0, availW - sepTotalW)
         let ideals = displaySegments.map { idealWidth(for: $0.title) }
         let sumIdeals = ideals.reduce(0, +)
 
         var widths: [CGFloat] = ideals
-        if sumIdeals > contentBudget && sumIdeals > 0 {
-            // Keep ellipsis compact if present, and proportionally shrink remaining segments.
+        if displaySegments.count == 1 {
+            widths[0] = min(ideals[0], contentBudget)
+        } else if sumIdeals > contentBudget && sumIdeals > 0 {
             var remainingBudget = contentBudget
             var flexibleIndices: [Int] = []
             for (idx, seg) in displaySegments.enumerated() {
-                if seg.title == "…" {
-                    let w: CGFloat = min(20, remainingBudget * 0.2)
-                    widths[idx] = w
-                    remainingBudget = max(0, remainingBudget - w)
+                if seg.isCollapsed {
+                    widths[idx] = minTarget
+                    remainingBudget = max(0, remainingBudget - minTarget)
                 } else {
                     flexibleIndices.append(idx)
                 }
             }
-            let flexIdealSum = flexibleIndices.reduce(CGFloat(0)) { $0 + ideals[$1] }
-            if flexIdealSum > 0 {
-                let minSegW: CGFloat = min(36, remainingBudget / CGFloat(max(1, flexibleIndices.count)))
-                for idx in flexibleIndices {
-                    let share = floor(remainingBudget * (ideals[idx] / flexIdealSum))
-                    widths[idx] = max(minSegW, share)
+            let flexCount = flexibleIndices.count
+            if flexCount > 0 {
+                let minFlexBudget = CGFloat(flexCount) * minTarget
+                let extraBudget = max(0, remainingBudget - minFlexBudget)
+                let flexExcessIdeals = flexibleIndices.map { max(0, ideals[$0] - minTarget) }
+                let flexExcessSum = flexExcessIdeals.reduce(0, +)
+                var allocatedExtra: CGFloat = 0
+                for (pos, idx) in flexibleIndices.enumerated() {
+                    let extraShare: CGFloat
+                    if flexExcessSum > 0 {
+                        extraShare = floor(extraBudget * (flexExcessIdeals[pos] / flexExcessSum))
+                    } else {
+                        extraShare = floor(extraBudget / CGFloat(flexCount))
+                    }
+                    widths[idx] = minTarget + extraShare
+                    allocatedExtra += extraShare
                 }
-                // Final clamp so sum never exceeds contentBudget.
-                let over = widths.reduce(0, +) - contentBudget
-                if over > 0, let lastIdx = flexibleIndices.last {
-                    widths[lastIdx] = max(16, widths[lastIdx] - over)
+                let leftover = max(0, floor(extraBudget - allocatedExtra))
+                if leftover > 0, let lastIdx = flexibleIndices.last {
+                    widths[lastIdx] += leftover
                 }
             }
         }
@@ -335,6 +459,7 @@ public final class FolderTreePreviewView: NSView {
 
             let btn = FolderBreadcrumbSegmentView(
                 title: seg.title,
+                accessibilityLabel: seg.accessibilityLabel,
                 url: seg.url,
                 isCurrent: seg.isCurrent,
                 scale: typographyScale
@@ -406,8 +531,8 @@ public final class FolderTreePreviewView: NSView {
     private func layoutTreeRows() {
         let fallbackW = max(120, cardView.bounds.width - 8)
         let scrollW = max(120, treeScroll.contentSize.width > 20 ? treeScroll.contentSize.width : fallbackW)
-        let rowH: CGFloat = DesignTokens.minPointerTarget
-        let summaryH: CGFloat = 22
+        let rowH: CGFloat = max(DesignTokens.minPointerTarget, DesignTokens.scaledDimension(DesignTokens.minPointerTarget))
+        let summaryH: CGFloat = DesignTokens.scaledDimension(22)
         let rowSpacing: CGFloat = 1
 
         var y: CGFloat = 2
@@ -464,17 +589,19 @@ public final class FolderTreePreviewView: NSView {
 // MARK: - Breadcrumb Segment View
 
 @MainActor
-private final class FolderBreadcrumbSegmentView: NSView {
+private final class FolderBreadcrumbSegmentView: GotooFocusableView {
     let titleText: String
     let targetURL: URL
     let isCurrent: Bool
     var onClick: ((URL) -> Void)?
 
+    override var focusRingCornerRadius: CGFloat { DesignTokens.radiusMicro }
+
     private let label: NSTextField
     private var isHovered: Bool = false
     private var trackingAreaRef: NSTrackingArea?
 
-    init(title: String, url: URL, isCurrent: Bool, scale: TypographyScale) {
+    init(title: String, accessibilityLabel: String? = nil, url: URL, isCurrent: Bool, scale: TypographyScale) {
         self.titleText = title
         self.targetURL = url
         self.isCurrent = isCurrent
@@ -487,8 +614,9 @@ private final class FolderBreadcrumbSegmentView: NSView {
         super.init(frame: .zero)
         wantsLayer = true
         toolTip = url.path
+        setAccessibilityElement(true)
         setAccessibilityRole(.button)
-        setAccessibilityLabel(title)
+        setAccessibilityLabel(accessibilityLabel ?? title)
         addSubview(label)
         applyTheme()
     }
@@ -497,6 +625,11 @@ private final class FolderBreadcrumbSegmentView: NSView {
 
     func triggerClickForTesting() {
         onClick?(targetURL)
+    }
+
+    override func handleKeyboardPrimaryAction() -> Bool {
+        onClick?(targetURL)
+        return true
     }
 
     func applyTypography(_ scale: TypographyScale) {
@@ -551,23 +684,27 @@ private final class FolderBreadcrumbSegmentView: NSView {
     }
 
     override func draw(_ dirtyRect: NSRect) {
-        guard isHovered else { return }
-        let theme = AppState.shared.resolvedTheme
-        let rect = bounds.insetBy(dx: 0.5, dy: 2)
-        let path = NSBezierPath(roundedRect: rect, xRadius: DesignTokens.radiusMicro, yRadius: DesignTokens.radiusMicro)
-        theme.controlHover.setFill()
-        path.fill()
+        if isHovered {
+            let theme = AppState.shared.resolvedTheme
+            let rect = bounds.insetBy(dx: 0.5, dy: 2)
+            let path = NSBezierPath(roundedRect: rect, xRadius: DesignTokens.radiusMicro, yRadius: DesignTokens.radiusMicro)
+            theme.controlHover.setFill()
+            path.fill()
+        }
+        drawKeyboardFocusRingIfNeeded()
     }
 }
 
 // MARK: - Subfolder Tree Row View
 
 @MainActor
-private final class FolderTreeRowView: NSView {
+private final class FolderTreeRowView: GotooFocusableView {
     let node: FolderTreeNode
     var folderName: String { node.name }
     var countText: String { countLabel.stringValue }
     var onSelect: ((URL) -> Void)?
+
+    override var focusRingCornerRadius: CGFloat { DesignTokens.radiusMicro }
 
     private let iconView: GotooCenteredSymbolView
     private let nameLabel: NSTextField
@@ -599,6 +736,7 @@ private final class FolderTreeRowView: NSView {
         super.init(frame: .zero)
         wantsLayer = true
         toolTip = node.url.path
+        setAccessibilityElement(true)
         setAccessibilityRole(.button)
         setAccessibilityLabel("\(node.name), \(countStr)")
         addSubview(iconView)
@@ -611,6 +749,11 @@ private final class FolderTreeRowView: NSView {
 
     func triggerClickForTesting() {
         onSelect?(node.url)
+    }
+
+    override func handleKeyboardPrimaryAction() -> Bool {
+        onSelect?(node.url)
+        return true
     }
 
     func applyTypography(_ scale: TypographyScale) {
@@ -680,11 +823,13 @@ private final class FolderTreeRowView: NSView {
     }
 
     override func draw(_ dirtyRect: NSRect) {
-        guard isHovered else { return }
-        let theme = AppState.shared.resolvedTheme
-        let path = NSBezierPath(roundedRect: bounds.insetBy(dx: 1, dy: 0.5), xRadius: DesignTokens.radiusMicro, yRadius: DesignTokens.radiusMicro)
-        theme.rowHover.setFill()
-        path.fill()
+        if isHovered {
+            let theme = AppState.shared.resolvedTheme
+            let path = NSBezierPath(roundedRect: bounds.insetBy(dx: 1, dy: 0.5), xRadius: DesignTokens.radiusMicro, yRadius: DesignTokens.radiusMicro)
+            theme.rowHover.setFill()
+            path.fill()
+        }
+        drawKeyboardFocusRingIfNeeded()
     }
 }
 
