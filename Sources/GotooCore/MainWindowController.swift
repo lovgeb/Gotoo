@@ -204,6 +204,9 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
     private var cachedFolderBriefByPane: [UUID: FolderBrief] = [:]
     internal var screenVisibleWidthOverrideForTesting: CGFloat?
     internal var screenVisibleSizeOverrideForTesting: NSSize?
+    private static let pinnedTabCloseConfirmationWindow: TimeInterval = 3.0
+    private var pendingPinnedTabCloseConfirmation: (tabID: UUID, expiresAt: Date)?
+    internal var pinnedTabCloseNowProviderForTesting: (() -> Date)?
 
     public var currentSidebarColumnState: ColumnDisplayState {
         guard sidebarVisible, !sidebarView.isHidden else { return .hidden }
@@ -1818,12 +1821,14 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
         toolbarView.setConfiguredActionIDs(state.settings.toolbarActionIDs)
 
         tabBarView.onSelectTab = { [weak self] id in
+            self?.clearPendingPinnedTabCloseConfirmation()
             self?.state.selectTab(id: id)
             self?.restoreActivePaneFirstResponder()
             self?.dismissInactiveSearchFilterBarsIfNeeded()
         }
         tabBarView.onCloseTab = { [weak self] id in
             guard let self else { return }
+            self.clearPendingPinnedTabCloseConfirmation()
             self.state.performBatch {
                 self.state.closeTab(id: id)
                 self.reloadAllVisiblePanes()
@@ -1838,7 +1843,10 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
             }
             self.restoreActivePaneFirstResponder()
         }
-        tabBarView.onPinTab = { [weak self] id in self?.state.togglePinTab(id: id) }
+        tabBarView.onPinTab = { [weak self] id in
+            self?.clearPendingPinnedTabCloseConfirmation()
+            self?.state.togglePinTab(id: id)
+        }
         tabBarView.onRenameTab = { [weak self] id, title in
             self?.state.renameTab(id: id, title: title)
         }
@@ -1850,6 +1858,7 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
         }
         tabBarView.onCloseOtherTabs = { [weak self] id in
             guard let self else { return }
+            self.clearPendingPinnedTabCloseConfirmation()
             self.state.performBatch {
                 self.state.closeOtherTabs(keeping: id)
                 self.reloadAllVisiblePanes()
@@ -1858,6 +1867,7 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
         }
         tabBarView.onCloseTabsToRight = { [weak self] id in
             guard let self else { return }
+            self.clearPendingPinnedTabCloseConfirmation()
             self.state.performBatch {
                 self.state.closeTabsToRight(of: id)
                 self.reloadAllVisiblePanes()
@@ -2889,6 +2899,7 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
         observerIDs.append(
             state.observe([.tabs, .activeTab, .layout]) { [weak self] topics in
                 guard let self else { return }
+                self.invalidatePendingPinnedTabCloseConfirmationIfNeeded()
                 if topics.contains(.layout) {
                     if self.state.activeTab?.syncBrowsing != true {
                         self.cancelAllSyncBrowseTasks()
@@ -8397,10 +8408,52 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
         }
     }
 
+    private func clearPendingPinnedTabCloseConfirmation() {
+        pendingPinnedTabCloseConfirmation = nil
+    }
+
+    private func invalidatePendingPinnedTabCloseConfirmationIfNeeded() {
+        guard let pending = pendingPinnedTabCloseConfirmation else { return }
+        guard state.activeTabID == pending.tabID,
+            let tab = state.tabs.first(where: { $0.id == pending.tabID }),
+            tab.isPinned
+        else {
+            pendingPinnedTabCloseConfirmation = nil
+            return
+        }
+    }
+
     public func closeCurrentTab() {
-        guard let id = state.activeTabID else { return }
+        guard let id = state.activeTabID,
+            let activeTab = state.tabs.first(where: { $0.id == id })
+        else {
+            clearPendingPinnedTabCloseConfirmation()
+            return
+        }
+
+        let now = pinnedTabCloseNowProviderForTesting?() ?? Date()
+        let forceClose: Bool
+        if activeTab.isPinned {
+            if let pending = pendingPinnedTabCloseConfirmation,
+                pending.tabID == id,
+                now <= pending.expiresAt
+            {
+                forceClose = true
+                clearPendingPinnedTabCloseConfirmation()
+            } else {
+                forceClose = false
+                pendingPinnedTabCloseConfirmation = (
+                    tabID: id,
+                    expiresAt: now.addingTimeInterval(Self.pinnedTabCloseConfirmationWindow)
+                )
+            }
+        } else {
+            forceClose = false
+            clearPendingPinnedTabCloseConfirmation()
+        }
+
         state.performBatch {
-            state.closeTab(id: id)
+            state.closeTab(id: id, force: forceClose)
             reloadAllVisiblePanes()
         }
         restoreActivePaneFirstResponder()
@@ -8427,6 +8480,7 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
 
     public func selectNextTab() {
         guard state.tabs.count > 1 else { return }
+        clearPendingPinnedTabCloseConfirmation()
         state.performBatch {
             state.selectNextTab()
             reloadAllVisiblePanes()
@@ -8435,6 +8489,7 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
 
     public func selectPreviousTab() {
         guard state.tabs.count > 1 else { return }
+        clearPendingPinnedTabCloseConfirmation()
         state.performBatch {
             state.selectPreviousTab()
             reloadAllVisiblePanes()
