@@ -1304,45 +1304,56 @@ public enum PasteRoutingService {
                 )
             }
         case .sftp:
-            if !activeSkipRules.isEmpty {
-                let rootCandidate = TransferSkipCandidate(localURL: localURL, relativePath: localURL.lastPathComponent)
-                if TransferSkipRuleEngine.shouldSkip(rootCandidate, rules: activeSkipRules) {
-                    taskItem.incrementSkippedCount()
-                    onProgress(1.0, 0, 0)
-                    return .success(())
-                }
-                if FileService.isRealDirectory(localURL)
-                    && TransferSkipRuleEngine.directoryContainsSkippedItem(at: localURL, rules: activeSkipRules)
-                {
-                    let sftpItem = NetworkService.SFTPUploadItem(localURL: localURL, remotePath: remotePath)
-                    return await runTrackedSubprocess(processRegistry: processRegistry, taskItem: taskItem) { onProcessCreated in
-                        NetworkService.uploadSFTPBatch(
-                            items: [sftpItem],
-                            config: config,
-                            password: password,
-                            tailscaleRoute: tailscaleRoute,
-                            taskItem: taskItem,
-                            skipRules: activeSkipRules,
-                            isCancelled: { taskItem.isCancelled },
-                            onProgress: onProgress,
-                            onProcessCreated: onProcessCreated
-                        )
-                    }
-                }
-            }
-            return await runTrackedSubprocess(processRegistry: processRegistry, taskItem: taskItem) { onProcessCreated in
-                NetworkService.uploadSFTP(
+            let preparationResult = await BlockingIOExecutor.run {
+                Self.prepareSFTPUpload(
                     localURL: localURL,
-                    config: config,
                     remotePath: remotePath,
-                    password: password,
-                    tailscaleRoute: tailscaleRoute,
-                    isCancelled: { taskItem.isCancelled },
-                    isPaused: { taskItem.isPaused },
-                    waitIfPaused: { taskItem.pauseGate.waitIfPaused() },
-                    onProgress: onProgress,
-                    onProcessCreated: onProcessCreated
+                    skipRules: activeSkipRules
                 )
+            }
+            switch preparationResult {
+            case .failure(let err):
+                return .failure(err)
+            case .success(.skippedRoot):
+                taskItem.incrementSkippedCount()
+                onProgress(1.0, 0, 0)
+                return .success(())
+            case .success(.filteredBatch(let plan)):
+                let sftpItem = NetworkService.SFTPUploadItem(
+                    localURL: localURL,
+                    remotePath: remotePath,
+                    byteSize: plan.totalBytes
+                )
+                return await runTrackedSubprocess(processRegistry: processRegistry, taskItem: taskItem) { onProcessCreated in
+                    NetworkService.uploadSFTPBatch(
+                        items: [sftpItem],
+                        config: config,
+                        password: password,
+                        tailscaleRoute: tailscaleRoute,
+                        taskItem: taskItem,
+                        skipRules: activeSkipRules,
+                        precomputedPlan: plan,
+                        isCancelled: { taskItem.isCancelled },
+                        onProgress: onProgress,
+                        onProcessCreated: onProcessCreated
+                    )
+                }
+            case .success(.directUpload(let knownTotalBytes)):
+                return await runTrackedSubprocess(processRegistry: processRegistry, taskItem: taskItem) { onProcessCreated in
+                    NetworkService.uploadSFTP(
+                        localURL: localURL,
+                        config: config,
+                        remotePath: remotePath,
+                        password: password,
+                        tailscaleRoute: tailscaleRoute,
+                        knownTotalBytes: knownTotalBytes,
+                        isCancelled: { taskItem.isCancelled },
+                        isPaused: { taskItem.isPaused },
+                        waitIfPaused: { taskItem.pauseGate.waitIfPaused() },
+                        onProgress: onProgress,
+                        onProcessCreated: onProcessCreated
+                    )
+                }
             }
         default:
             return .failure(
@@ -1354,6 +1365,42 @@ public enum PasteRoutingService {
                 )
             )
         }
+    }
+
+    internal enum SFTPUploadPreparation: Sendable, Equatable {
+        case skippedRoot
+        case filteredBatch(LocalDirectoryUploadPlanner.UploadPlan)
+        case directUpload(knownTotalBytes: Int64)
+    }
+
+    internal static func prepareSFTPUpload(
+        localURL: URL,
+        remotePath: String,
+        skipRules: [TransferSkipRule]
+    ) -> Result<SFTPUploadPreparation, FileOpError> {
+        if !skipRules.isEmpty {
+            let rootCandidate = TransferSkipCandidate(localURL: localURL, relativePath: localURL.lastPathComponent)
+            if TransferSkipRuleEngine.shouldSkip(rootCandidate, rules: skipRules) {
+                return .success(.skippedRoot)
+            }
+            if FileService.isRealDirectory(localURL) {
+                switch LocalDirectoryUploadPlanner.plan(
+                    localURL: localURL,
+                    remoteRootPath: remotePath,
+                    skipRules: skipRules
+                ) {
+                case .success(let plan):
+                    if plan.skippedCount > 0 {
+                        return .success(.filteredBatch(plan))
+                    }
+                    return .success(.directUpload(knownTotalBytes: max(0, plan.totalBytes)))
+                case .failure(let err):
+                    return .failure(err)
+                }
+            }
+        }
+        let totalBytes = max(0, FileService.totalByteSize(of: [localURL]))
+        return .success(.directUpload(knownTotalBytes: totalBytes))
     }
     internal static func downloadWebDAVDirectory(
         config: ServerConnectionConfig,

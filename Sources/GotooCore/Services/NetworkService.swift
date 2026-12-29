@@ -2453,6 +2453,7 @@ public enum NetworkService {
     internal static func buildSFTPBatchUploadPlan(
         items: [SFTPUploadItem],
         skipRules: [TransferSkipRule] = [],
+        precomputedPlan: LocalDirectoryUploadPlanner.UploadPlan? = nil,
         onItemSkipped: (() -> Void)? = nil
     ) -> Result<SFTPBatchUploadPlan, FileOpError> {
         var commands: [String] = []
@@ -2461,8 +2462,53 @@ public enum NetworkService {
         plannedItems.reserveCapacity(items.count)
         var totalBytes: Int64 = 0
         var skippedCount = 0
+        let unsafePathError = FileOpError(message: "SFTP 路径不安全或包含非法字符")
+
+        func appendDirectoryPlan(_ dirPlan: LocalDirectoryUploadPlanner.UploadPlan, for item: SFTPUploadItem) -> FileOpError? {
+            if dirPlan.skippedCount == 0 {
+                guard case .success(let escLocal) = validatedSFTPPath(item.localURL.path),
+                    case .success(let escRemote) = validatedSFTPPath(item.remotePath)
+                else {
+                    return unsafePathError
+                }
+                let plannedSize = max(0, dirPlan.totalBytes)
+                commands.append("put -r \(escLocal) \(escRemote)")
+                plannedItems.append(SFTPUploadItem(localURL: item.localURL, remotePath: item.remotePath, byteSize: plannedSize))
+                totalBytes += plannedSize
+                return nil
+            }
+            skippedCount += dirPlan.skippedCount
+            for dir in dirPlan.directories {
+                guard case .success(let escDir) = validatedSFTPPath(dir) else {
+                    return unsafePathError
+                }
+                commands.append("-mkdir \(escDir)")
+            }
+            for file in dirPlan.files {
+                guard case .success(let escLocal) = validatedSFTPPath(file.localURL.path),
+                    case .success(let escRemote) = validatedSFTPPath(file.remotePath)
+                else {
+                    return unsafePathError
+                }
+                commands.append("put \(escLocal) \(escRemote)")
+                plannedItems.append(SFTPUploadItem(localURL: file.localURL, remotePath: file.remotePath, byteSize: file.size))
+                totalBytes += max(0, file.size)
+            }
+            return nil
+        }
 
         for item in items {
+            if items.count == 1, let precomputedPlan {
+                if let onItemSkipped, precomputedPlan.skippedCount > 0 {
+                    for _ in 0..<precomputedPlan.skippedCount {
+                        onItemSkipped()
+                    }
+                }
+                if let err = appendDirectoryPlan(precomputedPlan, for: item) {
+                    return .failure(err)
+                }
+                continue
+            }
             if !skipRules.isEmpty {
                 let candidate = TransferSkipCandidate(localURL: item.localURL, relativePath: item.remotePath)
                 if TransferSkipRuleEngine.shouldSkip(candidate, rules: skipRules) {
@@ -2470,9 +2516,7 @@ public enum NetworkService {
                     onItemSkipped?()
                     continue
                 }
-                if FileService.isRealDirectory(item.localURL)
-                    && TransferSkipRuleEngine.directoryContainsSkippedItem(at: item.localURL, rules: skipRules)
-                {
+                if FileService.isRealDirectory(item.localURL) {
                     switch LocalDirectoryUploadPlanner.plan(
                         localURL: item.localURL,
                         remoteRootPath: item.remotePath,
@@ -2480,22 +2524,8 @@ public enum NetworkService {
                         onItemSkipped: onItemSkipped
                     ) {
                     case .success(let dirPlan):
-                        skippedCount += dirPlan.skippedCount
-                        for dir in dirPlan.directories {
-                            guard case .success(let escDir) = validatedSFTPPath(dir) else {
-                                return .failure(FileOpError(message: "SFTP 路径不安全或包含非法字符"))
-                            }
-                            commands.append("-mkdir \(escDir)")
-                        }
-                        for file in dirPlan.files {
-                            guard case .success(let escLocal) = validatedSFTPPath(file.localURL.path),
-                                case .success(let escRemote) = validatedSFTPPath(file.remotePath)
-                            else {
-                                return .failure(FileOpError(message: "SFTP 路径不安全或包含非法字符"))
-                            }
-                            commands.append("put \(escLocal) \(escRemote)")
-                            plannedItems.append(SFTPUploadItem(localURL: file.localURL, remotePath: file.remotePath, byteSize: file.size))
-                            totalBytes += max(0, file.size)
+                        if let err = appendDirectoryPlan(dirPlan, for: item) {
+                            return .failure(err)
                         }
                         continue
                     case .failure(let err):
@@ -2506,7 +2536,7 @@ public enum NetworkService {
             guard case .success(let escLocal) = validatedSFTPPath(item.localURL.path),
                 case .success(let escRemote) = validatedSFTPPath(item.remotePath)
             else {
-                return .failure(FileOpError(message: "SFTP 路径不安全或包含非法字符"))
+                return .failure(unsafePathError)
             }
             commands.append("put -r \(escLocal) \(escRemote)")
             plannedItems.append(item)
@@ -2535,6 +2565,7 @@ public enum NetworkService {
         resumeExisting: Bool = false,
         bandwidthLimitKBps: Int? = nil,
         inactivityTimeout: TimeInterval = 60,
+        knownTotalBytes: Int64? = nil,
         isCancelled: @Sendable () -> Bool = { false },
         isPaused: @Sendable () -> Bool = { false },
         waitIfPaused: @Sendable () -> Bool = { true },
@@ -2551,7 +2582,9 @@ public enum NetworkService {
             return .failure(FileOpError(message: "本地项目不存在：\(localURL.lastPathComponent)"))
         }
         let total: Int64
-        if isLocalDir.boolValue {
+        if let knownTotalBytes {
+            total = max(0, knownTotalBytes)
+        } else if isLocalDir.boolValue {
             total = FileService.totalByteSize(of: [localURL])
         } else {
             total = (try? FileManager.default.attributesOfItem(atPath: localURL.path)[.size] as? Int64) ?? 0
@@ -2590,6 +2623,7 @@ public enum NetworkService {
         bandwidthLimitKBps: Int? = nil,
         taskItem: TaskQueue.TaskItem? = nil,
         skipRules: [TransferSkipRule]? = nil,
+        precomputedPlan: LocalDirectoryUploadPlanner.UploadPlan? = nil,
         isCancelled: (@Sendable () -> Bool)? = nil,
         onProgress: (@Sendable (Double, Int64, Int64) -> Void)? = nil,
         onItemCompleted: (@Sendable (Int) -> Void)? = nil,
@@ -2605,6 +2639,7 @@ public enum NetworkService {
             isCancelled: isCancelled,
             taskItem: taskItem,
             skipRules: skipRules,
+            precomputedPlan: precomputedPlan,
             onAskpassCreated: nil,
             onProgress: onProgress,
             onItemCompleted: onItemCompleted,
@@ -2622,6 +2657,7 @@ public enum NetworkService {
         isCancelled: (@Sendable () -> Bool)? = nil,
         taskItem: TaskQueue.TaskItem? = nil,
         skipRules: [TransferSkipRule]? = nil,
+        precomputedPlan: LocalDirectoryUploadPlanner.UploadPlan? = nil,
         onAskpassCreated: (@Sendable (URL) -> Void)? = nil,
         onProgress: (@Sendable (Double, Int64, Int64) -> Void)? = nil,
         onItemCompleted: (@Sendable (Int) -> Void)? = nil,
@@ -2632,7 +2668,7 @@ public enum NetworkService {
         }
         let effectiveSkipRules = skipRules ?? TransferSkipRuleEngine.resolveActiveRules(for: config)
         let plan: SFTPBatchUploadPlan
-        switch buildSFTPBatchUploadPlan(items: items, skipRules: effectiveSkipRules) {
+        switch buildSFTPBatchUploadPlan(items: items, skipRules: effectiveSkipRules, precomputedPlan: precomputedPlan) {
         case .success(let built): plan = built
         case .failure(let err): return .failure(err)
         }

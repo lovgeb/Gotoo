@@ -441,6 +441,132 @@ struct BatchUploadAndWebDAVPoolTests {
         }
     }
 
+    @Test("buildSFTPBatchUploadPlan reuses precomputed UploadPlan without scanning filesystem")
+    func sftpBatchPlanReusesPrecomputedPlan() {
+        let syntheticRoot = URL(fileURLWithPath: "/nonexistent-gotoo-precomputed-dir")
+        let syntheticFile = syntheticRoot.appendingPathComponent("app.swift")
+        let item = NetworkService.SFTPUploadItem(localURL: syntheticRoot, remotePath: "/remote/project", byteSize: 512)
+        let tempRule = TransferSkipRule(name: "Temp", target: .filesOnly, patterns: ["*.tmp"])
+
+        let filteredPlan = LocalDirectoryUploadPlanner.UploadPlan(
+            directories: ["/remote/project"],
+            files: [LocalDirectoryUploadPlanner.PlannedFile(localURL: syntheticFile, remotePath: "/remote/project/app.swift", size: 512)],
+            totalBytes: 512,
+            skippedCount: 2
+        )
+        let skippedCallbacks = LockedCounter()
+        guard
+            case .success(let builtFiltered) = NetworkService.buildSFTPBatchUploadPlan(
+                items: [item],
+                skipRules: [tempRule],
+                precomputedPlan: filteredPlan,
+                onItemSkipped: { _ = skippedCallbacks.increment() }
+            )
+        else {
+            Issue.record("Expected precomputed filtered plan to succeed without filesystem access")
+            return
+        }
+        #expect(builtFiltered.skippedCount == 2)
+        #expect(skippedCallbacks.totalValue == 2)
+        #expect(builtFiltered.totalBytes == 512)
+        #expect(builtFiltered.commands.count == 2)
+        #expect(builtFiltered.commands.first?.hasPrefix("-mkdir ") == true)
+        #expect(builtFiltered.commands.last?.hasPrefix("put ") == true)
+
+        let cleanPlan = LocalDirectoryUploadPlanner.UploadPlan(
+            directories: ["/remote/project"],
+            files: [LocalDirectoryUploadPlanner.PlannedFile(localURL: syntheticFile, remotePath: "/remote/project/app.swift", size: 4096)],
+            totalBytes: 4096,
+            skippedCount: 0
+        )
+        guard
+            case .success(let builtClean) = NetworkService.buildSFTPBatchUploadPlan(
+                items: [item],
+                skipRules: [tempRule],
+                precomputedPlan: cleanPlan
+            )
+        else {
+            Issue.record("Expected precomputed clean plan to emit put -r fast path")
+            return
+        }
+        #expect(builtClean.skippedCount == 0)
+        #expect(builtClean.totalBytes == 4096)
+        #expect(builtClean.commands.count == 1)
+        #expect(builtClean.commands.first?.hasPrefix("put -r ") == true)
+    }
+
+    @Test("buildSFTPBatchUploadPlan scans unplanned directory once and keeps put -r when nothing is skipped")
+    func sftpBatchPlanSingleScanFastPathAndFilteredFallback() throws {
+        let root = try makeTempDir(prefix: "gotoo-sftp-single-scan")
+        defer { try? FileManager.default.removeItem(at: root) }
+
+        let folder = root.appendingPathComponent("site", isDirectory: true)
+        let sub = folder.appendingPathComponent("assets", isDirectory: true)
+        try FileManager.default.createDirectory(at: sub, withIntermediateDirectories: true)
+        try Data(repeating: 1, count: 10).write(to: folder.appendingPathComponent("index.html"))
+        try Data(repeating: 2, count: 20).write(to: sub.appendingPathComponent("app.css"))
+
+        let tempRule = TransferSkipRule(name: "Temp", target: .filesOnly, patterns: ["*.tmp"])
+        let item = NetworkService.SFTPUploadItem(localURL: folder, remotePath: "/var/www/site", byteSize: 30)
+
+        let cleanPlan = try NetworkService.buildSFTPBatchUploadPlan(items: [item], skipRules: [tempRule]).get()
+        #expect(cleanPlan.skippedCount == 0)
+        #expect(cleanPlan.totalBytes == 30)
+        #expect(cleanPlan.commands.count == 1)
+        #expect(cleanPlan.commands.first?.hasPrefix("put -r ") == true)
+
+        try Data(repeating: 3, count: 50).write(to: sub.appendingPathComponent("draft.tmp"))
+        let filteredPlan = try NetworkService.buildSFTPBatchUploadPlan(items: [item], skipRules: [tempRule]).get()
+        #expect(filteredPlan.skippedCount == 1)
+        #expect(filteredPlan.totalBytes == 30)
+        let hasPutR = filteredPlan.commands.contains { $0.hasPrefix("put -r ") }
+        let putCount = filteredPlan.commands.filter { $0.hasPrefix("put ") }.count
+        let mkdirCount = filteredPlan.commands.filter { $0.hasPrefix("-mkdir ") }.count
+        #expect(!hasPutR)
+        #expect(putCount == 2)
+        #expect(mkdirCount == 2)
+    }
+
+    @Test("PasteRoutingService.prepareSFTPUpload returns skippedRoot, directUpload, or filteredBatch in one pass")
+    func pasteRoutingPrepareSFTPUploadModes() throws {
+        let root = try makeTempDir(prefix: "gotoo-paste-sftp-prep")
+        defer { try? FileManager.default.removeItem(at: root) }
+
+        let tempRule = TransferSkipRule(name: "Temp", target: .filesOnly, patterns: ["*.tmp"])
+        let skippedFile = root.appendingPathComponent("ignored.tmp")
+        try Data("x".utf8).write(to: skippedFile)
+        let skippedPrep = try PasteRoutingService.prepareSFTPUpload(
+            localURL: skippedFile,
+            remotePath: "/remote/ignored.tmp",
+            skipRules: [tempRule]
+        ).get()
+        #expect(skippedPrep == .skippedRoot)
+
+        let folder = root.appendingPathComponent("bundle", isDirectory: true)
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        try Data(repeating: 0x55, count: 30).write(to: folder.appendingPathComponent("data.bin"))
+        let directPrep = try PasteRoutingService.prepareSFTPUpload(
+            localURL: folder,
+            remotePath: "/remote/bundle",
+            skipRules: [tempRule]
+        ).get()
+        #expect(directPrep == .directUpload(knownTotalBytes: 30))
+
+        try Data(repeating: 0x66, count: 40).write(to: folder.appendingPathComponent("cache.tmp"))
+        let filteredPrep = try PasteRoutingService.prepareSFTPUpload(
+            localURL: folder,
+            remotePath: "/remote/bundle",
+            skipRules: [tempRule]
+        ).get()
+        if case .filteredBatch(let plan) = filteredPrep {
+            #expect(plan.skippedCount == 1)
+            #expect(plan.totalBytes == 30)
+            #expect(plan.files.count == 1)
+        } else {
+            Issue.record("Expected .filteredBatch when folder contains skipped descendant")
+        }
+    }
+
     @Test("Cancelling running SFTP batch upload terminates the active process immediately")
     func sftpBatchCancellationTerminatesProcess() async throws {
         let dir = try makeTempDir(prefix: "gotoo-sftp-cancel")
