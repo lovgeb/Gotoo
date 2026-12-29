@@ -101,8 +101,10 @@ public enum SSHHostKeyService {
         defaultSSHDirectoryURL
         .appendingPathComponent("known_hosts", isDirectory: false).path
 
-    /// Validates and canonicalizes a `known_hosts` path, rejecting symlinks, non-regular files,
-    /// traversal components, and any file not directly inside canonical `~/.ssh/` (or `allowedBaseDirectory` in tests).
+    /// Validates and canonicalizes a `known_hosts` path, allowing a symlinked `~/.ssh`
+    /// directory while rejecting symlinks/non-regular files for the target file itself,
+    /// traversal components, non-`known_hosts` filenames, and any file outside canonical
+    /// `~/.ssh/` (or `allowedBaseDirectory` in tests).
     internal static func validateKnownHostsPath(
         _ rawPath: String,
         allowedBaseDirectory: URL? = nil
@@ -132,22 +134,15 @@ public enum SSHHostKeyService {
         }
 
         let baseDirURL = allowedBaseDirectory ?? defaultSSHDirectoryURL
-        guard !isSymbolicLink(atPath: baseDirURL.path) else {
-            return .failure(invalidPathError)
-        }
         let canonicalBaseURL = baseDirURL.resolvingSymlinksInPath().standardizedFileURL
 
         let standardizedTarget = rawURL.standardizedFileURL
         let fileName = standardizedTarget.lastPathComponent
-        guard !fileName.isEmpty, fileName != ".", fileName != ".." else {
+        guard isAllowedKnownHostsFileName(fileName, allowCustomTestName: allowedBaseDirectory != nil) else {
             return .failure(invalidPathError)
         }
 
         let parentURL = standardizedTarget.deletingLastPathComponent()
-        guard !isSymbolicLink(atPath: parentURL.path) else {
-            return .failure(invalidPathError)
-        }
-
         let canonicalParentURL = parentURL.resolvingSymlinksInPath().standardizedFileURL
         guard canonicalParentURL.path == canonicalBaseURL.path else {
             return .failure(invalidPathError)
@@ -163,10 +158,14 @@ public enum SSHHostKeyService {
         return .success(canonicalTargetURL.path)
     }
 
-    private static func isSymbolicLink(atPath path: String) -> Bool {
-        var st = stat()
-        guard lstat(path, &st) == 0 else { return false }
-        return (st.st_mode & S_IFMT) == S_IFLNK
+    private static func isAllowedKnownHostsFileName(_ fileName: String, allowCustomTestName: Bool) -> Bool {
+        if fileName == "known_hosts" || fileName == "known_hosts2" {
+            return true
+        }
+        if allowCustomTestName && fileName == "custom_known_hosts" {
+            return true
+        }
+        return false
     }
 
     private static func isExistingNonRegularFile(atPath path: String) -> Bool {
@@ -633,22 +632,20 @@ public enum SSHHostKeyService {
 
         let targetURL = URL(fileURLWithPath: targetPath)
         let fileManager = FileManager.default
-        let hadExistingFile = fileManager.fileExists(atPath: targetPath)
-        var snapshotData: Data?
-        var snapshotPermissions = 0o600
+        let existingSnapshot: (data: Data, permissions: Int)?
+        do {
+            existingSnapshot = try readRegularFileNoFollow(at: targetURL)
+        } catch {
+            if let fileOpError = error as? FileOpError {
+                return .failure(fileOpError)
+            }
+            return .failure(FileOpError.from(error, action: "known_hosts"))
+        }
+        let hadExistingFile = existingSnapshot != nil
+        let snapshotData = existingSnapshot?.data
+        let snapshotPermissions = existingSnapshot?.permissions ?? 0o600
 
         if hadExistingFile {
-            do {
-                snapshotData = try Data(contentsOf: targetURL)
-                if let attrs = try? fileManager.attributesOfItem(atPath: targetPath),
-                    let perms = attrs[.posixPermissions] as? Int
-                {
-                    snapshotPermissions = perms
-                }
-            } catch {
-                return .failure(FileOpError.from(error, action: "known_hosts"))
-            }
-
             let removeResult = await runRemoveKnownHostKeyCommand(
                 host: validHost,
                 port: port,
@@ -784,26 +781,128 @@ public enum SSHHostKeyService {
             .filter { !$0.isEmpty && !$0.hasPrefix("#") }
     }
 
-    private static func writeVerifiedKeyLines(to targetURL: URL, keyLines: [String]) throws {
+    private static func invalidKnownHostsPathError() -> FileOpError {
+        FileOpError(
+            message: GotooL10n.text(
+                "sshHostKey.error.invalidKnownHostsPath",
+                defaultValue: "Invalid known_hosts file path."
+            )
+        )
+    }
+
+    private static func readRegularFileNoFollow(at targetURL: URL) throws -> (data: Data, permissions: Int)? {
+        let fd = Darwin.open(targetURL.path, O_RDONLY | O_NOFOLLOW)
+        if fd < 0 {
+            let err = errno
+            if err == ENOENT {
+                return nil
+            }
+            if err == ELOOP {
+                throw invalidKnownHostsPathError()
+            }
+            throw NSError(domain: NSPOSIXErrorDomain, code: Int(err))
+        }
+        defer { _ = Darwin.close(fd) }
+
+        var st = stat()
+        guard Darwin.fstat(fd, &st) == 0 else {
+            throw NSError(domain: NSPOSIXErrorDomain, code: Int(errno))
+        }
+        guard (st.st_mode & S_IFMT) == S_IFREG else {
+            throw invalidKnownHostsPathError()
+        }
+
+        var data = Data()
+        var buffer = [UInt8](repeating: 0, count: 16_384)
+        while true {
+            let bytesRead = buffer.withUnsafeMutableBytes { rawBuffer -> Int in
+                guard let base = rawBuffer.baseAddress else { return 0 }
+                return Darwin.read(fd, base, rawBuffer.count)
+            }
+            if bytesRead < 0 {
+                if errno == EINTR { continue }
+                throw NSError(domain: NSPOSIXErrorDomain, code: Int(errno))
+            }
+            if bytesRead == 0 {
+                break
+            }
+            data.append(contentsOf: buffer.prefix(bytesRead))
+        }
+        return (data, Int(st.st_mode & 0o777))
+    }
+
+    private static func atomicWriteRegularFile(
+        data: Data,
+        to targetURL: URL,
+        permissions: mode_t
+    ) throws {
         let fileManager = FileManager.default
         let dirURL = targetURL.deletingLastPathComponent()
-        guard !isSymbolicLink(atPath: dirURL.path), !isExistingNonRegularFile(atPath: targetURL.path) else {
-            throw FileOpError(
-                message: GotooL10n.text(
-                    "sshHostKey.error.invalidKnownHostsPath",
-                    defaultValue: "Invalid known_hosts file path."
-                )
-            )
-        }
         try fileManager.createDirectory(
             at: dirURL,
             withIntermediateDirectories: true,
             attributes: [.posixPermissions: 0o700]
         )
+
+        guard !isExistingNonRegularFile(atPath: targetURL.path) else {
+            throw invalidKnownHostsPathError()
+        }
+
+        let tempURL = dirURL.appendingPathComponent(".known_hosts.tmp.\(UUID().uuidString)", isDirectory: false)
+        let fd = Darwin.open(tempURL.path, O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW, mode_t(0o600))
+        guard fd >= 0 else {
+            throw NSError(domain: NSPOSIXErrorDomain, code: Int(errno))
+        }
+
+        var didClose = false
+        var didRename = false
+        defer {
+            if !didClose {
+                _ = Darwin.close(fd)
+            }
+            if !didRename {
+                _ = Darwin.unlink(tempURL.path)
+            }
+        }
+
+        guard Darwin.fchmod(fd, permissions) == 0 else {
+            throw NSError(domain: NSPOSIXErrorDomain, code: Int(errno))
+        }
+
+        try data.withUnsafeBytes { rawBuffer in
+            guard let base = rawBuffer.baseAddress else { return }
+            var totalWritten = 0
+            while totalWritten < rawBuffer.count {
+                let written = Darwin.write(fd, base.advanced(by: totalWritten), rawBuffer.count - totalWritten)
+                if written < 0 {
+                    if errno == EINTR { continue }
+                    throw NSError(domain: NSPOSIXErrorDomain, code: Int(errno))
+                }
+                totalWritten += written
+            }
+        }
+
+        _ = Darwin.fsync(fd)
+        guard Darwin.close(fd) == 0 else {
+            didClose = true
+            throw NSError(domain: NSPOSIXErrorDomain, code: Int(errno))
+        }
+        didClose = true
+
+        guard !isExistingNonRegularFile(atPath: targetURL.path) else {
+            throw invalidKnownHostsPathError()
+        }
+
+        guard Darwin.rename(tempURL.path, targetURL.path) == 0 else {
+            throw NSError(domain: NSPOSIXErrorDomain, code: Int(errno))
+        }
+        didRename = true
+    }
+
+    private static func writeVerifiedKeyLines(to targetURL: URL, keyLines: [String]) throws {
         var existing = ""
-        if fileManager.fileExists(atPath: targetURL.path) {
-            let existingData = try Data(contentsOf: targetURL)
-            guard let decoded = String(data: existingData, encoding: .utf8) else {
+        if let existingFile = try readRegularFileNoFollow(at: targetURL) {
+            guard let decoded = String(data: existingFile.data, encoding: .utf8) else {
                 throw FileOpError(
                     message: GotooL10n.text(
                         "sshHostKey.error.invalidKnownHostsEncoding",
@@ -818,8 +917,11 @@ public enum SSHHostKeyService {
         }
         existing.append(keyLines.joined(separator: "\n"))
         existing.append("\n")
-        try existing.write(to: targetURL, atomically: true, encoding: .utf8)
-        try fileManager.setAttributes([.posixPermissions: 0o600], ofItemAtPath: targetURL.path)
+        try atomicWriteRegularFile(
+            data: Data(existing.utf8),
+            to: targetURL,
+            permissions: mode_t(0o600)
+        )
     }
 
     private static func restoreKnownHostsSnapshot(
@@ -827,11 +929,9 @@ public enum SSHHostKeyService {
         permissions: Int,
         to targetURL: URL
     ) {
-        try? data.write(to: targetURL, options: .atomic)
-        try? FileManager.default.setAttributes(
-            [.posixPermissions: permissions],
-            ofItemAtPath: targetURL.path
-        )
+        guard !isExistingNonRegularFile(atPath: targetURL.path) else { return }
+        let mode = mode_t(permissions & 0o777)
+        try? atomicWriteRegularFile(data: data, to: targetURL, permissions: mode)
     }
 
     private static func runRemoveKnownHostKeyCommand(

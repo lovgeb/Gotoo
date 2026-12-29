@@ -756,11 +756,11 @@ struct SSHHostKeyAndProtocolTranscriptTests {
             Issue.record("Expected buildRemoveKeyArguments to reject path outside ~/.ssh/")
         }
 
-        // Symlink inside an allowed base directory must still be rejected.
+        // Symlink inside an allowed base directory must still be rejected (use allowed filename so symlink check is exercised).
         let allowedDir = tempDir.appendingPathComponent("allowed_ssh", isDirectory: true)
         try fm.createDirectory(at: allowedDir, withIntermediateDirectories: true)
         try "original-outside".write(to: outsideFile, atomically: true, encoding: .utf8)
-        let symlinkFile = allowedDir.appendingPathComponent("known_hosts_link")
+        let symlinkFile = allowedDir.appendingPathComponent("known_hosts")
         try fm.createSymbolicLink(at: symlinkFile, withDestinationURL: outsideFile)
 
         let symlinkReplace = await SSHHostKeyService.replaceKnownHostKey(
@@ -801,6 +801,149 @@ struct SSHHostKeyAndProtocolTranscriptTests {
         if case .success = traversalTrust {
             Issue.record("Expected trustUnknownHostKey to reject .. traversal path")
         }
+    }
+
+    @Test("Rejects non-known_hosts filenames inside ~/.ssh such as authorized_keys, config, and private keys")
+    func rejectsNonKnownHostsFilenamesInsideSSH() async throws {
+        let fm = FileManager.default
+        let tempDir = fm.temporaryDirectory.appendingPathComponent("gotoo-ssh-fname-\(UUID().uuidString)", isDirectory: true)
+        try fm.createDirectory(at: tempDir, withIntermediateDirectories: true)
+        defer { try? fm.removeItem(at: tempDir) }
+
+        let fp = SSHHostKeyFingerprint(
+            keyType: "ED25519",
+            sha256Fingerprint: "SHA256:FilenameGuardKey",
+            bits: 256,
+            rawKeyLine: "fname.example.com ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIFilenameGuardKey"
+        )
+        let pool = SSHControlMasterPool(baseDirectoryPath: tempDir.appendingPathComponent("ctl").path)
+
+        for sensitiveName in ["authorized_keys", "config", "id_ed25519", "id_rsa"] {
+            let stderr = """
+                @@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@
+                @    WARNING: REMOTE HOST IDENTIFICATION HAS CHANGED!     @
+                @@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@
+                Offending ED25519 key in ~/.ssh/\(sensitiveName):1
+                Host key verification failed.
+                """
+            let parsed = SSHHostKeyService.parseHostKeyError(
+                stderr: stderr,
+                fallbackHost: "fname.example.com",
+                fallbackPort: 22
+            )
+            #expect(parsed != nil)
+            #expect(parsed?.offendingKnownHostsPath == nil)
+            #expect(parsed?.offendingLineNumber == nil)
+
+            let directInfo = SSHHostKeyMismatchInfo(
+                host: "fname.example.com",
+                port: 22,
+                offendingKnownHostsPath: "~/.ssh/\(sensitiveName)",
+                offendingLineNumber: 1
+            )
+            #expect(directInfo.targetKnownHostsPath == SSHHostKeyService.defaultKnownHostsPath)
+
+            let sensitiveURL = tempDir.appendingPathComponent(sensitiveName)
+            try "original-\(sensitiveName)\n".write(to: sensitiveURL, atomically: true, encoding: .utf8)
+
+            let trustResult = SSHHostKeyService.trustUnknownHostKey(
+                host: "fname.example.com",
+                port: 22,
+                fingerprints: [fp],
+                knownHostsPath: sensitiveURL.path,
+                controlMasterPool: pool,
+                allowedBaseDirectory: tempDir
+            )
+            if case .success = trustResult {
+                Issue.record("Expected trustUnknownHostKey to reject \(sensitiveName)")
+            }
+
+            let replaceResult = await SSHHostKeyService.replaceKnownHostKey(
+                host: "fname.example.com",
+                port: 22,
+                fingerprints: [fp],
+                knownHostsPath: sensitiveURL.path,
+                controlMasterPool: pool,
+                allowedBaseDirectory: tempDir
+            )
+            if case .success = replaceResult {
+                Issue.record("Expected replaceKnownHostKey to reject \(sensitiveName)")
+            }
+
+            let removeArgs = SSHHostKeyService.buildRemoveKeyArguments(
+                host: "fname.example.com",
+                port: 22,
+                knownHostsPath: sensitiveURL.path,
+                allowedBaseDirectory: tempDir
+            )
+            if case .success = removeArgs {
+                Issue.record("Expected buildRemoveKeyArguments to reject \(sensitiveName)")
+            }
+
+            #expect(try String(contentsOf: sensitiveURL, encoding: .utf8) == "original-\(sensitiveName)\n")
+        }
+    }
+
+    @Test("Allows a symlinked ~/.ssh base directory while still rejecting a symlinked known_hosts file")
+    func allowsSymlinkedSSHBaseDirectory() async throws {
+        let fm = FileManager.default
+        let tempDir = fm.temporaryDirectory.appendingPathComponent("gotoo-ssh-symlink-dir-\(UUID().uuidString)", isDirectory: true)
+        try fm.createDirectory(at: tempDir, withIntermediateDirectories: true)
+        defer { try? fm.removeItem(at: tempDir) }
+
+        let realSSHDir = tempDir.appendingPathComponent("dotfiles_ssh", isDirectory: true)
+        try fm.createDirectory(at: realSSHDir, withIntermediateDirectories: true)
+        let symlinkedSSHDir = tempDir.appendingPathComponent("home_ssh", isDirectory: true)
+        try fm.createSymbolicLink(at: symlinkedSSHDir, withDestinationURL: realSSHDir)
+
+        let knownHostsViaSymlinkDir = symlinkedSSHDir.appendingPathComponent("known_hosts")
+        let keyLine = "symlink-dir.example.com ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAISymlinkDirKey"
+        let fp = SSHHostKeyFingerprint(
+            keyType: "ED25519",
+            sha256Fingerprint: "SHA256:SymlinkDirKey",
+            bits: 256,
+            rawKeyLine: keyLine
+        )
+        let pool = SSHControlMasterPool(baseDirectoryPath: tempDir.appendingPathComponent("ctl").path)
+
+        let trustResult = SSHHostKeyService.trustUnknownHostKey(
+            host: "symlink-dir.example.com",
+            port: 22,
+            fingerprints: [fp],
+            knownHostsPath: knownHostsViaSymlinkDir.path,
+            controlMasterPool: pool,
+            allowedBaseDirectory: symlinkedSSHDir
+        )
+        if case .failure(let err) = trustResult {
+            Issue.record("Expected symlinked base directory to succeed, got: \(err.message)")
+            return
+        }
+
+        let realKnownHosts = realSSHDir.appendingPathComponent("known_hosts")
+        let content = try String(contentsOf: realKnownHosts, encoding: .utf8)
+        #expect(content.contains(keyLine))
+        let attrs = try fm.attributesOfItem(atPath: realKnownHosts.path)
+        let perms = (attrs[.posixPermissions] as? Int) ?? 0
+        #expect(perms == 0o600)
+
+        // A symlinked known_hosts file inside the symlinked base directory must still be rejected.
+        let outsideTarget = tempDir.appendingPathComponent("outside.txt")
+        try "untouched".write(to: outsideTarget, atomically: true, encoding: .utf8)
+        let symlinkedKnownHosts2 = realSSHDir.appendingPathComponent("known_hosts2")
+        try fm.createSymbolicLink(at: symlinkedKnownHosts2, withDestinationURL: outsideTarget)
+
+        let badTargetResult = SSHHostKeyService.trustUnknownHostKey(
+            host: "symlink-dir.example.com",
+            port: 22,
+            fingerprints: [fp],
+            knownHostsPath: symlinkedSSHDir.appendingPathComponent("known_hosts2").path,
+            controlMasterPool: pool,
+            allowedBaseDirectory: symlinkedSSHDir
+        )
+        if case .success = badTargetResult {
+            Issue.record("Expected symlinked known_hosts target inside symlinked base directory to be rejected")
+        }
+        #expect(try String(contentsOf: outsideTarget, encoding: .utf8) == "untouched")
     }
 
     @Test("Refuses to truncate non-UTF-8 existing known_hosts file")
@@ -972,7 +1115,7 @@ struct SSHHostKeyAndProtocolTranscriptTests {
         let loader = ScriptedFingerprintLoader(responses: [
             .failure(FileOpError(message: "Host unreachable")),
             .success([invalidFP]),
-            .success([validFP]),
+            .success([invalidFP, validFP]),
         ])
         let info = SSHHostKeyMismatchInfo(
             host: "announce.example.com",

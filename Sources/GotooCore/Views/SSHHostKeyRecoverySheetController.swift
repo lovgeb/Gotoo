@@ -127,15 +127,18 @@ private final class FingerprintKeyViewTextView: NSTextView {
     }
 
     override func keyDown(with event: NSEvent) {
-        let isBacktab = event.charactersIgnoringModifiers == "\u{19}"
-        let isTabKey = event.keyCode == 48 || event.charactersIgnoringModifiers == "\t"
-        if isBacktab || (isTabKey && event.modifierFlags.contains(.shift)) {
-            window?.selectPreviousKeyView(self)
-            return
-        }
-        if isTabKey {
-            window?.selectNextKeyView(self)
-            return
+        let disallowedModifiers = event.modifierFlags.intersection([.control, .option, .command])
+        if disallowedModifiers.isEmpty {
+            let isBacktab = event.charactersIgnoringModifiers == "\u{19}"
+            let isTabKey = event.keyCode == 48 || event.charactersIgnoringModifiers == "\t"
+            if isBacktab || (isTabKey && event.modifierFlags.contains(.shift)) {
+                window?.selectPreviousKeyView(self)
+                return
+            }
+            if isTabKey {
+                window?.selectNextKeyView(self)
+                return
+            }
         }
         super.keyDown(with: event)
     }
@@ -293,7 +296,6 @@ public final class SSHHostKeyRecoverySheetController: GotooAccessibleWindowContr
         applyTextScale()
         applyTheme()
         registerForThemeUpdates()
-        rebuildKeyViewLoop()
         beginFingerprintFetch()
     }
 
@@ -535,7 +537,6 @@ public final class SSHHostKeyRecoverySheetController: GotooAccessibleWindowContr
             + fpCardBottomGap + dividerH + footerTopGap + btnHeight + footerY
 
         let desiredFingerprintCardH = DesignTokens.scaledDimension(132)
-        let minFingerprintCardH = max(DesignTokens.scaledDimension(72), fontLineHeight(fingerprintTextView.font) * 2 + 24)
         let baseMinHeight: CGFloat = scale <= 1.0 ? 396 : DesignTokens.scaledDimension(396)
         var targetHeight = max(baseMinHeight, fixedChromeHeight + desiredFingerprintCardH)
 
@@ -624,9 +625,9 @@ public final class SSHHostKeyRecoverySheetController: GotooAccessibleWindowContr
         cancelButton.frame = NSRect(x: cancelX, y: footerY, width: cancelW, height: btnHeight)
         confirmButton.frame = NSRect(x: confirmX, y: footerY, width: confirmW, height: btnHeight)
 
-        // Position Fingerprint Card in remaining vertical space (scrollable on small screens)
+        // Position Fingerprint Card in remaining vertical space (scrollable on small screens, never overlapping header)
         let fpCardY = dividerY + dividerH + fpCardBottomGap
-        let availableFingerprintCardH = max(minFingerprintCardH, cursorY - fpCardY)
+        let availableFingerprintCardH = max(0, cursorY - fpCardY)
         fingerprintCard.frame = NSRect(
             x: pad,
             y: fpCardY,
@@ -636,7 +637,7 @@ public final class SSHHostKeyRecoverySheetController: GotooAccessibleWindowContr
         let spinnerSize: CGFloat = 16
         fingerprintSpinner.frame = NSRect(
             x: 14,
-            y: max(8, availableFingerprintCardH - 14 - spinnerSize),
+            y: max(0, availableFingerprintCardH - 14 - spinnerSize),
             width: spinnerSize,
             height: spinnerSize
         )
@@ -644,7 +645,7 @@ public final class SSHHostKeyRecoverySheetController: GotooAccessibleWindowContr
             x: 4,
             y: 4,
             width: max(40, finalContentWidth - 8),
-            height: max(32, availableFingerprintCardH - 8)
+            height: max(0, availableFingerprintCardH - 8)
         )
         let scrollContentWidth = max(40, fingerprintScrollView.contentSize.width)
         fingerprintTextView.frame.size.width = scrollContentWidth
@@ -718,8 +719,12 @@ public final class SSHHostKeyRecoverySheetController: GotooAccessibleWindowContr
                     self.fingerprintTextView.string = lines.joined(separator: "\n\n")
                     self.setConfirmButtonEnabled(true)
                     self.setRetryButtonHidden(true)
+                    let firstVerified = fingerprints.first { fp in
+                        let trimmed = fp.rawKeyLine.trimmingCharacters(in: .whitespacesAndNewlines)
+                        return !trimmed.isEmpty && !trimmed.hasPrefix("#")
+                    }
                     let summary: String
-                    if let first = fingerprints.first {
+                    if let first = firstVerified {
                         summary = String(
                             format: GotooL10n.text(
                                 "sshHostKey.sheet.announceLoadedFormat",
