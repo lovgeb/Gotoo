@@ -358,7 +358,6 @@ struct MarkdownInspectorAndEditorTests {
         controller.previewPanel.disableLiveQuickLookView = true
         defer {
             controller.onQuickLookPanelEventForTesting = nil
-            controller.currentMarkdownPeekPanel?.close()
             controller.currentMarkdownEditorWindow?.close()
             controller.terminalPanel.terminateSession()
             controller.window?.orderOut(nil)
@@ -579,15 +578,7 @@ struct MarkdownInspectorAndEditorTests {
             linkDelegate: editor.previewLinkDelegateForTesting
         )
 
-        // 2. MarkdownPeekPanelController
-        let peek = MarkdownPeekPanelController(fileURL: mdURL)
-        defer { peek.close() }
-        verifyClickGuard(
-            textView: peek.textViewForTesting,
-            linkDelegate: peek.previewLinkDelegateForTesting
-        )
-
-        // 3. PreviewPanelView inline Markdown preview
+        // 2. PreviewPanelView inline Markdown preview
         let panel = PreviewPanelView(frame: NSRect(x: 0, y: 0, width: 300, height: 560))
         panel.disableLiveQuickLookView = true
         verifyClickGuard(
@@ -596,7 +587,7 @@ struct MarkdownInspectorAndEditorTests {
         )
     }
 
-    // MARK: - 9. Load & Save Error Recovery in Markdown Editor and Peek Panel
+    // MARK: - 9. Load & Save Error Recovery in Markdown Editor
 
     @MainActor
     @Test("MarkdownEditorWindowController surfaces unreadable file errors with Retry recovery instead of Read-only")
@@ -631,40 +622,6 @@ struct MarkdownInspectorAndEditorTests {
         #expect(editor.currentEditorText.contains("Loaded after retry."))
         #expect(editor.headings.count == 1)
         #expect(editor.statusTextForTesting.isEmpty)
-    }
-
-    @MainActor
-    @Test("MarkdownPeekPanelController shows dedicated error view, disables Edit and Source controls, and recovers on Retry")
-    func peekPanelUnreadableFileErrorAndRetryRecovery() throws {
-        _ = NSApplication.shared
-        let dir = try makeTempDir()
-        defer { try? FileManager.default.removeItem(at: dir) }
-
-        let missingURL = dir.appendingPathComponent("unreadable-peek.md")
-        let peek = MarkdownPeekPanelController(fileURL: missingURL)
-        defer { peek.close() }
-
-        let loadError = try #require(peek.loadErrorMessage)
-        #expect(!loadError.isEmpty)
-        #expect(peek.isLoadErrorViewVisible == true)
-        #expect(peek.displayedStringForTesting.isEmpty)
-        #expect(peek.isOpenEditorEnabledForTesting == false)
-        #expect(peek.isSourceToggleEnabledForTesting == false)
-
-        // Toggling source mode while in error state must be a no-op
-        peek.toggleSourceMode()
-        #expect(peek.isShowingSource == false)
-        #expect(peek.displayedStringForTesting.isEmpty)
-
-        // Create the file and trigger Retry recovery
-        try "# Peek Recovered\n\n- [x] Visible after retry\n".write(to: missingURL, atomically: true, encoding: .utf8)
-        peek.triggerLoadErrorRetryForTesting()
-
-        #expect(peek.loadErrorMessage == nil)
-        #expect(peek.isLoadErrorViewVisible == false)
-        #expect(peek.isOpenEditorEnabledForTesting == true)
-        #expect(peek.isSourceToggleEnabledForTesting == true)
-        #expect(peek.displayedStringForTesting.contains("☑ Visible after retry"))
     }
 
     @MainActor
