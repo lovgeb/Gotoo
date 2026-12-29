@@ -1,4 +1,5 @@
 import AppKit
+import os
 import UniformTypeIdentifiers
 
 /// Live streaming remote protocol transcript window (Window > Protocol Transcript),
@@ -7,7 +8,21 @@ import UniformTypeIdentifiers
 public final class ProtocolTranscriptWindowController: GotooAccessibleWindowController, NSWindowDelegate, GotooThemeable, TextScaleResponsive {
 
     private let store: ProtocolTranscriptStore
+    private let coalescingInterval: Duration
     private var observerToken: UUID?
+    private let refreshPendingLock = OSAllocatedUnfairLock(initialState: false)
+    private var pendingRefreshTask: Task<Void, Never>?
+
+    private let timestampFormatter: DateFormatter = {
+        let formatter = DateFormatter()
+        formatter.locale = Locale(identifier: "en_US_POSIX")
+        formatter.dateFormat = "HH:mm:ss.SSS"
+        return formatter
+    }()
+
+    internal private(set) var refreshCountForTesting: Int = 0
+    internal var isSubscribedToStoreForTesting: Bool { observerToken != nil }
+    internal var transcriptStringForTesting: String { transcriptTextView.string }
 
     public private(set) var selectedProtocol: ProtocolTranscriptProtocol?
     public private(set) var selectedHost: String?
@@ -32,8 +47,12 @@ public final class ProtocolTranscriptWindowController: GotooAccessibleWindowCont
     private let statusDivider = NSBox(frame: .zero)
     private let statusLabel = NSTextField.gotooOpticallyCenteredLabel("", alignment: .left)
 
-    public init(store: ProtocolTranscriptStore = .shared) {
+    public init(
+        store: ProtocolTranscriptStore = .shared,
+        coalescingInterval: Duration = .milliseconds(100)
+    ) {
         self.store = store
+        self.coalescingInterval = coalescingInterval
         self.pauseButton = GotooPillButton(
             title: GotooL10n.text("transcript.button.pause", defaultValue: "Pause"),
             symbol: "pause.fill",
@@ -75,15 +94,23 @@ public final class ProtocolTranscriptWindowController: GotooAccessibleWindowCont
         applyTextScale()
         applyTheme()
         registerForThemeUpdates()
-        subscribeToStore()
-        reloadTranscript(scrollToBottom: true)
+        refreshLiveTranscript(scrollToBottom: true)
     }
 
     required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
 
     deinit {
+        pendingRefreshTask?.cancel()
         if let token = observerToken {
             store.removeObserver(token)
+        }
+    }
+
+    public override func showWindow(_ sender: Any?) {
+        super.showWindow(sender)
+        subscribeToStore()
+        if !isPaused {
+            refreshLiveTranscript(scrollToBottom: true)
         }
     }
 
@@ -98,8 +125,9 @@ public final class ProtocolTranscriptWindowController: GotooAccessibleWindowCont
     public func applyInitialFilter(protocolKind: ProtocolTranscriptProtocol? = nil, host: String? = nil) {
         selectedProtocol = protocolKind
         selectedHost = (host?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty == false) ? host : nil
-        syncFilterPopUps()
-        reloadTranscript(scrollToBottom: true)
+        let snapshot = isPaused ? frozenEntries : store.allEntries()
+        syncFilterPopUps(from: snapshot)
+        reloadTranscript(scrollToBottom: true, snapshot: snapshot)
     }
 
     public func togglePause() {
@@ -110,18 +138,23 @@ public final class ProtocolTranscriptWindowController: GotooAccessibleWindowCont
             pauseButton.symbolName = "play.fill"
             pauseButton.isToggledOn = true
             pauseButton.toolTip = GotooL10n.text("transcript.button.resumeTooltip", defaultValue: "Resume live streaming")
+            reloadTranscript(scrollToBottom: false, snapshot: frozenEntries)
         } else {
             frozenEntries = []
             pauseButton.title = GotooL10n.text("transcript.button.pause", defaultValue: "Pause")
             pauseButton.symbolName = "pause.fill"
             pauseButton.isToggledOn = false
             pauseButton.toolTip = GotooL10n.text("transcript.button.pauseTooltip", defaultValue: "Pause live streaming")
+            refreshLiveTranscript(scrollToBottom: true)
         }
-        reloadTranscript(scrollToBottom: !isPaused)
     }
 
     public func filteredEntries() -> [ProtocolTranscriptEntry] {
         let source = isPaused ? frozenEntries : store.allEntries()
+        return filterEntries(source)
+    }
+
+    private func filterEntries(_ source: [ProtocolTranscriptEntry]) -> [ProtocolTranscriptEntry] {
         let normalizedHost = selectedHost?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() ?? ""
         let normalizedQuery = searchQuery.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
         return source.filter { entry in
@@ -226,7 +259,7 @@ public final class ProtocolTranscriptWindowController: GotooAccessibleWindowCont
         statusBarView.addSubview(statusLabel)
         content.addSubview(statusBarView)
 
-        syncFilterPopUps()
+        syncFilterPopUps(from: [])
         layoutSubviews()
     }
 
@@ -280,17 +313,89 @@ public final class ProtocolTranscriptWindowController: GotooAccessibleWindowCont
         layoutSubviews()
     }
 
+    public func windowWillClose(_ notification: Notification) {
+        unsubscribeFromStore()
+    }
+
     private func subscribeToStore() {
+        guard observerToken == nil else { return }
+        let pendingLock = refreshPendingLock
         observerToken = store.addObserver { [weak self] _ in
+            let shouldSchedule = pendingLock.withLock { isPending -> Bool in
+                if isPending { return false }
+                isPending = true
+                return true
+            }
+            guard shouldSchedule else { return }
             Task { @MainActor [weak self] in
-                guard let self, !self.isPaused else { return }
-                self.syncFilterPopUps()
-                self.reloadTranscript(scrollToBottom: true)
+                guard let self else {
+                    pendingLock.withLock { $0 = false }
+                    return
+                }
+                self.beginCoalescedRefreshIfNeeded()
             }
         }
     }
 
-    private func syncFilterPopUps() {
+    private func unsubscribeFromStore() {
+        if let token = observerToken {
+            store.removeObserver(token)
+            observerToken = nil
+        }
+        pendingRefreshTask?.cancel()
+        pendingRefreshTask = nil
+        refreshPendingLock.withLock { $0 = false }
+    }
+
+    private func beginCoalescedRefreshIfNeeded() {
+        guard observerToken != nil, !isPaused, window?.isVisible == true else {
+            refreshPendingLock.withLock { $0 = false }
+            return
+        }
+        pendingRefreshTask?.cancel()
+        let interval = coalescingInterval
+        pendingRefreshTask = Task { @MainActor [weak self] in
+            if interval > .zero {
+                do {
+                    try await Task.sleep(for: interval)
+                } catch {
+                    return
+                }
+            }
+            guard let self else { return }
+            self.pendingRefreshTask = nil
+            self.refreshPendingLock.withLock { $0 = false }
+            guard !Task.isCancelled,
+                self.observerToken != nil,
+                !self.isPaused,
+                self.window?.isVisible == true
+            else {
+                return
+            }
+            self.refreshLiveTranscript(scrollToBottom: true)
+        }
+    }
+
+    private func refreshLiveTranscript(scrollToBottom: Bool) {
+        let snapshot = store.allEntries()
+        syncFilterPopUps(from: snapshot)
+        reloadTranscript(scrollToBottom: scrollToBottom, snapshot: snapshot)
+    }
+
+    private static func distinctHosts(from entries: [ProtocolTranscriptEntry]) -> [String] {
+        var seen: Set<String> = []
+        var hosts: [String] = []
+        for entry in entries {
+            guard !entry.host.isEmpty else { continue }
+            let key = entry.host.lowercased()
+            if seen.insert(key).inserted {
+                hosts.append(entry.host)
+            }
+        }
+        return hosts.sorted { $0.localizedStandardCompare($1) == .orderedAscending }
+    }
+
+    private func syncFilterPopUps(from entries: [ProtocolTranscriptEntry]) {
         var protoTitles = [GotooL10n.text("transcript.filter.allProtocols", defaultValue: "All Protocols")]
         protoTitles.append(contentsOf: ProtocolTranscriptProtocol.allCases.map(\.displayName))
         let protoIndex: Int
@@ -299,9 +404,11 @@ public final class ProtocolTranscriptWindowController: GotooAccessibleWindowCont
         } else {
             protoIndex = 0
         }
-        protocolPopUp.setItems(protoTitles, selectedIndex: protoIndex)
+        if protocolPopUp.items != protoTitles || protocolPopUp.selectedIndex != protoIndex {
+            protocolPopUp.setItems(protoTitles, selectedIndex: protoIndex)
+        }
 
-        var hosts = store.distinctHosts()
+        var hosts = Self.distinctHosts(from: entries)
         if let selectedHost, !selectedHost.isEmpty, !hosts.contains(where: { $0.caseInsensitiveCompare(selectedHost) == .orderedSame }) {
             hosts.append(selectedHost)
             hosts.sort { $0.localizedStandardCompare($1) == .orderedAscending }
@@ -315,19 +422,27 @@ public final class ProtocolTranscriptWindowController: GotooAccessibleWindowCont
         } else {
             hostIndex = 0
         }
-        hostPopUp.setItems(hostTitles, selectedIndex: hostIndex)
+        if hostPopUp.items != hostTitles || hostPopUp.selectedIndex != hostIndex {
+            hostPopUp.setItems(hostTitles, selectedIndex: hostIndex)
+        }
     }
 
     public func reloadTranscript(scrollToBottom: Bool) {
+        reloadTranscript(scrollToBottom: scrollToBottom, snapshot: nil)
+    }
+
+    private func reloadTranscript(scrollToBottom: Bool, snapshot: [ProtocolTranscriptEntry]?) {
         let theme = AppState.shared.resolvedTheme
-        let entries = filteredEntries()
+        let sourceEntries = isPaused ? frozenEntries : (snapshot ?? store.allEntries())
+        let entries = filterEntries(sourceEntries)
         let attributed = buildAttributedTranscript(entries: entries, theme: theme)
         transcriptTextView.textStorage?.setAttributedString(attributed)
+        refreshCountForTesting += 1
         if scrollToBottom, !entries.isEmpty {
             transcriptTextView.scrollToEndOfDocument(nil)
         }
 
-        let total = isPaused ? frozenEntries.count : store.count
+        let total = sourceEntries.count
         if isPaused {
             statusLabel.stringValue = String(
                 format: GotooL10n.text(
@@ -368,69 +483,103 @@ public final class ProtocolTranscriptWindowController: GotooAccessibleWindowCont
             )
         }
 
-        let timeFormatter = DateFormatter()
-        timeFormatter.locale = Locale(identifier: "en_US_POSIX")
-        timeFormatter.dateFormat = "HH:mm:ss.SSS"
+        let newline = NSAttributedString(string: "\n")
+        let timestampAttrs: [NSAttributedString.Key: Any] = [
+            .font: monoFont,
+            .foregroundColor: theme.inkTertiary,
+        ]
+        let hostAttrs: [NSAttributedString.Key: Any] = [
+            .font: monoFont,
+            .foregroundColor: theme.inkSecondary,
+        ]
+        let sftpSSHBadgeAttrs: [NSAttributedString.Key: Any] = [
+            .font: boldMonoFont,
+            .foregroundColor: theme.accent,
+        ]
+        let ftpBadgeAttrs: [NSAttributedString.Key: Any] = [
+            .font: boldMonoFont,
+            .foregroundColor: theme.warning,
+        ]
+        let webdavBadgeAttrs: [NSAttributedString.Key: Any] = [
+            .font: boldMonoFont,
+            .foregroundColor: theme.success,
+        ]
+        let cloudBadgeAttrs: [NSAttributedString.Key: Any] = [
+            .font: boldMonoFont,
+            .foregroundColor: theme.inkPrimary,
+        ]
+        let commandDirAttrs: [NSAttributedString.Key: Any] = [
+            .font: boldMonoFont,
+            .foregroundColor: theme.accent,
+        ]
+        let responseDirAttrs: [NSAttributedString.Key: Any] = [
+            .font: boldMonoFont,
+            .foregroundColor: theme.success,
+        ]
+        let statusDirAttrs: [NSAttributedString.Key: Any] = [
+            .font: boldMonoFont,
+            .foregroundColor: theme.inkSecondary,
+        ]
+        let errorDirAttrs: [NSAttributedString.Key: Any] = [
+            .font: boldMonoFont,
+            .foregroundColor: theme.danger,
+        ]
+        let normalMessageAttrs: [NSAttributedString.Key: Any] = [
+            .font: monoFont,
+            .foregroundColor: theme.inkPrimary,
+        ]
+        let errorMessageAttrs: [NSAttributedString.Key: Any] = [
+            .font: monoFont,
+            .foregroundColor: theme.danger,
+        ]
 
         let result = NSMutableAttributedString()
+        result.beginEditing()
         for (index, entry) in entries.enumerated() {
             if index > 0 {
-                result.append(NSAttributedString(string: "\n"))
+                result.append(newline)
             }
-            let ts = timeFormatter.string(from: entry.timestamp)
-            result.append(
-                NSAttributedString(
-                    string: "[\(ts)] ",
-                    attributes: [.font: monoFont, .foregroundColor: theme.inkTertiary]
-                )
-            )
-            result.append(
-                NSAttributedString(
-                    string: "[\(entry.protocolKind.displayName)] ",
-                    attributes: [.font: boldMonoFont, .foregroundColor: badgeColor(for: entry.protocolKind, theme: theme)]
-                )
-            )
+            let ts = timestampFormatter.string(from: entry.timestamp)
+            result.append(NSAttributedString(string: "[\(ts)] ", attributes: timestampAttrs))
+
+            let protoAttrs: [NSAttributedString.Key: Any]
+            switch entry.protocolKind {
+            case .sftp, .ssh:
+                protoAttrs = sftpSSHBadgeAttrs
+            case .ftp:
+                protoAttrs = ftpBadgeAttrs
+            case .webdav:
+                protoAttrs = webdavBadgeAttrs
+            case .cloud:
+                protoAttrs = cloudBadgeAttrs
+            }
+            result.append(NSAttributedString(string: "[\(entry.protocolKind.displayName)] ", attributes: protoAttrs))
+
             if !entry.host.isEmpty {
-                result.append(
-                    NSAttributedString(
-                        string: "[\(entry.host)] ",
-                        attributes: [.font: monoFont, .foregroundColor: theme.inkSecondary]
-                    )
-                )
+                result.append(NSAttributedString(string: "[\(entry.host)] ", attributes: hostAttrs))
             }
-            let dirColor: NSColor
+
+            let dirAttrs: [NSAttributedString.Key: Any]
             switch entry.direction {
-            case .command: dirColor = theme.accent
-            case .response: dirColor = theme.success
-            case .status: dirColor = theme.inkSecondary
-            case .error: dirColor = theme.danger
+            case .command:
+                dirAttrs = commandDirAttrs
+            case .response:
+                dirAttrs = responseDirAttrs
+            case .status:
+                dirAttrs = statusDirAttrs
+            case .error:
+                dirAttrs = errorDirAttrs
             }
-            result.append(
-                NSAttributedString(
-                    string: "\(entry.direction.badgePrefix) ",
-                    attributes: [.font: boldMonoFont, .foregroundColor: dirColor]
-                )
-            )
+            result.append(NSAttributedString(string: "\(entry.direction.badgePrefix) ", attributes: dirAttrs))
             result.append(
                 NSAttributedString(
                     string: entry.message,
-                    attributes: [
-                        .font: monoFont,
-                        .foregroundColor: entry.direction == .error ? theme.danger : theme.inkPrimary,
-                    ]
+                    attributes: entry.direction == .error ? errorMessageAttrs : normalMessageAttrs
                 )
             )
         }
+        result.endEditing()
         return result
-    }
-
-    private func badgeColor(for protocolKind: ProtocolTranscriptProtocol, theme: ResolvedTheme) -> NSColor {
-        switch protocolKind {
-        case .sftp, .ssh: return theme.accent
-        case .ftp: return theme.warning
-        case .webdav: return theme.success
-        case .cloud: return theme.inkPrimary
-        }
     }
 
     @objc private func pauseClicked() {
@@ -442,8 +591,8 @@ public final class ProtocolTranscriptWindowController: GotooAccessibleWindowCont
         if isPaused {
             frozenEntries = []
         }
-        syncFilterPopUps()
-        reloadTranscript(scrollToBottom: false)
+        syncFilterPopUps(from: [])
+        reloadTranscript(scrollToBottom: false, snapshot: [])
     }
 
     @objc private func copyClicked() {

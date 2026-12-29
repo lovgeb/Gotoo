@@ -1255,4 +1255,185 @@ struct SSHHostKeyAndProtocolTranscriptTests {
             #expect(overlay.displayedDetailTextForTesting == message)
         }
     }
+
+    // MARK: - ProtocolTranscriptWindowController Coalescing & Lifecycle
+
+    @MainActor
+    @Test("ProtocolTranscriptWindowController unsubscribes on windowWillClose, does zero refreshes while closed, and refreshes fresh state on reopen")
+    func protocolTranscriptUnsubscribesOnWindowCloseAndRefreshesOnReopen() async {
+        let store = ProtocolTranscriptStore(capacity: 2_000)
+        let controller = ProtocolTranscriptWindowController(store: store, coalescingInterval: .milliseconds(50))
+        defer { controller.window?.close() }
+
+        #expect(controller.isSubscribedToStoreForTesting == false)
+
+        controller.showWindow(nil)
+        #expect(controller.window?.isVisible == true)
+        #expect(controller.isSubscribedToStoreForTesting == true)
+
+        store.record(
+            protocolKind: .sftp,
+            direction: .command,
+            host: "initial.internal",
+            message: "ls /initial"
+        )
+        for _ in 0..<50 where !controller.transcriptStringForTesting.contains("ls /initial") {
+            try? await Task.sleep(for: .milliseconds(10))
+            await Task.yield()
+        }
+        #expect(controller.transcriptStringForTesting.contains("ls /initial"))
+        #expect(controller.hostPopUp.items.contains("initial.internal"))
+
+        // Close window: observer is removed and any pending coalesced refresh is cancelled.
+        controller.window?.close()
+        #expect(controller.window?.isVisible == false)
+        #expect(controller.isSubscribedToStoreForTesting == false)
+
+        let refreshCountAfterClose = controller.refreshCountForTesting
+        for idx in 1...200 {
+            store.record(
+                protocolKind: .webdav,
+                direction: .response,
+                host: "closed-burst.internal",
+                message: "closed-entry-\(idx)"
+            )
+        }
+        try? await Task.sleep(for: .milliseconds(150))
+        await Task.yield()
+        #expect(controller.refreshCountForTesting == refreshCountAfterClose)
+
+        // Reopen window: re-subscribes and renders all fresh entries and hosts recorded while closed.
+        controller.showWindow(nil)
+        #expect(controller.window?.isVisible == true)
+        #expect(controller.isSubscribedToStoreForTesting == true)
+        #expect(controller.refreshCountForTesting > refreshCountAfterClose)
+        #expect(controller.transcriptStringForTesting.contains("closed-entry-200"))
+        #expect(controller.hostPopUp.items.contains("closed-burst.internal"))
+    }
+
+    @MainActor
+    @Test("ProtocolTranscriptWindowController coalesces a 2,000-entry burst into bounded refreshes with fast wall-clock time")
+    func protocolTranscriptCoalesces2000EntryBurst() async {
+        let store = ProtocolTranscriptStore(capacity: 2_000)
+        let controller = ProtocolTranscriptWindowController(store: store, coalescingInterval: .milliseconds(50))
+        defer { controller.window?.close() }
+
+        controller.showWindow(nil)
+        let baselineRefreshes = controller.refreshCountForTesting
+
+        let start = ContinuousClock.now
+        for idx in 1...2_000 {
+            store.record(
+                protocolKind: idx.isMultiple(of: 2) ? .sftp : .ssh,
+                direction: idx.isMultiple(of: 2) ? .response : .command,
+                host: idx.isMultiple(of: 2) ? "host-2.internal" : "host-1.internal",
+                message: "burst-entry-\(idx)"
+            )
+        }
+
+        for _ in 0..<200 where !controller.transcriptStringForTesting.contains("burst-entry-2000") {
+            try? await Task.sleep(for: .milliseconds(10))
+            await Task.yield()
+        }
+        let elapsed = ContinuousClock.now - start
+
+        // Allow another coalescing window to ensure no trailing uncoalesced refreshes fire.
+        try? await Task.sleep(for: .milliseconds(100))
+        await Task.yield()
+
+        let burstRefreshes = controller.refreshCountForTesting - baselineRefreshes
+        #expect(burstRefreshes >= 1)
+        #expect(burstRefreshes <= 3)
+        #expect(elapsed < .seconds(5))
+        #expect(controller.transcriptStringForTesting.contains("burst-entry-2000"))
+        #expect(controller.hostPopUp.items.contains("host-1.internal"))
+        #expect(controller.hostPopUp.items.contains("host-2.internal"))
+    }
+
+    @MainActor
+    @Test("Calling store.clear() during a pending coalesced refresh clears the transcript view and resets host options")
+    func protocolTranscriptClearDuringPendingCoalescedRefreshClearsViewAndHosts() async {
+        let store = ProtocolTranscriptStore(capacity: 200)
+        let controller = ProtocolTranscriptWindowController(store: store, coalescingInterval: .milliseconds(60))
+        defer { controller.window?.close() }
+
+        controller.showWindow(nil)
+        store.record(
+            protocolKind: .ftp,
+            direction: .command,
+            host: "ephemeral.internal",
+            message: "LIST /tmp"
+        )
+        for _ in 0..<50 where !controller.transcriptStringForTesting.contains("LIST /tmp") {
+            try? await Task.sleep(for: .milliseconds(10))
+            await Task.yield()
+        }
+        #expect(controller.hostPopUp.items.contains("ephemeral.internal"))
+
+        // Trigger a pending coalesced refresh and immediately clear the store before the window elapses.
+        store.record(
+            protocolKind: .ftp,
+            direction: .response,
+            host: "ephemeral.internal",
+            message: "226 Transfer complete"
+        )
+        store.clear()
+
+        for _ in 0..<50 where controller.transcriptStringForTesting.contains("LIST /tmp") || controller.hostPopUp.items.count > 1 {
+            try? await Task.sleep(for: .milliseconds(10))
+            await Task.yield()
+        }
+
+        #expect(!controller.transcriptStringForTesting.contains("LIST /tmp"))
+        #expect(!controller.transcriptStringForTesting.contains("226 Transfer complete"))
+        #expect(controller.filteredEntries().isEmpty)
+        #expect(controller.hostPopUp.items == [GotooL10n.text("transcript.filter.allHosts", defaultValue: "All Hosts")])
+    }
+
+    @MainActor
+    @Test("Reopening a paused ProtocolTranscriptWindowController preserves frozenEntries until Resume")
+    func protocolTranscriptReopeningPausedWindowPreservesFrozenEntriesUntilResume() async {
+        let store = ProtocolTranscriptStore(capacity: 200)
+        let controller = ProtocolTranscriptWindowController(store: store, coalescingInterval: .milliseconds(50))
+        defer { controller.window?.close() }
+
+        controller.showWindow(nil)
+        store.record(
+            protocolKind: .sftp,
+            direction: .command,
+            host: "host-a.internal",
+            message: "before-pause"
+        )
+        for _ in 0..<50 where !controller.transcriptStringForTesting.contains("before-pause") {
+            try? await Task.sleep(for: .milliseconds(10))
+            await Task.yield()
+        }
+
+        controller.togglePause()
+        #expect(controller.isPaused == true)
+
+        controller.window?.close()
+        #expect(controller.isSubscribedToStoreForTesting == false)
+
+        store.record(
+            protocolKind: .sftp,
+            direction: .response,
+            host: "host-b.internal",
+            message: "while-paused-and-closed"
+        )
+
+        controller.showWindow(nil)
+        #expect(controller.isPaused == true)
+        #expect(controller.isSubscribedToStoreForTesting == true)
+        #expect(controller.filteredEntries().count == 1)
+        #expect(controller.filteredEntries().first?.message == "before-pause")
+        #expect(controller.transcriptStringForTesting.contains("before-pause"))
+        #expect(!controller.transcriptStringForTesting.contains("while-paused-and-closed"))
+
+        controller.togglePause()
+        #expect(controller.isPaused == false)
+        #expect(controller.filteredEntries().count == 2)
+        #expect(controller.transcriptStringForTesting.contains("while-paused-and-closed"))
+        #expect(controller.hostPopUp.items.contains("host-b.internal"))
+    }
 }
