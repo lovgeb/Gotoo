@@ -1942,4 +1942,481 @@ struct SearchAndSmartFoldersTests {
         #expect(subCardAfter.borderColor == darkTheme.hairline)
         #expect(subCardAfter.borderWidth == expectedStroke)
     }
+
+    @MainActor
+    @Test("SmartFolderPredicateSheetController maintains deterministic key-view loop across modes, scopes, and save validity")
+    func smartFolderPredicateSheetKeyViewLoopOrderAndDynamicRebuilds() throws {
+        let prevFKA = GotooKeyboardNavigation.fullKeyboardAccessOverrideForTesting
+        GotooKeyboardNavigation.fullKeyboardAccessOverrideForTesting = true
+        defer { GotooKeyboardNavigation.fullKeyboardAccessOverrideForTesting = prevFKA }
+
+        let controller = SmartFolderPredicateSheetController(
+            mode: .editSmartFolder,
+            name: "Invoices",
+            query: "ext:pdf",
+            ruleGroup: nil,
+            scope: .currentFolder,
+            scopePath: "/tmp",
+            matchContent: false,
+            rawSpotlightPredicate: nil,
+            rawSpotlightScopes: nil,
+            isRemoteBackend: false
+        )
+        let win = try #require(controller.window)
+        let rootID = controller.rootGroupModel.id
+        let rowID = try #require(controller.rootGroupModel.nodes.first?.id)
+
+        // 1. Initial key-view loop in .editSmartFolder + .currentFolder includes metadata, rules, and footer in order.
+        let initialLoop = controller.rebuildKeyViewLoop()
+        #expect(controller.preferredInitialFirstResponder() === controller.nameFieldForTesting.textField)
+        #expect(win.initialFirstResponder === controller.nameFieldForTesting.textField)
+
+        let nameIdx = try #require(initialLoop.firstIndex(where: { $0 === controller.nameFieldForTesting.textField }))
+        let scopeIdx = try #require(initialLoop.firstIndex(where: { $0 === controller.scopePopUpForTesting }))
+        let pathIdx = try #require(initialLoop.firstIndex(where: { $0 === controller.scopePathFieldForTesting.textField }))
+        let chooseIdx = try #require(initialLoop.firstIndex(where: { $0 === controller.chooseFolderButtonForTesting }))
+        let matchIdx = try #require(initialLoop.firstIndex(where: { $0 === controller.matchContentCheckBoxForTesting }))
+        let groupOp = try #require(controller.renderedGroupOpPopUpForTesting(groupID: rootID))
+        let groupOpIdx = try #require(initialLoop.firstIndex(where: { $0 === groupOp }))
+        let rowAttr = try #require(controller.renderedRowAttrPopUpForTesting(rowID: rowID))
+        let rowAttrIdx = try #require(initialLoop.firstIndex(where: { $0 === rowAttr }))
+        let cancelIdx = try #require(initialLoop.firstIndex(where: { $0 === controller.cancelButtonForTesting }))
+        let saveIdx = try #require(initialLoop.firstIndex(where: { $0 === controller.saveButtonForTesting }))
+
+        #expect(nameIdx < scopeIdx)
+        #expect(scopeIdx < pathIdx)
+        #expect(pathIdx < chooseIdx)
+        #expect(chooseIdx < matchIdx)
+        #expect(matchIdx < groupOpIdx)
+        #expect(groupOpIdx < rowAttrIdx)
+        #expect(rowAttrIdx < cancelIdx)
+        #expect(cancelIdx < saveIdx)
+
+        // 2. Switching scope to .spotlight hides folder path controls and excludes them from key-view loop.
+        controller.selectScopeForTesting(.spotlight)
+        #expect(controller.scopePathFieldForTesting.isHidden == true)
+        #expect(controller.chooseFolderButtonForTesting.isHidden == true)
+        let spotlightLoop = controller.rebuildKeyViewLoop()
+        #expect(!spotlightLoop.contains(where: { $0 === controller.scopePathFieldForTesting.textField }))
+        #expect(!spotlightLoop.contains(where: { $0 === controller.chooseFolderButtonForTesting }))
+
+        // 3. Disabling saveButton excludes it from the key-view loop; restoring validity re-includes it.
+        controller.folderName = "   "
+        #expect(controller.saveButtonForTesting.isEnabled == false)
+        let invalidLoop = controller.rebuildKeyViewLoop()
+        #expect(!invalidLoop.contains(where: { $0 === controller.saveButtonForTesting }))
+
+        controller.folderName = "Invoices"
+        #expect(controller.saveButtonForTesting.isEnabled == true)
+        let validLoop = controller.rebuildKeyViewLoop()
+        #expect(validLoop.contains(where: { $0 === controller.saveButtonForTesting }))
+
+        // 4. .editSearchCriteria hides nameField and excludes it from keyViewLoopRoots() and initial focus.
+        let criteriaController = SmartFolderPredicateSheetController(
+            mode: .editSearchCriteria,
+            name: "",
+            query: "ext:pdf",
+            ruleGroup: nil,
+            scope: .spotlight,
+            scopePath: nil,
+            matchContent: false,
+            rawSpotlightPredicate: nil,
+            rawSpotlightScopes: nil,
+            isRemoteBackend: false
+        )
+        #expect(criteriaController.nameFieldForTesting.isHidden == true)
+        #expect(!criteriaController.keyViewLoopRoots().contains(where: { $0 === criteriaController.nameFieldForTesting }))
+        let criteriaLoop = criteriaController.rebuildKeyViewLoop()
+        #expect(!criteriaLoop.contains(where: { $0 === criteriaController.nameFieldForTesting.textField }))
+        #expect(criteriaController.preferredInitialFirstResponder() === criteriaController.scopePopUpForTesting)
+    }
+
+    @MainActor
+    @Test("SmartFolderPredicateSheetController restores focus across rule tree rebuilds and node removal")
+    func smartFolderPredicateSheetRestoresFocusAcrossRebuildsAndRemoval() throws {
+        let prevFKA = GotooKeyboardNavigation.fullKeyboardAccessOverrideForTesting
+        GotooKeyboardNavigation.fullKeyboardAccessOverrideForTesting = true
+        defer { GotooKeyboardNavigation.fullKeyboardAccessOverrideForTesting = prevFKA }
+
+        let controller = SmartFolderPredicateSheetController(
+            mode: .editSmartFolder,
+            name: "Focus Audit",
+            query: "ext:pdf",
+            ruleGroup: nil,
+            scope: .spotlight,
+            scopePath: nil,
+            matchContent: false,
+            rawSpotlightPredicate: nil,
+            rawSpotlightScopes: nil,
+            isRemoteBackend: false
+        )
+        let win = try #require(controller.window)
+        let rootID = controller.rootGroupModel.id
+        let rowAID = try #require(controller.rootGroupModel.nodes.first?.id)
+        let rowBID = controller.addRule(toGroupID: rootID, row: .init(attribute: .text, textValue: "budget"))
+        let subgroupID = try #require(controller.addSubgroup(toGroupID: rootID, match: .any))
+        let subNode = try #require(controller.rootGroupModel.nodes.first(where: { $0.id == subgroupID }))
+        let subRowID: UUID
+        if case .group(let subGroup) = subNode, let firstChild = subGroup.nodes.first {
+            subRowID = firstChild.id
+        } else {
+            Issue.record("Expected subgroup to contain an initial rule row")
+            return
+        }
+
+        // 1. Rebuilding the tree preserves focus on the rebuilt equivalent text field.
+        let fieldABefore = try #require(controller.renderedRowTextFieldsForTesting(rowID: rowAID).first)
+        #expect(win.makeFirstResponder(fieldABefore.textField) == true)
+        controller.setGroupOperator(.any, forGroupID: rootID)
+        let fieldAAfter = try #require(controller.renderedRowTextFieldsForTesting(rowID: rowAID).first)
+        #expect(fieldABefore !== fieldAAfter)
+        let responderAfterRebuild = win.firstResponder
+        let matchesRebuiltField: Bool
+        if let tv = responderAfterRebuild as? NSTextView {
+            matchesRebuiltField = (tv.delegate as AnyObject?) === fieldAAfter.textField
+        } else {
+            matchesRebuiltField = responderAfterRebuild === fieldAAfter.textField
+        }
+        #expect(matchesRebuiltField == true)
+
+        // 2. Removing the focused row restores focus to the next surviving sibling row.
+        let rowAAttr = try #require(controller.renderedRowAttrPopUpForTesting(rowID: rowAID))
+        #expect(win.makeFirstResponder(rowAAttr) == true)
+        controller.removeNode(id: rowAID)
+        let rowBAttr = try #require(controller.renderedRowAttrPopUpForTesting(rowID: rowBID))
+        #expect(win.firstResponder === rowBAttr)
+
+        // 3. Removing the only row in a subgroup restores focus to the parent subgroup's + Rule button.
+        let subRowAttr = try #require(controller.renderedRowAttrPopUpForTesting(rowID: subRowID))
+        #expect(win.makeFirstResponder(subRowAttr) == true)
+        controller.removeNode(id: subRowID)
+        let subgroupAddRuleBtn = try #require(controller.renderedGroupAddRuleButtonForTesting(groupID: subgroupID))
+        #expect(win.firstResponder === subgroupAddRuleBtn)
+    }
+
+    @MainActor
+    @Test("SmartFolderPredicateSheetController exposes accessible labels for metadata, all rule attributes, and validation help")
+    func smartFolderPredicateSheetAccessibleLabelsAndErrorHelp() throws {
+        let controller = SmartFolderPredicateSheetController(
+            mode: .editSmartFolder,
+            name: "Accessibility Audit",
+            query: "kind:document",
+            ruleGroup: nil,
+            scope: .currentFolder,
+            scopePath: "/tmp",
+            matchContent: false,
+            rawSpotlightPredicate: nil,
+            rawSpotlightScopes: nil,
+            isRemoteBackend: false
+        )
+        let rootID = controller.rootGroupModel.id
+        let kindRowID = try #require(controller.rootGroupModel.nodes.first?.id)
+
+        // 1. Metadata controls associate visible labels and expose accessibilityLabel.
+        #expect(controller.nameFieldForTesting.accessibilityTitleUIElement() != nil)
+        #expect(!(controller.nameFieldForTesting.accessibilityLabel() ?? "").isEmpty)
+        #expect(controller.scopePopUpForTesting.accessibilityTitleUIElement() != nil)
+        #expect(!(controller.scopePopUpForTesting.accessibilityLabel() ?? "").isEmpty)
+        #expect(controller.scopePathFieldForTesting.accessibilityTitleUIElement() != nil)
+        #expect(!(controller.scopePathFieldForTesting.accessibilityLabel() ?? "").isEmpty)
+
+        // 2. Group operator popup has a localized label.
+        let groupOp = try #require(controller.renderedGroupOpPopUpForTesting(groupID: rootID))
+        #expect(!(groupOp.accessibilityLabel() ?? "").isEmpty)
+
+        // 3. Add rows covering every RuleAttribute and date operator variant.
+        let extRowID = controller.addRule(toGroupID: rootID, row: .init(attribute: .ext, textValue: "pdf"))
+        let nameRowID = controller.addRule(toGroupID: rootID, row: .init(attribute: .name, textValue: "invoice"))
+        let sizeRowID = controller.addRule(toGroupID: rootID, row: .init(attribute: .size, sizeAmountText: "5", sizeUnit: .megabytes))
+        let daysRowID = controller.addRule(
+            toGroupID: rootID,
+            row: .init(attribute: .modifiedDate, dateOperator: .withinDays, dateDaysText: "7")
+        )
+        let afterDateRowID = controller.addRule(
+            toGroupID: rootID,
+            row: .init(attribute: .modifiedDate, dateOperator: .after, dateStartText: "2026-01-01")
+        )
+        let betweenDateRowID = controller.addRule(
+            toGroupID: rootID,
+            row: .init(attribute: .createdDate, dateOperator: .between, dateStartText: "2026-01-01", dateEndText: "2026-03-31")
+        )
+        let catalogTagRowID = controller.addRule(toGroupID: rootID, row: .init(attribute: .tag))
+        let customTagRowID = controller.addRule(toGroupID: rootID, row: .init(attribute: .tag, tagValue: "Sprint", isCustomTag: true))
+        let keywordRowID = controller.addRule(toGroupID: rootID, row: .init(attribute: .text, textValue: "report"))
+
+        let allRowIDs = [
+            kindRowID,
+            extRowID,
+            nameRowID,
+            sizeRowID,
+            daysRowID,
+            afterDateRowID,
+            betweenDateRowID,
+            catalogTagRowID,
+            customTagRowID,
+            keywordRowID,
+        ]
+        for rowID in allRowIDs {
+            for popUp in controller.renderedRowPopUpsForTesting(rowID: rowID) {
+                #expect(!(popUp.accessibilityLabel() ?? "").isEmpty)
+            }
+            for field in controller.renderedRowTextFieldsForTesting(rowID: rowID) {
+                #expect(!(field.accessibilityLabel() ?? "").isEmpty)
+            }
+        }
+
+        // 4. Date range start and end inputs have distinct labels instead of identical YYYY-MM-DD placeholders.
+        let betweenFields = controller.renderedRowTextFieldsForTesting(rowID: betweenDateRowID)
+        #expect(betweenFields.count == 2)
+        let startLabel = try #require(betweenFields[0].accessibilityLabel())
+        let endLabel = try #require(betweenFields[1].accessibilityLabel())
+        #expect(startLabel != endLabel)
+        #expect(startLabel != "YYYY-MM-DD")
+        #expect(endLabel != "YYYY-MM-DD")
+
+        // 5. Invalid inputs expose active validation error text via accessibilityHelp and clear once fixed.
+        controller.updateRuleRow(id: extRowID) { $0.textValue = "" }
+        let extFieldInvalid = try #require(controller.renderedRowTextFieldsForTesting(rowID: extRowID).first)
+        #expect(
+            extFieldInvalid.accessibilityHelp()
+                == SmartFolderPredicateSheetController.RuleRowValidationError.emptyExtension.localizedMessage
+        )
+
+        controller.updateRuleRow(id: extRowID) { $0.textValue = "pdf" }
+        let extFieldValid = try #require(controller.renderedRowTextFieldsForTesting(rowID: extRowID).first)
+        #expect(extFieldValid.accessibilityHelp() == nil)
+    }
+
+    @MainActor
+    @Test("SmartFolderPredicateSheetController posts high-priority validation announcements and focuses first invalid control on blocked save")
+    func smartFolderPredicateSheetAnnouncementsAndFocusOnBlockedSave() throws {
+        @MainActor
+        final class MockPoster: AccessibilityAnnouncementPosting {
+            var posted: [(message: String, priority: NSAccessibilityPriorityLevel)] = []
+
+            func postAnnouncement(_ message: String, priority: NSAccessibilityPriorityLevel, element: Any?) {
+                posted.append((message, priority))
+            }
+        }
+
+        let prevFKA = GotooKeyboardNavigation.fullKeyboardAccessOverrideForTesting
+        GotooKeyboardNavigation.fullKeyboardAccessOverrideForTesting = true
+        defer { GotooKeyboardNavigation.fullKeyboardAccessOverrideForTesting = prevFKA }
+
+        #expect(AccessibilityAnnouncementChannel.smartFolderBuilder.defaultDebounceInterval == 0.15)
+
+        let poster = MockPoster()
+        let service = AccessibilityAnnouncementService(poster: poster, deduplicationWindow: 0)
+        let controller = SmartFolderPredicateSheetController(
+            mode: .editSmartFolder,
+            name: "Announcements",
+            query: "ext:pdf",
+            ruleGroup: nil,
+            scope: .spotlight,
+            scopePath: nil,
+            matchContent: false,
+            rawSpotlightPredicate: nil,
+            rawSpotlightScopes: nil,
+            isRemoteBackend: false,
+            announcementService: service
+        )
+        let win = try #require(controller.window)
+        let rootID = controller.rootGroupModel.id
+
+        // Valid initialization must not post error announcements.
+        #expect(poster.posted.isEmpty)
+
+        // Adding an invalid rule posts a .high priority announcement.
+        let invalidRowID = controller.addRule(toGroupID: rootID, row: .init(attribute: .ext, textValue: ""))
+        #expect(poster.posted.count == 1)
+        #expect(poster.posted.last?.priority == .high)
+        #expect(poster.posted.last?.message == controller.summaryLabelForTesting.stringValue)
+
+        // Blocking saveAction() posts a .high priority announcement and focuses the first invalid control.
+        poster.posted.removeAll()
+        #expect(win.makeFirstResponder(controller.cancelButtonForTesting) == true)
+        controller.saveAction()
+        #expect(controller.decision == .cancel)
+        #expect(poster.posted.count == 1)
+        #expect(poster.posted.last?.priority == .high)
+
+        let invalidField = try #require(controller.renderedRowTextFieldsForTesting(rowID: invalidRowID).first)
+        let responder = win.firstResponder
+        let focusedInvalidField: Bool
+        if let tv = responder as? NSTextView {
+            focusedInvalidField = (tv.delegate as AnyObject?) === invalidField.textField
+        } else {
+            focusedInvalidField = responder === invalidField.textField
+        }
+        #expect(focusedInvalidField == true)
+
+        // Fixing the rule and blanking the folder name focuses nameField on blocked saveAction().
+        controller.updateRuleRow(id: invalidRowID) { $0.textValue = "md" }
+        controller.folderName = "   "
+        poster.posted.removeAll()
+        controller.saveAction()
+        #expect(controller.decision == .cancel)
+        #expect(poster.posted.count == 1)
+        #expect(poster.posted.last?.priority == .high)
+        let nameResponder = win.firstResponder
+        let focusedNameField: Bool
+        if let tv = nameResponder as? NSTextView {
+            focusedNameField = (tv.delegate as AnyObject?) === controller.nameFieldForTesting.textField
+        } else {
+            focusedNameField = nameResponder === controller.nameFieldForTesting.textField
+        }
+        #expect(focusedNameField == true)
+    }
+
+    @MainActor
+    @Test("SmartFolderPredicateSheetController supports resizing, 200% text scaling, horizontal scroll expansion, and hairline borders")
+    func smartFolderPredicateSheetTextScaleAndResizing() throws {
+        let originalSettings = AppState.shared.settings
+        defer {
+            AppState.shared.replaceSettings(originalSettings)
+            SettingsStore.save(originalSettings)
+        }
+
+        AppState.shared.applyTextScale(1.0)
+        let controller = SmartFolderPredicateSheetController(
+            mode: .editSmartFolder,
+            name: "Scaled Sheet",
+            query: "ext:pdf",
+            ruleGroup: nil,
+            scope: .currentFolder,
+            scopePath: "/tmp",
+            matchContent: false,
+            rawSpotlightPredicate: nil,
+            rawSpotlightScopes: nil,
+            isRemoteBackend: false
+        )
+        let responsive: any TextScaleResponsive = controller
+        _ = responsive
+        let isRegisteredForTheme = GotooThemeRegistry.shared.activeTargets.contains { $0 === controller }
+        #expect(isRegisteredForTheme == true)
+
+        let win = try #require(controller.window)
+        #expect(win.styleMask.contains(.resizable) == true)
+        #expect(win.delegate === controller)
+
+        let rootID = controller.rootGroupModel.id
+        let sub1 = try #require(controller.addSubgroup(toGroupID: rootID, match: .any))
+        let sub2 = try #require(controller.addSubgroup(toGroupID: sub1, match: .none))
+        _ = controller.addRule(
+            toGroupID: sub2,
+            row: .init(attribute: .modifiedDate, dateOperator: .between, dateStartText: "2026-01-01", dateEndText: "2026-06-01")
+        )
+
+        let metadataHeight100 = controller.metadataCardForTesting.frame.height
+        let nameHeight100 = controller.nameFieldForTesting.frame.height
+        let saveHeight100 = controller.saveButtonForTesting.frame.height
+
+        AppState.shared.applyTextScale(2.0)
+        controller.applyTextScale()
+
+        #expect(controller.nameFieldForTesting.frame.height == DesignTokens.scaledDimension(28))
+        #expect(controller.nameFieldForTesting.frame.height > nameHeight100)
+        #expect(controller.saveButtonForTesting.frame.height == DesignTokens.scaledDimension(28))
+        #expect(controller.saveButtonForTesting.frame.height > saveHeight100)
+        #expect(controller.metadataCardForTesting.frame.height > metadataHeight100)
+        #expect(controller.rulesScrollViewForTesting.hasHorizontalScroller == true)
+        #expect(controller.rulesDocumentViewForTesting.frame.width > controller.rulesScrollViewForTesting.bounds.width)
+
+        // Unfocused cards preserve DesignTokens.strokeHairline (0.5pt) in default contrast mode.
+        let theme = AppState.shared.resolvedTheme
+        let expectedStroke = theme.isIncreasedContrast ? DesignTokens.strokeRegular : DesignTokens.strokeHairline
+        let rootCard = try #require(controller.renderedGroupCardForTesting(groupID: rootID))
+        #expect(controller.metadataCardForTesting.borderWidth == expectedStroke)
+        #expect(rootCard.borderWidth == expectedStroke)
+
+        // Cross-control optical midline between Match/of labels and opPopUp stays aligned at 200% scale.
+        let headerLabels = rootCard.subviews.compactMap { $0 as? NSTextField }.filter { !$0.isHidden }
+        let opPopUp = try #require(rootCard.subviews.compactMap { $0 as? GotooPopUpButton }.first)
+        #expect(headerLabels.count >= 2)
+        for label in headerLabels {
+            #expect(abs(label.frame.midY - opPopUp.frame.midY) <= 0.5)
+        }
+
+        // contentMinSize reflects scaled minimum height.
+        #expect(win.contentMinSize.height >= 600)
+
+        // Resizing adjusts rendered group width in place without recreating focused rule text fields.
+        let editedRowID = controller.addRule(toGroupID: rootID, row: .init(attribute: .ext, textValue: "swift"))
+        let activeRootCard = try #require(controller.renderedGroupCardForTesting(groupID: rootID))
+        let fieldBefore = try #require(controller.renderedRowTextFieldsForTesting(rowID: editedRowID).first)
+        #expect(win.makeFirstResponder(fieldBefore.textField) == true)
+        if let editor = win.firstResponder as? NSTextView {
+            editor.setSelectedRange(NSRange(location: 2, length: 2))
+        }
+        let widthBefore = activeRootCard.frame.width
+        let targetContentW = max(win.contentLayoutRect.width + 120, widthBefore + 160)
+        win.setContentSize(NSSize(width: targetContentW, height: max(win.contentLayoutRect.height, win.contentMinSize.height)))
+        controller.windowDidResize(Notification(name: NSWindow.didResizeNotification, object: win))
+        let fieldAfter = try #require(controller.renderedRowTextFieldsForTesting(rowID: editedRowID).first)
+        #expect(fieldAfter === fieldBefore)
+        #expect(activeRootCard.frame.width > widthBefore)
+        if let editorAfter = win.firstResponder as? NSTextView {
+            #expect(editorAfter.selectedRange() == NSRange(location: 2, length: 2))
+        }
+    }
+
+    @MainActor
+    @Test("SmartFolderPredicateSheetController prioritizes invalid rule focus over blank name to match summary announcement")
+    func smartFolderPredicateSheetFocusMatchesAnnouncementPrecedence() throws {
+        let controller = SmartFolderPredicateSheetController(
+            mode: .editSmartFolder,
+            name: "   ",
+            query: "ext:pdf",
+            ruleGroup: nil,
+            scope: .spotlight,
+            scopePath: nil,
+            matchContent: false,
+            rawSpotlightPredicate: nil,
+            rawSpotlightScopes: nil,
+            isRemoteBackend: false
+        )
+        let win = try #require(controller.window)
+        let invalidRowID = controller.addRule(toGroupID: controller.rootGroupModel.id, row: .init(attribute: .ext, textValue: ""))
+        #expect(
+            controller.summaryLabelForTesting.stringValue.contains("invalid rule") == true
+                || controller.summaryLabelForTesting.stringValue.contains("无效") == true)
+        controller.saveAction()
+        let invalidField = try #require(controller.renderedRowTextFieldsForTesting(rowID: invalidRowID).first)
+        let responder = win.firstResponder
+        let focusedInvalidField: Bool
+        if let tv = responder as? NSTextView {
+            focusedInvalidField = (tv.delegate as AnyObject?) === invalidField.textField
+        } else {
+            focusedInvalidField = responder === invalidField.textField
+        }
+        #expect(focusedInvalidField == true)
+    }
+
+    @MainActor
+    @Test("MainWindowController.applyThemeToAll dispatches live applyTextScale to TextScaleResponsive window controllers")
+    func mainWindowControllerDispatchesLiveTextScaleToWindowControllers() throws {
+        @MainActor
+        final class MockResponsiveWC: NSWindowController, TextScaleResponsive {
+            var scaleCallCount = 0
+
+            func applyTextScale() {
+                scaleCallCount += 1
+            }
+        }
+
+        let mainWC = MainWindowController()
+        let win = NSWindow(
+            contentRect: NSRect(x: 0, y: 0, width: 200, height: 120),
+            styleMask: [.titled],
+            backing: .buffered,
+            defer: false
+        )
+        win.isReleasedWhenClosed = false
+        let mockWC = MockResponsiveWC(window: win)
+        win.orderFront(nil)
+        defer { win.orderOut(nil) }
+
+        mainWC.applyThemeToAll(includeRegisteredWindows: false)
+        #expect(mockWC.scaleCallCount >= 1)
+    }
 }
