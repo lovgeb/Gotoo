@@ -426,8 +426,7 @@ private final class ProcessRunCoordinator: @unchecked Sendable {
     }
 
     private func handleStdoutReadable(_ handle: FileHandle) {
-        let chunk = handle.availableData
-        if chunk.isEmpty {
+        guard let chunk = try? handle.read(upToCount: 65_536), !chunk.isEmpty else {
             handle.readabilityHandler = nil
             let cont: CheckedContinuation<Void, Never>? = lock.withLock {
                 stdoutEOF = true
@@ -475,8 +474,7 @@ private final class ProcessRunCoordinator: @unchecked Sendable {
     }
 
     private func handleStderrReadable(_ handle: FileHandle) {
-        let chunk = handle.availableData
-        if chunk.isEmpty {
+        guard let chunk = try? handle.read(upToCount: 65_536), !chunk.isEmpty else {
             handle.readabilityHandler = nil
             let cont: CheckedContinuation<Void, Never>? = lock.withLock {
                 stderrEOF = true

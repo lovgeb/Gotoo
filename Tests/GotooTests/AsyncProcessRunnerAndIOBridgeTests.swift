@@ -191,6 +191,30 @@ struct AsyncProcessRunnerAndIOBridgeTests {
         #expect(elapsed < .seconds(3))
     }
 
+    @Test("AsyncProcessRunner cancels cleanly while child actively streams stdout and stderr")
+    func taskCancellationWhileStreamingOutput() async {
+        let start = ContinuousClock.now
+        let script = "while true; do dd if=/dev/zero bs=4096 count=1 2>/dev/null; dd if=/dev/zero bs=4096 count=1 >&2 2>/dev/null; done"
+        let task = Task {
+            await AsyncProcessRunner.run(
+                executableURL: URL(fileURLWithPath: "/bin/sh"),
+                arguments: ["-c", script],
+                timeoutSeconds: 10.0,
+                terminationGraceSeconds: 0.2
+            )
+        }
+
+        try? await Task.sleep(for: .milliseconds(80))
+        task.cancel()
+        let result = await task.value
+        let elapsed = ContinuousClock.now - start
+
+        #expect(result.launchError == nil)
+        #expect(result.cancelled)
+        #expect(!result.timedOut)
+        #expect(elapsed < .seconds(3))
+    }
+
     // MARK: - BlockingIOExecutor Tests
 
     @Test("BlockingIOExecutor runs throwing and non-throwing closures off cooperative threads")

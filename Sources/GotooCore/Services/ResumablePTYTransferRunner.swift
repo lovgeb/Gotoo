@@ -196,12 +196,11 @@ internal enum ResumablePTYTransferRunner {
         let errBox = LockedDataBuffer()
         if let errPipe {
             errPipe.fileHandleForReading.readabilityHandler = { handle in
-                let chunk = handle.availableData
-                if chunk.isEmpty {
+                guard let chunk = try? handle.read(upToCount: 65_536), !chunk.isEmpty else {
                     handle.readabilityHandler = nil
-                } else {
-                    errBox.append(chunk)
+                    return
                 }
+                errBox.append(chunk)
             }
         }
 

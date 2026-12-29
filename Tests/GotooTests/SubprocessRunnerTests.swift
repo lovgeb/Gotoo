@@ -20,6 +20,38 @@ struct SubprocessRunnerTests {
         }
     }
 
+    private final class ChunkAccumulator: @unchecked Sendable {
+        private let lock = NSLock()
+        private var chunks: [Data] = []
+
+        func append(_ chunk: Data) {
+            lock.withLock {
+                chunks.append(chunk)
+            }
+        }
+
+        func snapshot() -> (chunkCount: Int, totalBytes: Int) {
+            lock.withLock {
+                (chunks.count, chunks.reduce(0) { $0 + $1.count })
+            }
+        }
+    }
+
+    private final class CancelFlag: @unchecked Sendable {
+        private let lock = NSLock()
+        private var cancelled = false
+
+        func cancel() {
+            lock.withLock {
+                cancelled = true
+            }
+        }
+
+        func isCancelled() -> Bool {
+            lock.withLock { cancelled }
+        }
+    }
+
     @Test("Captures stdout, stderr, and normal exit metadata")
     func capturesStdoutAndStderr() throws {
         let process = Process()
@@ -218,5 +250,77 @@ struct SubprocessRunnerTests {
         #expect(result.terminationStatus == 0)
         #expect(result.timedOut == false)
         #expect(result.stdout.count == lineCount * 17)
+    }
+
+    @Test("Streams multi-chunk stdout and stderr exceeding 64 KiB read window")
+    func streamsMultiChunkStdoutAndStderr() throws {
+        let byteCount = 200 * 1024
+        let accumulator = ChunkAccumulator()
+        let process = Process()
+        process.executableURL = URL(fileURLWithPath: "/bin/sh")
+        process.arguments = [
+            "-c",
+            """
+            dd if=/dev/zero bs=1024 count=200 2>/dev/null &
+            p1=$!
+            dd if=/dev/zero bs=1024 count=200 >&2 2>/dev/null &
+            p2=$!
+            wait $p1
+            wait $p2
+            """,
+        ]
+
+        let result = try SubprocessRunner.run(
+            process,
+            options: SubprocessRunner.Options(
+                timeout: SubprocessRunner.Timeout(duration: 10.0),
+                onStdoutChunk: { chunk in
+                    accumulator.append(chunk)
+                }
+            )
+        )
+        let streamed = accumulator.snapshot()
+        #expect(result.terminationStatus == 0)
+        #expect(result.timedOut == false)
+        #expect(result.cancelled == false)
+        #expect(result.stdout.count == byteCount)
+        #expect(result.stderr.count == byteCount)
+        #expect(streamed.totalBytes == byteCount)
+        #expect(streamed.chunkCount >= 2)
+    }
+
+    @Test("Cancels actively streaming process cleanly without pipe read errors")
+    func cancelsActivelyStreamingProcessCleanly() throws {
+        let cancelFlag = CancelFlag()
+        let process = Process()
+        process.executableURL = URL(fileURLWithPath: "/bin/sh")
+        process.arguments = [
+            "-c",
+            "while true; do dd if=/dev/zero bs=4096 count=1 2>/dev/null; dd if=/dev/zero bs=4096 count=1 >&2 2>/dev/null; done",
+        ]
+
+        let start = Date()
+        let result = try SubprocessRunner.run(
+            process,
+            options: SubprocessRunner.Options(
+                timeout: SubprocessRunner.Timeout(
+                    duration: 5.0,
+                    terminateGracePeriod: 0.3,
+                    killGracePeriod: 0.3
+                ),
+                onStdoutChunk: { _ in
+                    cancelFlag.cancel()
+                },
+                shouldCancel: {
+                    cancelFlag.isCancelled()
+                }
+            )
+        )
+        let elapsed = Date().timeIntervalSince(start)
+
+        #expect(result.cancelled == true)
+        #expect(result.timedOut == false)
+        #expect(process.isRunning == false)
+        #expect(elapsed < 3.0)
     }
 }

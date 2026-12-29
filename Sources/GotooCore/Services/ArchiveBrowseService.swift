@@ -3083,12 +3083,11 @@ public enum ArchiveBrowseService {
         let errBox = LockedDataBuffer()
         let errHandle = errPipe.fileHandleForReading
         errHandle.readabilityHandler = { handle in
-            let chunk = handle.availableData
-            if chunk.isEmpty {
+            guard let chunk = try? handle.read(upToCount: 65_536), !chunk.isEmpty else {
                 handle.readabilityHandler = nil
-            } else {
-                errBox.append(chunk)
+                return
             }
+            errBox.append(chunk)
         }
 
         var processStarted = false
