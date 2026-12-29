@@ -14,12 +14,11 @@ struct ClipboardPasteRoutingTests {
     }
 
     private func makeTestImage() -> NSImage {
-        let image = NSImage(size: NSSize(width: 8, height: 8))
-        image.lockFocus()
-        NSColor.systemBlue.setFill()
-        NSBezierPath(rect: NSRect(x: 0, y: 0, width: 8, height: 8)).fill()
-        image.unlockFocus()
-        return image
+        NSImage(size: NSSize(width: 8, height: 8), flipped: false) { rect in
+            NSColor.systemBlue.setFill()
+            NSBezierPath(rect: rect).fill()
+            return true
+        }
     }
 
     // MARK: - 1. ClipboardService Payload Resolution Priority
