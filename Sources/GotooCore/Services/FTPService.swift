@@ -2568,81 +2568,45 @@ public enum FTPService {
         }
     }
 
-    private struct BatchChunkExecutionOutcome: Sendable {
-        let wasCancelled: Bool
-        let wasPaused: Bool
-        let failures: [FTPUploadFailure]
-        let connectionLimitItems: [(index: Int, item: FTPUploadItem)]
-        let connectionLimitError: FileOpError?
+    private struct BatchCurlItemDescriptor: Sendable {
+        let index: Int
+        let byteSize: Int64
     }
 
-    private static func runCurlBatchUploadChunk(
-        config: ServerConnectionConfig,
-        items: [(index: Int, item: FTPUploadItem)],
-        resume: Bool,
-        authConfigPath: String?,
-        tailscaleRoute: TailscaleDialRoute?,
-        bandwidthLimitKBps: Int?,
+    private struct BatchCurlMarkerEvent: Sendable {
+        let index: Int
+        let exitCode: Int
+        let reportedBytes: Int64?
+    }
+
+    private struct BatchCurlChunkResult: Sendable {
+        var wasCancelled = false
+        var wasPaused = false
+        var timedOut = false
+        var terminationStatus: Int32 = 0
+        var stderrText = ""
+        var launchError: FileOpError?
+    }
+
+    private static func runBatchCurlChunk(
+        arguments: [String],
+        isUpload: Bool,
+        items: [BatchCurlItemDescriptor],
         inactivityTimeout: TimeInterval,
         isCancelled: @Sendable () -> Bool,
         isPaused: @Sendable () -> Bool,
         registry: ActiveTransferRegistry<ObjectIdentifier, Process>,
+        pausedProcessIDs: LockedObjectIdentifierSet? = nil,
+        broadcastStopToRegistry: Bool = false,
+        onProcessCreated: (@Sendable (Process) -> Void)? = nil,
         aggregator: BatchTransferProgressAggregator,
-        completedIndices: LockedIntSet
-    ) -> BatchChunkExecutionOutcome {
-        var preflightFailures: [FTPUploadFailure] = []
-        var activeItems: [(index: Int, item: FTPUploadItem)] = []
-        for entry in items {
-            if FileManager.default.fileExists(atPath: entry.item.localURL.path) {
-                activeItems.append(entry)
-            } else {
-                let missingMsg = String(
-                    format: GotooL10n.text("ftp.error.localFileMissing", defaultValue: "Local file does not exist: %@"),
-                    entry.item.localURL.lastPathComponent
-                )
-                preflightFailures.append(
-                    FTPUploadFailure(
-                        item: entry.item,
-                        error: FileOpError(message: missingMsg)
-                    )
-                )
-            }
-        }
-        guard !activeItems.isEmpty else {
-            return BatchChunkExecutionOutcome(
-                wasCancelled: false,
-                wasPaused: false,
-                failures: preflightFailures,
-                connectionLimitItems: [],
-                connectionLimitError: nil
-            )
-        }
-
-        let args: [String]
-        switch buildBatchUploadArguments(
-            config: config,
-            items: activeItems,
-            resume: resume,
-            authConfigPath: authConfigPath,
-            tailscaleRoute: tailscaleRoute,
-            bandwidthLimitKBps: bandwidthLimitKBps
-        ) {
-        case .success(let built):
-            args = built
-        case .failure(let err):
-            let allFailed = preflightFailures + activeItems.map { FTPUploadFailure(item: $0.item, error: err) }
-            return BatchChunkExecutionOutcome(
-                wasCancelled: false,
-                wasPaused: false,
-                failures: allFailed,
-                connectionLimitItems: [],
-                connectionLimitError: nil
-            )
-        }
-
+        onMarkerLine: @escaping @Sendable (String) -> BatchCurlMarkerEvent?,
+        onItemCompleted: (@Sendable (Int) -> Void)? = nil,
+        expectedBytes: @escaping @Sendable (Int64, SFTPProgressParser.Sample) -> Int64
+    ) -> BatchCurlChunkResult {
         let process = Process()
         process.executableURL = URL(fileURLWithPath: curlExecutablePath)
-        process.arguments = args
+        process.arguments = arguments
         let outPipe = Pipe()
         let errPipe = Pipe()
         process.standardInput = FileHandle.nullDevice
@@ -2651,12 +2615,10 @@ public enum FTPService {
 
         let watchdog = TransferInactivityWatchdog(inactivityTimeout: inactivityTimeout)
         let errBox = LockedDataBuffer()
-        let statusBox = LockedStatusMap()
         let cursorBox = LockedIntValue(0)
         let chunkBytesBox = LockedInt64Value(0)
-        let activeItemsSnapshot = activeItems
         let itemPositionsByIndex = Dictionary(
-            uniqueKeysWithValues: activeItemsSnapshot.enumerated().map { ($0.element.index, $0.offset) }
+            uniqueKeysWithValues: items.enumerated().map { ($0.element.index, $0.offset) }
         )
 
         let outFD = outPipe.fileHandleForReading.fileDescriptor
@@ -2665,14 +2627,13 @@ public enum FTPService {
         let readErrSem = DispatchSemaphore(value: 0)
 
         @Sendable func handleMarkerLine(_ line: String) {
-            guard let status = parseBatchUploadMarkerLine(line) else { return }
-            statusBox.set(index: status.index, status: status)
-            if let pos = itemPositionsByIndex[status.index] {
+            guard let marker = onMarkerLine(line) else { return }
+            if let pos = itemPositionsByIndex[marker.index] {
                 cursorBox.setMax(pos + 1)
-                let itemBytes = activeItemsSnapshot[pos].item.byteSize
-                if status.exitCode == 0 {
-                    completedIndices.insert(status.index)
-                    aggregator.markCompleted(index: status.index)
+                let knownBytes = items[pos].byteSize
+                let itemBytes = marker.reportedBytes.map { max(knownBytes, $0) } ?? knownBytes
+                if marker.exitCode == 0 {
+                    onItemCompleted?(marker.index)
                     let totalDone = chunkBytesBox.add(max(1, itemBytes))
                     watchdog.recordBytes(totalDone)
                 } else {
@@ -2717,16 +2678,16 @@ public enum FTPService {
                 let chunk = Data(bytes: buffer, count: n)
                 errBox.append(chunk)
                 let curPos = cursorBox.value
-                if curPos >= 0 && curPos < activeItemsSnapshot.count,
+                if curPos >= 0 && curPos < items.count,
                     let text = String(data: chunk, encoding: .utf8)
                 {
-                    let currentEntry = activeItemsSnapshot[curPos]
-                    if let sample = parseCurlProgress(from: text, isUpload: true, knownTotalBytes: currentEntry.item.byteSize) {
+                    let currentEntry = items[curPos]
+                    if let sample = parseCurlProgress(from: text, isUpload: isUpload, knownTotalBytes: currentEntry.byteSize) {
                         watchdog.recordBytes(chunkBytesBox.value + sample.transferredBytes)
                         aggregator.update(
                             index: currentEntry.index,
                             bytesSent: sample.transferredBytes,
-                            expectedBytes: currentEntry.item.byteSize
+                            expectedBytes: expectedBytes(currentEntry.byteSize, sample)
                         )
                     }
                 }
@@ -2736,63 +2697,64 @@ public enum FTPService {
 
         let finishSem = DispatchSemaphore(value: 0)
         process.terminationHandler = { _ in finishSem.signal() }
+        let processKey = ObjectIdentifier(process)
+
+        func stopProcess(forPause: Bool) {
+            if broadcastStopToRegistry {
+                if forPause {
+                    registry.pauseAll()
+                } else {
+                    registry.cancelAll()
+                }
+                if process.isRunning {
+                    process.terminate()
+                }
+            } else {
+                process.terminate()
+            }
+        }
 
         defer {
-            registry.unregister(key: ObjectIdentifier(process))
+            registry.unregister(key: processKey)
+            pausedProcessIDs?.remove(processKey)
             try? outPipe.fileHandleForReading.close()
             try? errPipe.fileHandleForReading.close()
         }
 
         do {
-            registry.register(process, key: ObjectIdentifier(process))
+            registry.register(process, key: processKey)
             if isCancelled() {
-                return BatchChunkExecutionOutcome(
-                    wasCancelled: true,
-                    wasPaused: false,
-                    failures: preflightFailures,
-                    connectionLimitItems: [],
-                    connectionLimitError: nil
-                )
+                return BatchCurlChunkResult(wasCancelled: true)
             }
             if isPaused() {
-                return BatchChunkExecutionOutcome(
-                    wasCancelled: false,
-                    wasPaused: true,
-                    failures: preflightFailures,
-                    connectionLimitItems: [],
-                    connectionLimitError: nil
-                )
+                return BatchCurlChunkResult(wasPaused: true)
             }
             try process.run()
+            onProcessCreated?(process)
             try? outPipe.fileHandleForWriting.close()
             try? errPipe.fileHandleForWriting.close()
-            if isCancelled() || isPaused() {
-                process.terminate()
+            if isCancelled() {
+                stopProcess(forPause: false)
+            } else if isPaused() {
+                stopProcess(forPause: true)
             }
         } catch {
             let actionLabel = GotooL10n.text("ftp.action.startBatchTransfer", defaultValue: "Start FTP batch transfer")
-            let err = FileOpError.from(error, action: actionLabel)
-            return BatchChunkExecutionOutcome(
-                wasCancelled: false,
-                wasPaused: false,
-                failures: preflightFailures + activeItems.map { FTPUploadFailure(item: $0.item, error: err) },
-                connectionLimitItems: [],
-                connectionLimitError: nil
-            )
+            return BatchCurlChunkResult(launchError: FileOpError.from(error, action: actionLabel))
         }
 
         var timedOut = false
         var sawPaused = false
         while finishSem.wait(timeout: .now() + 0.25) == .timedOut {
             if isCancelled() {
-                process.terminate()
+                stopProcess(forPause: false)
                 _ = finishSem.wait(timeout: .now() + 1.0)
                 break
             }
             if isPaused() {
                 sawPaused = true
                 watchdog.pause()
-                process.terminate()
+                stopProcess(forPause: true)
                 _ = finishSem.wait(timeout: .now() + 1.0)
                 break
             }
@@ -2807,27 +2769,116 @@ public enum FTPService {
         _ = readOutSem.wait(timeout: .now() + 1.5)
         _ = readErrSem.wait(timeout: .now() + 1.5)
 
-        if isCancelled() {
+        let wasCancelled = isCancelled()
+        let wasPaused = !wasCancelled && (sawPaused || (pausedProcessIDs?.contains(processKey) == true) || isPaused())
+        let terminationStatus: Int32 = process.isRunning ? -1 : process.terminationStatus
+        let stderrText = String(data: errBox.snapshot(), encoding: .utf8) ?? ""
+        return BatchCurlChunkResult(
+            wasCancelled: wasCancelled,
+            wasPaused: wasPaused,
+            timedOut: timedOut,
+            terminationStatus: terminationStatus,
+            stderrText: stderrText
+        )
+    }
+
+    private struct BatchChunkExecutionOutcome: Sendable {
+        var wasCancelled = false
+        var wasPaused = false
+        var failures: [FTPUploadFailure] = []
+        var connectionLimitItems: [(index: Int, item: FTPUploadItem)] = []
+        var connectionLimitError: FileOpError?
+    }
+
+    private static func runCurlBatchUploadChunk(
+        config: ServerConnectionConfig,
+        items: [(index: Int, item: FTPUploadItem)],
+        resume: Bool,
+        authConfigPath: String?,
+        tailscaleRoute: TailscaleDialRoute?,
+        bandwidthLimitKBps: Int?,
+        inactivityTimeout: TimeInterval,
+        isCancelled: @Sendable () -> Bool,
+        isPaused: @Sendable () -> Bool,
+        registry: ActiveTransferRegistry<ObjectIdentifier, Process>,
+        aggregator: BatchTransferProgressAggregator,
+        completedIndices: LockedIntSet
+    ) -> BatchChunkExecutionOutcome {
+        var preflightFailures: [FTPUploadFailure] = []
+        var activeItems: [(index: Int, item: FTPUploadItem)] = []
+        for entry in items {
+            if FileManager.default.fileExists(atPath: entry.item.localURL.path) {
+                activeItems.append(entry)
+            } else {
+                let missingMsg = String(
+                    format: GotooL10n.text("ftp.error.localFileMissing", defaultValue: "Local file does not exist: %@"),
+                    entry.item.localURL.lastPathComponent
+                )
+                preflightFailures.append(
+                    FTPUploadFailure(
+                        item: entry.item,
+                        error: FileOpError(message: missingMsg)
+                    )
+                )
+            }
+        }
+        guard !activeItems.isEmpty else {
+            return BatchChunkExecutionOutcome(failures: preflightFailures)
+        }
+
+        let args: [String]
+        switch buildBatchUploadArguments(
+            config: config,
+            items: activeItems,
+            resume: resume,
+            authConfigPath: authConfigPath,
+            tailscaleRoute: tailscaleRoute,
+            bandwidthLimitKBps: bandwidthLimitKBps
+        ) {
+        case .success(let built):
+            args = built
+        case .failure(let err):
+            let allFailed = preflightFailures + activeItems.map { FTPUploadFailure(item: $0.item, error: err) }
+            return BatchChunkExecutionOutcome(failures: allFailed)
+        }
+
+        let statusBox = LockedStatusMap()
+        let descriptors = activeItems.map { BatchCurlItemDescriptor(index: $0.index, byteSize: $0.item.byteSize) }
+        let runResult = runBatchCurlChunk(
+            arguments: args,
+            isUpload: true,
+            items: descriptors,
+            inactivityTimeout: inactivityTimeout,
+            isCancelled: isCancelled,
+            isPaused: isPaused,
+            registry: registry,
+            aggregator: aggregator,
+            onMarkerLine: { line in
+                guard let status = parseBatchUploadMarkerLine(line) else { return nil }
+                statusBox.set(index: status.index, status: status)
+                return BatchCurlMarkerEvent(index: status.index, exitCode: status.exitCode, reportedBytes: nil)
+            },
+            onItemCompleted: { index in
+                completedIndices.insert(index)
+                aggregator.markCompleted(index: index)
+            },
+            expectedBytes: { itemByteSize, _ in itemByteSize }
+        )
+
+        if let launchError = runResult.launchError {
             return BatchChunkExecutionOutcome(
-                wasCancelled: true,
-                wasPaused: false,
-                failures: preflightFailures,
-                connectionLimitItems: [],
-                connectionLimitError: nil
+                failures: preflightFailures + activeItems.map { FTPUploadFailure(item: $0.item, error: launchError) }
             )
         }
-        if sawPaused || isPaused() {
-            return BatchChunkExecutionOutcome(
-                wasCancelled: false,
-                wasPaused: true,
-                failures: preflightFailures,
-                connectionLimitItems: [],
-                connectionLimitError: nil
-            )
+        if runResult.wasCancelled {
+            return BatchChunkExecutionOutcome(wasCancelled: true, failures: preflightFailures)
+        }
+        if runResult.wasPaused {
+            return BatchChunkExecutionOutcome(wasPaused: true, failures: preflightFailures)
         }
 
         let statuses = statusBox.snapshot()
-        let stderrText = String(data: errBox.snapshot(), encoding: .utf8) ?? ""
+        let stderrText = runResult.stderrText
         var failures = preflightFailures
         var connectionLimitItems: [(index: Int, item: FTPUploadItem)] = []
         var connectionLimitError: FileOpError?
@@ -2869,14 +2920,14 @@ public enum FTPService {
                         )
                     )
                 }
-            } else if timedOut {
+            } else if runResult.timedOut {
                 failures.append(
                     FTPUploadFailure(
                         item: entry.item,
                         error: FileOpError(message: transferTimeoutMsg)
                     )
                 )
-            } else if isFTPConnectionLimitError(stderrText, exitCode: Int(process.terminationStatus)) {
+            } else if isFTPConnectionLimitError(stderrText, exitCode: Int(runResult.terminationStatus)) {
                 connectionLimitItems.append(entry)
                 connectionLimitError = FileOpError(
                     message: friendlyFTPErrorMessage(from: stderrText, fallback: connLimitFallback)
@@ -2948,168 +2999,35 @@ public enum FTPService {
             return BatchDownloadChunkOutcome(firstError: err)
         }
 
-        let process = Process()
-        process.executableURL = URL(fileURLWithPath: curlExecutablePath)
-        process.arguments = args
-        let outPipe = Pipe()
-        let errPipe = Pipe()
-        process.standardInput = FileHandle.nullDevice
-        process.standardOutput = outPipe
-        process.standardError = errPipe
-
-        let watchdog = TransferInactivityWatchdog(inactivityTimeout: inactivityTimeout)
-        let errBox = LockedDataBuffer()
         let statusBox = LockedDownloadStatusMap()
-        let cursorBox = LockedIntValue(0)
-        let chunkBytesBox = LockedInt64Value(0)
-        let activeItemsSnapshot = items
-        let itemPositionsByIndex = Dictionary(
-            uniqueKeysWithValues: activeItemsSnapshot.enumerated().map { ($0.element.index, $0.offset) }
+        let descriptors = items.map { BatchCurlItemDescriptor(index: $0.index, byteSize: $0.item.byteSize) }
+        let runResult = runBatchCurlChunk(
+            arguments: args,
+            isUpload: false,
+            items: descriptors,
+            inactivityTimeout: inactivityTimeout,
+            isCancelled: isCancelled,
+            isPaused: isPaused,
+            registry: registry,
+            pausedProcessIDs: pausedProcessIDs,
+            broadcastStopToRegistry: true,
+            onProcessCreated: onProcessCreated,
+            aggregator: aggregator,
+            onMarkerLine: { line in
+                guard let status = parseBatchDownloadMarkerLine(line) else { return nil }
+                statusBox.set(index: status.index, status: status)
+                return BatchCurlMarkerEvent(
+                    index: status.index,
+                    exitCode: status.exitCode,
+                    reportedBytes: status.bytesDownloaded
+                )
+            },
+            expectedBytes: { itemByteSize, sample in max(itemByteSize, sample.estimatedTotalBytes) }
         )
 
-        let outFD = outPipe.fileHandleForReading.fileDescriptor
-        let errFD = errPipe.fileHandleForReading.fileDescriptor
-        let readOutSem = DispatchSemaphore(value: 0)
-        let readErrSem = DispatchSemaphore(value: 0)
-
-        @Sendable func handleMarkerLine(_ line: String) {
-            guard let status = parseBatchDownloadMarkerLine(line) else { return }
-            statusBox.set(index: status.index, status: status)
-            if let pos = itemPositionsByIndex[status.index] {
-                cursorBox.setMax(pos + 1)
-                let itemBytes = max(activeItemsSnapshot[pos].item.byteSize, status.bytesDownloaded)
-                if status.exitCode == 0 {
-                    let totalDone = chunkBytesBox.add(max(1, itemBytes))
-                    watchdog.recordBytes(totalDone)
-                } else {
-                    let totalDone = chunkBytesBox.add(1)
-                    watchdog.recordBytes(totalDone)
-                }
-            }
+        if let launchError = runResult.launchError {
+            return BatchDownloadChunkOutcome(firstError: launchError)
         }
-
-        DispatchQueue.global(qos: .utility).async {
-            var buffer = [UInt8](repeating: 0, count: 4096)
-            var pending = Data()
-            while true {
-                let n = Darwin.read(outFD, &buffer, buffer.count)
-                if n <= 0 {
-                    if n < 0 && errno == EINTR { continue }
-                    break
-                }
-                pending.append(contentsOf: buffer[0..<n])
-                while let nl = pending.firstIndex(of: 0x0A) {
-                    let lineData = pending[..<nl]
-                    pending.removeSubrange(...nl)
-                    if let line = String(data: lineData, encoding: .utf8) {
-                        handleMarkerLine(line)
-                    }
-                }
-            }
-            if !pending.isEmpty, let tail = String(data: pending, encoding: .utf8) {
-                handleMarkerLine(tail)
-            }
-            readOutSem.signal()
-        }
-
-        DispatchQueue.global(qos: .utility).async {
-            var buffer = [UInt8](repeating: 0, count: 4096)
-            while true {
-                let n = Darwin.read(errFD, &buffer, buffer.count)
-                if n <= 0 {
-                    if n < 0 && errno == EINTR { continue }
-                    break
-                }
-                let chunk = Data(bytes: buffer, count: n)
-                errBox.append(chunk)
-                let curPos = cursorBox.value
-                if curPos >= 0 && curPos < activeItemsSnapshot.count,
-                    let text = String(data: chunk, encoding: .utf8)
-                {
-                    let currentEntry = activeItemsSnapshot[curPos]
-                    if let sample = parseCurlProgress(from: text, isUpload: false, knownTotalBytes: currentEntry.item.byteSize) {
-                        watchdog.recordBytes(chunkBytesBox.value + sample.transferredBytes)
-                        aggregator.update(
-                            index: currentEntry.index,
-                            bytesSent: sample.transferredBytes,
-                            expectedBytes: max(currentEntry.item.byteSize, sample.estimatedTotalBytes)
-                        )
-                    }
-                }
-            }
-            readErrSem.signal()
-        }
-
-        let finishSem = DispatchSemaphore(value: 0)
-        process.terminationHandler = { _ in finishSem.signal() }
-        let processKey = ObjectIdentifier(process)
-
-        defer {
-            registry.unregister(key: processKey)
-            pausedProcessIDs.remove(processKey)
-            try? outPipe.fileHandleForReading.close()
-            try? errPipe.fileHandleForReading.close()
-        }
-
-        do {
-            registry.register(process, key: processKey)
-            if isCancelled() {
-                return BatchDownloadChunkOutcome(wasCancelled: true)
-            }
-            if isPaused() {
-                return BatchDownloadChunkOutcome(wasPaused: true)
-            }
-            try process.run()
-            onProcessCreated?(process)
-            try? outPipe.fileHandleForWriting.close()
-            try? errPipe.fileHandleForWriting.close()
-            if isCancelled() {
-                registry.cancelAll()
-                if process.isRunning {
-                    process.terminate()
-                }
-            } else if isPaused() {
-                registry.pauseAll()
-                if process.isRunning {
-                    process.terminate()
-                }
-            }
-        } catch {
-            let actionLabel = GotooL10n.text("ftp.action.startBatchTransfer", defaultValue: "Start FTP batch transfer")
-            return BatchDownloadChunkOutcome(firstError: FileOpError.from(error, action: actionLabel))
-        }
-
-        var timedOut = false
-        var sawPaused = false
-        while finishSem.wait(timeout: .now() + 0.25) == .timedOut {
-            if isCancelled() {
-                registry.cancelAll()
-                if process.isRunning {
-                    process.terminate()
-                }
-                _ = finishSem.wait(timeout: .now() + 1.0)
-                break
-            }
-            if isPaused() {
-                sawPaused = true
-                watchdog.pause()
-                registry.pauseAll()
-                if process.isRunning {
-                    process.terminate()
-                }
-                _ = finishSem.wait(timeout: .now() + 1.0)
-                break
-            }
-            if watchdog.hasTimedOut() {
-                timedOut = true
-                process.terminate()
-                _ = finishSem.wait(timeout: .now() + 1.0)
-                break
-            }
-        }
-
-        _ = readOutSem.wait(timeout: .now() + 1.5)
-        _ = readErrSem.wait(timeout: .now() + 1.5)
 
         let statuses = statusBox.snapshot()
         let completedInChunk = items.compactMap { entry -> Int? in
@@ -3117,14 +3035,14 @@ public enum FTPService {
             return entry.index
         }
 
-        if isCancelled() {
+        if runResult.wasCancelled {
             return BatchDownloadChunkOutcome(wasCancelled: true, completedIndices: completedInChunk)
         }
-        if sawPaused || pausedProcessIDs.contains(processKey) || isPaused() {
+        if runResult.wasPaused {
             return BatchDownloadChunkOutcome(wasPaused: true, completedIndices: completedInChunk)
         }
 
-        let stderrText = String(data: errBox.snapshot(), encoding: .utf8) ?? ""
+        let stderrText = runResult.stderrText
         var firstError: FileOpError?
         var connectionLimitItems: [(index: Int, item: FTPDownloadItem)] = []
         var connectionLimitError: FileOpError?
@@ -3157,11 +3075,11 @@ public enum FTPService {
                     let raw = status.errorMessage.isEmpty ? stderrText : status.errorMessage
                     firstError = FileOpError(message: friendlyFTPErrorMessage(from: raw, fallback: transferFailedFallback))
                 }
-            } else if timedOut {
+            } else if runResult.timedOut {
                 if firstError == nil {
                     firstError = FileOpError(message: transferTimeoutMsg)
                 }
-            } else if isFTPConnectionLimitError(stderrText, exitCode: Int(process.terminationStatus)) {
+            } else if isFTPConnectionLimitError(stderrText, exitCode: Int(runResult.terminationStatus)) {
                 connectionLimitItems.append(entry)
                 connectionLimitError = FileOpError(
                     message: friendlyFTPErrorMessage(from: stderrText, fallback: connLimitFallback)

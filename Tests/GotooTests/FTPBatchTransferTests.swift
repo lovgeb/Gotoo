@@ -470,6 +470,28 @@ struct FTPBatchTransferTests {
         #expect(!ftpSource.contains("func walk(_ dirPath: String)"))
     }
 
+    @Test("Regression guard: FTPService shares one runBatchCurlChunk subprocess and polling loop for batch uploads and downloads")
+    func regressionGuardSharedBatchCurlChunkRunner() throws {
+        let repoRoot = URL(fileURLWithPath: #filePath)
+            .deletingLastPathComponent()
+            .deletingLastPathComponent()
+            .deletingLastPathComponent()
+
+        let ftpURL = repoRoot.appendingPathComponent("Sources/GotooCore/Services/FTPService.swift")
+        let ftpSource = try String(contentsOf: ftpURL, encoding: .utf8)
+
+        #expect(ftpSource.contains("private static func runBatchCurlChunk("))
+        let runnerCallCount = ftpSource.components(separatedBy: "runBatchCurlChunk(").count - 1
+        // One declaration plus two call sites (runCurlBatchUploadChunk and runCurlBatchDownloadChunk)
+        #expect(runnerCallCount == 3)
+
+        let darwinReadCount = ftpSource.components(separatedBy: "Darwin.read(").count - 1
+        #expect(darwinReadCount == 2)
+
+        let pollingLoopCount = ftpSource.components(separatedBy: "while finishSem.wait(timeout:").count - 1
+        #expect(pollingLoopCount == 1)
+    }
+
     @Test("buildBatchDownloadArguments generates chunked --next blocks for plain FTP, explicit/implicit FTPS, SOCKS5, resume, and bandwidth limit")
     func batchDownloadArgumentsGeneration() throws {
         let plainFTP = ServerConnectionConfig(
