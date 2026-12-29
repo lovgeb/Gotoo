@@ -285,7 +285,7 @@ public final class QuickActionsStripView: NSView, TextScaleResponsive {
         }
     }
 
-    public func configure(actions: [ResolvedPinnedQuickAction]) {
+    public func configure(actions: [ResolvedPinnedQuickAction], layoutIfNeeded: Bool = true) {
         for btn in buttons {
             btn.removeFromSuperview()
         }
@@ -309,7 +309,9 @@ public final class QuickActionsStripView: NSView, TextScaleResponsive {
         frame.size = intrinsicContentSize
         invalidateIntrinsicContentSize()
         needsLayout = true
-        layoutSubtreeIfNeeded()
+        if layoutIfNeeded {
+            layoutSubtreeIfNeeded()
+        }
     }
 
     public func applyTextScale() {
@@ -364,13 +366,6 @@ public final class QuickActionsStripView: NSView, TextScaleResponsive {
         }
     }
 
-    public override func draw(_ dirtyRect: NSRect) {
-        super.draw(dirtyRect)
-        if let menuItem = enclosingMenuItem, menuItem.isHighlighted != isMenuHighlighted {
-            setMenuHighlighted(menuItem.isHighlighted)
-        }
-    }
-
     public func beginMenuKeyboardTracking() {
         guard menuKeyMonitor == nil else { return }
         menuKeyMonitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { [weak self] event in
@@ -405,23 +400,27 @@ public final class QuickActionsStripView: NSView, TextScaleResponsive {
         }
     }
 
+    internal static func cycledIndex(current: Int?, count: Int, delta: Int) -> Int? {
+        guard count > 0 else { return nil }
+        if let current, current >= 0, current < count {
+            return (current + delta % count + count) % count
+        }
+        return delta >= 0 ? 0 : count - 1
+    }
+
     @discardableResult
     public func moveMenuHighlight(delta: Int) -> QuickActionIconButton? {
         let enabledIndices = buttons.indices.filter { buttons[$0].isEnabled }
-        guard !enabledIndices.isEmpty else {
+        let currentPos = highlightedButtonIndex.flatMap { enabledIndices.firstIndex(of: $0) }
+        guard let nextPos = Self.cycledIndex(current: currentPos, count: enabledIndices.count, delta: delta) else {
             highlightedButtonIndex = nil
             syncMenuSelectionRings()
             return nil
         }
         isMenuHighlighted = true
-        if let current = highlightedButtonIndex, let pos = enabledIndices.firstIndex(of: current) {
-            let nextPos = (pos + delta % enabledIndices.count + enabledIndices.count) % enabledIndices.count
-            highlightedButtonIndex = enabledIndices[nextPos]
-        } else {
-            highlightedButtonIndex = delta >= 0 ? enabledIndices.first : enabledIndices.last
-        }
+        highlightedButtonIndex = enabledIndices[nextPos]
         syncMenuSelectionRings()
-        return highlightedButtonIndex.map { buttons[$0] }
+        return buttons[enabledIndices[nextPos]]
     }
 
     @discardableResult
@@ -622,6 +621,10 @@ public final class QuickActionsBarPanel: NSPanel, TextScaleResponsive {
 
     public func applyTextScale() {
         stripView.applyTextScale()
+        updatePanelGeometryForCurrentStripSize()
+    }
+
+    private func updatePanelGeometryForCurrentStripSize() {
         let panelSize = stripView.intrinsicContentSize
         guard panelSize.width > 0, panelSize.height > 0 else { return }
 
@@ -669,9 +672,9 @@ public final class QuickActionsBarPanel: NSPanel, TextScaleResponsive {
             self.dismiss(restoreHostFocus: true)
             handler?(selected)
         }
-        stripView.configure(actions: capped)
+        stripView.configure(actions: capped, layoutIfNeeded: false)
         applyTheme()
-        applyTextScale()
+        updatePanelGeometryForCurrentStripSize()
 
         let enabledButtons = stripView.enabledButtons
         GotooKeyViewLoop.rebuild(
@@ -752,7 +755,7 @@ public final class QuickActionsBarPanel: NSPanel, TextScaleResponsive {
             moveFocus(delta: -1)
             return
         }
-        if mods.isDisjoint(with: [.command, .control, .option]),
+        if mods.isEmpty,
             let chars = event.charactersIgnoringModifiers,
             chars.count == 1,
             let digit = Int(chars),
@@ -775,15 +778,13 @@ public final class QuickActionsBarPanel: NSPanel, TextScaleResponsive {
 
     private func moveFocus(delta: Int) {
         let enabled = stripView.enabledButtons
-        guard !enabled.isEmpty else { return }
-        if let current = firstResponder as? QuickActionIconButton,
-            let idx = enabled.firstIndex(where: { $0 === current })
-        {
-            let nextIdx = (idx + delta % enabled.count + enabled.count) % enabled.count
-            _ = makeFirstResponder(enabled[nextIdx])
-        } else if let fallback = delta >= 0 ? enabled.first : enabled.last {
-            _ = makeFirstResponder(fallback)
+        let currentIdx = (firstResponder as? QuickActionIconButton).flatMap { current in
+            enabled.firstIndex(where: { $0 === current })
         }
+        guard let nextIdx = QuickActionsStripView.cycledIndex(current: currentIdx, count: enabled.count, delta: delta) else {
+            return
+        }
+        _ = makeFirstResponder(enabled[nextIdx])
     }
 
     private func focusFirstEnabledButton() {

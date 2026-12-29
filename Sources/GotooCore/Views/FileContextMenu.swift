@@ -128,10 +128,16 @@ public final class FileContextMenu: NSObject {
     public final class QuickActionsMenuStripController: NSObject, NSMenuDelegate {
         public private(set) weak var stripMenuItem: NSMenuItem?
         public let stripView: QuickActionsStripView
+        public var onDidClose: (() -> Void)?
 
-        public init(stripMenuItem: NSMenuItem, stripView: QuickActionsStripView) {
+        public init(
+            stripMenuItem: NSMenuItem,
+            stripView: QuickActionsStripView,
+            onDidClose: (() -> Void)? = nil
+        ) {
             self.stripMenuItem = stripMenuItem
             self.stripView = stripView
+            self.onDidClose = onDidClose
             super.init()
         }
 
@@ -146,12 +152,32 @@ public final class FileContextMenu: NSObject {
 
         public func menuDidClose(_ menu: NSMenu) {
             stripView.endMenuKeyboardTracking()
+            onDidClose?()
         }
 
         @discardableResult
         public func handleKeyDown(_ event: NSEvent) -> Bool {
             stripView.handleMenuKeyDown(event)
         }
+    }
+
+    /// Moves all items and `autoenablesItems` from a built menu into a host `NSMenu`,
+    /// returning any attached `QuickActionsMenuStripController` so the host `NSMenuDelegate`
+    /// can forward `menuWillOpen`, `menu(_:willHighlight:)`, and `menuDidClose`.
+    @discardableResult
+    public static func transferItems(
+        from built: NSMenu,
+        to target: NSMenu
+    ) -> QuickActionsMenuStripController? {
+        let stripController = built.delegate as? QuickActionsMenuStripController
+        built.delegate = nil
+        target.autoenablesItems = built.autoenablesItems
+        let items = built.items
+        built.removeAllItems()
+        for item in items {
+            target.addItem(item)
+        }
+        return stripController
     }
 
     private var activeStripMenuController: QuickActionsMenuStripController?
@@ -174,6 +200,7 @@ public final class FileContextMenu: NSObject {
         remoteServerKind: ServerProtocolKind? = nil,
         settings: UserSettings? = nil
     ) -> NSMenu {
+        activeStripMenuController = nil
         let menu = NSMenu()
         menu.autoenablesItems = false
 
@@ -561,12 +588,16 @@ public final class FileContextMenu: NSObject {
                         stripMenuItem: stripMenuItem,
                         stripView: stripView
                     )
+                    controller.onDidClose = { [weak self, weak controller] in
+                        guard let self, let controller else { return }
+                        if self.activeStripMenuController === controller {
+                            self.activeStripMenuController = nil
+                        }
+                    }
                     activeStripMenuController = controller
                     menu.delegate = controller
                     menu.addItem(stripMenuItem)
                     menu.addItem(.separator())
-                } else {
-                    activeStripMenuController = nil
                 }
             }
 

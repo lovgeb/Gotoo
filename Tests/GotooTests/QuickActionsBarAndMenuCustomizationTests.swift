@@ -327,6 +327,25 @@ struct QuickActionsBarAndMenuCustomizationTests {
         )
         #expect(panel.stripView.buttons.count == 2)
 
+        // Shift+2 must not trigger quick action
+        let shiftKey2 = try #require(
+            NSEvent.keyEvent(
+                with: .keyDown,
+                location: .zero,
+                modifierFlags: [.shift],
+                timestamp: 0,
+                windowNumber: 0,
+                context: nil,
+                characters: "@",
+                charactersIgnoringModifiers: "2",
+                isARepeat: false,
+                keyCode: 19
+            )
+        )
+        panel.keyDown(with: shiftKey2)
+        #expect(triggeredIDs.isEmpty)
+        #expect(panel.isVisible)
+
         // Press "2" -> triggers second action and dismisses
         let key2 = try #require(
             NSEvent.keyEvent(
@@ -741,13 +760,109 @@ struct QuickActionsBarAndMenuCustomizationTests {
         #expect(triggeredActions.count == 1)
         #expect(stripView.isMenuKeyMonitorActiveForTesting == false)
 
-        // Closing menu always cleans up highlight and key monitor
+        // Closing menu always cleans up highlight, key monitor, and retained controller
         controller.menuWillOpen(menu)
         controller.menu(menu, willHighlight: stripItem)
         controller.menuDidClose(menu)
         #expect(stripView.isMenuHighlighted == false)
         #expect(stripView.isMenuKeyMonitorActiveForTesting == false)
         #expect(stripView.buttons.allSatisfy { !$0.isMenuKeyboardSelected })
+        #expect(menuBuilder.activeStripMenuControllerForTesting == nil)
+
+        // Rebuilding a menu without a quick actions strip clears any previously retained controller
+        _ = menuBuilder.buildMenu(
+            for: [localEntry],
+            directory: dir,
+            hasClipboard: false,
+            hasOtherPane: false,
+            settings: settings
+        )
+        #expect(menuBuilder.activeStripMenuControllerForTesting != nil)
+        _ = menuBuilder.buildMenu(
+            for: [],
+            directory: dir,
+            hasClipboard: false,
+            hasOtherPane: false,
+            settings: settings
+        )
+        #expect(menuBuilder.activeStripMenuControllerForTesting == nil)
+    }
+
+    @MainActor
+    @Test("Real file views forward menuWillOpen, willHighlight, and menuDidClose after copying items from FileContextMenu")
+    func fileViewHostMenusForwardStripDelegateAndClearController() throws {
+        let dir = try makeTempDir()
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        let fileA = dir.appendingPathComponent("host-menu.txt")
+        try Data("host-menu".utf8).write(to: fileA)
+        let localEntry = FileService.makeEntry(for: fileA)
+
+        let menuBuilder = FileContextMenu()
+        let settings = UserSettings()
+        let buildForSelection: ([FileEntry]) -> NSMenu = { _ in
+            menuBuilder.buildMenu(
+                for: [localEntry],
+                directory: dir,
+                hasClipboard: false,
+                hasOtherPane: false,
+                settings: settings
+            )
+        }
+
+        func verifyHostMenuLifecycle(menu: NSMenu, delegate: any NSMenuDelegate) throws {
+            delegate.menuNeedsUpdate?(menu)
+            let stripItem = try #require(menu.items.first)
+            #expect(stripItem.identifier == NSUserInterfaceItemIdentifier("quickActionsStrip"))
+            let stripView = try #require(stripItem.view as? QuickActionsStripView)
+            #expect(stripItem.menu === menu)
+            #expect(menuBuilder.activeStripMenuControllerForTesting != nil)
+
+            delegate.menuWillOpen?(menu)
+            #expect(stripView.isMenuKeyMonitorActiveForTesting == true)
+
+            delegate.menu?(menu, willHighlight: stripItem)
+            #expect(stripView.isMenuHighlighted == true)
+            #expect(stripView.highlightedButtonIndex == 0)
+            #expect(stripView.buttons[0].isMenuKeyboardSelected == true)
+
+            #expect(stripView.handleMenuKeyDown(try makeKeyDownEvent(keyCode: 124)) == true)
+            #expect(stripView.highlightedButtonIndex == 1)
+
+            delegate.menu?(menu, willHighlight: menu.items.last)
+            #expect(stripView.isMenuHighlighted == false)
+            #expect(stripView.buttons.allSatisfy { !$0.isMenuKeyboardSelected })
+
+            delegate.menuDidClose?(menu)
+            #expect(stripView.isMenuHighlighted == false)
+            #expect(stripView.isMenuKeyMonitorActiveForTesting == false)
+            #expect(menuBuilder.activeStripMenuControllerForTesting == nil)
+        }
+
+        let listView = FileListView(frame: NSRect(x: 0, y: 0, width: 600, height: 300))
+        listView.onContextMenuRequested = buildForSelection
+        let listHostMenu = NSMenu()
+        listHostMenu.delegate = listView
+        try verifyHostMenuLifecycle(menu: listHostMenu, delegate: listView)
+
+        let iconsView = FileIconsView(frame: NSRect(x: 0, y: 0, width: 600, height: 300))
+        iconsView.onContextMenuRequested = buildForSelection
+        let iconsHostMenu = NSMenu()
+        iconsHostMenu.delegate = iconsView
+        try verifyHostMenuLifecycle(menu: iconsHostMenu, delegate: iconsView)
+
+        let galleryView = FileGalleryView(frame: NSRect(x: 0, y: 0, width: 600, height: 300))
+        galleryView.onContextMenuRequested = buildForSelection
+        let galleryHostMenu = NSMenu()
+        galleryHostMenu.delegate = galleryView
+        try verifyHostMenuLifecycle(menu: galleryHostMenu, delegate: galleryView)
+
+        let columnsView = FileColumnsView(frame: NSRect(x: 0, y: 0, width: 600, height: 300))
+        columnsView.onContextMenuRequested = buildForSelection
+        columnsView.setEntries([localEntry])
+        let colMenu = try #require(columnsView.columnTableForTesting(at: 0)?.menu)
+        let colDelegate = try #require(colMenu.delegate)
+        try verifyHostMenuLifecycle(menu: colMenu, delegate: colDelegate)
     }
 
     @MainActor

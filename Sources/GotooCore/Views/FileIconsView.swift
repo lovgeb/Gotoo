@@ -23,6 +23,7 @@ public final class FileIconsView: NSView {
     public var onIconScaleLevelChanged: ((Int) -> Void)?
 
     public var isSearchResultsMode: Bool = false
+    private var activeStripMenuController: FileContextMenu.QuickActionsMenuStripController?
 
     public var currentDirectory: URL? {
         didSet {
@@ -650,14 +651,23 @@ extension FileIconsView: NSMenuDelegate {
     public func menuNeedsUpdate(_ menu: NSMenu) {
         onFocused?()
         menu.removeAllItems()
+        activeStripMenuController = nil
         if let built = onContextMenuRequested?(selectedEntries) {
-            menu.autoenablesItems = built.autoenablesItems
-            let items = built.items
-            built.removeAllItems()
-            for item in items {
-                menu.addItem(item)
-            }
+            activeStripMenuController = FileContextMenu.transferItems(from: built, to: menu)
         }
+    }
+
+    public func menuWillOpen(_ menu: NSMenu) {
+        activeStripMenuController?.menuWillOpen(menu)
+    }
+
+    public func menu(_ menu: NSMenu, willHighlight item: NSMenuItem?) {
+        activeStripMenuController?.menu(menu, willHighlight: item)
+    }
+
+    public func menuDidClose(_ menu: NSMenu) {
+        activeStripMenuController?.menuDidClose(menu)
+        activeStripMenuController = nil
     }
 }
 
