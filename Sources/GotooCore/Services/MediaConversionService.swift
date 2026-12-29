@@ -881,7 +881,7 @@ public enum MediaConversionService {
         errorAction: String,
         cancelToken: ToolOperationCancelToken?,
         onProgress: (@Sendable (ToolOperationProgress) -> Void)?,
-        convert: (URL, @Sendable (Double) -> Void) async -> OpResult
+        convert: (URL, @escaping @Sendable (Double) -> Void) async -> OpResult
     ) async -> Bool {
         if isCancelled(cancelToken) {
             state.wasCancelled = true
