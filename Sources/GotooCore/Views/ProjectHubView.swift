@@ -281,21 +281,6 @@ public final class ProjectHubView: NSView, NSTextFieldDelegate, GotooThemeable {
         needsLayout = true
     }
 
-    public func refreshActivityNow() async {
-        guard let hub = currentHub else {
-            activityItems = []
-            activityRailView.update(items: [], hasLocalFolders: false)
-            popoverRailView?.update(items: [], hasLocalFolders: false)
-            return
-        }
-        let folders = localAvailableFolderURLs(in: hub, mountedVolumes: currentMountedVolumes())
-        let scanned = await activityScanner.scan(folderURLs: folders)
-        guard currentHub?.id == hub.id else { return }
-        activityItems = scanned
-        activityRailView.update(items: scanned, hasLocalFolders: !folders.isEmpty)
-        popoverRailView?.update(items: scanned, hasLocalFolders: !folders.isEmpty)
-    }
-
     public func setCategoryFilter(_ category: ProjectHubCategoryFilter) {
         guard activeCategory != category else { return }
         activeCategory = category

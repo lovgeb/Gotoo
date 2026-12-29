@@ -512,16 +512,6 @@ public enum HomeBackgroundRenderer {
             options: [.drawsBeforeStartLocation, .drawsAfterEndLocation]
         )
     }
-
-    /// Renders a small preview swatch image for the Customize popover.
-    public static func renderPresetSwatchImage(_ preset: HomeBackgroundPreset, size: NSSize) -> NSImage {
-        NSImage(size: size, flipped: false) { rect in
-            if let ctx = NSGraphicsContext.current?.cgContext {
-                drawGradient(preset: preset, in: ctx, rect: rect)
-            }
-            return true
-        }
-    }
 }
 
 /// Full-bleed Home canvas backdrop view rendering `None`, procedural CoreGraphics gradients,

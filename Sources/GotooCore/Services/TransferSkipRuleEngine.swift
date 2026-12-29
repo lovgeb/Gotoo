@@ -258,11 +258,6 @@ public enum TransferSkipRuleEngine {
         globalState.update(enabled: enabled, rules: rules)
     }
 
-    /// Reads the current thread-safe global skip rule configuration.
-    public static func currentGlobalConfiguration() -> (enabled: Bool, rules: [TransferSkipRule]) {
-        globalState.snapshot()
-    }
-
     /// Resolves effective enabled rules combining global settings and an optional per-server override.
     public static func resolveRules(
         globalEnabled: Bool,

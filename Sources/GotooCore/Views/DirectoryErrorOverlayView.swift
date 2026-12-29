@@ -12,7 +12,6 @@ public final class DirectoryErrorOverlayView: NSView {
     public private(set) var currentError: DirectoryLoadError?
     public private(set) var recoveryErrorMessage: String?
     public let openSettingsButton: GotooPillButton
-    public var openPrivacySettingsButton: GotooPillButton { openSettingsButton }
     public let recoverHostKeyButton: GotooPillButton
     public let viewTranscriptButton: GotooPillButton
     public let retryButton: GotooPillButton

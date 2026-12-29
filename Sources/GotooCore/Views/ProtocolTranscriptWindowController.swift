@@ -102,26 +102,6 @@ public final class ProtocolTranscriptWindowController: GotooAccessibleWindowCont
         reloadTranscript(scrollToBottom: true)
     }
 
-    public func setProtocolFilter(_ protocolKind: ProtocolTranscriptProtocol?) {
-        selectedProtocol = protocolKind
-        syncFilterPopUps()
-        reloadTranscript(scrollToBottom: true)
-    }
-
-    public func setHostFilter(_ host: String?) {
-        selectedHost = (host?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty == false) ? host : nil
-        syncFilterPopUps()
-        reloadTranscript(scrollToBottom: true)
-    }
-
-    public func setSearchQuery(_ query: String) {
-        searchQuery = query
-        if searchField.stringValue != query {
-            searchField.stringValue = query
-        }
-        reloadTranscript(scrollToBottom: false)
-    }
-
     public func togglePause() {
         isPaused.toggle()
         if isPaused {

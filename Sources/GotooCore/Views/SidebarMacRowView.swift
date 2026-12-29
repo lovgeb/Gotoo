@@ -159,10 +159,6 @@ public final class SidebarMacRowView: GotooFocusableView {
         }
     }
 
-    internal func showSummaryPopoverForTesting() {
-        showSummaryPopover()
-    }
-
     private func showSummaryPopover() {
         guard window != nil, !isHiddenOrHasHiddenAncestor, bounds.width > 4, bounds.height > 4 else {
             return

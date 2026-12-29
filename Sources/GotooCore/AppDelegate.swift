@@ -42,7 +42,6 @@ public final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate,
     private var folderPlacementMenuItems: [(FolderPlacement, NSMenuItem)] = []
     private var rememberFolderSortMenuItem: NSMenuItem?
     private var resetFolderSortMenuItem: NSMenuItem?
-    private var showViewOptionsMenuItem: NSMenuItem?
     private var groupByMenuItems: [(GroupByKey, NSMenuItem)] = []
     private var themeSubMenu = NSMenu(title: GotooL10n.text("menu.view.themeAndAppearance", defaultValue: "Theme & Appearance", comment: "Theme submenu title"))
     private var themePresetMenuItems: [(ThemePreset, NSMenuItem)] = []
@@ -1109,7 +1108,6 @@ public final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate,
             mods: [.command],
             actionID: .showViewOptions
         )
-        showViewOptionsMenuItem = viewOptionsItem
         viewMenu.addItem(viewOptionsItem)
 
         viewMenu.addItem(.separator())

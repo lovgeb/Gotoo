@@ -97,14 +97,6 @@ public final class FolderSymbolPickerSheetController: GotooAccessibleWindowContr
         refreshFilteredGrid(announce: true)
     }
 
-    internal func setCategoryForTesting(_ category: FolderSymbolCategory) {
-        activeCategory = category
-        if let idx = FolderSymbolCategory.allCases.firstIndex(of: category) {
-            categoryPill.selectedIndex = idx
-        }
-        refreshFilteredGrid(announce: true)
-    }
-
     public init(
         entries: [FileEntry],
         primaryAppearance: FolderResolvedAppearance,

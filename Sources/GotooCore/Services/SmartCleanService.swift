@@ -254,7 +254,6 @@ public struct SmartCleanCategory: Identifiable, Sendable, Equatable {
     public var selectedBytes: Int64 { items.filter(\.isSelected).reduce(0) { $0 + $1.sizeBytes } }
     public var selectedCount: Int { items.filter(\.isSelected).count }
     public var selectableItems: [SmartCleanItem] { items.filter { !$0.isHeldApart } }
-    public var hasHeldApartItems: Bool { items.contains(where: \.isHeldApart) }
     public var allSelected: Bool {
         let pool = selectableItems
         if !pool.isEmpty {
