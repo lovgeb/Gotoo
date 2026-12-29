@@ -48,7 +48,28 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
     public let quickActionsBarPanel = QuickActionsBarPanel()
     private var tagEditorPopover: NSPopover?
     private var folderNotePopover: NSPopover?
+    private struct ContentSearchSnippetContext {
+        let searchToken: UUID
+        let terms: [String]
+        var isExtracting: Bool
+        var hasCompleted: Bool
+    }
+
+    internal struct SpotlightSearchPageRequest {
+        let queryText: String
+        let scopeURL: URL?
+        let searchQuery: SearchQuery?
+        let matchContent: Bool
+        let rawPredicate: NSPredicate?
+        let scopeURLs: [URL]?
+        let limit: Int
+    }
+
     private let spotlightSession = SpotlightSearchSession()
+    private var contentSearchSnippetContextByPane: [UUID: ContentSearchSnippetContext] = [:]
+    private var activeSnippetPaneID: UUID?
+    internal var spotlightSearchPageHandlerForTesting: ((SpotlightSearchPageRequest, @escaping @MainActor (SearchResultPage) -> Void) -> Void)?
+    internal var spotlightSessionForTesting: SpotlightSearchSession { spotlightSession }
     private let homeStartDataService = HomeStartDataService()
     private var homeLoadTaskByPane: [UUID: Task<Void, Never>] = [:]
     private var aboutMacLoadTaskByPane: [UUID: Task<Void, Never>] = [:]
@@ -765,6 +786,7 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
         }
         directoryLoadTaskByPane.removeAll()
         spotlightSession.stop()
+        clearContentSearchSnippetState()
         directorySearchCancellation?.cancel()
         directorySearchCancellation = nil
         directorySearchToken = UUID()
@@ -3960,6 +3982,7 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
         }
 
         spotlightSession.stop()
+        clearContentSearchSnippetState(for: paneID)
         directorySearchCancellation?.cancel()
         directorySearchToken = UUID()
         syncBrowseTaskByPane[paneID]?.cancel()
@@ -5257,6 +5280,16 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
         }
         syncWorkspace()
         syncToolbarAndStatus()
+        if mode == .list {
+            startBackgroundSnippetExtractionIfEligible(for: pid)
+        } else if var context = contentSearchSnippetContextByPane[pid], context.isExtracting {
+            if activeSnippetPaneID == pid {
+                spotlightSession.cancelSnippetExtraction()
+                activeSnippetPaneID = nil
+            }
+            context.isExtracting = false
+            contentSearchSnippetContextByPane[pid] = context
+        }
     }
 
     private func touchFolderPreferenceLRUIfNeeded(for url: URL) {
@@ -6585,6 +6618,7 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
         let wasInCompositeSearch = isResponderInCompositeSearchRegion(window?.firstResponder)
         pendingCompositeSearchFocusCheck = false
         spotlightSession.stop()
+        clearContentSearchSnippetState(for: pid)
         directorySearchCancellation?.cancel()
         directorySearchToken = UUID()
         statusBar.clearInlineAction()
@@ -6718,6 +6752,7 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
         if trimmed.isEmpty && parsed.isEmpty {
             let keepFilterBar = (pid == state.activePane?.id && isSearchInputFocused) || effectiveMatchContent
             spotlightSession.stop()
+            clearContentSearchSnippetState(for: pid)
             directorySearchCancellation?.cancel()
             directorySearchToken = UUID()
             statusBar.clearInlineAction()
@@ -6757,13 +6792,22 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
             smartFolder?.rawSpotlightScopes
             ?? (shouldPreserveSmartFolderPredicate ? pane.activeRawSpotlightScopes : nil)
 
+        let isPagination =
+            limitOverride != nil
+            && pane.isSearching
+            && pane.searchQuery == trimmed
+            && pane.searchMatchContent == effectiveMatchContent
+
+        clearContentSearchSnippetState(for: pid)
         state.updatePane(id: pid) { p in
             p.isSearching = true
             p.isSearchFilterBarVisible = true
             p.searchQuery = trimmed
             p.searchScope = effectiveScope
             p.searchMatchContent = effectiveMatchContent
-            p.searchSnippets = [:]
+            if !isPagination {
+                p.searchSnippets = [:]
+            }
             p.hiddenItemCount = 0
             p.activeSmartFolderID = resolvedSmartFolderID
             p.activeSmartFolderName = resolvedSmartFolderName
@@ -7100,7 +7144,7 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
             let token = UUID()
             directorySearchToken = token
             directorySearchCancellation?.cancel()
-            spotlightSession.searchPage(
+            runSpotlightSearchPage(
                 queryText: trimmed,
                 scopeURL: nil,
                 searchQuery: parsed,
@@ -7120,7 +7164,9 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
                 )
                 self.state.updatePane(id: pid) { p in
                     p.entries = sorted
-                    p.searchSnippets = page.contentSnippets
+                    if !isPagination {
+                        p.searchSnippets = page.contentSnippets
+                    }
                 }
                 self.syncWorkspace()
                 self.syncToolbarAndStatus()
@@ -7140,6 +7186,13 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
                         limitOverride: nextLimit
                     )
                 }
+                self.scheduleBackgroundSnippetExtractionIfNeeded(
+                    for: pid,
+                    searchToken: token,
+                    matchContent: effectiveMatchContent,
+                    searchQuery: parsed,
+                    queryText: trimmed
+                )
             }
         } else if effectiveScope == .semantic {
             if case .degraded(let reason) = state.aiCoordinator.storageHealth {
@@ -7183,7 +7236,7 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
             let token = UUID()
             directorySearchToken = token
             directorySearchCancellation?.cancel()
-            spotlightSession.searchPage(
+            runSpotlightSearchPage(
                 queryText: trimmed,
                 scopeURL: localRootURL,
                 searchQuery: parsed,
@@ -7200,7 +7253,9 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
                 )
                 self.state.updatePane(id: pid) { p in
                     p.entries = sorted
-                    p.searchSnippets = page.contentSnippets
+                    if !isPagination {
+                        p.searchSnippets = page.contentSnippets
+                    }
                 }
                 self.syncWorkspace()
                 self.syncToolbarAndStatus()
@@ -7220,6 +7275,13 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
                         limitOverride: nextLimit
                     )
                 }
+                self.scheduleBackgroundSnippetExtractionIfNeeded(
+                    for: pid,
+                    searchToken: token,
+                    matchContent: true,
+                    searchQuery: parsed,
+                    queryText: trimmed
+                )
             }
         } else {
             let activeLimit = min(
@@ -7292,9 +7354,16 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
                 max(1, limitOverride ?? SearchPaginationDefaults.spotlightInitialLimit),
                 SearchPaginationDefaults.spotlightMaxLimit
             )
+            let paneBefore = state.tabs.flatMap(\.panes).first(where: { $0.id == paneID })
+            let isPagination =
+                limitOverride != nil
+                && paneBefore?.isSearching == true
+                && paneBefore?.activeSmartFolderID == smartFolder.id
+                && paneBefore?.searchMatchContent == smartFolder.matchContent
             let token = UUID()
             directorySearchToken = token
             directorySearchCancellation?.cancel()
+            clearContentSearchSnippetState(for: paneID)
             statusBar.clearInlineAction()
             state.updatePane(id: paneID) { p in
                 p.isSearching = true
@@ -7302,6 +7371,9 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
                 p.searchQuery = smartFolder.query
                 p.searchScope = .spotlight
                 p.searchMatchContent = smartFolder.matchContent
+                if !isPagination {
+                    p.searchSnippets = [:]
+                }
                 p.activeSmartFolderID = smartFolder.id
                 p.activeSmartFolderName = smartFolder.name
                 p.activeRawSpotlightPredicate = rawPredicate
@@ -7318,7 +7390,7 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
             syncTabBar()
             syncWorkspace()
             syncToolbarAndStatus()
-            spotlightSession.searchPage(
+            runSpotlightSearchPage(
                 queryText: smartFolder.query,
                 scopeURL: nil,
                 matchContent: smartFolder.matchContent,
@@ -7336,7 +7408,9 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
                 )
                 self.state.updatePane(id: paneID) { p in
                     p.entries = sorted
-                    p.searchSnippets = page.contentSnippets
+                    if !isPagination {
+                        p.searchSnippets = page.contentSnippets
+                    }
                 }
                 self.syncWorkspace()
                 self.syncToolbarAndStatus()
@@ -7349,6 +7423,13 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
                 ) { [weak self] nextLimit, _ in
                     self?.openSmartFolder(smartFolder, in: paneID, limitOverride: nextLimit)
                 }
+                self.scheduleBackgroundSnippetExtractionIfNeeded(
+                    for: paneID,
+                    searchToken: token,
+                    matchContent: smartFolder.matchContent,
+                    searchQuery: nil,
+                    queryText: smartFolder.query
+                )
             }
             return
         }
@@ -7377,6 +7458,139 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
             limitOverride: limitOverride
         )
         syncTabBar()
+    }
+
+    private func runSpotlightSearchPage(
+        queryText: String,
+        scopeURL: URL?,
+        searchQuery: SearchQuery? = nil,
+        matchContent: Bool = false,
+        rawPredicate: NSPredicate? = nil,
+        scopeURLs: [URL]? = nil,
+        limit: Int = 300,
+        onComplete: @escaping @MainActor (SearchResultPage) -> Void
+    ) {
+        if let testHandler = spotlightSearchPageHandlerForTesting {
+            spotlightSession.stop()
+            testHandler(
+                SpotlightSearchPageRequest(
+                    queryText: queryText,
+                    scopeURL: scopeURL,
+                    searchQuery: searchQuery,
+                    matchContent: matchContent,
+                    rawPredicate: rawPredicate,
+                    scopeURLs: scopeURLs,
+                    limit: limit
+                ),
+                onComplete
+            )
+            return
+        }
+        spotlightSession.searchPage(
+            queryText: queryText,
+            scopeURL: scopeURL,
+            searchQuery: searchQuery,
+            matchContent: matchContent,
+            rawPredicate: rawPredicate,
+            scopeURLs: scopeURLs,
+            limit: limit,
+            onComplete: onComplete
+        )
+    }
+
+    private func clearContentSearchSnippetState(for paneID: UUID? = nil) {
+        if let paneID {
+            contentSearchSnippetContextByPane.removeValue(forKey: paneID)
+            if activeSnippetPaneID == paneID {
+                spotlightSession.cancelSnippetExtraction()
+                activeSnippetPaneID = nil
+            }
+        } else {
+            contentSearchSnippetContextByPane.removeAll()
+            spotlightSession.cancelSnippetExtraction()
+            activeSnippetPaneID = nil
+        }
+    }
+
+    private func scheduleBackgroundSnippetExtractionIfNeeded(
+        for paneID: UUID,
+        searchToken: UUID,
+        matchContent: Bool,
+        searchQuery: SearchQuery?,
+        queryText: String
+    ) {
+        guard matchContent else {
+            clearContentSearchSnippetState(for: paneID)
+            return
+        }
+        let effectiveQuery = searchQuery ?? SearchQuery(rawQuery: queryText)
+        let terms = SearchContentSnippetExtractor.positiveTextTerms(from: effectiveQuery)
+        guard !terms.isEmpty else {
+            clearContentSearchSnippetState(for: paneID)
+            return
+        }
+        contentSearchSnippetContextByPane[paneID] = ContentSearchSnippetContext(
+            searchToken: searchToken,
+            terms: terms,
+            isExtracting: false,
+            hasCompleted: false
+        )
+        startBackgroundSnippetExtractionIfEligible(for: paneID)
+    }
+
+    private func startBackgroundSnippetExtractionIfEligible(for paneID: UUID) {
+        guard var context = contentSearchSnippetContextByPane[paneID],
+            context.searchToken == directorySearchToken,
+            !context.isExtracting,
+            !context.hasCompleted,
+            !context.terms.isEmpty
+        else { return }
+        guard let pane = state.tabs.flatMap(\.panes).first(where: { $0.id == paneID }),
+            pane.isSearching,
+            pane.searchMatchContent,
+            pane.viewMode == .list,
+            !pane.entries.isEmpty
+        else { return }
+
+        context.isExtracting = true
+        contentSearchSnippetContextByPane[paneID] = context
+        activeSnippetPaneID = paneID
+
+        let token = context.searchToken
+        let existingURLs = Set(pane.searchSnippets.keys)
+        let entries = pane.entries
+        let terms = context.terms
+
+        spotlightSession.extractSnippetsInBackground(
+            for: entries,
+            terms: terms,
+            excluding: existingURLs,
+            onBatch: { [weak self] batch in
+                guard let self, self.directorySearchToken == token else { return }
+                guard let currentPane = self.state.tabs.flatMap(\.panes).first(where: { $0.id == paneID }),
+                    currentPane.isSearching,
+                    currentPane.searchMatchContent
+                else { return }
+                guard !batch.isEmpty else { return }
+                self.state.updatePane(id: paneID) { p in
+                    for (url, snippet) in batch {
+                        p.searchSnippets[url] = snippet
+                    }
+                }
+                self.syncWorkspace()
+            },
+            onComplete: { [weak self] in
+                guard let self, self.directorySearchToken == token else { return }
+                if var current = self.contentSearchSnippetContextByPane[paneID], current.searchToken == token {
+                    current.isExtracting = false
+                    current.hasCompleted = true
+                    self.contentSearchSnippetContextByPane[paneID] = current
+                }
+                if self.activeSnippetPaneID == paneID {
+                    self.activeSnippetPaneID = nil
+                }
+            }
+        )
     }
 
     private func performTagSearch(tag: String, in paneID: UUID, limitOverride: Int? = nil) {
@@ -7980,6 +8194,7 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
         guard let activeTab = state.activeTab, activeTab.isMultiPane else { return false }
         let targetID = paneID ?? activeTab.activePaneID
         guard state.closePane(id: targetID, inTab: activeTab.id) else { return false }
+        clearContentSearchSnippetState(for: targetID)
         syncWorkspace()
         syncTabBar()
         syncToolbarAndStatus()

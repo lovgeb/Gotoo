@@ -356,4 +356,361 @@ struct EmptyStatesAndSearchSnippetsTests {
         listView.setEntries(entries, sortKey: .name, ascending: true, contentSnippets: [:])
         #expect(listView.rowHeightForTesting(at: 0) == plainHeight)
     }
+
+    @Test("FileListView preserves row selection during progressive snippet updates")
+    @MainActor
+    func fileListViewPreservesSelectionDuringProgressiveSnippetUpdates() throws {
+        let dir = try makeTempDir()
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        let firstURL = dir.appendingPathComponent("a_first.txt")
+        let secondURL = dir.appendingPathComponent("b_second.txt")
+        try Data("Contains alphaKeyword in first file".utf8).write(to: firstURL)
+        try Data("Contains alphaKeyword in second file".utf8).write(to: secondURL)
+
+        let entries = [
+            FileService.makeEntry(for: firstURL),
+            FileService.makeEntry(for: secondURL),
+        ]
+        let firstSnippet = try #require(
+            SearchContentSnippetExtractor.extractSnippet(from: firstURL, terms: ["alphaKeyword"])
+        )
+        let secondSnippet = try #require(
+            SearchContentSnippetExtractor.extractSnippet(from: secondURL, terms: ["alphaKeyword"])
+        )
+
+        let listView = FileListView(frame: NSRect(x: 0, y: 0, width: 640, height: 320))
+        listView.setEntries(entries, sortKey: .name, ascending: true, contentSnippets: [:])
+        listView.layoutSubtreeIfNeeded()
+        listView.selectURLs([secondURL])
+        #expect(listView.selectedEntries.map(\.url) == [secondURL])
+
+        let baseHeight = listView.rowHeightForTesting(at: 0)
+        listView.setEntries(entries, sortKey: .name, ascending: true, contentSnippets: [firstURL: firstSnippet])
+        #expect(listView.rowHeightForTesting(at: 0) > baseHeight)
+        #expect(listView.rowHeightForTesting(at: 1) == baseHeight)
+        #expect(listView.selectedEntries.map(\.url) == [secondURL])
+
+        listView.setEntries(
+            entries,
+            sortKey: .name,
+            ascending: true,
+            contentSnippets: [firstURL: firstSnippet, secondURL: secondSnippet]
+        )
+        #expect(listView.rowHeightForTesting(at: 1) > baseHeight)
+        #expect(listView.selectedEntries.map(\.url) == [secondURL])
+    }
+
+    @Test("SearchContentSnippetExtractor filters hydrated FileEntry metadata and emits progressive batches")
+    @MainActor
+    func snippetExtractorHydratedMetadataAndProgressiveBatches() async throws {
+        let dir = try makeTempDir()
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        var entries: [FileEntry] = []
+        for idx in 0..<25 {
+            let fileURL = dir.appendingPathComponent(String(format: "doc_%02d.txt", idx))
+            try Data("Document \(idx) includes launchMilestone details.".utf8).write(to: fileURL)
+            entries.append(FileService.makeEntry(for: fileURL))
+        }
+
+        let dirEntry = FileEntry(url: dir, isDirectory: true)
+        let packageEntry = FileEntry(url: dir.appendingPathComponent("Bundle.app"), isDirectory: false, isPackage: true)
+        let remoteEntry = FileEntry(url: URL(string: "sftp://example.com/report.txt")!, isDirectory: false, isRemote: true)
+        let cloudOnlyURL = dir.appendingPathComponent("doc_00.txt")
+        let cloudOnlyEntry = FileEntry(url: cloudOnlyURL, isDirectory: false, cloudSyncState: .cloudOnly)
+
+        #expect(!SearchContentSnippetExtractor.isEligibleEntry(dirEntry))
+        #expect(!SearchContentSnippetExtractor.isEligibleEntry(packageEntry))
+        #expect(!SearchContentSnippetExtractor.isEligibleEntry(remoteEntry))
+        #expect(!SearchContentSnippetExtractor.isEligibleEntry(cloudOnlyEntry))
+
+        let mixedEntries = [dirEntry, packageEntry, remoteEntry, cloudOnlyEntry] + entries
+        var batchSizes: [Int] = []
+        var collected: [URL: SearchContentSnippet] = [:]
+
+        await SearchContentSnippetExtractor.extractSnippetsProgressively(
+            for: mixedEntries,
+            terms: ["launchMilestone"],
+            maxEntries: SearchContentSnippetExtractor.defaultBatchLimit,
+            initialBatchSize: 10,
+            batchSize: 10,
+            maxConcurrency: 4
+        ) { batch in
+            batchSizes.append(batch.count)
+            for (url, snippet) in batch {
+                collected[url] = snippet
+            }
+        }
+
+        #expect(batchSizes == [10, 10, 5])
+        #expect(collected.count == 25)
+    }
+
+    @Test("SpotlightSearchSession delivers hydrated entries before opening files for snippet extraction")
+    @MainActor
+    func spotlightSessionDeliversEntriesBeforeSnippetExtraction() async throws {
+        let dir = try makeTempDir()
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        var paths: [String] = []
+        for idx in 0..<12 {
+            let fileURL = dir.appendingPathComponent(String(format: "note_%02d.txt", idx))
+            try Data("Note \(idx) mentions immediateDelivery token.".utf8).write(to: fileURL)
+            paths.append(fileURL.path)
+        }
+
+        let session = SpotlightSearchSession()
+        let extractedCount = SnippetTestBox(0)
+        session.snippetExtractorForTesting = { entry, terms, cancelCheck in
+            extractedCount.withValue { $0 += 1 }
+            return SearchContentSnippetExtractor.extractSnippet(for: entry, terms: terms, isCancelled: cancelCheck)
+        }
+
+        var deliveredPage: SearchResultPage?
+        var extractedBeforeDelivery = -1
+        session.deliverHydratedPaths(paths, totalCount: paths.count, reachedLimit: false) { page in
+            extractedBeforeDelivery = extractedCount.value
+            deliveredPage = page
+        }
+
+        for _ in 0..<100 where deliveredPage == nil {
+            try await Task.sleep(for: .milliseconds(10))
+        }
+
+        let page = try #require(deliveredPage)
+        #expect(page.entries.count == 12)
+        #expect(page.contentSnippets.isEmpty)
+        #expect(extractedBeforeDelivery == 0)
+
+        var backgroundSnippets: [URL: SearchContentSnippet] = [:]
+        var finished = false
+        session.extractSnippetsInBackground(
+            for: page.entries,
+            terms: ["immediateDelivery"],
+            onBatch: { batch in
+                for (url, snippet) in batch {
+                    backgroundSnippets[url] = snippet
+                }
+            },
+            onComplete: {
+                finished = true
+            }
+        )
+
+        for _ in 0..<100 where !finished {
+            try await Task.sleep(for: .milliseconds(10))
+        }
+
+        #expect(finished)
+        #expect(backgroundSnippets.count == 12)
+        #expect(extractedCount.value == 12)
+    }
+
+    @Test("MainWindowController gates snippet extraction by ViewMode and starts on switch to List view")
+    @MainActor
+    func mainWindowControllerViewModeGatingAndListSwitch() async throws {
+        let dir = try makeTempDir()
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        var entries: [FileEntry] = []
+        for idx in 0..<6 {
+            let fileURL = dir.appendingPathComponent(String(format: "item_%02d.txt", idx))
+            try Data("Item \(idx) contains quarterlyReview details.".utf8).write(to: fileURL)
+            entries.append(FileService.makeEntry(for: fileURL))
+        }
+
+        let nonListModes: [ViewMode] = [.icons, .gallery, .columns, .spatial]
+        for mode in nonListModes {
+            let settingsURL = dir.appendingPathComponent("settings-\(mode.rawValue).json")
+            let state = AppState(settingsURL: settingsURL, monitorVolumes: false)
+            let controller = MainWindowController(state: state)
+            let paneID = try #require(state.activePane?.id)
+            controller.setViewMode(mode, paneID: paneID)
+
+            let extractedURLs = SnippetTestBox<[URL]>([])
+            controller.spotlightSessionForTesting.snippetExtractorForTesting = { entry, terms, cancelCheck in
+                extractedURLs.withValue { $0.append(entry.url) }
+                return SearchContentSnippetExtractor.extractSnippet(for: entry, terms: terms, isCancelled: cancelCheck)
+            }
+            controller.spotlightSearchPageHandlerForTesting = { _, onComplete in
+                onComplete(SearchResultPage(entries: entries, contentSnippets: [:]))
+            }
+
+            controller.performSearch(
+                query: "quarterlyReview",
+                scope: .spotlight,
+                matchContent: true,
+                paneID: paneID
+            )
+
+            try await Task.sleep(for: .milliseconds(60))
+            #expect(extractedURLs.value.isEmpty)
+            let paneBeforeSwitch = try #require(state.tabs.flatMap(\.panes).first(where: { $0.id == paneID }))
+            #expect(paneBeforeSwitch.entries.count == 6)
+            #expect(paneBeforeSwitch.searchSnippets.isEmpty)
+
+            controller.setViewMode(.list, paneID: paneID)
+            for _ in 0..<100 {
+                let count = state.tabs.flatMap(\.panes).first(where: { $0.id == paneID })?.searchSnippets.count ?? 0
+                if count == 6 { break }
+                try await Task.sleep(for: .milliseconds(10))
+            }
+
+            let paneAfterSwitch = try #require(state.tabs.flatMap(\.panes).first(where: { $0.id == paneID }))
+            #expect(paneAfterSwitch.searchSnippets.count == 6)
+            #expect(extractedURLs.value.count == 6)
+        }
+    }
+
+    @Test("MainWindowController load-more pagination preserves cached snippets and avoids re-reading")
+    @MainActor
+    func mainWindowControllerPaginationPreservesAndReusesSnippets() async throws {
+        let dir = try makeTempDir()
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        var page1Entries: [FileEntry] = []
+        for idx in 0..<5 {
+            let fileURL = dir.appendingPathComponent(String(format: "p1_%02d.txt", idx))
+            try Data("Page 1 entry \(idx) has paginationToken here.".utf8).write(to: fileURL)
+            page1Entries.append(FileService.makeEntry(for: fileURL))
+        }
+        var page2ExtraEntries: [FileEntry] = []
+        for idx in 5..<9 {
+            let fileURL = dir.appendingPathComponent(String(format: "p2_%02d.txt", idx))
+            try Data("Page 2 entry \(idx) has paginationToken here.".utf8).write(to: fileURL)
+            page2ExtraEntries.append(FileService.makeEntry(for: fileURL))
+        }
+
+        let settingsURL = dir.appendingPathComponent("settings-pagination.json")
+        let state = AppState(settingsURL: settingsURL, monitorVolumes: false)
+        let controller = MainWindowController(state: state)
+        let paneID = try #require(state.activePane?.id)
+        controller.setViewMode(.list, paneID: paneID)
+
+        let readCountsByPath = SnippetTestBox<[String: Int]>([:])
+        controller.spotlightSessionForTesting.snippetExtractorForTesting = { entry, terms, cancelCheck in
+            let path = entry.url.standardizedFileURL.path
+            readCountsByPath.withValue { $0[path, default: 0] += 1 }
+            return SearchContentSnippetExtractor.extractSnippet(for: entry, terms: terms, isCancelled: cancelCheck)
+        }
+        controller.spotlightSearchPageHandlerForTesting = { request, onComplete in
+            let all = request.limit > 300 ? (page1Entries + page2ExtraEntries) : page1Entries
+            onComplete(SearchResultPage(entries: all, contentSnippets: [:]))
+        }
+
+        controller.performSearch(query: "paginationToken", scope: .spotlight, matchContent: true, paneID: paneID)
+        for _ in 0..<100 {
+            let count = state.tabs.flatMap(\.panes).first(where: { $0.id == paneID })?.searchSnippets.count ?? 0
+            if count == 5 { break }
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        let snippetsAfterPage1 = try #require(state.tabs.flatMap(\.panes).first(where: { $0.id == paneID })?.searchSnippets)
+        #expect(snippetsAfterPage1.count == 5)
+
+        controller.performSearch(
+            query: "paginationToken",
+            scope: .spotlight,
+            matchContent: true,
+            paneID: paneID,
+            limitOverride: 600
+        )
+
+        let immediateSnippets = try #require(state.tabs.flatMap(\.panes).first(where: { $0.id == paneID })?.searchSnippets)
+        #expect(immediateSnippets.count == 5)
+
+        for _ in 0..<100 {
+            let count = state.tabs.flatMap(\.panes).first(where: { $0.id == paneID })?.searchSnippets.count ?? 0
+            if count == 9 { break }
+            try await Task.sleep(for: .milliseconds(10))
+        }
+
+        let snippetsAfterPage2 = try #require(state.tabs.flatMap(\.panes).first(where: { $0.id == paneID })?.searchSnippets)
+        #expect(snippetsAfterPage2.count == 9)
+
+        let finalCounts = readCountsByPath.value
+        for entry in page1Entries {
+            let count = finalCounts[entry.url.standardizedFileURL.path] ?? 0
+            #expect(count == 1)
+        }
+        for entry in page2ExtraEntries {
+            let count = finalCounts[entry.url.standardizedFileURL.path] ?? 0
+            #expect(count == 1)
+        }
+    }
+
+    @Test("Cancelling or replacing a search stops remaining snippet reads and discards late callbacks")
+    @MainActor
+    func cancellingOrReplacingSearchStopsExtractionAndDiscardsLateCallbacks() async throws {
+        let dir = try makeTempDir()
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        var oldEntries: [FileEntry] = []
+        for idx in 0..<25 {
+            let fileURL = dir.appendingPathComponent(String(format: "old_%02d.txt", idx))
+            try Data("Old file \(idx) has oldKeyword value.".utf8).write(to: fileURL)
+            oldEntries.append(FileService.makeEntry(for: fileURL))
+        }
+        let newURL = dir.appendingPathComponent("new_00.txt")
+        try Data("New file contains freshKeyword value.".utf8).write(to: newURL)
+        let newEntries = [FileService.makeEntry(for: newURL)]
+
+        let settingsURL = dir.appendingPathComponent("settings-cancel.json")
+        let state = AppState(settingsURL: settingsURL, monitorVolumes: false)
+        let controller = MainWindowController(state: state)
+        let paneID = try #require(state.activePane?.id)
+        controller.setViewMode(.list, paneID: paneID)
+
+        let oldReadCount = SnippetTestBox(0)
+        controller.spotlightSessionForTesting.snippetExtractorForTesting = { entry, terms, cancelCheck in
+            if entry.name.hasPrefix("old_") {
+                oldReadCount.withValue { $0 += 1 }
+                Thread.sleep(forTimeInterval: 0.03)
+                if cancelCheck?() == true { return nil }
+            }
+            return SearchContentSnippetExtractor.extractSnippet(for: entry, terms: terms, isCancelled: cancelCheck)
+        }
+        controller.spotlightSearchPageHandlerForTesting = { request, onComplete in
+            let entries = request.queryText == "oldKeyword" ? oldEntries : newEntries
+            onComplete(SearchResultPage(entries: entries, contentSnippets: [:]))
+        }
+
+        controller.performSearch(query: "oldKeyword", scope: .spotlight, matchContent: true, paneID: paneID)
+        try await Task.sleep(for: .milliseconds(25))
+
+        controller.performSearch(query: "freshKeyword", scope: .spotlight, matchContent: true, paneID: paneID)
+        for _ in 0..<100 {
+            let snippets = state.tabs.flatMap(\.panes).first(where: { $0.id == paneID })?.searchSnippets ?? [:]
+            if snippets[newURL] != nil { break }
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        try await Task.sleep(for: .milliseconds(80))
+
+        let finalSnippets = try #require(state.tabs.flatMap(\.panes).first(where: { $0.id == paneID })?.searchSnippets)
+        #expect(finalSnippets.count == 1)
+        #expect(finalSnippets[newURL] != nil)
+        let stoppedEarly = oldReadCount.value < oldEntries.count
+        #expect(stoppedEarly)
+
+        controller.exitSearch(paneID: paneID)
+        let clearedSnippets = try #require(state.tabs.flatMap(\.panes).first(where: { $0.id == paneID })?.searchSnippets)
+        #expect(clearedSnippets.isEmpty)
+    }
+}
+
+private final class SnippetTestBox<Value>: @unchecked Sendable {
+    private let lock = NSLock()
+    private var storage: Value
+
+    init(_ value: Value) {
+        self.storage = value
+    }
+
+    var value: Value {
+        lock.withLock { storage }
+    }
+
+    func withValue<T>(_ body: (inout Value) -> T) -> T {
+        lock.withLock { body(&storage) }
+    }
 }

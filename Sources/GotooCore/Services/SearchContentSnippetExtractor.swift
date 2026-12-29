@@ -8,6 +8,9 @@ public enum SearchContentSnippetExtractor {
     public static let maxSnippetLength = 140
     public static let leadingContextLength = 42
     public static let defaultBatchLimit = 50
+    public static let initialProgressiveBatchSize = 10
+    public static let defaultProgressiveBatchSize = 10
+    public static let defaultMaxConcurrentExtractions = 4
 
     public static func positiveTextTerms(from query: SearchQuery) -> [String] {
         var seen = Set<String>()
@@ -24,6 +27,17 @@ public enum SearchContentSnippetExtractor {
             }
         }
         return terms
+    }
+
+    public static func isEligibleEntry(_ entry: FileEntry) -> Bool {
+        guard entry.url.isFileURL else { return false }
+        if entry.isDirectory || entry.isPackage || entry.isRemote {
+            return false
+        }
+        if case .cloudOnly = entry.cloudSyncState {
+            return false
+        }
+        return true
     }
 
     public static func shouldSkipURL(_ url: URL) -> Bool {
@@ -54,20 +68,60 @@ public enum SearchContentSnippetExtractor {
         return false
     }
 
+    private static func normalizeTerms(_ terms: [String]) -> [String] {
+        terms
+            .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
+            .filter { !$0.isEmpty }
+    }
+
+    private static func isOnNonLocalVolume(_ url: URL) -> Bool {
+        guard let values = try? url.resourceValues(forKeys: [.volumeIsLocalKey]) else {
+            return true
+        }
+        return values.volumeIsLocal == false
+    }
+
     public static func extractSnippet(
         from url: URL,
         terms: [String],
         isCancelled: (@Sendable () -> Bool)? = nil
     ) -> SearchContentSnippet? {
         if isCancelled?() == true { return nil }
-        let normalizedTerms =
-            terms
-            .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
-            .filter { !$0.isEmpty }
+        let normalizedTerms = normalizeTerms(terms)
         guard !normalizedTerms.isEmpty else { return nil }
         guard !shouldSkipURL(url) else { return nil }
 
         let ext = url.pathExtension.lowercased()
+        if ext == "pdf" {
+            return extractPDFSnippet(from: url, terms: normalizedTerms, isCancelled: isCancelled)
+        }
+        return extractTextSnippet(from: url, terms: normalizedTerms, isCancelled: isCancelled)
+    }
+
+    public static func extractSnippet(
+        for entry: FileEntry,
+        terms: [String],
+        isCancelled: (@Sendable () -> Bool)? = nil
+    ) -> SearchContentSnippet? {
+        extractSnippet(for: entry, normalizedTerms: normalizeTerms(terms), isCancelled: isCancelled)
+    }
+
+    internal static func extractSnippet(
+        for entry: FileEntry,
+        normalizedTerms: [String],
+        isCancelled: (@Sendable () -> Bool)? = nil
+    ) -> SearchContentSnippet? {
+        if isCancelled?() == true { return nil }
+        guard !normalizedTerms.isEmpty else { return nil }
+        guard isEligibleEntry(entry) else { return nil }
+
+        let url = entry.url
+        let ext = url.pathExtension.lowercased()
+        if ext != "pdf" && !isReadableTextFile(url) {
+            return nil
+        }
+        guard !isOnNonLocalVolume(url) else { return nil }
+
         if ext == "pdf" {
             return extractPDFSnippet(from: url, terms: normalizedTerms, isCancelled: isCancelled)
         }
@@ -80,20 +134,140 @@ public enum SearchContentSnippetExtractor {
         maxEntries: Int = defaultBatchLimit,
         isCancelled: (@Sendable () -> Bool)? = nil
     ) -> [URL: SearchContentSnippet] {
-        guard !terms.isEmpty, maxEntries > 0 else { return [:] }
+        let normalizedTerms = normalizeTerms(terms)
+        guard !normalizedTerms.isEmpty, maxEntries > 0 else { return [:] }
         var snippets: [URL: SearchContentSnippet] = [:]
         var scanned = 0
         for entry in entries {
             if isCancelled?() == true { break }
             if scanned >= maxEntries { break }
-            if entry.isDirectory || entry.isRemote { continue }
-            if case .cloudOnly = entry.cloudSyncState { continue }
+            guard isEligibleEntry(entry) else { continue }
             scanned += 1
-            if let snippet = extractSnippet(from: entry.url, terms: terms, isCancelled: isCancelled) {
+            if let snippet = extractSnippet(for: entry, normalizedTerms: normalizedTerms, isCancelled: isCancelled) {
                 snippets[entry.url] = snippet
             }
         }
         return snippets
+    }
+
+    public static func extractSnippetsProgressively(
+        for entries: [FileEntry],
+        terms: [String],
+        excluding existingURLs: Set<URL> = [],
+        maxEntries: Int = defaultBatchLimit,
+        initialBatchSize: Int = initialProgressiveBatchSize,
+        batchSize: Int = defaultProgressiveBatchSize,
+        maxConcurrency: Int = defaultMaxConcurrentExtractions,
+        isCancelled: (@Sendable () -> Bool)? = nil,
+        onBatch: @escaping @MainActor ([URL: SearchContentSnippet]) -> Void
+    ) async {
+        await runProgressiveSnippetExtraction(
+            for: entries,
+            terms: terms,
+            excluding: existingURLs,
+            maxEntries: maxEntries,
+            initialBatchSize: initialBatchSize,
+            batchSize: batchSize,
+            maxConcurrency: maxConcurrency,
+            isCancelled: isCancelled,
+            extractor: nil,
+            onBatch: onBatch
+        )
+    }
+
+    internal static func runProgressiveSnippetExtraction(
+        for entries: [FileEntry],
+        terms: [String],
+        excluding existingURLs: Set<URL> = [],
+        maxEntries: Int = defaultBatchLimit,
+        initialBatchSize: Int = initialProgressiveBatchSize,
+        batchSize: Int = defaultProgressiveBatchSize,
+        maxConcurrency: Int = defaultMaxConcurrentExtractions,
+        isCancelled: (@Sendable () -> Bool)? = nil,
+        extractor: (@Sendable (FileEntry, [String], (@Sendable () -> Bool)?) -> SearchContentSnippet?)? = nil,
+        onBatch: @escaping @MainActor ([URL: SearchContentSnippet]) -> Void
+    ) async {
+        let normalizedTerms = normalizeTerms(terms)
+        guard !normalizedTerms.isEmpty, maxEntries > 0 else { return }
+        if isCancelled?() == true || Task.isCancelled { return }
+
+        let excludedPaths = Set(existingURLs.map { $0.standardizedFileURL.path })
+        var candidates: [FileEntry] = []
+        candidates.reserveCapacity(min(entries.count, maxEntries))
+        for entry in entries {
+            if isCancelled?() == true || Task.isCancelled { return }
+            guard isEligibleEntry(entry) else { continue }
+            if excludedPaths.contains(entry.url.standardizedFileURL.path) { continue }
+            candidates.append(entry)
+            if candidates.count >= maxEntries { break }
+        }
+        guard !candidates.isEmpty else { return }
+
+        let firstCount = max(1, initialBatchSize)
+        let nextCount = max(1, batchSize)
+        var batches: [ArraySlice<FileEntry>] = []
+        var offset = 0
+        while offset < candidates.count {
+            let size = batches.isEmpty ? firstCount : nextCount
+            let end = min(candidates.count, offset + size)
+            batches.append(candidates[offset..<end])
+            offset = end
+        }
+
+        let effectiveExtractor: @Sendable (FileEntry, [String], (@Sendable () -> Bool)?) -> SearchContentSnippet? =
+            extractor ?? { entry, queryTerms, cancelCheck in
+                extractSnippet(for: entry, normalizedTerms: queryTerms, isCancelled: cancelCheck)
+            }
+
+        for batchSlice in batches {
+            if isCancelled?() == true || Task.isCancelled { return }
+            let batch = Array(batchSlice)
+            let workerCount = max(1, min(maxConcurrency, batch.count))
+
+            let batchSnippets: [URL: SearchContentSnippet] = await withTaskGroup(
+                of: (URL, SearchContentSnippet?)?.self
+            ) { group in
+                var nextIndex = 0
+                var results: [URL: SearchContentSnippet] = [:]
+
+                func enqueueNext() {
+                    guard nextIndex < batch.count else { return }
+                    if isCancelled?() == true || Task.isCancelled { return }
+                    let entry = batch[nextIndex]
+                    nextIndex += 1
+                    group.addTask {
+                        if isCancelled?() == true || Task.isCancelled { return nil }
+                        let snippet = effectiveExtractor(
+                            entry,
+                            normalizedTerms,
+                            { (isCancelled?() == true) || Task.isCancelled }
+                        )
+                        return (entry.url, snippet)
+                    }
+                }
+
+                for _ in 0..<workerCount {
+                    enqueueNext()
+                }
+
+                while let result = await group.next() {
+                    if let (url, snippet) = result, let snippet {
+                        results[url] = snippet
+                    }
+                    if isCancelled?() == true || Task.isCancelled {
+                        group.cancelAll()
+                        break
+                    }
+                    enqueueNext()
+                }
+                return results
+            }
+
+            if isCancelled?() == true || Task.isCancelled { return }
+            if !batchSnippets.isEmpty {
+                await onBatch(batchSnippets)
+            }
+        }
     }
 
     public static func makeSnippet(from rawText: String, terms: [String]) -> SearchContentSnippet? {

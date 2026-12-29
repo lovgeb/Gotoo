@@ -761,16 +761,62 @@ public final class FileListView: NSView {
             contentSnippets.map { ($0.key.standardizedFileURL.path, $0.value) },
             uniquingKeysWith: { first, _ in first }
         )
-        if hasLoadedOnce,
-            FileEntry.listContentEquals(newEntries, lastInputEntries),
-            self.sortKey == sortKey,
-            self.sortAscending == ascending,
-            self.groupBy == groupBy,
-            self.folderPlacement == folderPlacement,
-            self.lastEmptyMessage == emptyMessage,
-            self.lastEmptyState == emptyState,
-            self.contentSnippetsByPath == normalizedSnippets
-        {
+        let contentUnchanged =
+            hasLoadedOnce
+            && FileEntry.listContentEquals(newEntries, lastInputEntries)
+            && self.sortKey == sortKey
+            && self.sortAscending == ascending
+            && self.groupBy == groupBy
+            && self.folderPlacement == folderPlacement
+            && self.lastEmptyMessage == emptyMessage
+            && self.lastEmptyState == emptyState
+
+        if contentUnchanged {
+            if self.contentSnippetsByPath == normalizedSnippets {
+                return
+            }
+            let previousSnippets = self.contentSnippetsByPath
+            let clipBounds = scrollView.contentView.bounds
+            let visibleRows = table.rows(in: clipBounds)
+            let anchorRow = visibleRows.length > 0 ? visibleRows.location : NSNotFound
+            let anchorOffsetInRow: CGFloat =
+                anchorRow != NSNotFound && anchorRow < table.numberOfRows
+                ? clipBounds.origin.y - table.rect(ofRow: anchorRow).origin.y
+                : 0
+
+            self.contentSnippetsByPath = normalizedSnippets
+
+            var changedRows = IndexSet()
+            for (row, item) in displayRows.enumerated() {
+                if case .entry(let entry, _, _, _, _) = item {
+                    let path = entry.url.standardizedFileURL.path
+                    if previousSnippets[path] != normalizedSnippets[path] {
+                        changedRows.insert(row)
+                    }
+                }
+            }
+            if !changedRows.isEmpty && table.numberOfRows > 0 {
+                let validChangedRows = changedRows.filteredIndexSet { $0 < table.numberOfRows }
+                if !validChangedRows.isEmpty {
+                    table.noteHeightOfRows(withIndexesChanged: validChangedRows)
+                    if let nameColIdx = table.tableColumns.firstIndex(where: { $0.identifier.rawValue == "name" }) {
+                        table.reloadData(forRowIndexes: validChangedRows, columnIndexes: IndexSet(integer: nameColIdx))
+                    } else if table.numberOfColumns > 0 {
+                        table.reloadData(
+                            forRowIndexes: validChangedRows,
+                            columnIndexes: IndexSet(integersIn: 0..<table.numberOfColumns)
+                        )
+                    }
+                    if anchorRow != NSNotFound && anchorRow < table.numberOfRows && clipBounds.origin.y > 0 {
+                        let newAnchorY = max(0, table.rect(ofRow: anchorRow).origin.y + anchorOffsetInRow)
+                        if abs(newAnchorY - scrollView.contentView.bounds.origin.y) > 0.5 {
+                            scrollView.contentView.scroll(to: NSPoint(x: clipBounds.origin.x, y: newAnchorY))
+                            scrollView.reflectScrolledClipView(scrollView.contentView)
+                        }
+                    }
+                }
+            }
+            bottomFadeScrim.refreshVisibility()
             return
         }
         let hadSnippets = !contentSnippetsByPath.isEmpty
