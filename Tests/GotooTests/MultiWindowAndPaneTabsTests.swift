@@ -1159,4 +1159,195 @@ struct MultiWindowAndPaneTabsTests {
         #expect(state.activeTab?.activePane?.activePaneTab.isPinned == false)
         #expect(state.activeTab?.activePane?.activePaneTab.isLocked == false)
     }
+
+    @Test("Bulk window tab closing records removed unpinned tabs in closedTabHistory for reopen")
+    func bulkCloseWindowTabsRecordsClosedTabHistoryForReopen() throws {
+        let dirA = URL(fileURLWithPath: "/tmp")
+        let dirB = URL(fileURLWithPath: "/var")
+        let dirC = URL(fileURLWithPath: "/Applications")
+        let dirD = URL(fileURLWithPath: "/Library")
+
+        // 1. closeOtherTabs(keeping:) records removed unpinned tabs while preserving pinned tabs
+        let otherState = makeIsolatedState(name: "bulk-close-other-window-tabs")
+        _ = otherState.addTab(url: dirA, activate: true)
+        let tabB = otherState.addTab(url: dirB, activate: false)
+        let tabC = otherState.addTab(url: dirC, activate: false)
+        _ = otherState.addTab(url: dirD, activate: false)
+        otherState.togglePinTab(id: tabB.id)
+
+        otherState.closeOtherTabs(keeping: tabC.id)
+        #expect(otherState.tabs.map(\.id) == [tabB.id, tabC.id])
+        #expect(otherState.closedTabHistory.count == 2)
+        #expect(otherState.hasClosedTabsToReopen == true)
+
+        let reopenedOther1 = try #require(otherState.reopenLastClosedTab())
+        #expect(reopenedOther1.panes.first?.currentURL == dirD)
+        let reopenedOther2 = try #require(otherState.reopenLastClosedTab())
+        #expect(reopenedOther2.panes.first?.currentURL == dirA)
+        #expect(otherState.hasClosedTabsToReopen == false)
+
+        // 2. closeTabsToRight(of:) records removed unpinned tabs while preserving pinned tabs
+        let rightState = makeIsolatedState(name: "bulk-close-right-window-tabs")
+        let rightA = rightState.addTab(url: dirA, activate: true)
+        _ = rightState.addTab(url: dirB, activate: false)
+        let rightC = rightState.addTab(url: dirC, activate: false)
+        _ = rightState.addTab(url: dirD, activate: false)
+        rightState.togglePinTab(id: rightC.id)
+
+        rightState.closeTabsToRight(of: rightA.id)
+        #expect(rightState.tabs.map(\.id) == [rightA.id, rightC.id])
+        #expect(rightState.closedTabHistory.count == 2)
+        #expect(rightState.hasClosedTabsToReopen == true)
+
+        let reopenedRight1 = try #require(rightState.reopenLastClosedTab())
+        #expect(reopenedRight1.panes.first?.currentURL == dirD)
+        let reopenedRight2 = try #require(rightState.reopenLastClosedTab())
+        #expect(reopenedRight2.panes.first?.currentURL == dirB)
+        #expect(rightState.hasClosedTabsToReopen == false)
+    }
+
+    @Test("Bulk pane tab closing records removed unprotected pane tabs with original indices for reopen")
+    func bulkClosePaneTabsRecordsClosedTabHistoryForReopen() throws {
+        let dirA = URL(fileURLWithPath: "/tmp")
+        let dirB = URL(fileURLWithPath: "/var")
+        let dirC = URL(fileURLWithPath: "/Applications")
+        let dirD = URL(fileURLWithPath: "/Library")
+
+        // 1. closeOtherPaneTabs(keeping:inPane:) records removed unprotected tabs
+        let otherState = makeIsolatedState(name: "bulk-close-other-pane-tabs")
+        otherState.addTab(url: dirA, activate: true)
+        let otherPaneID = try #require(otherState.activeTab?.visiblePanes.first?.id)
+        let otherTabB = try #require(otherState.addPaneTab(inPane: otherPaneID, url: dirB, activate: false))
+        let otherTabC = try #require(otherState.addPaneTab(inPane: otherPaneID, url: dirC, activate: true))
+        _ = try #require(otherState.addPaneTab(inPane: otherPaneID, url: dirD, activate: false))
+        #expect(otherState.toggleLockPaneTab(id: otherTabB.id, inPane: otherPaneID) == true)
+
+        #expect(otherState.closeOtherPaneTabs(keeping: otherTabC.id, inPane: otherPaneID) == true)
+        #expect(otherState.activeTab?.visiblePanes.first?.paneTabs.map(\.id) == [otherTabB.id, otherTabC.id])
+        #expect(otherState.closedTabHistory.count == 2)
+
+        #expect(otherState.reopenLastClosedTab() != nil)
+        #expect(otherState.activeTab?.visiblePanes.first?.currentURL == dirD)
+        #expect(otherState.reopenLastClosedTab() != nil)
+        let restoredOtherPane = try #require(otherState.activeTab?.visiblePanes.first)
+        #expect(restoredOtherPane.currentURL == dirA)
+        #expect(restoredOtherPane.paneTabs.first?.currentURL == dirA)
+        #expect(restoredOtherPane.paneTabs.count == 4)
+        #expect(otherState.hasClosedTabsToReopen == false)
+
+        // 2. closePaneTabsToRight(of:inPane:) records removed unprotected tabs
+        let rightState = makeIsolatedState(name: "bulk-close-right-pane-tabs")
+        rightState.addTab(url: dirA, activate: true)
+        let rightPaneID = try #require(rightState.activeTab?.visiblePanes.first?.id)
+        let rightTabA = try #require(rightState.activeTab?.visiblePanes.first?.paneTabs.first?.id)
+        _ = try #require(rightState.addPaneTab(inPane: rightPaneID, url: dirB, activate: false))
+        let rightTabC = try #require(rightState.addPaneTab(inPane: rightPaneID, url: dirC, activate: false))
+        _ = try #require(rightState.addPaneTab(inPane: rightPaneID, url: dirD, activate: false))
+        #expect(rightState.toggleLockPaneTab(id: rightTabC.id, inPane: rightPaneID) == true)
+
+        #expect(rightState.closePaneTabsToRight(of: rightTabA, inPane: rightPaneID) == true)
+        #expect(rightState.activeTab?.visiblePanes.first?.paneTabs.map(\.id) == [rightTabA, rightTabC.id])
+        #expect(rightState.closedTabHistory.count == 2)
+
+        #expect(rightState.reopenLastClosedTab() != nil)
+        #expect(rightState.activeTab?.visiblePanes.first?.currentURL == dirD)
+        #expect(rightState.reopenLastClosedTab() != nil)
+        let restoredRightPane = try #require(rightState.activeTab?.visiblePanes.first)
+        #expect(restoredRightPane.currentURL == dirB)
+        #expect(restoredRightPane.paneTabs.count == 4)
+        #expect(restoredRightPane.paneTabs[1].currentURL == dirB)
+        #expect(rightState.hasClosedTabsToReopen == false)
+    }
+
+    @Test("Bulk closing more than 20 window or pane tabs preserves the 20-entry closedTabHistory cap")
+    func bulkCloseRespectsTwentyEntryClosedTabHistoryCap() throws {
+        let windowState = makeIsolatedState(name: "bulk-close-window-cap")
+        let keptTab = windowState.addTab(url: URL(fileURLWithPath: "/tmp/keep"), activate: true)
+        for idx in 1...25 {
+            _ = windowState.addTab(url: URL(fileURLWithPath: "/tmp/win-tab-\(idx)"), activate: false)
+        }
+
+        windowState.closeOtherTabs(keeping: keptTab.id)
+        #expect(windowState.tabs.count == 1)
+        #expect(windowState.closedTabHistory.count == 20)
+
+        let mostRecentWindow = try #require(windowState.reopenLastClosedTab())
+        #expect(mostRecentWindow.panes.first?.currentURL.lastPathComponent == "win-tab-25")
+        for _ in 0..<19 {
+            #expect(windowState.reopenLastClosedTab() != nil)
+        }
+        #expect(windowState.hasClosedTabsToReopen == false)
+
+        let paneState = makeIsolatedState(name: "bulk-close-pane-cap")
+        paneState.addTab(url: URL(fileURLWithPath: "/tmp/keep-pane"), activate: true)
+        let paneID = try #require(paneState.activeTab?.visiblePanes.first?.id)
+        let anchorPaneTabID = try #require(paneState.activeTab?.visiblePanes.first?.paneTabs.first?.id)
+        for idx in 1...25 {
+            _ = try #require(paneState.addPaneTab(inPane: paneID, url: URL(fileURLWithPath: "/tmp/pane-tab-\(idx)"), activate: false))
+        }
+
+        #expect(paneState.closePaneTabsToRight(of: anchorPaneTabID, inPane: paneID) == true)
+        #expect(paneState.activeTab?.visiblePanes.first?.paneTabs.count == 1)
+        #expect(paneState.closedTabHistory.count == 20)
+
+        #expect(paneState.reopenLastClosedTab() != nil)
+        #expect(paneState.activeTab?.visiblePanes.first?.currentURL.lastPathComponent == "pane-tab-25")
+        for _ in 0..<19 {
+            #expect(paneState.reopenLastClosedTab() != nil)
+        }
+        #expect(paneState.hasClosedTabsToReopen == false)
+    }
+
+    @Test("Timed double Command-W closes pinned window tab and clears pending state on expiry, tab switch, or pin toggle")
+    func doubleCommandWClosesPinnedWindowTabWithinTimeoutAndResetsOnExpirySwitchOrPinToggle() throws {
+        let state = makeIsolatedState(name: "pinned-tab-double-cmd-w")
+        let dirA = URL(fileURLWithPath: "/tmp")
+        let dirB = URL(fileURLWithPath: "/var")
+
+        let pinnedTab = state.addTab(url: dirA, activate: true)
+        let otherTab = state.addTab(url: dirB, activate: false)
+        state.togglePinTab(id: pinnedTab.id)
+        state.selectTab(id: pinnedTab.id)
+
+        let controller = MainWindowController(state: state)
+        defer {
+            controller.window?.orderOut(nil)
+            controller.window?.close()
+            GotooWindowManager.shared.unregister(controller)
+        }
+
+        var now = Date(timeIntervalSince1970: 1_000_000)
+        controller.pinnedTabCloseNowProviderForTesting = { now }
+
+        // First Cmd+W prompts and keeps the pinned tab open
+        controller.closeCurrentPaneOrTab()
+        #expect(state.tabs.map(\.id) == [pinnedTab.id, otherTab.id])
+        #expect(state.activeTabID == pinnedTab.id)
+        #expect(state.statusMessage.contains("⌘W"))
+
+        // Pressing Cmd+W again after the 3-second timeout expires starts a fresh confirmation instead of closing
+        now = now.addingTimeInterval(3.1)
+        controller.closeCurrentPaneOrTab()
+        #expect(state.tabs.map(\.id) == [pinnedTab.id, otherTab.id])
+
+        // Switching tabs away and back clears the pending confirmation
+        now = now.addingTimeInterval(0.5)
+        state.selectTab(id: otherTab.id)
+        state.selectTab(id: pinnedTab.id)
+        controller.closeCurrentTab()
+        #expect(state.tabs.map(\.id) == [pinnedTab.id, otherTab.id])
+
+        // Unpinning and re-pinning clears the pending confirmation
+        now = now.addingTimeInterval(0.5)
+        state.togglePinTab(id: pinnedTab.id)
+        state.togglePinTab(id: pinnedTab.id)
+        controller.closeCurrentTab()
+        #expect(state.tabs.map(\.id) == [pinnedTab.id, otherTab.id])
+
+        // Pressing Cmd+W a second time within 3 seconds force-closes the pinned tab and records it in closedTabHistory
+        now = now.addingTimeInterval(2.0)
+        controller.closeCurrentPaneOrTab()
+        #expect(state.tabs.map(\.id) == [otherTab.id])
+        #expect(state.closedTabHistory.count == 1)
+    }
 }

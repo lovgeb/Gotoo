@@ -2262,7 +2262,19 @@ public final class AppState {
 
     public func closeOtherTabs(keeping id: UUID) {
         performBatch {
-            tabs.removeAll { $0.id != id && !$0.isPinned }
+            var kept: [WindowTab] = []
+            var removed: [WindowTab] = []
+            for tab in tabs {
+                if tab.id == id || tab.isPinned {
+                    kept.append(tab)
+                } else {
+                    removed.append(tab)
+                }
+            }
+            tabs = kept
+            for tab in removed {
+                recordClosedTabSnapshot(tab)
+            }
             if !tabs.contains(where: { $0.id == activeTabID }) {
                 activeTabID = tabs.first?.id
             }
@@ -2274,10 +2286,18 @@ public final class AppState {
         guard let idx = tabs.firstIndex(where: { $0.id == id }) else { return }
         performBatch {
             var kept: [WindowTab] = []
+            var removed: [WindowTab] = []
             for (i, t) in tabs.enumerated() {
-                if i <= idx || t.isPinned { kept.append(t) }
+                if i <= idx || t.isPinned {
+                    kept.append(t)
+                } else {
+                    removed.append(t)
+                }
             }
             tabs = kept
+            for tab in removed {
+                recordClosedTabSnapshot(tab)
+            }
             if !tabs.contains(where: { $0.id == activeTabID }) {
                 activeTabID = tabs.last?.id
             }
@@ -2440,8 +2460,20 @@ public final class AppState {
                 else {
                     return false
                 }
-                let kept = existing.filter { $0.id == paneTabID || $0.isProtected }
-                guard kept.count < existing.count else { return false }
+                var kept: [PaneTabItem] = []
+                var removed: [(index: Int, item: PaneTabItem)] = []
+                for (i, item) in existing.enumerated() {
+                    if item.id == paneTabID || item.isProtected {
+                        kept.append(item)
+                    } else {
+                        removed.append((i, item))
+                    }
+                }
+                guard !removed.isEmpty else { return false }
+                let windowTabID = tabs[tIdx].id
+                for entry in removed {
+                    recordClosedPaneTabSnapshot(entry.item, windowTabID: windowTabID, paneID: paneID, originalIndex: entry.index)
+                }
                 let oldActiveID = tabs[tIdx].panes[pIdx].activePaneTabID
                 tabs[tIdx].panes[pIdx].paneTabs = kept
                 let nextActiveID = kept.contains(where: { $0.id == oldActiveID }) ? oldActiveID : paneTabID
@@ -2470,12 +2502,19 @@ public final class AppState {
                     return false
                 }
                 var kept: [PaneTabItem] = []
+                var removed: [(index: Int, item: PaneTabItem)] = []
                 for (i, item) in existing.enumerated() {
                     if i <= idx || item.isProtected {
                         kept.append(item)
+                    } else {
+                        removed.append((i, item))
                     }
                 }
-                guard kept.count < existing.count else { return false }
+                guard !removed.isEmpty else { return false }
+                let windowTabID = tabs[tIdx].id
+                for entry in removed {
+                    recordClosedPaneTabSnapshot(entry.item, windowTabID: windowTabID, paneID: paneID, originalIndex: entry.index)
+                }
                 let oldActiveID = tabs[tIdx].panes[pIdx].activePaneTabID
                 tabs[tIdx].panes[pIdx].paneTabs = kept
                 let nextActiveID = kept.contains(where: { $0.id == oldActiveID }) ? oldActiveID : (kept.last?.id ?? paneTabID)
