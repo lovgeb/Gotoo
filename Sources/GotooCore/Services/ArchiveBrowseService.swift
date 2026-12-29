@@ -1889,20 +1889,6 @@ public enum ArchiveBrowseService {
         }
     }
 
-    public static func previewDataAsync(
-        for entryPath: String,
-        in archiveURL: URL,
-        maxBytes: Int = 256 * 1024,
-        password: String? = nil
-    ) async -> Data? {
-        switch await previewDataResultAsync(for: entryPath, in: archiveURL, maxBytes: maxBytes, password: password) {
-        case .success(let data):
-            return data
-        case .failure:
-            return nil
-        }
-    }
-
     public static func previewDataResultAsync(
         for entryPath: String,
         in archiveURL: URL,

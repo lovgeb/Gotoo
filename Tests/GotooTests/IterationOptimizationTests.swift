@@ -1137,7 +1137,7 @@ struct IterationOptimizationTests {
 
             for member in ["README.md", "nested/data.txt", "报告 2026 🚀.txt", "file[1].txt", "missing.txt"] {
                 let syncPreview = ArchiveBrowseService.previewData(for: member, in: archive)
-                let asyncPreview = await ArchiveBrowseService.previewDataAsync(for: member, in: archive)
+                let asyncPreview = try? await ArchiveBrowseService.previewDataResultAsync(for: member, in: archive).get()
                 #expect(asyncPreview == syncPreview)
             }
 
@@ -1164,11 +1164,13 @@ struct IterationOptimizationTests {
             Issue.record("Expected pre-cancelled listEntriesAsync to fail")
         }
 
-        let cancelledPreviewTask = Task { () -> Data? in
+        let cancelledPreviewTask = Task { () -> Result<Data, FileOpError> in
             withUnsafeCurrentTask { $0?.cancel() }
-            return await ArchiveBrowseService.previewDataAsync(for: "README.md", in: tgzURL)
+            return await ArchiveBrowseService.previewDataResultAsync(for: "README.md", in: tgzURL)
         }
-        #expect(await cancelledPreviewTask.value == nil)
+        if case .success = await cancelledPreviewTask.value {
+            Issue.record("Expected pre-cancelled previewDataResultAsync to fail")
+        }
 
         let cancelledExtractDest = dir.appendingPathComponent("CancelledOut", isDirectory: true)
         let cancelledExtractTask = Task { () -> Result<Int, FileOpError> in
