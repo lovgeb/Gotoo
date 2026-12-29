@@ -759,11 +759,11 @@ struct TabDragAndFreeLayoutTests {
         #expect(abs(actionMetrics.leftMarginPx - actionMetrics.rightMarginPx) <= 2)
 
         // 1b. TabDragGhostView @2x with live snapshot preview (224x164 card)
-        let snapshotImg = NSImage(size: NSSize(width: 240, height: 160))
-        snapshotImg.lockFocus()
-        theme.windowBackground.setFill()
-        NSRect(x: 0, y: 0, width: 240, height: 160).fill()
-        snapshotImg.unlockFocus()
+        let snapshotImg = NSImage(size: NSSize(width: 240, height: 160), flipped: false) { rect in
+            theme.windowBackground.setFill()
+            rect.fill()
+            return true
+        }
 
         let previewGhost = TabDragGhostView(frame: NSRect(x: 0, y: 0, width: 224, height: 164))
         previewGhost.configure(
