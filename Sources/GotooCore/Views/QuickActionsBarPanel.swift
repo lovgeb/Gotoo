@@ -752,7 +752,7 @@ public final class QuickActionsBarPanel: NSPanel, TextScaleResponsive {
             moveFocus(delta: -1)
             return
         }
-        if mods.intersection([.command, .control, .option]).isEmpty,
+        if mods.isDisjoint(with: [.command, .control, .option]),
             let chars = event.charactersIgnoringModifiers,
             chars.count == 1,
             let digit = Int(chars),
