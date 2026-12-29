@@ -488,4 +488,249 @@ struct InWindowPeekOverlayTests {
         let cachedURL = try #require(RemotePreviewCache.shared.cachedFileURL(key: key))
         #expect(overlay.currentContentKind == .quickLook(cachedURL))
     }
+
+    // MARK: - 6. Offloaded Probes & Markdown Rendering Regressions
+
+    private final class LockedProbeCounter: @unchecked Sendable {
+        private let lock = NSLock()
+        private var storage = 0
+
+        var count: Int {
+            lock.lock()
+            defer { lock.unlock() }
+            return storage
+        }
+
+        func increment() {
+            lock.lock()
+            storage += 1
+            lock.unlock()
+        }
+    }
+
+    @Test("Hidden Info drawer skips POSIX permission probes until opened")
+    func hiddenInfoDrawerSkipsPOSIXProbesUntilOpened() async throws {
+        _ = NSApplication.shared
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent("gotoo-peek-posix-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        let fileURL = dir.appendingPathComponent("script.sh")
+        try "#!/bin/sh\necho ok\n".write(to: fileURL, atomically: true, encoding: .utf8)
+        let entry = FileEntry(url: fileURL, isDirectory: false, fileSize: 18, posixPermissions: nil)
+
+        let posixCounter = LockedProbeCounter()
+        let overlay = InWindowPeekOverlayView(frame: NSRect(x: 0, y: 0, width: 960, height: 640))
+        overlay.disableLiveQuickLookView = true
+        overlay.ubiquitousStateProviderForTesting = { _ in nil }
+        overlay.posixPermissionsProviderForTesting = { _ in
+            posixCounter.increment()
+            return 0o755
+        }
+
+        #expect(overlay.isInfoDrawerVisible == false)
+        overlay.display(entry: entry, index: 0, total: 1)
+        try await Task.sleep(for: .milliseconds(50))
+        #expect(posixCounter.count == 0)
+        #expect(overlay.infoValuesForTesting["permissions"] == "—")
+
+        overlay.setInfoDrawerVisible(true)
+        let expected = "rwxr-xr-x (755)"
+        for _ in 0..<40 where overlay.infoValuesForTesting["permissions"] != expected {
+            try await Task.sleep(for: .milliseconds(25))
+            await Task.yield()
+        }
+        #expect(posixCounter.count == 1)
+        #expect(overlay.infoValuesForTesting["permissions"] == expected)
+    }
+
+    @Test("Rapid stepping cancels stale Markdown loads and honors mid-load source toggles")
+    func rapidSteppingCancelsStaleMarkdownLoadsAndHonorsSourceToggleMidLoad() async throws {
+        _ = NSApplication.shared
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent("gotoo-peek-md-cancel-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        let firstURL = dir.appendingPathComponent("first.md")
+        let secondURL = dir.appendingPathComponent("second.md")
+        try "# First Stale Title".write(to: firstURL, atomically: true, encoding: .utf8)
+        try "# Second Final Title\n\n**Bold body**".write(to: secondURL, atomically: true, encoding: .utf8)
+
+        let firstEntry = FileEntry(url: firstURL, isDirectory: false, fileSize: 19)
+        let secondEntry = FileEntry(url: secondURL, isDirectory: false, fileSize: 36)
+
+        let overlay = InWindowPeekOverlayView(frame: NSRect(x: 0, y: 0, width: 960, height: 640))
+        overlay.disableLiveQuickLookView = true
+        overlay.ubiquitousStateProviderForTesting = { _ in nil }
+        overlay.markdownDocumentLoaderForTesting = { url in
+            if url == firstURL {
+                Thread.sleep(forTimeInterval: 0.12)
+                return MarkdownLoadedDocument(
+                    url: url,
+                    text: "# First Stale Title",
+                    fileSizeBytes: 19,
+                    modificationDate: nil,
+                    isTruncatedLargeFile: false,
+                    isReadOnly: false,
+                    lineCount: 1
+                )
+            }
+            Thread.sleep(forTimeInterval: 0.04)
+            return MarkdownLoadedDocument(
+                url: url,
+                text: "# Second Final Title\n\n**Bold body**",
+                fileSizeBytes: 36,
+                modificationDate: nil,
+                isTruncatedLargeFile: false,
+                isReadOnly: false,
+                lineCount: 3
+            )
+        }
+
+        overlay.display(entry: firstEntry, index: 0, total: 2)
+        overlay.display(entry: secondEntry, index: 1, total: 2)
+
+        for _ in 0..<40 where !overlay.markdownDisplayedStringForTesting.contains("Second Final Title") {
+            try await Task.sleep(for: .milliseconds(25))
+            await Task.yield()
+        }
+        try await Task.sleep(for: .milliseconds(150))
+        #expect(overlay.markdownDisplayedStringForTesting.contains("Second Final Title"))
+        #expect(!overlay.markdownDisplayedStringForTesting.contains("First Stale Title"))
+
+        // Toggle source mode and re-apply theme while load is still in flight
+        overlay.display(entry: secondEntry, index: 1, total: 2)
+        overlay.setShowingMarkdownSource(true)
+        overlay.applyTheme()
+
+        for _ in 0..<40 where !overlay.markdownDisplayedStringForTesting.contains("**Bold body**") {
+            try await Task.sleep(for: .milliseconds(25))
+            await Task.yield()
+        }
+        #expect(overlay.markdownDisplayedStringForTesting.contains("**Bold body**"))
+    }
+
+    @Test("Background cloud probes transition to placeholders and defer cloud-managed paths")
+    func backgroundCloudProbeTransitionsAndDefersCloudManagedPaths() async throws {
+        _ = NSApplication.shared
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent("gotoo-peek-cloud-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        let fileA = dir.appendingPathComponent("remote-stub.pdf")
+        let fileB = dir.appendingPathComponent("local-doc.txt")
+        try "stub".write(to: fileA, atomically: true, encoding: .utf8)
+        try "local".write(to: fileB, atomically: true, encoding: .utf8)
+
+        let entryA = FileEntry(url: fileA, isDirectory: false, fileSize: 4, cloudSyncState: nil)
+        let entryB = FileEntry(url: fileB, isDirectory: false, fileSize: 5, cloudSyncState: nil)
+
+        let overlay = InWindowPeekOverlayView(frame: NSRect(x: 0, y: 0, width: 960, height: 640))
+        overlay.disableLiveQuickLookView = true
+        overlay.ubiquitousStateProviderForTesting = { url in
+            if url == fileA {
+                Thread.sleep(forTimeInterval: 0.03)
+                return .cloudOnly
+            }
+            return nil
+        }
+
+        // 1. Async cloud probe transitions local entry to .cloudOnly placeholder
+        overlay.display(entry: entryA, index: 0, total: 2)
+        #expect(overlay.currentContentKind == .quickLook(fileA))
+        for _ in 0..<40 where overlay.currentContentKind != .cloudOnly {
+            try await Task.sleep(for: .milliseconds(25))
+            await Task.yield()
+        }
+        #expect(overlay.currentContentKind == .cloudOnly)
+        #expect(
+            overlay.placeholderTitleForTesting
+                == GotooL10n.text("peek.placeholder.cloudOnly.title", defaultValue: "In iCloud only. Open it to download it.")
+        )
+
+        // 2. Rapid step away from A to B drops stale cloud probe result for A
+        overlay.ubiquitousStateProviderForTesting = { url in
+            if url == fileA {
+                Thread.sleep(forTimeInterval: 0.10)
+                return .cloudOnly
+            }
+            return nil
+        }
+        overlay.display(entry: entryA, index: 0, total: 2)
+        overlay.display(entry: entryB, index: 1, total: 2)
+        try await Task.sleep(for: .milliseconds(150))
+        #expect(overlay.currentContentKind == .quickLook(fileB))
+
+        // 3. Cloud-managed path with cloudSyncState == nil defers Markdown disk load until probe resolves
+        let cloudSubdir = dir.appendingPathComponent("Library/Mobile Documents/com~apple~CloudDocs", isDirectory: true)
+        try FileManager.default.createDirectory(at: cloudSubdir, withIntermediateDirectories: true)
+        let cloudMD = cloudSubdir.appendingPathComponent("notes.md")
+        try "# Cloud Notes".write(to: cloudMD, atomically: true, encoding: .utf8)
+        #expect(InWindowPeekPolicy.isCloudManagedPath(cloudMD) == true)
+
+        let cloudEntry = FileEntry(url: cloudMD, isDirectory: false, fileSize: 13, cloudSyncState: nil)
+        let mdLoadCounter = LockedProbeCounter()
+        overlay.markdownDocumentLoaderForTesting = { url in
+            mdLoadCounter.increment()
+            return try MarkdownDocumentService.loadDocument(from: url)
+        }
+        overlay.ubiquitousStateProviderForTesting = { _ in
+            Thread.sleep(forTimeInterval: 0.03)
+            return .cloudOnly
+        }
+
+        overlay.display(entry: cloudEntry, index: 0, total: 1)
+        for _ in 0..<40 where overlay.currentContentKind != .cloudOnly {
+            try await Task.sleep(for: .milliseconds(25))
+            await Task.yield()
+        }
+        #expect(overlay.currentContentKind == .cloudOnly)
+        #expect(mdLoadCounter.count == 0)
+    }
+
+    @Test("MainActor display remains non-blocking for multi-megabyte Markdown and slow probes")
+    func mainActorDisplayDurationNonBlockingForLargeMarkdownAndSlowProbes() async throws {
+        _ = NSApplication.shared
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent("gotoo-peek-perf-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        let largeMD = dir.appendingPathComponent("large.md")
+        let section = "## Section Heading\n\n- Item with **bold** and `inline code` and [link](https://example.com)\n\n"
+        let repeated = String(repeating: section, count: 24_000)
+        try repeated.write(to: largeMD, atomically: true, encoding: .utf8)
+        let attrs = try FileManager.default.attributesOfItem(atPath: largeMD.path)
+        let byteSize = (attrs[.size] as? NSNumber)?.int64Value ?? 0
+        #expect(byteSize > 2_000_000)
+
+        let entry = FileEntry(url: largeMD, isDirectory: false, fileSize: byteSize, posixPermissions: nil)
+        let overlay = InWindowPeekOverlayView(frame: NSRect(x: 0, y: 0, width: 960, height: 640))
+        overlay.disableLiveQuickLookView = true
+        overlay.setInfoDrawerVisible(true)
+        overlay.ubiquitousStateProviderForTesting = { _ in
+            Thread.sleep(forTimeInterval: 0.15)
+            return nil
+        }
+        overlay.posixPermissionsProviderForTesting = { _ in
+            Thread.sleep(forTimeInterval: 0.15)
+            return 0o644
+        }
+
+        let clock = ContinuousClock()
+        let displayDuration = clock.measure {
+            overlay.display(entry: entry, index: 0, total: 1)
+        }
+
+        // Synchronous probes alone would add >= 300ms plus multi-MB Markdown read/render on @MainActor.
+        #expect(displayDuration < .milliseconds(100))
+
+        // Verify background POSIX permissions and Markdown rendering still complete cleanly.
+        for _ in 0..<80 where overlay.infoValuesForTesting["permissions"] != "rw-r--r-- (644)" || overlay.markdownDisplayedStringForTesting.isEmpty {
+            try await Task.sleep(for: .milliseconds(50))
+            await Task.yield()
+        }
+        #expect(overlay.infoValuesForTesting["permissions"] == "rw-r--r-- (644)")
+        #expect(overlay.markdownDisplayedStringForTesting.contains("Section Heading"))
+        overlay.cancelAllBackgroundTasks()
+    }
 }

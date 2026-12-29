@@ -107,6 +107,17 @@ public struct MarkdownRenderResult {
     }
 }
 
+/// Immutable, thread-safe transfer wrapper for a background-rendered `NSAttributedString` and heading outline.
+public struct MarkdownBackgroundRenderResult: @unchecked Sendable {
+    public let attributedString: NSAttributedString
+    public let headings: [MarkdownHeadingItem]
+
+    public init(attributedString: NSAttributedString, headings: [MarkdownHeadingItem]) {
+        self.attributedString = NSAttributedString(attributedString: attributedString)
+        self.headings = headings
+    }
+}
+
 /// Pure Swift 6 Markdown detection, safe disk I/O, outline extraction, and themed AppKit renderer.
 public enum MarkdownDocumentService: Sendable {
     /// Supported Markdown file extensions (case-insensitive).
@@ -158,14 +169,19 @@ public enum MarkdownDocumentService: Sendable {
         return candidateURL
     }
 
-    /// Returns true if `url` is a standard Markdown document and not a `.calc.md` calculator sheet.
-    public static func isMarkdownFile(for url: URL) -> Bool {
+    /// Pure extension check for Markdown filenames without filesystem I/O (excludes `.calc.md`).
+    public static func hasMarkdownExtension(for url: URL) -> Bool {
         let nameLower = url.lastPathComponent.lowercased()
         if nameLower.hasSuffix(calculatorSheetSuffix) {
             return false
         }
         let ext = url.pathExtension.lowercased()
-        guard supportedExtensions.contains(ext) else {
+        return supportedExtensions.contains(ext)
+    }
+
+    /// Returns true if `url` is a standard Markdown document and not a `.calc.md` calculator sheet.
+    public static func isMarkdownFile(for url: URL) -> Bool {
+        guard hasMarkdownExtension(for: url) else {
             return false
         }
         if url.isFileURL,
@@ -311,6 +327,119 @@ public enum MarkdownDocumentService: Sendable {
         return headings
     }
 
+    /// Pre-resolved immutable font set enabling off-main-actor Markdown rendering while honoring active UI font preferences.
+    public struct RenderFontSet: @unchecked Sendable {
+        public struct InlineFontFamily: @unchecked Sendable {
+            public let regular: NSFont
+            public let bold: NSFont
+            public let italic: NSFont
+            public let boldItalic: NSFont
+            public let inlineCode: NSFont
+
+            public init(
+                regular: NSFont,
+                bold: NSFont,
+                italic: NSFont,
+                boldItalic: NSFont,
+                inlineCode: NSFont
+            ) {
+                self.regular = regular
+                self.bold = bold
+                self.italic = italic
+                self.boldItalic = boldItalic
+                self.inlineCode = inlineCode
+            }
+
+            @MainActor
+            public static func resolve(regular: NSFont) -> InlineFontFamily {
+                let bold = NSFontManager.shared.convert(regular, toHaveTrait: .boldFontMask)
+                let italic = NSFontManager.shared.convert(regular, toHaveTrait: .italicFontMask)
+                let boldItalic = NSFontManager.shared.convert(bold, toHaveTrait: .italicFontMask)
+                let inlineCode = DesignTokens.fontMonospace(max(10.0, regular.pointSize - 1.0))
+                return InlineFontFamily(
+                    regular: regular,
+                    bold: bold,
+                    italic: italic,
+                    boldItalic: boldItalic,
+                    inlineCode: inlineCode
+                )
+            }
+
+            public nonisolated static func systemDefault(regular: NSFont) -> InlineFontFamily {
+                let boldDesc = regular.fontDescriptor.withSymbolicTraits(.bold)
+                let italicDesc = regular.fontDescriptor.withSymbolicTraits(.italic)
+                let boldItalicDesc = regular.fontDescriptor.withSymbolicTraits([.bold, .italic])
+                let bold = NSFont(descriptor: boldDesc, size: regular.pointSize) ?? regular
+                let italic = NSFont(descriptor: italicDesc, size: regular.pointSize) ?? regular
+                let boldItalic = NSFont(descriptor: boldItalicDesc, size: regular.pointSize) ?? bold
+                let inlineCode = NSFont.monospacedSystemFont(ofSize: max(10.0, regular.pointSize - 1.0), weight: .regular)
+                return InlineFontFamily(
+                    regular: regular,
+                    bold: bold,
+                    italic: italic,
+                    boldItalic: boldItalic,
+                    inlineCode: inlineCode
+                )
+            }
+        }
+
+        public let notice: NSFont
+        public let body: InlineFontFamily
+        public let listMarker: NSFont
+        public let codeBlock: NSFont
+        public let codeLanguage: NSFont
+        public let tableHeader: InlineFontFamily
+        public let tableBody: InlineFontFamily
+        public let horizontalRule: NSFont
+        public let headings: [InlineFontFamily]
+
+        private static let headingScaleDeltas: [CGFloat] = [7.0, 4.5, 2.5, 1.0, 0.0, -0.5]
+
+        public nonisolated func headingFamily(for level: Int) -> InlineFontFamily {
+            let idx = max(0, min(headings.count - 1, level - 1))
+            return headings[idx]
+        }
+
+        /// Captures the active `DesignTokens` font set on `@MainActor` for off-main-actor rendering.
+        @MainActor
+        public static func resolve(baseFontSize: CGFloat = 12.5) -> RenderFontSet {
+            let headings = headingScaleDeltas.map { delta in
+                let headingSize = max(11.0, baseFontSize + delta)
+                return InlineFontFamily.resolve(regular: DesignTokens.fontTitle(headingSize))
+            }
+            return RenderFontSet(
+                notice: DesignTokens.fontMedium(max(10.5, baseFontSize - 1.0)),
+                body: InlineFontFamily.resolve(regular: DesignTokens.fontBody(baseFontSize)),
+                listMarker: DesignTokens.fontMedium(baseFontSize),
+                codeBlock: DesignTokens.fontMonospace(max(10.0, baseFontSize - 1.0)),
+                codeLanguage: DesignTokens.fontMicro(max(9.5, baseFontSize - 2.5)),
+                tableHeader: InlineFontFamily.resolve(regular: DesignTokens.fontMedium(max(10.5, baseFontSize - 0.5))),
+                tableBody: InlineFontFamily.resolve(regular: DesignTokens.fontBody(max(10.5, baseFontSize - 0.5))),
+                horizontalRule: DesignTokens.fontMicro(max(9.0, baseFontSize - 2.5)),
+                headings: headings
+            )
+        }
+
+        /// Builds a system-font fallback set without touching `@MainActor`.
+        public nonisolated static func systemDefault(baseFontSize: CGFloat = 12.5) -> RenderFontSet {
+            let headings = headingScaleDeltas.map { delta in
+                let headingSize = max(11.0, baseFontSize + delta)
+                return InlineFontFamily.systemDefault(regular: NSFont.systemFont(ofSize: headingSize, weight: .semibold))
+            }
+            return RenderFontSet(
+                notice: NSFont.systemFont(ofSize: max(10.5, baseFontSize - 1.0), weight: .medium),
+                body: InlineFontFamily.systemDefault(regular: NSFont.systemFont(ofSize: baseFontSize, weight: .regular)),
+                listMarker: NSFont.systemFont(ofSize: baseFontSize, weight: .medium),
+                codeBlock: NSFont.monospacedSystemFont(ofSize: max(10.0, baseFontSize - 1.0), weight: .regular),
+                codeLanguage: NSFont.systemFont(ofSize: max(9.5, baseFontSize - 2.5), weight: .medium),
+                tableHeader: InlineFontFamily.systemDefault(regular: NSFont.systemFont(ofSize: max(10.5, baseFontSize - 0.5), weight: .medium)),
+                tableBody: InlineFontFamily.systemDefault(regular: NSFont.systemFont(ofSize: max(10.5, baseFontSize - 0.5), weight: .regular)),
+                horizontalRule: NSFont.systemFont(ofSize: max(9.0, baseFontSize - 2.5), weight: .medium),
+                headings: headings
+            )
+        }
+    }
+
     /// Renders Markdown source into a themed `NSAttributedString` and synchronized heading outline.
     @MainActor
     public static func render(
@@ -319,6 +448,64 @@ public enum MarkdownDocumentService: Sendable {
         baseFontSize: CGFloat = 12.5,
         largeFileNotice: String? = nil
     ) -> MarkdownRenderResult {
+        let fonts = RenderFontSet.resolve(baseFontSize: baseFontSize)
+        let (output, headings) = renderCore(
+            markdown,
+            theme: theme,
+            fonts: fonts,
+            largeFileNotice: largeFileNotice,
+            checkCancellation: false
+        )
+        return MarkdownRenderResult(attributedString: output, headings: headings)
+    }
+
+    /// Renders Markdown source off `@MainActor` using a `Sendable` theme and pre-resolved font set.
+    public nonisolated static func renderInBackground(
+        _ markdown: String,
+        theme: ResolvedTheme,
+        baseFontSize: CGFloat = 12.5,
+        fonts: RenderFontSet? = nil,
+        largeFileNotice: String? = nil
+    ) -> MarkdownBackgroundRenderResult {
+        let resolvedFonts = fonts ?? RenderFontSet.systemDefault(baseFontSize: baseFontSize)
+        let (output, headings) = renderCore(
+            markdown,
+            theme: theme,
+            fonts: resolvedFonts,
+            largeFileNotice: largeFileNotice,
+            checkCancellation: true
+        )
+        return MarkdownBackgroundRenderResult(attributedString: output, headings: headings)
+    }
+
+    /// Renders raw Markdown source text into a monospaced `NSAttributedString` off `@MainActor`.
+    public nonisolated static func renderSourceInBackground(
+        _ rawText: String,
+        theme: ResolvedTheme,
+        baseFontSize: CGFloat = 13.0,
+        fonts: RenderFontSet? = nil
+    ) -> MarkdownBackgroundRenderResult {
+        let resolvedFonts = fonts ?? RenderFontSet.systemDefault(baseFontSize: baseFontSize)
+        let style = NSMutableParagraphStyle()
+        style.lineSpacing = 2.5
+        let attrs: [NSAttributedString.Key: Any] = [
+            .font: resolvedFonts.codeBlock,
+            .foregroundColor: theme.inkPrimary,
+            .paragraphStyle: style,
+        ]
+        return MarkdownBackgroundRenderResult(
+            attributedString: NSAttributedString(string: rawText, attributes: attrs),
+            headings: []
+        )
+    }
+
+    private nonisolated static func renderCore(
+        _ markdown: String,
+        theme: ResolvedTheme,
+        fonts: RenderFontSet,
+        largeFileNotice: String?,
+        checkCancellation: Bool
+    ) -> (NSMutableAttributedString, [MarkdownHeadingItem]) {
         let output = NSMutableAttributedString()
         var headings: [MarkdownHeadingItem] = []
 
@@ -327,7 +514,7 @@ public enum MarkdownDocumentService: Sendable {
             noticeStyle.paragraphSpacing = 10
             noticeStyle.lineSpacing = 2.5
             let noticeAttrs: [NSAttributedString.Key: Any] = [
-                .font: DesignTokens.fontMedium(max(10.5, baseFontSize - 1.0)),
+                .font: fonts.notice,
                 .foregroundColor: theme.warning,
                 .backgroundColor: theme.warning.withAlphaComponent(theme.isDark ? 0.16 : 0.10),
                 .paragraphStyle: noticeStyle,
@@ -339,6 +526,10 @@ public enum MarkdownDocumentService: Sendable {
         var index = 0
 
         while index < lines.count {
+            if checkCancellation && (index & 0xFF) == 0 && Task.isCancelled {
+                break
+            }
+
             let entry = lines[index]
             let line = entry.text
             let trimmed = line.trimmingCharacters(in: .whitespaces)
@@ -367,7 +558,7 @@ public enum MarkdownDocumentService: Sendable {
                     codeLines.append(candidate)
                     index += 1
                 }
-                appendCodeBlock(codeLines.joined(separator: "\n"), language: language, to: output, theme: theme, baseFontSize: baseFontSize)
+                appendCodeBlock(codeLines.joined(separator: "\n"), language: language, to: output, theme: theme, fonts: fonts)
                 continue
             }
 
@@ -378,7 +569,7 @@ public enum MarkdownDocumentService: Sendable {
                     parsed.title,
                     level: parsed.level,
                     theme: theme,
-                    baseFontSize: baseFontSize
+                    fonts: fonts
                 )
                 output.append(headingAttr)
                 let renderedRange = NSRange(location: startLocation, length: headingAttr.length)
@@ -398,7 +589,7 @@ public enum MarkdownDocumentService: Sendable {
 
             // 3. Horizontal rule (---, ***, ___)
             if isHorizontalRule(trimmed) {
-                appendHorizontalRule(to: output, theme: theme, baseFontSize: baseFontSize)
+                appendHorizontalRule(to: output, theme: theme, fonts: fonts)
                 index += 1
                 continue
             }
@@ -428,7 +619,7 @@ public enum MarkdownDocumentService: Sendable {
                     alignments: alignments,
                     to: output,
                     theme: theme,
-                    baseFontSize: baseFontSize
+                    fonts: fonts
                 )
                 continue
             }
@@ -446,13 +637,13 @@ public enum MarkdownDocumentService: Sendable {
                     quoteLines.append(stripped)
                     index += 1
                 }
-                appendBlockquote(quoteLines.joined(separator: "\n"), to: output, theme: theme, baseFontSize: baseFontSize)
+                appendBlockquote(quoteLines.joined(separator: "\n"), to: output, theme: theme, fonts: fonts)
                 continue
             }
 
             // 6. Task item or Unordered / Ordered list item
             if let listItem = parseListItem(line) {
-                appendListItem(listItem, to: output, theme: theme, baseFontSize: baseFontSize)
+                appendListItem(listItem, to: output, theme: theme, fonts: fonts)
                 index += 1
                 continue
             }
@@ -481,7 +672,7 @@ public enum MarkdownDocumentService: Sendable {
                 paragraphLines.append(nextTrimmed)
                 index += 1
             }
-            appendParagraph(paragraphLines.joined(separator: " "), to: output, theme: theme, baseFontSize: baseFontSize)
+            appendParagraph(paragraphLines.joined(separator: " "), to: output, theme: theme, fonts: fonts)
         }
 
         // Trim trailing newline for clean layout without extra blank space
@@ -489,7 +680,7 @@ public enum MarkdownDocumentService: Sendable {
             output.deleteCharacters(in: NSRange(location: output.length - 1, length: 1))
         }
 
-        return MarkdownRenderResult(attributedString: output, headings: headings)
+        return (output, headings)
     }
 
     /// Formats a localized large-file read-only notice banner for files > 5 MB.
@@ -742,24 +933,13 @@ public enum MarkdownDocumentService: Sendable {
 
     // MARK: - Attributed String Builders
 
-    @MainActor
-    private static func makeHeadingAttributedString(
+    private nonisolated static func makeHeadingAttributedString(
         _ title: String,
         level: Int,
         theme: ResolvedTheme,
-        baseFontSize: CGFloat
+        fonts: RenderFontSet
     ) -> NSAttributedString {
-        let scaleDelta: CGFloat
-        switch level {
-        case 1: scaleDelta = 7.0
-        case 2: scaleDelta = 4.5
-        case 3: scaleDelta = 2.5
-        case 4: scaleDelta = 1.0
-        case 5: scaleDelta = 0.0
-        default: scaleDelta = -0.5
-        }
-        let headingSize = max(11.0, baseFontSize + scaleDelta)
-        let font = DesignTokens.fontTitle(headingSize)
+        let fontFamily = fonts.headingFamily(for: level)
         let style = NSMutableParagraphStyle()
         style.paragraphSpacingBefore = level <= 2 ? 12 : 8
         style.paragraphSpacing = level <= 2 ? 6 : 4
@@ -768,45 +948,45 @@ public enum MarkdownDocumentService: Sendable {
         let color: NSColor = (level >= 5) ? theme.inkSecondary : theme.inkPrimary
         let rendered = renderInlineMarkdown(
             title,
-            baseFont: font,
+            fontFamily: fontFamily,
+            isBold: false,
             baseColor: color,
             theme: theme,
             paragraphStyle: style
         )
-        rendered.append(NSAttributedString(string: "\n", attributes: [.font: font, .paragraphStyle: style]))
+        rendered.append(NSAttributedString(string: "\n", attributes: [.font: fontFamily.regular, .paragraphStyle: style]))
         return rendered
     }
 
-    @MainActor
-    private static func appendParagraph(
+    private nonisolated static func appendParagraph(
         _ text: String,
         to output: NSMutableAttributedString,
         theme: ResolvedTheme,
-        baseFontSize: CGFloat
+        fonts: RenderFontSet
     ) {
-        let font = DesignTokens.fontBody(baseFontSize)
+        let fontFamily = fonts.body
         let style = NSMutableParagraphStyle()
         style.paragraphSpacing = 8
         style.lineSpacing = 3.0
         let rendered = renderInlineMarkdown(
             text,
-            baseFont: font,
+            fontFamily: fontFamily,
+            isBold: false,
             baseColor: theme.inkPrimary,
             theme: theme,
             paragraphStyle: style
         )
-        rendered.append(NSAttributedString(string: "\n", attributes: [.font: font, .paragraphStyle: style]))
+        rendered.append(NSAttributedString(string: "\n", attributes: [.font: fontFamily.regular, .paragraphStyle: style]))
         output.append(rendered)
     }
 
-    @MainActor
-    private static func appendListItem(
+    private nonisolated static func appendListItem(
         _ item: ParsedListItem,
         to output: NSMutableAttributedString,
         theme: ResolvedTheme,
-        baseFontSize: CGFloat
+        fonts: RenderFontSet
     ) {
-        let font = DesignTokens.fontBody(baseFontSize)
+        let fontFamily = fonts.body
         let indent = CGFloat(item.indentLevel) * 16.0
         let style = NSMutableParagraphStyle()
         style.firstLineHeadIndent = indent + 4
@@ -833,7 +1013,7 @@ public enum MarkdownDocumentService: Sendable {
         let markerAttr = NSAttributedString(
             string: marker,
             attributes: [
-                .font: DesignTokens.fontMedium(baseFontSize),
+                .font: fonts.listMarker,
                 .foregroundColor: markerColor,
                 .paragraphStyle: style,
             ]
@@ -841,7 +1021,8 @@ public enum MarkdownDocumentService: Sendable {
         let textColor = isCompletedTask ? theme.inkTertiary : theme.inkPrimary
         let contentAttr = renderInlineMarkdown(
             item.content,
-            baseFont: font,
+            fontFamily: fontFamily,
+            isBold: false,
             baseColor: textColor,
             theme: theme,
             paragraphStyle: style
@@ -855,17 +1036,16 @@ public enum MarkdownDocumentService: Sendable {
         }
         output.append(markerAttr)
         output.append(contentAttr)
-        output.append(NSAttributedString(string: "\n", attributes: [.font: font, .paragraphStyle: style]))
+        output.append(NSAttributedString(string: "\n", attributes: [.font: fontFamily.regular, .paragraphStyle: style]))
     }
 
-    @MainActor
-    private static func appendBlockquote(
+    private nonisolated static func appendBlockquote(
         _ text: String,
         to output: NSMutableAttributedString,
         theme: ResolvedTheme,
-        baseFontSize: CGFloat
+        fonts: RenderFontSet
     ) {
-        let font = DesignTokens.fontBody(baseFontSize)
+        let fontFamily = fonts.body
         let style = NSMutableParagraphStyle()
         style.firstLineHeadIndent = 10
         style.headIndent = 18
@@ -877,33 +1057,32 @@ public enum MarkdownDocumentService: Sendable {
             let bar = NSAttributedString(
                 string: "▎ ",
                 attributes: [
-                    .font: font,
+                    .font: fontFamily.regular,
                     .foregroundColor: theme.accent.withAlphaComponent(0.75),
                     .paragraphStyle: style,
                 ]
             )
             let body = renderInlineMarkdown(
                 qLine,
-                baseFont: font,
+                fontFamily: fontFamily,
+                isBold: false,
                 baseColor: theme.inkSecondary,
                 theme: theme,
                 paragraphStyle: style
             )
             output.append(bar)
             output.append(body)
-            output.append(NSAttributedString(string: "\n", attributes: [.font: font, .paragraphStyle: style]))
+            output.append(NSAttributedString(string: "\n", attributes: [.font: fontFamily.regular, .paragraphStyle: style]))
         }
     }
 
-    @MainActor
-    private static func appendCodeBlock(
+    private nonisolated static func appendCodeBlock(
         _ code: String,
         language: String,
         to output: NSMutableAttributedString,
         theme: ResolvedTheme,
-        baseFontSize: CGFloat
+        fonts: RenderFontSet
     ) {
-        let codeFont = DesignTokens.fontMonospace(max(10.0, baseFontSize - 1.0))
         let codeBg =
             theme.isDark
             ? theme.surfaceRaised.withAlphaComponent(0.9)
@@ -918,7 +1097,7 @@ public enum MarkdownDocumentService: Sendable {
                 NSAttributedString(
                     string: "\(language)\n",
                     attributes: [
-                        .font: DesignTokens.fontMicro(max(9.5, baseFontSize - 2.5)),
+                        .font: fonts.codeLanguage,
                         .foregroundColor: theme.inkTertiary,
                         .paragraphStyle: langStyle,
                     ]
@@ -937,7 +1116,7 @@ public enum MarkdownDocumentService: Sendable {
             NSAttributedString(
                 string: "\(content)\n",
                 attributes: [
-                    .font: codeFont,
+                    .font: fonts.codeBlock,
                     .foregroundColor: theme.inkPrimary,
                     .backgroundColor: codeBg,
                     .paragraphStyle: blockStyle,
@@ -946,14 +1125,13 @@ public enum MarkdownDocumentService: Sendable {
         )
     }
 
-    @MainActor
-    private static func appendTable(
+    private nonisolated static func appendTable(
         headers: [String],
         rows: [[String]],
         alignments: [NSTextAlignment],
         to output: NSMutableAttributedString,
         theme: ResolvedTheme,
-        baseFontSize: CGFloat
+        fonts: RenderFontSet
     ) {
         let colCount = headers.count
         guard colCount > 0 else { return }
@@ -999,38 +1177,34 @@ public enum MarkdownDocumentService: Sendable {
                 style.alignment = colIdx < alignments.count ? alignments[colIdx] : .left
                 style.lineSpacing = 1.5
 
-                let cellFont =
-                    row.isHeader
-                    ? DesignTokens.fontMedium(max(10.5, baseFontSize - 0.5))
-                    : DesignTokens.fontBody(max(10.5, baseFontSize - 0.5))
+                let cellFontFamily = row.isHeader ? fonts.tableHeader : fonts.tableBody
                 let cellAttr = renderInlineMarkdown(
                     cellText,
-                    baseFont: cellFont,
+                    fontFamily: cellFontFamily,
+                    isBold: false,
                     baseColor: theme.inkPrimary,
                     theme: theme,
                     paragraphStyle: style
                 )
-                cellAttr.append(NSAttributedString(string: "\n", attributes: [.font: cellFont, .paragraphStyle: style]))
+                cellAttr.append(NSAttributedString(string: "\n", attributes: [.font: cellFontFamily.regular, .paragraphStyle: style]))
                 output.append(cellAttr)
             }
         }
     }
 
-    @MainActor
-    private static func appendHorizontalRule(
+    private nonisolated static func appendHorizontalRule(
         to output: NSMutableAttributedString,
         theme: ResolvedTheme,
-        baseFontSize: CGFloat
+        fonts: RenderFontSet
     ) {
         let style = NSMutableParagraphStyle()
         style.paragraphSpacingBefore = 4
         style.paragraphSpacing = 8
-        let font = DesignTokens.fontMicro(max(9.0, baseFontSize - 2.5))
         output.append(
             NSAttributedString(
                 string: "────────────────────────\n",
                 attributes: [
-                    .font: font,
+                    .font: fonts.horizontalRule,
                     .foregroundColor: theme.hairline,
                     .paragraphStyle: style,
                 ]
@@ -1040,15 +1214,16 @@ public enum MarkdownDocumentService: Sendable {
 
     // MARK: - Inline Markdown Parser
 
-    @MainActor
-    private static func renderInlineMarkdown(
+    private nonisolated static func renderInlineMarkdown(
         _ text: String,
-        baseFont: NSFont,
+        fontFamily: RenderFontSet.InlineFontFamily,
+        isBold: Bool,
         baseColor: NSColor,
         theme: ResolvedTheme,
         paragraphStyle: NSParagraphStyle
     ) -> NSMutableAttributedString {
         let result = NSMutableAttributedString()
+        let baseFont = isBold ? fontFamily.bold : fontFamily.regular
         let baseAttrs: [NSAttributedString.Key: Any] = [
             .font: baseFont,
             .foregroundColor: baseColor,
@@ -1078,13 +1253,12 @@ public enum MarkdownDocumentService: Sendable {
                 if let closeIdx = findClosingChar("`", in: chars, from: i + 1) {
                     flushPlain()
                     let codeText = String(chars[(i + 1)..<closeIdx])
-                    let codeFont = DesignTokens.fontMonospace(max(10.0, baseFont.pointSize - 1.0))
                     let codeBg =
                         theme.isDark
                         ? theme.surfaceRaised.withAlphaComponent(0.95)
                         : theme.controlBg
                     var attrs = baseAttrs
-                    attrs[.font] = codeFont
+                    attrs[.font] = fontFamily.inlineCode
                     attrs[.backgroundColor] = codeBg
                     result.append(NSAttributedString(string: codeText, attributes: attrs))
                     i = closeIdx + 1
@@ -1121,10 +1295,8 @@ public enum MarkdownDocumentService: Sendable {
                 if let closeIdx = findClosingTriple("*", in: chars, from: i + 3) {
                     flushPlain()
                     let inner = String(chars[(i + 3)..<closeIdx])
-                    let boldFont = NSFontManager.shared.convert(baseFont, toHaveTrait: .boldFontMask)
-                    let boldItalicFont = NSFontManager.shared.convert(boldFont, toHaveTrait: .italicFontMask)
                     var attrs = baseAttrs
-                    attrs[.font] = boldItalicFont
+                    attrs[.font] = fontFamily.boldItalic
                     result.append(NSAttributedString(string: inner, attributes: attrs))
                     i = closeIdx + 3
                     continue
@@ -1137,10 +1309,10 @@ public enum MarkdownDocumentService: Sendable {
                 if let closeIdx = findClosingDouble(delim, in: chars, from: i + 2) {
                     flushPlain()
                     let inner = String(chars[(i + 2)..<closeIdx])
-                    let boldFont = NSFontManager.shared.convert(baseFont, toHaveTrait: .boldFontMask)
                     let nested = renderInlineMarkdown(
                         inner,
-                        baseFont: boldFont,
+                        fontFamily: fontFamily,
+                        isBold: true,
                         baseColor: baseColor,
                         theme: theme,
                         paragraphStyle: paragraphStyle
@@ -1171,9 +1343,8 @@ public enum MarkdownDocumentService: Sendable {
                 if i + 1 < count, chars[i + 1] != " ", let closeIdx = findClosingChar(delim, in: chars, from: i + 1), closeIdx > i + 1 {
                     flushPlain()
                     let inner = String(chars[(i + 1)..<closeIdx])
-                    let italicFont = NSFontManager.shared.convert(baseFont, toHaveTrait: .italicFontMask)
                     var attrs = baseAttrs
-                    attrs[.font] = italicFont
+                    attrs[.font] = isBold ? fontFamily.boldItalic : fontFamily.italic
                     result.append(NSAttributedString(string: inner, attributes: attrs))
                     i = closeIdx + 1
                     continue
