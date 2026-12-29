@@ -258,6 +258,45 @@ public enum MediaConversionService {
         }
     }
 
+    private final class ImageDestinationBox: @unchecked Sendable {
+        let destination: CGImageDestination
+        init(_ destination: CGImageDestination) {
+            self.destination = destination
+        }
+    }
+
+    private final class CGImageBox: @unchecked Sendable {
+        let image: CGImage
+        init(_ image: CGImage) {
+            self.image = image
+        }
+    }
+
+    private struct FinalizedOutput: Sendable {
+        let created: URL
+        let trashed: [(original: URL, trashed: URL)]
+    }
+
+    private static func withBridgedCancelToken<T: Sendable>(
+        _ externalToken: ToolOperationCancelToken?,
+        operation: (ToolOperationCancelToken) async -> T
+    ) async -> T {
+        let bridgedToken = ToolOperationCancelToken()
+        let registrationID = externalToken?.registerCancelHandler {
+            bridgedToken.cancel()
+        }
+        defer {
+            if let registrationID {
+                externalToken?.unregisterCancelHandler(registrationID)
+            }
+        }
+        return await withTaskCancellationHandler {
+            await operation(bridgedToken)
+        } onCancel: {
+            bridgedToken.cancel()
+        }
+    }
+
     // MARK: - Destination & Staging Helpers
 
     public static func targetDirectory(for sourceURL: URL, mode: ConversionDestinationMode) -> URL {
@@ -283,7 +322,7 @@ public enum MediaConversionService {
         desiredFilename: String,
         originalsToReplace: [URL],
         mode: ConversionDestinationMode
-    ) -> Result<(created: URL, trashed: [(original: URL, trashed: URL)]), FileOpError> {
+    ) -> Result<FinalizedOutput, FileOpError> {
         let fm = FileManager.default
         guard fm.fileExists(atPath: stagingURL.path) else {
             return .failure(
@@ -301,7 +340,7 @@ public enum MediaConversionService {
             let finalURL = FileService.uniqueTarget(targetDirectory, desiredFilename, fm)
             do {
                 try fm.moveItem(at: stagingURL, to: finalURL)
-                return .success((created: finalURL, trashed: []))
+                return .success(FinalizedOutput(created: finalURL, trashed: []))
             } catch {
                 try? fm.removeItem(at: stagingURL)
                 return .failure(FileOpError.from(error, action: "convert"))
@@ -328,7 +367,7 @@ public enum MediaConversionService {
                 }
                 let finalURL = FileService.uniqueTarget(targetDirectory, desiredFilename, fm)
                 try fm.moveItem(at: stagingURL, to: finalURL)
-                return .success((created: finalURL, trashed: trashedPairs))
+                return .success(FinalizedOutput(created: finalURL, trashed: trashedPairs))
             } catch {
                 try? fm.removeItem(at: stagingURL)
                 for pair in trashedPairs.reversed() {
@@ -526,130 +565,141 @@ public enum MediaConversionService {
         cancelToken: ToolOperationCancelToken? = nil,
         onProgress: (@Sendable (Double) -> Void)? = nil
     ) async -> OpResult {
-        if cancelToken?.isCancelled == true || Task.isCancelled {
-            return .failure(
-                FileOpError(
-                    message: GotooL10n.text("convert.error.cancelled", defaultValue: "Conversion was cancelled.")
+        await withBridgedCancelToken(cancelToken) { bridgedToken in
+            if bridgedToken.isCancelled || Task.isCancelled {
+                return .failure(
+                    FileOpError(
+                        message: GotooL10n.text("convert.error.cancelled", defaultValue: "Conversion was cancelled.")
+                    )
                 )
-            )
-        }
+            }
 
-        if preset == .animatedGIF {
-            return await exportAnimatedGIF(
-                at: source,
-                to: destination,
-                frameRate: gifFrameRate,
-                maxWidth: gifMaxWidth,
-                cancelToken: cancelToken,
-                onProgress: onProgress
-            )
-        }
-
-        guard let outputFileType = preset.outputFileType else {
-            return .failure(
-                FileOpError(
-                    message: GotooL10n.text("convert.error.unsupportedVideoPreset", defaultValue: "Unsupported video export preset.")
+            if preset == .animatedGIF {
+                return await exportAnimatedGIF(
+                    at: source,
+                    to: destination,
+                    frameRate: gifFrameRate,
+                    maxWidth: gifMaxWidth,
+                    cancelToken: bridgedToken,
+                    onProgress: onProgress
                 )
-            )
-        }
+            }
 
-        let asset = AVURLAsset(url: source)
-        if preset == .audioM4A {
-            let audioTracks = (try? await asset.loadTracks(withMediaType: .audio)) ?? []
-            if audioTracks.isEmpty {
+            guard let outputFileType = preset.outputFileType else {
+                return .failure(
+                    FileOpError(
+                        message: GotooL10n.text(
+                            "convert.error.unsupportedVideoPreset",
+                            defaultValue: "Unsupported video export preset."
+                        )
+                    )
+                )
+            }
+
+            let asset = AVURLAsset(url: source)
+            if preset == .audioM4A {
+                let audioTracks = (try? await asset.loadTracks(withMediaType: .audio)) ?? []
+                if audioTracks.isEmpty {
+                    return .failure(
+                        FileOpError(
+                            message: String(
+                                format: GotooL10n.text(
+                                    "convert.error.noAudioTrack",
+                                    defaultValue: "\"%@\" does not contain an audio track."
+                                ),
+                                source.lastPathComponent
+                            )
+                        )
+                    )
+                }
+            }
+
+            var chosenPreset: String?
+            for candidate in preset.avExportPresetNames {
+                let isCompatible = await AVAssetExportSession.compatibility(
+                    ofExportPreset: candidate,
+                    with: asset,
+                    outputFileType: outputFileType
+                )
+                if isCompatible {
+                    chosenPreset = candidate
+                    break
+                }
+            }
+
+            guard let exportPreset = chosenPreset,
+                let session = AVAssetExportSession(asset: asset, presetName: exportPreset)
+            else {
                 return .failure(
                     FileOpError(
                         message: String(
                             format: GotooL10n.text(
-                                "convert.error.noAudioTrack",
-                                defaultValue: "\"%@\" does not contain an audio track."
+                                "convert.error.videoExportUnavailable",
+                                defaultValue: "Cannot export \"%@\" with the selected preset."
                             ),
                             source.lastPathComponent
                         )
                     )
                 )
             }
-        }
 
-        var chosenPreset: String?
-        for candidate in preset.avExportPresetNames {
-            let isCompatible = await AVAssetExportSession.compatibility(
-                ofExportPreset: candidate,
-                with: asset,
-                outputFileType: outputFileType
-            )
-            if isCompatible {
-                chosenPreset = candidate
-                break
+            await BlockingIOExecutor.run(qos: .userInitiated) {
+                try? FileManager.default.removeItem(at: destination)
             }
-        }
+            session.outputURL = destination
+            session.outputFileType = outputFileType
+            session.shouldOptimizeForNetworkUse = true
 
-        guard let exportPreset = chosenPreset,
-            let session = AVAssetExportSession(asset: asset, presetName: exportPreset)
-        else {
-            return .failure(
-                FileOpError(
-                    message: String(
-                        format: GotooL10n.text(
-                            "convert.error.videoExportUnavailable",
-                            defaultValue: "Cannot export \"%@\" with the selected preset."
-                        ),
-                        source.lastPathComponent
-                    )
-                )
-            )
-        }
-
-        try? FileManager.default.removeItem(at: destination)
-        session.outputURL = destination
-        session.outputFileType = outputFileType
-        session.shouldOptimizeForNetworkUse = true
-
-        let box = ExportSessionBox(session)
-        let watcher = Task {
-            while !Task.isCancelled {
-                if cancelToken?.isCancelled == true {
-                    box.session.cancelExport()
-                    return
+            let box = ExportSessionBox(session)
+            let watcher = Task {
+                while !Task.isCancelled {
+                    if bridgedToken.isCancelled {
+                        box.session.cancelExport()
+                        return
+                    }
+                    let progress = Double(box.session.progress)
+                    onProgress?(max(0.0, min(1.0, progress)))
+                    try? await Task.sleep(for: .milliseconds(80))
                 }
-                let progress = Double(box.session.progress)
-                onProgress?(max(0.0, min(1.0, progress)))
-                try? await Task.sleep(for: .milliseconds(80))
             }
-        }
 
-        await withTaskCancellationHandler {
-            await box.session.export()
-        } onCancel: {
-            box.session.cancelExport()
-        }
-        watcher.cancel()
+            await withTaskCancellationHandler {
+                await box.session.export()
+            } onCancel: {
+                box.session.cancelExport()
+            }
+            watcher.cancel()
 
-        switch box.session.status {
-        case .completed:
-            onProgress?(1.0)
-            return .success(())
-        case .cancelled:
-            try? FileManager.default.removeItem(at: destination)
-            return .failure(
-                FileOpError(
-                    message: GotooL10n.text("convert.error.cancelled", defaultValue: "Conversion was cancelled.")
-                )
-            )
-        default:
-            try? FileManager.default.removeItem(at: destination)
-            let detail = box.session.error?.localizedDescription ?? source.lastPathComponent
-            return .failure(
-                FileOpError(
-                    message: String(
-                        format: GotooL10n.text(
-                            "convert.error.videoExportFailed",
-                            defaultValue: "Video conversion failed: %@"
-                        ),
-                        detail
+            switch box.session.status {
+            case .completed:
+                onProgress?(1.0)
+                return .success(())
+            case .cancelled:
+                await BlockingIOExecutor.run(qos: .userInitiated) {
+                    try? FileManager.default.removeItem(at: destination)
+                }
+                return .failure(
+                    FileOpError(
+                        message: GotooL10n.text("convert.error.cancelled", defaultValue: "Conversion was cancelled.")
                     )
                 )
-            )
+            default:
+                await BlockingIOExecutor.run(qos: .userInitiated) {
+                    try? FileManager.default.removeItem(at: destination)
+                }
+                let detail = box.session.error?.localizedDescription ?? source.lastPathComponent
+                return .failure(
+                    FileOpError(
+                        message: String(
+                            format: GotooL10n.text(
+                                "convert.error.videoExportFailed",
+                                defaultValue: "Video conversion failed: %@"
+                            ),
+                            detail
+                        )
+                    )
+                )
+            }
         }
     }
 
@@ -661,112 +711,160 @@ public enum MediaConversionService {
         cancelToken: ToolOperationCancelToken? = nil,
         onProgress: (@Sendable (Double) -> Void)? = nil
     ) async -> OpResult {
-        let asset = AVURLAsset(url: source)
-        let duration: CMTime
-        do {
-            duration = try await asset.load(.duration)
-        } catch {
-            return .failure(FileOpError.from(error, action: "exportGIF"))
-        }
+        await withBridgedCancelToken(cancelToken) { bridgedToken in
+            let asset = AVURLAsset(url: source)
+            let duration: CMTime
+            do {
+                duration = try await asset.load(.duration)
+            } catch {
+                return .failure(FileOpError.from(error, action: "exportGIF"))
+            }
 
-        let totalSeconds = CMTimeGetSeconds(duration)
-        guard totalSeconds.isFinite, totalSeconds > 0 else {
-            return .failure(
-                FileOpError(
-                    message: String(
-                        format: GotooL10n.text(
-                            "convert.error.invalidVideoDuration",
-                            defaultValue: "Could not read video duration for \"%@\"."
-                        ),
-                        source.lastPathComponent
+            let totalSeconds = CMTimeGetSeconds(duration)
+            guard totalSeconds.isFinite, totalSeconds > 0 else {
+                return .failure(
+                    FileOpError(
+                        message: String(
+                            format: GotooL10n.text(
+                                "convert.error.invalidVideoDuration",
+                                defaultValue: "Could not read video duration for \"%@\"."
+                            ),
+                            source.lastPathComponent
+                        )
                     )
                 )
-            )
-        }
+            }
 
-        let clampedFPS = max(1.0, min(20.0, frameRate))
-        let cappedDuration = min(totalSeconds, maxGIFDurationSeconds)
-        let frameCount = max(1, min(maxGIFFrameCount, Int((cappedDuration * clampedFPS).rounded())))
-        let frameDelay = cappedDuration / Double(frameCount)
+            let clampedFPS = max(1.0, min(20.0, frameRate))
+            let cappedDuration = min(totalSeconds, maxGIFDurationSeconds)
+            let frameCount = max(1, min(maxGIFFrameCount, Int((cappedDuration * clampedFPS).rounded())))
+            let frameDelay = cappedDuration / Double(frameCount)
 
-        let generator = AVAssetImageGenerator(asset: asset)
-        generator.appliesPreferredTrackTransform = true
-        let clampedWidth = CGFloat(max(64, min(1920, maxWidth)))
-        generator.maximumSize = CGSize(width: clampedWidth, height: clampedWidth)
-        let tolerance = CMTime(seconds: min(0.05, frameDelay * 0.5), preferredTimescale: 600)
-        generator.requestedTimeToleranceBefore = tolerance
-        generator.requestedTimeToleranceAfter = tolerance
+            let generator = AVAssetImageGenerator(asset: asset)
+            generator.appliesPreferredTrackTransform = true
+            let clampedWidth = CGFloat(max(64, min(1920, maxWidth)))
+            generator.maximumSize = CGSize(width: clampedWidth, height: clampedWidth)
+            let tolerance = CMTime(seconds: min(0.05, frameDelay * 0.5), preferredTimescale: 600)
+            generator.requestedTimeToleranceBefore = tolerance
+            generator.requestedTimeToleranceAfter = tolerance
 
-        try? FileManager.default.removeItem(at: destination)
-        guard
-            let imageDest = CGImageDestinationCreateWithURL(
-                destination as CFURL,
-                UTType.gif.identifier as CFString,
-                frameCount,
-                nil
-            )
-        else {
-            return .failure(
-                FileOpError(
-                    message: GotooL10n.text(
-                        "convert.error.createGIFDestinationFailed",
-                        defaultValue: "Could not create GIF output file."
-                    )
-                )
-            )
-        }
-
-        let gifFileProps: [CFString: Any] = [
-            kCGImagePropertyGIFDictionary: [
-                kCGImagePropertyGIFLoopCount: 0
-            ]
-        ]
-        CGImageDestinationSetProperties(imageDest, gifFileProps as CFDictionary)
-
-        let frameProps: [CFString: Any] = [
-            kCGImagePropertyGIFDictionary: [
-                kCGImagePropertyGIFUnclampedDelayTime: frameDelay,
-                kCGImagePropertyGIFDelayTime: frameDelay,
-            ]
-        ]
-
-        var writtenFrames = 0
-        for frameIndex in 0..<frameCount {
-            if cancelToken?.isCancelled == true || Task.isCancelled {
+            let destBox: ImageDestinationBox? = await BlockingIOExecutor.run(qos: .userInitiated) {
                 try? FileManager.default.removeItem(at: destination)
+                guard
+                    let imageDest = CGImageDestinationCreateWithURL(
+                        destination as CFURL,
+                        UTType.gif.identifier as CFString,
+                        frameCount,
+                        nil
+                    )
+                else {
+                    return nil
+                }
+                let gifFileProps: [CFString: Any] = [
+                    kCGImagePropertyGIFDictionary: [
+                        kCGImagePropertyGIFLoopCount: 0
+                    ]
+                ]
+                CGImageDestinationSetProperties(imageDest, gifFileProps as CFDictionary)
+                return ImageDestinationBox(imageDest)
+            }
+
+            guard let destBox else {
+                return .failure(
+                    FileOpError(
+                        message: GotooL10n.text(
+                            "convert.error.createGIFDestinationFailed",
+                            defaultValue: "Could not create GIF output file."
+                        )
+                    )
+                )
+            }
+
+            var writtenFrames = 0
+            for frameIndex in 0..<frameCount {
+                if bridgedToken.isCancelled || Task.isCancelled {
+                    await BlockingIOExecutor.run(qos: .userInitiated) {
+                        try? FileManager.default.removeItem(at: destination)
+                    }
+                    return .failure(
+                        FileOpError(
+                            message: GotooL10n.text("convert.error.cancelled", defaultValue: "Conversion was cancelled.")
+                        )
+                    )
+                }
+                let sampleTime = CMTime(seconds: Double(frameIndex) * frameDelay, preferredTimescale: 600)
+                do {
+                    let (cgImage, _) = try await generator.image(at: sampleTime)
+                    let imageBox = CGImageBox(cgImage)
+                    let added: Bool = await BlockingIOExecutor.run(qos: .userInitiated) {
+                        if bridgedToken.isCancelled {
+                            return false
+                        }
+                        let frameProps: [CFString: Any] = [
+                            kCGImagePropertyGIFDictionary: [
+                                kCGImagePropertyGIFUnclampedDelayTime: frameDelay,
+                                kCGImagePropertyGIFDelayTime: frameDelay,
+                            ]
+                        ]
+                        CGImageDestinationAddImage(destBox.destination, imageBox.image, frameProps as CFDictionary)
+                        return true
+                    }
+                    if !added {
+                        await BlockingIOExecutor.run(qos: .userInitiated) {
+                            try? FileManager.default.removeItem(at: destination)
+                        }
+                        return .failure(
+                            FileOpError(
+                                message: GotooL10n.text("convert.error.cancelled", defaultValue: "Conversion was cancelled.")
+                            )
+                        )
+                    }
+                    writtenFrames += 1
+                } catch {
+                    if writtenFrames == 0 && frameIndex == frameCount - 1 {
+                        await BlockingIOExecutor.run(qos: .userInitiated) {
+                            try? FileManager.default.removeItem(at: destination)
+                        }
+                        return .failure(FileOpError.from(error, action: "exportGIF"))
+                    }
+                }
+                onProgress?(Double(frameIndex + 1) / Double(frameCount))
+            }
+
+            let finalWrittenFrames = writtenFrames
+            let finalized: Bool = await BlockingIOExecutor.run(qos: .userInitiated) {
+                if bridgedToken.isCancelled || finalWrittenFrames == 0 {
+                    try? FileManager.default.removeItem(at: destination)
+                    return false
+                }
+                let ok = CGImageDestinationFinalize(destBox.destination)
+                if !ok {
+                    try? FileManager.default.removeItem(at: destination)
+                }
+                return ok
+            }
+
+            if bridgedToken.isCancelled || Task.isCancelled {
                 return .failure(
                     FileOpError(
                         message: GotooL10n.text("convert.error.cancelled", defaultValue: "Conversion was cancelled.")
                     )
                 )
             }
-            let sampleTime = CMTime(seconds: Double(frameIndex) * frameDelay, preferredTimescale: 600)
-            do {
-                let (cgImage, _) = try await generator.image(at: sampleTime)
-                CGImageDestinationAddImage(imageDest, cgImage, frameProps as CFDictionary)
-                writtenFrames += 1
-            } catch {
-                if writtenFrames == 0 && frameIndex == frameCount - 1 {
-                    try? FileManager.default.removeItem(at: destination)
-                    return .failure(FileOpError.from(error, action: "exportGIF"))
-                }
-            }
-            onProgress?(Double(frameIndex + 1) / Double(frameCount))
-        }
 
-        guard writtenFrames > 0, CGImageDestinationFinalize(imageDest) else {
-            try? FileManager.default.removeItem(at: destination)
-            return .failure(
-                FileOpError(
-                    message: GotooL10n.text(
-                        "convert.error.finalizeGIFFailed",
-                        defaultValue: "Could not finalize animated GIF output."
+            guard finalized else {
+                return .failure(
+                    FileOpError(
+                        message: GotooL10n.text(
+                            "convert.error.finalizeGIFFailed",
+                            defaultValue: "Could not finalize animated GIF output."
+                        )
                     )
                 )
-            )
-        }
+            }
 
-        return .success(())
+            return .success(())
+        }
     }
 
     // MARK: - Unified Batch Execution
@@ -827,50 +925,304 @@ public enum MediaConversionService {
         }
     }
 
-    private static func isCancelled(_ cancelToken: ToolOperationCancelToken?) -> Bool {
-        cancelToken?.isCancelled == true || Task.isCancelled
+    private struct StagedWorkItem: Sendable {
+        let index: Int
+        let unitID: Int
+        let sourceURL: URL
+        let targetDirectory: URL
+        let fileExtension: String
+        let desiredFilename: String
+        let failureFileName: String
+        let originalsToReplace: [URL]
+        let processedCountDelta: Int
+        let errorAction: String
     }
 
-    private static func makeSubUnitProgress(
-        baseCompleted: Int,
-        totalUnits: Int,
-        onProgress: (@Sendable (ToolOperationProgress) -> Void)?
-    ) -> @Sendable (Double) -> Void {
-        { unitFraction in
-            let overall = (Double(baseCompleted) + unitFraction) / Double(totalUnits)
-            onProgress?(
-                ToolOperationProgress(
-                    fraction: overall,
-                    completed: Int64(baseCompleted),
-                    total: Int64(totalUnits),
-                    message: "\(baseCompleted) / \(totalUnits)"
-                )
+    private struct StagedWorkOutcome: Sendable {
+        let item: StagedWorkItem
+        let stagingURL: URL?
+        let result: OpResult?
+        let stagingError: FileOpError?
+        let wasCancelled: Bool
+    }
+
+    private final class BatchProgressTracker: @unchecked Sendable {
+        private let lock = NSLock()
+        private let totalUnits: Int
+        private let cancelToken: ToolOperationCancelToken
+        private let onProgress: (@Sendable (ToolOperationProgress) -> Void)?
+        private var completedUnits = 0
+        private var activeFractions: [Int: Double] = [:]
+        private var maxEmittedFraction = 0.0
+        private var maxEmittedCompleted = 0
+
+        init(
+            totalUnits: Int,
+            cancelToken: ToolOperationCancelToken,
+            onProgress: (@Sendable (ToolOperationProgress) -> Void)?
+        ) {
+            self.totalUnits = max(1, totalUnits)
+            self.cancelToken = cancelToken
+            self.onProgress = onProgress
+        }
+
+        func reportUnitFraction(unitID: Int, fraction: Double) {
+            guard let onProgress, !cancelToken.isCancelled else { return }
+            let clamped = max(0.0, min(1.0, fraction))
+            lock.lock()
+            defer { lock.unlock() }
+            guard !cancelToken.isCancelled else { return }
+            let previous = activeFractions[unitID] ?? 0.0
+            activeFractions[unitID] = max(previous, clamped)
+            let snapshot = makeMonotonicSnapshotLocked()
+            onProgress(snapshot)
+        }
+
+        func markUnitCompleted(unitID: Int) {
+            guard let onProgress else { return }
+            lock.lock()
+            defer { lock.unlock() }
+            activeFractions.removeValue(forKey: unitID)
+            completedUnits = min(totalUnits, completedUnits + 1)
+            let snapshot = makeMonotonicSnapshotLocked()
+            onProgress(snapshot)
+        }
+
+        func clearActiveUnit(unitID: Int) {
+            lock.lock()
+            activeFractions.removeValue(forKey: unitID)
+            lock.unlock()
+        }
+
+        private func makeMonotonicSnapshotLocked() -> ToolOperationProgress {
+            let activeSum = activeFractions.values.reduce(0.0, +)
+            let rawFraction = min(1.0, max(0.0, (Double(completedUnits) + activeSum) / Double(totalUnits)))
+            let emittedFraction = max(maxEmittedFraction, rawFraction)
+            maxEmittedFraction = emittedFraction
+            let emittedCompleted = max(maxEmittedCompleted, completedUnits)
+            maxEmittedCompleted = emittedCompleted
+            return ToolOperationProgress(
+                fraction: emittedFraction,
+                completed: Int64(emittedCompleted),
+                total: Int64(totalUnits),
+                message: "\(emittedCompleted) / \(totalUnits)"
             )
         }
     }
 
-    private static func emitUnitProgress(
-        completedUnits: Int,
-        totalUnits: Int,
-        unitFraction: Double = 0.0,
-        onProgress: (@Sendable (ToolOperationProgress) -> Void)?
-    ) {
-        let overall = (Double(completedUnits) + max(0.0, min(1.0, unitFraction))) / Double(totalUnits)
-        let msg = "\(min(completedUnits + (unitFraction >= 1.0 ? 1 : 0), totalUnits)) / \(totalUnits)"
-        onProgress?(
-            ToolOperationProgress(
-                fraction: overall,
-                completed: Int64(completedUnits),
-                total: Int64(totalUnits),
-                message: msg
+    private static func isCancelled(_ cancelToken: ToolOperationCancelToken?) -> Bool {
+        cancelToken?.isCancelled == true || Task.isCancelled
+    }
+
+    private static func imageWorkerLimit() -> Int {
+        max(1, min(ProcessInfo.processInfo.activeProcessorCount, 4))
+    }
+
+    private static func pdfWorkerLimit() -> Int {
+        min(max(1, ProcessInfo.processInfo.activeProcessorCount / 2), 2)
+    }
+
+    private static func executeStagedWorker(
+        item: StagedWorkItem,
+        cancelToken: ToolOperationCancelToken,
+        onItemProgress: @escaping @Sendable (Double) -> Void,
+        convert: @escaping @Sendable (StagedWorkItem, URL, @escaping @Sendable (Double) -> Void) -> OpResult
+    ) async -> StagedWorkOutcome {
+        await BlockingIOExecutor.run(qos: .userInitiated) {
+            if cancelToken.isCancelled {
+                return StagedWorkOutcome(
+                    item: item,
+                    stagingURL: nil,
+                    result: nil,
+                    stagingError: nil,
+                    wasCancelled: true
+                )
+            }
+
+            let stagingURL: URL
+            do {
+                stagingURL = try Self.makeStagingURL(in: item.targetDirectory, fileExtension: item.fileExtension)
+            } catch {
+                return StagedWorkOutcome(
+                    item: item,
+                    stagingURL: nil,
+                    result: nil,
+                    stagingError: FileOpError.from(error, action: item.errorAction),
+                    wasCancelled: false
+                )
+            }
+
+            if cancelToken.isCancelled {
+                try? FileManager.default.removeItem(at: stagingURL)
+                return StagedWorkOutcome(
+                    item: item,
+                    stagingURL: nil,
+                    result: nil,
+                    stagingError: nil,
+                    wasCancelled: true
+                )
+            }
+
+            let result = convert(item, stagingURL, onItemProgress)
+            if cancelToken.isCancelled {
+                try? FileManager.default.removeItem(at: stagingURL)
+                return StagedWorkOutcome(
+                    item: item,
+                    stagingURL: nil,
+                    result: nil,
+                    stagingError: nil,
+                    wasCancelled: true
+                )
+            }
+
+            return StagedWorkOutcome(
+                item: item,
+                stagingURL: stagingURL,
+                result: result,
+                stagingError: nil,
+                wasCancelled: false
             )
-        )
+        }
+    }
+
+    private static func runParallelStagedStage(
+        items: [StagedWorkItem],
+        maxConcurrency: Int,
+        state: inout BatchExecutionState,
+        destinationMode: ConversionDestinationMode,
+        cancelToken: ToolOperationCancelToken,
+        progressTracker: BatchProgressTracker,
+        convert: @escaping @Sendable (StagedWorkItem, URL, @escaping @Sendable (Double) -> Void) -> OpResult
+    ) async {
+        guard !items.isEmpty else { return }
+        if isCancelled(cancelToken) {
+            state.wasCancelled = true
+            return
+        }
+
+        let workerLimit = max(1, min(maxConcurrency, items.count))
+        var stageCreated: [(index: Int, url: URL)] = []
+        var stageTrashed: [(index: Int, pairs: [(original: URL, trashed: URL)])] = []
+        var stageFailures: [(index: Int, fileName: String, reason: String)] = []
+
+        await withTaskGroup(of: StagedWorkOutcome.self) { group in
+            var nextIndex = 0
+            var inFlight = 0
+
+            while inFlight < workerLimit && nextIndex < items.count && !isCancelled(cancelToken) {
+                let item = items[nextIndex]
+                nextIndex += 1
+                inFlight += 1
+                group.addTask {
+                    await Self.executeStagedWorker(
+                        item: item,
+                        cancelToken: cancelToken,
+                        onItemProgress: { fraction in
+                            progressTracker.reportUnitFraction(unitID: item.unitID, fraction: fraction)
+                        },
+                        convert: convert
+                    )
+                }
+            }
+
+            while let outcome = await group.next() {
+                inFlight -= 1
+
+                if state.wasCancelled || outcome.wasCancelled || isCancelled(cancelToken) {
+                    progressTracker.clearActiveUnit(unitID: outcome.item.unitID)
+                    if let stagingURL = outcome.stagingURL {
+                        await BlockingIOExecutor.run(qos: .userInitiated) {
+                            try? FileManager.default.removeItem(at: stagingURL)
+                        }
+                    }
+                    if !state.wasCancelled {
+                        state.wasCancelled = true
+                        group.cancelAll()
+                    }
+                    continue
+                }
+
+                switch outcome.result {
+                case .success:
+                    if let stagingURL = outcome.stagingURL {
+                        let finalized = await BlockingIOExecutor.run(qos: .userInitiated) {
+                            Self.finalizeStagedOutput(
+                                stagingURL: stagingURL,
+                                targetDirectory: outcome.item.targetDirectory,
+                                desiredFilename: outcome.item.desiredFilename,
+                                originalsToReplace: outcome.item.originalsToReplace,
+                                mode: destinationMode
+                            )
+                        }
+                        switch finalized {
+                        case .success(let finalizedOutput):
+                            stageCreated.append((index: outcome.item.index, url: finalizedOutput.created))
+                            if !finalizedOutput.trashed.isEmpty {
+                                stageTrashed.append((index: outcome.item.index, pairs: finalizedOutput.trashed))
+                            }
+                            state.processedCount += outcome.item.processedCountDelta
+                        case .failure(let err):
+                            stageFailures.append(
+                                (index: outcome.item.index, fileName: outcome.item.failureFileName, reason: err.message)
+                            )
+                        }
+                    }
+                case .failure(let err):
+                    if let stagingURL = outcome.stagingURL {
+                        await BlockingIOExecutor.run(qos: .userInitiated) {
+                            try? FileManager.default.removeItem(at: stagingURL)
+                        }
+                    }
+                    stageFailures.append(
+                        (index: outcome.item.index, fileName: outcome.item.failureFileName, reason: err.message)
+                    )
+                case nil:
+                    if let stagingError = outcome.stagingError {
+                        stageFailures.append(
+                            (index: outcome.item.index, fileName: outcome.item.failureFileName, reason: stagingError.message)
+                        )
+                    }
+                }
+
+                state.completedUnits += 1
+                progressTracker.markUnitCompleted(unitID: outcome.item.unitID)
+
+                if isCancelled(cancelToken) {
+                    state.wasCancelled = true
+                    group.cancelAll()
+                } else if nextIndex < items.count {
+                    let nextItem = items[nextIndex]
+                    nextIndex += 1
+                    inFlight += 1
+                    group.addTask {
+                        await Self.executeStagedWorker(
+                            item: nextItem,
+                            cancelToken: cancelToken,
+                            onItemProgress: { fraction in
+                                progressTracker.reportUnitFraction(unitID: nextItem.unitID, fraction: fraction)
+                            },
+                            convert: convert
+                        )
+                    }
+                }
+            }
+        }
+
+        for entry in stageCreated.sorted(by: { $0.index < $1.index }) {
+            state.createdURLs.append(entry.url)
+        }
+        for entry in stageTrashed.sorted(by: { $0.index < $1.index }) {
+            state.trashedOriginals.append(contentsOf: entry.pairs)
+        }
+        for failure in stageFailures.sorted(by: { $0.index < $1.index }) {
+            state.recordFailure(fileName: failure.fileName, reason: failure.reason)
+        }
     }
 
     @discardableResult
     private static func runStagedUnit(
         state: inout BatchExecutionState,
-        totalUnits: Int,
+        unitID: Int,
         targetDirectory: URL,
         fileExtension: String,
         desiredFilename: String,
@@ -879,36 +1231,42 @@ public enum MediaConversionService {
         destinationMode: ConversionDestinationMode,
         processedCountDelta: Int = 1,
         errorAction: String,
-        cancelToken: ToolOperationCancelToken?,
-        onProgress: (@Sendable (ToolOperationProgress) -> Void)?,
+        cancelToken: ToolOperationCancelToken,
+        progressTracker: BatchProgressTracker,
         convert: (URL, @escaping @Sendable (Double) -> Void) async -> OpResult
     ) async -> Bool {
         if isCancelled(cancelToken) {
             state.wasCancelled = true
             return false
         }
-        let subUnitProgress = makeSubUnitProgress(
-            baseCompleted: state.completedUnits,
-            totalUnits: totalUnits,
-            onProgress: onProgress
-        )
+        let subUnitProgress: @Sendable (Double) -> Void = { fraction in
+            progressTracker.reportUnitFraction(unitID: unitID, fraction: fraction)
+        }
         do {
-            let stagingURL = try makeStagingURL(in: targetDirectory, fileExtension: fileExtension)
+            let stagingURL = try await BlockingIOExecutor.runThrowing(qos: .userInitiated) {
+                try Self.makeStagingURL(in: targetDirectory, fileExtension: fileExtension)
+            }
             let result = await convert(stagingURL, subUnitProgress)
             if isCancelled(cancelToken) {
-                try? FileManager.default.removeItem(at: stagingURL)
+                progressTracker.clearActiveUnit(unitID: unitID)
+                await BlockingIOExecutor.run(qos: .userInitiated) {
+                    try? FileManager.default.removeItem(at: stagingURL)
+                }
                 state.wasCancelled = true
                 return false
             }
             switch result {
             case .success:
-                switch finalizeStagedOutput(
-                    stagingURL: stagingURL,
-                    targetDirectory: targetDirectory,
-                    desiredFilename: desiredFilename,
-                    originalsToReplace: originalsToReplace,
-                    mode: destinationMode
-                ) {
+                let finalized = await BlockingIOExecutor.run(qos: .userInitiated) {
+                    Self.finalizeStagedOutput(
+                        stagingURL: stagingURL,
+                        targetDirectory: targetDirectory,
+                        desiredFilename: desiredFilename,
+                        originalsToReplace: originalsToReplace,
+                        mode: destinationMode
+                    )
+                }
+                switch finalized {
                 case .success(let outcome):
                     state.createdURLs.append(outcome.created)
                     state.trashedOriginals.append(contentsOf: outcome.trashed)
@@ -917,7 +1275,9 @@ public enum MediaConversionService {
                     state.recordFailure(fileName: failureFileName, reason: err.message)
                 }
             case .failure(let err):
-                try? FileManager.default.removeItem(at: stagingURL)
+                await BlockingIOExecutor.run(qos: .userInitiated) {
+                    try? FileManager.default.removeItem(at: stagingURL)
+                }
                 state.recordFailure(fileName: failureFileName, reason: err.message)
             }
         } catch {
@@ -927,7 +1287,7 @@ public enum MediaConversionService {
             )
         }
         state.completedUnits += 1
-        emitUnitProgress(completedUnits: state.completedUnits, totalUnits: totalUnits, onProgress: onProgress)
+        progressTracker.markUnitCompleted(unitID: unitID)
         return true
     }
 
@@ -950,138 +1310,170 @@ public enum MediaConversionService {
             )
         }
 
-        var state = BatchExecutionState()
-
-        // 1. Standalone Images
-        for entry in plan.standaloneImages {
-            let stem = entry.url.deletingPathExtension().lastPathComponent
-            let ext = options.imageFormat.fileExtension
-            let shouldContinue = await runStagedUnit(
-                state: &state,
+        return await withBridgedCancelToken(cancelToken) { bridgedToken in
+            var state = BatchExecutionState()
+            let progressTracker = BatchProgressTracker(
                 totalUnits: totalUnits,
-                targetDirectory: targetDirectory(for: entry.url, mode: options.destinationMode),
-                fileExtension: ext,
-                desiredFilename: "\(stem).\(ext)",
-                failureFileName: entry.url.lastPathComponent,
-                originalsToReplace: [entry.url],
-                destinationMode: options.destinationMode,
-                processedCountDelta: 1,
-                errorAction: "convertImage",
-                cancelToken: cancelToken,
+                cancelToken: bridgedToken,
                 onProgress: onProgress
-            ) { stagingURL, _ in
-                ImageToolsService.convertImage(
-                    at: entry.url,
-                    to: stagingURL,
-                    format: options.imageFormat,
-                    maxDimension: options.imageMaxDimension,
-                    quality: options.imageQuality,
-                    stripMetadata: options.stripImageMetadata
-                )
-            }
-            if !shouldContinue { break }
-        }
+            )
+            var nextUnitID = 0
 
-        // 2. Standalone PDFs (Shrink mode)
-        if !state.wasCancelled {
-            for entry in plan.standalonePDFs {
-                let stem = entry.url.deletingPathExtension().lastPathComponent
-                let shouldContinue = await runStagedUnit(
+            // 1. Standalone Images (bounded parallel pool on BlockingIOExecutor)
+            if !state.wasCancelled && !isCancelled(bridgedToken) && !plan.standaloneImages.isEmpty {
+                let ext = options.imageFormat.fileExtension
+                let imageItems: [StagedWorkItem] = plan.standaloneImages.enumerated().map { index, entry in
+                    let unitID = nextUnitID
+                    nextUnitID += 1
+                    let stem = entry.url.deletingPathExtension().lastPathComponent
+                    return StagedWorkItem(
+                        index: index,
+                        unitID: unitID,
+                        sourceURL: entry.url,
+                        targetDirectory: targetDirectory(for: entry.url, mode: options.destinationMode),
+                        fileExtension: ext,
+                        desiredFilename: "\(stem).\(ext)",
+                        failureFileName: entry.url.lastPathComponent,
+                        originalsToReplace: [entry.url],
+                        processedCountDelta: 1,
+                        errorAction: "convertImage"
+                    )
+                }
+                await runParallelStagedStage(
+                    items: imageItems,
+                    maxConcurrency: imageWorkerLimit(),
                     state: &state,
-                    totalUnits: totalUnits,
-                    targetDirectory: targetDirectory(for: entry.url, mode: options.destinationMode),
-                    fileExtension: "pdf",
-                    desiredFilename: "\(stem).pdf",
-                    failureFileName: entry.url.lastPathComponent,
-                    originalsToReplace: [entry.url],
                     destinationMode: options.destinationMode,
-                    processedCountDelta: 1,
-                    errorAction: "shrinkPDF",
-                    cancelToken: cancelToken,
-                    onProgress: onProgress
-                ) { stagingURL, subUnitProgress in
+                    cancelToken: bridgedToken,
+                    progressTracker: progressTracker
+                ) { item, stagingURL, _ in
+                    ImageToolsService.convertImage(
+                        at: item.sourceURL,
+                        to: stagingURL,
+                        format: options.imageFormat,
+                        maxDimension: options.imageMaxDimension,
+                        quality: options.imageQuality,
+                        stripMetadata: options.stripImageMetadata
+                    )
+                }
+            }
+
+            // 2. Standalone PDFs (Shrink mode, bounded parallel pool on BlockingIOExecutor)
+            if !state.wasCancelled && !isCancelled(bridgedToken) && !plan.standalonePDFs.isEmpty {
+                let pdfItems: [StagedWorkItem] = plan.standalonePDFs.enumerated().map { index, entry in
+                    let unitID = nextUnitID
+                    nextUnitID += 1
+                    let stem = entry.url.deletingPathExtension().lastPathComponent
+                    return StagedWorkItem(
+                        index: index,
+                        unitID: unitID,
+                        sourceURL: entry.url,
+                        targetDirectory: targetDirectory(for: entry.url, mode: options.destinationMode),
+                        fileExtension: "pdf",
+                        desiredFilename: "\(stem).pdf",
+                        failureFileName: entry.url.lastPathComponent,
+                        originalsToReplace: [entry.url],
+                        processedCountDelta: 1,
+                        errorAction: "shrinkPDF"
+                    )
+                }
+                await runParallelStagedStage(
+                    items: pdfItems,
+                    maxConcurrency: pdfWorkerLimit(),
+                    state: &state,
+                    destinationMode: options.destinationMode,
+                    cancelToken: bridgedToken,
+                    progressTracker: progressTracker
+                ) { item, stagingURL, subUnitProgress in
                     shrinkPDF(
-                        at: entry.url,
+                        at: item.sourceURL,
                         to: stagingURL,
                         preset: options.pdfShrinkPreset,
-                        cancelToken: cancelToken,
+                        cancelToken: bridgedToken,
                         onProgress: subUnitProgress
                     )
                 }
-                if !shouldContinue { break }
             }
-        }
 
-        // 3. Combined PDF (Combine mode)
-        if !state.wasCancelled, plan.shouldCombinePDFs, let firstSource = plan.combineSources.first {
-            let rawStem = firstSource.url.deletingPathExtension().lastPathComponent
-            let baseStem = rawStem.isEmpty ? "Combined" : "\(rawStem) Combined"
-            let desiredName = "\(baseStem).pdf"
-            let sourceURLs = plan.combineSources.map(\.url)
-            let shrinkPreset: PDFShrinkPreset? = options.shrinkCombinedPDF ? options.pdfShrinkPreset : nil
-            await runStagedUnit(
-                state: &state,
-                totalUnits: totalUnits,
-                targetDirectory: targetDirectory(for: firstSource.url, mode: options.destinationMode),
-                fileExtension: "pdf",
-                desiredFilename: desiredName,
-                failureFileName: desiredName,
-                originalsToReplace: sourceURLs,
-                destinationMode: options.destinationMode,
-                processedCountDelta: 1,
-                errorAction: "combinePDF",
-                cancelToken: cancelToken,
-                onProgress: onProgress
-            ) { stagingURL, _ in
-                QuickActionsService.createPDF(
-                    from: sourceURLs,
-                    destinationURL: stagingURL,
-                    shrinkPreset: shrinkPreset,
-                    cancelToken: cancelToken
-                ).map { _ in () }
-            }
-        }
-
-        // 4. Local Videos
-        if !state.wasCancelled {
-            for entry in plan.videoEntries {
-                let stem = entry.url.deletingPathExtension().lastPathComponent
-                let ext = options.videoPreset.fileExtension
-                let shouldContinue = await runStagedUnit(
+            // 3. Combined PDF (Combine mode, sequential on BlockingIOExecutor)
+            if !state.wasCancelled && !isCancelled(bridgedToken), plan.shouldCombinePDFs,
+                let firstSource = plan.combineSources.first
+            {
+                let unitID = nextUnitID
+                nextUnitID += 1
+                let rawStem = firstSource.url.deletingPathExtension().lastPathComponent
+                let baseStem = rawStem.isEmpty ? "Combined" : "\(rawStem) Combined"
+                let desiredName = "\(baseStem).pdf"
+                let sourceURLs = plan.combineSources.map(\.url)
+                let shrinkPreset: PDFShrinkPreset? = options.shrinkCombinedPDF ? options.pdfShrinkPreset : nil
+                await runStagedUnit(
                     state: &state,
-                    totalUnits: totalUnits,
-                    targetDirectory: targetDirectory(for: entry.url, mode: options.destinationMode),
-                    fileExtension: ext,
-                    desiredFilename: "\(stem).\(ext)",
-                    failureFileName: entry.url.lastPathComponent,
-                    originalsToReplace: [entry.url],
+                    unitID: unitID,
+                    targetDirectory: targetDirectory(for: firstSource.url, mode: options.destinationMode),
+                    fileExtension: "pdf",
+                    desiredFilename: desiredName,
+                    failureFileName: desiredName,
+                    originalsToReplace: sourceURLs,
                     destinationMode: options.destinationMode,
                     processedCountDelta: 1,
-                    errorAction: "convertVideo",
-                    cancelToken: cancelToken,
-                    onProgress: onProgress
-                ) { stagingURL, subUnitProgress in
-                    await convertVideo(
-                        at: entry.url,
-                        to: stagingURL,
-                        preset: options.videoPreset,
-                        gifFrameRate: options.gifFrameRate,
-                        gifMaxWidth: options.gifMaxWidth,
-                        cancelToken: cancelToken,
-                        onProgress: subUnitProgress
-                    )
+                    errorAction: "combinePDF",
+                    cancelToken: bridgedToken,
+                    progressTracker: progressTracker
+                ) { stagingURL, _ in
+                    await BlockingIOExecutor.run(qos: .userInitiated) {
+                        QuickActionsService.createPDF(
+                            from: sourceURLs,
+                            destinationURL: stagingURL,
+                            shrinkPreset: shrinkPreset,
+                            cancelToken: bridgedToken
+                        ).map { _ in () }
+                    }
                 }
-                if !shouldContinue { break }
             }
-        }
 
-        return MediaConversionBatchResult(
-            createdURLs: state.createdURLs,
-            trashedOriginals: state.trashedOriginals,
-            processedCount: state.processedCount,
-            failures: state.failures,
-            failureDetails: state.failureDetails,
-            wasCancelled: state.wasCancelled || isCancelled(cancelToken)
-        )
+            // 4. Local Videos (sequential; blocking disk & GIF steps on BlockingIOExecutor)
+            if !state.wasCancelled && !isCancelled(bridgedToken) {
+                for entry in plan.videoEntries {
+                    let unitID = nextUnitID
+                    nextUnitID += 1
+                    let stem = entry.url.deletingPathExtension().lastPathComponent
+                    let ext = options.videoPreset.fileExtension
+                    let shouldContinue = await runStagedUnit(
+                        state: &state,
+                        unitID: unitID,
+                        targetDirectory: targetDirectory(for: entry.url, mode: options.destinationMode),
+                        fileExtension: ext,
+                        desiredFilename: "\(stem).\(ext)",
+                        failureFileName: entry.url.lastPathComponent,
+                        originalsToReplace: [entry.url],
+                        destinationMode: options.destinationMode,
+                        processedCountDelta: 1,
+                        errorAction: "convertVideo",
+                        cancelToken: bridgedToken,
+                        progressTracker: progressTracker
+                    ) { stagingURL, subUnitProgress in
+                        await convertVideo(
+                            at: entry.url,
+                            to: stagingURL,
+                            preset: options.videoPreset,
+                            gifFrameRate: options.gifFrameRate,
+                            gifMaxWidth: options.gifMaxWidth,
+                            cancelToken: bridgedToken,
+                            onProgress: subUnitProgress
+                        )
+                    }
+                    if !shouldContinue { break }
+                }
+            }
+
+            return MediaConversionBatchResult(
+                createdURLs: state.createdURLs,
+                trashedOriginals: state.trashedOriginals,
+                processedCount: state.processedCount,
+                failures: state.failures,
+                failureDetails: state.failureDetails,
+                wasCancelled: state.wasCancelled || isCancelled(bridgedToken)
+            )
+        }
     }
 }

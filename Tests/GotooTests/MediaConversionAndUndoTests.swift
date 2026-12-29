@@ -996,6 +996,310 @@ struct MediaConversionAndUndoTests {
         let finalContents = try FileManager.default.contentsOfDirectory(atPath: combineDir.path)
         #expect(!finalContents.contains { $0.hasPrefix(".gotoo-convert-") })
     }
+
+    @Test("Parallel batch conversion handles duplicate output stems in the same directory without collisions")
+    func duplicateOutputStemsProduceUniqueFilesInParallelBatch() async throws {
+        let dir = try makeTempDir()
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        let photoPNG = dir.appendingPathComponent("photo.png")
+        let photoHEIC = dir.appendingPathComponent("photo.heic")
+        let bannerPNG = dir.appendingPathComponent("banner.png")
+        let bannerHEIC = dir.appendingPathComponent("banner.heic")
+
+        try writePNG(to: photoPNG, width: 240, height: 180)
+        try writePNG(to: bannerPNG, width: 240, height: 180)
+
+        let heic1 = ImageToolsService.convertImage(at: photoPNG, to: photoHEIC, format: .heic, quality: 0.85)
+        let heic2 = ImageToolsService.convertImage(at: bannerPNG, to: bannerHEIC, format: .heic, quality: 0.85)
+        if case .failure(let err) = heic1 {
+            Issue.record("Failed preparing photo.heic fixture: \(err.message)")
+            return
+        }
+        if case .failure(let err) = heic2 {
+            Issue.record("Failed preparing banner.heic fixture: \(err.message)")
+            return
+        }
+
+        let entries = [
+            FileEntry(url: photoPNG, isDirectory: false),
+            FileEntry(url: photoHEIC, isDirectory: false),
+            FileEntry(url: bannerPNG, isDirectory: false),
+            FileEntry(url: bannerHEIC, isDirectory: false),
+        ]
+
+        let result = await MediaConversionService.convertBatch(
+            entries: entries,
+            options: MediaConversionOptions(
+                imageFormat: .jpeg,
+                imageQuality: 0.85,
+                stripImageMetadata: true,
+                destinationMode: .nextToOriginals
+            )
+        )
+
+        #expect(result.failures.isEmpty)
+        #expect(!result.wasCancelled)
+        #expect(result.processedCount == 4)
+        #expect(result.createdURLs.count == 4)
+        #expect(Set(result.createdURLs.map(\.standardizedFileURL)).count == 4)
+
+        for created in result.createdURLs {
+            #expect(FileManager.default.fileExists(atPath: created.path))
+            let source = try #require(CGImageSourceCreateWithURL(created as CFURL, nil))
+            #expect(CGImageSourceGetCount(source) >= 1)
+        }
+
+        let contents = try FileManager.default.contentsOfDirectory(atPath: dir.path)
+        #expect(!contents.contains { $0.hasPrefix(".gotoo-convert-") })
+    }
+
+    @Test("Cancelling parallel batch via Task.cancel() or ToolOperationCancelToken stops workers and cleans staging files")
+    func taskCancelAndTokenCancelCleanUpStagingFiles() async throws {
+        // 1. Mid-batch cancellation via Swift Task.cancel() on multi-PDF shrink
+        let taskCancelDir = try makeTempDir()
+        defer { try? FileManager.default.removeItem(at: taskCancelDir) }
+
+        var pdfURLs: [URL] = []
+        for idx in 0..<6 {
+            let pdfURL = taskCancelDir.appendingPathComponent("doc\(idx).pdf")
+            try writeImageHeavyPDF(to: pdfURL, pageCount: 3)
+            pdfURLs.append(pdfURL)
+        }
+        let pdfEntries = pdfURLs.map { FileEntry(url: $0, isDirectory: false) }
+
+        let sawProgressBox = TestLockedBox<Bool>(false)
+        let batchTask = Task {
+            await MediaConversionService.convertBatch(
+                entries: pdfEntries,
+                options: MediaConversionOptions(
+                    pdfMode: .shrink,
+                    pdfShrinkPreset: .high,
+                    destinationMode: .replaceOriginals
+                )
+            ) { _ in
+                sawProgressBox.withLock { $0 = true }
+            }
+        }
+
+        for _ in 0..<200 where !sawProgressBox.withLock({ $0 }) {
+            try await Task.sleep(for: .milliseconds(5))
+        }
+        batchTask.cancel()
+        let taskResult = await batchTask.value
+
+        #expect(taskResult.wasCancelled)
+        let taskDirContents = try FileManager.default.contentsOfDirectory(atPath: taskCancelDir.path)
+        #expect(!taskDirContents.contains { $0.hasPrefix(".gotoo-convert-") })
+
+        if let undoAction = taskResult.undoAction() {
+            let undoService = UndoService()
+            undoService.record(undoAction)
+            if case .failure(let err) = undoService.undo() {
+                Issue.record("Undo after Task.cancel() failed: \(err.message)")
+            }
+        }
+        for pdfURL in pdfURLs {
+            #expect(FileManager.default.fileExists(atPath: pdfURL.path))
+        }
+
+        // 2. Mid-batch cancellation via ToolOperationCancelToken on mixed parallel images + PDFs
+        let tokenCancelDir = try makeTempDir()
+        defer { try? FileManager.default.removeItem(at: tokenCancelDir) }
+
+        var mixedEntries: [FileEntry] = []
+        for idx in 0..<8 {
+            let imgURL = tokenCancelDir.appendingPathComponent("img\(idx).png")
+            try writePNG(to: imgURL, width: 320, height: 240)
+            mixedEntries.append(FileEntry(url: imgURL, isDirectory: false))
+        }
+        for idx in 0..<4 {
+            let pdfURL = tokenCancelDir.appendingPathComponent("file\(idx).pdf")
+            try writeImageHeavyPDF(to: pdfURL, pageCount: 2)
+            mixedEntries.append(FileEntry(url: pdfURL, isDirectory: false))
+        }
+
+        let token = ToolOperationCancelToken()
+        let progressBox = TestLockedBox<[ToolOperationProgress]>([])
+        let tokenResult = await MediaConversionService.convertBatch(
+            entries: mixedEntries,
+            options: MediaConversionOptions(
+                imageFormat: .jpeg,
+                pdfMode: .shrink,
+                pdfShrinkPreset: .medium,
+                destinationMode: .nextToOriginals
+            ),
+            cancelToken: token
+        ) { snapshot in
+            progressBox.withLock { $0.append(snapshot) }
+            if snapshot.completed >= 1 {
+                token.cancel()
+            }
+        }
+
+        #expect(tokenResult.wasCancelled)
+        #expect(tokenResult.processedCount < mixedEntries.count)
+        let snapshots = progressBox.withLock { $0 }
+        let fractions = try snapshots.map { try #require($0.fraction) }
+        for idx in 1..<fractions.count {
+            #expect(fractions[idx] >= fractions[idx - 1] - 0.0001)
+        }
+        let tokenDirContents = try FileManager.default.contentsOfDirectory(atPath: tokenCancelDir.path)
+        #expect(!tokenDirContents.contains { $0.hasPrefix(".gotoo-convert-") })
+    }
+
+    @Test("Parallel batch conversion keeps cooperative pool responsive and measures multi-image and multi-PDF runtime")
+    func parallelBatchConversionKeepsCooperativePoolResponsiveAndMeasuresRuntime() async throws {
+        let dir = try makeTempDir()
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        let imageDir = dir.appendingPathComponent("images", isDirectory: true)
+        let pdfDir = dir.appendingPathComponent("pdfs", isDirectory: true)
+        let serialImageOutDir = dir.appendingPathComponent("serial-images", isDirectory: true)
+        let serialPDFOutDir = dir.appendingPathComponent("serial-pdfs", isDirectory: true)
+        try FileManager.default.createDirectory(at: imageDir, withIntermediateDirectories: true)
+        try FileManager.default.createDirectory(at: pdfDir, withIntermediateDirectories: true)
+        try FileManager.default.createDirectory(at: serialImageOutDir, withIntermediateDirectories: true)
+        try FileManager.default.createDirectory(at: serialPDFOutDir, withIntermediateDirectories: true)
+
+        let imageEntries: [FileEntry] = try (0..<20).map { idx in
+            let imgURL = imageDir.appendingPathComponent("photo_\(idx).png")
+            try writePNG(to: imgURL, width: 640, height: 480)
+            return FileEntry(url: imgURL, isDirectory: false)
+        }
+
+        let pdfEntries: [FileEntry] = try (0..<4).map { idx in
+            let pdfURL = pdfDir.appendingPathComponent("doc_\(idx).pdf")
+            try writeImageHeavyPDF(to: pdfURL, pageCount: 2)
+            return FileEntry(url: pdfURL, isDirectory: false)
+        }
+
+        // 1. Measure serial baseline for 20 images and 4 PDFs
+        let serialImageStart = ContinuousClock.now
+        for (idx, entry) in imageEntries.enumerated() {
+            let outURL = serialImageOutDir.appendingPathComponent("photo_\(idx).jpg")
+            let res = ImageToolsService.convertImage(
+                at: entry.url,
+                to: outURL,
+                format: .jpeg,
+                quality: 0.85,
+                stripMetadata: true
+            )
+            if case .failure(let err) = res {
+                Issue.record("Serial baseline image conversion failed: \(err.message)")
+                return
+            }
+        }
+        let serialImageDuration = ContinuousClock.now - serialImageStart
+
+        let serialPDFStart = ContinuousClock.now
+        for (idx, entry) in pdfEntries.enumerated() {
+            let outURL = serialPDFOutDir.appendingPathComponent("doc_\(idx).pdf")
+            let res = MediaConversionService.shrinkPDF(at: entry.url, to: outURL, preset: .medium)
+            if case .failure(let err) = res {
+                Issue.record("Serial baseline PDF shrink failed: \(err.message)")
+                return
+            }
+        }
+        let serialPDFDuration = ContinuousClock.now - serialPDFStart
+
+        // 2. Measure parallel batch conversion for 20 images
+        let parallelImageStart = ContinuousClock.now
+        let imageBatchResult = await MediaConversionService.convertBatch(
+            entries: imageEntries,
+            options: MediaConversionOptions(
+                imageFormat: .jpeg,
+                imageQuality: 0.85,
+                stripImageMetadata: true,
+                destinationMode: .convertedSubfolder
+            )
+        )
+        let parallelImageDuration = ContinuousClock.now - parallelImageStart
+
+        #expect(imageBatchResult.failures.isEmpty)
+        #expect(!imageBatchResult.wasCancelled)
+        #expect(imageBatchResult.processedCount == 20)
+        #expect(imageBatchResult.createdURLs.count == 20)
+
+        // 3. Measure parallel batch conversion for 4 PDFs while probing cooperative pool progress
+        let batchFinishedBox = TestLockedBox<Bool>(false)
+        let probeTicksBox = TestLockedBox<Int>(0)
+        let progressBox = TestLockedBox<[ToolOperationProgress]>([])
+
+        let parallelPDFStart = ContinuousClock.now
+        let pdfBatchResult: MediaConversionBatchResult = await withTaskGroup(of: MediaConversionBatchResult?.self) { group in
+            group.addTask {
+                let result = await MediaConversionService.convertBatch(
+                    entries: pdfEntries,
+                    options: MediaConversionOptions(
+                        pdfMode: .shrink,
+                        pdfShrinkPreset: .medium,
+                        destinationMode: .convertedSubfolder
+                    )
+                ) { snapshot in
+                    progressBox.withLock { $0.append(snapshot) }
+                }
+                batchFinishedBox.withLock { $0 = true }
+                return result
+            }
+
+            group.addTask {
+                while !batchFinishedBox.withLock({ $0 }) {
+                    probeTicksBox.withLock { $0 += 1 }
+                    try? await Task.sleep(for: .milliseconds(5))
+                }
+                return nil
+            }
+
+            var capturedResult: MediaConversionBatchResult?
+            for await value in group {
+                if let value {
+                    capturedResult = value
+                }
+            }
+            return capturedResult
+                ?? MediaConversionBatchResult(
+                    createdURLs: [],
+                    trashedOriginals: [],
+                    processedCount: 0,
+                    failures: ["Missing batch result"],
+                    wasCancelled: false
+                )
+        }
+        let parallelPDFDuration = ContinuousClock.now - parallelPDFStart
+
+        #expect(pdfBatchResult.failures.isEmpty)
+        #expect(!pdfBatchResult.wasCancelled)
+        #expect(pdfBatchResult.processedCount == 4)
+        #expect(pdfBatchResult.createdURLs.count == 4)
+        #expect(probeTicksBox.withLock { $0 } > 0)
+
+        let pdfSnapshots = progressBox.withLock { $0 }
+        #expect(!pdfSnapshots.isEmpty)
+        #expect(pdfSnapshots.allSatisfy { $0.total == 4 })
+        let pdfFractions = try pdfSnapshots.map { try #require($0.fraction) }
+        for idx in 1..<pdfFractions.count {
+            #expect(pdfFractions[idx] >= pdfFractions[idx - 1] - 0.0001)
+        }
+        let finalSnapshot = try #require(pdfSnapshots.last)
+        #expect(finalSnapshot.completed == 4)
+        #expect(finalSnapshot.fraction == 1.0)
+        #expect(finalSnapshot.message == "4 / 4")
+
+        #expect(serialImageDuration > .zero)
+        #expect(parallelImageDuration > .zero)
+        #expect(serialPDFDuration > .zero)
+        #expect(parallelPDFDuration > .zero)
+
+        let imageConvertedContents = try FileManager.default.contentsOfDirectory(
+            atPath: imageDir.appendingPathComponent("Converted").path
+        )
+        #expect(!imageConvertedContents.contains { $0.hasPrefix(".gotoo-convert-") })
+        let pdfConvertedContents = try FileManager.default.contentsOfDirectory(
+            atPath: pdfDir.appendingPathComponent("Converted").path
+        )
+        #expect(!pdfConvertedContents.contains { $0.hasPrefix(".gotoo-convert-") })
+    }
 }
 
 private final class TestLockedBox<Value>: @unchecked Sendable {
