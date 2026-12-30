@@ -229,4 +229,26 @@ The canonical required status checks for `main` (GitHub repository ruleset `2944
 
 - **Match exact context names**: Ruleset `29447647` must reference the exact GitHub Actions job `name:` values (`ci-gate` and `lint-gate`).
 - **Keep gates in sync with workflow edits**: When adding, renaming, or adding path filters to jobs in `.github/workflows/ci.yml` or `.github/workflows/lint.yml`, update `ci-gate` or `lint-gate` in the same pull request so branch protection requires no ruleset changes.
-- **Ruleset rollout order**: Require `lint-gate` in ruleset `29447647` immediately; add `ci-gate` to `required_status_checks` once `Swift (Build & Test)` passes reliably on `main` and pull requests.
+- **Ruleset rollout order**: Require `lint-gate` in ruleset `29447647` immediately (Phase 1); add `ci-gate` to `required_status_checks` (Phase 2) once `Swift (Build & Test)` passes reliably on `main` and pull requests.
+
+### Ruleset Update & Verification Commands (`scripts/verify-main-ruleset.sh`)
+
+Prerequisites: `gh` CLI authenticated with repository administration access and `jq`.
+
+- **Required GitHub permissions / scopes**:
+  - `verify` / `plan` (read-only `GET /repos/lovgeb/Gotoo/rulesets/29447647`): repository read/admin access (`Administration: Read` on a fine-grained PAT, or `repo` scope via `gh auth login`).
+  - `apply` (`PUT /repos/lovgeb/Gotoo/rulesets/29447647`): repository **Admin** role with `Administration: Read and write` on a fine-grained PAT, or a classic PAT / `gh auth login` token with `repo` scope belonging to a repository administrator.
+
+The script fetches the live ruleset and merges `required_status_checks` into the existing `rules` array so baseline rules (`deletion`, `non_fast_forward`, and `pull_request`) are always preserved.
+
+```bash
+# Phase 1: Require lint-gate only (do not require ci-gate yet)
+./scripts/verify-main-ruleset.sh plan --phase phase1
+./scripts/verify-main-ruleset.sh apply --phase phase1
+./scripts/verify-main-ruleset.sh verify --phase phase1
+
+# Phase 2: Promote ci-gate alongside lint-gate once Swift (Build & Test) is stable
+./scripts/verify-main-ruleset.sh plan --phase phase2
+./scripts/verify-main-ruleset.sh apply --phase phase2
+./scripts/verify-main-ruleset.sh verify --phase phase2
+```
