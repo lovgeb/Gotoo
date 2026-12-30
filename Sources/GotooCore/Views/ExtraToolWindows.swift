@@ -3,10 +3,96 @@ import Foundation
 import GotooAI
 import UniformTypeIdentifiers
 
+// MARK: - 0. 辅助窗口统一缩放卡片与表单行布局辅助
+
+/// 共享的辅助窗口卡片与表单行缩放布局计算器（WCAG 2.2 SC 1.4.4 / SC 2.5.8）。
+///
+/// 统一基于 `DesignTokens.scaledDimension(_:for:)` 与 `DesignTokens.minPointerTarget` 计算
+/// 卡片高度、行间距、标签宽度、控件目标尺寸及受屏幕可见区约束的窗口尺寸。
+public struct UtilityWindowScaledLayout: Sendable {
+    public let textScale: CGFloat
+
+    @MainActor
+    public init() {
+        self.textScale = DesignTokens.clampedTextScale(DesignTokens.activeTextScale)
+    }
+
+    public init(textScale: CGFloat) {
+        self.textScale = DesignTokens.clampedTextScale(textScale)
+    }
+
+    public func dimension(_ base: CGFloat) -> CGFloat {
+        DesignTokens.scaledDimension(base, for: textScale)
+    }
+
+    public func targetHeight(_ base: CGFloat = DesignTokens.minPointerTarget) -> CGFloat {
+        max(DesignTokens.minPointerTarget, dimension(base))
+    }
+
+    public func targetWidth(_ base: CGFloat = DesignTokens.minPointerTarget) -> CGFloat {
+        max(DesignTokens.minPointerTarget, dimension(base))
+    }
+
+    public func labelHeight(_ base: CGFloat) -> CGFloat {
+        dimension(base)
+    }
+
+    public func labelWidth(_ base: CGFloat, maxWidth: CGFloat? = nil) -> CGFloat {
+        let scaled = dimension(base)
+        if let maxWidth {
+            return min(scaled, maxWidth)
+        }
+        return scaled
+    }
+
+    public func rowSpacing(_ base: CGFloat) -> CGFloat {
+        dimension(base)
+    }
+
+    public func cardHeight(
+        headerHeight: CGFloat = 0,
+        rows: [CGFloat],
+        rowGap: CGFloat,
+        topPadding: CGFloat,
+        bottomPadding: CGFloat
+    ) -> CGFloat {
+        var total = topPadding + bottomPadding
+        if headerHeight > 0 {
+            total += headerHeight
+            if !rows.isEmpty {
+                total += rowGap
+            }
+        }
+        if !rows.isEmpty {
+            total += rows.reduce(0, +) + CGFloat(max(0, rows.count - 1)) * rowGap
+        }
+        return ceil(total)
+    }
+
+    public func clampedWindowContentSize(
+        desired: NSSize,
+        visibleFrame: NSRect?,
+        horizontalMargin: CGFloat = 32,
+        verticalMargin: CGFloat = 72
+    ) -> (contentSize: NSSize, requiresVerticalScroll: Bool) {
+        guard let visibleFrame, visibleFrame.width > 0, visibleFrame.height > 0 else {
+            return (NSSize(width: ceil(desired.width), height: ceil(desired.height)), false)
+        }
+        let maxW = max(320, floor(visibleFrame.width - horizontalMargin))
+        let maxH = max(240, floor(visibleFrame.height - verticalMargin))
+        let clampedW = min(ceil(desired.width), maxW)
+        let clampedH = min(ceil(desired.height), maxH)
+        return (
+            contentSize: NSSize(width: clampedW, height: clampedH),
+            requiresVerticalScroll: ceil(desired.height) > clampedH + 0.5
+        )
+    }
+}
+
 // MARK: - 1. 增强版文件简介窗口 (⌘I)
 
 @MainActor
-public final class FileInfoWindowController: GotooAccessibleWindowController, GotooThemeable {
+public final class FileInfoWindowController: GotooAccessibleWindowController, GotooThemeable, TextScaleResponsive {
 
     public struct RemotePermissionContext: Sendable {
         public let serverKind: ServerProtocolKind
@@ -119,8 +205,11 @@ public final class FileInfoWindowController: GotooAccessibleWindowController, Go
     public var onRenamed: ((FileEntry, String) -> Void)?
     public var onMetadataChanged: (() -> Void)?
     public var onCalculateHash: ((FileEntry) -> Void)?
+    public var announcementService: AccessibilityAnnouncementService
 
-    // Persistent mode containers (reused across all selection updates)
+    // Scrollable body host & persistent mode containers (reused across all selection updates)
+    private let bodyScrollView = GotooScrollView(frame: .zero)
+    private let bodyDocView = NSView(frame: .zero)
     private let emptyModeContainer = NSView(frame: .zero)
     private let singleModeContainer = NSView(frame: .zero)
     private let multiModeContainer = NSView(frame: .zero)
@@ -222,6 +311,7 @@ public final class FileInfoWindowController: GotooAccessibleWindowController, Go
     private var secondaryLabels: [NSTextField] = []
     private var tertiaryLabels: [NSTextField] = []
     private var sectionDividers: [HairlineView] = []
+    private var statusHintSeverity: StatusSeverity = .info
     private var isWritingPermissions = false
     private var isWritingComment = false
     private var isWritingLock = false
@@ -248,15 +338,22 @@ public final class FileInfoWindowController: GotooAccessibleWindowController, Go
     public convenience init(
         entry: FileEntry,
         remotePermissionContext: RemotePermissionContext? = nil,
-        isInspectorMode: Bool = false
+        isInspectorMode: Bool = false,
+        announcementService: AccessibilityAnnouncementService = .shared
     ) {
-        self.init(entries: [entry], remotePermissionContext: remotePermissionContext, isInspectorMode: isInspectorMode)
+        self.init(
+            entries: [entry],
+            remotePermissionContext: remotePermissionContext,
+            isInspectorMode: isInspectorMode,
+            announcementService: announcementService
+        )
     }
 
     public init(
         entries: [FileEntry],
         remotePermissionContext: RemotePermissionContext? = nil,
-        isInspectorMode: Bool = false
+        isInspectorMode: Bool = false,
+        announcementService: AccessibilityAnnouncementService = .shared
     ) {
         let safeEntries: [FileEntry]
         if isInspectorMode {
@@ -267,15 +364,27 @@ public final class FileInfoWindowController: GotooAccessibleWindowController, Go
         self.entries = safeEntries
         self.remotePermissionContext = remotePermissionContext
         self.isInspectorMode = isInspectorMode
+        self.announcementService = announcementService
 
-        let metrics = Self.computeWindowMetrics(for: safeEntries, isInspectorMode: isInspectorMode, resolvedOriginalText: nil)
+        let layout = UtilityWindowScaledLayout()
+        let metrics = Self.computeWindowMetrics(
+            for: safeEntries,
+            isInspectorMode: isInspectorMode,
+            resolvedOriginalText: nil,
+            layout: layout
+        )
         self.resolvedOriginalText = metrics.originalText
         self.ownerGroupDisplayText = metrics.ownerGroupText
+
+        let initialSize = layout.clampedWindowContentSize(
+            desired: NSSize(width: metrics.width, height: metrics.height),
+            visibleFrame: NSScreen.main?.visibleFrame
+        ).contentSize
 
         let win: NSWindow
         if isInspectorMode {
             let panel = NSPanel(
-                contentRect: NSRect(x: 0, y: 0, width: 472, height: metrics.height),
+                contentRect: NSRect(origin: .zero, size: initialSize),
                 styleMask: [.titled, .closable, .utilityWindow],
                 backing: .buffered,
                 defer: false
@@ -286,7 +395,7 @@ public final class FileInfoWindowController: GotooAccessibleWindowController, Go
             win = panel
         } else {
             win = NSWindow(
-                contentRect: NSRect(x: 0, y: 0, width: 472, height: metrics.height),
+                contentRect: NSRect(origin: .zero, size: initialSize),
                 styleMask: [.titled, .closable],
                 backing: .buffered,
                 defer: false
@@ -314,6 +423,7 @@ public final class FileInfoWindowController: GotooAccessibleWindowController, Go
     private struct WindowMetrics {
         let originalText: String?
         let ownerGroupText: String?
+        let width: CGFloat
         let height: CGFloat
         let title: String
     }
@@ -321,13 +431,16 @@ public final class FileInfoWindowController: GotooAccessibleWindowController, Go
     private static func computeWindowMetrics(
         for entries: [FileEntry],
         isInspectorMode: Bool,
-        resolvedOriginalText: String?
+        resolvedOriginalText: String?,
+        layout: UtilityWindowScaledLayout
     ) -> WindowMetrics {
+        let width = layout.dimension(472)
         if entries.isEmpty {
             return WindowMetrics(
                 originalText: nil,
                 ownerGroupText: nil,
-                height: 260,
+                width: width,
+                height: layout.dimension(260),
                 title: GotooL10n.text("fileInfo.inspector.titleEmpty", defaultValue: "Inspector")
             )
         }
@@ -357,15 +470,16 @@ public final class FileInfoWindowController: GotooAccessibleWindowController, Go
             ownerGroupText = nil
         }
 
-        let height: CGFloat
+        let baseHeight: CGFloat
         if isMulti {
-            height = 622
+            baseHeight = 640
         } else {
             let extraImage: CGFloat = primary.isImage ? 28 : 0
             let extraOrig: CGFloat = origText != nil ? 28 : 0
             let extraOwnerGroup: CGFloat = ownerGroupText != nil ? 28 : 0
-            height = 620 + extraImage + extraOrig + extraOwnerGroup
+            baseHeight = 638 + extraImage + extraOrig + extraOwnerGroup
         }
+        let height = layout.dimension(baseHeight)
 
         let title: String
         if isInspectorMode {
@@ -380,6 +494,7 @@ public final class FileInfoWindowController: GotooAccessibleWindowController, Go
         return WindowMetrics(
             originalText: origText,
             ownerGroupText: ownerGroupText,
+            width: width,
             height: height,
             title: title
         )
@@ -404,18 +519,29 @@ public final class FileInfoWindowController: GotooAccessibleWindowController, Go
         }
         self.remotePermissionContext = newRemoteContext
 
-        let metrics = Self.computeWindowMetrics(for: self.entries, isInspectorMode: isInspectorMode, resolvedOriginalText: nil)
+        let layout = UtilityWindowScaledLayout()
+        let metrics = Self.computeWindowMetrics(
+            for: self.entries,
+            isInspectorMode: isInspectorMode,
+            resolvedOriginalText: nil,
+            layout: layout
+        )
         self.resolvedOriginalText = metrics.originalText
         self.ownerGroupDisplayText = metrics.ownerGroupText
 
-        applyWindowMetrics(metrics)
+        applyWindowMetrics(metrics, layout: layout)
         updateUIForCurrentEntries()
     }
 
-    private func applyWindowMetrics(_ metrics: WindowMetrics) {
+    private func applyWindowMetrics(_ metrics: WindowMetrics, layout: UtilityWindowScaledLayout) {
         guard let win = window else { return }
+        let visibleFrame = win.screen?.visibleFrame ?? NSScreen.main?.visibleFrame
+        let clamped = layout.clampedWindowContentSize(
+            desired: NSSize(width: metrics.width, height: metrics.height),
+            visibleFrame: visibleFrame
+        ).contentSize
         let oldFrame = win.frame
-        let targetSize = win.frameRect(forContentRect: NSRect(x: 0, y: 0, width: 472, height: metrics.height)).size
+        let targetSize = win.frameRect(forContentRect: NSRect(origin: .zero, size: clamped)).size
         if abs(oldFrame.size.width - targetSize.width) > 0.5 || abs(oldFrame.size.height - targetSize.height) > 0.5 {
             let newOrigin = NSPoint(x: oldFrame.origin.x, y: oldFrame.maxY - targetSize.height)
             win.setFrame(NSRect(origin: newOrigin, size: targetSize), display: false)
@@ -438,6 +564,15 @@ public final class FileInfoWindowController: GotooAccessibleWindowController, Go
         tagDotButtons.removeAll()
         permRoleLabels.removeAll()
         permChecks.removeAll()
+
+        // Scrollable body host above fixed footer
+        bodyScrollView.hasVerticalScroller = true
+        bodyScrollView.hasHorizontalScroller = false
+        bodyScrollView.autohidesScrollers = true
+        bodyScrollView.drawsBackground = false
+        bodyScrollView.borderType = .noBorder
+        bodyScrollView.documentView = bodyDocView
+        content.addSubview(bodyScrollView)
 
         // 1. Empty mode container
         emptyIconView.imageScaling = .scaleProportionallyUpOrDown
@@ -463,7 +598,7 @@ public final class FileInfoWindowController: GotooAccessibleWindowController, Go
         emptySubtitleLabel.lineBreakMode = .byWordWrapping
         emptySubtitleLabel.maximumNumberOfLines = 2
         emptyModeContainer.addSubview(emptySubtitleLabel)
-        content.addSubview(emptyModeContainer)
+        bodyDocView.addSubview(emptyModeContainer)
 
         // 2. Single-item mode container
         singleIconView.imageScaling = .scaleProportionallyUpOrDown
@@ -508,7 +643,7 @@ public final class FileInfoWindowController: GotooAccessibleWindowController, Go
         copyPathBtn.target = self
         copyPathBtn.action = #selector(copyPath)
         infoCard.contentContainer.addSubview(copyPathBtn)
-        content.addSubview(singleModeContainer)
+        bodyDocView.addSubview(singleModeContainer)
 
         // 3. Multi-item mode container
         multiIconView.imageScaling = .scaleProportionallyUpOrDown
@@ -539,7 +674,7 @@ public final class FileInfoWindowController: GotooAccessibleWindowController, Go
         copyAllBtn.target = self
         copyAllBtn.action = #selector(copyAllPaths)
         multiInfoCard.contentContainer.addSubview(copyAllBtn)
-        content.addSubview(multiModeContainer)
+        bodyDocView.addSubview(multiModeContainer)
 
         // 4. Shared metadata container
         metaCard.showsShadow = false
@@ -570,6 +705,7 @@ public final class FileInfoWindowController: GotooAccessibleWindowController, Go
         tagTokenField.onCommitTags = { [weak self] newTags in
             self?.commitTokenFieldTags(newTags)
         }
+        GotooAccessibilityHelpers.associateLabel(tagTitleLabel, with: tagTokenField)
         metadataContainer.addSubview(tagTokenField)
 
         sectionDividers.append(div1)
@@ -644,6 +780,7 @@ public final class FileInfoWindowController: GotooAccessibleWindowController, Go
                 let chip = GotooPillButton(title: bitTitle, style: .neutral, isToggleable: true)
                 chip.controlSize = .small
                 chip.font = DesignTokens.fontSmall(11)
+                chip.setAccessibilityLabel("\(roleTitle) \(bitTitle)")
                 chip.target = self
                 chip.action = #selector(permCheckToggled(_:))
                 metadataContainer.addSubview(chip)
@@ -682,7 +819,7 @@ public final class FileInfoWindowController: GotooAccessibleWindowController, Go
             self?.applyHiddenExtension(checked)
         }
         metadataContainer.addSubview(hideExtensionCheck)
-        content.addSubview(metadataContainer)
+        bodyDocView.addSubview(metadataContainer)
 
         // 5. Shared footer
         content.addSubview(footerDivider)
@@ -702,193 +839,423 @@ public final class FileInfoWindowController: GotooAccessibleWindowController, Go
     }
 
     private func layoutPersistentViews() {
-        guard let content = window?.contentView else { return }
-        let W = content.bounds.width
-        let H = content.bounds.height
+        guard let win = window, let content = win.contentView else { return }
+        let layout = UtilityWindowScaledLayout()
+        let outerPad = layout.dimension(16)
+        let innerPad = layout.dimension(12)
+        let leftX = outerPad + innerPad
+        let dividerH = DesignTokens.strokeHairline
 
-        // Shared footer
-        footerDivider.frame = NSRect(x: 0, y: 50, width: W, height: 0.5)
-        closeBtn.frame = NSRect(x: W - 96, y: 14, width: 80, height: 28)
+        let footerPadBottom = layout.dimension(12)
+        let footerPadTop = layout.dimension(10)
+        let footerBtnH = layout.targetHeight(28)
+        let footerH = footerPadBottom + footerBtnH + footerPadTop
+
+        // Compute required width so permission chips + octal field + labels never clip or overlap.
+        let roleW = layout.labelWidth(64)
+        let chipGap = layout.dimension(10)
+        var chipW = layout.dimension(76)
+        for row in permChecks {
+            for chip in row {
+                chipW = max(chipW, ceil(chip.intrinsicContentSize.width))
+            }
+        }
+        let octalW = max(layout.dimension(80), layout.targetWidth(80))
+        let permRowMinW = leftX + roleW + layout.dimension(8) + chipW * 3 + chipGap * 2 + layout.dimension(12) + octalW + leftX
+        let desiredBaseW = max(layout.dimension(472), permRowMinW)
+
+        // Compute content height for empty / single / multi modes.
+        let visibleFrame = win.screen?.visibleFrame ?? NSScreen.main?.visibleFrame
 
         if entries.isEmpty {
-            hashBtn.isHidden = true
-            statusHintLabel.frame = NSRect(x: 18, y: 18, width: W - 126, height: 16)
+            let iconSize = layout.dimension(42)
+            let titleH = layout.labelHeight(22)
+            let subH = layout.labelHeight(36)
+            let gap1 = layout.rowSpacing(10)
+            let gap2 = layout.rowSpacing(6)
+            let bodyDesiredH = max(layout.dimension(210), layout.dimension(44) + iconSize + gap1 + titleH + gap2 + subH + layout.dimension(28))
+            let desiredTotal = NSSize(width: desiredBaseW, height: footerH + dividerH + bodyDesiredH)
+            let clamped = layout.clampedWindowContentSize(desired: desiredTotal, visibleFrame: visibleFrame).contentSize
+            resizeWindowContentIfNeeded(to: clamped)
 
-            let containerY: CGFloat = 51
-            let containerH = max(0, H - containerY)
-            emptyModeContainer.frame = NSRect(x: 0, y: containerY, width: W, height: containerH)
-            emptyIconView.frame = NSRect(x: (W - 42) / 2, y: H - 108 - containerY, width: 42, height: 42)
-            emptyTitleLabel.frame = NSRect(x: 24, y: H - 140 - containerY, width: W - 48, height: 22)
-            emptySubtitleLabel.frame = NSRect(x: 32, y: H - 182 - containerY, width: W - 64, height: 36)
+            let W = content.bounds.width
+            let H = content.bounds.height
+
+            footerDivider.frame = NSRect(x: 0, y: footerH, width: W, height: dividerH)
+            let closeW = max(layout.dimension(80), ceil(closeBtn.intrinsicContentSize.width))
+            closeBtn.frame = NSRect(x: W - outerPad - closeW, y: footerPadBottom, width: closeW, height: footerBtnH)
+            hashBtn.isHidden = true
+            let hintH = layout.labelHeight(16)
+            statusHintLabel.frame = NSRect(
+                x: outerPad + 2,
+                y: footerPadBottom + floor((footerBtnH - hintH) / 2),
+                width: max(60, closeBtn.frame.minX - layout.dimension(12) - (outerPad + 2)),
+                height: hintH
+            )
+
+            let scrollY = footerH + dividerH
+            let scrollH = max(0, H - scrollY)
+            bodyScrollView.frame = NSRect(x: 0, y: scrollY, width: W, height: scrollH)
+            let docH = max(scrollH, bodyDesiredH)
+            bodyDocView.frame = NSRect(x: 0, y: 0, width: W, height: docH)
+            emptyModeContainer.frame = NSRect(x: 0, y: 0, width: W, height: docH)
+
+            let stackH = iconSize + gap1 + titleH + gap2 + subH
+            let topY = floor((docH + stackH) / 2)
+            emptyIconView.frame = NSRect(x: floor((W - iconSize) / 2), y: topY - iconSize, width: iconSize, height: iconSize)
+            emptyTitleLabel.frame = NSRect(x: outerPad + 8, y: emptyIconView.frame.minY - gap1 - titleH, width: W - (outerPad + 8) * 2, height: titleH)
+            emptySubtitleLabel.frame = NSRect(x: outerPad + 16, y: emptyTitleLabel.frame.minY - gap2 - subH, width: W - (outerPad + 16) * 2, height: subH)
             return
         }
 
         let isMulti = entries.count > 1
-        let cardBottomY: CGFloat
+        let sectionGap = layout.rowSpacing(12)
+        let cardPadTop = layout.dimension(10)
+        let cardPadBottom = layout.dimension(10)
+        let infoRowGap = layout.rowSpacing(6)
+        let infoTextH = layout.labelHeight(16)
+        let infoBtnRowH = layout.targetHeight(24)
 
+        // 1. Compute top header + info card height
+        let iconSize = layout.dimension(48)
+        let titleH = isMulti ? layout.labelHeight(22) : max(layout.targetHeight(27), ceil(nameField.intrinsicContentSize.height))
+        let subH = layout.labelHeight(16)
+        let headerH = max(iconSize, titleH + layout.dimension(4) + subH)
+        let headerCardGap = layout.rowSpacing(12)
+
+        let infoCardH: CGFloat
         if isMulti {
-            hashBtn.isHidden = true
-            statusHintLabel.frame = NSRect(x: 18, y: 18, width: W - 126, height: 16)
-
-            let infoCardH: CGFloat = 104
-            cardBottomY = H - 68 - (infoCardH + 14)
-            multiModeContainer.frame = NSRect(x: 0, y: cardBottomY, width: W, height: max(0, H - cardBottomY))
-
-            let headerY = infoCardH + 14
-            multiIconView.frame = NSRect(x: 20, y: headerY, width: 48, height: 48)
-            multiTitleLabel.frame = NSRect(x: 78, y: headerY + 23, width: W - 98, height: 22)
-            multiSubtitleLabel.frame = NSRect(x: 78, y: headerY + 3, width: W - 98, height: 16)
-
-            multiInfoCard.frame = NSRect(x: 16, y: 0, width: W - 32, height: infoCardH)
-            let cardW = multiInfoCard.bounds.width
-            var rowY = infoCardH - 30
-            multiSizeKeyLabel.frame = NSRect(x: 12, y: rowY, width: 48, height: 16)
-            multiSizeValLabel.frame = NSRect(x: 66, y: rowY, width: cardW - 66 - 14, height: 16)
-
-            rowY -= 28
-            multiPathKeyLabel.frame = NSRect(x: 12, y: rowY, width: 48, height: 16)
-            multiPathValLabel.frame = NSRect(x: 66, y: rowY, width: cardW - 66 - 86, height: 16)
-            copyAllBtn.frame = NSRect(x: cardW - 82, y: rowY - 2, width: 70, height: 20)
-
-            rowY -= 28
-            multiKindKeyLabel.frame = NSRect(x: 12, y: rowY, width: 48, height: 16)
-            multiKindValLabel.frame = NSRect(x: 66, y: rowY, width: cardW - 66 - 14, height: 16)
+            infoCardH = layout.cardHeight(
+                rows: [infoTextH, infoBtnRowH, infoTextH],
+                rowGap: infoRowGap,
+                topPadding: cardPadTop,
+                bottomPadding: cardPadBottom
+            )
         } else {
-            hashBtn.isHidden = false
-            hashBtn.frame = NSRect(x: W - 202, y: 14, width: 96, height: 28)
-            statusHintLabel.frame = NSRect(x: 18, y: 18, width: W - 220, height: 16)
-
             let current = entries[0]
             let showDims = current.isImage
             let showOwner = ownerGroupDisplayText != nil
             let showOrig = resolvedOriginalText != nil
-            let extraRows = (showDims ? 1 : 0) + (showOrig ? 1 : 0) + (showOwner ? 1 : 0)
-            let infoCardH: CGFloat = 102 + CGFloat(extraRows) * 28
-            cardBottomY = H - 68 - (infoCardH + 14)
-            singleModeContainer.frame = NSRect(x: 0, y: cardBottomY, width: W, height: max(0, H - cardBottomY))
+            var rows: [CGFloat] = [infoTextH]
+            if showDims { rows.append(infoTextH) }
+            rows.append(infoTextH)
+            if showOwner { rows.append(infoTextH) }
+            if showOrig { rows.append(infoTextH) }
+            rows.append(infoBtnRowH)
+            infoCardH = layout.cardHeight(
+                rows: rows,
+                rowGap: infoRowGap,
+                topPadding: cardPadTop,
+                bottomPadding: cardPadBottom
+            )
+        }
 
-            let headerY = infoCardH + 14
-            singleIconView.frame = NSRect(x: 20, y: headerY, width: 48, height: 48)
-            nameField.frame = NSRect(x: 78, y: headerY + 21, width: W - 98, height: 27)
-            singleSubtitleLabel.frame = NSRect(x: 78, y: headerY + 2, width: W - 98, height: 16)
+        // 2. Compute metadata card height
+        let dotSize = layout.targetHeight(24)
+        let clearBtnH = layout.targetHeight(24)
+        let tagRow1H = max(dotSize, clearBtnH, layout.labelHeight(16))
+        let tagTokenH = layout.targetHeight(24)
+        let labelH = layout.labelHeight(16)
+        let fieldRowH = max(layout.targetHeight(26), ceil(commentField.intrinsicContentSize.height))
+        let popUpRowH = max(layout.targetHeight(26), ceil(openWithPopUp.intrinsicContentSize.height))
+        let permHeaderH = max(layout.targetHeight(24), labelH)
+        let permChipH = layout.targetHeight(24)
+        let permRowGap = layout.rowSpacing(6)
+        let permGridH = permChipH * 3 + permRowGap * 2
+        let checkRowH = max(
+            layout.targetHeight(24),
+            ceil(lockedCheck.intrinsicContentSize.height),
+            ceil(hideExtensionCheck.intrinsicContentSize.height)
+        )
+        let innerGap = layout.rowSpacing(8)
+        let dividerPad = layout.rowSpacing(10)
 
-            infoCard.frame = NSRect(x: 16, y: 0, width: W - 32, height: infoCardH)
+        let tagsBlockH = tagRow1H + innerGap + tagTokenH
+        let commentBlockH = labelH + layout.rowSpacing(6) + fieldRowH
+        let openWithBlockH = labelH + layout.rowSpacing(6) + popUpRowH
+        let permBlockH = permHeaderH + innerGap + permGridH
+        let metaCardH = ceil(
+            cardPadTop
+                + tagsBlockH + dividerPad + dividerH + dividerPad
+                + commentBlockH + dividerPad + dividerH + dividerPad
+                + openWithBlockH + dividerPad + dividerH + dividerPad
+                + permBlockH + dividerPad + dividerH + dividerPad
+                + checkRowH + cardPadBottom
+        )
+
+        let topPad = layout.dimension(14)
+        let bottomPad = layout.dimension(12)
+        let docDesiredH = ceil(topPad + headerH + headerCardGap + infoCardH + sectionGap + metaCardH + bottomPad)
+        let desiredTotal = NSSize(width: desiredBaseW, height: footerH + dividerH + docDesiredH)
+        let clamped = layout.clampedWindowContentSize(desired: desiredTotal, visibleFrame: visibleFrame).contentSize
+        resizeWindowContentIfNeeded(to: clamped)
+
+        let W = content.bounds.width
+        let H = content.bounds.height
+
+        // Shared footer
+        footerDivider.frame = NSRect(x: 0, y: footerH, width: W, height: dividerH)
+        let closeW = max(layout.dimension(80), ceil(closeBtn.intrinsicContentSize.width))
+        closeBtn.frame = NSRect(x: W - outerPad - closeW, y: footerPadBottom, width: closeW, height: footerBtnH)
+
+        if isMulti {
+            hashBtn.isHidden = true
+            let hintH = layout.labelHeight(16)
+            statusHintLabel.frame = NSRect(
+                x: outerPad + 2,
+                y: footerPadBottom + floor((footerBtnH - hintH) / 2),
+                width: max(60, closeBtn.frame.minX - layout.dimension(12) - (outerPad + 2)),
+                height: hintH
+            )
+        } else {
+            hashBtn.isHidden = false
+            let hashW = max(layout.dimension(96), ceil(hashBtn.intrinsicContentSize.width))
+            hashBtn.frame = NSRect(x: closeBtn.frame.minX - layout.dimension(10) - hashW, y: footerPadBottom, width: hashW, height: footerBtnH)
+            let hintH = layout.labelHeight(16)
+            statusHintLabel.frame = NSRect(
+                x: outerPad + 2,
+                y: footerPadBottom + floor((footerBtnH - hintH) / 2),
+                width: max(60, hashBtn.frame.minX - layout.dimension(12) - (outerPad + 2)),
+                height: hintH
+            )
+        }
+
+        // Scrollable document container
+        let scrollY = footerH + dividerH
+        let scrollH = max(0, H - scrollY)
+        bodyScrollView.frame = NSRect(x: 0, y: scrollY, width: W, height: scrollH)
+        let docH = max(scrollH, docDesiredH)
+        bodyDocView.frame = NSRect(x: 0, y: 0, width: W, height: docH)
+
+        let topSectionH = topPad + headerH + headerCardGap + infoCardH
+        let cardBottomY = docH - topSectionH
+
+        if isMulti {
+            multiModeContainer.frame = NSRect(x: 0, y: cardBottomY, width: W, height: topSectionH)
+            let headerY = infoCardH + headerCardGap
+            let iconX = outerPad + 4
+            let textX = iconX + iconSize + layout.dimension(10)
+            multiIconView.frame = NSRect(x: iconX, y: headerY + floor((headerH - iconSize) / 2), width: iconSize, height: iconSize)
+            multiTitleLabel.frame = NSRect(x: textX, y: headerY + subH + layout.dimension(4), width: W - textX - outerPad, height: titleH)
+            multiSubtitleLabel.frame = NSRect(x: textX, y: headerY, width: W - textX - outerPad, height: subH)
+
+            multiInfoCard.frame = NSRect(x: outerPad, y: 0, width: W - outerPad * 2, height: infoCardH)
+            let cardW = multiInfoCard.bounds.width
+            let keyW = layout.labelWidth(48)
+            let valX = innerPad + keyW + layout.dimension(6)
+            var rowTop = infoCardH - cardPadTop
+
+            multiSizeKeyLabel.frame = NSRect(x: innerPad, y: rowTop - infoTextH, width: keyW, height: infoTextH)
+            multiSizeValLabel.frame = NSRect(x: valX, y: rowTop - infoTextH, width: max(60, cardW - valX - innerPad), height: infoTextH)
+            rowTop -= infoTextH + infoRowGap
+
+            let copyAllW = max(layout.targetWidth(70), ceil(copyAllBtn.intrinsicContentSize.width))
+            let pathRowBottom = rowTop - infoBtnRowH
+            let pathLabelY = pathRowBottom + floor((infoBtnRowH - infoTextH) / 2)
+            multiPathKeyLabel.frame = NSRect(x: innerPad, y: pathLabelY, width: keyW, height: infoTextH)
+            copyAllBtn.frame = NSRect(x: cardW - innerPad - copyAllW, y: pathRowBottom, width: copyAllW, height: infoBtnRowH)
+            multiPathValLabel.frame = NSRect(x: valX, y: pathLabelY, width: max(60, copyAllBtn.frame.minX - layout.dimension(8) - valX), height: infoTextH)
+            rowTop = pathRowBottom - infoRowGap
+
+            multiKindKeyLabel.frame = NSRect(x: innerPad, y: rowTop - infoTextH, width: keyW, height: infoTextH)
+            multiKindValLabel.frame = NSRect(x: valX, y: rowTop - infoTextH, width: max(60, cardW - valX - innerPad), height: infoTextH)
+        } else {
+            let current = entries[0]
+            let showDims = current.isImage
+            let showOwner = ownerGroupDisplayText != nil
+            let showOrig = resolvedOriginalText != nil
+
+            singleModeContainer.frame = NSRect(x: 0, y: cardBottomY, width: W, height: topSectionH)
+            let headerY = infoCardH + headerCardGap
+            let iconX = outerPad + 4
+            let textX = iconX + iconSize + layout.dimension(10)
+            singleIconView.frame = NSRect(x: iconX, y: headerY + floor((headerH - iconSize) / 2), width: iconSize, height: iconSize)
+            nameField.frame = NSRect(x: textX, y: headerY + subH + layout.dimension(4), width: W - textX - outerPad, height: titleH)
+            singleSubtitleLabel.frame = NSRect(x: textX, y: headerY, width: W - textX - outerPad, height: subH)
+
+            infoCard.frame = NSRect(x: outerPad, y: 0, width: W - outerPad * 2, height: infoCardH)
             let cardW = infoCard.bounds.width
-            var rowY = infoCardH - 30
+            let keyW = layout.labelWidth(46)
+            let valX = innerPad + keyW + layout.dimension(6)
+            var rowTop = infoCardH - cardPadTop
 
-            singleSizeKeyLabel.frame = NSRect(x: 12, y: rowY, width: 46, height: 16)
-            sizeValLabel.frame = NSRect(x: 64, y: rowY, width: cardW - 64 - 14, height: 16)
-            rowY -= 27
+            singleSizeKeyLabel.frame = NSRect(x: innerPad, y: rowTop - infoTextH, width: keyW, height: infoTextH)
+            sizeValLabel.frame = NSRect(x: valX, y: rowTop - infoTextH, width: max(60, cardW - valX - innerPad), height: infoTextH)
+            rowTop -= infoTextH + infoRowGap
 
             singleDimsKeyLabel.isHidden = !showDims
             dimsValLabel.isHidden = !showDims
             singleDimsKeyLabel.stringValue = showDims ? "尺寸" : ""
             if showDims {
-                singleDimsKeyLabel.frame = NSRect(x: 12, y: rowY, width: 46, height: 16)
-                dimsValLabel.frame = NSRect(x: 64, y: rowY, width: cardW - 64 - 14, height: 16)
-                rowY -= 27
+                singleDimsKeyLabel.frame = NSRect(x: innerPad, y: rowTop - infoTextH, width: keyW, height: infoTextH)
+                dimsValLabel.frame = NSRect(x: valX, y: rowTop - infoTextH, width: max(60, cardW - valX - innerPad), height: infoTextH)
+                rowTop -= infoTextH + infoRowGap
             }
 
-            singleDatesKeyLabel.frame = NSRect(x: 12, y: rowY, width: 46, height: 16)
-            datesValLabel.frame = NSRect(x: 64, y: rowY, width: cardW - 64 - 14, height: 16)
-            rowY -= 28
+            singleDatesKeyLabel.frame = NSRect(x: innerPad, y: rowTop - infoTextH, width: keyW, height: infoTextH)
+            datesValLabel.frame = NSRect(x: valX, y: rowTop - infoTextH, width: max(60, cardW - valX - innerPad), height: infoTextH)
+            rowTop -= infoTextH + infoRowGap
 
             singleOwnerGroupKeyLabel.isHidden = !showOwner
             ownerGroupValLabel.isHidden = !showOwner
             singleOwnerGroupKeyLabel.stringValue = showOwner ? GotooL10n.text("fileInfo.ownerGroup", defaultValue: "Owner") : ""
             if showOwner {
-                singleOwnerGroupKeyLabel.frame = NSRect(x: 12, y: rowY, width: 46, height: 16)
-                ownerGroupValLabel.frame = NSRect(x: 64, y: rowY, width: cardW - 64 - 14, height: 16)
-                rowY -= 28
+                singleOwnerGroupKeyLabel.frame = NSRect(x: innerPad, y: rowTop - infoTextH, width: keyW, height: infoTextH)
+                ownerGroupValLabel.frame = NSRect(x: valX, y: rowTop - infoTextH, width: max(60, cardW - valX - innerPad), height: infoTextH)
+                rowTop -= infoTextH + infoRowGap
             }
 
             singleOrigKeyLabel.isHidden = !showOrig
             origValLabel.isHidden = !showOrig
             singleOrigKeyLabel.stringValue = showOrig ? "原身" : ""
             if showOrig {
-                singleOrigKeyLabel.frame = NSRect(x: 12, y: rowY, width: 46, height: 16)
-                origValLabel.frame = NSRect(x: 64, y: rowY, width: cardW - 64 - 14, height: 16)
-                rowY -= 28
+                singleOrigKeyLabel.frame = NSRect(x: innerPad, y: rowTop - infoTextH, width: keyW, height: infoTextH)
+                origValLabel.frame = NSRect(x: valX, y: rowTop - infoTextH, width: max(60, cardW - valX - innerPad), height: infoTextH)
+                rowTop -= infoTextH + infoRowGap
             }
 
-            singlePathKeyLabel.frame = NSRect(x: 12, y: rowY, width: 46, height: 16)
-            pathValLabel.frame = NSRect(x: 64, y: rowY, width: cardW - 64 - 72, height: 16)
-            copyPathBtn.frame = NSRect(x: cardW - 66, y: rowY - 2, width: 54, height: 20)
+            let copyPathW = max(layout.targetWidth(54), ceil(copyPathBtn.intrinsicContentSize.width))
+            let pathRowBottom = rowTop - infoBtnRowH
+            let pathLabelY = pathRowBottom + floor((infoBtnRowH - infoTextH) / 2)
+            singlePathKeyLabel.frame = NSRect(x: innerPad, y: pathLabelY, width: keyW, height: infoTextH)
+            copyPathBtn.frame = NSRect(x: cardW - innerPad - copyPathW, y: pathRowBottom, width: copyPathW, height: infoBtnRowH)
+            pathValLabel.frame = NSRect(x: valX, y: pathLabelY, width: max(60, copyPathBtn.frame.minX - layout.dimension(8) - valX), height: infoTextH)
         }
 
         // Metadata container layout
-        let metaContainerY: CGFloat = 51
-        let metaContainerH = max(0, cardBottomY - metaContainerY)
-        metadataContainer.frame = NSRect(x: 0, y: metaContainerY, width: W, height: metaContainerH)
+        let metaContainerH = cardBottomY
+        metadataContainer.frame = NSRect(x: 0, y: 0, width: W, height: max(0, metaContainerH))
 
-        let metaCardBottom: CGFloat = 58 - metaContainerY
-        let metaCardTop = (cardBottomY - 12) - metaContainerY
-        metaCard.frame = NSRect(x: 16, y: metaCardBottom, width: W - 32, height: max(0, metaCardTop - metaCardBottom))
+        let metaCardTop = max(metaCardH + bottomPad, metaContainerH - sectionGap)
+        let metaCardBottom = max(bottomPad, metaCardTop - metaCardH)
+        metaCard.frame = NSRect(x: outerPad, y: metaCardBottom, width: W - outerPad * 2, height: metaCardH)
 
-        var y = metaContainerH
+        var y = metaCardTop - cardPadTop
+        let contentW = W - leftX * 2
 
         // Finder tags section
-        y -= 44
-        let tagTitleW: CGFloat = isMulti ? 58 : 44
-        let tagStartX: CGFloat = isMulti ? 90 : 76
+        y -= tagRow1H
+        let tagTitleW = layout.labelWidth(isMulti ? 58 : 44)
+        let tagStartX = leftX + tagTitleW + layout.dimension(4)
         tagTitleLabel.stringValue = isMulti ? "批量标签" : "标签"
-        tagTitleLabel.frame = NSRect(x: 28, y: y + 4, width: tagTitleW, height: 16)
+        GotooAccessibilityHelpers.associateLabel(tagTitleLabel, with: tagTokenField)
+        tagTitleLabel.frame = NSRect(x: leftX, y: y + floor((tagRow1H - labelH) / 2), width: tagTitleW, height: labelH)
 
         var tx = tagStartX
+        let dotGap = layout.dimension(2)
         for pair in tagDotButtons {
             let tip = isMulti ? "批量标记为「\(pair.name)」" : "标记为「\(pair.name)」"
             pair.button.toolTip = tip
             pair.button.setAccessibilityLabel(tip)
-            pair.button.frame = NSRect(x: tx, y: y + 2, width: 22, height: 22)
-            tx += 24
+            pair.button.frame = NSRect(x: tx, y: y + floor((tagRow1H - dotSize) / 2), width: dotSize, height: dotSize)
+            tx += dotSize + dotGap
         }
-        clearTagBtn.frame = NSRect(x: W - 104, y: y, width: 76, height: 24)
+        let clearW = max(layout.dimension(76), ceil(clearTagBtn.intrinsicContentSize.width))
+        clearTagBtn.frame = NSRect(x: W - leftX - clearW, y: y + floor((tagRow1H - clearBtnH) / 2), width: clearW, height: clearBtnH)
 
-        y -= 32
-        tagTokenField.frame = NSRect(x: tagStartX, y: y + 2, width: W - tagStartX - 28, height: 24)
-        div1.frame = NSRect(x: 28, y: y - 9, width: W - 56, height: 0.5)
+        y -= innerGap + tagTokenH
+        tagTokenField.frame = NSRect(x: tagStartX, y: y, width: max(80, W - tagStartX - leftX), height: tagTokenH)
+
+        y -= dividerPad + dividerH
+        div1.frame = NSRect(x: leftX, y: y, width: contentW, height: dividerH)
+        y -= dividerPad
 
         // Finder comment section
-        y -= 64
-        cmtTitleLabel.frame = NSRect(x: 28, y: y + 34, width: W - 136, height: 16)
-        commentField.frame = NSRect(x: 28, y: y + 2, width: W - 140, height: 26)
-        saveCommentBtn.frame = NSRect(x: W - 104, y: y + 3, width: 76, height: 24)
-        div2.frame = NSRect(x: 28, y: y - 9, width: W - 56, height: 0.5)
+        y -= labelH
+        cmtTitleLabel.frame = NSRect(x: leftX, y: y, width: contentW, height: labelH)
+        y -= layout.rowSpacing(6) + fieldRowH
+        let saveCommentW = max(layout.dimension(76), ceil(saveCommentBtn.intrinsicContentSize.width))
+        let saveBtnH = layout.targetHeight(24)
+        saveCommentBtn.frame = NSRect(x: W - leftX - saveCommentW, y: y + floor((fieldRowH - saveBtnH) / 2), width: saveCommentW, height: saveBtnH)
+        commentField.frame = NSRect(x: leftX, y: y, width: max(80, saveCommentBtn.frame.minX - layout.dimension(8) - leftX), height: fieldRowH)
+
+        y -= dividerPad + dividerH
+        div2.frame = NSRect(x: leftX, y: y, width: contentW, height: dividerH)
+        y -= dividerPad
 
         // Open With section
-        y -= 64
-        openWithTitleLabel.frame = NSRect(x: 28, y: y + 34, width: W - 136, height: 16)
-        openWithPopUp.frame = NSRect(x: 28, y: y + 2, width: W - 140, height: 26)
-        changeAllBtn.frame = NSRect(x: W - 104, y: y + 3, width: 76, height: 24)
-        divOpenWith.frame = NSRect(x: 28, y: y - 9, width: W - 56, height: 0.5)
+        y -= labelH
+        openWithTitleLabel.frame = NSRect(x: leftX, y: y, width: contentW, height: labelH)
+        y -= layout.rowSpacing(6) + popUpRowH
+        let changeAllW = max(layout.dimension(76), ceil(changeAllBtn.intrinsicContentSize.width))
+        let changeBtnH = layout.targetHeight(24)
+        changeAllBtn.frame = NSRect(x: W - leftX - changeAllW, y: y + floor((popUpRowH - changeBtnH) / 2), width: changeAllW, height: changeBtnH)
+        openWithPopUp.frame = NSRect(x: leftX, y: y, width: max(80, changeAllBtn.frame.minX - layout.dimension(8) - leftX), height: popUpRowH)
+
+        y -= dividerPad + dividerH
+        divOpenWith.frame = NSRect(x: leftX, y: y, width: contentW, height: dividerH)
+        y -= dividerPad
 
         // POSIX permissions section
-        y -= 124
-        permTitleLabel.frame = NSRect(x: 28, y: y + 92, width: 56, height: 16)
-        permCodeLabel.frame = NSRect(x: 88, y: y + 92, width: 122, height: 16)
-        applyEnclosedBtn.frame = NSRect(x: 214, y: y + 88, width: 146, height: 24)
-        applyPermBtn.frame = NSRect(x: W - 104, y: y + 88, width: 76, height: 24)
+        y -= permHeaderH
+        let permTitleW = layout.labelWidth(56)
+        let applyPermW = max(layout.dimension(76), ceil(applyPermBtn.intrinsicContentSize.width))
+        let applyEnclosedW = max(layout.dimension(136), ceil(applyEnclosedBtn.intrinsicContentSize.width))
+        let permBtnH = layout.targetHeight(24)
+        applyPermBtn.frame = NSRect(x: W - leftX - applyPermW, y: y + floor((permHeaderH - permBtnH) / 2), width: applyPermW, height: permBtnH)
+        applyEnclosedBtn.frame = NSRect(
+            x: applyPermBtn.frame.minX - layout.dimension(6) - applyEnclosedW,
+            y: y + floor((permHeaderH - permBtnH) / 2),
+            width: applyEnclosedW,
+            height: permBtnH
+        )
+        permTitleLabel.frame = NSRect(x: leftX, y: y + floor((permHeaderH - labelH) / 2), width: permTitleW, height: labelH)
+        let permCodeX = permTitleLabel.frame.maxX + layout.dimension(4)
+        permCodeLabel.frame = NSRect(
+            x: permCodeX,
+            y: y + floor((permHeaderH - labelH) / 2),
+            width: max(40, applyEnclosedBtn.frame.minX - layout.dimension(6) - permCodeX),
+            height: labelH
+        )
 
+        y -= innerGap + permGridH
+        let chipsStartX = leftX + roleW + layout.dimension(8)
         for rIdx in 0..<permRoleLabels.count {
-            let rowY = y + CGFloat(2 - rIdx) * 28 + 6
-            permRoleLabels[rIdx].frame = NSRect(x: 32, y: rowY + 3, width: 64, height: 16)
+            let rowY = y + CGFloat(2 - rIdx) * (permChipH + permRowGap)
+            permRoleLabels[rIdx].frame = NSRect(
+                x: leftX,
+                y: rowY + floor((permChipH - labelH) / 2),
+                width: roleW,
+                height: labelH
+            )
             if permChecks.indices.contains(rIdx) {
                 for bIdx in 0..<permChecks[rIdx].count {
-                    permChecks[rIdx][bIdx].frame = NSRect(x: 104 + CGFloat(bIdx) * 86, y: rowY, width: 76, height: 22)
+                    let cx = chipsStartX + CGFloat(bIdx) * (chipW + chipGap)
+                    permChecks[rIdx][bIdx].frame = NSRect(x: cx, y: rowY, width: chipW, height: permChipH)
                 }
             }
         }
 
-        octalLabel.frame = NSRect(x: 364, y: y + 65, width: 80, height: 16)
-        permOctalField.frame = NSRect(x: 364, y: y + 34, width: 80, height: 24)
-        div3.frame = NSRect(x: 28, y: y - 4, width: W - 56, height: 0.5)
+        let octalX = W - leftX - octalW
+        let octalFieldH = layout.targetHeight(24)
+        let octalFieldY = y + floor((permGridH - (labelH + layout.rowSpacing(4) + octalFieldH)) / 2)
+        permOctalField.frame = NSRect(x: octalX, y: octalFieldY, width: octalW, height: octalFieldH)
+        octalLabel.frame = NSRect(x: octalX, y: permOctalField.frame.maxY + layout.rowSpacing(4), width: octalW, height: labelH)
 
-        lockedCheck.frame = NSRect(x: 28, y: y - 34, width: 224, height: 22)
-        hideExtensionCheck.frame = NSRect(x: 260, y: y - 34, width: W - 288, height: 22)
+        y -= dividerPad + dividerH
+        div3.frame = NSRect(x: leftX, y: y, width: contentW, height: dividerH)
+        y -= dividerPad + checkRowH
+
+        let lockedW = max(layout.dimension(224), ceil(lockedCheck.intrinsicContentSize.width))
+        let maxLockedW = max(layout.dimension(140), contentW - layout.dimension(120))
+        let resolvedLockedW = min(lockedW, maxLockedW)
+        lockedCheck.frame = NSRect(x: leftX, y: y, width: resolvedLockedW, height: checkRowH)
+        let hideX = lockedCheck.frame.maxX + layout.dimension(8)
+        hideExtensionCheck.frame = NSRect(x: hideX, y: y, width: max(layout.dimension(100), W - leftX - hideX), height: checkRowH)
+    }
+
+    private func resizeWindowContentIfNeeded(to size: NSSize) {
+        guard let win = window else { return }
+        let oldFrame = win.frame
+        let targetSize = win.frameRect(forContentRect: NSRect(origin: .zero, size: size)).size
+        if abs(oldFrame.size.width - targetSize.width) > 0.5 || abs(oldFrame.size.height - targetSize.height) > 0.5 {
+            let newOrigin = NSPoint(x: oldFrame.origin.x, y: oldFrame.maxY - targetSize.height)
+            win.setFrame(NSRect(origin: newOrigin, size: targetSize), display: false)
+        }
     }
 
     private func updateUIForCurrentEntries() {
-        statusHintLabel.stringValue = ""
+        setStatusHint("", severity: .info, announce: false)
         openWithAppURLs = []
         openWithAppDisplayNames = []
         selectedOpenWithAppURL = nil
@@ -1613,12 +1980,14 @@ public final class FileInfoWindowController: GotooAccessibleWindowController, Go
             if !entries[0].isRemote, snapshot.resolvedOriginalPath != resolvedOriginalText {
                 resolvedOriginalText = snapshot.resolvedOriginalPath
                 origValLabel.stringValue = resolvedOriginalText ?? ""
+                let layout = UtilityWindowScaledLayout()
                 let metrics = Self.computeWindowMetrics(
                     for: entries,
                     isInspectorMode: isInspectorMode,
-                    resolvedOriginalText: resolvedOriginalText
+                    resolvedOriginalText: resolvedOriginalText,
+                    layout: layout
                 )
-                applyWindowMetrics(metrics)
+                applyWindowMetrics(metrics, layout: layout)
                 layoutPersistentViews()
                 rebuildKeyViewLoop()
             }
@@ -1756,7 +2125,14 @@ public final class FileInfoWindowController: GotooAccessibleWindowController, Go
             label.textColor = theme.inkTertiary
         }
         permCodeLabel.textColor = theme.inkSecondary
-        statusHintLabel.textColor = theme.inkTertiary
+        switch statusHintSeverity {
+        case .error:
+            statusHintLabel.textColor = theme.danger
+        case .success:
+            statusHintLabel.textColor = theme.success
+        case .info:
+            statusHintLabel.textColor = theme.inkTertiary
+        }
         for divider in sectionDividers {
             divider.lineColor = theme.hairline.scalingAlpha(by: 0.7)
         }
@@ -1785,8 +2161,109 @@ public final class FileInfoWindowController: GotooAccessibleWindowController, Go
             }
         }
         window?.contentView?.subviews.forEach { $0.needsDisplay = true }
+        bodyDocView.subviews.forEach { $0.needsDisplay = true }
         infoCard.contentContainer.subviews.forEach { $0.needsDisplay = true }
         multiInfoCard.contentContainer.subviews.forEach { $0.needsDisplay = true }
+    }
+
+    public func applyTextScale() {
+        emptyTitleLabel.font = DesignTokens.fontTitle(14.5)
+        emptySubtitleLabel.font = DesignTokens.fontSmall(12)
+        nameField.font = DesignTokens.fontTitle(14.5)
+        nameField.applyTextScale()
+        singleSubtitleLabel.font = DesignTokens.fontSmall(11.5)
+        multiTitleLabel.font = DesignTokens.fontTitle(15)
+        multiSubtitleLabel.font = DesignTokens.fontSmall(11.5)
+
+        for label in [
+            singleSizeKeyLabel,
+            singleDimsKeyLabel,
+            singleDatesKeyLabel,
+            singleOwnerGroupKeyLabel,
+            singleOrigKeyLabel,
+            singlePathKeyLabel,
+            multiSizeKeyLabel,
+            multiPathKeyLabel,
+            multiKindKeyLabel,
+        ] {
+            label.font = DesignTokens.fontSmall(11.5)
+        }
+        for label in [
+            sizeValLabel,
+            dimsValLabel,
+            datesValLabel,
+            ownerGroupValLabel,
+            origValLabel,
+            pathValLabel,
+            multiSizeValLabel,
+            multiPathValLabel,
+            multiKindValLabel,
+            permCodeLabel,
+        ] {
+            label.font = DesignTokens.fontMonoDigits(11.5)
+        }
+        tagTitleLabel.font = DesignTokens.fontSmall(12)
+        tagTokenField.font = DesignTokens.fontSmall(11.5)
+        cmtTitleLabel.font = DesignTokens.fontSmall(11.5)
+        commentField.font = DesignTokens.fontSmall(12)
+        commentField.applyTextScale()
+        openWithTitleLabel.font = DesignTokens.fontSmall(11.5)
+        openWithPopUp.applyTextScale()
+        permTitleLabel.font = DesignTokens.fontSmall(11.5)
+        for label in permRoleLabels {
+            label.font = DesignTokens.fontSmall(11.5)
+        }
+        for row in permChecks {
+            for chip in row {
+                chip.font = DesignTokens.fontSmall(11)
+                chip.invalidateIntrinsicContentSize()
+            }
+        }
+        octalLabel.font = DesignTokens.fontSmall(11)
+        permOctalField.font = DesignTokens.fontMonoDigits(12)
+        permOctalField.applyTextScale()
+        lockedCheck.applyTextScale()
+        hideExtensionCheck.applyTextScale()
+        statusHintLabel.font = DesignTokens.fontSmall(11)
+
+        copyPathBtn.font = DesignTokens.fontMicro(10)
+        copyAllBtn.font = DesignTokens.fontMicro(10)
+        for btn in [
+            copyPathBtn,
+            copyAllBtn,
+            clearTagBtn,
+            saveCommentBtn,
+            changeAllBtn,
+            applyEnclosedBtn,
+            applyPermBtn,
+            hashBtn,
+            closeBtn,
+        ] {
+            btn.invalidateIntrinsicContentSize()
+        }
+
+        layoutPersistentViews()
+    }
+
+    private func setStatusHint(_ message: String, severity: StatusSeverity, announce: Bool = true) {
+        statusHintSeverity = severity
+        let theme = AppState.shared.resolvedTheme
+        switch severity {
+        case .error:
+            statusHintLabel.textColor = theme.danger
+        case .success:
+            statusHintLabel.textColor = theme.success
+        case .info:
+            statusHintLabel.textColor = theme.inkTertiary
+        }
+        statusHintLabel.setAccessibleStatus(
+            message,
+            priority: AccessibilityAnnouncementService.priority(for: severity),
+            channel: .fileTools,
+            service: announcementService,
+            element: window ?? statusHintLabel,
+            announce: announce
+        )
     }
 
     private func currentCheckMode() -> Int {
@@ -1887,6 +2364,26 @@ public final class FileInfoWindowController: GotooAccessibleWindowController, Go
         applyTag(pair.button)
     }
 
+    internal var copyPathButtonForTesting: GotooPillButton { copyPathBtn }
+    internal var copyAllButtonForTesting: GotooPillButton { copyAllBtn }
+    internal var tagTitleLabelForTesting: NSTextField { tagTitleLabel }
+    internal var tagTokenFieldForTesting: FinderTagTokenField { tagTokenField }
+    internal var tagDotButtonsForTesting: [GotooHoverButton] { tagDotButtons.map(\.button) }
+    internal var permissionChipsForTesting: [[GotooPillButton]] { permChecks }
+    internal var lockedCheckForTesting: GotooCheckBox { lockedCheck }
+    internal var hideExtensionCheckForTesting: GotooCheckBox { hideExtensionCheck }
+    internal var infoCardForTesting: GotooCardView { infoCard }
+    internal var multiInfoCardForTesting: GotooCardView { multiInfoCard }
+    internal var metaCardForTesting: GotooCardView { metaCard }
+
+    internal func triggerCopyPathForTesting() {
+        copyPath()
+    }
+
+    internal func triggerCopyAllPathsForTesting() {
+        copyAllPaths()
+    }
+
     public func triggerClearTagForTesting() {
         clearTag()
     }
@@ -1937,11 +2434,13 @@ public final class FileInfoWindowController: GotooAccessibleWindowController, Go
         let octalText = permOctalField.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
         if !octalText.isEmpty {
             guard let parsed = FileService.parseOctalPermissionString(octalText) else {
-                statusHintLabel.stringValue = GotooL10n.text(
-                    "remotePerm.error.invalidOctalInput",
-                    defaultValue: "Enter a valid 3-digit or 4-digit octal mode (e.g. 0755)."
+                setStatusHint(
+                    GotooL10n.text(
+                        "remotePerm.error.invalidOctalInput",
+                        defaultValue: "Enter a valid 3-digit or 4-digit octal mode (e.g. 0755)."
+                    ),
+                    severity: .error
                 )
-                statusHintLabel.textColor = AppState.shared.resolvedTheme.danger
                 return nil
             }
             isMixedPermissionsDisplay = false
@@ -1970,8 +2469,10 @@ public final class FileInfoWindowController: GotooAccessibleWindowController, Go
             permOctalField.isEnabled = false
             permOctalField.isEditable = false
             setPermissionChipsEnabled(false)
-            statusHintLabel.stringValue = GotooL10n.text("fileInfo.status.applyingPermissions", defaultValue: "Updating remote permissions…")
-            statusHintLabel.textColor = AppState.shared.resolvedTheme.inkTertiary
+            setStatusHint(
+                GotooL10n.text("fileInfo.status.applyingPermissions", defaultValue: "Updating remote permissions…"),
+                severity: .info
+            )
 
             trackWriteTask { [weak self] in
                 let result = await remoteCtx.onApplyPermissions(mode, false)
@@ -1993,25 +2494,25 @@ public final class FileInfoWindowController: GotooAccessibleWindowController, Go
                         self.isUpdatingOctalField = true
                         self.permOctalField.stringValue = String(format: "%04o", mode & 0o7777)
                         self.isUpdatingOctalField = false
+                        let message: String
                         if targetCount > 1 {
-                            self.statusHintLabel.stringValue = String(
+                            message = String(
                                 format: GotooL10n.text("fileInfo.status.permissionsUpdatedBatch", defaultValue: "Updated permissions for %d items: %@"),
                                 targetCount,
                                 formattedMode
                             )
                         } else {
-                            self.statusHintLabel.stringValue = String(
+                            message = String(
                                 format: GotooL10n.text("fileInfo.status.permissionsUpdated", defaultValue: "Updated permissions: %@"),
                                 formattedMode
                             )
                         }
-                        self.statusHintLabel.textColor = AppState.shared.resolvedTheme.success
+                        self.setStatusHint(message, severity: .success)
                     }
                     self.onMetadataChanged?()
                 case .failure(let err):
                     if isSameSelection {
-                        self.statusHintLabel.stringValue = err.inlineSummary
-                        self.statusHintLabel.textColor = AppState.shared.resolvedTheme.danger
+                        self.setStatusHint(err.inlineSummary, severity: .error)
                     }
                 }
             }
@@ -2029,11 +2530,13 @@ public final class FileInfoWindowController: GotooAccessibleWindowController, Go
         permOctalField.isEnabled = false
         permOctalField.isEditable = false
         setPermissionChipsEnabled(false)
-        statusHintLabel.stringValue = GotooL10n.text(
-            "fileInfo.status.applyingLocalPermissions",
-            defaultValue: "Applying permissions…"
+        setStatusHint(
+            GotooL10n.text(
+                "fileInfo.status.applyingLocalPermissions",
+                defaultValue: "Applying permissions…"
+            ),
+            severity: .info
         )
-        statusHintLabel.textColor = AppState.shared.resolvedTheme.inkTertiary
 
         trackWriteTask { [weak self] in
             let result = await Task.detached(priority: .utility) { () -> OpResult in
@@ -2061,22 +2564,22 @@ public final class FileInfoWindowController: GotooAccessibleWindowController, Go
                     self.isUpdatingOctalField = true
                     self.permOctalField.stringValue = String(format: "%04o", mode & 0o7777)
                     self.isUpdatingOctalField = false
+                    let message: String
                     if localURLs.count > 1 {
-                        self.statusHintLabel.stringValue = String(
+                        message = String(
                             format: GotooL10n.text("fileInfo.status.permissionsUpdatedBatch", defaultValue: "Updated permissions for %d items: %@"),
                             localURLs.count,
                             formattedMode
                         )
                     } else {
-                        self.statusHintLabel.stringValue = "已更新权限：\(formattedMode)"
+                        message = "已更新权限：\(formattedMode)"
                     }
-                    self.statusHintLabel.textColor = AppState.shared.resolvedTheme.success
+                    self.setStatusHint(message, severity: .success)
                 }
                 self.onMetadataChanged?()
             case .failure(let err):
                 if isSameSelection {
-                    self.statusHintLabel.stringValue = err.inlineSummary
-                    self.statusHintLabel.textColor = AppState.shared.resolvedTheme.danger
+                    self.setStatusHint(err.inlineSummary, severity: .error)
                 }
             }
         }
@@ -2139,8 +2642,7 @@ public final class FileInfoWindowController: GotooAccessibleWindowController, Go
                 self.isWritingPermissions = true
                 self.applyPermBtn.isEnabled = false
                 self.applyEnclosedBtn.isEnabled = false
-                self.statusHintLabel.stringValue = "正在递归应用权限…"
-                self.statusHintLabel.textColor = AppState.shared.resolvedTheme.inkTertiary
+                self.setStatusHint("正在递归应用权限…", severity: .info)
             }
 
             let result: OpResult
@@ -2161,11 +2663,9 @@ public final class FileInfoWindowController: GotooAccessibleWindowController, Go
                 self.applyEnclosedBtn.isEnabled = true
                 switch result {
                 case .success:
-                    self.statusHintLabel.stringValue = "已递归应用权限：\(formattedMode)"
-                    self.statusHintLabel.textColor = AppState.shared.resolvedTheme.success
+                    self.setStatusHint("已递归应用权限：\(formattedMode)", severity: .success)
                 case .failure(let err):
-                    self.statusHintLabel.stringValue = err.inlineSummary
-                    self.statusHintLabel.textColor = AppState.shared.resolvedTheme.danger
+                    self.setStatusHint(err.inlineSummary, severity: .error)
                 }
             }
             self.onMetadataChanged?()
@@ -2188,8 +2688,7 @@ public final class FileInfoWindowController: GotooAccessibleWindowController, Go
         selectedOpenWithAppURL = appURL
         changeAllBtn.isEnabled = cachedCommonContentTypeIdentifier != nil
         let appName = openWithAppDisplayNames[safe: appIndex] ?? appURL.deletingPathExtension().lastPathComponent
-        statusHintLabel.stringValue = "已选择打开方式：\(appName)"
-        statusHintLabel.textColor = AppState.shared.resolvedTheme.inkTertiary
+        setStatusHint("已选择打开方式：\(appName)", severity: .info)
     }
 
     @objc private func changeAllOpenWith() {
@@ -2219,12 +2718,10 @@ public final class FileInfoWindowController: GotooAccessibleWindowController, Go
                 try await NSWorkspace.shared.setDefaultApplication(at: appURL, toOpen: contentType)
                 guard self.selectionGeneration == generation else { return }
                 self.scheduleBackgroundLoads(debounced: false)
-                self.statusHintLabel.stringValue = "已将全部「\(kindName)」更改为使用「\(appName)」打开"
-                self.statusHintLabel.textColor = AppState.shared.resolvedTheme.success
+                self.setStatusHint("已将全部「\(kindName)」更改为使用「\(appName)」打开", severity: .success)
             } catch {
                 guard self.selectionGeneration == generation else { return }
-                self.statusHintLabel.stringValue = UserFacingErrorMapper.map(error).inlineSummary
-                self.statusHintLabel.textColor = AppState.shared.resolvedTheme.danger
+                self.setStatusHint(UserFacingErrorMapper.map(error).inlineSummary, severity: .error)
             }
         }
     }
@@ -2239,11 +2736,13 @@ public final class FileInfoWindowController: GotooAccessibleWindowController, Go
         let localURLs = localEditableEntries.map(\.url)
         isWritingHideExtension = true
         hideExtensionCheck.isEnabled = false
-        statusHintLabel.stringValue = GotooL10n.text(
-            "fileInfo.status.updatingHiddenExtension",
-            defaultValue: "Updating extension visibility…"
+        setStatusHint(
+            GotooL10n.text(
+                "fileInfo.status.updatingHiddenExtension",
+                defaultValue: "Updating extension visibility…"
+            ),
+            severity: .info
         )
-        statusHintLabel.textColor = AppState.shared.resolvedTheme.inkTertiary
 
         trackWriteTask { [weak self] in
             let writeOutcome = await Task.detached(priority: .utility) { () -> WriteRefreshResult in
@@ -2268,8 +2767,9 @@ public final class FileInfoWindowController: GotooAccessibleWindowController, Go
             case .success:
                 if isSameSelection {
                     self.mergeRefreshedEntries(writeOutcome.refreshedEntries)
+                    let message: String
                     if hideExtURLs.count > 1 {
-                        self.statusHintLabel.stringValue =
+                        message =
                             hidden
                             ? String(
                                 format: GotooL10n.text("fileInfo.status.hiddenExtensionBatch", defaultValue: "Hidden extensions for %d items"),
@@ -2280,16 +2780,15 @@ public final class FileInfoWindowController: GotooAccessibleWindowController, Go
                                 hideExtURLs.count
                             )
                     } else {
-                        self.statusHintLabel.stringValue = hidden ? "已隐藏扩展名" : "已显示扩展名"
+                        message = hidden ? "已隐藏扩展名" : "已显示扩展名"
                     }
-                    self.statusHintLabel.textColor = AppState.shared.resolvedTheme.success
+                    self.setStatusHint(message, severity: .success)
                 }
                 self.onMetadataChanged?()
             case .failure(let err):
                 if isSameSelection {
                     self.hideExtensionCheck.isChecked = !hidden
-                    self.statusHintLabel.stringValue = err.inlineSummary
-                    self.statusHintLabel.textColor = AppState.shared.resolvedTheme.danger
+                    self.setStatusHint(err.inlineSummary, severity: .error)
                 }
             }
         }
@@ -2303,11 +2802,13 @@ public final class FileInfoWindowController: GotooAccessibleWindowController, Go
         isWritingComment = true
         commentField.isEnabled = false
         saveCommentBtn.isEnabled = false
-        statusHintLabel.stringValue = GotooL10n.text(
-            "fileInfo.status.savingComment",
-            defaultValue: "Saving Finder comment…"
+        setStatusHint(
+            GotooL10n.text(
+                "fileInfo.status.savingComment",
+                defaultValue: "Saving Finder comment…"
+            ),
+            severity: .info
         )
-        statusHintLabel.textColor = AppState.shared.resolvedTheme.inkTertiary
 
         trackWriteTask { [weak self] in
             let result = await Task.detached(priority: .utility) { () -> OpResult in
@@ -2327,21 +2828,21 @@ public final class FileInfoWindowController: GotooAccessibleWindowController, Go
             switch result {
             case .success:
                 if isSameSelection {
+                    let message: String
                     if localURLs.count > 1 {
-                        self.statusHintLabel.stringValue = String(
+                        message = String(
                             format: GotooL10n.text("fileInfo.status.commentSavedBatch", defaultValue: "Saved Finder comment for %d items"),
                             localURLs.count
                         )
                     } else {
-                        self.statusHintLabel.stringValue = "已保存访达备注"
+                        message = "已保存访达备注"
                     }
-                    self.statusHintLabel.textColor = AppState.shared.resolvedTheme.success
+                    self.setStatusHint(message, severity: .success)
                 }
                 self.onMetadataChanged?()
             case .failure(let err):
                 if isSameSelection {
-                    self.statusHintLabel.stringValue = err.inlineSummary
-                    self.statusHintLabel.textColor = AppState.shared.resolvedTheme.danger
+                    self.setStatusHint(err.inlineSummary, severity: .error)
                 }
             }
         }
@@ -2354,11 +2855,12 @@ public final class FileInfoWindowController: GotooAccessibleWindowController, Go
         let entryCountAtStart = entries.count
         isWritingLock = true
         lockedCheck.isEnabled = false
-        statusHintLabel.stringValue =
+        setStatusHint(
             locked
-            ? GotooL10n.text("fileInfo.status.lockingItems", defaultValue: "Locking items…")
-            : GotooL10n.text("fileInfo.status.unlockingItems", defaultValue: "Unlocking items…")
-        statusHintLabel.textColor = AppState.shared.resolvedTheme.inkTertiary
+                ? GotooL10n.text("fileInfo.status.lockingItems", defaultValue: "Locking items…")
+                : GotooL10n.text("fileInfo.status.unlockingItems", defaultValue: "Unlocking items…"),
+            severity: .info
+        )
 
         trackWriteTask { [weak self] in
             let result = await Task.detached(priority: .utility) { () -> OpResult in
@@ -2374,18 +2876,17 @@ public final class FileInfoWindowController: GotooAccessibleWindowController, Go
             switch result {
             case .success:
                 if isSameSelection {
-                    self.statusHintLabel.stringValue =
+                    let message =
                         locked
                         ? (entryCountAtStart > 1 ? "已锁定全部 \(localURLs.count) 个项目" : "已锁定文件")
                         : (entryCountAtStart > 1 ? "已解锁全部 \(localURLs.count) 个项目" : "已解除锁定")
-                    self.statusHintLabel.textColor = AppState.shared.resolvedTheme.success
+                    self.setStatusHint(message, severity: .success)
                 }
                 self.onMetadataChanged?()
             case .failure(let err):
                 if isSameSelection {
                     self.lockedCheck.isChecked = !locked
-                    self.statusHintLabel.stringValue = err.inlineSummary
-                    self.statusHintLabel.textColor = AppState.shared.resolvedTheme.danger
+                    self.setStatusHint(err.inlineSummary, severity: .error)
                 }
             }
         }
@@ -2443,21 +2944,24 @@ public final class FileInfoWindowController: GotooAccessibleWindowController, Go
 
     private func reportTagOperation(_ report: FileService.FinderTagOperationReport) {
         if report.hasFailures {
-            statusHintLabel.stringValue = "部分标签写入失败（成功 \(report.affectedCount) 项）：\(report.failures.first ?? "")"
-            statusHintLabel.textColor = AppState.shared.resolvedTheme.danger
+            setStatusHint(
+                "部分标签写入失败（成功 \(report.affectedCount) 项）：\(report.failures.first ?? "")",
+                severity: .error
+            )
             return
         }
+        let message: String
         switch report.action {
         case .added(let name):
-            statusHintLabel.stringValue = entries.count > 1 ? "已为 \(report.affectedCount) 项添加标签「\(name)」" : "已添加标签「\(name)」"
+            message = entries.count > 1 ? "已为 \(report.affectedCount) 项添加标签「\(name)」" : "已添加标签「\(name)」"
         case .removed(let name):
-            statusHintLabel.stringValue = entries.count > 1 ? "已从 \(report.affectedCount) 项移除标签「\(name)」" : "已移除标签「\(name)」"
+            message = entries.count > 1 ? "已从 \(report.affectedCount) 项移除标签「\(name)」" : "已移除标签「\(name)」"
         case .updated:
-            statusHintLabel.stringValue = entries.count > 1 ? "已更新 \(report.affectedCount) 项标签" : "已更新标签"
+            message = entries.count > 1 ? "已更新 \(report.affectedCount) 项标签" : "已更新标签"
         case .cleared:
-            statusHintLabel.stringValue = entries.count > 1 ? "已清除 \(report.affectedCount) 项标签" : "已清除标签"
+            message = entries.count > 1 ? "已清除 \(report.affectedCount) 项标签" : "已清除标签"
         }
-        statusHintLabel.textColor = AppState.shared.resolvedTheme.success
+        setStatusHint(message, severity: .success)
     }
 
     @objc private func applyTag(_ sender: NSButton) {
@@ -2468,11 +2972,13 @@ public final class FileInfoWindowController: GotooAccessibleWindowController, Go
         let skipped = entries.count - localURLs.count
         isWritingTags = true
         setTagControlsEnabled(false)
-        statusHintLabel.stringValue = GotooL10n.text(
-            "fileInfo.status.updatingTags",
-            defaultValue: "Updating tags…"
+        setStatusHint(
+            GotooL10n.text(
+                "fileInfo.status.updatingTags",
+                defaultValue: "Updating tags…"
+            ),
+            severity: .info
         )
-        statusHintLabel.textColor = AppState.shared.resolvedTheme.inkTertiary
 
         trackWriteTask { [weak self] in
             let outcome = await Task.detached(priority: .utility) { () -> TagWriteRefreshResult in
@@ -2503,11 +3009,13 @@ public final class FileInfoWindowController: GotooAccessibleWindowController, Go
         let capturedPreviousCommon = previousCommonTags
         isWritingTags = true
         setTagControlsEnabled(false)
-        statusHintLabel.stringValue = GotooL10n.text(
-            "fileInfo.status.updatingTags",
-            defaultValue: "Updating tags…"
+        setStatusHint(
+            GotooL10n.text(
+                "fileInfo.status.updatingTags",
+                defaultValue: "Updating tags…"
+            ),
+            severity: .info
         )
-        statusHintLabel.textColor = AppState.shared.resolvedTheme.inkTertiary
 
         trackWriteTask { [weak self] in
             let outcome = await Task.detached(priority: .utility) { () -> TagWriteRefreshResult in
@@ -2540,11 +3048,13 @@ public final class FileInfoWindowController: GotooAccessibleWindowController, Go
         let skipped = entries.count - localURLs.count
         isWritingTags = true
         setTagControlsEnabled(false)
-        statusHintLabel.stringValue = GotooL10n.text(
-            "fileInfo.status.clearingTags",
-            defaultValue: "Clearing tags…"
+        setStatusHint(
+            GotooL10n.text(
+                "fileInfo.status.clearingTags",
+                defaultValue: "Clearing tags…"
+            ),
+            severity: .info
         )
-        statusHintLabel.textColor = AppState.shared.resolvedTheme.inkTertiary
 
         trackWriteTask { [weak self] in
             let outcome = await Task.detached(priority: .utility) { () -> TagWriteRefreshResult in
@@ -2568,8 +3078,7 @@ public final class FileInfoWindowController: GotooAccessibleWindowController, Go
         guard let currentEntry = entries.first else { return }
         NSPasteboard.general.clearContents()
         NSPasteboard.general.setString(currentEntry.url.path, forType: .string)
-        statusHintLabel.stringValue = "已复制文件路径"
-        statusHintLabel.textColor = AppState.shared.resolvedTheme.success
+        setStatusHint("已复制文件路径", severity: .success)
     }
 
     @objc private func copyAllPaths() {
@@ -2577,8 +3086,7 @@ public final class FileInfoWindowController: GotooAccessibleWindowController, Go
         let joined = entries.map(\.url.path).joined(separator: "\n")
         NSPasteboard.general.clearContents()
         NSPasteboard.general.setString(joined, forType: .string)
-        statusHintLabel.stringValue = "已复制 \(entries.count) 条路径"
-        statusHintLabel.textColor = AppState.shared.resolvedTheme.success
+        setStatusHint("已复制 \(entries.count) 条路径", severity: .success)
     }
 
     @objc private func openHash() {
@@ -2640,17 +3148,35 @@ public enum ConflictDecision: Sendable {
 }
 
 @MainActor
-public final class ConflictResolutionWindowController: GotooAccessibleWindowController, GotooThemeable {
+public final class ConflictResolutionWindowController: GotooAccessibleWindowController, GotooThemeable, TextScaleResponsive {
+
+    private struct ConflictCardViews {
+        let card: BackgroundView
+        let badgeLabel: NSTextField
+        let iconView: NSImageView
+        let nameLabel: NSTextField
+        let metaLabel: NSTextField
+        let isNewer: Bool
+    }
+
+    private struct ActionButtonSpec {
+        let button: GotooPillButton
+        let baseWidth: CGFloat
+    }
 
     private var decision: ConflictDecision = .skip
     private var didFinish = false
+    private let hasWideButtonSet: Bool
+    private let hasRemainingConflicts: Bool
     private let applyAllCheck = GotooCheckBox(title: "应用于其余冲突项目", isChecked: false)
     private var headerLabel: NSTextField?
-    private var conflictCards: [(card: BackgroundView, isNewer: Bool)] = []
-    private var badgeLabels: [(label: NSTextField, isNewer: Bool)] = []
-    private var primaryLabels: [NSTextField] = []
-    private var secondaryLabels: [NSTextField] = []
-    private var actionButtons: [GotooPillButton] = []
+    private var conflictCardViews: [ConflictCardViews] = []
+    private var actionButtonSpecs: [ActionButtonSpec] = []
+
+    internal var applyAllCheckForTesting: GotooCheckBox { applyAllCheck }
+    internal var conflictCardsForTesting: [BackgroundView] { conflictCardViews.map(\.card) }
+    internal var actionButtonsForTesting: [GotooPillButton] { actionButtonSpecs.map(\.button) }
+    internal var headerLabelForTesting: NSTextField? { headerLabel }
 
     public static func presentSheet(
         in hostWindow: NSWindow?,
@@ -2715,9 +3241,16 @@ public final class ConflictResolutionWindowController: GotooAccessibleWindowCont
 
     private init(sourceEntry: FileEntry, existingEntry: FileEntry, remainingCount: Int, allowMerge: Bool, allowResume: Bool) {
         let canResume = allowResume && !allowMerge && !sourceEntry.isDirectory && !existingEntry.isDirectory
-        let width: CGFloat = (allowMerge || canResume) ? 560 : 500
+        self.hasWideButtonSet = allowMerge || canResume
+        self.hasRemainingConflicts = remainingCount > 0
+        let layout = UtilityWindowScaledLayout()
+        let baseWidth: CGFloat = hasWideButtonSet ? 560 : 500
+        let initialSize = layout.clampedWindowContentSize(
+            desired: NSSize(width: layout.dimension(baseWidth), height: layout.dimension(274)),
+            visibleFrame: NSScreen.main?.visibleFrame
+        ).contentSize
         let win = NSWindow(
-            contentRect: NSRect(x: 0, y: 0, width: width, height: 270),
+            contentRect: NSRect(origin: .zero, size: initialSize),
             styleMask: [.titled],
             backing: .buffered,
             defer: false
@@ -2734,6 +3267,7 @@ public final class ConflictResolutionWindowController: GotooAccessibleWindowCont
         )
         registerForThemeUpdates()
         applyTheme()
+        applyTextScale()
         rebuildKeyViewLoop()
     }
 
@@ -2745,23 +3279,32 @@ public final class ConflictResolutionWindowController: GotooAccessibleWindowCont
         window?.backgroundColor = theme.windowBackground
         window?.contentView?.layer?.backgroundColor = theme.windowBackground.cgColor
         headerLabel?.textColor = theme.inkPrimary
-        for item in conflictCards {
+        for item in conflictCardViews {
             item.card.backgroundColor = theme.surfaceRaised
             item.card.borderColor = item.isNewer ? theme.accent : theme.hairline
-        }
-        for item in badgeLabels {
-            item.label.textColor = item.isNewer ? theme.accent : theme.inkSecondary
-        }
-        for label in primaryLabels {
-            label.textColor = theme.inkPrimary
-        }
-        for label in secondaryLabels {
-            label.textColor = theme.inkSecondary
+            item.badgeLabel.textColor = item.isNewer ? theme.accent : theme.inkSecondary
+            item.nameLabel.textColor = theme.inkPrimary
+            item.metaLabel.textColor = theme.inkSecondary
         }
         applyAllCheck.needsDisplay = true
-        for button in actionButtons {
-            button.needsDisplay = true
+        for spec in actionButtonSpecs {
+            spec.button.needsDisplay = true
         }
+    }
+
+    public func applyTextScale() {
+        headerLabel?.font = DesignTokens.fontTitle(13.5)
+        for item in conflictCardViews {
+            item.badgeLabel.font = DesignTokens.fontMicro(10.5)
+            item.nameLabel.font = DesignTokens.fontMedium(12)
+            item.metaLabel.font = DesignTokens.fontMonoDigits(10.5)
+        }
+        applyAllCheck.applyTextScale()
+        for spec in actionButtonSpecs {
+            spec.button.font = DesignTokens.fontSmall(12)
+            spec.button.invalidateIntrinsicContentSize()
+        }
+        layoutViews()
     }
 
     private func buildUI(sourceEntry: FileEntry, existingEntry: FileEntry, remainingCount: Int, allowMerge: Bool, allowResume: Bool) {
@@ -2773,35 +3316,30 @@ public final class ConflictResolutionWindowController: GotooAccessibleWindowCont
         content.wantsLayer = true
         content.layer?.backgroundColor = theme.windowBackground.cgColor
 
-        let W = content.bounds.width
         let header = NSTextField(labelWithString: "目标目录已存在「\(existingEntry.name)」，请选择处理方式：")
         header.font = DesignTokens.fontTitle(13.5)
         header.textColor = theme.inkPrimary
         header.lineBreakMode = .byTruncatingMiddle
-        header.frame = NSRect(x: 20, y: 230, width: W - 40, height: 20)
         headerLabel = header
         content.addSubview(header)
 
         let srcNewer = (sourceEntry.modificationDate ?? .distantPast) > (existingEntry.modificationDate ?? .distantPast)
-        let cardW = floor((W - 56) / 2)
 
-        func makeCard(title: String, entry: FileEntry, highlightNewer: Bool, x: CGFloat) {
-            let card = BackgroundView(frame: NSRect(x: x, y: 86, width: cardW, height: 128))
+        func makeCard(title: String, entry: FileEntry, highlightNewer: Bool) {
+            let card = BackgroundView(frame: .zero)
             card.cornerRadius = DesignTokens.radiusPanel
             card.borderWidth = highlightNewer ? 1.0 : 0.5
             card.backgroundColor = theme.surfaceRaised
             card.borderColor = highlightNewer ? theme.accent : theme.hairline
-            conflictCards.append((card, highlightNewer))
 
             let badge = highlightNewer ? "\(title) · 较新" : title
             let tl = NSTextField(labelWithString: badge)
             tl.font = DesignTokens.fontMicro(10.5)
             tl.textColor = highlightNewer ? theme.accent : theme.inkSecondary
-            tl.frame = NSRect(x: 12, y: 104, width: cardW - 24, height: 14)
-            badgeLabels.append((tl, highlightNewer))
             card.addSubview(tl)
 
-            let icon = NSImageView(frame: NSRect(x: 12, y: 52, width: 40, height: 40))
+            let icon = NSImageView(frame: .zero)
+            icon.imageScaling = .scaleProportionallyUpOrDown
             icon.image = ThumbnailService.shared.immediateIcon(for: entry, size: 40)
             card.addSubview(icon)
 
@@ -2809,62 +3347,174 @@ public final class ConflictResolutionWindowController: GotooAccessibleWindowCont
             nl.font = DesignTokens.fontMedium(12)
             nl.textColor = theme.inkPrimary
             nl.lineBreakMode = .byTruncatingMiddle
-            nl.frame = NSRect(x: 60, y: 74, width: cardW - 72, height: 16)
-            primaryLabels.append(nl)
             card.addSubview(nl)
 
             let ml = NSTextField(labelWithString: "大小：\(entry.formattedSize)\n修改：\(entry.formattedDate)")
             ml.font = DesignTokens.fontMonoDigits(10.5)
             ml.textColor = theme.inkSecondary
             ml.maximumNumberOfLines = 2
-            ml.frame = NSRect(x: 12, y: 12, width: cardW - 24, height: 34)
-            secondaryLabels.append(ml)
             card.addSubview(ml)
 
+            conflictCardViews.append(
+                ConflictCardViews(
+                    card: card,
+                    badgeLabel: tl,
+                    iconView: icon,
+                    nameLabel: nl,
+                    metaLabel: ml,
+                    isNewer: highlightNewer
+                )
+            )
             content.addSubview(card)
         }
 
-        makeCard(title: "源文件", entry: sourceEntry, highlightNewer: srcNewer, x: 20)
-        makeCard(title: "已有目标", entry: existingEntry, highlightNewer: !srcNewer, x: 36 + cardW)
+        makeCard(title: "源文件", entry: sourceEntry, highlightNewer: srcNewer)
+        makeCard(title: "已有目标", entry: existingEntry, highlightNewer: !srcNewer)
 
         applyAllCheck.title = remainingCount > 0 ? "对全部 \(remainingCount + 1) 个冲突应用相同操作" : "全部应用相同操作"
         applyAllCheck.isHidden = remainingCount <= 0
-        applyAllCheck.frame = NSRect(x: 20, y: 54, width: W - 40, height: 20)
         content.addSubview(applyAllCheck)
 
         let cancelTitle = "取消"
         let skipTitle = "跳过"
         let keepBothTitle = "保留两者"
         let overwriteTitle = "覆盖已有"
-        let buttons: [(String, Selector, CGFloat, CGFloat, GotooPillButton.Style, String)]
+        let buttons: [(String, Selector, CGFloat, GotooPillButton.Style, String)]
         if allowMerge || allowResume {
             let primaryAction: (String, Selector) =
                 allowMerge
                 ? ("合并", #selector(actMerge))
                 : (GotooL10n.text("conflict.action.resume", defaultValue: "Resume"), #selector(actResume))
             buttons = [
-                (cancelTitle, #selector(actCancel), 20, 74, .neutral, "\u{1b}"),
-                (skipTitle, #selector(actSkip), 160, 76, .neutral, ""),
-                (keepBothTitle, #selector(actKeepBoth), 244, 88, .neutral, ""),
-                (primaryAction.0, primaryAction.1, 340, 88, .accent, "\r"),
-                (overwriteTitle, #selector(actOverwrite), 436, 104, .destructive, ""),
+                (cancelTitle, #selector(actCancel), 74, .neutral, "\u{1b}"),
+                (skipTitle, #selector(actSkip), 76, .neutral, ""),
+                (keepBothTitle, #selector(actKeepBoth), 88, .neutral, ""),
+                (primaryAction.0, primaryAction.1, 88, .accent, "\r"),
+                (overwriteTitle, #selector(actOverwrite), 104, .destructive, ""),
             ]
         } else {
             buttons = [
-                (cancelTitle, #selector(actCancel), 20, 88, .neutral, "\u{1b}"),
-                (skipTitle, #selector(actSkip), 202, 88, .neutral, ""),
-                (keepBothTitle, #selector(actKeepBoth), 292, 88, .accent, "\r"),
-                (overwriteTitle, #selector(actOverwrite), 392, 88, .destructive, ""),
+                (cancelTitle, #selector(actCancel), 88, .neutral, "\u{1b}"),
+                (skipTitle, #selector(actSkip), 88, .neutral, ""),
+                (keepBothTitle, #selector(actKeepBoth), 88, .accent, "\r"),
+                (overwriteTitle, #selector(actOverwrite), 88, .destructive, ""),
             ]
         }
-        for (title, sel, x, width, style, keyEq) in buttons {
+        for (title, sel, width, style, keyEq) in buttons {
             let b = GotooPillButton(title: title, style: style)
             b.target = self
             b.action = sel
             if !keyEq.isEmpty { b.keyEquivalent = keyEq }
-            b.frame = NSRect(x: x, y: 14, width: width, height: 28)
-            actionButtons.append(b)
+            actionButtonSpecs.append(ActionButtonSpec(button: b, baseWidth: width))
             content.addSubview(b)
+        }
+    }
+
+    private func layoutViews() {
+        guard let win = window, let content = win.contentView else { return }
+        let layout = UtilityWindowScaledLayout()
+        let outerPad = layout.dimension(20)
+        let cardGap = layout.dimension(16)
+        let cardPad = layout.dimension(12)
+        let btnGap = layout.dimension(8)
+        let btnH = layout.targetHeight(28)
+
+        let buttonWidths: [CGFloat] = actionButtonSpecs.map { spec in
+            max(layout.targetWidth(spec.baseWidth), ceil(spec.button.intrinsicContentSize.width))
+        }
+        let buttonsRowMinW =
+            outerPad * 2
+            + buttonWidths.reduce(0, +)
+            + CGFloat(max(0, buttonWidths.count - 1)) * btnGap
+            + layout.dimension(16)
+        let baseWinW: CGFloat = hasWideButtonSet ? 560 : 500
+        let desiredW = max(layout.dimension(baseWinW), buttonsRowMinW)
+
+        let headerH = layout.labelHeight(20)
+        let badgeH = layout.labelHeight(14)
+        let iconSize = layout.dimension(40)
+        let nameH = layout.labelHeight(16)
+        let middleRowH = max(iconSize, nameH)
+        let metaH = layout.labelHeight(34)
+        let cardInnerGap = layout.rowSpacing(10)
+        let cardH = layout.cardHeight(
+            headerHeight: badgeH,
+            rows: [middleRowH, metaH],
+            rowGap: cardInnerGap,
+            topPadding: cardPad,
+            bottomPadding: cardPad
+        )
+
+        let checkH = max(layout.targetHeight(24), ceil(applyAllCheck.intrinsicContentSize.height))
+        let topPad = layout.dimension(18)
+        let bottomPad = layout.dimension(14)
+        let sectionGap = layout.rowSpacing(12)
+        let checkSectionH: CGFloat = hasRemainingConflicts ? (checkH + sectionGap) : sectionGap
+        let desiredH = ceil(bottomPad + btnH + sectionGap + checkSectionH + cardH + sectionGap + headerH + topPad)
+
+        let visibleFrame = win.screen?.visibleFrame ?? NSScreen.main?.visibleFrame
+        let clamped = layout.clampedWindowContentSize(
+            desired: NSSize(width: desiredW, height: desiredH),
+            visibleFrame: visibleFrame
+        ).contentSize
+
+        let oldFrame = win.frame
+        let targetFrameSize = win.frameRect(forContentRect: NSRect(origin: .zero, size: clamped)).size
+        if abs(oldFrame.size.width - targetFrameSize.width) > 0.5 || abs(oldFrame.size.height - targetFrameSize.height) > 0.5 {
+            let newOrigin = NSPoint(x: oldFrame.origin.x, y: oldFrame.maxY - targetFrameSize.height)
+            win.setFrame(NSRect(origin: newOrigin, size: targetFrameSize), display: false)
+        }
+
+        let W = content.bounds.width
+        let H = content.bounds.height
+
+        // Top header
+        let headerY = H - topPad - headerH
+        headerLabel?.frame = NSRect(x: outerPad, y: headerY, width: max(120, W - outerPad * 2), height: headerH)
+
+        // Side-by-side conflict comparison cards
+        let cardY = headerY - sectionGap - cardH
+        let cardW = floor((W - outerPad * 2 - cardGap) / 2)
+        for (idx, item) in conflictCardViews.enumerated() {
+            let cx = outerPad + CGFloat(idx) * (cardW + cardGap)
+            item.card.frame = NSRect(x: cx, y: cardY, width: cardW, height: cardH)
+
+            let innerW = max(60, cardW - cardPad * 2)
+            let badgeY = cardH - cardPad - badgeH
+            item.badgeLabel.frame = NSRect(x: cardPad, y: badgeY, width: innerW, height: badgeH)
+
+            let middleBottom = badgeY - cardInnerGap - middleRowH
+            item.iconView.frame = NSRect(
+                x: cardPad,
+                y: middleBottom + floor((middleRowH - iconSize) / 2),
+                width: iconSize,
+                height: iconSize
+            )
+            let nameX = cardPad + iconSize + layout.dimension(8)
+            item.nameLabel.frame = NSRect(
+                x: nameX,
+                y: middleBottom + floor((middleRowH - nameH) / 2),
+                width: max(40, cardW - nameX - cardPad),
+                height: nameH
+            )
+
+            item.metaLabel.frame = NSRect(x: cardPad, y: cardPad, width: innerW, height: metaH)
+        }
+
+        // Apply-to-all checkbox (>= 24pt height)
+        let checkY = bottomPad + btnH + sectionGap
+        applyAllCheck.frame = NSRect(x: outerPad, y: checkY, width: max(120, W - outerPad * 2), height: checkH)
+
+        // Action button row (Cancel left-aligned, remaining actions right-aligned)
+        if let firstSpec = actionButtonSpecs.first, let firstW = buttonWidths.first {
+            firstSpec.button.frame = NSRect(x: outerPad, y: bottomPad, width: firstW, height: btnH)
+        }
+        var rightX = W - outerPad
+        for idx in stride(from: actionButtonSpecs.count - 1, through: 1, by: -1) {
+            let w = buttonWidths[idx]
+            rightX -= w
+            actionButtonSpecs[idx].button.frame = NSRect(x: rightX, y: bottomPad, width: w, height: btnH)
+            rightX -= btnGap
         }
     }
 
@@ -2899,7 +3549,7 @@ public final class ConvertAndShrinkWindowController: GotooAccessibleWindowContro
     private let pdfEntries: [FileEntry]
     private let videoEntries: [FileEntry]
     private let skippedCount: Int
-    private var baseContentHeight: CGFloat = 420
+    private var isMaxDimValidationError = false
 
     public var onFinished: ((Int, [String]) -> Void)?
     public var onBatchFinished: ((MediaConversionBatchResult) -> Void)?
@@ -2909,40 +3559,50 @@ public final class ConvertAndShrinkWindowController: GotooAccessibleWindowContro
         }
     }
 
+    private let bodyScrollView = GotooScrollView(frame: .zero)
+    private let bodyDocView = NSView(frame: .zero)
     private let summaryLabel = NSTextField.gotooOpticallyCenteredLabel("")
     private let skippedNoteLabel = NSTextField.gotooOpticallyCenteredLabel("")
 
     // Image section
     private let imageCard = GotooCardView(frame: .zero)
     private let imageSectionTitle = NSTextField.gotooOpticallyCenteredLabel("")
+    private let formatRowLabel = NSTextField.gotooOpticallyCenteredLabel("")
     private let formatPopUp = GotooPopUpButton(frame: .zero)
     private let qualityTitleLabel = NSTextField.gotooOpticallyCenteredLabel("")
     private let qualitySlider = NSSlider(value: 85, minValue: 10, maxValue: 100, target: nil, action: nil)
     private let qualityValueLabel = NSTextField.gotooOpticallyCenteredLabel("85%", alignment: .right)
     private let qualityHintLabel = NSTextField.gotooOpticallyCenteredLabel("", alignment: .right)
+    private let resizeRowLabel = NSTextField.gotooOpticallyCenteredLabel("")
     private let resizeSwitch = GotooToggleSwitch(isOn: false)
     private let maxDimLbl = NSTextField.gotooOpticallyCenteredLabel("")
     private let maxDimField = GotooCapsuleTextField(frame: .zero)
+    private let stripRowLabel = NSTextField.gotooOpticallyCenteredLabel("")
     private let stripMetadataSwitch = GotooToggleSwitch(isOn: true)
     private let stripMetadataDescLabel = NSTextField.gotooOpticallyCenteredLabel("")
 
     // PDF section
     private let pdfCard = GotooCardView(frame: .zero)
     private let pdfSectionTitle = NSTextField.gotooOpticallyCenteredLabel("")
+    private let pdfModeRowLabel = NSTextField.gotooOpticallyCenteredLabel("")
     private let pdfModeSegmented = GotooSegmentedPill(frame: .zero)
+    private let pdfPresetRowLabel = NSTextField.gotooOpticallyCenteredLabel("")
     private let pdfPresetPopUp = GotooPopUpButton(frame: .zero)
+    private let includeImagesRowLabel = NSTextField.gotooOpticallyCenteredLabel("")
     private let includeImagesInPDFSwitch = GotooToggleSwitch(isOn: true)
     private let includeImagesInPDFLbl = NSTextField.gotooOpticallyCenteredLabel("")
 
     // Video section
     private let videoCard = GotooCardView(frame: .zero)
     private let videoSectionTitle = NSTextField.gotooOpticallyCenteredLabel("")
+    private let videoPresetRowLabel = NSTextField.gotooOpticallyCenteredLabel("")
     private let videoPresetPopUp = GotooPopUpButton(frame: .zero)
     private let gifHintLabel = NSTextField.gotooOpticallyCenteredLabel("")
 
     // Destination section
     private let destinationCard = GotooCardView(frame: .zero)
     private let destinationSectionTitle = NSTextField.gotooOpticallyCenteredLabel("")
+    private let destinationRowLabel = NSTextField.gotooOpticallyCenteredLabel("")
     private let destinationPopUp = GotooPopUpButton(frame: .zero)
     private let noteLabel = NSTextField(wrappingLabelWithString: "")
 
@@ -2973,7 +3633,6 @@ public final class ConvertAndShrinkWindowController: GotooAccessibleWindowContro
     private var failureRowLabels: [NSTextField] = []
     private var failureRowDividers: [HairlineView] = []
     private var displayedFailures: [MediaConversionFailure] = []
-    private var appliedFailureSectionHeight: CGFloat = 0
     private var copyResetTask: Task<Void, Never>?
 
     // Footer
@@ -3013,7 +3672,6 @@ public final class ConvertAndShrinkWindowController: GotooAccessibleWindowContro
     private var convertCancelToken: ToolOperationCancelToken?
     private var convertGeneration: UInt64 = 0
     private var isConverting = false
-    private var appliedExtraFooterHeight: CGFloat = 0
 
     private var showsImageSection: Bool {
         !imageEntries.isEmpty || convertibleEntries.isEmpty
@@ -3078,7 +3736,7 @@ public final class ConvertAndShrinkWindowController: GotooAccessibleWindowContro
         includeImagesInPDFLbl.textColor = (selectedPDFMode == .combine && includeImagesInPDFSwitch.isOn) ? theme.inkPrimary : theme.inkTertiary
         gifHintLabel.textColor = theme.inkTertiary
         noteLabel.textColor = theme.inkTertiary
-        progressText.textColor = theme.inkTertiary
+        progressText.textColor = isMaxDimValidationError ? theme.danger : theme.inkTertiary
         footerDivider.lineColor = theme.hairline.scalingAlpha(by: theme.isDark ? 1.05 : 0.75)
         qualitySlider.trackFillColor = theme.accent
         qualitySlider.needsDisplay = true
@@ -3126,12 +3784,35 @@ public final class ConvertAndShrinkWindowController: GotooAccessibleWindowContro
 
     public func applyTextScale() {
         operationBar.applyTextScale()
+        summaryLabel.font = DesignTokens.fontMedium(12.5)
+        skippedNoteLabel.font = DesignTokens.fontSmall(11)
+        for label in sectionTitleLabels {
+            label.font = DesignTokens.fontSection(11.5)
+        }
+        for label in formSecondaryLabels {
+            label.font = DesignTokens.fontSmall(11.5)
+        }
+        qualityTitleLabel.font = DesignTokens.fontSmall(11.5)
+        qualityValueLabel.font = DesignTokens.fontMonoDigits(11.5)
+        qualityHintLabel.font = DesignTokens.fontSmall(10.5)
+        maxDimLbl.font = DesignTokens.fontSmall(11.5)
+        stripMetadataDescLabel.font = DesignTokens.fontSmall(11.5)
+        includeImagesInPDFLbl.font = DesignTokens.fontSmall(11.5)
+        gifHintLabel.font = DesignTokens.fontSmall(10.5)
+        noteLabel.font = DesignTokens.fontSmall(11)
         progressText.font = DesignTokens.fontSmall(11.5)
         failureHeaderLabel.font = DesignTokens.fontMedium(12)
         for label in failureRowLabels {
             label.font = DesignTokens.fontSmall(11.5)
         }
-        for btn in [copyErrorsBtn, closeFailureBtn] {
+        formatPopUp.applyTextScale()
+        maxDimField.font = DesignTokens.fontMonoDigits(12)
+        maxDimField.applyTextScale()
+        pdfModeSegmented.applyTextScale()
+        pdfPresetPopUp.applyTextScale()
+        videoPresetPopUp.applyTextScale()
+        destinationPopUp.applyTextScale()
+        for btn in [convertBtn, cancelBtn, copyErrorsBtn, closeFailureBtn] {
             btn.font = DesignTokens.fontSmall(11.5)
             btn.invalidateIntrinsicContentSize()
         }
@@ -3187,58 +3868,311 @@ public final class ConvertAndShrinkWindowController: GotooAccessibleWindowContro
 
     private func relayoutVerticalSections() {
         guard let win = window, let content = win.contentView else { return }
+        let layout = UtilityWindowScaledLayout()
+        let outerPad = layout.dimension(16)
+        let cardInnerPad = layout.dimension(12)
+        let leftX = outerPad + cardInnerPad
+        let cardGap = layout.rowSpacing(10)
+        let rowGap = layout.rowSpacing(8)
+        let dividerH = DesignTokens.strokeHairline
+
+        let desiredW = layout.dimension(488)
+        let visibleFrame = win.screen?.visibleFrame ?? NSScreen.main?.visibleFrame
+
+        // Footer metrics
+        let footerBottom = layout.dimension(12)
+        let footerTop = layout.dimension(8)
+        let barHeight = max(layout.targetHeight(28), operationBar.preferredHeight())
+        let footerHeight = footerBottom + barHeight + footerTop
+
+        // Compute provisional content width clamped to screen so wrapping labels measure accurately.
+        let provisionalW = layout.clampedWindowContentSize(
+            desired: NSSize(width: desiredW, height: layout.dimension(420)),
+            visibleFrame: visibleFrame
+        ).contentSize.width
+        let cardW = provisionalW - outerPad * 2
+        let cardContentW = max(120, provisionalW - leftX * 2)
+
+        // Scaled row and control metrics shared across all four settings cards.
+        let sectionTitleH = layout.labelHeight(16)
+        let rowLabelW = layout.labelWidth(96, maxWidth: floor(cardContentW * 0.34))
+        let popUpH = max(layout.targetHeight(26), ceil(formatPopUp.intrinsicContentSize.height))
+        let segH = max(layout.targetHeight(26), ceil(pdfModeSegmented.intrinsicContentSize.height))
+        let sliderH = layout.targetHeight(24)
+        let switchW = max(36, layout.targetWidth(36))
+        let switchH = layout.targetHeight(24)
+        let fieldH = max(layout.targetHeight(26), ceil(maxDimField.intrinsicContentSize.height))
+        let singleLineH = layout.labelHeight(18)
+
+        let imageCardH: CGFloat =
+            showsImageSection
+            ? layout.cardHeight(
+                headerHeight: sectionTitleH,
+                rows: [popUpH, sliderH, max(switchH, fieldH), max(switchH, singleLineH)],
+                rowGap: rowGap,
+                topPadding: cardInnerPad,
+                bottomPadding: cardInnerPad
+            )
+            : 0
+
+        let pdfRows: [CGFloat] =
+            showsIncludeImagesRow
+            ? [segH, popUpH, max(switchH, singleLineH)]
+            : [segH, popUpH]
+        let pdfCardH: CGFloat =
+            showsPDFSection
+            ? layout.cardHeight(
+                headerHeight: sectionTitleH,
+                rows: pdfRows,
+                rowGap: rowGap,
+                topPadding: cardInnerPad,
+                bottomPadding: cardInnerPad
+            )
+            : 0
+
+        let gifMeasuredH =
+            gifHintLabel.cell?.cellSize(
+                forBounds: NSRect(x: 0, y: 0, width: cardContentW, height: .greatestFiniteMagnitude)
+            ).height ?? layout.labelHeight(18)
+        let gifHintH = max(layout.labelHeight(18), ceil(gifMeasuredH))
+        let videoCardH: CGFloat =
+            showsVideoSection
+            ? layout.cardHeight(
+                headerHeight: sectionTitleH,
+                rows: [popUpH, gifHintH],
+                rowGap: rowGap,
+                topPadding: cardInnerPad,
+                bottomPadding: cardInnerPad
+            )
+            : 0
+
+        let noteMeasuredH =
+            noteLabel.cell?.cellSize(
+                forBounds: NSRect(x: 0, y: 0, width: cardContentW, height: .greatestFiniteMagnitude)
+            ).height ?? layout.labelHeight(32)
+        let noteH = max(layout.labelHeight(32), ceil(noteMeasuredH))
+        let destCardH = layout.cardHeight(
+            headerHeight: sectionTitleH,
+            rows: [popUpH, noteH],
+            rowGap: rowGap,
+            topPadding: cardInnerPad,
+            bottomPadding: cardInnerPad
+        )
+
+        var visibleCardHeights: [CGFloat] = []
+        if imageCardH > 0 { visibleCardHeights.append(imageCardH) }
+        if pdfCardH > 0 { visibleCardHeights.append(pdfCardH) }
+        if videoCardH > 0 { visibleCardHeights.append(videoCardH) }
+        visibleCardHeights.append(destCardH)
+
+        let totalCardsH = visibleCardHeights.reduce(0, +) + CGFloat(max(0, visibleCardHeights.count - 1)) * cardGap
+        let summaryH = layout.labelHeight(18)
+        let skippedH = skippedCount > 0 ? layout.labelHeight(16) : 0
+        let headerGap = layout.rowSpacing(4)
+        let headerTopPad = layout.dimension(14)
+        let headerBottomGap = layout.rowSpacing(10)
+        let headerTotalH = headerTopPad + summaryH + (skippedCount > 0 ? (headerGap + skippedH) : 0) + headerBottomGap
+        let cardsBottomPad = layout.dimension(12)
+        let docDesiredH = ceil(headerTotalH + totalCardsH + cardsBottomPad)
+
+        let failureCardH = layoutFailureCard(width: cardW)
+        let failureSectionTotal: CGFloat = failureCardH > 0 ? (failureCardH + cardGap) : 0
+        let desiredTotalH = ceil(footerHeight + dividerH + failureSectionTotal + docDesiredH)
+
+        let clamped = layout.clampedWindowContentSize(
+            desired: NSSize(width: desiredW, height: desiredTotalH),
+            visibleFrame: visibleFrame
+        ).contentSize
+
+        let oldFrame = win.frame
+        let targetFrameSize = win.frameRect(forContentRect: NSRect(origin: .zero, size: clamped)).size
+        if abs(oldFrame.size.width - targetFrameSize.width) > 0.5 || abs(oldFrame.size.height - targetFrameSize.height) > 0.5 {
+            let newOrigin = NSPoint(x: oldFrame.origin.x, y: oldFrame.maxY - targetFrameSize.height)
+            win.setFrame(NSRect(origin: newOrigin, size: targetFrameSize), display: false)
+        }
 
         let width = content.bounds.width
-        let footerBottom: CGFloat = 14
-        let footerTop: CGFloat = 8
-        let baseFooterHeight: CGFloat = 50
-        let barHeight = operationBar.preferredHeight()
-        let footerHeight = footerBottom + barHeight + footerTop
-        let extraFooter = max(0, footerHeight - baseFooterHeight)
+        let height = content.bounds.height
+        let resolvedCardW = width - outerPad * 2
+        let resolvedControlW = max(120, width - leftX - controlX)
 
-        let failureCardH = layoutFailureCard(width: width - 32)
-        let failureSectionTotal: CGFloat = failureCardH > 0 ? (failureCardH + 10) : 0
+        // 1. Scrollable settings cards region
+        let scrollY = footerHeight + dividerH + failureSectionTotal
+        let scrollH = max(layout.dimension(120), height - scrollY)
+        bodyScrollView.frame = NSRect(x: 0, y: scrollY, width: width, height: scrollH)
+        let docH = max(scrollH, docDesiredH)
+        bodyDocView.frame = NSRect(x: 0, y: 0, width: width, height: docH)
 
-        let previousExtra = appliedExtraFooterHeight + appliedFailureSectionHeight
-        let targetExtra = extraFooter + failureSectionTotal
-        if abs(targetExtra - previousExtra) > 0.5 {
-            let delta = targetExtra - previousExtra
-            let fixedBottomViews: Set<ObjectIdentifier> = [
-                ObjectIdentifier(footerDivider),
-                ObjectIdentifier(progressText),
-                ObjectIdentifier(operationBar),
-                ObjectIdentifier(cancelBtn),
-                ObjectIdentifier(convertBtn),
-                ObjectIdentifier(failureCard),
-            ]
-            for subview in content.subviews where !fixedBottomViews.contains(ObjectIdentifier(subview)) {
-                subview.frame.origin.y += delta
+        var cursorY = docH - headerTopPad
+        cursorY -= summaryH
+        summaryLabel.frame = NSRect(x: outerPad + 4, y: cursorY, width: width - (outerPad + 4) * 2, height: summaryH)
+        if skippedCount > 0 {
+            cursorY -= headerGap + skippedH
+            skippedNoteLabel.frame = NSRect(x: outerPad + 4, y: cursorY, width: width - (outerPad + 4) * 2, height: skippedH)
+        }
+        cursorY -= headerBottomGap
+
+        // Image card layout
+        if showsImageSection {
+            let cardY = cursorY - imageCardH
+            imageCard.frame = NSRect(x: outerPad, y: cardY, width: resolvedCardW, height: imageCardH)
+            var rowTop = cursorY - cardInnerPad
+            imageSectionTitle.frame = NSRect(x: leftX, y: rowTop - sectionTitleH, width: width - leftX * 2, height: sectionTitleH)
+            rowTop -= sectionTitleH + rowGap
+
+            let fmtY = rowTop - popUpH
+            formatRowLabel.frame = NSRect(x: leftX, y: fmtY, width: rowLabelW, height: popUpH)
+            formatPopUp.frame = NSRect(x: controlX, y: fmtY, width: resolvedControlW, height: popUpH)
+            rowTop = fmtY - rowGap
+
+            let qualY = rowTop - sliderH
+            qualityTitleLabel.frame = NSRect(x: leftX, y: qualY, width: rowLabelW, height: sliderH)
+            let valW = layout.dimension(54)
+            let hintW = layout.dimension(82)
+            qualityValueLabel.frame = NSRect(x: width - leftX - valW, y: qualY, width: valW, height: sliderH)
+            qualityHintLabel.frame = NSRect(x: width - leftX - hintW, y: qualY, width: hintW, height: sliderH)
+            let sliderW = max(80, qualityValueLabel.frame.minX - layout.dimension(8) - controlX)
+            qualitySlider.frame = NSRect(x: controlX, y: qualY, width: sliderW, height: sliderH)
+            rowTop = qualY - rowGap
+
+            let resizeRowH = max(switchH, fieldH)
+            let resizeY = rowTop - resizeRowH
+            resizeRowLabel.frame = NSRect(x: leftX, y: resizeY, width: rowLabelW, height: resizeRowH)
+            resizeSwitch.frame = NSRect(
+                x: controlX,
+                y: resizeY + floor((resizeRowH - switchH) / 2),
+                width: switchW,
+                height: switchH
+            )
+            let maxDimFieldW = max(layout.dimension(88), layout.targetWidth(88))
+            maxDimField.frame = NSRect(
+                x: width - leftX - maxDimFieldW,
+                y: resizeY + floor((resizeRowH - fieldH) / 2),
+                width: maxDimFieldW,
+                height: fieldH
+            )
+            let maxDimLabelX = resizeSwitch.frame.maxX + layout.dimension(8)
+            maxDimLbl.frame = NSRect(
+                x: maxDimLabelX,
+                y: resizeY,
+                width: max(60, maxDimField.frame.minX - layout.dimension(8) - maxDimLabelX),
+                height: resizeRowH
+            )
+            rowTop = resizeY - rowGap
+
+            let stripRowH = max(switchH, singleLineH)
+            let stripY = rowTop - stripRowH
+            stripRowLabel.frame = NSRect(x: leftX, y: stripY, width: rowLabelW, height: stripRowH)
+            stripMetadataSwitch.frame = NSRect(
+                x: controlX,
+                y: stripY + floor((stripRowH - switchH) / 2),
+                width: switchW,
+                height: switchH
+            )
+            let stripDescX = stripMetadataSwitch.frame.maxX + layout.dimension(8)
+            stripMetadataDescLabel.frame = NSRect(
+                x: stripDescX,
+                y: stripY,
+                width: max(80, width - leftX - stripDescX),
+                height: stripRowH
+            )
+
+            cursorY = cardY - cardGap
+        }
+
+        // PDF card layout
+        if showsPDFSection {
+            let cardY = cursorY - pdfCardH
+            pdfCard.frame = NSRect(x: outerPad, y: cardY, width: resolvedCardW, height: pdfCardH)
+            var rowTop = cursorY - cardInnerPad
+            pdfSectionTitle.frame = NSRect(x: leftX, y: rowTop - sectionTitleH, width: width - leftX * 2, height: sectionTitleH)
+            rowTop -= sectionTitleH + rowGap
+
+            let modeY = rowTop - segH
+            pdfModeRowLabel.frame = NSRect(x: leftX, y: modeY, width: rowLabelW, height: segH)
+            pdfModeSegmented.frame = NSRect(x: controlX, y: modeY, width: resolvedControlW, height: segH)
+            rowTop = modeY - rowGap
+
+            let presetY = rowTop - popUpH
+            pdfPresetRowLabel.frame = NSRect(x: leftX, y: presetY, width: rowLabelW, height: popUpH)
+            pdfPresetPopUp.frame = NSRect(x: controlX, y: presetY, width: resolvedControlW, height: popUpH)
+            rowTop = presetY - rowGap
+
+            if showsIncludeImagesRow {
+                let incRowH = max(switchH, singleLineH)
+                let incY = rowTop - incRowH
+                includeImagesRowLabel.frame = NSRect(x: leftX, y: incY, width: rowLabelW, height: incRowH)
+                includeImagesInPDFSwitch.frame = NSRect(
+                    x: controlX,
+                    y: incY + floor((incRowH - switchH) / 2),
+                    width: switchW,
+                    height: switchH
+                )
+                let incDescX = includeImagesInPDFSwitch.frame.maxX + layout.dimension(8)
+                includeImagesInPDFLbl.frame = NSRect(
+                    x: incDescX,
+                    y: incY,
+                    width: max(80, width - leftX - incDescX),
+                    height: incRowH
+                )
             }
-            win.setContentSize(NSSize(width: width, height: baseContentHeight + targetExtra))
-            appliedExtraFooterHeight = extraFooter
-            appliedFailureSectionHeight = failureSectionTotal
+
+            cursorY = cardY - cardGap
         }
 
+        // Video card layout
+        if showsVideoSection {
+            let cardY = cursorY - videoCardH
+            videoCard.frame = NSRect(x: outerPad, y: cardY, width: resolvedCardW, height: videoCardH)
+            var rowTop = cursorY - cardInnerPad
+            videoSectionTitle.frame = NSRect(x: leftX, y: rowTop - sectionTitleH, width: width - leftX * 2, height: sectionTitleH)
+            rowTop -= sectionTitleH + rowGap
+
+            let presetY = rowTop - popUpH
+            videoPresetRowLabel.frame = NSRect(x: leftX, y: presetY, width: rowLabelW, height: popUpH)
+            videoPresetPopUp.frame = NSRect(x: controlX, y: presetY, width: resolvedControlW, height: popUpH)
+            rowTop = presetY - rowGap
+
+            gifHintLabel.frame = NSRect(x: leftX, y: rowTop - gifHintH, width: width - leftX * 2, height: gifHintH)
+            cursorY = cardY - cardGap
+        }
+
+        // Destination card layout
+        let destCardY = cursorY - destCardH
+        destinationCard.frame = NSRect(x: outerPad, y: destCardY, width: resolvedCardW, height: destCardH)
+        var destRowTop = cursorY - cardInnerPad
+        destinationSectionTitle.frame = NSRect(x: leftX, y: destRowTop - sectionTitleH, width: width - leftX * 2, height: sectionTitleH)
+        destRowTop -= sectionTitleH + rowGap
+
+        let destY = destRowTop - popUpH
+        destinationRowLabel.frame = NSRect(x: leftX, y: destY, width: rowLabelW, height: popUpH)
+        destinationPopUp.frame = NSRect(x: controlX, y: destY, width: resolvedControlW, height: popUpH)
+        destRowTop = destY - rowGap
+
+        noteLabel.frame = NSRect(x: leftX, y: destRowTop - noteH, width: width - leftX * 2, height: noteH)
+
+        // 2. Failure summary card above footer
         if failureCardH > 0 {
-            failureCard.frame = NSRect(x: 16, y: footerHeight + 10, width: width - 32, height: failureCardH)
+            failureCard.frame = NSRect(x: outerPad, y: footerHeight + dividerH + cardGap / 2, width: resolvedCardW, height: failureCardH)
         }
 
-        footerDivider.frame = NSRect(x: 0, y: footerHeight, width: width, height: DesignTokens.strokeHairline)
-        let convertWidth = max(86, ceil(convertBtn.intrinsicContentSize.width))
-        let cancelWidth = max(80, ceil(cancelBtn.intrinsicContentSize.width))
-        convertBtn.frame = NSRect(x: width - 16 - convertWidth, y: footerBottom, width: convertWidth, height: barHeight)
-        cancelBtn.frame = NSRect(x: convertBtn.frame.minX - 8 - cancelWidth, y: footerBottom, width: cancelWidth, height: barHeight)
+        // 3. Fixed footer
+        footerDivider.frame = NSRect(x: 0, y: footerHeight, width: width, height: dividerH)
+        let convertWidth = max(layout.dimension(86), ceil(convertBtn.intrinsicContentSize.width))
+        let cancelWidth = max(layout.dimension(80), ceil(cancelBtn.intrinsicContentSize.width))
+        convertBtn.frame = NSRect(x: width - outerPad - convertWidth, y: footerBottom, width: convertWidth, height: barHeight)
+        cancelBtn.frame = NSRect(x: convertBtn.frame.minX - layout.dimension(8) - cancelWidth, y: footerBottom, width: cancelWidth, height: barHeight)
         operationBar.frame = NSRect(
-            x: 16,
+            x: outerPad,
             y: footerBottom,
-            width: max(120, convertBtn.frame.minX - 10 - 16),
+            width: max(120, convertBtn.frame.minX - layout.dimension(10) - outerPad),
             height: barHeight
         )
-        let progressHeight = DesignTokens.scaledDimension(16)
+        let progressHeight = layout.labelHeight(16)
         progressText.frame = NSRect(
-            x: 18,
+            x: outerPad + 2,
             y: footerBottom + floor((barHeight - progressHeight) / 2),
-            width: max(80, cancelBtn.frame.minX - 10 - 18),
+            width: max(80, cancelBtn.frame.minX - layout.dimension(10) - (outerPad + 2)),
             height: progressHeight
         )
         operationBar.needsLayout = true
@@ -3380,39 +4314,23 @@ public final class ConvertAndShrinkWindowController: GotooAccessibleWindowContro
         content.wantsLayer = true
         content.layer?.backgroundColor = theme.windowBackground.cgColor
 
-        let W: CGFloat = 488
-        let cardGap: CGFloat = 10
-        let footerH: CGFloat = 54
-        let headerH: CGFloat = skippedCount > 0 ? 52 : 34
-        let imageCardH: CGFloat = showsImageSection ? 174 : 0
-        let pdfCardH: CGFloat = showsPDFSection ? (showsIncludeImagesRow ? 132 : 100) : 0
-        let videoCardH: CGFloat = showsVideoSection ? 92 : 0
-        let destCardH: CGFloat = 106
-
-        var visibleCardHeights: [CGFloat] = []
-        if imageCardH > 0 { visibleCardHeights.append(imageCardH) }
-        if pdfCardH > 0 { visibleCardHeights.append(pdfCardH) }
-        if videoCardH > 0 { visibleCardHeights.append(videoCardH) }
-        visibleCardHeights.append(destCardH)
-
-        let totalCardsH = visibleCardHeights.reduce(0, +) + CGFloat(max(0, visibleCardHeights.count - 1)) * cardGap
-        let totalH = footerH + 14 + totalCardsH + 12 + headerH
-        baseContentHeight = totalH
-        win.setContentSize(NSSize(width: W, height: totalH))
-
-        var cursorY = totalH - 14
+        // Scrollable body host above failureCard and fixed footer
+        bodyScrollView.hasVerticalScroller = true
+        bodyScrollView.hasHorizontalScroller = false
+        bodyScrollView.autohidesScrollers = true
+        bodyScrollView.drawsBackground = false
+        bodyScrollView.borderType = .noBorder
+        bodyScrollView.documentView = bodyDocView
+        content.addSubview(bodyScrollView)
 
         // Header summary
-        cursorY -= 18
         summaryLabel.stringValue = buildSummaryText()
         summaryLabel.font = DesignTokens.fontMedium(12.5)
         summaryLabel.textColor = theme.inkPrimary
         summaryLabel.lineBreakMode = .byTruncatingMiddle
-        summaryLabel.frame = NSRect(x: 20, y: cursorY, width: W - 40, height: 18)
-        content.addSubview(summaryLabel)
+        bodyDocView.addSubview(summaryLabel)
 
         if skippedCount > 0 {
-            cursorY -= 18
             skippedNoteLabel.stringValue = String(
                 format: GotooL10n.text(
                     "convert.summary.skipped",
@@ -3422,60 +4340,47 @@ public final class ConvertAndShrinkWindowController: GotooAccessibleWindowContro
             )
             skippedNoteLabel.font = DesignTokens.fontSmall(11)
             skippedNoteLabel.textColor = theme.inkTertiary
-            skippedNoteLabel.frame = NSRect(x: 20, y: cursorY, width: W - 40, height: 16)
-            content.addSubview(skippedNoteLabel)
+            bodyDocView.addSubview(skippedNoteLabel)
         }
 
-        cursorY -= 12
-
-        func addSectionHeader(_ label: NSTextField, title: String, topY: CGFloat) {
+        func addSectionHeader(_ label: NSTextField, title: String) {
             label.stringValue = title
             label.font = DesignTokens.fontSection(11.5)
             label.textColor = theme.inkPrimary
-            label.frame = NSRect(x: 28, y: topY - 22, width: W - 56, height: 16)
             sectionTitleLabels.append(label)
-            content.addSubview(label)
+            bodyDocView.addSubview(label)
         }
 
-        func addRowLabel(_ label: NSTextField, title: String, y: CGFloat, width: CGFloat = 96) {
+        func addRowLabel(_ label: NSTextField, title: String) {
             label.stringValue = title
             label.font = DesignTokens.fontSmall(11.5)
             label.textColor = theme.inkSecondary
             label.alignment = .left
-            label.frame = NSRect(x: 28, y: y, width: width, height: 22)
             formSecondaryLabels.append(label)
-            content.addSubview(label)
+            bodyDocView.addSubview(label)
         }
 
         // 1. Images Section
         if showsImageSection {
-            let cardY = cursorY - imageCardH
             imageCard.showsShadow = false
-            imageCard.frame = NSRect(x: 16, y: cardY, width: W - 32, height: imageCardH)
             allCards.append(imageCard)
-            content.addSubview(imageCard)
+            bodyDocView.addSubview(imageCard)
 
             addSectionHeader(
                 imageSectionTitle,
-                title: GotooL10n.text("convert.section.images", defaultValue: "Images"),
-                topY: cursorY
+                title: GotooL10n.text("convert.section.images", defaultValue: "Images")
             )
 
-            let fmtY = cursorY - 54
-            let fmtLbl = NSTextField.gotooOpticallyCenteredLabel("")
-            addRowLabel(fmtLbl, title: GotooL10n.text("convert.images.format", defaultValue: "Format"), y: fmtY + 2)
+            addRowLabel(formatRowLabel, title: GotooL10n.text("convert.images.format", defaultValue: "Format"))
             formatPopUp.setCases(ImageOutputFormat.allCases, selected: .jpeg, title: \.rawValue)
             formatPopUp.onSelect = { [weak self] _, _ in self?.formatChanged() }
-            formatPopUp.frame = NSRect(x: 130, y: fmtY, width: W - 158, height: 26)
-            GotooAccessibilityHelpers.associateLabel(fmtLbl, with: formatPopUp)
-            content.addSubview(formatPopUp)
+            GotooAccessibilityHelpers.associateLabel(formatRowLabel, with: formatPopUp)
+            bodyDocView.addSubview(formatPopUp)
 
-            let qualY = fmtY - 34
             qualityTitleLabel.stringValue = GotooL10n.text("convert.images.quality", defaultValue: "Quality")
             qualityTitleLabel.font = DesignTokens.fontSmall(11.5)
             qualityTitleLabel.textColor = theme.inkSecondary
-            qualityTitleLabel.frame = NSRect(x: 28, y: qualY + 1, width: 96, height: 20)
-            content.addSubview(qualityTitleLabel)
+            bodyDocView.addSubview(qualityTitleLabel)
 
             qualitySlider.cell = ConvertSliderCell()
             qualitySlider.minValue = 10
@@ -3484,146 +4389,117 @@ public final class ConvertAndShrinkWindowController: GotooAccessibleWindowContro
             qualitySlider.trackFillColor = theme.accent
             qualitySlider.target = self
             qualitySlider.action = #selector(sliderChanged)
-            qualitySlider.frame = NSRect(x: 130, y: qualY + 1, width: W - 216, height: 20)
             GotooAccessibilityHelpers.associateLabel(qualityTitleLabel, with: qualitySlider)
-            content.addSubview(qualitySlider)
+            bodyDocView.addSubview(qualitySlider)
 
             qualityValueLabel.font = DesignTokens.fontMonoDigits(11.5)
             qualityValueLabel.textColor = theme.inkPrimary
-            qualityValueLabel.frame = NSRect(x: W - 82, y: qualY + 1, width: 54, height: 20)
-            content.addSubview(qualityValueLabel)
+            bodyDocView.addSubview(qualityValueLabel)
 
             qualityHintLabel.stringValue = GotooL10n.text("convert.images.lossless", defaultValue: "Lossless")
             qualityHintLabel.font = DesignTokens.fontSmall(10.5)
             qualityHintLabel.textColor = theme.inkTertiary
-            qualityHintLabel.frame = NSRect(x: W - 110, y: qualY + 1, width: 82, height: 20)
-            content.addSubview(qualityHintLabel)
+            bodyDocView.addSubview(qualityHintLabel)
 
-            let resizeY = qualY - 36
-            let resizeLbl = NSTextField.gotooOpticallyCenteredLabel("")
-            addRowLabel(resizeLbl, title: GotooL10n.text("convert.images.resize", defaultValue: "Max Size"), y: resizeY + 2)
-            resizeSwitch.frame = NSRect(x: 130, y: resizeY + 3, width: 34, height: 19)
+            addRowLabel(resizeRowLabel, title: GotooL10n.text("convert.images.resize", defaultValue: "Max Size"))
             resizeSwitch.onToggle = { [weak self] on in
                 self?.maxDimField.isEnabled = on
+                if !on {
+                    self?.clearMaxDimValidationError()
+                }
                 let theme = AppState.shared.resolvedTheme
                 self?.maxDimLbl.textColor = on ? theme.inkPrimary : theme.inkTertiary
                 self?.rebuildKeyViewLoop()
             }
-            GotooAccessibilityHelpers.associateLabel(resizeLbl, with: resizeSwitch)
-            content.addSubview(resizeSwitch)
+            GotooAccessibilityHelpers.associateLabel(resizeRowLabel, with: resizeSwitch)
+            bodyDocView.addSubview(resizeSwitch)
 
             maxDimLbl.stringValue = GotooL10n.text("convert.images.maxDimensionPx", defaultValue: "Longest edge (px)")
             maxDimLbl.font = DesignTokens.fontSmall(11.5)
             maxDimLbl.textColor = theme.inkTertiary
-            maxDimLbl.frame = NSRect(x: 172, y: resizeY + 2, width: 120, height: 22)
-            content.addSubview(maxDimLbl)
+            bodyDocView.addSubview(maxDimLbl)
 
             maxDimField.stringValue = "1920"
             maxDimField.font = DesignTokens.fontMonoDigits(12)
             maxDimField.isEnabled = false
-            maxDimField.frame = NSRect(x: W - 116, y: resizeY, width: 88, height: 25)
+            maxDimField.onTextChanged = { [weak self] _ in
+                self?.clearMaxDimValidationError()
+            }
             maxDimField.onSubmit = { [weak self] _ in self?.startConvert() }
             GotooAccessibilityHelpers.associateLabel(maxDimLbl, with: maxDimField)
-            content.addSubview(maxDimField)
+            bodyDocView.addSubview(maxDimField)
 
-            let stripY = resizeY - 34
-            let stripLbl = NSTextField.gotooOpticallyCenteredLabel("")
-            addRowLabel(stripLbl, title: GotooL10n.text("convert.images.privacy", defaultValue: "Privacy"), y: stripY + 1)
-            stripMetadataSwitch.frame = NSRect(x: 130, y: stripY + 2, width: 34, height: 19)
-            stripMetadataSwitch.onToggle = { [weak self] on in
-                let theme = AppState.shared.resolvedTheme
-                self?.stripMetadataDescLabel.textColor = on ? theme.inkPrimary : theme.inkTertiary
-            }
-            GotooAccessibilityHelpers.associateLabel(stripLbl, with: stripMetadataSwitch)
-            content.addSubview(stripMetadataSwitch)
-
+            addRowLabel(stripRowLabel, title: GotooL10n.text("convert.images.privacy", defaultValue: "Privacy"))
             stripMetadataDescLabel.stringValue = GotooL10n.text(
                 "convert.images.stripMetadata",
                 defaultValue: "Remove EXIF, GPS & camera metadata"
             )
             stripMetadataDescLabel.font = DesignTokens.fontSmall(11.5)
             stripMetadataDescLabel.textColor = theme.inkPrimary
-            stripMetadataDescLabel.frame = NSRect(x: 172, y: stripY + 1, width: W - 200, height: 22)
-            content.addSubview(stripMetadataDescLabel)
+            bodyDocView.addSubview(stripMetadataDescLabel)
 
-            cursorY = cardY - cardGap
+            stripMetadataSwitch.onToggle = { [weak self] on in
+                let theme = AppState.shared.resolvedTheme
+                self?.stripMetadataDescLabel.textColor = on ? theme.inkPrimary : theme.inkTertiary
+            }
+            GotooAccessibilityHelpers.associateLabel(stripMetadataDescLabel, with: stripMetadataSwitch)
+            bodyDocView.addSubview(stripMetadataSwitch)
         }
 
         // 2. PDF Section
         if showsPDFSection {
-            let cardY = cursorY - pdfCardH
             pdfCard.showsShadow = false
-            pdfCard.frame = NSRect(x: 16, y: cardY, width: W - 32, height: pdfCardH)
             allCards.append(pdfCard)
-            content.addSubview(pdfCard)
+            bodyDocView.addSubview(pdfCard)
 
             addSectionHeader(
                 pdfSectionTitle,
-                title: GotooL10n.text("convert.section.pdf", defaultValue: "PDF Documents"),
-                topY: cursorY
+                title: GotooL10n.text("convert.section.pdf", defaultValue: "PDF Documents")
             )
 
-            let modeY = cursorY - 54
-            let modeLbl = NSTextField.gotooOpticallyCenteredLabel("")
-            addRowLabel(modeLbl, title: GotooL10n.text("convert.pdf.action", defaultValue: "Action"), y: modeY + 2)
+            addRowLabel(pdfModeRowLabel, title: GotooL10n.text("convert.pdf.action", defaultValue: "Action"))
             pdfModeSegmented.configure(titles: PDFConversionMode.allCases.map(\.localizedTitle))
             pdfModeSegmented.selectedIndex = pdfEntries.count > 1 ? 1 : 0
             pdfModeSegmented.onSelect = { [weak self] _ in self?.pdfModeChanged() }
-            pdfModeSegmented.frame = NSRect(x: 130, y: modeY, width: W - 158, height: 26)
-            GotooAccessibilityHelpers.associateLabel(modeLbl, with: pdfModeSegmented)
-            content.addSubview(pdfModeSegmented)
+            GotooAccessibilityHelpers.associateLabel(pdfModeRowLabel, with: pdfModeSegmented)
+            bodyDocView.addSubview(pdfModeSegmented)
 
-            let presetY = modeY - 34
-            let presetLbl = NSTextField.gotooOpticallyCenteredLabel("")
-            addRowLabel(presetLbl, title: GotooL10n.text("convert.pdf.compression", defaultValue: "Compression"), y: presetY + 2)
+            addRowLabel(pdfPresetRowLabel, title: GotooL10n.text("convert.pdf.compression", defaultValue: "Compression"))
             pdfPresetPopUp.setCases(PDFShrinkPreset.allCases, selected: .medium, title: \.localizedTitle)
-            pdfPresetPopUp.frame = NSRect(x: 130, y: presetY, width: W - 158, height: 26)
-            GotooAccessibilityHelpers.associateLabel(presetLbl, with: pdfPresetPopUp)
-            content.addSubview(pdfPresetPopUp)
+            GotooAccessibilityHelpers.associateLabel(pdfPresetRowLabel, with: pdfPresetPopUp)
+            bodyDocView.addSubview(pdfPresetPopUp)
 
             if showsIncludeImagesRow {
-                let incY = presetY - 32
-                let incLbl = NSTextField.gotooOpticallyCenteredLabel("")
-                addRowLabel(incLbl, title: GotooL10n.text("convert.pdf.mergeImages", defaultValue: "Merge"), y: incY + 1)
-                includeImagesInPDFSwitch.frame = NSRect(x: 130, y: incY + 2, width: 34, height: 19)
-                includeImagesInPDFSwitch.onToggle = { [weak self] _ in self?.pdfModeChanged() }
-                GotooAccessibilityHelpers.associateLabel(incLbl, with: includeImagesInPDFSwitch)
-                content.addSubview(includeImagesInPDFSwitch)
-
+                addRowLabel(includeImagesRowLabel, title: GotooL10n.text("convert.pdf.mergeImages", defaultValue: "Merge"))
                 includeImagesInPDFLbl.stringValue = GotooL10n.text(
                     "convert.pdf.includeImages",
                     defaultValue: "Include selected images in combined PDF"
                 )
                 includeImagesInPDFLbl.font = DesignTokens.fontSmall(11.5)
-                includeImagesInPDFLbl.frame = NSRect(x: 172, y: incY + 1, width: W - 200, height: 22)
-                content.addSubview(includeImagesInPDFLbl)
-            }
+                bodyDocView.addSubview(includeImagesInPDFLbl)
 
-            cursorY = cardY - cardGap
+                includeImagesInPDFSwitch.onToggle = { [weak self] _ in self?.pdfModeChanged() }
+                GotooAccessibilityHelpers.associateLabel(includeImagesInPDFLbl, with: includeImagesInPDFSwitch)
+                bodyDocView.addSubview(includeImagesInPDFSwitch)
+            }
         }
 
         // 3. Video Section
         if showsVideoSection {
-            let cardY = cursorY - videoCardH
             videoCard.showsShadow = false
-            videoCard.frame = NSRect(x: 16, y: cardY, width: W - 32, height: videoCardH)
             allCards.append(videoCard)
-            content.addSubview(videoCard)
+            bodyDocView.addSubview(videoCard)
 
             addSectionHeader(
                 videoSectionTitle,
-                title: GotooL10n.text("convert.section.video", defaultValue: "Videos"),
-                topY: cursorY
+                title: GotooL10n.text("convert.section.video", defaultValue: "Videos")
             )
 
-            let presetY = cursorY - 54
-            let videoLbl = NSTextField.gotooOpticallyCenteredLabel("")
-            addRowLabel(videoLbl, title: GotooL10n.text("convert.video.preset", defaultValue: "Output"), y: presetY + 2)
+            addRowLabel(videoPresetRowLabel, title: GotooL10n.text("convert.video.preset", defaultValue: "Output"))
             videoPresetPopUp.setCases(VideoConversionPreset.allCases, selected: .mp41080p, title: \.localizedTitle)
             videoPresetPopUp.onSelect = { [weak self] _, _ in self?.videoPresetChanged() }
-            videoPresetPopUp.frame = NSRect(x: 130, y: presetY, width: W - 158, height: 26)
-            GotooAccessibilityHelpers.associateLabel(videoLbl, with: videoPresetPopUp)
-            content.addSubview(videoPresetPopUp)
+            GotooAccessibilityHelpers.associateLabel(videoPresetRowLabel, with: videoPresetPopUp)
+            bodyDocView.addSubview(videoPresetPopUp)
 
             gifHintLabel.stringValue = GotooL10n.text(
                 "convert.video.gifHint",
@@ -3631,38 +4507,28 @@ public final class ConvertAndShrinkWindowController: GotooAccessibleWindowContro
             )
             gifHintLabel.font = DesignTokens.fontSmall(10.5)
             gifHintLabel.textColor = theme.inkTertiary
-            gifHintLabel.frame = NSRect(x: 28, y: cardY + 10, width: W - 56, height: 18)
-            content.addSubview(gifHintLabel)
-
-            cursorY = cardY - cardGap
+            bodyDocView.addSubview(gifHintLabel)
         }
 
         // 4. Destination Section
-        let destCardY = cursorY - destCardH
         destinationCard.showsShadow = false
-        destinationCard.frame = NSRect(x: 16, y: destCardY, width: W - 32, height: destCardH)
         allCards.append(destinationCard)
-        content.addSubview(destinationCard)
+        bodyDocView.addSubview(destinationCard)
 
         addSectionHeader(
             destinationSectionTitle,
-            title: GotooL10n.text("convert.section.destination", defaultValue: "Destination"),
-            topY: cursorY
+            title: GotooL10n.text("convert.section.destination", defaultValue: "Destination")
         )
 
-        let destY = cursorY - 54
-        let destLbl = NSTextField.gotooOpticallyCenteredLabel("")
-        addRowLabel(destLbl, title: GotooL10n.text("convert.destination.saveTo", defaultValue: "Save To"), y: destY + 2)
+        addRowLabel(destinationRowLabel, title: GotooL10n.text("convert.destination.saveTo", defaultValue: "Save To"))
         destinationPopUp.setCases(ConversionDestinationMode.allCases, selected: .nextToOriginals, title: \.localizedTitle)
         destinationPopUp.onSelect = { [weak self] _, _ in self?.destinationChanged() }
-        destinationPopUp.frame = NSRect(x: 130, y: destY, width: W - 158, height: 26)
-        GotooAccessibilityHelpers.associateLabel(destLbl, with: destinationPopUp)
-        content.addSubview(destinationPopUp)
+        GotooAccessibilityHelpers.associateLabel(destinationRowLabel, with: destinationPopUp)
+        bodyDocView.addSubview(destinationPopUp)
 
         noteLabel.font = DesignTokens.fontSmall(11)
         noteLabel.textColor = theme.inkTertiary
-        noteLabel.frame = NSRect(x: 28, y: destCardY + 10, width: W - 56, height: 32)
-        content.addSubview(noteLabel)
+        bodyDocView.addSubview(noteLabel)
 
         // Inline failure summary card (hidden until a batch finishes with failures)
         failureCard.wantsLayer = true
@@ -3703,19 +4569,16 @@ public final class ConvertAndShrinkWindowController: GotooAccessibleWindowContro
         content.addSubview(failureCard)
 
         // Footer
-        footerDivider.frame = NSRect(x: 0, y: footerH - 2, width: W, height: DesignTokens.strokeHairline)
         footerDivider.lineColor = theme.hairline.scalingAlpha(by: theme.isDark ? 1.05 : 0.75)
         content.addSubview(footerDivider)
 
         progressText.font = DesignTokens.fontSmall(11.5)
         progressText.textColor = theme.inkTertiary
-        progressText.frame = NSRect(x: 18, y: 16, width: W - 216, height: 22)
         content.addSubview(progressText)
 
         operationBar.announcementService = announcementService
         operationBar.announcementChannel = .fileTools
         operationBar.announcementElementProvider = { [weak self] in self?.window }
-        operationBar.frame = NSRect(x: 16, y: 13, width: W - 128, height: 28)
         operationBar.onCancel = { [weak self] in
             self?.cancelActiveConversion()
         }
@@ -3723,14 +4586,12 @@ public final class ConvertAndShrinkWindowController: GotooAccessibleWindowContro
 
         cancelBtn.target = self
         cancelBtn.action = #selector(cancel)
-        cancelBtn.frame = NSRect(x: W - 190, y: 13, width: 80, height: 28)
         content.addSubview(cancelBtn)
 
         convertBtn.keyEquivalent = "\r"
         convertBtn.target = self
         convertBtn.action = #selector(startConvert)
         convertBtn.isEnabled = !convertibleEntries.isEmpty
-        convertBtn.frame = NSRect(x: W - 102, y: 13, width: 86, height: 28)
         content.addSubview(convertBtn)
 
         formatChanged()
@@ -3801,11 +4662,108 @@ public final class ConvertAndShrinkWindowController: GotooAccessibleWindowContro
         destinationPopUp.selectedCase(from: ConversionDestinationMode.allCases) ?? .nextToOriginals
     }
 
+    private enum MaxDimensionValidationError: Error {
+        case invalid(String)
+    }
+
+    private func validateMaxDimension() -> Result<Int?, MaxDimensionValidationError> {
+        guard showsImageSection, resizeSwitch.isOn else {
+            return .success(nil)
+        }
+        let trimmed = maxDimField.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
+        if let parsed = Int(trimmed), parsed >= 16 {
+            return .success(parsed)
+        }
+        let errorMsg = GotooL10n.text(
+            "convert.images.error.invalidMaxDimension",
+            defaultValue: "Enter a whole number of at least 16 px for longest edge."
+        )
+        return .failure(.invalid(errorMsg))
+    }
+
+    private func clearMaxDimValidationError() {
+        guard isMaxDimValidationError || maxDimField.showsValidationError else { return }
+        isMaxDimValidationError = false
+        maxDimField.showsValidationError = false
+        progressText.stringValue = ""
+        progressText.textColor = AppState.shared.resolvedTheme.inkTertiary
+    }
+
+    private func mediaAwareCompletionMessage(processedCount: Int, total: Int, failureCount: Int) -> String {
+        let hasImages = !imageEntries.isEmpty
+        let hasPDFs = !pdfEntries.isEmpty
+        let hasVideos = !videoEntries.isEmpty
+        let typeCount = (hasImages ? 1 : 0) + (hasPDFs ? 1 : 0) + (hasVideos ? 1 : 0)
+
+        if failureCount == 0 {
+            if typeCount == 1 && hasImages {
+                return String(
+                    format: GotooL10n.text("convert.status.completed.images", defaultValue: "Converted %lld of %lld image(s)"),
+                    Int64(processedCount),
+                    Int64(total)
+                )
+            }
+            if typeCount == 1 && hasPDFs {
+                return String(
+                    format: GotooL10n.text("convert.status.completed.pdfs", defaultValue: "Converted %lld of %lld PDF(s)"),
+                    Int64(processedCount),
+                    Int64(total)
+                )
+            }
+            if typeCount == 1 && hasVideos {
+                return String(
+                    format: GotooL10n.text("convert.status.completed.videos", defaultValue: "Converted %lld of %lld video(s)"),
+                    Int64(processedCount),
+                    Int64(total)
+                )
+            }
+            return String(
+                format: GotooL10n.text("convert.status.completed.mixed", defaultValue: "Converted %lld of %lld media items"),
+                Int64(processedCount),
+                Int64(total)
+            )
+        } else {
+            if typeCount == 1 && hasImages {
+                return String(
+                    format: GotooL10n.text("convert.status.completedWithFailures.images", defaultValue: "Converted %lld image(s) (%lld failed)"),
+                    Int64(processedCount),
+                    Int64(failureCount)
+                )
+            }
+            if typeCount == 1 && hasPDFs {
+                return String(
+                    format: GotooL10n.text("convert.status.completedWithFailures.pdfs", defaultValue: "Converted %lld PDF(s) (%lld failed)"),
+                    Int64(processedCount),
+                    Int64(failureCount)
+                )
+            }
+            if typeCount == 1 && hasVideos {
+                return String(
+                    format: GotooL10n.text("convert.status.completedWithFailures.videos", defaultValue: "Converted %lld video(s) (%lld failed)"),
+                    Int64(processedCount),
+                    Int64(failureCount)
+                )
+            }
+            return String(
+                format: GotooL10n.text("convert.status.completedWithFailures.mixed", defaultValue: "Converted %lld media items (%lld failed)"),
+                Int64(processedCount),
+                Int64(failureCount)
+            )
+        }
+    }
+
     public func currentOptions() -> MediaConversionOptions {
-        MediaConversionOptions(
+        let validatedMaxDim: Int?
+        switch validateMaxDimension() {
+        case .success(let value):
+            validatedMaxDim = value
+        case .failure:
+            validatedMaxDim = nil
+        }
+        return MediaConversionOptions(
             imageFormat: selectedImageFormat,
             imageQuality: qualitySlider.doubleValue / 100.0,
-            imageMaxDimension: resizeSwitch.isOn ? max(16, Int(maxDimField.stringValue) ?? 1920) : nil,
+            imageMaxDimension: validatedMaxDim,
             stripImageMetadata: stripMetadataSwitch.isOn,
             pdfMode: selectedPDFMode,
             pdfShrinkPreset: selectedPDFShrinkPreset,
@@ -3868,6 +4826,31 @@ public final class ConvertAndShrinkWindowController: GotooAccessibleWindowContro
     internal var copyErrorsButtonForTesting: GotooPillButton { copyErrorsBtn }
     internal var closeFailureButtonForTesting: GotooPillButton { closeFailureBtn }
     internal var failureSummaryCopyTextForTesting: String { formattedFailureCopyText() }
+    internal var qualitySliderForTesting: NSSlider { qualitySlider }
+    internal var resizeSwitchForTesting: GotooToggleSwitch { resizeSwitch }
+    internal var stripMetadataSwitchForTesting: GotooToggleSwitch { stripMetadataSwitch }
+    internal var includeImagesInPDFSwitchForTesting: GotooToggleSwitch { includeImagesInPDFSwitch }
+    internal var maxDimFieldForTesting: GotooCapsuleTextField { maxDimField }
+    internal var stripMetadataDescLabelForTesting: NSTextField { stripMetadataDescLabel }
+    internal var includeImagesInPDFLabelForTesting: NSTextField { includeImagesInPDFLbl }
+    internal var visibleCardsForTesting: [GotooCardView] { allCards }
+    internal var isMaxDimValidationErrorForTesting: Bool { isMaxDimValidationError && maxDimField.showsValidationError }
+
+    internal func setResizeEnabledForTesting(_ enabled: Bool) {
+        resizeSwitch.isOn = enabled
+        maxDimField.isEnabled = enabled
+        if !enabled {
+            clearMaxDimValidationError()
+        }
+    }
+
+    internal func setMaxDimensionTextForTesting(_ text: String) {
+        maxDimField.stringValue = text
+    }
+
+    internal func completionMessageForTesting(processedCount: Int, total: Int, failureCount: Int) -> String {
+        mediaAwareCompletionMessage(processedCount: processedCount, total: total, failureCount: failureCount)
+    }
 
     internal func startConvertForTesting() {
         startConvert()
@@ -3875,6 +4858,23 @@ public final class ConvertAndShrinkWindowController: GotooAccessibleWindowContro
 
     @objc private func startConvert() {
         guard !convertibleEntries.isEmpty, !isConverting else { return }
+        switch validateMaxDimension() {
+        case .success:
+            clearMaxDimValidationError()
+        case .failure(.invalid(let errorMsg)):
+            isMaxDimValidationError = true
+            maxDimField.showsValidationError = true
+            progressText.isHidden = false
+            progressText.textColor = AppState.shared.resolvedTheme.danger
+            progressText.setAccessibleStatus(
+                errorMsg,
+                priority: .high,
+                channel: .fileTools,
+                service: announcementService,
+                element: window ?? progressText
+            )
+            return
+        }
         let options = currentOptions()
         let targets = convertibleEntries
         let total = MediaConversionService.plannedUnitCount(entries: targets, options: options)
@@ -3941,25 +4941,22 @@ public final class ConvertAndShrinkWindowController: GotooAccessibleWindowContro
             }
 
             if resolvedFailures.isEmpty {
-                let doneMsg = String(
-                    format: GotooL10n.text(
-                        "convertImage.status.completed",
-                        defaultValue: "Converted %d of %d items"
-                    ),
-                    outcome.processedCount,
-                    total
+                let doneMsg = self.mediaAwareCompletionMessage(
+                    processedCount: outcome.processedCount,
+                    total: total,
+                    failureCount: 0
                 )
+                self.progressText.textColor = AppState.shared.resolvedTheme.inkTertiary
+                self.progressText.stringValue = doneMsg
                 self.operationBar.stop(hide: true, finalStatus: doneMsg, priority: .medium)
                 self.window?.close()
             } else {
-                let doneMsg = String(
-                    format: GotooL10n.text(
-                        "convertImage.status.completedWithFailures",
-                        defaultValue: "Converted %d items (%d failed)"
-                    ),
-                    outcome.processedCount,
-                    resolvedFailures.count
+                let doneMsg = self.mediaAwareCompletionMessage(
+                    processedCount: outcome.processedCount,
+                    total: total,
+                    failureCount: resolvedFailures.count
                 )
+                self.progressText.textColor = AppState.shared.resolvedTheme.inkTertiary
                 self.progressText.stringValue = doneMsg
                 self.operationBar.stop(hide: true, finalStatus: doneMsg, priority: .high)
                 self.showFailureSummary(resolvedFailures)

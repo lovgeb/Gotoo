@@ -14446,6 +14446,23 @@
         }
       }
     },
+    "convert.images.error.invalidMaxDimension": {
+      "comment": "Inline validation error when max longest-edge dimension is not a valid integer >= 16",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Enter a whole number of at least 16 px for longest edge."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "最长边请输入不小于 16 px 的整数。"
+          }
+        }
+      }
+    },
     "convert.images.format": {
       "comment": "Label for image output format selector",
       "localizations": {
@@ -14850,6 +14867,142 @@
           "stringUnit": {
             "state": "translated",
             "value": "已取消转换（已完成 %lld 项），按 %@ 可撤销。"
+          }
+        }
+      }
+    },
+    "convert.status.completed.images": {
+      "comment": "Completion status when an image-only batch finishes without errors",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Converted %lld of %lld image(s)"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "已转换 %lld / %lld 张图片"
+          }
+        }
+      }
+    },
+    "convert.status.completed.mixed": {
+      "comment": "Completion status when a mixed media batch finishes without errors",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Converted %lld of %lld media items"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "已转换 %lld / %lld 个媒体项目"
+          }
+        }
+      }
+    },
+    "convert.status.completed.pdfs": {
+      "comment": "Completion status when a PDF-only batch finishes without errors",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Converted %lld of %lld PDF(s)"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "已转换 %lld / %lld 个 PDF"
+          }
+        }
+      }
+    },
+    "convert.status.completed.videos": {
+      "comment": "Completion status when a video-only batch finishes without errors",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Converted %lld of %lld video(s)"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "已转换 %lld / %lld 个视频"
+          }
+        }
+      }
+    },
+    "convert.status.completedWithFailures.images": {
+      "comment": "Completion status when an image-only batch finishes with some failures",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Converted %lld image(s) (%lld failed)"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "已转换 %lld 张图片（%lld 个失败）"
+          }
+        }
+      }
+    },
+    "convert.status.completedWithFailures.mixed": {
+      "comment": "Completion status when a mixed media batch finishes with some failures",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Converted %lld media items (%lld failed)"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "已转换 %lld 个媒体项目（%lld 个失败）"
+          }
+        }
+      }
+    },
+    "convert.status.completedWithFailures.pdfs": {
+      "comment": "Completion status when a PDF-only batch finishes with some failures",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Converted %lld PDF(s) (%lld failed)"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "已转换 %lld 个 PDF（%lld 个失败）"
+          }
+        }
+      }
+    },
+    "convert.status.completedWithFailures.videos": {
+      "comment": "Completion status when a video-only batch finishes with some failures",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Converted %lld video(s) (%lld failed)"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "已转换 %lld 个视频（%lld 个失败）"
           }
         }
       }
