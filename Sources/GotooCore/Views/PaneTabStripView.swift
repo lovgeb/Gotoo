@@ -129,6 +129,10 @@ public final class PaneTabStripView: GotooFocusableView {
         guard let item = tabRects[safe: index] else { return nil }
         return closeHitRect(for: item.rect)
     }
+    internal var inlineRenameFocusRingRectForTesting: NSRect? {
+        recomputeRects()
+        return inlineRenameController.activeFocusRingRect(in: tabRects)
+    }
     public var overflowRectForTesting: NSRect {
         recomputeRects()
         return overflowRect
@@ -599,7 +603,7 @@ public final class PaneTabStripView: GotooFocusableView {
             NSBezierPath(roundedRect: barRect, xRadius: 1.0, yRadius: 1.0).fill()
         }
 
-        if isKeyboardFocused {
+        if !inlineRenameController.drawFocusRingIfEditing(in: tabRects, cornerRadius: DesignTokens.radiusControl), isKeyboardFocused {
             let idx = focusedSlotIndex ?? (activeID.flatMap { id in tabs.firstIndex(where: { $0.id == id }) } ?? 0)
             if let item = tabRects[safe: idx] {
                 Self.drawFocusRing(in: item.rect.insetBy(dx: 0.5, dy: 0.5), cornerRadius: DesignTokens.radiusControl)
@@ -1072,7 +1076,7 @@ public final class PaneTabStripView: GotooFocusableView {
             onSelectTab: { [weak self] tabID in
                 self?.onSelectPaneTab?(tabID)
             },
-            closeButtonRect: { [weak self] rect in
+            closeButtonHitRect: { [weak self] rect in
                 self?.closeHitRect(for: rect) ?? .zero
             },
             closeButtonLabel: { title in
@@ -1097,6 +1101,9 @@ public final class PaneTabStripView: GotooFocusableView {
             },
             preActionHook: { [weak self] in
                 self?.onActivatePane?()
+            },
+            inlineRenameField: { [weak self] in
+                self?.inlineRenameController.activeRenameTarget
             }
         )
     }

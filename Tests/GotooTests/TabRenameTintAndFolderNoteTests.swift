@@ -602,4 +602,217 @@ struct TabRenameTintAndFolderNoteTests {
         #expect(reorderMenu.items[2].title == GotooL10n.text("paneTabStrip.moveToFirst", defaultValue: "Move to First"))
         #expect(reorderMenu.items[3].title == GotooL10n.text("paneTabStrip.moveToLast", defaultValue: "Move to Last"))
     }
+
+    @Test("TabBarView and PaneTabStripView expose active inline rename field in accessibilityChildren and draw focus ring while editing")
+    func inlineRenameAccessibilityChildrenAndFocusRing() throws {
+        let window = NSWindow(
+            contentRect: NSRect(x: 0, y: 0, width: 520, height: 140),
+            styleMask: [.titled],
+            backing: .buffered,
+            defer: false
+        )
+        let expectedRenameLabel = GotooL10n.text("tabBar.inlineRename.a11y", defaultValue: "Rename Tab")
+
+        // 1. TabBarView
+        let t1 = WindowTab(customTitle: "Alpha", panes: [PaneState(currentURL: URL(fileURLWithPath: "/tmp"))])
+        let t2 = WindowTab(customTitle: "Beta", panes: [PaneState(currentURL: URL(fileURLWithPath: "/var"))])
+        let tabBar = TabBarView(frame: NSRect(x: 0, y: 60, width: 420, height: DesignTokens.tabBarHeight))
+        window.contentView?.addSubview(tabBar)
+        tabBar.setTabs([t1, t2], activeID: t1.id)
+
+        #expect(tabBar.inlineRenameFocusRingRectForTesting == nil)
+        tabBar.beginInlineRename(for: t1.id)
+
+        let tabField = try #require(tabBar.subviews.first as? NSTextField)
+        #expect(tabField.accessibilityLabel() == expectedRenameLabel)
+        #expect(!tabBar.isKeyboardFocused)
+        let expectedTabRing = try #require(tabBar.tabRectsForTesting.first).insetBy(dx: 0.5, dy: 0.5)
+        #expect(tabBar.inlineRenameFocusRingRectForTesting == expectedTabRing)
+
+        let tabChildren = try #require(tabBar.accessibilityChildren())
+        let tab1ProxyIndex = try #require(
+            tabChildren.firstIndex(where: {
+                guard let proxy = $0 as? GotooAccessibilityProxyElement else { return false }
+                return proxy.accessibilityRole() == .radioButton && proxy.accessibilityLabel() == "Alpha"
+            })
+        )
+        let fieldIndex = try #require(tabChildren.firstIndex(where: { ($0 as? NSTextField) === tabField }))
+        #expect(fieldIndex == tab1ProxyIndex + 1)
+
+        tabBar.endInlineRename(commit: false)
+        #expect(tabBar.inlineRenameFocusRingRectForTesting == nil)
+        let tabChildrenAfter = try #require(tabBar.accessibilityChildren())
+        let hasTextFieldAfterTabEnd = tabChildrenAfter.contains(where: { $0 is NSTextField })
+        #expect(!hasTextFieldAfterTabEnd)
+
+        // 2. PaneTabStripView
+        let p1 = PaneTabItem(currentURL: URL(fileURLWithPath: "/tmp"), customTitle: "Pane One")
+        let p2 = PaneTabItem(currentURL: URL(fileURLWithPath: "/var"), customTitle: "Pane Two")
+        let strip = PaneTabStripView(frame: NSRect(x: 0, y: 10, width: 420, height: PaneTabStripView.preferredHeight))
+        window.contentView?.addSubview(strip)
+        strip.update(tabs: [p1, p2], activeID: p1.id)
+
+        #expect(strip.inlineRenameFocusRingRectForTesting == nil)
+        strip.beginInlineRename(for: p2.id)
+
+        let paneField = try #require(strip.subviews.first as? NSTextField)
+        #expect(paneField.accessibilityLabel() == expectedRenameLabel)
+        #expect(!strip.isKeyboardFocused)
+        let expectedPaneRing = try #require(strip.tabRectsForTesting.first(where: { $0.id == p2.id })?.rect).insetBy(dx: 0.5, dy: 0.5)
+        #expect(strip.inlineRenameFocusRingRectForTesting == expectedPaneRing)
+
+        let stripChildren = try #require(strip.accessibilityChildren())
+        let pane2ProxyIndex = try #require(
+            stripChildren.firstIndex(where: {
+                guard let proxy = $0 as? GotooAccessibilityProxyElement else { return false }
+                return proxy.accessibilityRole() == .radioButton && proxy.accessibilityLabel() == "Pane Two"
+            })
+        )
+        let paneFieldIndex = try #require(stripChildren.firstIndex(where: { ($0 as? NSTextField) === paneField }))
+        #expect(paneFieldIndex == pane2ProxyIndex + 1)
+
+        strip.endInlineRename(commit: false)
+        #expect(strip.inlineRenameFocusRingRectForTesting == nil)
+        let stripChildrenAfter = try #require(strip.accessibilityChildren())
+        let hasTextFieldAfterStripEnd = stripChildrenAfter.contains(where: { $0 is NSTextField })
+        #expect(!hasTextFieldAfterStripEnd)
+    }
+
+    @Test("Inline rename restores first responder on commit and cancel, falls back to prior responder, and does not steal focus on blur")
+    func inlineRenameFocusRestorationAndBlurBehavior() throws {
+        let window = NSWindow(
+            contentRect: NSRect(x: 0, y: 0, width: 520, height: 180),
+            styleMask: [.titled],
+            backing: .buffered,
+            defer: false
+        )
+        let priorView = GotooFocusableView(frame: NSRect(x: 0, y: 120, width: 120, height: 28))
+        let otherView = GotooFocusableView(frame: NSRect(x: 140, y: 120, width: 120, height: 28))
+        let tabBar = TabBarView(frame: NSRect(x: 0, y: 60, width: 420, height: DesignTokens.tabBarHeight))
+        let strip = PaneTabStripView(frame: NSRect(x: 0, y: 10, width: 420, height: PaneTabStripView.preferredHeight))
+        window.contentView?.addSubview(priorView)
+        window.contentView?.addSubview(otherView)
+        window.contentView?.addSubview(tabBar)
+        window.contentView?.addSubview(strip)
+
+        let t1 = WindowTab(customTitle: "Alpha", panes: [PaneState(currentURL: URL(fileURLWithPath: "/tmp"))])
+        let t2 = WindowTab(customTitle: "Beta", panes: [PaneState(currentURL: URL(fileURLWithPath: "/var"))])
+        tabBar.setTabs([t1, t2], activeID: t1.id)
+
+        // 1. Return commits and restores focus to TabBarView
+        var committedTab: (UUID, String?)?
+        tabBar.onRenameTab = { id, title in committedTab = (id, title) }
+        tabBar.beginInlineRename(for: t1.id)
+        let tabField1 = try #require(tabBar.subviews.first as? NSTextField)
+        tabField1.stringValue = "Committed Alpha"
+        let editor1 = try #require(tabField1.currentEditor() as? NSTextView)
+        let returnHandled = tabField1.delegate?.control?(
+            tabField1,
+            textView: editor1,
+            doCommandBy: #selector(NSResponder.insertNewline(_:))
+        )
+        #expect(returnHandled == true)
+        #expect(committedTab?.0 == t1.id)
+        #expect(committedTab?.1 == "Committed Alpha")
+        #expect(window.firstResponder === tabBar)
+
+        // 2. Escape cancels and restores focus to TabBarView
+        committedTab = nil
+        tabBar.beginInlineRename(for: t2.id)
+        let tabField2 = try #require(tabBar.subviews.first as? NSTextField)
+        tabField2.stringValue = "Discarded Beta"
+        let editor2 = try #require(tabField2.currentEditor() as? NSTextView)
+        let escapeHandled = tabField2.delegate?.control?(
+            tabField2,
+            textView: editor2,
+            doCommandBy: #selector(NSResponder.cancelOperation(_:))
+        )
+        #expect(escapeHandled == true)
+        #expect(committedTab == nil)
+        #expect(window.firstResponder === tabBar)
+
+        // 3. Focusing another view during TabBarView inline rename commits without stealing focus
+        committedTab = nil
+        tabBar.beginInlineRename(for: t1.id)
+        let tabField3 = try #require(tabBar.subviews.first as? NSTextField)
+        tabField3.stringValue = "Blurred Alpha"
+        #expect(window.makeFirstResponder(otherView))
+        #expect(tabBar.subviews.isEmpty)
+        #expect(committedTab?.0 == t1.id)
+        #expect(committedTab?.1 == "Blurred Alpha")
+        #expect(window.firstResponder === otherView)
+
+        // 4. PaneTabStripView with 2 tabs restores focus to strip on Escape and does not steal focus on blur
+        let p1 = PaneTabItem(currentURL: URL(fileURLWithPath: "/tmp"), customTitle: "One")
+        let p2 = PaneTabItem(currentURL: URL(fileURLWithPath: "/var"), customTitle: "Two")
+        strip.update(tabs: [p1, p2], activeID: p1.id)
+
+        var committedPaneTab: (UUID, String?)?
+        strip.onRenamePaneTab = { id, title in committedPaneTab = (id, title) }
+        strip.beginInlineRename(for: p1.id)
+        let paneField1 = try #require(strip.subviews.first as? NSTextField)
+        let paneEditor1 = try #require(paneField1.currentEditor() as? NSTextView)
+        let paneEscapeHandled = paneField1.delegate?.control?(
+            paneField1,
+            textView: paneEditor1,
+            doCommandBy: #selector(NSResponder.cancelOperation(_:))
+        )
+        #expect(paneEscapeHandled == true)
+        #expect(committedPaneTab == nil)
+        #expect(window.firstResponder === strip)
+
+        strip.beginInlineRename(for: p1.id)
+        let paneField2 = try #require(strip.subviews.first as? NSTextField)
+        paneField2.stringValue = "Blurred One"
+        #expect(window.makeFirstResponder(otherView))
+        #expect(strip.subviews.isEmpty)
+        #expect(committedPaneTab?.0 == p1.id)
+        #expect(committedPaneTab?.1 == "Blurred One")
+        #expect(window.firstResponder === otherView)
+
+        // 5. Single pinned pane tab (strip not keyboard-focusable) falls back to captured prior responder
+        let singlePinned = PaneTabItem(currentURL: URL(fileURLWithPath: "/tmp"), customTitle: "Pinned", isPinned: true)
+        strip.update(tabs: [singlePinned], activeID: singlePinned.id)
+        #expect(!strip.isKeyboardFocusable)
+        #expect(window.makeFirstResponder(priorView))
+        strip.beginInlineRename(for: singlePinned.id)
+        let pinnedField = try #require(strip.subviews.first as? NSTextField)
+        let pinnedEditor = try #require(pinnedField.currentEditor() as? NSTextView)
+        let pinnedEscapeHandled = pinnedField.delegate?.control?(
+            pinnedField,
+            textView: pinnedEditor,
+            doCommandBy: #selector(NSResponder.cancelOperation(_:))
+        )
+        #expect(pinnedEscapeHandled == true)
+        #expect(window.firstResponder === priorView)
+    }
+
+    @Test("TabBarView close button accessibility proxies report 24x24 pt hit rect matching closeHitRect(for:)")
+    func tabBarCloseButtonAccessibilityFrameMatchesHitRect() throws {
+        let window = NSWindow(
+            contentRect: NSRect(x: 0, y: 0, width: 520, height: 120),
+            styleMask: [.titled],
+            backing: .buffered,
+            defer: false
+        )
+        let t1 = WindowTab(customTitle: "Tab A", panes: [PaneState(currentURL: URL(fileURLWithPath: "/tmp"))])
+        let t2 = WindowTab(customTitle: "Tab B", panes: [PaneState(currentURL: URL(fileURLWithPath: "/var"))])
+        let tabBar = TabBarView(frame: NSRect(x: 0, y: 20, width: 420, height: DesignTokens.tabBarHeight))
+        window.contentView?.addSubview(tabBar)
+        tabBar.setTabs([t1, t2], activeID: t1.id)
+
+        let children = try #require(tabBar.accessibilityChildren())
+        let proxies = children.compactMap { $0 as? GotooAccessibilityProxyElement }
+        let expectedLabels = [
+            String(format: GotooL10n.text("tabBar.a11y.closeTabFormat", defaultValue: "Close Tab: %@"), "Tab A"),
+            String(format: GotooL10n.text("tabBar.a11y.closeTabFormat", defaultValue: "Close Tab: %@"), "Tab B"),
+        ]
+
+        for (index, label) in expectedLabels.enumerated() {
+            let closeProxy = try #require(proxies.first(where: { $0.accessibilityLabel() == label }))
+            let expectedHitRect = try #require(tabBar.closeHitRectForTesting(at: index))
+            #expect(closeProxy.localFrameProvider() == expectedHitRect)
+            #expect(closeProxy.accessibilityFrame().size == NSSize(width: DesignTokens.minPointerTarget, height: DesignTokens.minPointerTarget))
+        }
+    }
 }
