@@ -1219,133 +1219,35 @@ extension SmartCleanWindowController: @preconcurrency QLPreviewPanelDataSource, 
 // MARK: - Keyboard-Accessible Table & Row Views
 
 @MainActor
-internal final class SmartCleanTableView: NSTableView {
+internal final class SmartCleanTableView: KeyboardFocusTableView {
     var onSpacePressed: ((Int) -> Void)?
     var onReturnPressed: ((Int) -> Void)?
     var onLeftArrowPressed: ((Int) -> Void)?
     var onRightArrowPressed: ((Int) -> Void)?
-    private(set) var showsKeyboardFocusRing: Bool = false
 
-    var isKeyboardFocused: Bool {
-        showsKeyboardFocusRing && window?.isKeyWindow == true && window?.firstResponder === self
-    }
-
-    deinit {
-        NotificationCenter.default.removeObserver(self)
-    }
-
-    override func viewDidMoveToWindow() {
-        super.viewDidMoveToWindow()
-        NotificationCenter.default.removeObserver(self, name: NSWindow.didBecomeKeyNotification, object: nil)
-        NotificationCenter.default.removeObserver(self, name: NSWindow.didResignKeyNotification, object: nil)
-        if let win = window {
-            NotificationCenter.default.addObserver(
-                self,
-                selector: #selector(handleWindowKeyStateChanged),
-                name: NSWindow.didBecomeKeyNotification,
-                object: win
-            )
-            NotificationCenter.default.addObserver(
-                self,
-                selector: #selector(handleWindowKeyStateChanged),
-                name: NSWindow.didResignKeyNotification,
-                object: win
-            )
-        } else {
-            showsKeyboardFocusRing = false
-        }
-        invalidateVisibleRowFocusRings()
-    }
-
-    @objc private func handleWindowKeyStateChanged() {
-        invalidateVisibleRowFocusRings()
-    }
-
-    override func becomeFirstResponder() -> Bool {
-        let accepted = super.becomeFirstResponder()
-        if accepted {
-            showsKeyboardFocusRing = !isCurrentEventMouseClick()
-            invalidateVisibleRowFocusRings()
-        }
-        return accepted
-    }
-
-    override func resignFirstResponder() -> Bool {
-        let resigned = super.resignFirstResponder()
-        if resigned {
-            showsKeyboardFocusRing = false
-            invalidateVisibleRowFocusRings()
-        }
-        return resigned
-    }
-
-    override func mouseDown(with event: NSEvent) {
-        if showsKeyboardFocusRing {
-            showsKeyboardFocusRing = false
-            invalidateVisibleRowFocusRings()
-        }
-        super.mouseDown(with: event)
-    }
-
-    override func keyDown(with event: NSEvent) {
-        if !showsKeyboardFocusRing && window?.firstResponder === self {
-            showsKeyboardFocusRing = true
-            invalidateVisibleRowFocusRings()
-        }
-        if selectedRow >= 0 {
-            switch event.keyCode {
-            case 49:
-                onSpacePressed?(selectedRow)
-                return
-            case 36, 76:
-                onReturnPressed?(selectedRow)
-                return
-            case 123:
-                onLeftArrowPressed?(selectedRow)
-                return
-            case 124:
-                onRightArrowPressed?(selectedRow)
-                return
-            default:
-                break
-            }
-        }
-        super.keyDown(with: event)
-    }
-
-    func setKeyboardFocusRingForRestoration(_ show: Bool) {
-        showsKeyboardFocusRing = show
-        invalidateVisibleRowFocusRings()
-    }
-
-    func invalidateVisibleRowFocusRings() {
-        enumerateAvailableRowViews { rowView, _ in
-            rowView.needsDisplay = true
+    override func handleKeyboardKeyDown(_ event: NSEvent) -> Bool {
+        guard selectedRow >= 0 else { return false }
+        switch event.keyCode {
+        case 49:
+            onSpacePressed?(selectedRow)
+            return true
+        case 36, 76:
+            onReturnPressed?(selectedRow)
+            return true
+        case 123:
+            onLeftArrowPressed?(selectedRow)
+            return true
+        case 124:
+            onRightArrowPressed?(selectedRow)
+            return true
+        default:
+            return false
         }
     }
 }
 
 @MainActor
-internal final class SmartCleanRowView: NSTableRowView {
-    override var isSelected: Bool { didSet { needsDisplay = true } }
-
-    var shouldDrawKeyboardFocusRing: Bool {
-        guard isSelected, let tableView = superview as? SmartCleanTableView else { return false }
-        return tableView.isKeyboardFocused
-    }
-
-    override func draw(_ dirtyRect: NSRect) {
-        guard shouldDrawKeyboardFocusRing else { return }
-        let theme = AppState.shared.resolvedTheme
-        let rect = bounds.insetBy(dx: 4, dy: 2)
-        let path = NSBezierPath(roundedRect: rect, xRadius: DesignTokens.radiusRow, yRadius: DesignTokens.radiusRow)
-        theme.rowSelected.setFill()
-        path.fill()
-        GotooFocusableView.drawFocusRing(in: rect, cornerRadius: DesignTokens.radiusRow, lineWidth: 1.5)
-    }
-
-    override func drawSelection(in dirtyRect: NSRect) {}
-}
+internal final class SmartCleanRowView: KeyboardFocusTableRowView {}
 
 // MARK: - Table Cells
 
