@@ -3925,54 +3925,59 @@ public enum NetworkService {
         return parsedBytes
     }
 
+    /// Returns protocol-aware bounded worker limits for concurrent remote directory size traversal.
+    public static func defaultRemoteDirectorySizeConcurrency(for kind: ServerProtocolKind) -> Int {
+        switch kind {
+        case .webdav:
+            return SearchService.defaultRemoteSearchConcurrency(for: .webdav)
+        case .sftp, .ssh:
+            return SearchService.defaultRemoteSearchConcurrency(for: .sftp)
+        case .ftp:
+            return SearchService.defaultRemoteSearchConcurrency(for: .ftp)
+        case .smb:
+            return 1
+        }
+    }
+
+    private struct DirectorySizeListingOutcome: Sendable {
+        let normalizedPath: String
+        let depth: Int
+        let result: Result<[FileEntry], FileOpError>
+    }
+
+    private static func remoteSizeCancelledError() -> FileOpError {
+        FileOpError(
+            message: GotooL10n.text(
+                "remoteSize.error.cancelled",
+                defaultValue: "Remote folder size calculation was cancelled"
+            )
+        )
+    }
+
     public static func calculateDirectorySizeByTraversal(
         rootPath: String,
         maxDepth: Int = 32,
+        maxConcurrency: Int = 1,
         listDirectory: @escaping @Sendable (String) async -> Result<[FileEntry], FileOpError>
     ) async -> Result<RemoteDirectorySizeResult, FileOpError> {
+        if Task.isCancelled {
+            return .failure(remoteSizeCancelledError())
+        }
+
         let effectiveMaxDepth = max(0, maxDepth)
-        var visitedPaths: Set<String> = []
+        let workerLimit = max(1, maxConcurrency)
+        let normalizedRoot = normalizeRemoteSizePath(rootPath)
+        var visitedPaths: Set<String> = [normalizedRoot]
+        var dirQueue: [(path: String, depth: Int)] = []
+        var queueHeadIndex = 0
         var totalBytes: Int64 = 0
         var itemCount = 0
         var reachedDepthLimit = false
 
-        func cancelledError() -> FileOpError {
-            FileOpError(
-                message: GotooL10n.text(
-                    "remoteSize.error.cancelled",
-                    defaultValue: "Remote folder size calculation was cancelled"
-                )
-            )
-        }
-
-        func walk(remoteDir: String, depth: Int) async -> FileOpError? {
-            if Task.isCancelled {
-                return cancelledError()
-            }
-            let normalized = normalizeRemoteSizePath(remoteDir)
-            guard visitedPaths.insert(normalized).inserted else {
-                return nil
-            }
-            if depth > effectiveMaxDepth {
-                reachedDepthLimit = true
-                return nil
-            }
-
-            let listResult = await listDirectory(normalized)
-            if Task.isCancelled {
-                return cancelledError()
-            }
-            let items: [FileEntry]
-            switch listResult {
-            case .success(let entries):
-                items = entries
-            case .failure(let err):
-                return err
-            }
-
-            for item in items {
+        func processEntries(_ entries: [FileEntry], normalizedDir: String, depth: Int) -> FileOpError? {
+            for item in entries {
                 if Task.isCancelled {
-                    return cancelledError()
+                    return remoteSizeCancelledError()
                 }
                 if item.name == "." || item.name == ".." {
                     continue
@@ -3988,11 +3993,17 @@ public enum NetworkService {
                 if item.isDirectory {
                     let rawChildPath =
                         item.url.path.isEmpty
-                        ? (normalized == "/" ? "/\(item.name)" : "\(normalized)/\(item.name)")
+                        ? (normalizedDir == "/" ? "/\(item.name)" : "\(normalizedDir)/\(item.name)")
                         : item.url.path
-                    if let err = await walk(remoteDir: rawChildPath, depth: depth + 1) {
-                        return err
+                    let normalizedChild = normalizeRemoteSizePath(rawChildPath)
+                    guard visitedPaths.insert(normalizedChild).inserted else {
+                        continue
                     }
+                    if depth + 1 > effectiveMaxDepth {
+                        reachedDepthLimit = true
+                        continue
+                    }
+                    dirQueue.append((path: normalizedChild, depth: depth + 1))
                 } else if let fileSize = item.fileSize, fileSize > 0 {
                     let (sum, overflow) = totalBytes.addingReportingOverflow(fileSize)
                     totalBytes = overflow ? Int64.max : sum
@@ -4001,9 +4012,90 @@ public enum NetworkService {
             return nil
         }
 
-        if let err = await walk(remoteDir: rootPath, depth: 0) {
-            return .failure(err)
+        // List depth 0 first so root errors fail immediately and SFTP ControlMaster warms up before fan-out.
+        let rootListing = await listDirectory(normalizedRoot)
+        if Task.isCancelled {
+            return .failure(remoteSizeCancelledError())
         }
+        switch rootListing {
+        case .failure(let err):
+            return .failure(err)
+        case .success(let entries):
+            if let err = processEntries(entries, normalizedDir: normalizedRoot, depth: 0) {
+                return .failure(err)
+            }
+        }
+
+        if queueHeadIndex < dirQueue.count {
+            let traversalError: FileOpError? = await withTaskGroup(of: DirectorySizeListingOutcome.self) { group in
+                var inFlight = 0
+
+                while true {
+                    if Task.isCancelled {
+                        group.cancelAll()
+                        return remoteSizeCancelledError()
+                    }
+
+                    while inFlight < workerLimit, queueHeadIndex < dirQueue.count, !Task.isCancelled {
+                        let nextDir = dirQueue[queueHeadIndex]
+                        queueHeadIndex += 1
+                        if queueHeadIndex >= 256 && queueHeadIndex * 2 >= dirQueue.count {
+                            dirQueue.removeFirst(queueHeadIndex)
+                            queueHeadIndex = 0
+                        }
+                        inFlight += 1
+                        group.addTask {
+                            if Task.isCancelled {
+                                return DirectorySizeListingOutcome(
+                                    normalizedPath: nextDir.path,
+                                    depth: nextDir.depth,
+                                    result: .failure(remoteSizeCancelledError())
+                                )
+                            }
+                            let listing = await listDirectory(nextDir.path)
+                            return DirectorySizeListingOutcome(
+                                normalizedPath: nextDir.path,
+                                depth: nextDir.depth,
+                                result: listing
+                            )
+                        }
+                    }
+
+                    if Task.isCancelled {
+                        group.cancelAll()
+                        return remoteSizeCancelledError()
+                    }
+
+                    guard let outcome = await group.next() else {
+                        break
+                    }
+                    inFlight -= 1
+
+                    if Task.isCancelled {
+                        group.cancelAll()
+                        return remoteSizeCancelledError()
+                    }
+
+                    switch outcome.result {
+                    case .failure(let err):
+                        group.cancelAll()
+                        return err
+                    case .success(let entries):
+                        if let err = processEntries(entries, normalizedDir: outcome.normalizedPath, depth: outcome.depth) {
+                            group.cancelAll()
+                            return err
+                        }
+                    }
+                }
+
+                return Task.isCancelled ? remoteSizeCancelledError() : nil
+            }
+
+            if let err = traversalError {
+                return .failure(err)
+            }
+        }
+
         return .success(
             RemoteDirectorySizeResult(
                 bytes: totalBytes,
@@ -4017,31 +4109,18 @@ public enum NetworkService {
     internal static func calculateSFTPDirectorySize(
         remotePath: String,
         maxDepth: Int = 32,
+        maxConcurrency: Int = defaultRemoteDirectorySizeConcurrency(for: .sftp),
         runShellDU: @escaping @Sendable (String) async -> Result<String, FileOpError>,
         listDirectory: @escaping @Sendable (String) async -> Result<[FileEntry], FileOpError>
     ) async -> Result<RemoteDirectorySizeResult, FileOpError> {
         if Task.isCancelled {
-            return .failure(
-                FileOpError(
-                    message: GotooL10n.text(
-                        "remoteSize.error.cancelled",
-                        defaultValue: "Remote folder size calculation was cancelled"
-                    )
-                )
-            )
+            return .failure(remoteSizeCancelledError())
         }
 
         let command = buildRemoteDirectorySizeCommand(remotePath: remotePath)
         let shellResult = await runShellDU(command)
         if Task.isCancelled {
-            return .failure(
-                FileOpError(
-                    message: GotooL10n.text(
-                        "remoteSize.error.cancelled",
-                        defaultValue: "Remote folder size calculation was cancelled"
-                    )
-                )
-            )
+            return .failure(remoteSizeCancelledError())
         }
 
         if case .success(let output) = shellResult, let bytes = parseRemoteDUOutput(output) {
@@ -4055,10 +4134,11 @@ public enum NetworkService {
             )
         }
 
-        // Fall back to recursive SFTP listing when SSH shell execution is unavailable or rejected.
+        // Fall back to bounded concurrent SFTP listing when SSH shell execution is unavailable or rejected.
         return await calculateDirectorySizeByTraversal(
             rootPath: remotePath,
             maxDepth: maxDepth,
+            maxConcurrency: maxConcurrency,
             listDirectory: listDirectory
         )
     }
@@ -4070,11 +4150,13 @@ public enum NetworkService {
         tailscaleRoute: TailscaleDialRoute? = nil,
         maxDepth: Int = 32
     ) async -> Result<RemoteDirectorySizeResult, FileOpError> {
+        let workerLimit = defaultRemoteDirectorySizeConcurrency(for: config.kind)
         switch config.kind {
         case .sftp, .ssh:
             return await calculateSFTPDirectorySize(
                 remotePath: remotePath,
                 maxDepth: maxDepth,
+                maxConcurrency: workerLimit,
                 runShellDU: { command in
                     await runSSHCommand(
                         config: config,
@@ -4099,6 +4181,7 @@ public enum NetworkService {
             return await calculateDirectorySizeByTraversal(
                 rootPath: remotePath,
                 maxDepth: maxDepth,
+                maxConcurrency: workerLimit,
                 listDirectory: { path in
                     await listWebDAV(
                         config: config,
@@ -4114,7 +4197,8 @@ public enum NetworkService {
                 remotePath: remotePath,
                 password: password,
                 tailscaleRoute: tailscaleRoute,
-                maxDepth: maxDepth
+                maxDepth: maxDepth,
+                maxConcurrency: workerLimit
             )
         case .smb:
             return .failure(
