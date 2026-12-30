@@ -6,10 +6,22 @@ import Foundation
 /// (centered Mac icon + mini capacity bar), presenting an upward summary `NSPopover` on pointer rest
 /// and opening the in-window About This Mac page on click.
 @MainActor
-public final class SidebarMacRowView: GotooFocusableView {
+public final class SidebarMacRowView: GotooFocusableView, NSPopoverDelegate, TextScaleResponsive {
 
     public static let expandedHeight: CGFloat = 38
     public static let compactHeight: CGFloat = 34
+
+    public static func scaledExpandedHeight(for textScale: CGFloat = DesignTokens.activeTextScale) -> CGFloat {
+        DesignTokens.scaledRowHeight(expandedHeight, for: textScale)
+    }
+
+    public static func scaledCompactHeight(for textScale: CGFloat = DesignTokens.activeTextScale) -> CGFloat {
+        DesignTokens.scaledRowHeight(compactHeight, for: textScale)
+    }
+
+    public var preferredHeight: CGFloat {
+        isCompactMode ? Self.scaledCompactHeight() : Self.scaledExpandedHeight()
+    }
 
     public var onOpenAboutThisMac: (() -> Void)?
 
@@ -47,10 +59,16 @@ public final class SidebarMacRowView: GotooFocusableView {
 
     private var currentTheme: ResolvedTheme = AppState.shared.resolvedTheme
     private var isHovered = false
+    private var isPointerInsidePopover = false
+    private var isPopoverSuppressedByEscape = false
     private var hoverPopover: NSPopover?
     private var popoverContentController: SidebarMacSummaryPopoverViewController?
     private var hoverShowTask: Task<Void, Never>?
     private var hoverHideTask: Task<Void, Never>?
+
+    private var hasActiveKeyboardFocus: Bool {
+        showsKeyboardFocusRing && window?.firstResponder === self
+    }
 
     // MARK: - Testing Accessors
 
@@ -60,8 +78,20 @@ public final class SidebarMacRowView: GotooFocusableView {
     internal var freeSpaceLabelForTesting: NSTextField { freeSpaceLabel }
     internal var iconViewForTesting: GotooCenteredSymbolView { iconView }
     internal var isPopoverShownForTesting: Bool { hoverPopover?.isShown == true }
+    internal var isPointerInsidePopoverForTesting: Bool { isPointerInsidePopover }
+    internal var isPopoverSuppressedByEscapeForTesting: Bool { isPopoverSuppressedByEscape }
+    internal var popoverContentSizeForTesting: NSSize? { popoverContentController?.preferredContentSize }
+    internal var popoverRootViewForTesting: NSView? { popoverContentController?.view }
     internal var popoverSummaryLinesForTesting: [String] {
         popoverContentController?.summaryLinesForTesting ?? []
+    }
+
+    internal func simulatePopoverPointerPresenceForTesting(_ inside: Bool) {
+        handlePopoverPointerPresenceChanged(inside)
+    }
+
+    internal func triggerPopoverCancelOperationForTesting() {
+        popoverContentController?.cancelOperation(nil)
     }
 
     public override init(frame frameRect: NSRect) {
@@ -146,6 +176,20 @@ public final class SidebarMacRowView: GotooFocusableView {
         barFill.backgroundColor = isWarning ? theme.warning : theme.accent
 
         popoverContentController?.applyTheme(theme)
+        if let popover = hoverPopover, let controller = popoverContentController {
+            popover.contentSize = controller.preferredContentSize
+        }
+        needsDisplay = true
+    }
+
+    public func applyTextScale() {
+        applyTheme(currentTheme)
+        popoverContentController?.applyTextScale()
+        if let popover = hoverPopover, let controller = popoverContentController {
+            popover.contentSize = controller.preferredContentSize
+        }
+        needsLayout = true
+        superview?.needsLayout = true
         needsDisplay = true
     }
 
@@ -154,8 +198,48 @@ public final class SidebarMacRowView: GotooFocusableView {
         hoverShowTask = nil
         hoverHideTask?.cancel()
         hoverHideTask = nil
+        isPointerInsidePopover = false
         if let popover = hoverPopover, popover.isShown {
             popover.close()
+        }
+    }
+
+    private func dismissSummaryPopoverByEscape() {
+        isPopoverSuppressedByEscape = isHovered || isPointerInsidePopover || hasActiveKeyboardFocus
+        dismissSummaryPopover()
+    }
+
+    private func schedulePopoverHideIfNeeded() {
+        hoverShowTask?.cancel()
+        hoverShowTask = nil
+        hoverHideTask?.cancel()
+        hoverHideTask = Task { @MainActor [weak self] in
+            do {
+                try await Task.sleep(for: .milliseconds(140))
+            } catch {
+                return
+            }
+            guard let self,
+                !self.isHovered,
+                !self.isPointerInsidePopover,
+                !self.hasActiveKeyboardFocus
+            else {
+                return
+            }
+            self.dismissSummaryPopover()
+        }
+    }
+
+    private func handlePopoverPointerPresenceChanged(_ inside: Bool) {
+        isPointerInsidePopover = inside
+        if inside {
+            hoverHideTask?.cancel()
+            hoverHideTask = nil
+        } else {
+            if !isHovered && !hasActiveKeyboardFocus {
+                isPopoverSuppressedByEscape = false
+            }
+            schedulePopoverHideIfNeeded()
         }
     }
 
@@ -163,15 +247,25 @@ public final class SidebarMacRowView: GotooFocusableView {
         guard window != nil, !isHiddenOrHasHiddenAncestor, bounds.width > 4, bounds.height > 4 else {
             return
         }
+        hoverHideTask?.cancel()
+        hoverHideTask = nil
+
         let controller: SidebarMacSummaryPopoverViewController
         if let existing = popoverContentController {
             controller = existing
         } else {
             controller = SidebarMacSummaryPopoverViewController(summary: summary)
+            controller.onPointerPresenceChanged = { [weak self] inside in
+                self?.handlePopoverPointerPresenceChanged(inside)
+            }
+            controller.onDismissByEscape = { [weak self] in
+                self?.dismissSummaryPopoverByEscape()
+            }
             popoverContentController = controller
         }
         controller.update(summary: summary)
         controller.applyTheme(currentTheme)
+        controller.applyTextScale()
 
         let popover: NSPopover
         if let existing = hoverPopover {
@@ -180,18 +274,25 @@ public final class SidebarMacRowView: GotooFocusableView {
             popover = NSPopover()
             popover.behavior = .transient
             popover.animates = true
+            popover.delegate = self
             popover.contentViewController = controller
             hoverPopover = popover
         }
+        popover.contentSize = controller.preferredContentSize
         if !popover.isShown {
             popover.show(relativeTo: bounds, of: self, preferredEdge: .maxY)
         }
+    }
+
+    public func popoverDidClose(_ notification: Notification) {
+        isPointerInsidePopover = false
     }
 
     public override func viewWillMove(toWindow newWindow: NSWindow?) {
         super.viewWillMove(toWindow: newWindow)
         if newWindow == nil {
             isHovered = false
+            isPopoverSuppressedByEscape = false
             dismissSummaryPopover()
         }
     }
@@ -199,6 +300,7 @@ public final class SidebarMacRowView: GotooFocusableView {
     public override func viewDidHide() {
         super.viewDidHide()
         isHovered = false
+        isPopoverSuppressedByEscape = false
         dismissSummaryPopover()
     }
 
@@ -220,6 +322,7 @@ public final class SidebarMacRowView: GotooFocusableView {
         needsDisplay = true
         hoverHideTask?.cancel()
         hoverHideTask = nil
+        guard !isPopoverSuppressedByEscape else { return }
         hoverShowTask?.cancel()
         hoverShowTask = Task { @MainActor [weak self] in
             do {
@@ -227,7 +330,7 @@ public final class SidebarMacRowView: GotooFocusableView {
             } catch {
                 return
             }
-            guard let self, self.isHovered else { return }
+            guard let self, self.isHovered, !self.isPopoverSuppressedByEscape else { return }
             self.showSummaryPopover()
         }
     }
@@ -235,31 +338,63 @@ public final class SidebarMacRowView: GotooFocusableView {
     public override func mouseExited(with event: NSEvent) {
         isHovered = false
         needsDisplay = true
-        hoverShowTask?.cancel()
-        hoverShowTask = nil
-        hoverHideTask?.cancel()
-        hoverHideTask = Task { @MainActor [weak self] in
-            do {
-                try await Task.sleep(for: .milliseconds(140))
-            } catch {
-                return
-            }
-            guard let self, !self.isHovered else { return }
-            self.dismissSummaryPopover()
+        if !isPointerInsidePopover && !hasActiveKeyboardFocus {
+            isPopoverSuppressedByEscape = false
+        }
+        schedulePopoverHideIfNeeded()
+    }
+
+    public override func becomeFirstResponder() -> Bool {
+        let accepted = super.becomeFirstResponder()
+        if accepted && showsKeyboardFocusRing && !isPopoverSuppressedByEscape {
+            showSummaryPopover()
+        }
+        return accepted
+    }
+
+    public override func resignFirstResponder() -> Bool {
+        let resigned = super.resignFirstResponder()
+        if resigned && !isHovered && !isPointerInsidePopover {
+            isPopoverSuppressedByEscape = false
+            dismissSummaryPopover()
+        }
+        return resigned
+    }
+
+    public override func keyDown(with event: NSEvent) {
+        let mods = event.modifierFlags.intersection([.command, .control, .option, .shift])
+        if mods.isEmpty && event.keyCode == 53 && hoverPopover?.isShown == true {
+            dismissSummaryPopoverByEscape()
+            return
+        }
+        super.keyDown(with: event)
+    }
+
+    public override func cancelOperation(_ sender: Any?) {
+        if hoverPopover?.isShown == true {
+            dismissSummaryPopoverByEscape()
         }
     }
 
     public override func mouseUp(with event: NSEvent) {
         let pt = convert(event.locationInWindow, from: nil)
         if bounds.contains(pt) {
+            isPopoverSuppressedByEscape = false
             dismissSummaryPopover()
             onOpenAboutThisMac?()
         }
     }
 
     public override func handleKeyboardPrimaryAction() -> Bool {
+        isPopoverSuppressedByEscape = false
         dismissSummaryPopover()
         onOpenAboutThisMac?()
+        return true
+    }
+
+    public override func handleKeyboardSecondaryAction(event: NSEvent) -> Bool {
+        isPopoverSuppressedByEscape = false
+        showSummaryPopover()
         return true
     }
 
@@ -321,9 +456,9 @@ public final class SidebarMacRowView: GotooFocusableView {
             barFill.frame = NSRect(x: 0, y: 0, width: fillW, height: barH)
 
             let rowY = barY + barH + 3
-            let rowH = max(16, h - rowY - 3)
-            let iconW: CGFloat = 15
-            iconView.pointSize = 12
+            let rowH = max(DesignTokens.scaledRowHeight(16), h - rowY - 3)
+            let iconW = DesignTokens.scaledDimension(15)
+            iconView.pointSize = DesignTokens.scaledDimension(12)
             iconView.frame = NSRect(x: padX, y: rowY, width: iconW, height: rowH)
 
             let freeSize = freeSpaceLabel.attributedStringValue.size()
@@ -341,12 +476,61 @@ public final class SidebarMacRowView: GotooFocusableView {
 // MARK: - Hover Summary Popover
 
 @MainActor
-private final class SidebarMacSummaryPopoverViewController: NSViewController {
+private final class SidebarMacSummaryPopoverRootView: NSView {
+    var onPointerPresenceChanged: ((Bool) -> Void)?
+    var onDismissByEscape: (() -> Void)?
+
+    override var isFlipped: Bool { true }
+
+    override func updateTrackingAreas() {
+        super.updateTrackingAreas()
+        trackingAreas.forEach(removeTrackingArea)
+        addTrackingArea(
+            NSTrackingArea(
+                rect: bounds,
+                options: [.mouseEnteredAndExited, .activeInActiveApp, .inVisibleRect],
+                owner: self,
+                userInfo: nil
+            )
+        )
+    }
+
+    override func mouseEntered(with event: NSEvent) {
+        onPointerPresenceChanged?(true)
+    }
+
+    override func mouseExited(with event: NSEvent) {
+        onPointerPresenceChanged?(false)
+    }
+
+    override func keyDown(with event: NSEvent) {
+        let mods = event.modifierFlags.intersection([.command, .control, .option, .shift])
+        if mods.isEmpty && event.keyCode == 53 {
+            onDismissByEscape?()
+            return
+        }
+        super.keyDown(with: event)
+    }
+
+    override func cancelOperation(_ sender: Any?) {
+        onDismissByEscape?()
+    }
+}
+
+@MainActor
+private final class SidebarMacSummaryPopoverViewController: NSViewController, TextScaleResponsive {
+
+    var onPointerPresenceChanged: ((Bool) -> Void)? {
+        didSet { rootView.onPointerPresenceChanged = onPointerPresenceChanged }
+    }
+    var onDismissByEscape: (() -> Void)? {
+        didSet { rootView.onDismissByEscape = onDismissByEscape }
+    }
 
     private var summary: SidebarMacSummary
     private var theme: ResolvedTheme = AppState.shared.resolvedTheme
 
-    private let rootView = FlippedView(frame: NSRect(x: 0, y: 0, width: 252, height: 150))
+    private let rootView = SidebarMacSummaryPopoverRootView(frame: NSRect(x: 0, y: 0, width: 252, height: 150))
     private let headerIcon = GotooCenteredSymbolView(symbol: "laptopcomputer", pointSize: 13, weight: .semibold)
     private let headerTitle = NSTextField.gotooOpticallyCenteredLabel("", font: DesignTokens.fontTitle(12))
     private let headerHint = NSTextField.gotooOpticallyCenteredLabel("", font: DesignTokens.fontSmall(10.5))
@@ -378,6 +562,8 @@ private final class SidebarMacSummaryPopoverViewController: NSViewController {
     override func loadView() {
         view = rootView
         rootView.wantsLayer = true
+        rootView.onPointerPresenceChanged = onPointerPresenceChanged
+        rootView.onDismissByEscape = onDismissByEscape
         headerTitle.lineBreakMode = .byTruncatingTail
         headerHint.alignment = .right
 
@@ -390,6 +576,15 @@ private final class SidebarMacSummaryPopoverViewController: NSViewController {
         }
 
         update(summary: summary)
+        applyTheme(theme)
+        layoutContent()
+    }
+
+    override func cancelOperation(_ sender: Any?) {
+        onDismissByEscape?()
+    }
+
+    func applyTextScale() {
         applyTheme(theme)
         layoutContent()
     }
@@ -444,8 +639,11 @@ private final class SidebarMacSummaryPopoverViewController: NSViewController {
     func applyTheme(_ newTheme: ResolvedTheme) {
         theme = newTheme
         rootView.appearance = newTheme.appearance
+        headerIcon.pointSize = DesignTokens.scaledDimension(13)
         headerIcon.tintColor = summary.disk.isWarningThreshold ? newTheme.warning : newTheme.accent
+        headerTitle.font = DesignTokens.fontTitle(12)
         headerTitle.textColor = newTheme.inkPrimary
+        headerHint.font = DesignTokens.fontSmall(10.5)
         headerHint.textColor = newTheme.inkTertiary
 
         let diskTone: NSColor = summary.disk.isWarningThreshold ? newTheme.warning : newTheme.inkPrimary
@@ -470,22 +668,32 @@ private final class SidebarMacSummaryPopoverViewController: NSViewController {
     }
 
     private func layoutContent() {
-        let w: CGFloat = 252
+        let w = DesignTokens.scaledDimension(252)
         let pad: CGFloat = 12
-        let headerH: CGFloat = 22
-        let rowH: CGFloat = 22
+        let topPad: CGFloat = 10
+        let headerH = max(DesignTokens.scaledRowHeight(22), ceil(headerTitle.fittingSize.height))
+        let rowH = DesignTokens.scaledRowHeight(22)
         let rowGap: CGFloat = 4
+        let iconW = DesignTokens.scaledDimension(16)
 
-        headerIcon.frame = NSRect(x: pad, y: 10, width: 16, height: headerH)
-        let hintW: CGFloat = 86
-        headerHint.frame = NSRect(x: w - pad - hintW, y: 10, width: hintW, height: headerH)
-        headerTitle.frame = NSRect(x: pad + 20, y: 10, width: w - pad * 2 - 20 - hintW - 6, height: headerH)
+        headerIcon.frame = NSRect(x: pad, y: topPad, width: iconW, height: headerH)
+        let baseHintW = DesignTokens.scaledDimension(86)
+        let hintW = min(max(baseHintW, ceil(headerHint.fittingSize.width) + 4), max(baseHintW, floor((w - pad * 2 - iconW - 10) * 0.48)))
+        headerHint.frame = NSRect(x: w - pad - hintW, y: topPad, width: hintW, height: headerH)
+        headerTitle.frame = NSRect(
+            x: pad + iconW + 4,
+            y: topPad,
+            width: max(20, w - pad * 2 - iconW - 4 - hintW - 6),
+            height: headerH
+        )
 
-        divider.frame = NSRect(x: pad, y: 38, width: w - pad * 2, height: DesignTokens.strokeHairline)
+        let dividerY = topPad + headerH + 6
+        divider.frame = NSRect(x: pad, y: dividerY, width: w - pad * 2, height: DesignTokens.strokeHairline)
 
-        var y: CGFloat = 45
+        var y = dividerY + 7
         for row in [diskRow, memoryRow, batteryRow, thermalRow] {
             row.frame = NSRect(x: pad, y: y, width: w - pad * 2, height: rowH)
+            row.needsLayout = true
             y += rowH + rowGap
         }
 
@@ -521,12 +729,16 @@ private final class PopoverMetricRowView: NSView {
     func configure(label: String, value: String) {
         labelField.stringValue = label
         valueField.stringValue = value
+        GotooAccessibilityHelpers.associateLabel(labelField, with: valueField, fallbackLabel: label)
         needsLayout = true
     }
 
     func applyTheme(_ theme: ResolvedTheme, valueColor: NSColor) {
+        iconView.pointSize = DesignTokens.scaledDimension(11)
         iconView.tintColor = theme.inkSecondary
+        labelField.font = DesignTokens.fontSmall(11)
         labelField.textColor = theme.inkSecondary
+        valueField.font = DesignTokens.fontMonoDigits(11)
         valueField.textColor = valueColor
     }
 
@@ -534,10 +746,12 @@ private final class PopoverMetricRowView: NSView {
         super.layout()
         let h = bounds.height
         let w = bounds.width
-        iconView.frame = NSRect(x: 0, y: 0, width: 15, height: h)
-        let labelW = floor(w * 0.42)
-        labelField.frame = NSRect(x: 20, y: 0, width: labelW, height: h)
-        let valueX = 20 + labelW + 4
+        let iconW = DesignTokens.scaledDimension(15)
+        iconView.frame = NSRect(x: 0, y: 0, width: iconW, height: h)
+        let labelX = iconW + 5
+        let labelW = floor((w - labelX) * 0.44)
+        labelField.frame = NSRect(x: labelX, y: 0, width: labelW, height: h)
+        let valueX = labelX + labelW + 4
         valueField.frame = NSRect(x: valueX, y: 0, width: max(20, w - valueX), height: h)
     }
 }

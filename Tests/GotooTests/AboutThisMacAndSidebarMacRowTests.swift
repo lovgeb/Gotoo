@@ -277,4 +277,402 @@ struct AboutThisMacAndSidebarMacRowTests {
             } ?? false
         #expect(hasAboutThisMac == true)
     }
+
+    @MainActor
+    private final class MockAnnouncementPoster: AccessibilityAnnouncementPosting {
+        var messages: [(message: String, priority: NSAccessibilityPriorityLevel)] = []
+
+        func postAnnouncement(
+            _ message: String,
+            priority: NSAccessibilityPriorityLevel,
+            element: Any?
+        ) {
+            messages.append((message, priority))
+        }
+    }
+
+    @MainActor
+    private final class ImmediateScheduler: AccessibilityAnnouncementScheduling {
+        private final class NoOpWork: AccessibilityScheduledWork {
+            func cancel() {}
+        }
+
+        func schedule(
+            after delay: TimeInterval,
+            action: @escaping @MainActor @Sendable () -> Void
+        ) -> AccessibilityScheduledWork {
+            action()
+            return NoOpWork()
+        }
+    }
+
+    @MainActor
+    private func makeHostWindow(contentView: NSView, width: CGFloat = 820, height: CGFloat = 640) -> NSWindow {
+        let win = NSWindow(
+            contentRect: NSRect(x: 120, y: 120, width: width, height: height),
+            styleMask: [.titled, .closable, .resizable],
+            backing: .buffered,
+            defer: false
+        )
+        contentView.frame = NSRect(x: 0, y: 0, width: width, height: height)
+        win.contentView = contentView
+        win.orderFront(nil)
+        return win
+    }
+
+    private func makeKeyEvent(
+        characters: String = "",
+        modifiers: NSEvent.ModifierFlags = [],
+        keyCode: UInt16
+    ) throws -> NSEvent {
+        try #require(
+            NSEvent.keyEvent(
+                with: .keyDown,
+                location: .zero,
+                modifierFlags: modifiers,
+                timestamp: 0,
+                windowNumber: 0,
+                context: nil,
+                characters: characters,
+                charactersIgnoringModifiers: characters,
+                isARepeat: false,
+                keyCode: keyCode
+            ))
+    }
+
+    private func makeMouseExitEvent() throws -> NSEvent {
+        try #require(
+            NSEvent.enterExitEvent(
+                with: .mouseExited,
+                location: .zero,
+                modifierFlags: [],
+                timestamp: 0,
+                windowNumber: 0,
+                context: nil,
+                eventNumber: 0,
+                trackingNumber: 0,
+                userData: nil
+            ))
+    }
+
+    @MainActor
+    @Test("SidebarMacRowView opens summary popover on focus/secondary key, dismisses on Escape without moving focus, and keeps Space/Return primary")
+    func sidebarMacRowKeyboardFocusSecondaryActionAndEscape() throws {
+        _ = NSApplication.shared
+        let prevFKA = GotooKeyboardNavigation.fullKeyboardAccessOverrideForTesting
+        let prevEvent = GotooKeyboardNavigation.currentEventOverrideForTesting
+        defer {
+            GotooKeyboardNavigation.fullKeyboardAccessOverrideForTesting = prevFKA
+            GotooKeyboardNavigation.currentEventOverrideForTesting = prevEvent
+        }
+        GotooKeyboardNavigation.fullKeyboardAccessOverrideForTesting = true
+        GotooKeyboardNavigation.currentEventOverrideForTesting = nil
+
+        let container = NSView(frame: NSRect(x: 0, y: 0, width: 260, height: 220))
+        let row = SidebarMacRowView(frame: NSRect(x: 10, y: 10, width: 220, height: SidebarMacRowView.expandedHeight))
+        container.addSubview(row)
+        let window = makeHostWindow(contentView: container, width: 260, height: 220)
+        defer {
+            row.dismissSummaryPopover()
+            window.close()
+        }
+
+        // Keyboard focus opens the summary popover
+        let focused = window.makeFirstResponder(row)
+        #expect(focused == true)
+        #expect(row.isPopoverShownForTesting == true)
+
+        // Escape on the row closes the popover without moving focus and suppresses auto-reopen
+        let escEvent = try makeKeyEvent(characters: "\u{1B}", keyCode: 53)
+        row.keyDown(with: escEvent)
+        #expect(row.isPopoverShownForTesting == false)
+        #expect(window.firstResponder === row)
+        #expect(row.isPopoverSuppressedByEscapeForTesting == true)
+
+        // Secondary keyboard action (Down Arrow) explicitly re-opens the popover
+        let downEvent = try makeKeyEvent(keyCode: 125)
+        row.keyDown(with: downEvent)
+        #expect(row.isPopoverShownForTesting == true)
+        #expect(row.isPopoverSuppressedByEscapeForTesting == false)
+
+        // Escape / cancelOperation on the popover controller closes it without moving focus
+        row.triggerPopoverCancelOperationForTesting()
+        #expect(row.isPopoverShownForTesting == false)
+        #expect(window.firstResponder === row)
+        #expect(row.isPopoverSuppressedByEscapeForTesting == true)
+
+        // Space and Return remain bound to onOpenAboutThisMac
+        var openCount = 0
+        row.onOpenAboutThisMac = { openCount += 1 }
+        row.keyDown(with: try makeKeyEvent(characters: " ", keyCode: 49))
+        row.keyDown(with: try makeKeyEvent(characters: "\r", keyCode: 36))
+        #expect(openCount == 2)
+
+        // Leaving and re-entering focus clears suppression and re-opens popover
+        _ = window.makeFirstResponder(nil)
+        #expect(row.isPopoverSuppressedByEscapeForTesting == false)
+        #expect(window.makeFirstResponder(row) == true)
+        #expect(row.isPopoverShownForTesting == true)
+    }
+
+    @MainActor
+    @Test("SidebarMacRowView keeps summary popover open while pointer rests on popover and closes once pointer leaves")
+    func sidebarMacRowPointerHoverPersistenceOnPopover() async throws {
+        _ = NSApplication.shared
+        let prevFKA = GotooKeyboardNavigation.fullKeyboardAccessOverrideForTesting
+        defer { GotooKeyboardNavigation.fullKeyboardAccessOverrideForTesting = prevFKA }
+        GotooKeyboardNavigation.fullKeyboardAccessOverrideForTesting = true
+
+        let container = NSView(frame: NSRect(x: 0, y: 0, width: 260, height: 220))
+        let row = SidebarMacRowView(frame: NSRect(x: 10, y: 10, width: 220, height: SidebarMacRowView.expandedHeight))
+        container.addSubview(row)
+        let window = makeHostWindow(contentView: container, width: 260, height: 220)
+        defer {
+            row.dismissSummaryPopover()
+            window.close()
+        }
+
+        // Open popover via secondary action without keeping focus on row
+        let downEvent = try makeKeyEvent(keyCode: 125)
+        #expect(row.handleKeyboardSecondaryAction(event: downEvent) == true)
+        #expect(row.isPopoverShownForTesting == true)
+        row.popoverRootViewForTesting?.updateTrackingAreas()
+        let hasPopoverTrackingArea = !(row.popoverRootViewForTesting?.trackingAreas.isEmpty ?? true)
+        #expect(hasPopoverTrackingArea == true)
+
+        // Simulate pointer moving from row onto popover -> mouseExited on row must not dismiss
+        row.mouseExited(with: try makeMouseExitEvent())
+        row.simulatePopoverPointerPresenceForTesting(true)
+        try await Task.sleep(for: .milliseconds(200))
+        #expect(row.isPopoverShownForTesting == true)
+
+        // Once pointer leaves popover, dismissal completes
+        row.simulatePopoverPointerPresenceForTesting(false)
+        try await Task.sleep(for: .milliseconds(220))
+        #expect(row.isPopoverShownForTesting == false)
+    }
+
+    @MainActor
+    @Test("SidebarMacRowView, popover, and SidebarView scale cleanly at 200% text scale while preserving footer and 62pt compact rail")
+    func sidebarMacRowAndPopoverTextScale200Percent() throws {
+        _ = NSApplication.shared
+        let prevScale = DesignTokens.activeTextScale
+        defer { DesignTokens.configureTextScale(prevScale) }
+
+        DesignTokens.configureTextScale(1.0)
+        let sidebar = SidebarView(frame: NSRect(x: 0, y: 0, width: DesignTokens.sidebarDefaultWidth, height: 540))
+        let window = makeHostWindow(contentView: sidebar, width: DesignTokens.sidebarDefaultWidth, height: 540)
+        defer {
+            sidebar.macStatusRowForTesting.dismissSummaryPopover()
+            window.close()
+        }
+        sidebar.layoutSubtreeIfNeeded()
+
+        let macRow = sidebar.macStatusRowForTesting
+        #expect((macRow as AnyObject) is any TextScaleResponsive)
+        #expect(macRow.frame.height == SidebarMacRowView.expandedHeight)
+
+        let downEvent = try makeKeyEvent(keyCode: 125)
+        _ = macRow.handleKeyboardSecondaryAction(event: downEvent)
+        let basePopoverSize = try #require(macRow.popoverContentSizeForTesting)
+
+        DesignTokens.configureTextScale(2.0)
+        DesignTokens.refreshFonts(in: sidebar)
+        sidebar.layoutSubtreeIfNeeded()
+
+        #expect(macRow.frame.height == SidebarMacRowView.scaledExpandedHeight(for: 2.0))
+        #expect(macRow.frame.height > SidebarMacRowView.expandedHeight)
+        #expect(macRow.frame.minY >= sidebar.searchTriggerButtonForTesting.frame.maxY)
+        #expect(!macRow.frame.intersects(sidebar.searchTriggerButtonForTesting.frame))
+        #expect(!macRow.frame.intersects(sidebar.scrollViewForTesting.frame))
+
+        let scaledPopoverSize = try #require(macRow.popoverContentSizeForTesting)
+        #expect(scaledPopoverSize.height > basePopoverSize.height)
+        #expect(scaledPopoverSize.width > basePopoverSize.width)
+
+        // Compact 62pt rail preserves non-overlapping layout at 200% scale
+        sidebar.frame = NSRect(x: 0, y: 0, width: DesignTokens.sidebarCompactRailWidth, height: 540)
+        sidebar.setCompactRail(true)
+        sidebar.layoutSubtreeIfNeeded()
+        #expect(macRow.isCompactMode == true)
+        #expect(macRow.frame.height == SidebarMacRowView.scaledCompactHeight(for: 2.0))
+        #expect(macRow.frame.minY >= sidebar.searchTriggerButtonForTesting.frame.maxY)
+        #expect(!macRow.frame.intersects(sidebar.searchTriggerButtonForTesting.frame))
+        #expect(!macRow.frame.intersects(sidebar.scrollViewForTesting.frame))
+    }
+
+    @MainActor
+    @Test("AboutThisMacView accepts first responder, scrolls via keyboard keys, and builds visual-order GotooKeyViewLoop")
+    func aboutThisMacFocusScrollingAndKeyViewLoop() throws {
+        _ = NSApplication.shared
+        let prevFKA = GotooKeyboardNavigation.fullKeyboardAccessOverrideForTesting
+        defer { GotooKeyboardNavigation.fullKeyboardAccessOverrideForTesting = prevFKA }
+        GotooKeyboardNavigation.fullKeyboardAccessOverrideForTesting = true
+
+        let browser = FileBrowserView(frame: NSRect(x: 0, y: 0, width: 760, height: 260))
+        let window = makeHostWindow(contentView: browser, width: 760, height: 260)
+        defer { window.close() }
+
+        browser.update(pane: PaneState(currentURL: AboutMacLocationURL.overviewURL))
+        let aboutView = browser.aboutThisMacView
+        aboutView.applySnapshot(makeSampleSnapshot())
+        browser.layoutSubtreeIfNeeded()
+
+        // FileBrowserView.focusContentView hands off first responder to AboutThisMacView
+        #expect(aboutView.acceptsFirstResponder == true)
+        #expect(aboutView.canBecomeKeyView == true)
+        browser.focusContentView()
+        #expect(window.firstResponder === aboutView)
+
+        // Key-view loop follows visual order through header actions and Free Up Space
+        #expect(aboutView.nextKeyView === aboutView.hideNamesButtonForTesting)
+        #expect(aboutView.hideNamesButtonForTesting.nextKeyView === aboutView.copyAsTextButtonForTesting)
+        #expect(aboutView.copyAsTextButtonForTesting.nextKeyView === aboutView.refreshButtonForTesting)
+        #expect(aboutView.refreshButtonForTesting.nextKeyView === aboutView.freeUpSpaceButtonForTesting)
+        #expect(aboutView.freeUpSpaceButtonForTesting.nextKeyView === aboutView)
+
+        // Keyboard scrolling via Down, Up, Page Down, Page Up, Space, Shift+Space, End, and Home
+        let clipView = aboutView.scrollViewForTesting.contentView
+        #expect(clipView.bounds.origin.y == 0)
+
+        aboutView.keyDown(with: try makeKeyEvent(keyCode: 125))  // Down Arrow
+        let afterDown = clipView.bounds.origin.y
+        #expect(afterDown > 0)
+
+        aboutView.keyDown(with: try makeKeyEvent(keyCode: 126))  // Up Arrow
+        #expect(clipView.bounds.origin.y < afterDown)
+
+        aboutView.keyDown(with: try makeKeyEvent(keyCode: 121))  // Page Down
+        let afterPageDown = clipView.bounds.origin.y
+        #expect(afterPageDown > 0)
+
+        aboutView.keyDown(with: try makeKeyEvent(keyCode: 116))  // Page Up
+        #expect(clipView.bounds.origin.y < afterPageDown)
+
+        aboutView.keyDown(with: try makeKeyEvent(characters: " ", keyCode: 49))  // Space
+        let afterSpace = clipView.bounds.origin.y
+        #expect(afterSpace > 0)
+
+        aboutView.keyDown(with: try makeKeyEvent(characters: " ", modifiers: [.shift], keyCode: 49))  // Shift+Space
+        #expect(clipView.bounds.origin.y < afterSpace)
+
+        aboutView.keyDown(with: try makeKeyEvent(keyCode: 119))  // End
+        let afterEnd = clipView.bounds.origin.y
+        #expect(afterEnd > 0)
+
+        aboutView.keyDown(with: try makeKeyEvent(keyCode: 115))  // Home
+        #expect(clipView.bounds.origin.y == 0)
+    }
+
+    @MainActor
+    @Test("AboutThisMacView exposes card .group landmarks, associated key-value labels, and 200% text-scale layout")
+    func aboutThisMacLandmarksLabelsAndTextScale200Percent() {
+        _ = NSApplication.shared
+        let prevScale = DesignTokens.activeTextScale
+        defer { DesignTokens.configureTextScale(prevScale) }
+
+        DesignTokens.configureTextScale(1.0)
+        let aboutView = AboutThisMacView(frame: NSRect(x: 0, y: 0, width: 820, height: 640))
+        aboutView.applySnapshot(makeSampleSnapshot())
+        aboutView.layoutSubtreeIfNeeded()
+
+        #expect((aboutView as AnyObject) is any TextScaleResponsive)
+
+        // All 8 cards (header + 7 sections) expose .group roles and localized titles
+        let allCards = [aboutView.headerCardForTesting] + aboutView.sectionCardsForTesting
+        #expect(allCards.count == 8)
+        for card in allCards {
+            #expect(card.isAccessibilityElement() == true)
+            #expect(card.accessibilityRole() == .group)
+            let label = card.accessibilityLabel() ?? ""
+            #expect(!label.isEmpty)
+        }
+
+        // Every key-value row pairs its keyLabel with valueLabel via accessibilityTitleUIElement
+        let pairs = aboutView.keyValueRowFieldsForTesting
+        #expect(!pairs.isEmpty)
+        for pair in pairs {
+            let linked = (pair.value.accessibilityTitleUIElement() as AnyObject?) === pair.key
+            #expect(linked == true)
+            #expect(pair.value.accessibilityLabel() == pair.key.stringValue)
+        }
+
+        let baseHeaderH = aboutView.headerCardForTesting.frame.height
+        let baseTitleH = aboutView.headerTitleLabelForTesting.frame.height
+        let baseIdentityH = aboutView.headerIdentityLabelForTesting.frame.height
+        let baseSectionHeights = aboutView.sectionCardsForTesting.map(\.frame.height)
+
+        DesignTokens.configureTextScale(2.0)
+        DesignTokens.refreshFonts(in: aboutView)
+        aboutView.layoutSubtreeIfNeeded()
+
+        #expect(aboutView.headerTitleLabelForTesting.frame.height >= 44)
+        #expect(aboutView.headerTitleLabelForTesting.frame.height > baseTitleH)
+        #expect(aboutView.headerIdentityLabelForTesting.frame.height >= 36)
+        #expect(aboutView.headerIdentityLabelForTesting.frame.height > baseIdentityH)
+        #expect(aboutView.headerCardForTesting.frame.height > baseHeaderH)
+
+        let scaledSectionHeights = aboutView.sectionCardsForTesting.map(\.frame.height)
+        for (baseH, scaledH) in zip(baseSectionHeights, scaledSectionHeights) {
+            #expect(scaledH > baseH)
+        }
+    }
+
+    @MainActor
+    @Test("AboutThisMacView posts non-focus-stealing announcements on async load only when attached and visible")
+    func aboutThisMacAsyncLoadAnnouncements() {
+        _ = NSApplication.shared
+        let poster = MockAnnouncementPoster()
+        let service = AccessibilityAnnouncementService(
+            poster: poster,
+            scheduler: ImmediateScheduler(),
+            deduplicationWindow: 0
+        )
+
+        let aboutView = AboutThisMacView(frame: NSRect(x: 0, y: 0, width: 820, height: 640))
+        aboutView.announcementService = service
+
+        // Detached view must not announce
+        let initialSnapshot = makeSampleSnapshot()
+        aboutView.applySnapshot(initialSnapshot)
+        #expect(poster.messages.isEmpty)
+
+        // Attach to window while hidden -> must still not announce
+        let host = NSView(frame: NSRect(x: 0, y: 0, width: 820, height: 640))
+        let otherResponder = NSTextField(frame: NSRect(x: 0, y: 0, width: 120, height: 24))
+        host.addSubview(otherResponder)
+        host.addSubview(aboutView)
+        aboutView.isHidden = true
+        let window = makeHostWindow(contentView: host, width: 820, height: 640)
+        defer { window.close() }
+
+        _ = window.makeFirstResponder(otherResponder)
+        aboutView.applySnapshot(initialSnapshot)
+        #expect(poster.messages.isEmpty)
+
+        // Unhide and apply snapshot -> announces without stealing focus from otherResponder
+        aboutView.isHidden = false
+        aboutView.applySnapshot(initialSnapshot)
+        #expect(poster.messages.count == 1)
+        #expect(poster.messages[0].message.contains("Apple M3 Max"))
+        #expect(poster.messages[0].priority == .medium)
+        #expect(window.firstResponder !== aboutView)
+
+        // In-progress CLI package scan does not announce prematurely
+        let scanningSoftware = SoftwareSnapshot(
+            osVersionString: initialSnapshot.software.osVersionString,
+            kernelVersion: initialSnapshot.software.kernelVersion,
+            packageReport: nil,
+            isLoadingPackages: true
+        )
+        aboutView.updateSoftware(scanningSoftware)
+        #expect(poster.messages.count == 1)
+
+        // Completed CLI package scan announces package total without stealing focus
+        aboutView.updateSoftware(initialSnapshot.software)
+        #expect(poster.messages.count == 2)
+        #expect(poster.messages[1].message.contains("50"))
+        #expect(poster.messages[1].priority == .medium)
+        #expect(window.firstResponder !== aboutView)
+    }
 }
