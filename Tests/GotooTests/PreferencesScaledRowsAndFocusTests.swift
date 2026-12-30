@@ -324,4 +324,241 @@ struct PreferencesScaledRowsAndFocusTests {
             #expect(afterJump == nil || !afterJump!.isDescendant(of: detail))
         }
     }
+
+    @MainActor
+    private final class RecordedProfileSyncAnnouncement {
+        let message: String
+        let priority: NSAccessibilityPriorityLevel
+        let element: Any?
+
+        init(message: String, priority: NSAccessibilityPriorityLevel, element: Any?) {
+            self.message = message
+            self.priority = priority
+            self.element = element
+        }
+    }
+
+    @MainActor
+    private final class ProfileSyncAnnouncementPoster: AccessibilityAnnouncementPosting {
+        var posted: [RecordedProfileSyncAnnouncement] = []
+
+        func postAnnouncement(
+            _ message: String,
+            priority: NSAccessibilityPriorityLevel,
+            element: Any?
+        ) {
+            posted.append(RecordedProfileSyncAnnouncement(message: message, priority: priority, element: element))
+        }
+    }
+
+    @MainActor
+    private final class ProfileSyncManualScheduler: AccessibilityAnnouncementScheduling {
+        private final class Entry: AccessibilityScheduledWork {
+            let id = UUID()
+            let fireAt: Date
+            let action: @MainActor @Sendable () -> Void
+            var isCancelled = false
+
+            init(fireAt: Date, action: @escaping @MainActor @Sendable () -> Void) {
+                self.fireAt = fireAt
+                self.action = action
+            }
+
+            func cancel() {
+                isCancelled = true
+            }
+        }
+
+        var now = Date(timeIntervalSince1970: 1_700_000_000)
+        private var entries: [Entry] = []
+
+        func schedule(
+            after delay: TimeInterval,
+            action: @escaping @MainActor @Sendable () -> Void
+        ) -> AccessibilityScheduledWork {
+            let entry = Entry(fireAt: now.addingTimeInterval(max(0, delay)), action: action)
+            entries.append(entry)
+            return entry
+        }
+
+        func advance(by seconds: TimeInterval) {
+            let target = now.addingTimeInterval(max(0, seconds))
+            while true {
+                let due =
+                    entries
+                    .filter { !$0.isCancelled && $0.fireAt <= target }
+                    .sorted { $0.fireAt < $1.fireAt }
+                guard let next = due.first else { break }
+                entries.removeAll { $0.id == next.id }
+                now = next.fireAt
+                next.action()
+            }
+            now = target
+            entries.removeAll { $0.isCancelled }
+        }
+    }
+
+    @MainActor
+    @Test("Profile sync error status uses theme.danger across themes and increased contrast")
+    func profileSyncErrorStatusUsesThemeDanger() throws {
+        let originalSettings = AppState.shared.settings
+        let prefs = PreferencesWindowController(restoreLastCategory: false)
+        defer {
+            prefs.close()
+            AppState.shared.replaceSettings(originalSettings)
+        }
+
+        let errorStatus = ProfileSyncStatus.error("Destination folder is read-only")
+        for isDark in [false, true] {
+            for increasedContrast in [false, true] {
+                let theme = ResolvedTheme.resolve(
+                    preset: .classic,
+                    isDark: isDark,
+                    increasedContrast: increasedContrast
+                )
+                let color = prefs.profileSyncStatusColor(for: errorStatus, theme: theme)
+                #expect(color == theme.danger)
+            }
+        }
+
+        prefs.profileSyncStatusOverrideForTesting = errorStatus
+        prefs.showPage(.locations)
+        let statusLabel = try #require(prefs.profileSyncStatusLabelForTesting)
+        #expect(statusLabel.textColor == AppState.shared.resolvedTheme.danger)
+        #expect(statusLabel.toolTip == errorStatus.localizedDescription)
+    }
+
+    @MainActor
+    @Test("refreshProfileSyncStatusUI announces syncing, synced, and error once on folderSync channel")
+    func profileSyncStatusTransitionsAnnounceOnceOnFolderSync() throws {
+        let originalSettings = AppState.shared.settings
+        let poster = ProfileSyncAnnouncementPoster()
+        let scheduler = ProfileSyncManualScheduler()
+        let service = AccessibilityAnnouncementService(
+            poster: poster,
+            scheduler: scheduler,
+            nowProvider: { scheduler.now },
+            isLowPriorityEnabled: { true }
+        )
+
+        let prefs = PreferencesWindowController(restoreLastCategory: false)
+        defer {
+            prefs.close()
+            AppState.shared.replaceSettings(originalSettings)
+        }
+        prefs.announcementService = service
+        prefs.profileSyncStatusOverrideForTesting = .idle
+
+        let win = try #require(prefs.window)
+        prefs.showPage(.locations)
+
+        // Window hidden: status update must not announce.
+        prefs.profileSyncStatusOverrideForTesting = .syncing
+        prefs.refreshProfileSyncStatusUIForTesting()
+        scheduler.advance(by: 0.30)
+        #expect(poster.posted.isEmpty)
+
+        // Reset to idle and make window visible on .locations.
+        prefs.profileSyncStatusOverrideForTesting = .idle
+        prefs.showPage(.locations)
+        win.orderFront(nil)
+        #expect(win.isVisible)
+
+        // 1. Transition to .syncing (.medium, debounced on .folderSync)
+        prefs.profileSyncStatusOverrideForTesting = .syncing
+        prefs.refreshProfileSyncStatusUIForTesting()
+        prefs.refreshProfileSyncStatusUIForTesting()
+        scheduler.advance(by: 0.30)
+        #expect(poster.posted.count == 1)
+        let syncingAnnouncement = try #require(poster.posted.last)
+        #expect(syncingAnnouncement.message == ProfileSyncStatus.syncing.localizedDescription)
+        #expect(syncingAnnouncement.priority == .medium)
+        #expect((syncingAnnouncement.element as AnyObject?) === win)
+
+        // 2. Transition to .synced (.medium, debounced on .folderSync)
+        let syncedStatus = ProfileSyncStatus.synced(Date(timeIntervalSince1970: 1_700_000_120))
+        prefs.profileSyncStatusOverrideForTesting = syncedStatus
+        prefs.refreshProfileSyncStatusUIForTesting()
+        prefs.refreshProfileSyncStatusUIForTesting()
+        scheduler.advance(by: 0.30)
+        #expect(poster.posted.count == 2)
+        let syncedAnnouncement = try #require(poster.posted.last)
+        #expect(syncedAnnouncement.message == syncedStatus.localizedDescription)
+        #expect(syncedAnnouncement.priority == .medium)
+
+        // 3. Transition to .error (.high, immediate bypass)
+        let errorStatus = ProfileSyncStatus.error("Could not write bundle because the sync folder is unavailable")
+        prefs.profileSyncStatusOverrideForTesting = errorStatus
+        prefs.refreshProfileSyncStatusUIForTesting()
+        prefs.refreshProfileSyncStatusUIForTesting()
+        #expect(poster.posted.count == 3)
+        let errorAnnouncement = try #require(poster.posted.last)
+        #expect(errorAnnouncement.message == errorStatus.localizedDescription)
+        #expect(errorAnnouncement.priority == .high)
+
+        // 4. Switching away from .locations suppresses announcements.
+        prefs.showPage(.general)
+        prefs.profileSyncStatusOverrideForTesting = .error("Another error while on general page")
+        prefs.refreshProfileSyncStatusUIForTesting()
+        scheduler.advance(by: 0.30)
+        #expect(poster.posted.count == 3)
+    }
+
+    @MainActor
+    @Test("Long profile sync error wraps without clipping at 1.0x, 1.5x, and 2.0x while keeping focus on Sync Now")
+    func profileSyncLongErrorWrapsWithoutClippingAndKeepsSyncNowFocus() throws {
+        GotooKeyboardNavigation.fullKeyboardAccessOverrideForTesting = true
+        let originalSettings = AppState.shared.settings
+        let prevScale = DesignTokens.activeTextScale
+        let prefs = PreferencesWindowController(restoreLastCategory: false)
+        defer {
+            prefs.close()
+            AppState.shared.replaceSettings(originalSettings)
+            AppState.shared.applyTextScale(prevScale)
+            GotooKeyboardNavigation.fullKeyboardAccessOverrideForTesting = nil
+        }
+
+        AppState.shared.updateSettings { s in
+            s.profileSyncEnabled = true
+        }
+
+        let win = try #require(prefs.window)
+        let detail = prefs.detailContainerForTesting
+        let longError = ProfileSyncStatus.error(
+            "Unable to save cross-Mac profile sync bundle to iCloud Drive because the destination directory is read-only or temporarily disconnected."
+        )
+
+        for scale in [1.0, 1.5, 2.0] {
+            AppState.shared.applyTextScale(scale)
+            prefs.applyTheme()
+            prefs.profileSyncStatusOverrideForTesting = .idle
+            prefs.showPage(.locations)
+
+            let initialLabel = try #require(prefs.profileSyncStatusLabelForTesting)
+            let initialHeight = initialLabel.frame.height
+            let syncNowBtn = try #require(prefs.profileSyncNowButtonForTesting)
+            let syncNowID = try #require(syncNowBtn.identifier)
+            #expect(syncNowBtn.isEnabled)
+            #expect(win.makeFirstResponder(syncNowBtn))
+
+            prefs.profileSyncStatusOverrideForTesting = longError
+            prefs.refreshProfileSyncStatusUIForTesting()
+
+            let updatedLabel = try #require(prefs.profileSyncStatusLabelForTesting)
+            let updatedRow = try #require(updatedLabel.superview)
+            let updatedSyncNow = try #require(prefs.profileSyncNowButtonForTesting)
+
+            #expect(updatedLabel.stringValue == longError.localizedDescription)
+            #expect(updatedLabel.toolTip == longError.localizedDescription)
+            #expect(updatedLabel.textColor == AppState.shared.resolvedTheme.danger)
+            #expect(!updatedLabel.usesSingleLineMode)
+            #expect(updatedLabel.frame.height > initialHeight)
+            #expect(updatedLabel.frame.minY >= -1.0 && updatedLabel.frame.maxY <= updatedRow.bounds.height + 1.0)
+            #expect(!updatedLabel.frame.intersects(updatedSyncNow.frame))
+
+            let restoredFocus = try #require(activeControlView(in: win))
+            #expect(restoredFocus.isDescendant(of: detail))
+            #expect(restoredFocus.identifier == syncNowID)
+        }
+    }
 }
