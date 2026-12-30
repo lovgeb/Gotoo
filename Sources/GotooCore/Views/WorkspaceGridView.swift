@@ -4,12 +4,20 @@ import QuartzCore
 
 /// 单个窗格顶部居中拖拽把手（鼠标移至分栏窗格顶部浮现短横条，悬停横条加宽并切换抓手光标，拖动可调整分栏/拆分/新窗口）。
 @MainActor
-public final class PaneTopDragHandleView: NSView {
+public final class PaneTopDragHandleView: GotooFocusableView {
     public static let compactPillSize = NSSize(width: 28, height: 4)
     public static let expandedPillSize = NSSize(width: 52, height: 4.5)
     public static let draggingPillSize = NSSize(width: 56, height: 5)
     private static let hiddenPillSize = NSSize(width: 22, height: 3.5)
     private static let pillCenterYOffsetFromTop: CGFloat = 6.5
+
+    internal enum PillVisualState: Equatable, Sendable {
+        case hidden
+        case compact
+        case expanded
+        case focused
+        case dragging
+    }
 
     public var onActivatePane: (() -> Void)?
     public var onBeginDrag: ((NSPoint, NSPoint) -> Void)?
@@ -27,20 +35,41 @@ public final class PaneTopDragHandleView: NSView {
     private let pillLayer = CALayer()
     private var handleTrackingArea: NSTrackingArea?
     private var currentPillRect: NSRect = .zero
+    private var currentPillColor: NSColor = .clear
 
     internal var isPillVisibleForTesting: Bool {
         isEnabled && !isHidden && pillLayer.opacity > 0.01
     }
 
     internal var isPillExpandedForTesting: Bool {
-        isEnabled && (isHandleHovered || isDragging)
+        isEnabled && (isHandleHovered || isDragging || isKeyboardFocused)
     }
 
     internal var pillRectForTesting: NSRect {
         currentPillRect
     }
 
+    internal var pillColorForTesting: NSColor {
+        currentPillColor
+    }
+
+    internal var pillBorderWidthForTesting: CGFloat {
+        pillLayer.borderWidth
+    }
+
     public override var isFlipped: Bool { false }
+
+    public override var isKeyboardFocusable: Bool {
+        isEnabled && !isHidden
+    }
+
+    public override var focusRingCornerRadius: CGFloat {
+        DesignTokens.radiusControl
+    }
+
+    public override var focusRingRect: NSRect {
+        handleHitRect.insetBy(dx: 1, dy: 1)
+    }
 
     public var handleHitRect: NSRect {
         let w = min(68, bounds.width)
@@ -73,6 +102,54 @@ public final class PaneTopDragHandleView: NSView {
         setAccessibilityElement(true)
         setAccessibilityRole(.handle)
         setAccessibilityLabel("拖动调整窗格位置")
+    }
+
+    public override func draw(_ dirtyRect: NSRect) {
+        super.draw(dirtyRect)
+        drawKeyboardFocusRingIfNeeded()
+    }
+
+    public override func becomeFirstResponder() -> Bool {
+        let accepted = super.becomeFirstResponder()
+        if accepted {
+            updatePillAppearance(animated: true, assumeKeyboardFocused: showsKeyboardFocusRing)
+        }
+        return accepted
+    }
+
+    public override func resignFirstResponder() -> Bool {
+        let resigned = super.resignFirstResponder()
+        if resigned {
+            updatePillAppearance(animated: true)
+        }
+        return resigned
+    }
+
+    private func triggerLayoutMenuAction() -> Bool {
+        guard isEnabled, !isHidden else { return false }
+        onActivatePane?()
+        onOpenLayoutMenu?()
+        return true
+    }
+
+    public override func handleKeyboardPrimaryAction() -> Bool {
+        triggerLayoutMenuAction()
+    }
+
+    public override func handleKeyboardSecondaryAction(event: NSEvent) -> Bool {
+        triggerLayoutMenuAction()
+    }
+
+    public override func accessibilityPerformShowMenu() -> Bool {
+        if triggerLayoutMenuAction() {
+            return true
+        }
+        return super.accessibilityPerformShowMenu()
+    }
+
+    public func refreshWindowFocusState() {
+        updatePillAppearance(animated: false)
+        needsDisplay = true
     }
 
     public override func hitTest(_ point: NSPoint) -> NSView? {
@@ -156,6 +233,7 @@ public final class PaneTopDragHandleView: NSView {
     }
 
     public override func mouseDown(with event: NSEvent) {
+        clearKeyboardFocusRing()
         guard isEnabled else {
             super.mouseDown(with: event)
             return
@@ -236,6 +314,7 @@ public final class PaneTopDragHandleView: NSView {
             isDragging = false
             didBeginDrag = false
             mouseDownWindowPoint = nil
+            clearKeyboardFocusRing()
         }
         if changed {
             updateTrackingAreas()
@@ -295,24 +374,51 @@ public final class PaneTopDragHandleView: NSView {
         isHandleHovered = handleHitRect.contains(local)
     }
 
-    private func updatePillAppearance(animated: Bool) {
-        let visible = isEnabled && !isHidden && (isPaneTopHovered || isHandleHovered || isDragging)
+    internal static func pillColor(for state: PillVisualState, theme: ResolvedTheme) -> NSColor {
+        let contrastTarget: NSColor = theme.isDark ? .white : .black
+        switch state {
+        case .hidden:
+            return theme.isDark ? NSColor.white.withAlphaComponent(0.28) : NSColor.black.withAlphaComponent(0.20)
+        case .compact:
+            let base = theme.isDark ? NSColor.white.withAlphaComponent(0.48) : NSColor.black.withAlphaComponent(0.46)
+            return base.blendedToEnsureContrast(over: theme.canvasBackground, minimumRatio: 3.0, target: contrastTarget)
+        case .expanded:
+            let base = theme.isDark ? NSColor.white.withAlphaComponent(0.64) : NSColor.black.withAlphaComponent(0.60)
+            return base.blendedToEnsureContrast(over: theme.canvasBackground, minimumRatio: 3.0, target: contrastTarget)
+        case .focused:
+            return theme.accent.blendedToEnsureContrast(over: theme.canvasBackground, minimumRatio: 3.0, target: contrastTarget)
+        case .dragging:
+            return theme.accent.withAlphaComponent(0.88)
+                .blendedToEnsureContrast(over: theme.canvasBackground, minimumRatio: 3.0, target: contrastTarget)
+        }
+    }
+
+    private func updatePillAppearance(animated: Bool, assumeKeyboardFocused: Bool = false) {
+        let keyboardFocused =
+            isKeyboardFocused
+            || (assumeKeyboardFocused && showsKeyboardFocusRing && isKeyboardFocusable && window?.isKeyWindow == true)
+        let visible = isEnabled && !isHidden && (isPaneTopHovered || isHandleHovered || isDragging || keyboardFocused)
         let targetSize: NSSize
         let theme = AppState.shared.resolvedTheme
-        let targetColor: NSColor
+        let visualState: PillVisualState
         if !visible {
             targetSize = Self.hiddenPillSize
-            targetColor = theme.isDark ? NSColor.white.withAlphaComponent(0.28) : NSColor.black.withAlphaComponent(0.20)
+            visualState = .hidden
         } else if isDragging {
             targetSize = Self.draggingPillSize
-            targetColor = theme.accent.withAlphaComponent(0.88)
+            visualState = .dragging
+        } else if keyboardFocused {
+            targetSize = Self.expandedPillSize
+            visualState = .focused
         } else if isHandleHovered {
             targetSize = Self.expandedPillSize
-            targetColor = theme.isDark ? NSColor.white.withAlphaComponent(0.56) : NSColor.black.withAlphaComponent(0.44)
+            visualState = .expanded
         } else {
             targetSize = Self.compactPillSize
-            targetColor = theme.isDark ? NSColor.white.withAlphaComponent(0.32) : NSColor.black.withAlphaComponent(0.22)
+            visualState = .compact
         }
+        let targetColor = Self.pillColor(for: visualState, theme: theme)
+        currentPillColor = targetColor
 
         let scale = max(1.0, window?.backingScaleFactor ?? NSScreen.main?.backingScaleFactor ?? 2.0)
         let align: (CGFloat) -> CGFloat = { round($0 * scale) / scale }
@@ -972,7 +1078,11 @@ public final class PaneView: GotooFocusableView {
         )
         isMultiPaneLayout = isMultiPane
         isMaximizedPane = isMaximized
+        let wasTopDragHandleEnabled = topDragHandle.isEnabled
         topDragHandle.setEnabled(isMultiPane && !isMaximized)
+        if wasTopDragHandleEnabled != topDragHandle.isEnabled {
+            onKeyViewLoopNeedsRebuild?()
+        }
         updateTrackingAreas()
         browserView.setActivePane(isActive)
         browserView.setMultiPane(isMultiPane)
@@ -1098,6 +1208,7 @@ public final class PaneView: GotooFocusableView {
 
     public func refreshWindowFocusState() {
         browserView.refreshWindowFocusState()
+        topDragHandle.refreshWindowFocusState()
     }
 
     private var isMultiPaneLayout = false

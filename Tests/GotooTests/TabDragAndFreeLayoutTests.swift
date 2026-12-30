@@ -1517,4 +1517,46 @@ struct TabDragAndFreeLayoutTests {
         #expect(endDragCount == 1)
         #expect(openMenuCount == 1)
     }
+
+    @Test("PaneTopDragHandleView visible pill states meet 3:1 WCAG contrast across all light and dark themes without static borders")
+    func paneTopDragHandlePillContrastAndSplitMenuAlternatives() throws {
+        let visibleStates: [PaneTopDragHandleView.PillVisualState] = [.compact, .expanded, .focused, .dragging]
+        for preset in ThemePreset.allCases {
+            for isDark in [false, true] {
+                let theme = ResolvedTheme.resolve(preset: preset, isDark: isDark, increasedContrast: false)
+                for state in visibleStates {
+                    let color = PaneTopDragHandleView.pillColor(for: state, theme: theme)
+                    let ratio = color.wcagContrastRatio(over: theme.canvasBackground)
+                    #expect(ratio >= 3.0, "Pill state \(state) contrast \(ratio) < 3.0 for \(preset) isDark=\(isDark)")
+                }
+            }
+        }
+
+        let paneA = makePane(path: "/tmp")
+        let paneB = makePane(path: "/tmp")
+        let grid = WorkspaceGridView(frame: NSRect(x: 0, y: 0, width: 800, height: 480))
+        grid.configure(
+            panes: [paneA, paneB],
+            layout: .vertical,
+            activePaneID: paneA.id,
+            maximizedPaneID: nil,
+            syncOn: false
+        )
+        grid.layoutSubtreeIfNeeded()
+
+        let paneViewA = try #require(grid.paneViews[paneA.id])
+        #expect(paneViewA.topDragHandle.pillBorderWidthForTesting == 0)
+
+        let menu = grid.splitLayoutMenu(for: paneA.id)
+        let titles = menu.items.map(\.title)
+        let hasResizeAction = titles.contains(where: { $0.contains("40pt") })
+        let hasRatioPreset = titles.contains(where: { $0.contains("50%") })
+        let hasBalanceAction = titles.contains(where: { $0.contains("均分") })
+        let moveItem = menu.items.first(where: { $0.submenu != nil })
+        let hasRepositionSubmenu = (moveItem?.submenu?.items.isEmpty == false)
+        #expect(hasResizeAction)
+        #expect(hasRatioPreset)
+        #expect(hasBalanceAction)
+        #expect(hasRepositionSubmenu)
+    }
 }

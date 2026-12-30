@@ -61,7 +61,11 @@ public final class FileBrowserView: NSView, NSTextFieldDelegate {
     public var onAboutMacRefreshRequested: (() -> Void)?
     public var onAboutMacCopiedText: ((String) -> Void)?
     public var onHomeCustomizationChanged: ((HomeCustomizationSettings) -> Void)?
-    public var announcementService: AccessibilityAnnouncementService = .shared
+    public var announcementService: AccessibilityAnnouncementService = .shared {
+        didSet {
+            loadStateOverlay.announcementService = announcementService
+        }
+    }
 
     public let listView = FileListView(frame: .zero)
     public let iconsView = FileIconsView(frame: .zero)

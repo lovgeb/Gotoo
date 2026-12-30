@@ -126,6 +126,7 @@ public enum AccessibilityAnnouncementChannel: String, CaseIterable, Hashable, Se
     case inWindowPeek
     case smartFolderBuilder
     case sshHostKey
+    case paneLoadState
 
     /// 各通道默认防抖时间间隔（秒）。
     public var defaultDebounceInterval: TimeInterval {
@@ -159,6 +160,7 @@ public enum AccessibilityAnnouncementChannel: String, CaseIterable, Hashable, Se
         case .inWindowPeek: return 0.15
         case .smartFolderBuilder: return 0.15
         case .sshHostKey: return 0.15
+        case .paneLoadState: return 0.20
         }
     }
 }
