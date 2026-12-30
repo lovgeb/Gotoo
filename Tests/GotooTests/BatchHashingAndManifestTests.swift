@@ -318,4 +318,183 @@ struct BatchHashingAndManifestTests {
             Issue.record("Expected exportManifest to succeed")
         }
     }
+
+    @Test("Pre-canonicalized resolveEntryURL matches resolveEntryURL(rootURL:) and blocks symlink escapes")
+    func preCanonicalizedResolveEntryURLMatchesAndBlocksEscapes() throws {
+        let root = try makeTempDirectory()
+        defer { try? FileManager.default.removeItem(at: root) }
+
+        let nestedDir = root.appendingPathComponent("nested", isDirectory: true)
+        try FileManager.default.createDirectory(at: nestedDir, withIntermediateDirectories: true)
+        let safeFile = nestedDir.appendingPathComponent("data.bin")
+        try Data("ok".utf8).write(to: safeFile)
+
+        let outsideFile = FileManager.default.temporaryDirectory
+            .appendingPathComponent("gotoo-outside-canonical-\(UUID().uuidString).txt")
+        try Data("secret".utf8).write(to: outsideFile)
+        defer { try? FileManager.default.removeItem(at: outsideFile) }
+
+        let escapeLink = root.appendingPathComponent("escape.txt")
+        try FileManager.default.createSymbolicLink(at: escapeLink, withDestinationURL: outsideFile)
+
+        let rootAlias = FileManager.default.temporaryDirectory
+            .appendingPathComponent("gotoo-root-alias-\(UUID().uuidString)")
+        try FileManager.default.createSymbolicLink(at: rootAlias, withDestinationURL: root)
+        defer { try? FileManager.default.removeItem(at: rootAlias) }
+
+        let canonicalRoot = rootAlias.resolvingSymlinksInPath().standardizedFileURL
+
+        let directSafe = ChecksumManifestService.resolveEntryURL(relativePath: "nested/data.bin", rootURL: rootAlias)
+        let cachedSafe = ChecksumManifestService.resolveEntryURL(
+            relativePath: "nested/data.bin",
+            canonicalRootURL: canonicalRoot
+        )
+        #expect(directSafe == cachedSafe)
+
+        let directEscape = ChecksumManifestService.resolveEntryURL(relativePath: "escape.txt", rootURL: rootAlias)
+        let cachedEscape = ChecksumManifestService.resolveEntryURL(
+            relativePath: "escape.txt",
+            canonicalRootURL: canonicalRoot
+        )
+        #expect(directEscape == .failure(.escapesRootDirectory))
+        #expect(cachedEscape == .failure(.escapesRootDirectory))
+
+        let cachedTraversal = ChecksumManifestService.resolveEntryURL(
+            relativePath: "../escape.txt",
+            canonicalRootURL: canonicalRoot
+        )
+        #expect(cachedTraversal == .failure(.parentTraversal))
+
+        let cachedAbsolute = ChecksumManifestService.resolveEntryURL(
+            relativePath: "/etc/passwd",
+            canonicalRootURL: canonicalRoot
+        )
+        #expect(cachedAbsolute == .failure(.absolutePath))
+    }
+
+    @MainActor
+    @Test("Async importManifest handles read errors, empty manifests, and zero-target manifests without leaking active task state")
+    func asyncImportManifestReadErrorEmptyAndZeroTargets() async throws {
+        let root = try makeTempDirectory()
+        defer { try? FileManager.default.removeItem(at: root) }
+
+        let goodFile = root.appendingPathComponent("good.txt")
+        try Data("hello".utf8).write(to: goodFile)
+
+        let initialManifest = root.appendingPathComponent("SHA256SUMS")
+        try "2cf24dba5fb0a30e26e83b2ac5b9e29e1b161e5c1fa7425e73043362938b9824  good.txt\n"
+            .write(to: initialManifest, atomically: true, encoding: .utf8)
+
+        let batchWC = FileHashWindowController(urls: [initialManifest])
+        defer { batchWC.window?.close() }
+
+        for _ in 0..<100 {
+            if !batchWC.hasActiveHashTaskForTesting { break }
+            try await Task.sleep(for: .milliseconds(20))
+        }
+        #expect(batchWC.batchRows.count == 1)
+        #expect(batchWC.batchRows[0].state == .match)
+
+        // 1. Read failure on nonexistent manifest clears active task & preserves prior rows
+        let missingManifest = root.appendingPathComponent("DOES_NOT_EXIST.sha256")
+        batchWC.importManifest(from: missingManifest)
+        #expect(batchWC.hasActiveHashTaskForTesting)
+        #expect(batchWC.operationBarForTesting.isRunning)
+
+        for _ in 0..<100 {
+            if !batchWC.hasActiveHashTaskForTesting { break }
+            try await Task.sleep(for: .milliseconds(20))
+        }
+        #expect(!batchWC.hasActiveHashTaskForTesting)
+        #expect(!batchWC.operationBarForTesting.isRunning)
+        #expect(batchWC.batchRows.count == 1)
+        #expect(!batchWC.statusTextForTesting.isEmpty)
+
+        // 2. Empty manifest clears rows and stops operation bar
+        let emptyManifest = root.appendingPathComponent("EMPTY.md5")
+        try "# comment only\n\n".write(to: emptyManifest, atomically: true, encoding: .utf8)
+        batchWC.importManifest(from: emptyManifest)
+        for _ in 0..<100 {
+            if !batchWC.hasActiveHashTaskForTesting { break }
+            try await Task.sleep(for: .milliseconds(20))
+        }
+        #expect(!batchWC.hasActiveHashTaskForTesting)
+        #expect(!batchWC.operationBarForTesting.isRunning)
+        #expect(batchWC.batchRows.isEmpty)
+        #expect(batchWC.selectedAlgorithm == .md5)
+
+        // 3. Manifest with only missing/invalid entries (zero hashable targets) finishes cleanly
+        let zeroTargetManifest = root.appendingPathComponent("ZERO_TARGETS.sha256")
+        let zeroTargetContent = """
+            2cf24dba5fb0a30e26e83b2ac5b9e29e1b161e5c1fa7425e73043362938b9824  missing-a.txt
+            2cf24dba5fb0a30e26e83b2ac5b9e29e1b161e5c1fa7425e73043362938b9824  ../escape.txt
+            """
+        try zeroTargetContent.write(to: zeroTargetManifest, atomically: true, encoding: .utf8)
+        batchWC.importManifest(from: zeroTargetManifest)
+        for _ in 0..<100 {
+            if !batchWC.hasActiveHashTaskForTesting { break }
+            try await Task.sleep(for: .milliseconds(20))
+        }
+        #expect(!batchWC.hasActiveHashTaskForTesting)
+        #expect(!batchWC.operationBarForTesting.isRunning)
+        #expect(batchWC.batchRows.count == 2)
+        #expect(batchWC.batchRows[0].state == .missing)
+        let secondIsError: Bool
+        if case .error = batchWC.batchRows[1].state {
+            secondIsError = true
+        } else {
+            secondIsError = false
+        }
+        #expect(secondIsError)
+    }
+
+    @MainActor
+    @Test("Rapid re-import supersedes stale manifest load and returns immediately on MainActor for large manifests")
+    func asyncImportManifestSupersessionAndNonBlockingReturn() async throws {
+        let root = try makeTempDirectory()
+        defer { try? FileManager.default.removeItem(at: root) }
+
+        let sha = "2cf24dba5fb0a30e26e83b2ac5b9e29e1b161e5c1fa7425e73043362938b9824"
+        let largeManifest = root.appendingPathComponent("LARGE.sha256")
+        var lines: [String] = []
+        lines.reserveCapacity(2_500)
+        for idx in 0..<2_500 {
+            lines.append("\(sha)  missing-\(idx).bin")
+        }
+        try lines.joined(separator: "\n").write(to: largeManifest, atomically: true, encoding: .utf8)
+
+        let finalFile = root.appendingPathComponent("winner.txt")
+        try Data("hello".utf8).write(to: finalFile)
+        let winnerManifest = root.appendingPathComponent("WINNER.sha256")
+        try "\(sha)  winner.txt\n".write(to: winnerManifest, atomically: true, encoding: .utf8)
+
+        let start = ContinuousClock.now
+        let batchWC = FileHashWindowController(urls: [largeManifest])
+        let elapsed = ContinuousClock.now - start
+        defer { batchWC.window?.close() }
+
+        // Main-thread init/import must hand off I/O immediately instead of blocking on 2,500 entries.
+        #expect(batchWC.hasActiveHashTaskForTesting)
+        #expect(batchWC.operationBarForTesting.isRunning)
+        #expect(elapsed < .seconds(2))
+
+        // Immediately supersede with a smaller manifest; stale large manifest results must be dropped.
+        batchWC.importManifest(from: winnerManifest)
+        for _ in 0..<150 {
+            if !batchWC.hasActiveHashTaskForTesting { break }
+            try await Task.sleep(for: .milliseconds(20))
+        }
+        #expect(!batchWC.hasActiveHashTaskForTesting)
+        #expect(!batchWC.operationBarForTesting.isRunning)
+        #expect(batchWC.batchRows.count == 1)
+        #expect(batchWC.batchRows[0].relativePath == "winner.txt")
+        #expect(batchWC.batchRows[0].state == .match)
+
+        // Explicit cancel during a large manifest import stops cleanly.
+        batchWC.importManifest(from: largeManifest)
+        #expect(batchWC.hasActiveHashTaskForTesting)
+        batchWC.cancelHashing()
+        #expect(!batchWC.hasActiveHashTaskForTesting)
+        #expect(!batchWC.operationBarForTesting.isRunning)
+    }
 }

@@ -288,6 +288,17 @@ public enum ChecksumManifestService {
         relativePath: String,
         rootURL: URL
     ) -> Result<URL, ChecksumManifestPathError> {
+        let canonicalRoot = rootURL.resolvingSymlinksInPath().standardizedFileURL
+        return resolveEntryURL(relativePath: relativePath, canonicalRootURL: canonicalRoot)
+    }
+
+    /// Resolves a manifest entry relative to a pre-canonicalized `canonicalRootURL`,
+    /// verifying both lexical safety and canonical containment inside `canonicalRootURL`
+    /// without re-resolving symlinks on the root directory for every entry.
+    public static func resolveEntryURL(
+        relativePath: String,
+        canonicalRootURL: URL
+    ) -> Result<URL, ChecksumManifestPathError> {
         let validated: String
         switch validateRelativePath(relativePath) {
         case .success(let clean):
@@ -296,7 +307,7 @@ public enum ChecksumManifestService {
             return .failure(error)
         }
 
-        let canonicalRoot = rootURL.resolvingSymlinksInPath().standardizedFileURL
+        let canonicalRoot = canonicalRootURL.standardizedFileURL
         let rootPath = canonicalRoot.path
         let rootPrefix = rootPath.hasSuffix("/") ? rootPath : rootPath + "/"
 

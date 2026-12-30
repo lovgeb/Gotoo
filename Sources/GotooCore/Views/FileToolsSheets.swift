@@ -723,6 +723,7 @@ public final class FileHashWindowController:
     internal var operationBarForTesting: ToolOperationBar { operationBar }
     internal var hasActiveHashTaskForTesting: Bool { hashTask != nil }
     internal var batchTableViewForTesting: NSTableView { batchTableView }
+    internal var statusTextForTesting: String { statusLabel.stringValue }
 
     internal func applyHashResultForTesting(_ res: Result<FileHashResult, FileOpError>) {
         stopActiveHashTask()
@@ -945,61 +946,58 @@ public final class FileHashWindowController:
         }
     }
 
-    public func importManifest(from manifestURL: URL) {
-        stopActiveHashTask()
+    private enum ManifestPreparationResult: Sendable {
+        case cancelled
+        case readFailure(String)
+        case empty(primaryAlgorithm: ChecksumAlgorithm?)
+        case ready(
+            primaryAlgorithm: ChecksumAlgorithm?,
+            rows: [BatchHashRow],
+            targets: [BatchHashTarget],
+            rowIndexByTargetIndex: [Int]
+        )
+    }
+
+    private nonisolated static func prepareManifestImport(
+        from manifestURL: URL,
+        rootURL: URL,
+        defaultAlgorithm: ChecksumAlgorithm,
+        isCancelled: @Sendable () -> Bool
+    ) -> ManifestPreparationResult {
+        if isCancelled() { return .cancelled }
+
         let data: Data
         do {
             data = try Data(contentsOf: manifestURL)
         } catch {
-            let reason = FileOpError.from(error).message
-            statusLabel.textColor = AppState.shared.resolvedTheme.danger
-            statusLabel.setAccessibleStatus(
-                String(
-                    format: GotooL10n.text("fileTools.hash.batch.status.manifestReadError", defaultValue: "Failed to read manifest: %@"),
-                    reason
-                ),
-                priority: .high,
-                channel: .fileTools,
-                service: announcementService,
-                element: window
-            )
-            return
+            return .readFailure(FileOpError.from(error).message)
         }
+
+        if isCancelled() { return .cancelled }
 
         let contents = String(data: data, encoding: .utf8) ?? String(data: data, encoding: .isoLatin1) ?? ""
         let parsed = ChecksumManifestService.parse(
             contents: contents,
             fileName: manifestURL.lastPathComponent,
-            defaultAlgorithm: selectedAlgorithm
+            defaultAlgorithm: defaultAlgorithm
         )
 
-        activeManifestURL = manifestURL
-        batchRootURL = manifestURL.deletingLastPathComponent()
-        fileNameLabel.stringValue = batchHeaderTitle()
-
-        if let primary = parsed.primaryAlgorithm {
-            setAlgorithm(primary)
-        }
+        if isCancelled() { return .cancelled }
 
         guard !parsed.entries.isEmpty else {
-            batchRows = []
-            batchTableView.reloadData()
-            statusLabel.textColor = AppState.shared.resolvedTheme.inkTertiary
-            statusLabel.setAccessibleStatus(
-                GotooL10n.text("fileTools.hash.batch.status.emptyManifest", defaultValue: "No checksum entries found in manifest."),
-                priority: .medium,
-                channel: .fileTools,
-                service: announcementService,
-                element: window
-            )
-            return
+            return .empty(primaryAlgorithm: parsed.primaryAlgorithm)
         }
 
+        let canonicalRootURL = rootURL.resolvingSymlinksInPath().standardizedFileURL
         let fm = FileManager.default
         var rows: [BatchHashRow] = []
-        var pendingTargets: [(rowIndex: Int, target: BatchHashTarget)] = []
+        rows.reserveCapacity(parsed.entries.count)
+        var targets: [BatchHashTarget] = []
+        var rowIndexByTargetIndex: [Int] = []
 
         for (idx, entry) in parsed.entries.enumerated() {
+            if isCancelled() { return .cancelled }
+
             let rowID = "manifest-\(idx)-\(entry.lineNumber)-\(entry.relativePath)"
             if let pathError = entry.pathError {
                 rows.append(
@@ -1016,7 +1014,10 @@ public final class FileHashWindowController:
                 continue
             }
 
-            switch ChecksumManifestService.resolveEntryURL(relativePath: entry.relativePath, rootURL: batchRootURL) {
+            switch ChecksumManifestService.resolveEntryURL(
+                relativePath: entry.relativePath,
+                canonicalRootURL: canonicalRootURL
+            ) {
             case .failure(let pathError):
                 rows.append(
                     BatchHashRow(
@@ -1085,64 +1086,150 @@ public final class FileHashWindowController:
                     continue
                 }
 
-                let size = Int64(values?.fileSize ?? 0)
+                let size = max(0, Int64(values?.fileSize ?? 0))
                 let rowIndex = rows.count
                 rows.append(
                     BatchHashRow(
                         id: rowID,
                         url: resolvedURL,
                         relativePath: entry.relativePath,
-                        byteCount: max(0, size),
+                        byteCount: size,
                         expectedDigest: entry.expectedDigest,
                         expectedAlgorithm: entry.algorithm,
                         state: .pending
                     )
                 )
-                pendingTargets.append(
-                    (
-                        rowIndex: rowIndex,
-                        target: BatchHashTarget(
-                            url: resolvedURL,
-                            relativePath: entry.relativePath,
-                            rootURL: batchRootURL,
-                            byteCount: max(0, size)
-                        )
+                rowIndexByTargetIndex.append(rowIndex)
+                targets.append(
+                    BatchHashTarget(
+                        url: resolvedURL,
+                        relativePath: entry.relativePath,
+                        rootURL: rootURL,
+                        byteCount: size
                     )
                 )
             }
         }
 
-        batchRows = rows
-        batchTableView.reloadData()
+        if isCancelled() { return .cancelled }
 
-        guard !pendingTargets.isEmpty else {
-            updateBatchSummaryStatus(announce: true)
-            return
-        }
+        return .ready(
+            primaryAlgorithm: parsed.primaryAlgorithm,
+            rows: rows,
+            targets: targets,
+            rowIndexByTargetIndex: rowIndexByTargetIndex
+        )
+    }
 
+    public func importManifest(from manifestURL: URL) {
+        stopActiveHashTask()
         let generation = hashGeneration
+        let defaultAlgorithm = selectedAlgorithm
+        let manifestRootURL = manifestURL.deletingLastPathComponent()
         let token = ToolOperationCancelToken()
         let throttler = ToolOperationProgressThrottler(minInterval: 0.05)
         hashCancelToken = token
 
-        let targets = pendingTargets.map(\.target)
-        let rowIndexByTargetIndex = pendingTargets.map(\.rowIndex)
-
-        operationBar.startDeterminate(
-            status: GotooL10n.text("fileTools.hash.batch.status.verifying", defaultValue: "Verifying manifest…"),
-            fraction: 0.0
-        )
-
-        let progressHandler: @MainActor @Sendable (ToolOperationProgress) -> Void = { [weak self] snap in
-            guard let self, !token.isCancelled, self.hashGeneration == generation else { return }
-            self.operationBar.update(progress: snap)
-        }
-        let itemHandler: @MainActor @Sendable (BatchHashItemResult, Int) -> Void = { [weak self] item, rowIndex in
-            guard let self, !token.isCancelled, self.hashGeneration == generation else { return }
-            self.applyBatchItemResult(item, atRowIndex: rowIndex)
-        }
+        let verifyingStatus = GotooL10n.text("fileTools.hash.batch.status.verifying", defaultValue: "Verifying manifest…")
+        statusLabel.textColor = AppState.shared.resolvedTheme.inkTertiary
+        statusLabel.stringValue = verifyingStatus
+        operationBar.startIndeterminate(status: verifyingStatus)
 
         hashTask = Task { @MainActor [weak self] in
+            let preparation = await BlockingIOExecutor.run(qos: .userInitiated) {
+                Self.prepareManifestImport(
+                    from: manifestURL,
+                    rootURL: manifestRootURL,
+                    defaultAlgorithm: defaultAlgorithm,
+                    isCancelled: token.isCancelledClosure
+                )
+            }
+            guard let self, !token.isCancelled, !Task.isCancelled, self.hashGeneration == generation else { return }
+
+            let targets: [BatchHashTarget]
+            let rowIndexByTargetIndex: [Int]
+
+            switch preparation {
+            case .cancelled:
+                self.hashTask = nil
+                self.hashCancelToken = nil
+                self.operationBar.stop(hide: true)
+                return
+
+            case .readFailure(let reason):
+                self.hashTask = nil
+                self.hashCancelToken = nil
+                self.operationBar.stop(hide: true)
+                self.statusLabel.textColor = AppState.shared.resolvedTheme.danger
+                self.statusLabel.setAccessibleStatus(
+                    String(
+                        format: GotooL10n.text("fileTools.hash.batch.status.manifestReadError", defaultValue: "Failed to read manifest: %@"),
+                        reason
+                    ),
+                    priority: .high,
+                    channel: .fileTools,
+                    service: self.announcementService,
+                    element: self.window
+                )
+                return
+
+            case .empty(let primaryAlgorithm):
+                self.activeManifestURL = manifestURL
+                self.batchRootURL = manifestRootURL
+                self.fileNameLabel.stringValue = self.batchHeaderTitle()
+                if let primary = primaryAlgorithm {
+                    self.setAlgorithm(primary)
+                }
+                self.batchRows = []
+                self.batchTableView.reloadData()
+                self.hashTask = nil
+                self.hashCancelToken = nil
+                self.operationBar.stop(hide: true)
+                self.statusLabel.textColor = AppState.shared.resolvedTheme.inkTertiary
+                self.statusLabel.setAccessibleStatus(
+                    GotooL10n.text("fileTools.hash.batch.status.emptyManifest", defaultValue: "No checksum entries found in manifest."),
+                    priority: .medium,
+                    channel: .fileTools,
+                    service: self.announcementService,
+                    element: self.window
+                )
+                return
+
+            case .ready(let primaryAlgorithm, let rows, let preparedTargets, let preparedRowIndices):
+                self.activeManifestURL = manifestURL
+                self.batchRootURL = manifestRootURL
+                self.fileNameLabel.stringValue = self.batchHeaderTitle()
+                if let primary = primaryAlgorithm {
+                    self.setAlgorithm(primary)
+                }
+                self.batchRows = rows
+                self.batchTableView.reloadData()
+
+                guard !preparedTargets.isEmpty else {
+                    self.hashTask = nil
+                    self.hashCancelToken = nil
+                    self.operationBar.stop(hide: true)
+                    self.updateBatchSummaryStatus(announce: true)
+                    return
+                }
+                targets = preparedTargets
+                rowIndexByTargetIndex = preparedRowIndices
+            }
+
+            self.operationBar.startDeterminate(
+                status: verifyingStatus,
+                fraction: 0.0
+            )
+
+            let progressHandler: @MainActor @Sendable (ToolOperationProgress) -> Void = { [weak self] snap in
+                guard let self, !token.isCancelled, self.hashGeneration == generation else { return }
+                self.operationBar.update(progress: snap)
+            }
+            let itemHandler: @MainActor @Sendable (BatchHashItemResult, Int) -> Void = { [weak self] item, rowIndex in
+                guard let self, !token.isCancelled, self.hashGeneration == generation else { return }
+                self.applyBatchItemResult(item, atRowIndex: rowIndex)
+            }
+
             let results = await BlockingIOExecutor.run(qos: .userInitiated) {
                 FileService.computeBatchHashes(
                     for: targets,
@@ -1175,7 +1262,7 @@ public final class FileHashWindowController:
                 )
             }
 
-            guard let self, !token.isCancelled, !Task.isCancelled, self.hashGeneration == generation else { return }
+            guard !token.isCancelled, !Task.isCancelled, self.hashGeneration == generation else { return }
             for (targetIdx, item) in results.enumerated() {
                 if let rowIndex = rowIndexByTargetIndex[safe: targetIdx] {
                     self.applyBatchItemResult(item, atRowIndex: rowIndex)
