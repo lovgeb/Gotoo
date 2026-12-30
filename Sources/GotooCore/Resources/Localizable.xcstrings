@@ -69715,6 +69715,118 @@
         }
       }
     },
+    "transcript.a11y.announceCleared": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Protocol transcript cleared."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "已清空协议通信记录。"
+          }
+        }
+      }
+    },
+    "transcript.a11y.announcePaused": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Protocol transcript paused."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "已暂停协议通信记录实时刷新。"
+          }
+        }
+      }
+    },
+    "transcript.a11y.announceResumed": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Protocol transcript resumed."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "已恢复协议通信记录实时刷新。"
+          }
+        }
+      }
+    },
+    "transcript.a11y.hostFilter": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Filter by host"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "按主机筛选"
+          }
+        }
+      }
+    },
+    "transcript.a11y.protocolFilter": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Filter by protocol"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "按协议筛选"
+          }
+        }
+      }
+    },
+    "transcript.a11y.searchField": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Filter protocol transcript"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "筛选通信记录"
+          }
+        }
+      }
+    },
+    "transcript.a11y.transcriptLog": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Protocol transcript log"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "协议通信记录日志"
+          }
+        }
+      }
+    },
     "transcript.button.clear": {
       "localizations": {
         "en": {

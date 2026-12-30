@@ -1436,4 +1436,207 @@ struct SSHHostKeyAndProtocolTranscriptTests {
         #expect(controller.transcriptStringForTesting.contains("while-paused-and-closed"))
         #expect(controller.hostPopUp.items.contains("host-b.internal"))
     }
+
+    // MARK: - ProtocolTranscriptWindowController Accessibility, Layout & Announcements
+
+    @MainActor
+    @Test("ProtocolTranscriptWindowController lays out toolbar with zero overlap at 640x340 and 200% text scale")
+    func protocolTranscriptToolbarLayoutAtMinSizeAnd200PercentScale() {
+        let originalSettings = AppState.shared.settings
+        defer {
+            AppState.shared.replaceSettings(originalSettings)
+            SettingsStore.save(originalSettings)
+        }
+
+        AppState.shared.applyTextScale(1.0)
+        let store = ProtocolTranscriptStore(capacity: 200)
+        let controller = ProtocolTranscriptWindowController(store: store, coalescingInterval: .milliseconds(50))
+        defer { controller.window?.close() }
+
+        controller.window?.setContentSize(NSSize(width: 640, height: 340))
+        controller.windowDidResize(Notification(name: NSWindow.didResizeNotification, object: controller.window))
+
+        let controls: [NSView] = [
+            controller.protocolPopUp,
+            controller.hostPopUp,
+            controller.searchField,
+            controller.pauseButton,
+            controller.clearButton,
+            controller.copyButton,
+            controller.exportButton,
+        ]
+
+        let baseToolbarBounds = controller.toolbarViewForTesting.bounds
+        let baseToolbarHeight = controller.toolbarViewForTesting.frame.height
+        let baseStatusHeight = controller.statusBarViewForTesting.frame.height
+        let basePauseWidth = controller.pauseButton.frame.width
+
+        for idx in controls.indices {
+            let frame = controls[idx].frame
+            #expect(frame.minX >= 0)
+            #expect(frame.maxX <= baseToolbarBounds.width)
+            #expect(frame.minY >= 0)
+            #expect(frame.maxY <= baseToolbarBounds.height)
+            #expect(frame.height >= controls[idx].intrinsicContentSize.height)
+            for other in (idx + 1)..<controls.count {
+                #expect(!frame.intersects(controls[other].frame))
+            }
+        }
+        #expect(controller.transcriptScrollViewForTesting.frame.height >= 80)
+
+        // Scale to 200% and verify relayout expands toolbar, status bar, and controls without overlap or clipping.
+        AppState.shared.applyTextScale(2.0)
+        controller.applyTextScale()
+
+        let scaledToolbarBounds = controller.toolbarViewForTesting.bounds
+        #expect(controller.toolbarViewForTesting.frame.height > baseToolbarHeight)
+        #expect(controller.statusBarViewForTesting.frame.height > baseStatusHeight)
+        #expect(controller.pauseButton.frame.width > basePauseWidth)
+        #expect(controller.transcriptScrollViewForTesting.frame.height >= 80)
+
+        for idx in controls.indices {
+            let frame = controls[idx].frame
+            #expect(frame.minX >= 0)
+            #expect(frame.maxX <= scaledToolbarBounds.width)
+            #expect(frame.minY >= 0)
+            #expect(frame.maxY <= scaledToolbarBounds.height)
+            #expect(frame.height >= controls[idx].intrinsicContentSize.height)
+            for other in (idx + 1)..<controls.count {
+                #expect(!frame.intersects(controls[other].frame))
+            }
+        }
+    }
+
+    @MainActor
+    @Test("ProtocolTranscriptWindowController exposes accessibility labels, dynamic search clear-button key-view loop, and stable Pause toggle state")
+    func protocolTranscriptLabelsKeyViewLoopAndPauseToggle() {
+        let store = ProtocolTranscriptStore(capacity: 200)
+        let controller = ProtocolTranscriptWindowController(store: store, coalescingInterval: .milliseconds(50))
+        defer { controller.window?.close() }
+
+        // Programmatic accessibility labels on protocol filter, host filter, search field, and transcript log.
+        let protoLabel = controller.protocolPopUp.accessibilityLabel() ?? ""
+        let hostLabel = controller.hostPopUp.accessibilityLabel() ?? ""
+        let searchLabel = controller.searchField.textField.accessibilityLabel() ?? ""
+        let transcriptLabel = controller.transcriptTextViewForTesting.accessibilityLabel() ?? ""
+        #expect(!protoLabel.isEmpty)
+        #expect(!hostLabel.isEmpty)
+        #expect(!searchLabel.isEmpty)
+        #expect(!transcriptLabel.isEmpty)
+
+        // Initial key-view loop excludes hidden search clear button.
+        let clearBtn = controller.searchField.clearButtonForTesting
+        #expect(clearBtn.isHidden == true)
+        #expect(controller.searchField.textField.nextKeyView === controller.pauseButton)
+
+        // Entering search text reveals clear button and dynamically inserts it into the key-view loop.
+        controller.searchField.stringValue = "sftp"
+        controller.searchField.onTextChanged?("sftp")
+        #expect(clearBtn.isHidden == false)
+        #expect(controller.searchField.textField.nextKeyView === clearBtn)
+        #expect(clearBtn.nextKeyView === controller.pauseButton)
+
+        // Clearing search hides clear button and removes it from the key-view loop.
+        clearBtn.performClick(nil)
+        #expect(clearBtn.isHidden == true)
+        #expect(controller.searchField.textField.nextKeyView === controller.pauseButton)
+
+        // Pause button keeps a stable "Pause" title and toggles only .toggle accessibilityValue (0 -> 1 -> 0).
+        let expectedPauseTitle = GotooL10n.text("transcript.button.pause", defaultValue: "Pause")
+        #expect(controller.pauseButton.title == expectedPauseTitle)
+        #expect(controller.pauseButton.isToggleable == true)
+        #expect(controller.pauseButton.isToggledOn == false)
+        #expect(controller.pauseButton.accessibilitySubrole() == .toggle)
+        #expect((controller.pauseButton.accessibilityValue() as? Int) == 0)
+
+        controller.togglePause()
+        #expect(controller.isPaused == true)
+        #expect(controller.pauseButton.title == expectedPauseTitle)
+        #expect(controller.pauseButton.isToggledOn == true)
+        #expect(controller.pauseButton.accessibilitySubrole() == .toggle)
+        #expect((controller.pauseButton.accessibilityValue() as? Int) == 1)
+
+        controller.togglePause()
+        #expect(controller.isPaused == false)
+        #expect(controller.pauseButton.title == expectedPauseTitle)
+        #expect(controller.pauseButton.isToggledOn == false)
+        #expect(controller.pauseButton.accessibilitySubrole() == .toggle)
+        #expect((controller.pauseButton.accessibilityValue() as? Int) == 0)
+    }
+
+    @MainActor
+    @Test("ProtocolTranscriptWindowController announces user actions and export errors on .protocolTranscript without flooding on reloadTranscript")
+    func protocolTranscriptAnnouncements() throws {
+        #expect(AccessibilityAnnouncementChannel.protocolTranscript.defaultDebounceInterval == 0.15)
+
+        let poster = MockSSHAnnouncementPoster()
+        let scheduler = ImmediateAnnouncementScheduler()
+        let service = AccessibilityAnnouncementService(
+            poster: poster,
+            scheduler: scheduler,
+            deduplicationWindow: 0,
+            isLowPriorityEnabled: { true }
+        )
+
+        let store = ProtocolTranscriptStore(capacity: 200)
+        store.record(protocolKind: .sftp, direction: .command, host: "announce.internal", message: "ls /srv")
+        let controller = ProtocolTranscriptWindowController(
+            store: store,
+            coalescingInterval: .milliseconds(50),
+            announcementService: service
+        )
+        defer { controller.window?.close() }
+
+        // Initial load and reloadTranscript() must not post any announcements.
+        controller.reloadTranscript(scrollToBottom: false)
+        scheduler.flushAll()
+        #expect(poster.posted.isEmpty)
+
+        // Pause and Resume post .medium announcements.
+        controller.togglePause()
+        scheduler.flushAll()
+        #expect(poster.posted.count == 1)
+        #expect(poster.posted.last?.priority == .medium)
+
+        controller.togglePause()
+        scheduler.flushAll()
+        #expect(poster.posted.count == 2)
+        #expect(poster.posted.last?.priority == .medium)
+
+        // Copy posts .medium announcement.
+        controller.triggerCopyForTesting()
+        scheduler.flushAll()
+        #expect(poster.posted.count == 3)
+        #expect(poster.posted.last?.priority == .medium)
+
+        // Clear posts .medium announcement.
+        controller.triggerClearForTesting()
+        scheduler.flushAll()
+        #expect(poster.posted.count == 4)
+        #expect(poster.posted.last?.priority == .medium)
+
+        // Export success posts .medium announcement; export failure posts immediate .high announcement.
+        let fm = FileManager.default
+        let tempDir = fm.temporaryDirectory.appendingPathComponent("gotoo-transcript-export-\(UUID().uuidString)", isDirectory: true)
+        try fm.createDirectory(at: tempDir, withIntermediateDirectories: true)
+        defer { try? fm.removeItem(at: tempDir) }
+
+        let exportFile = tempDir.appendingPathComponent("transcript.log")
+        controller.exportTranscriptForTesting(to: exportFile)
+        scheduler.flushAll()
+        #expect(poster.posted.count == 5)
+        #expect(poster.posted.last?.priority == .medium)
+        #expect(poster.posted.last?.message.contains("transcript.log") == true)
+
+        // Writing to a directory URL fails and delivers an immediate .high priority error announcement.
+        controller.exportTranscriptForTesting(to: tempDir)
+        #expect(poster.posted.count == 6)
+        #expect(poster.posted.last?.priority == .high)
+
+        // Every posted announcement targets the transcript window.
+        for entry in poster.posted {
+            let elementObj = entry.element as AnyObject?
+            #expect(elementObj === controller.window)
+        }
+    }
 }
