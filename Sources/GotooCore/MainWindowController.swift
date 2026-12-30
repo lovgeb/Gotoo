@@ -21308,13 +21308,15 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
                     return
                 }
                 var count = 0
-                for plan in planned {
-                    let localTarget = destination.appendingPathComponent(plan.resolvedName)
-                    guard localTarget.deletingLastPathComponent().standardizedFileURL == destination.standardizedFileURL else {
-                        continue
+                TaskQueue.shared.performBatchUpdates {
+                    for plan in planned {
+                        let localTarget = destination.appendingPathComponent(plan.resolvedName)
+                        guard localTarget.deletingLastPathComponent().standardizedFileURL == destination.standardizedFileURL else {
+                            continue
+                        }
+                        self.state.cloudDriveService.downloadWithTaskQueue(account: account, entry: plan.item.entry, to: localTarget)
+                        count += 1
                     }
-                    self.state.cloudDriveService.downloadWithTaskQueue(account: account, entry: plan.item.entry, to: localTarget)
-                    count += 1
                 }
                 if count > 0 {
                     self.state.setStatus("已加入任务队列下载 \(count) 项 → \(destination.lastPathComponent)", severity: .info)
@@ -21333,27 +21335,27 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
                 entries: entries,
                 destinationRoot: destination
             )
-            await MainActor.run { [weak self] in
-                guard let self else { return }
-                switch planRes {
-                case .failure(let err):
-                    self.state.setStatus("扫描云端目录失败：\(err.message)", severity: .error)
-                case .success(let plan):
-                    let fm = FileManager.default
-                    for dir in plan.directoriesToCreate {
-                        try? fm.createDirectory(at: dir, withIntermediateDirectories: true)
-                    }
+            switch planRes {
+            case .failure(let err):
+                await MainActor.run { [weak self] in
+                    self?.state.setStatus("扫描云端目录失败：\(err.message)", severity: .error)
+                }
+            case .success(let plan):
+                let resolvedFiles = await Task.detached(priority: .userInitiated) {
+                    Self.prepareLocalDownloadTargets(for: plan)
+                }.value
+                await MainActor.run { [weak self] in
+                    guard let self else { return }
                     var count = 0
-                    for item in plan.files {
-                        let parentDir = item.destination.deletingLastPathComponent()
-                        try? fm.createDirectory(at: parentDir, withIntermediateDirectories: true)
-                        let uniqueDest = FileService.uniqueTarget(parentDir, item.destination.lastPathComponent)
-                        self.state.cloudDriveService.downloadWithTaskQueue(
-                            account: account,
-                            entry: item.entry,
-                            to: uniqueDest
-                        )
-                        count += 1
+                    TaskQueue.shared.performBatchUpdates {
+                        for item in resolvedFiles {
+                            self.state.cloudDriveService.downloadWithTaskQueue(
+                                account: account,
+                                entry: item.entry,
+                                to: item.destination
+                            )
+                            count += 1
+                        }
                     }
                     self.state.setStatus(
                         "已创建 \(plan.directoriesToCreate.count) 个目录并加入队列下载 \(count) 个文件 → \(destination.lastPathComponent)",
@@ -21362,6 +21364,24 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
                 }
             }
         }
+    }
+
+    private nonisolated static func prepareLocalDownloadTargets(
+        for plan: CloudDownloadPlan
+    ) -> [(entry: FileEntry, destination: URL)] {
+        let fm = FileManager()
+        for dir in plan.directoriesToCreate {
+            try? fm.createDirectory(at: dir, withIntermediateDirectories: true)
+        }
+        var resolved: [(entry: FileEntry, destination: URL)] = []
+        resolved.reserveCapacity(plan.files.count)
+        for item in plan.files {
+            let parentDir = item.destination.deletingLastPathComponent()
+            try? fm.createDirectory(at: parentDir, withIntermediateDirectories: true)
+            let uniqueDest = FileService.uniqueTarget(parentDir, item.destination.lastPathComponent, fm)
+            resolved.append((entry: item.entry, destination: uniqueDest))
+        }
+        return resolved
     }
 
     private func downloadCloudURLs(_ urls: [URL], toLocalDirectory destination: URL) {

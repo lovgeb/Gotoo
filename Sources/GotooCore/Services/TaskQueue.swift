@@ -622,8 +622,13 @@ public final class TaskQueue {
     }
 
     private var runningCount = 0
+    private var batchUpdateDepth = 0
+    private var pendingBatchPersistJournal = false
+    private var pendingBatchEmitChange = false
+    private var pendingBatchPump = false
     private var changeListeners: [UUID: () -> Void] = [:]
     private var pendingRetryTasks: [UUID: Task<Void, Never>] = [:]
+    public private(set) var persistedSpecsScanCountForTesting = 0
     public var onDestinationUpdated: ((URL) -> Void)?
     public var onTransferCompleted: ((Kind, [(from: URL, to: URL)]) -> Void)?
     public var onTaskFailed: ((TaskItem, String) -> Void)?
@@ -631,6 +636,35 @@ public final class TaskQueue {
 
     public init(journalURL: URL? = nil) {
         self.journalURL = journalURL
+    }
+
+    /// Groups multiple queue mutations into a re-entrant transaction, deferring
+    /// journal persistence, listener notifications, and queue pumping until the
+    /// outermost batch completes.
+    public func performBatchUpdates<T>(_ body: () throws -> T) rethrows -> T {
+        batchUpdateDepth += 1
+        defer {
+            if batchUpdateDepth == 1 {
+                while pendingBatchPump {
+                    pendingBatchPump = false
+                    pumpNow()
+                }
+                batchUpdateDepth = 0
+                let shouldPersist = pendingBatchPersistJournal
+                let shouldEmit = pendingBatchEmitChange
+                pendingBatchPersistJournal = false
+                pendingBatchEmitChange = false
+                if shouldPersist {
+                    persistJournalAsync()
+                }
+                if shouldEmit {
+                    emitChange()
+                }
+            } else {
+                batchUpdateDepth -= 1
+            }
+        }
+        return try body()
     }
 
     public var hasPendingAutoRetryForTesting: Bool { !pendingRetryTasks.isEmpty }
@@ -651,9 +685,65 @@ public final class TaskQueue {
     }
 
     private func emitChange() {
+        if batchUpdateDepth > 0 {
+            pendingBatchEmitChange = true
+            return
+        }
         for listener in changeListeners.values {
             listener()
         }
+    }
+
+    public struct StatusCounts: Equatable, Sendable {
+        public let total: Int
+        public let active: Int
+        public let paused: Int
+        public let failed: Int
+        public let retryableFailed: Int
+
+        public init(
+            total: Int = 0,
+            active: Int = 0,
+            paused: Int = 0,
+            failed: Int = 0,
+            retryableFailed: Int = 0
+        ) {
+            self.total = total
+            self.active = active
+            self.paused = paused
+            self.failed = failed
+            self.retryableFailed = retryableFailed
+        }
+    }
+
+    public func statusCountsSnapshot() -> StatusCounts {
+        var active = 0
+        var paused = 0
+        var failed = 0
+        var retryableFailed = 0
+        for task in tasks {
+            switch task.state {
+            case .waiting, .running:
+                active += 1
+            case .paused:
+                active += 1
+                paused += 1
+            case .failed:
+                failed += 1
+                if task.canRetry {
+                    retryableFailed += 1
+                }
+            case .finished, .cancelled:
+                break
+            }
+        }
+        return StatusCounts(
+            total: tasks.count,
+            active: active,
+            paused: paused,
+            failed: failed,
+            retryableFailed: retryableFailed
+        )
     }
 
     public var activeCount: Int {
@@ -1270,6 +1360,14 @@ public final class TaskQueue {
 
     /// 核心调度泵：空位存在时自动启动队列里的下一个 `.waiting` 任务。
     public func pump() {
+        if batchUpdateDepth > 0 {
+            pendingBatchPump = true
+            return
+        }
+        pumpNow()
+    }
+
+    private func pumpNow() {
         while runningCount < maxConcurrent,
             let next = tasks.first(where: {
                 if case .waiting = $0.state { return true }
@@ -1460,6 +1558,7 @@ public final class TaskQueue {
     // MARK: - Journal Persistence, Restoration & Auto-Retry
 
     public func currentPersistedSpecs(now: Date = Date()) -> [PersistedTransferSpec] {
+        persistedSpecsScanCountForTesting += 1
         var specs: [PersistedTransferSpec] = []
         for task in tasks where !task.isSessionOnly {
             guard var spec = task.persistedSpec else { continue }
@@ -1495,12 +1594,17 @@ public final class TaskQueue {
 
     public func persistJournalAsync() {
         guard let journalURL else { return }
+        if batchUpdateDepth > 0 {
+            pendingBatchPersistJournal = true
+            return
+        }
         let specs = currentPersistedSpecs()
         TransferJournalStore.saveAsync(specs, to: journalURL)
     }
 
     @discardableResult
     public func persistJournalSync() -> Bool {
+        pendingBatchPersistJournal = false
         guard let journalURL else { return true }
         let specs = currentPersistedSpecs()
         return TransferJournalStore.saveSync(specs, to: journalURL)
@@ -2135,20 +2239,24 @@ public final class TaskQueue {
     }
 
     public func pauseAll() {
-        for task in tasks {
-            switch task.state {
-            case .running, .waiting:
-                pause(task)
-            default:
-                break
+        performBatchUpdates {
+            for task in tasks {
+                switch task.state {
+                case .running, .waiting:
+                    pause(task)
+                default:
+                    break
+                }
             }
         }
     }
 
     public func resumeAll() {
-        for task in tasks {
-            if case .paused = task.state {
-                resume(task)
+        performBatchUpdates {
+            for task in tasks {
+                if case .paused = task.state {
+                    resume(task)
+                }
             }
         }
     }
@@ -2191,17 +2299,19 @@ public final class TaskQueue {
 
     @discardableResult
     public func retryAllFailed() -> Int {
-        let targets = tasks.filter {
-            if case .failed = $0.state, $0.canRetry { return true }
-            return false
-        }
-        var retriedCount = 0
-        for task in targets {
-            if retry(task, resetRetryCount: true) {
-                retriedCount += 1
+        performBatchUpdates {
+            let targets = tasks.filter {
+                if case .failed = $0.state, $0.canRetry { return true }
+                return false
             }
+            var retriedCount = 0
+            for task in targets {
+                if retry(task, resetRetryCount: true) {
+                    retriedCount += 1
+                }
+            }
+            return retriedCount
         }
-        return retriedCount
     }
 
     public func cancel(_ task: TaskItem) {
@@ -2263,8 +2373,10 @@ public final class TaskQueue {
     }
 
     public func cancelAll() {
-        for task in tasks where task.state.isActive || pendingRetryTasks[task.id] != nil {
-            cancel(task)
+        performBatchUpdates {
+            for task in tasks where task.state.isActive || pendingRetryTasks[task.id] != nil {
+                cancel(task)
+            }
         }
     }
 
@@ -2336,6 +2448,7 @@ public final class TaskListWindowController: GotooAccessibleWindowController, Go
     private var dismissedErrorTaskID: UUID?
     private var lastRenderedTaskIDs: [UUID] = []
     private var isRestoringSelection = false
+    private var isRefreshScheduled = false
     private var copyFeedbackResetWork: AccessibilityScheduledWork?
     private var footerButtonHeightConstraints: [NSLayoutConstraint] = []
     private var drawerButtonHeightConstraints: [NSLayoutConstraint] = []
@@ -2359,7 +2472,7 @@ public final class TaskListWindowController: GotooAccessibleWindowController, Go
         registerForThemeUpdates()
         rebuildKeyViewLoop()
         listenerID = queue.addChangeListener { [weak self] in
-            self?.refresh()
+            self?.scheduleRefresh()
         }
     }
 
@@ -2373,18 +2486,53 @@ public final class TaskListWindowController: GotooAccessibleWindowController, Go
         }
     }
 
+    public private(set) var refreshCountForTesting = 0
+
+    private func scheduleRefresh() {
+        guard !isRefreshScheduled else { return }
+        isRefreshScheduled = true
+        DispatchQueue.main.async { [weak self] in
+            guard let self, self.isRefreshScheduled else { return }
+            self.refresh()
+        }
+    }
+
+    private func flushScheduledRefreshIfNeeded() {
+        if isRefreshScheduled {
+            refresh()
+        }
+    }
+
     public var isErrorDrawerVisibleForTesting: Bool { isErrorDrawerVisible }
     public var selectedErrorDrawerTextForTesting: String { errorTextView.string }
     public var tableColumnIdentifiersForTesting: [String] { table.tableColumns.map(\.identifier.rawValue) }
-    public var isRetryAllFailedEnabledForTesting: Bool { retryFailedButton.isEnabled }
-    public var isExportLogsEnabledForTesting: Bool { exportLogsButton.isEnabled }
-    public var isEmptyStateVisibleForTesting: Bool { !emptyStateView.isHidden }
-    public var isPauseAllEnabledForTesting: Bool { pauseAllButton.isEnabled }
-    public var isStopAllEnabledForTesting: Bool { stopAllButton.isEnabled }
+    public var isRetryAllFailedEnabledForTesting: Bool {
+        flushScheduledRefreshIfNeeded()
+        return retryFailedButton.isEnabled
+    }
+    public var isExportLogsEnabledForTesting: Bool {
+        flushScheduledRefreshIfNeeded()
+        return exportLogsButton.isEnabled
+    }
+    public var isEmptyStateVisibleForTesting: Bool {
+        flushScheduledRefreshIfNeeded()
+        return !emptyStateView.isHidden
+    }
+    public var isPauseAllEnabledForTesting: Bool {
+        flushScheduledRefreshIfNeeded()
+        return pauseAllButton.isEnabled
+    }
+    public var isStopAllEnabledForTesting: Bool {
+        flushScheduledRefreshIfNeeded()
+        return stopAllButton.isEnabled
+    }
     public var tableRowHeightForTesting: CGFloat { table.rowHeight }
     public var isCopyFeedbackVisibleForTesting: Bool { !copyFeedbackLabel.isHidden }
     public var copyFeedbackTextForTesting: String { copyFeedbackLabel.stringValue }
-    public var summaryTextForTesting: String { summaryLabel.stringValue }
+    public var summaryTextForTesting: String {
+        flushScheduledRefreshIfNeeded()
+        return summaryLabel.stringValue
+    }
     public var tableColumnTitlesForTesting: [String] { table.tableColumns.map(\.title) }
     public var footerButtonTitlesForTesting: [String] {
         [exportLogsButton, retryFailedButton, pauseAllButton, stopAllButton, clearButton].map(\.title)
@@ -2772,6 +2920,8 @@ public final class TaskListWindowController: GotooAccessibleWindowController, Go
     }
 
     public func refresh() {
+        isRefreshScheduled = false
+        refreshCountForTesting += 1
         if let dismissedID = dismissedErrorTaskID {
             if let dismissedTask = queue.tasks.first(where: { $0.id == dismissedID }) {
                 if case .failed = dismissedTask.state {
@@ -2817,13 +2967,14 @@ public final class TaskListWindowController: GotooAccessibleWindowController, Go
         emptyStateView.isHidden = !isEmpty
         listScrollView.isHidden = isEmpty
 
-        let active = queue.activeCount
-        let paused = queue.pausedCount
-        let failed = queue.failedCount
+        let counts = queue.statusCountsSnapshot()
+        let active = counts.active
+        let paused = counts.paused
+        let failed = counts.failed
         var parts = [
             String(
                 format: GotooL10n.text("taskQueue.summary.totalFormat", defaultValue: "%lld tasks"),
-                Int64(queue.tasks.count)
+                Int64(counts.total)
             ),
             String(
                 format: GotooL10n.text("taskQueue.summary.activeFormat", defaultValue: "%lld active/waiting"),
@@ -2861,7 +3012,7 @@ public final class TaskListWindowController: GotooAccessibleWindowController, Go
             : GotooL10n.text("taskQueue.button.pauseAll", defaultValue: "Pause All")
         pauseAllButton.isEnabled = !isEmpty && active > 0
         stopAllButton.isEnabled = !isEmpty && active > 0
-        retryFailedButton.isEnabled = queue.retryableFailedCount > 0
+        retryFailedButton.isEnabled = counts.retryableFailed > 0
         exportLogsButton.isEnabled = !isEmpty
 
         if emptyStateVisibilityChanged {
