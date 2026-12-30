@@ -1,4 +1,5 @@
 import Foundation
+import os
 
 public enum CommandMemorySource: String, Codable, Sendable {
     case gotoo
@@ -97,22 +98,25 @@ private struct PersistedCommandMemoryPayload: Codable {
 }
 
 /// 终端命令记忆库：本地 frecency 持久化 + 只读 Shell 历史冷启动导入 + 敏感命令过滤。
-public final class TerminalCommandMemoryStore: @unchecked Sendable {
+public final class TerminalCommandMemoryStore: Sendable {
 
     public static let shared = TerminalCommandMemoryStore()
 
-    private struct RecordKey: Hashable {
+    private struct RecordKey: Hashable, Sendable {
         let command: String
         let scopeKey: String
     }
 
-    private let lock = NSLock()
+    private struct State {
+        var records: [RecordKey: TerminalCommandRecord] = [:]
+        var importedStamps: [String: ImportedFileStamp] = [:]
+        var hasLoadedDisk = false
+        var pendingSaveWork: DispatchWorkItem?
+    }
+
     private let storageURL: URL
     private let maxRecords: Int
-    private var records: [RecordKey: TerminalCommandRecord] = [:]
-    private var importedStamps: [String: ImportedFileStamp] = [:]
-    private var hasLoadedDisk = false
-    private var pendingSaveWork: DispatchWorkItem?
+    private let state = OSAllocatedUnfairLock(uncheckedState: State())
     private let ioQueue = DispatchQueue(label: "com.gotoo.terminal.memory.io", qos: .utility)
 
     public init(storageURL: URL? = nil, maxRecords: Int = 4000) {
@@ -121,7 +125,7 @@ public final class TerminalCommandMemoryStore: @unchecked Sendable {
     }
 
     public var recordCount: Int {
-        lock.withLock { records.count }
+        state.withLockUnchecked { $0.records.count }
     }
 
     // MARK: - 敏感命令过滤
@@ -317,22 +321,22 @@ public final class TerminalCommandMemoryStore: @unchecked Sendable {
     }
 
     public func loadSynchronously(importShellHistory: Bool, shellHistoryDirectory: URL? = nil) {
-        let needsDiskLoad = lock.withLock { !hasLoadedDisk }
+        let needsDiskLoad = state.withLockUnchecked { !$0.hasLoadedDisk }
         if needsDiskLoad, let data = try? Data(contentsOf: storageURL) {
             let decoder = JSONDecoder()
             decoder.dateDecodingStrategy = .iso8601
             if let payload = try? decoder.decode(PersistedCommandMemoryPayload.self, from: data) {
-                lock.withLock {
+                state.withLockUnchecked { state in
                     if let stamps = payload.importedStamps {
-                        for (path, stamp) in stamps where importedStamps[path] == nil {
-                            importedStamps[path] = stamp
+                        for (path, stamp) in stamps where state.importedStamps[path] == nil {
+                            state.importedStamps[path] = stamp
                         }
                     }
                     for rec in payload.records {
                         let key = RecordKey(command: rec.command, scopeKey: rec.scopeKey)
-                        if let existing = records[key] {
+                        if let existing = state.records[key] {
                             let newerIsIncoming = rec.lastUsedAt >= existing.lastUsedAt
-                            records[key] = TerminalCommandRecord(
+                            state.records[key] = TerminalCommandRecord(
                                 command: rec.command,
                                 scopeKey: rec.scopeKey,
                                 count: max(existing.count, rec.count),
@@ -342,16 +346,16 @@ public final class TerminalCommandMemoryStore: @unchecked Sendable {
                                 failureCount: max(existing.failureCount, rec.failureCount)
                             )
                         } else {
-                            records[key] = rec
+                            state.records[key] = rec
                         }
                     }
-                    hasLoadedDisk = true
+                    state.hasLoadedDisk = true
                 }
             } else {
-                lock.withLock { hasLoadedDisk = true }
+                state.withLockUnchecked { $0.hasLoadedDisk = true }
             }
         } else {
-            lock.withLock { hasLoadedDisk = true }
+            state.withLockUnchecked { $0.hasLoadedDisk = true }
         }
 
         if importShellHistory {
@@ -380,7 +384,7 @@ public final class TerminalCommandMemoryStore: @unchecked Sendable {
         let size = (attrs[.size] as? NSNumber)?.uint64Value ?? 0
         let stamp = ImportedFileStamp(path: url.path, modified: mod, size: size)
 
-        let unchanged = lock.withLock { importedStamps[url.path] == stamp }
+        let unchanged = state.withLockUnchecked { $0.importedStamps[url.path] == stamp }
         guard !unchanged, let data = try? Data(contentsOf: url) else { return }
 
         let parsed: [(command: String, timestamp: Date?)]
@@ -418,16 +422,16 @@ public final class TerminalCommandMemoryStore: @unchecked Sendable {
             }
         }
 
-        lock.withLock {
-            importedStamps[url.path] = stamp
+        state.withLockUnchecked { state in
+            state.importedStamps[url.path] = stamp
             for (cmd, agg) in aggregated {
                 let key = RecordKey(command: cmd, scopeKey: "global")
-                if var existing = records[key] {
+                if var existing = state.records[key] {
                     existing.count = min(max(existing.count, agg.count), 9999)
                     if agg.latestDate > existing.lastUsedAt { existing.lastUsedAt = agg.latestDate }
-                    records[key] = existing
+                    state.records[key] = existing
                 } else {
-                    records[key] = TerminalCommandRecord(
+                    state.records[key] = TerminalCommandRecord(
                         command: cmd,
                         scopeKey: "global",
                         count: agg.count,
@@ -436,7 +440,7 @@ public final class TerminalCommandMemoryStore: @unchecked Sendable {
                     )
                 }
             }
-            trimIfNeededLocked()
+            trimIfNeededLocked(&state)
         }
         scheduleSave()
     }
@@ -446,14 +450,14 @@ public final class TerminalCommandMemoryStore: @unchecked Sendable {
         let cmd = rawCommand.trimmingCharacters(in: .whitespacesAndNewlines)
         let cleanScope = scopeKey.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? "global" : scopeKey
 
-        lock.withLock {
+        state.withLockUnchecked { state in
             let key = RecordKey(command: cmd, scopeKey: cleanScope)
-            if var existing = records[key] {
+            if var existing = state.records[key] {
                 existing.count += 1
                 existing.lastUsedAt = now
                 existing.source = .gotoo
                 Self.applyExitCode(exitCode, to: &existing)
-                records[key] = existing
+                state.records[key] = existing
             } else {
                 var fresh = TerminalCommandRecord(
                     command: cmd,
@@ -463,9 +467,9 @@ public final class TerminalCommandMemoryStore: @unchecked Sendable {
                     source: .gotoo
                 )
                 Self.applyExitCode(exitCode, to: &fresh)
-                records[key] = fresh
+                state.records[key] = fresh
             }
-            trimIfNeededLocked()
+            trimIfNeededLocked(&state)
         }
         scheduleSave()
     }
@@ -476,11 +480,11 @@ public final class TerminalCommandMemoryStore: @unchecked Sendable {
         guard exitCode != 130 && exitCode != 143 else { return }
         let cleanScope = scopeKey.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? "global" : scopeKey
 
-        let updated = lock.withLock { () -> Bool in
+        let updated = state.withLockUnchecked { state -> Bool in
             let key = RecordKey(command: cmd, scopeKey: cleanScope)
-            guard var existing = records[key] else { return false }
+            guard var existing = state.records[key] else { return false }
             Self.applyExitCode(exitCode, to: &existing)
-            records[key] = existing
+            state.records[key] = existing
             return true
         }
         if updated {
@@ -502,27 +506,27 @@ public final class TerminalCommandMemoryStore: @unchecked Sendable {
     }
 
     public func delete(command: String, scopeKey: String? = nil) {
-        lock.withLock {
+        state.withLockUnchecked { state in
             if let scopeKey {
-                records.removeValue(forKey: RecordKey(command: command, scopeKey: scopeKey))
+                state.records.removeValue(forKey: RecordKey(command: command, scopeKey: scopeKey))
             } else {
-                records = records.filter { $0.key.command != command }
+                state.records = state.records.filter { $0.key.command != command }
             }
         }
         scheduleSave()
     }
 
     public func clearAll() {
-        lock.withLock {
-            records.removeAll()
-            importedStamps.removeAll()
+        state.withLockUnchecked { state in
+            state.records.removeAll()
+            state.importedStamps.removeAll()
         }
         saveSynchronously()
     }
 
     public func saveSynchronously() {
-        let (snapshot, stampsSnapshot): ([TerminalCommandRecord], [String: ImportedFileStamp]) = lock.withLock {
-            (Array(records.values), importedStamps)
+        let (snapshot, stampsSnapshot) = state.withLockUnchecked { state -> ([TerminalCommandRecord], [String: ImportedFileStamp]) in
+            (Array(state.records.values), state.importedStamps)
         }
         do {
             try FileManager.default.createDirectory(at: storageURL.deletingLastPathComponent(), withIntermediateDirectories: true)
@@ -544,17 +548,17 @@ public final class TerminalCommandMemoryStore: @unchecked Sendable {
         let work = DispatchWorkItem { [weak self] in
             self?.saveSynchronously()
         }
-        lock.withLock {
-            pendingSaveWork?.cancel()
-            pendingSaveWork = work
+        state.withLockUnchecked { state in
+            state.pendingSaveWork?.cancel()
+            state.pendingSaveWork = work
         }
         ioQueue.asyncAfter(deadline: .now() + 0.6, execute: work)
     }
 
-    private func trimIfNeededLocked() {
-        guard records.count > maxRecords else { return }
+    private func trimIfNeededLocked(_ state: inout State) {
+        guard state.records.count > maxRecords else { return }
         let now = Date()
-        let sorted = records.sorted { lhs, rhs in
+        let sorted = state.records.sorted { lhs, rhs in
             Self.frecencyScore(for: lhs.value, targetScope: "", now: now) > Self.frecencyScore(for: rhs.value, targetScope: "", now: now)
         }
         var kept: [RecordKey: TerminalCommandRecord] = [:]
@@ -562,7 +566,7 @@ public final class TerminalCommandMemoryStore: @unchecked Sendable {
         for (k, v) in sorted.prefix(maxRecords) {
             kept[k] = v
         }
-        records = kept
+        state.records = kept
     }
 
     // MARK: - 补全与检索
@@ -574,7 +578,7 @@ public final class TerminalCommandMemoryStore: @unchecked Sendable {
         now: Date = Date()
     ) -> [TerminalCommandSuggestion] {
         guard !input.isEmpty, !input.hasPrefix(" "), !input.contains("\n") else { return [] }
-        let snapshot: [TerminalCommandRecord] = lock.withLock { Array(records.values) }
+        let snapshot = state.withLockUnchecked { Array($0.records.values) }
         guard !snapshot.isEmpty else { return [] }
 
         let lowerInput = input.lowercased()
@@ -631,7 +635,7 @@ public final class TerminalCommandMemoryStore: @unchecked Sendable {
         limit: Int = 30,
         now: Date = Date()
     ) -> [TerminalCommandSuggestion] {
-        let snapshot: [TerminalCommandRecord] = lock.withLock { Array(records.values) }
+        let snapshot = state.withLockUnchecked { Array($0.records.values) }
         guard !snapshot.isEmpty else { return [] }
 
         let trimmed = query.trimmingCharacters(in: .whitespacesAndNewlines)

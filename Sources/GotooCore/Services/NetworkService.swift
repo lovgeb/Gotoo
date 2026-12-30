@@ -5032,15 +5032,14 @@ internal struct WebDAVSessionPolicy: Sendable {
 }
 
 internal final class WebDAVSessionDelegate: NSObject, URLSessionDelegate, URLSessionTaskDelegate, URLSessionDownloadDelegate, @unchecked Sendable {
-    private struct TaskHandler {
+    private struct TaskHandler: Sendable {
         let destinationURL: URL?
         let onProgress: (@Sendable (Double, Int64, Int64) -> Void)?
         let onComplete: @Sendable (OpResult) -> Void
     }
 
     private let policy: WebDAVSessionPolicy
-    private let lock = NSLock()
-    private var handlersByTaskID: [Int: TaskHandler] = [:]
+    private let handlersByTaskID = OSAllocatedUnfairLock(initialState: [Int: TaskHandler]())
 
     init(host: String, allowInsecureTLS: Bool, tailscaleRoute: TailscaleDialRoute? = nil) {
         self.policy = WebDAVSessionPolicy(host: host, allowInsecureTLS: allowInsecureTLS, tailscaleRoute: tailscaleRoute)
@@ -5052,8 +5051,8 @@ internal final class WebDAVSessionDelegate: NSObject, URLSessionDelegate, URLSes
         onProgress: (@Sendable (Double, Int64, Int64) -> Void)?,
         onComplete: @escaping @Sendable (OpResult) -> Void
     ) {
-        lock.withLock {
-            handlersByTaskID[taskIdentifier] = TaskHandler(
+        handlersByTaskID.withLock {
+            $0[taskIdentifier] = TaskHandler(
                 destinationURL: destinationURL,
                 onProgress: onProgress,
                 onComplete: onComplete
@@ -5062,15 +5061,15 @@ internal final class WebDAVSessionDelegate: NSObject, URLSessionDelegate, URLSes
     }
 
     var activeHandlerCount: Int {
-        lock.withLock { handlersByTaskID.count }
+        handlersByTaskID.withLock { $0.count }
     }
 
     private func handler(for taskIdentifier: Int) -> TaskHandler? {
-        lock.withLock { handlersByTaskID[taskIdentifier] }
+        handlersByTaskID.withLock { $0[taskIdentifier] }
     }
 
     private func takeHandler(for taskIdentifier: Int) -> TaskHandler? {
-        lock.withLock { handlersByTaskID.removeValue(forKey: taskIdentifier) }
+        handlersByTaskID.withLock { $0.removeValue(forKey: taskIdentifier) }
     }
 
     func urlSession(
@@ -5338,15 +5337,18 @@ private final class LockedOpResultBox: Sendable {
     }
 }
 
-private final class LockedURLSessionTaskBox: @unchecked Sendable {
-    private let lock = NSLock()
-    private var task: URLSessionTask?
-    private var cancelled = false
+private final class LockedURLSessionTaskBox: Sendable {
+    private struct State: Sendable {
+        var task: URLSessionTask?
+        var cancelled = false
+    }
+
+    private let state = OSAllocatedUnfairLock(initialState: State())
 
     func bind(_ sessionTask: URLSessionTask) {
-        let shouldCancel: Bool = lock.withLock {
-            task = sessionTask
-            return cancelled
+        let shouldCancel = state.withLock { state -> Bool in
+            state.task = sessionTask
+            return state.cancelled
         }
         if shouldCancel {
             sessionTask.cancel()
@@ -5354,9 +5356,9 @@ private final class LockedURLSessionTaskBox: @unchecked Sendable {
     }
 
     func cancel() {
-        let active: URLSessionTask? = lock.withLock {
-            cancelled = true
-            return task
+        let active = state.withLock { state -> URLSessionTask? in
+            state.cancelled = true
+            return state.task
         }
         active?.cancel()
     }

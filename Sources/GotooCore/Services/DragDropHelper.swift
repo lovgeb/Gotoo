@@ -1,6 +1,7 @@
 import AppKit
 import Foundation
 import UniformTypeIdentifiers
+import os
 
 public struct ArchivePromisePayload: Sendable {
     public let archiveURL: URL
@@ -107,19 +108,18 @@ public struct RemotePromisePayload: Sendable {
     }
 }
 
-private final class PromiseCompletionBox: @unchecked Sendable {
-    private let lock = NSLock()
-    private var handler: ((Error?) -> Void)?
+private final class PromiseCompletionBox: Sendable {
+    private let handler: OSAllocatedUnfairLock<((Error?) -> Void)?>
 
     init(_ handler: @escaping (Error?) -> Void) {
-        self.handler = handler
+        self.handler = OSAllocatedUnfairLock(uncheckedState: handler)
     }
 
     func finish(_ error: Error?) {
-        let callback: ((Error?) -> Void)? = lock.withLock {
-            let current = handler
-            handler = nil
-            return current
+        let callback: ((Error?) -> Void)? = handler.withLockUnchecked { current in
+            let existing = current
+            current = nil
+            return existing
         }
         callback?(error)
     }

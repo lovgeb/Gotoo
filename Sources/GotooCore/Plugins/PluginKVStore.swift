@@ -1,6 +1,7 @@
 import Darwin
 import Foundation
 import GotooAI
+import os
 
 /// Sendable JSON value representation for safely crossing actor and `BlockingIOExecutor` boundaries.
 internal enum PluginStorageValue: Sendable {
@@ -116,15 +117,14 @@ internal enum PluginStorageValue: Sendable {
 
 /// Process-wide registry ensuring all `PluginBridgeHandler` instances targeting the same
 /// plugin data directory share a single serialized `PluginKVStore` actor.
-internal final class PluginKVStoreRegistry: @unchecked Sendable {
+internal final class PluginKVStoreRegistry: Sendable {
     static let shared = PluginKVStoreRegistry()
 
-    private let lock = NSLock()
-    private var stores: [String: PluginKVStore] = [:]
+    private let stores = OSAllocatedUnfairLock(initialState: [String: PluginKVStore]())
 
     func store(for pluginDataDirectory: URL, pluginID: String) -> PluginKVStore {
         let key = pluginDataDirectory.standardizedFileURL.path
-        return lock.withLock {
+        return stores.withLock { stores in
             if let existing = stores[key] {
                 return existing
             }

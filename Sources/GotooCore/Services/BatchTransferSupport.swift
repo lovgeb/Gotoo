@@ -111,21 +111,24 @@ internal final class BatchTransferProgressAggregator: Sendable {
     }
 }
 
-internal final class ActiveTransferRegistry<Key: Hashable, Handle>: @unchecked Sendable {
+internal final class ActiveTransferRegistry<Key: Hashable, Handle>: Sendable {
     private enum RegisterAction {
         case none
         case cancel
         case pause
     }
 
-    private let lock = NSLock()
+    private struct State {
+        var handles: [Key: Handle] = [:]
+        var cancelled = false
+        var paused = false
+    }
+
     private let retainOnPause: Bool
     private let onCancel: @Sendable (Handle) -> Void
     private let onPause: @Sendable (Handle) -> Void
     private let onResume: (@Sendable (Handle) -> Void)?
-    private var handles: [Key: Handle] = [:]
-    private var cancelled = false
-    private var paused = false
+    private let state = OSAllocatedUnfairLock(uncheckedState: State())
 
     init(
         retainOnPause: Bool,
@@ -163,17 +166,17 @@ internal final class ActiveTransferRegistry<Key: Hashable, Handle>: @unchecked S
     }
 
     func register(_ handle: Handle, key: Key) {
-        let action: RegisterAction = lock.withLock {
-            if cancelled {
+        let action: RegisterAction = state.withLockUnchecked { state in
+            if state.cancelled {
                 return .cancel
             }
-            if paused {
+            if state.paused {
                 if retainOnPause {
-                    handles[key] = handle
+                    state.handles[key] = handle
                 }
                 return .pause
             }
-            handles[key] = handle
+            state.handles[key] = handle
             return .none
         }
         switch action {
@@ -187,16 +190,16 @@ internal final class ActiveTransferRegistry<Key: Hashable, Handle>: @unchecked S
     }
 
     func unregister(key: Key) {
-        _ = lock.withLock {
-            handles.removeValue(forKey: key)
+        _ = state.withLockUnchecked {
+            $0.handles.removeValue(forKey: key)
         }
     }
 
     func cancelAll() {
-        let active: [Handle] = lock.withLock {
-            cancelled = true
-            let list = Array(handles.values)
-            handles.removeAll()
+        let active: [Handle] = state.withLockUnchecked { state in
+            state.cancelled = true
+            let list = Array(state.handles.values)
+            state.handles.removeAll()
             return list
         }
         for handle in active {
@@ -205,12 +208,12 @@ internal final class ActiveTransferRegistry<Key: Hashable, Handle>: @unchecked S
     }
 
     func pauseAll() {
-        let active: [Handle] = lock.withLock {
-            guard !cancelled else { return [] }
-            paused = true
-            let list = Array(handles.values)
+        let active: [Handle] = state.withLockUnchecked { state in
+            guard !state.cancelled else { return [] }
+            state.paused = true
+            let list = Array(state.handles.values)
             if !retainOnPause {
-                handles.removeAll()
+                state.handles.removeAll()
             }
             return list
         }
@@ -220,10 +223,10 @@ internal final class ActiveTransferRegistry<Key: Hashable, Handle>: @unchecked S
     }
 
     func resumeAll() {
-        let active: [Handle] = lock.withLock {
-            guard !cancelled else { return [] }
-            paused = false
-            return onResume != nil ? Array(handles.values) : []
+        let active: [Handle] = state.withLockUnchecked { state in
+            guard !state.cancelled else { return [] }
+            state.paused = false
+            return onResume != nil ? Array(state.handles.values) : []
         }
         guard let onResume else { return }
         for handle in active {
@@ -262,15 +265,18 @@ extension ActiveTransferRegistry where Key == ObjectIdentifier, Handle == Proces
 }
 
 internal final class ConcurrentRatioProgressAggregator: @unchecked Sendable {
-    private let lock = NSLock()
+    private struct State: Sendable {
+        var perItemRatio: [Double]
+        var perItemDoneBytes: [Int64]
+        var perItemTotalBytes: [Int64]
+        var highWaterRatio: Double = 0
+        var highWaterBytes: Int64 = 0
+    }
+
     private let deliveryLock = NSLock()
     private let itemCount: Int
     private let onProgress: (@Sendable (Double, Int64, Int64) -> Void)?
-    private var perItemRatio: [Double]
-    private var perItemDoneBytes: [Int64]
-    private var perItemTotalBytes: [Int64]
-    private var highWaterRatio: Double = 0
-    private var highWaterBytes: Int64 = 0
+    private let state: OSAllocatedUnfairLock<State>
     private var emittedRatio: Double = -1
     private var emittedBytes: Int64 = -1
 
@@ -281,27 +287,31 @@ internal final class ConcurrentRatioProgressAggregator: @unchecked Sendable {
         let count = max(0, itemCount)
         self.itemCount = count
         self.onProgress = onProgress
-        self.perItemRatio = Array(repeating: 0, count: count)
-        self.perItemDoneBytes = Array(repeating: 0, count: count)
-        self.perItemTotalBytes = Array(repeating: 0, count: count)
+        self.state = OSAllocatedUnfairLock(
+            initialState: State(
+                perItemRatio: Array(repeating: 0, count: count),
+                perItemDoneBytes: Array(repeating: 0, count: count),
+                perItemTotalBytes: Array(repeating: 0, count: count)
+            )
+        )
     }
 
     func update(index: Int, ratio: Double, bytesCompleted: Int64 = 0, bytesTotal: Int64 = 0) {
-        let sample: (Double, Int64, Int64)? = lock.withLock {
-            guard index >= 0 && index < perItemRatio.count else { return nil }
+        let sample = state.withLock { state -> (Double, Int64, Int64)? in
+            guard index >= 0 && index < state.perItemRatio.count else { return nil }
             let clampedRatio = min(1.0, max(0.0, ratio))
-            if clampedRatio > perItemRatio[index] {
-                perItemRatio[index] = clampedRatio
+            if clampedRatio > state.perItemRatio[index] {
+                state.perItemRatio[index] = clampedRatio
             }
             let safeDone = max(0, bytesCompleted)
             let safeTotal = max(safeDone, max(0, bytesTotal))
-            if safeDone > perItemDoneBytes[index] {
-                perItemDoneBytes[index] = safeDone
+            if safeDone > state.perItemDoneBytes[index] {
+                state.perItemDoneBytes[index] = safeDone
             }
-            if safeTotal > perItemTotalBytes[index] {
-                perItemTotalBytes[index] = safeTotal
+            if safeTotal > state.perItemTotalBytes[index] {
+                state.perItemTotalBytes[index] = safeTotal
             }
-            return buildSampleLocked()
+            return buildSampleLocked(&state)
         }
         if let sample {
             deliver(sample)
@@ -309,13 +319,13 @@ internal final class ConcurrentRatioProgressAggregator: @unchecked Sendable {
     }
 
     func markCompleted(index: Int) {
-        let sample: (Double, Int64, Int64)? = lock.withLock {
-            guard index >= 0 && index < perItemRatio.count else { return nil }
-            perItemRatio[index] = 1.0
-            if perItemTotalBytes[index] > perItemDoneBytes[index] {
-                perItemDoneBytes[index] = perItemTotalBytes[index]
+        let sample = state.withLock { state -> (Double, Int64, Int64)? in
+            guard index >= 0 && index < state.perItemRatio.count else { return nil }
+            state.perItemRatio[index] = 1.0
+            if state.perItemTotalBytes[index] > state.perItemDoneBytes[index] {
+                state.perItemDoneBytes[index] = state.perItemTotalBytes[index]
             }
-            return buildSampleLocked()
+            return buildSampleLocked(&state)
         }
         if let sample {
             deliver(sample)
@@ -323,17 +333,17 @@ internal final class ConcurrentRatioProgressAggregator: @unchecked Sendable {
     }
 
     func finishAll() {
-        let finalSample: (Int64, Int64) = lock.withLock {
-            highWaterRatio = 1.0
-            let sumDone = perItemDoneBytes.reduce(0, +)
-            let sumTotal = perItemTotalBytes.reduce(0, +)
-            let finalTotal = max(max(sumTotal, sumDone), highWaterBytes)
+        let finalSample = state.withLock { state -> (Int64, Int64) in
+            state.highWaterRatio = 1.0
+            let sumDone = state.perItemDoneBytes.reduce(0, +)
+            let sumTotal = state.perItemTotalBytes.reduce(0, +)
+            let finalTotal = max(max(sumTotal, sumDone), state.highWaterBytes)
             if finalTotal > 0 {
-                highWaterBytes = finalTotal
+                state.highWaterBytes = finalTotal
                 return (finalTotal, finalTotal)
             }
             let count64 = Int64(itemCount)
-            highWaterBytes = count64
+            state.highWaterBytes = count64
             return (count64, count64)
         }
         deliver((1.0, finalSample.0, finalSample.1), force: true)
@@ -354,19 +364,19 @@ internal final class ConcurrentRatioProgressAggregator: @unchecked Sendable {
         }
     }
 
-    private func buildSampleLocked() -> (Double, Int64, Int64)? {
-        let ratioSum = perItemRatio.reduce(0, +)
+    private func buildSampleLocked(_ state: inout State) -> (Double, Int64, Int64)? {
+        let ratioSum = state.perItemRatio.reduce(0, +)
         let rawRatio = min(0.99, ratioSum / Double(max(1, itemCount)))
-        let nextRatio = max(highWaterRatio, rawRatio)
-        let doneSum = perItemDoneBytes.reduce(0, +)
-        let totalSum = perItemTotalBytes.reduce(0, +)
-        let nextBytes = max(highWaterBytes, doneSum)
+        let nextRatio = max(state.highWaterRatio, rawRatio)
+        let doneSum = state.perItemDoneBytes.reduce(0, +)
+        let totalSum = state.perItemTotalBytes.reduce(0, +)
+        let nextBytes = max(state.highWaterBytes, doneSum)
         let targetTotal = max(nextBytes, totalSum)
-        if nextRatio == highWaterRatio && nextBytes == highWaterBytes {
+        if nextRatio == state.highWaterRatio && nextBytes == state.highWaterBytes {
             return nil
         }
-        highWaterRatio = nextRatio
-        highWaterBytes = nextBytes
+        state.highWaterRatio = nextRatio
+        state.highWaterBytes = nextBytes
         return (nextRatio, nextBytes, targetTotal)
     }
 }

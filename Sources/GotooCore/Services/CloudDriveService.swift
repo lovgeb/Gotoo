@@ -1,5 +1,6 @@
 import AppKit
 import Foundation
+import os
 
 public struct CloudDownloadPlan: Sendable {
     public let directoriesToCreate: [URL]
@@ -2011,29 +2012,31 @@ public final class CloudDriveService {
     }
 }
 
-private final class LockedCancelFlag: @unchecked Sendable {
-    private let lock = NSLock()
-    private var cancelled = false
+private final class LockedCancelFlag: Sendable {
+    private let cancelled = OSAllocatedUnfairLock(initialState: false)
 
     var isCancelled: Bool {
-        lock.withLock { cancelled }
+        cancelled.withLock { $0 }
     }
 
     func cancel() {
-        lock.withLock { cancelled = true }
+        cancelled.withLock { $0 = true }
     }
 }
 
-private final class LockedActiveSessionTaskBox: @unchecked Sendable {
-    private let lock = NSLock()
-    private weak var currentTask: URLSessionTask?
-    private var cancelled = false
-    private var paused = false
+private final class LockedActiveSessionTaskBox: Sendable {
+    private struct State: Sendable {
+        weak var currentTask: URLSessionTask?
+        var cancelled = false
+        var paused = false
+    }
+
+    private let state = OSAllocatedUnfairLock(initialState: State())
 
     func set(_ task: URLSessionTask) {
-        let (shouldCancel, shouldSuspend): (Bool, Bool) = lock.withLock {
-            currentTask = task
-            return (cancelled, paused)
+        let (shouldCancel, shouldSuspend) = state.withLock { state -> (Bool, Bool) in
+            state.currentTask = task
+            return (state.cancelled, state.paused)
         }
         if shouldCancel {
             task.cancel()
@@ -2043,28 +2046,28 @@ private final class LockedActiveSessionTaskBox: @unchecked Sendable {
     }
 
     func suspend() {
-        let task: URLSessionTask? = lock.withLock {
-            if !cancelled {
-                paused = true
+        let task = state.withLock { state -> URLSessionTask? in
+            if !state.cancelled {
+                state.paused = true
             }
-            return currentTask
+            return state.currentTask
         }
         task?.suspend()
     }
 
     func resume() {
-        let task: URLSessionTask? = lock.withLock {
-            paused = false
-            return cancelled ? nil : currentTask
+        let task = state.withLock { state -> URLSessionTask? in
+            state.paused = false
+            return state.cancelled ? nil : state.currentTask
         }
         task?.resume()
     }
 
     func cancel() {
-        let task: URLSessionTask? = lock.withLock {
-            cancelled = true
-            paused = false
-            return currentTask
+        let task = state.withLock { state -> URLSessionTask? in
+            state.cancelled = true
+            state.paused = false
+            return state.currentTask
         }
         task?.cancel()
     }

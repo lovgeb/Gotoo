@@ -3,17 +3,21 @@ import Foundation
 import Network
 import Security
 import UniformTypeIdentifiers
+import os
 
 // MARK: - Loopback OAuth 回调监听（127.0.0.1 临时端口）
 
-public final class LoopbackOAuthListener: @unchecked Sendable {
+public final class LoopbackOAuthListener: Sendable {
+    private struct State {
+        var listener: NWListener?
+        var boundPort: UInt16?
+        var expectedState: String?
+        var codeContinuation: CheckedContinuation<String, Error>?
+        var isStopped = false
+    }
+
     private let queue = DispatchQueue(label: "com.gotoo.cloud.oauth.loopback")
-    private let lock = NSLock()
-    private var listener: NWListener?
-    private var boundPort: UInt16?
-    private var expectedState: String?
-    private var codeContinuation: CheckedContinuation<String, Error>?
-    private var isStopped = false
+    private let state = OSAllocatedUnfairLock(uncheckedState: State())
 
     public init() {}
 
@@ -32,8 +36,8 @@ public final class LoopbackOAuthListener: @unchecked Sendable {
                 switch state {
                 case .ready:
                     if let rawPort = nwListener.port?.rawValue {
-                        self?.lock.withLock {
-                            self?.boundPort = rawPort
+                        self?.state.withLockUnchecked {
+                            $0.boundPort = rawPort
                         }
                         stateBox.succeed(rawPort)
                     } else {
@@ -50,9 +54,9 @@ public final class LoopbackOAuthListener: @unchecked Sendable {
             nwListener.newConnectionHandler = { [weak self] connection in
                 self?.handleConnection(connection)
             }
-            self.lock.withLock {
-                self.listener = nwListener
-                self.isStopped = false
+            self.state.withLockUnchecked {
+                $0.listener = nwListener
+                $0.isStopped = false
             }
             nwListener.start(queue: self.queue)
         }
@@ -74,10 +78,10 @@ public final class LoopbackOAuthListener: @unchecked Sendable {
             try await withThrowingTaskGroup(of: String.self) { group in
                 group.addTask {
                     try await withCheckedThrowingContinuation { continuation in
-                        let alreadyStopped: Bool = self.lock.withLock {
-                            if self.isStopped { return true }
-                            self.expectedState = expectedState
-                            self.codeContinuation = continuation
+                        let alreadyStopped = self.state.withLockUnchecked { state -> Bool in
+                            if state.isStopped { return true }
+                            state.expectedState = expectedState
+                            state.codeContinuation = continuation
                             return false
                         }
                         if alreadyStopped {
@@ -104,10 +108,10 @@ public final class LoopbackOAuthListener: @unchecked Sendable {
     }
 
     public func stop() {
-        let activeListener: NWListener? = lock.withLock {
-            isStopped = true
-            let l = listener
-            listener = nil
+        let activeListener = state.withLockUnchecked { state -> NWListener? in
+            state.isStopped = true
+            let l = state.listener
+            state.listener = nil
             return l
         }
         activeListener?.cancel()
@@ -115,18 +119,18 @@ public final class LoopbackOAuthListener: @unchecked Sendable {
     }
 
     private func failPending(with error: Error) {
-        let cont: CheckedContinuation<String, Error>? = lock.withLock {
-            let c = codeContinuation
-            codeContinuation = nil
+        let cont = state.withLockUnchecked { state -> CheckedContinuation<String, Error>? in
+            let c = state.codeContinuation
+            state.codeContinuation = nil
             return c
         }
         cont?.resume(throwing: error)
     }
 
     private func succeedPending(with code: String) {
-        let cont: CheckedContinuation<String, Error>? = lock.withLock {
-            let c = codeContinuation
-            codeContinuation = nil
+        let cont = state.withLockUnchecked { state -> CheckedContinuation<String, Error>? in
+            let c = state.codeContinuation
+            state.codeContinuation = nil
             return c
         }
         cont?.resume(returning: code)
@@ -173,7 +177,7 @@ public final class LoopbackOAuthListener: @unchecked Sendable {
             }
             let state = items.first(where: { $0.name == "state" })?.value
             let code = items.first(where: { $0.name == "code" })?.value
-            let expected = self.lock.withLock { self.expectedState }
+            let expected = self.state.withLockUnchecked { $0.expectedState }
 
             guard let code, !code.isEmpty else {
                 self.sendHTTPResponse(on: connection, status: "400 Bad Request", html: Self.htmlPage(title: "缺少授权码", body: "回调中未包含 code 参数。"))
@@ -237,27 +241,26 @@ public final class LoopbackOAuthListener: @unchecked Sendable {
             .replacingOccurrences(of: "'", with: "&#39;")
     }
 
-    private final class ListenerStartBox: @unchecked Sendable {
-        private let lock = NSLock()
-        private var continuation: CheckedContinuation<UInt16, Error>?
+    private final class ListenerStartBox: Sendable {
+        private let continuation: OSAllocatedUnfairLock<CheckedContinuation<UInt16, Error>?>
 
         init(continuation: CheckedContinuation<UInt16, Error>) {
-            self.continuation = continuation
+            self.continuation = OSAllocatedUnfairLock(initialState: continuation)
         }
 
         func succeed(_ port: UInt16) {
-            let cont = lock.withLock { () -> CheckedContinuation<UInt16, Error>? in
-                let c = continuation
-                continuation = nil
+            let cont = continuation.withLock { state -> CheckedContinuation<UInt16, Error>? in
+                let c = state
+                state = nil
                 return c
             }
             cont?.resume(returning: port)
         }
 
         func fail(_ error: Error) {
-            let cont = lock.withLock { () -> CheckedContinuation<UInt16, Error>? in
-                let c = continuation
-                continuation = nil
+            let cont = continuation.withLock { state -> CheckedContinuation<UInt16, Error>? in
+                let c = state
+                state = nil
                 return c
             }
             cont?.resume(throwing: error)

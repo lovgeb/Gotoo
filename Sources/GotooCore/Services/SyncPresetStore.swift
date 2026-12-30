@@ -1,4 +1,5 @@
 import Foundation
+import os
 
 /// Serializable reference to a sync endpoint without storing any credentials on disk.
 /// Remote servers are referenced solely by `serverID`, and passwords are resolved from Keychain at runtime.
@@ -380,19 +381,22 @@ public struct SyncPreset: Codable, Identifiable, Equatable, Hashable, Sendable {
 }
 
 public enum SyncPresetStore {
-    private final class CacheState: @unchecked Sendable {
-        struct Entry {
+    private final class CacheState: Sendable {
+        struct Entry: Sendable {
             var presets: [SyncPreset]
             var revision: UInt64
             var hasPendingWrite: Bool
         }
 
-        private let lock = NSLock()
+        private struct State: Sendable {
+            var entriesByURL: [URL: Entry] = [:]
+            var revisionsByURL: [URL: UInt64] = [:]
+            var loadObserver: (@Sendable (URL, Bool) -> Void)?
+            var writeObserver: (@Sendable (URL, Bool) -> Void)?
+        }
+
+        private let state = OSAllocatedUnfairLock(initialState: State())
         private let diskIOLock = NSLock()
-        private var entriesByURL: [URL: Entry] = [:]
-        private var revisionsByURL: [URL: UInt64] = [:]
-        private var loadObserver: (@Sendable (URL, Bool) -> Void)?
-        private var writeObserver: (@Sendable (URL, Bool) -> Void)?
 
         func withDiskIOLock<T>(_ body: () -> T) -> T {
             diskIOLock.lock()
@@ -402,44 +406,38 @@ public enum SyncPresetStore {
 
         func cachedPresets(for url: URL) -> [SyncPreset]? {
             let key = url.standardizedFileURL
-            lock.lock()
-            defer { lock.unlock() }
-            return entriesByURL[key]?.presets
+            return state.withLock { $0.entriesByURL[key]?.presets }
         }
 
         func cachedEntry(for url: URL) -> Entry? {
             let key = url.standardizedFileURL
-            lock.lock()
-            defer { lock.unlock() }
-            return entriesByURL[key]
+            return state.withLock { $0.entriesByURL[key] }
         }
 
         func dirtyCachedPresets(for url: URL) -> [SyncPreset]? {
             let key = url.standardizedFileURL
-            lock.lock()
-            defer { lock.unlock() }
-            guard let entry = entriesByURL[key], entry.hasPendingWrite else {
-                return nil
+            return state.withLock { state in
+                guard let entry = state.entriesByURL[key], entry.hasPendingWrite else {
+                    return nil
+                }
+                return entry.presets
             }
-            return entry.presets
         }
 
         func currentRevision(for url: URL) -> UInt64 {
             let key = url.standardizedFileURL
-            lock.lock()
-            defer { lock.unlock() }
-            return revisionsByURL[key] ?? 0
+            return state.withLock { $0.revisionsByURL[key] ?? 0 }
         }
 
         @discardableResult
         func setCachedPresets(_ presets: [SyncPreset], for url: URL, hasPendingWrite: Bool = false) -> UInt64 {
             let key = url.standardizedFileURL
-            lock.lock()
-            defer { lock.unlock() }
-            let nextRevision = (revisionsByURL[key] ?? 0) &+ 1
-            revisionsByURL[key] = nextRevision
-            entriesByURL[key] = Entry(presets: presets, revision: nextRevision, hasPendingWrite: hasPendingWrite)
-            return nextRevision
+            return state.withLock { state in
+                let nextRevision = (state.revisionsByURL[key] ?? 0) &+ 1
+                state.revisionsByURL[key] = nextRevision
+                state.entriesByURL[key] = Entry(presets: presets, revision: nextRevision, hasPendingWrite: hasPendingWrite)
+                return nextRevision
+            }
         }
 
         func mutateCachedPresets<T>(
@@ -448,30 +446,30 @@ public enum SyncPresetStore {
             mutate: (inout [SyncPreset]) -> T?
         ) -> (presets: [SyncPreset], revision: UInt64, value: T, previousEntry: Entry)? {
             let key = url.standardizedFileURL
-            lock.lock()
-            defer { lock.unlock() }
-            guard let existing = entriesByURL[key] else {
-                return nil
+            return state.withLockUnchecked { state in
+                guard let existing = state.entriesByURL[key] else {
+                    return nil
+                }
+                var current = existing.presets
+                guard let value = mutate(&current) else {
+                    return nil
+                }
+                let nextRevision = (state.revisionsByURL[key] ?? 0) &+ 1
+                state.revisionsByURL[key] = nextRevision
+                state.entriesByURL[key] = Entry(presets: current, revision: nextRevision, hasPendingWrite: markDirty)
+                return (current, nextRevision, value, existing)
             }
-            var current = existing.presets
-            guard let value = mutate(&current) else {
-                return nil
-            }
-            let nextRevision = (revisionsByURL[key] ?? 0) &+ 1
-            revisionsByURL[key] = nextRevision
-            entriesByURL[key] = Entry(presets: current, revision: nextRevision, hasPendingWrite: markDirty)
-            return (current, nextRevision, value, existing)
         }
 
         func clearPendingWriteIfRevisionMatches(_ expectedRevision: UInt64, for url: URL) {
             let key = url.standardizedFileURL
-            lock.lock()
-            defer { lock.unlock() }
-            guard var existing = entriesByURL[key], existing.revision == expectedRevision else {
-                return
+            state.withLock { state in
+                guard var existing = state.entriesByURL[key], existing.revision == expectedRevision else {
+                    return
+                }
+                existing.hasPendingWrite = false
+                state.entriesByURL[key] = existing
             }
-            existing.hasPendingWrite = false
-            entriesByURL[key] = existing
         }
 
         func commitLoadedPresets(
@@ -480,19 +478,19 @@ public enum SyncPresetStore {
             ifRevisionMatches expectedRevision: UInt64
         ) -> [SyncPreset] {
             let key = url.standardizedFileURL
-            lock.lock()
-            defer { lock.unlock() }
-            if let existing = entriesByURL[key], existing.hasPendingWrite {
-                return existing.presets
+            return state.withLock { state in
+                if let existing = state.entriesByURL[key], existing.hasPendingWrite {
+                    return existing.presets
+                }
+                let currentRevision = state.revisionsByURL[key] ?? 0
+                if currentRevision != expectedRevision, let newer = state.entriesByURL[key]?.presets {
+                    return newer
+                }
+                let nextRevision = currentRevision &+ 1
+                state.revisionsByURL[key] = nextRevision
+                state.entriesByURL[key] = Entry(presets: loaded, revision: nextRevision, hasPendingWrite: false)
+                return loaded
             }
-            let currentRevision = revisionsByURL[key] ?? 0
-            if currentRevision != expectedRevision, let newer = entriesByURL[key]?.presets {
-                return newer
-            }
-            let nextRevision = currentRevision &+ 1
-            revisionsByURL[key] = nextRevision
-            entriesByURL[key] = Entry(presets: loaded, revision: nextRevision, hasPendingWrite: false)
-            return loaded
         }
 
         func rollbackIfRevisionMatches(
@@ -501,58 +499,50 @@ public enum SyncPresetStore {
             for url: URL
         ) {
             let key = url.standardizedFileURL
-            lock.lock()
-            defer { lock.unlock() }
-            guard revisionsByURL[key] == expectedRevision else { return }
-            let nextRevision = expectedRevision &+ 1
-            revisionsByURL[key] = nextRevision
-            if let previousEntry {
-                entriesByURL[key] = Entry(
-                    presets: previousEntry.presets,
-                    revision: nextRevision,
-                    hasPendingWrite: previousEntry.hasPendingWrite
-                )
-            } else {
-                entriesByURL.removeValue(forKey: key)
+            state.withLock { state in
+                guard state.revisionsByURL[key] == expectedRevision else { return }
+                let nextRevision = expectedRevision &+ 1
+                state.revisionsByURL[key] = nextRevision
+                if let previousEntry {
+                    state.entriesByURL[key] = Entry(
+                        presets: previousEntry.presets,
+                        revision: nextRevision,
+                        hasPendingWrite: previousEntry.hasPendingWrite
+                    )
+                } else {
+                    state.entriesByURL.removeValue(forKey: key)
+                }
             }
         }
 
         func clearCache(for url: URL?) {
-            lock.lock()
-            if let url {
-                let key = url.standardizedFileURL
-                entriesByURL.removeValue(forKey: key)
-                revisionsByURL.removeValue(forKey: key)
-            } else {
-                entriesByURL.removeAll()
-                revisionsByURL.removeAll()
+            state.withLock { state in
+                if let url {
+                    let key = url.standardizedFileURL
+                    state.entriesByURL.removeValue(forKey: key)
+                    state.revisionsByURL.removeValue(forKey: key)
+                } else {
+                    state.entriesByURL.removeAll()
+                    state.revisionsByURL.removeAll()
+                }
             }
-            lock.unlock()
         }
 
         func setLoadObserver(_ observer: (@Sendable (URL, Bool) -> Void)?) {
-            lock.lock()
-            loadObserver = observer
-            lock.unlock()
+            state.withLock { $0.loadObserver = observer }
         }
 
         func setWriteObserver(_ observer: (@Sendable (URL, Bool) -> Void)?) {
-            lock.lock()
-            writeObserver = observer
-            lock.unlock()
+            state.withLock { $0.writeObserver = observer }
         }
 
         func notifyLoad(url: URL, isMainThread: Bool) {
-            lock.lock()
-            let observer = loadObserver
-            lock.unlock()
+            let observer = state.withLock { $0.loadObserver }
             observer?(url, isMainThread)
         }
 
         func notifyWrite(url: URL, isMainThread: Bool) {
-            lock.lock()
-            let observer = writeObserver
-            lock.unlock()
+            let observer = state.withLock { $0.writeObserver }
             observer?(url, isMainThread)
         }
     }

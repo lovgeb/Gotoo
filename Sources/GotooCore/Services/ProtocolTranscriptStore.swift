@@ -1,4 +1,5 @@
 import Foundation
+import os
 
 public extension Notification.Name {
     static let gotooProtocolTranscriptDidUpdate = Notification.Name("GotooProtocolTranscriptDidUpdate")
@@ -85,28 +86,32 @@ public struct ProtocolTranscriptEntry: Identifiable, Equatable, Codable, Sendabl
 }
 
 /// Thread-safe, bounded ring-buffer store for live sanitized remote protocol transcripts.
-public final class ProtocolTranscriptStore: @unchecked Sendable {
+public final class ProtocolTranscriptStore: Sendable {
+    private struct State: Sendable {
+        var ringBuffer: [ProtocolTranscriptEntry?]
+        var headIndex: Int = 0
+        var storedCount: Int = 0
+        var nextSequence: UInt64 = 1
+        var observers: [UUID: @Sendable (ProtocolTranscriptEntry?) -> Void] = [:]
+    }
 
     public static let shared = ProtocolTranscriptStore()
     public static let defaultCapacity = 2_000
 
     public let capacity: Int
 
-    private let lock = NSLock()
-    private var ringBuffer: [ProtocolTranscriptEntry?]
-    private var headIndex: Int = 0
-    private var storedCount: Int = 0
-    private var nextSequence: UInt64 = 1
-    private var observers: [UUID: @Sendable (ProtocolTranscriptEntry?) -> Void] = [:]
+    private let state: OSAllocatedUnfairLock<State>
 
     public init(capacity: Int = ProtocolTranscriptStore.defaultCapacity) {
         let bounded = max(1, capacity)
         self.capacity = bounded
-        self.ringBuffer = Array(repeating: nil, count: bounded)
+        self.state = OSAllocatedUnfairLock(
+            initialState: State(ringBuffer: Array(repeating: nil, count: bounded))
+        )
     }
 
     public var count: Int {
-        lock.withLock { storedCount }
+        state.withLock { $0.storedCount }
     }
 
     @discardableResult
@@ -124,25 +129,25 @@ public final class ProtocolTranscriptStore: @unchecked Sendable {
             message.trimmingCharacters(in: .whitespacesAndNewlines)
         )
 
-        let (entry, activeObservers): (ProtocolTranscriptEntry, [@Sendable (ProtocolTranscriptEntry?) -> Void]) = lock.withLock {
+        let (entry, activeObservers) = state.withLock { state -> (ProtocolTranscriptEntry, [@Sendable (ProtocolTranscriptEntry?) -> Void]) in
             let item = ProtocolTranscriptEntry(
-                sequence: nextSequence,
+                sequence: state.nextSequence,
                 timestamp: timestamp,
                 protocolKind: protocolKind,
                 direction: direction,
                 host: cleanHost,
                 message: cleanMessage
             )
-            nextSequence &+= 1
-            if storedCount < capacity {
-                let writeIndex = (headIndex + storedCount) % capacity
-                ringBuffer[writeIndex] = item
-                storedCount += 1
+            state.nextSequence &+= 1
+            if state.storedCount < capacity {
+                let writeIndex = (state.headIndex + state.storedCount) % capacity
+                state.ringBuffer[writeIndex] = item
+                state.storedCount += 1
             } else {
-                ringBuffer[headIndex] = item
-                headIndex = (headIndex + 1) % capacity
+                state.ringBuffer[state.headIndex] = item
+                state.headIndex = (state.headIndex + 1) % capacity
             }
-            return (item, Array(observers.values))
+            return (item, Array(state.observers.values))
         }
 
         for observer in activeObservers {
@@ -155,8 +160,8 @@ public final class ProtocolTranscriptStore: @unchecked Sendable {
     }
 
     public func allEntries() -> [ProtocolTranscriptEntry] {
-        lock.withLock {
-            snapshotLocked()
+        state.withLock { state in
+            snapshotLocked(state)
         }
     }
 
@@ -216,11 +221,11 @@ public final class ProtocolTranscriptStore: @unchecked Sendable {
     }
 
     public func clear() {
-        let activeObservers: [@Sendable (ProtocolTranscriptEntry?) -> Void] = lock.withLock {
-            ringBuffer = Array(repeating: nil, count: capacity)
-            headIndex = 0
-            storedCount = 0
-            return Array(observers.values)
+        let activeObservers = state.withLock { state -> [@Sendable (ProtocolTranscriptEntry?) -> Void] in
+            state.ringBuffer = Array(repeating: nil, count: capacity)
+            state.headIndex = 0
+            state.storedCount = 0
+            return Array(state.observers.values)
         }
         for observer in activeObservers {
             observer(nil)
@@ -233,25 +238,25 @@ public final class ProtocolTranscriptStore: @unchecked Sendable {
     @discardableResult
     public func addObserver(_ handler: @escaping @Sendable (ProtocolTranscriptEntry?) -> Void) -> UUID {
         let id = UUID()
-        lock.withLock {
-            observers[id] = handler
+        state.withLock {
+            $0.observers[id] = handler
         }
         return id
     }
 
     public func removeObserver(_ id: UUID) {
-        lock.withLock {
-            _ = observers.removeValue(forKey: id)
+        state.withLock {
+            _ = $0.observers.removeValue(forKey: id)
         }
     }
 
-    private func snapshotLocked() -> [ProtocolTranscriptEntry] {
-        guard storedCount > 0 else { return [] }
+    private func snapshotLocked(_ state: State) -> [ProtocolTranscriptEntry] {
+        guard state.storedCount > 0 else { return [] }
         var result: [ProtocolTranscriptEntry] = []
-        result.reserveCapacity(storedCount)
-        for offset in 0..<storedCount {
-            let idx = (headIndex + offset) % capacity
-            if let item = ringBuffer[idx] {
+        result.reserveCapacity(state.storedCount)
+        for offset in 0..<state.storedCount {
+            let idx = (state.headIndex + offset) % capacity
+            if let item = state.ringBuffer[idx] {
                 result.append(item)
             }
         }

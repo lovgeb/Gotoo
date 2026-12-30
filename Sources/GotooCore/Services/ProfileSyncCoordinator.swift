@@ -1,4 +1,5 @@
 import Foundation
+import os
 
 // MARK: - Sync Bundle & Envelope Models
 
@@ -732,8 +733,7 @@ public enum ProfileSyncMergeEngine {
 // MARK: - NSFilePresenter Bridge
 
 private final class ProfileSyncFilePresenter: NSObject, NSFilePresenter, @unchecked Sendable {
-    private let lock = NSLock()
-    private var _presentedItemURL: URL?
+    private let presentedItemURLState: OSAllocatedUnfairLock<URL?>
     private let onExternalChange: @Sendable () -> Void
 
     let presentedItemOperationQueue: OperationQueue = {
@@ -745,21 +745,17 @@ private final class ProfileSyncFilePresenter: NSObject, NSFilePresenter, @unchec
     }()
 
     var presentedItemURL: URL? {
-        lock.lock()
-        defer { lock.unlock() }
-        return _presentedItemURL
+        presentedItemURLState.withLock { $0 }
     }
 
     init(url: URL, onExternalChange: @escaping @Sendable () -> Void) {
-        self._presentedItemURL = url
+        self.presentedItemURLState = OSAllocatedUnfairLock(initialState: url)
         self.onExternalChange = onExternalChange
         super.init()
     }
 
     func updateURL(_ url: URL) {
-        lock.lock()
-        _presentedItemURL = url
-        lock.unlock()
+        presentedItemURLState.withLock { $0 = url }
     }
 
     func presentedItemDidChange() {

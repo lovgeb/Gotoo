@@ -1,4 +1,5 @@
 import Foundation
+import os
 
 /// Target item kind for a transfer skip rule.
 public enum TransferSkipRuleTarget: String, CaseIterable, Codable, Hashable, Sendable {
@@ -633,22 +634,23 @@ public enum TransferSkipRuleEngine {
 
 // MARK: - Thread-safe Global Mirror & Compiled Pattern Cache
 
-private final class LockedGlobalSkipConfig: @unchecked Sendable {
-    private let lock = NSLock()
-    private var enabled: Bool = true
-    private var rules: [TransferSkipRule] = TransferSkipRuleEngine.defaultPresetRules
+private final class LockedGlobalSkipConfig: Sendable {
+    private struct State: Sendable {
+        var enabled: Bool = true
+        var rules: [TransferSkipRule] = TransferSkipRuleEngine.defaultPresetRules
+    }
+
+    private let state = OSAllocatedUnfairLock(initialState: State())
 
     func update(enabled: Bool, rules: [TransferSkipRule]) {
-        lock.withLock {
-            self.enabled = enabled
-            self.rules = rules
+        state.withLock { state in
+            state.enabled = enabled
+            state.rules = rules
         }
     }
 
     func snapshot() -> (enabled: Bool, rules: [TransferSkipRule]) {
-        lock.withLock {
-            (enabled, rules)
-        }
+        state.withLock { ($0.enabled, $0.rules) }
     }
 }
 
@@ -789,26 +791,29 @@ private struct CompiledSkipRule: @unchecked Sendable {
     }
 }
 
-private final class CompiledSkipRuleCache: @unchecked Sendable {
-    private let lock = NSLock()
+private final class CompiledSkipRuleCache: Sendable {
+    private struct State: Sendable {
+        var entries: [CompiledSkipRuleKey: CompiledSkipRule] = [:]
+        var order: [CompiledSkipRuleKey] = []
+    }
+
     private let maxEntries = 256
-    private var entries: [CompiledSkipRuleKey: CompiledSkipRule] = [:]
-    private var order: [CompiledSkipRuleKey] = []
+    private let state = OSAllocatedUnfairLock(initialState: State())
 
     func compiled(for rule: TransferSkipRule) -> CompiledSkipRule {
         let key = CompiledSkipRuleKey(rule: rule)
-        if let cached = lock.withLock({ entries[key] }) {
+        if let cached = state.withLock({ $0.entries[key] }) {
             return cached
         }
         let built = CompiledSkipRule(key: key)
-        lock.withLock {
-            if entries[key] == nil {
-                if order.count >= maxEntries, let oldest = order.first {
-                    order.removeFirst()
-                    entries.removeValue(forKey: oldest)
+        state.withLock { state in
+            if state.entries[key] == nil {
+                if state.order.count >= maxEntries, let oldest = state.order.first {
+                    state.order.removeFirst()
+                    state.entries.removeValue(forKey: oldest)
                 }
-                entries[key] = built
-                order.append(key)
+                state.entries[key] = built
+                state.order.append(key)
             }
         }
         return built

@@ -1,21 +1,16 @@
 import Foundation
+import os
 
 /// Lock-guarded cooperative cancellation flag shared across detached background directory scans.
-final class ScanCancellationFlag: @unchecked Sendable {
-    private let lock = NSLock()
-    private var cancelled = false
+final class ScanCancellationFlag: Sendable {
+    private let cancelled = OSAllocatedUnfairLock(initialState: false)
 
     func cancel() {
-        lock.lock()
-        cancelled = true
-        lock.unlock()
+        cancelled.withLock { $0 = true }
     }
 
     var isCancelled: Bool {
-        lock.lock()
-        let value = cancelled
-        lock.unlock()
-        return value
+        cancelled.withLock { $0 }
     }
 }
 

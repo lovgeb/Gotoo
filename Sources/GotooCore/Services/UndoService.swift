@@ -1,9 +1,10 @@
 import Darwin
 import Foundation
 import GotooAI
+import os
 
 /// 文件操作撤销/重做栈（支持重命名、批量重命名、移动、复制、新建、移到废纸篓、标签变更与复合操作，并可镜像写入持久化事务日志）。
-public final class UndoService: @unchecked Sendable {
+public final class UndoService: Sendable {
 
     public enum Action: Sendable {
         case renames([(from: URL, to: URL)], label: String)
@@ -35,29 +36,37 @@ public final class UndoService: @unchecked Sendable {
         }
     }
 
-    private let lock = NSLock()
-    private var undoStack: [Action] = []
-    private var redoStack: [Action] = []
-    private let maxCount = 30
-    public var journal: TransactionJournal?
-
-    public init(journal: TransactionJournal? = nil) {
-        self.journal = journal
+    private struct State: Sendable {
+        var undoStack: [Action] = []
+        var redoStack: [Action] = []
+        var journal: TransactionJournal?
     }
 
-    public var canUndo: Bool { lock.withLock { !undoStack.isEmpty } }
-    public var canRedo: Bool { lock.withLock { !redoStack.isEmpty } }
-    public var nextUndoTitle: String? { lock.withLock { undoStack.last?.label } }
-    public var nextRedoTitle: String? { lock.withLock { redoStack.last?.label } }
+    private let state: OSAllocatedUnfairLock<State>
+    private let maxCount = 30
+
+    public var journal: TransactionJournal? {
+        get { state.withLock { $0.journal } }
+        set { state.withLock { $0.journal = newValue } }
+    }
+
+    public init(journal: TransactionJournal? = nil) {
+        self.state = OSAllocatedUnfairLock(initialState: State(journal: journal))
+    }
+
+    public var canUndo: Bool { state.withLock { !$0.undoStack.isEmpty } }
+    public var canRedo: Bool { state.withLock { !$0.redoStack.isEmpty } }
+    public var nextUndoTitle: String? { state.withLock { $0.undoStack.last?.label } }
+    public var nextRedoTitle: String? { state.withLock { $0.redoStack.last?.label } }
 
     public func record(_ action: Action) {
-        let journalCopy: TransactionJournal? = lock.withLock {
-            undoStack.append(action)
-            if undoStack.count > maxCount {
-                undoStack.removeFirst()
+        let journalCopy: TransactionJournal? = state.withLock { state in
+            state.undoStack.append(action)
+            if state.undoStack.count > maxCount {
+                state.undoStack.removeFirst()
             }
-            redoStack.removeAll()
-            return journal
+            state.redoStack.removeAll()
+            return state.journal
         }
 
         if let journalCopy {
@@ -134,8 +143,8 @@ public final class UndoService: @unchecked Sendable {
     }
 
     public func undo() -> Result<String, FileOpError> {
-        let snapshot: (action: Action?, journal: TransactionJournal?) = lock.withLock {
-            (undoStack.last, journal)
+        let snapshot: (action: Action?, journal: TransactionJournal?) = state.withLock { state in
+            (state.undoStack.last, state.journal)
         }
         guard let action = snapshot.action else {
             return .failure(FileOpError(message: "没有可撤销的操作"))
@@ -153,8 +162,8 @@ public final class UndoService: @unchecked Sendable {
             }
             switch journalCopy.rollback(transactionID: txID) {
             case .success:
-                lock.withLock {
-                    _ = undoStack.popLast()
+                state.withLock { state in
+                    _ = state.undoStack.popLast()
                 }
                 return .success(
                     String(
@@ -168,9 +177,9 @@ public final class UndoService: @unchecked Sendable {
         }
         switch applyInverse(of: action, preserveNonEmptyWrapperDirectories: true) {
         case .success(let redoAction):
-            lock.withLock {
-                _ = undoStack.popLast()
-                redoStack.append(redoAction)
+            state.withLock { state in
+                _ = state.undoStack.popLast()
+                state.redoStack.append(redoAction)
             }
             return .success("已撤销：\(action.label)")
         case .failure(let err):
@@ -179,14 +188,14 @@ public final class UndoService: @unchecked Sendable {
     }
 
     public func redo() -> Result<String, FileOpError> {
-        guard let action = lock.withLock({ redoStack.last }) else {
+        guard let action = state.withLock({ $0.redoStack.last }) else {
             return .failure(FileOpError(message: "没有可重做的操作"))
         }
         switch applyInverse(of: action, preserveNonEmptyWrapperDirectories: false) {
         case .success(let undoAction):
-            lock.withLock {
-                _ = redoStack.popLast()
-                undoStack.append(undoAction)
+            state.withLock { state in
+                _ = state.redoStack.popLast()
+                state.undoStack.append(undoAction)
             }
             return .success("已重做：\(action.label)")
         case .failure(let err):

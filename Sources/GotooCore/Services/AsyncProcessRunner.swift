@@ -1,6 +1,7 @@
 import Darwin
 import Foundation
 import GotooAI
+import os
 
 /// Result produced by `AsyncProcessRunner.run`.
 public struct AsyncProcessResult: Sendable {
@@ -179,19 +180,22 @@ public enum AsyncProcessRunner {
     }
 }
 
-private final class PTYCancellationBridge: @unchecked Sendable {
-    private let lock = NSLock()
-    private var cancelled = false
-    private var process: Process?
+private final class PTYCancellationBridge: Sendable {
+    private struct State {
+        var cancelled = false
+        var process: Process?
+    }
+
+    private let state = OSAllocatedUnfairLock(uncheckedState: State())
 
     var isCancelled: Bool {
-        lock.withLock { cancelled }
+        state.withLockUnchecked { $0.cancelled }
     }
 
     func attachProcess(_ process: Process) {
-        let shouldTerminate: Bool = lock.withLock {
-            self.process = process
-            return cancelled
+        let shouldTerminate = state.withLockUnchecked { state -> Bool in
+            state.process = process
+            return state.cancelled
         }
         if shouldTerminate {
             process.terminate()
@@ -199,16 +203,32 @@ private final class PTYCancellationBridge: @unchecked Sendable {
     }
 
     func cancel() {
-        let proc: Process? = lock.withLock {
-            cancelled = true
-            return process
+        let proc = state.withLockUnchecked { state -> Process? in
+            state.cancelled = true
+            return state.process
         }
         proc?.terminate()
     }
 }
 
 private final class ProcessRunCoordinator: @unchecked Sendable {
-    private let lock = NSLock()
+    private struct State: Sendable {
+        var continuation: CheckedContinuation<Void, Never>?
+        var started = false
+        var resumed = false
+        var processTerminated = false
+        var stdoutEOF: Bool
+        var stderrEOF: Bool
+        var timedOut = false
+        var cancelled = false
+        var truncatedStdout = false
+        var launchError: (any Error)?
+        var terminationStatus: Int32 = -1
+        var stdoutData = Data()
+        var stderrData = Data()
+        var killScheduled = false
+    }
+
     private let process: Process
     private let stdinPipe: Pipe?
     private let stdinData: Data?
@@ -217,21 +237,7 @@ private final class ProcessRunCoordinator: @unchecked Sendable {
     private let maxStdoutBytes: Int?
     private let terminationGraceSeconds: TimeInterval
     private let escalationQueue: DispatchQueue
-
-    private var continuation: CheckedContinuation<Void, Never>?
-    private var started = false
-    private var resumed = false
-    private var processTerminated = false
-    private var stdoutEOF: Bool
-    private var stderrEOF: Bool
-    private var timedOut = false
-    private var cancelled = false
-    private var truncatedStdout = false
-    private var launchError: (any Error)?
-    private var terminationStatus: Int32 = -1
-    private var stdoutData = Data()
-    private var stderrData = Data()
-    private var killScheduled = false
+    private let state: OSAllocatedUnfairLock<State>
 
     init(
         executableURL: URL,
@@ -275,14 +281,15 @@ private final class ProcessRunCoordinator: @unchecked Sendable {
         self.maxStdoutBytes = maxStdoutBytes
         self.terminationGraceSeconds = terminationGraceSeconds
         self.escalationQueue = escalationQueue
-        self.stdoutEOF = !captureStdout
-        self.stderrEOF = !captureStderr
+        self.state = OSAllocatedUnfairLock(
+            initialState: State(stdoutEOF: !captureStdout, stderrEOF: !captureStderr)
+        )
     }
 
     func start(continuation: CheckedContinuation<Void, Never>) {
-        let shouldAbortBeforeLaunch: Bool = lock.withLock {
-            self.continuation = continuation
-            if cancelled || timedOut {
+        let shouldAbortBeforeLaunch = state.withLock { state -> Bool in
+            state.continuation = continuation
+            if state.cancelled || state.timedOut {
                 return true
             }
             return false
@@ -312,9 +319,9 @@ private final class ProcessRunCoordinator: @unchecked Sendable {
         do {
             try process.run()
         } catch {
-            let cont: CheckedContinuation<Void, Never>? = lock.withLock {
-                launchError = error
-                return takeContinuationLocked()
+            let cont = state.withLock { state -> CheckedContinuation<Void, Never>? in
+                state.launchError = error
+                return takeContinuationLocked(&state)
             }
             cleanupHandlers()
             cont?.resume()
@@ -326,9 +333,9 @@ private final class ProcessRunCoordinator: @unchecked Sendable {
             try? stdinPipe.fileHandleForWriting.close()
         }
 
-        let actionAfterLaunch: (shouldTerminate: Bool, pid: Int32) = lock.withLock {
-            started = true
-            if cancelled || timedOut || truncatedStdout {
+        let actionAfterLaunch = state.withLock { state -> (shouldTerminate: Bool, pid: Int32) in
+            state.started = true
+            if state.cancelled || state.timedOut || state.truncatedStdout {
                 return (true, process.processIdentifier)
             }
             return (false, 0)
@@ -340,18 +347,18 @@ private final class ProcessRunCoordinator: @unchecked Sendable {
     }
 
     func handleTimeout(graceSeconds: TimeInterval) async {
-        let pidToKill: Int32? = lock.withLock {
-            if resumed || processTerminated || cancelled || timedOut {
+        let pidToKill = state.withLock { state -> Int32? in
+            if state.resumed || state.processTerminated || state.cancelled || state.timedOut {
                 return nil
             }
-            timedOut = true
-            stdoutEOF = true
-            stderrEOF = true
-            return started ? process.processIdentifier : nil
+            state.timedOut = true
+            state.stdoutEOF = true
+            state.stderrEOF = true
+            return state.started ? process.processIdentifier : nil
         }
 
         guard let pid = pidToKill else {
-            let shouldResumeEarly: Bool = lock.withLock { !started && !resumed && timedOut }
+            let shouldResumeEarly = state.withLock { !$0.started && !$0.resumed && $0.timedOut }
             if shouldResumeEarly {
                 resumeIfNeeded()
             }
@@ -369,7 +376,7 @@ private final class ProcessRunCoordinator: @unchecked Sendable {
             return
         }
 
-        let stillRunning: Bool = lock.withLock { !processTerminated && !resumed }
+        let stillRunning = state.withLock { !$0.processTerminated && !$0.resumed }
         if stillRunning {
             if pid > 0 {
                 _ = kill(pid, SIGKILL)
@@ -384,27 +391,27 @@ private final class ProcessRunCoordinator: @unchecked Sendable {
     }
 
     func handleCancellation() {
-        let state: (shouldTerminate: Bool, shouldResumeImmediately: Bool, pid: Int32) = lock.withLock {
-            if resumed || processTerminated {
+        let action = state.withLock { state -> (shouldTerminate: Bool, shouldResumeImmediately: Bool, pid: Int32) in
+            if state.resumed || state.processTerminated {
                 return (false, false, 0)
             }
-            cancelled = true
-            stdoutEOF = true
-            stderrEOF = true
-            if started {
+            state.cancelled = true
+            state.stdoutEOF = true
+            state.stderrEOF = true
+            if state.started {
                 return (true, false, process.processIdentifier)
             }
-            return (false, continuation != nil, 0)
+            return (false, state.continuation != nil, 0)
         }
 
-        if state.shouldResumeImmediately {
+        if action.shouldResumeImmediately {
             resumeIfNeeded()
             return
         }
 
-        if state.shouldTerminate {
+        if action.shouldTerminate {
             clearReadabilityHandlers()
-            terminateAndScheduleEscalation(pid: state.pid)
+            terminateAndScheduleEscalation(pid: action.pid)
         }
     }
 
@@ -412,15 +419,15 @@ private final class ProcessRunCoordinator: @unchecked Sendable {
         cleanupHandlers()
         try? stdoutPipe?.fileHandleForReading.close()
         try? stderrPipe?.fileHandleForReading.close()
-        return lock.withLock {
+        return state.withLock { state in
             AsyncProcessResult(
-                terminationStatus: terminationStatus,
-                stdout: stdoutData,
-                stderr: stderrData,
-                timedOut: timedOut,
-                cancelled: cancelled,
-                truncatedStdout: truncatedStdout,
-                launchError: launchError
+                terminationStatus: state.terminationStatus,
+                stdout: state.stdoutData,
+                stderr: state.stderrData,
+                timedOut: state.timedOut,
+                cancelled: state.cancelled,
+                truncatedStdout: state.truncatedStdout,
+                launchError: state.launchError
             )
         }
     }
@@ -428,36 +435,36 @@ private final class ProcessRunCoordinator: @unchecked Sendable {
     private func handleStdoutReadable(_ handle: FileHandle) {
         guard let chunk = try? handle.read(upToCount: 65_536), !chunk.isEmpty else {
             handle.readabilityHandler = nil
-            let cont: CheckedContinuation<Void, Never>? = lock.withLock {
-                stdoutEOF = true
-                return takeContinuationIfCompleteLocked()
+            let cont = state.withLock { state -> CheckedContinuation<Void, Never>? in
+                state.stdoutEOF = true
+                return takeContinuationIfCompleteLocked(&state)
             }
             cont?.resume()
             return
         }
 
-        let truncationAction: (didTruncate: Bool, pid: Int32, cont: CheckedContinuation<Void, Never>?) = lock.withLock {
-            if timedOut || cancelled || truncatedStdout {
+        let truncationAction = state.withLock { state -> (didTruncate: Bool, pid: Int32, cont: CheckedContinuation<Void, Never>?) in
+            if state.timedOut || state.cancelled || state.truncatedStdout {
                 return (false, 0, nil)
             }
             if let limit = maxStdoutBytes {
-                let remaining = max(0, limit - stdoutData.count)
+                let remaining = max(0, limit - state.stdoutData.count)
                 if remaining > 0 {
                     if chunk.count <= remaining {
-                        stdoutData.append(chunk)
+                        state.stdoutData.append(chunk)
                     } else {
-                        stdoutData.append(chunk.prefix(remaining))
+                        state.stdoutData.append(chunk.prefix(remaining))
                     }
                 }
-                if stdoutData.count >= limit {
-                    truncatedStdout = true
-                    stdoutEOF = true
-                    stderrEOF = true
-                    let cont = takeContinuationIfCompleteLocked()
-                    return (true, started ? process.processIdentifier : 0, cont)
+                if state.stdoutData.count >= limit {
+                    state.truncatedStdout = true
+                    state.stdoutEOF = true
+                    state.stderrEOF = true
+                    let cont = takeContinuationIfCompleteLocked(&state)
+                    return (true, state.started ? process.processIdentifier : 0, cont)
                 }
             } else {
-                stdoutData.append(chunk)
+                state.stdoutData.append(chunk)
             }
             return (false, 0, nil)
         }
@@ -476,29 +483,29 @@ private final class ProcessRunCoordinator: @unchecked Sendable {
     private func handleStderrReadable(_ handle: FileHandle) {
         guard let chunk = try? handle.read(upToCount: 65_536), !chunk.isEmpty else {
             handle.readabilityHandler = nil
-            let cont: CheckedContinuation<Void, Never>? = lock.withLock {
-                stderrEOF = true
-                return takeContinuationIfCompleteLocked()
+            let cont = state.withLock { state -> CheckedContinuation<Void, Never>? in
+                state.stderrEOF = true
+                return takeContinuationIfCompleteLocked(&state)
             }
             cont?.resume()
             return
         }
 
-        lock.withLock {
-            if !timedOut && !cancelled && !truncatedStdout {
-                stderrData.append(chunk)
+        state.withLock { state in
+            if !state.timedOut && !state.cancelled && !state.truncatedStdout {
+                state.stderrData.append(chunk)
             }
         }
     }
 
     private func handleProcessTerminated(status: Int32) {
-        let decision: (cont: CheckedContinuation<Void, Never>?, needDrainFallback: Bool) = lock.withLock {
-            processTerminated = true
-            terminationStatus = status
-            if let cont = takeContinuationIfCompleteLocked() {
+        let decision = state.withLock { state -> (cont: CheckedContinuation<Void, Never>?, needDrainFallback: Bool) in
+            state.processTerminated = true
+            state.terminationStatus = status
+            if let cont = takeContinuationIfCompleteLocked(&state) {
                 return (cont, false)
             }
-            return (nil, !resumed)
+            return (nil, !state.resumed)
         }
 
         if let cont = decision.cont {
@@ -520,11 +527,11 @@ private final class ProcessRunCoordinator: @unchecked Sendable {
             process.terminate()
         }
 
-        let shouldSchedule: Bool = lock.withLock {
-            if killScheduled || processTerminated || resumed {
+        let shouldSchedule = state.withLock { state -> Bool in
+            if state.killScheduled || state.processTerminated || state.resumed {
                 return false
             }
-            killScheduled = true
+            state.killScheduled = true
             return true
         }
         guard shouldSchedule else { return }
@@ -532,7 +539,7 @@ private final class ProcessRunCoordinator: @unchecked Sendable {
         let grace = terminationGraceSeconds
         escalationQueue.asyncAfter(deadline: .now() + grace) { [weak self] in
             guard let self else { return }
-            let stillRunning: Bool = self.lock.withLock { !self.processTerminated && !self.resumed }
+            let stillRunning = self.state.withLock { !$0.processTerminated && !$0.resumed }
             guard stillRunning else { return }
             if pid > 0 {
                 _ = kill(pid, SIGKILL)
@@ -554,21 +561,21 @@ private final class ProcessRunCoordinator: @unchecked Sendable {
     }
 
     private func resumeIfNeeded() {
-        let cont: CheckedContinuation<Void, Never>? = lock.withLock {
-            takeContinuationLocked()
+        let cont = state.withLock { state in
+            takeContinuationLocked(&state)
         }
         cont?.resume()
     }
 
-    private func takeContinuationIfCompleteLocked() -> CheckedContinuation<Void, Never>? {
-        guard processTerminated, stdoutEOF, stderrEOF else { return nil }
-        return takeContinuationLocked()
+    private func takeContinuationIfCompleteLocked(_ state: inout State) -> CheckedContinuation<Void, Never>? {
+        guard state.processTerminated, state.stdoutEOF, state.stderrEOF else { return nil }
+        return takeContinuationLocked(&state)
     }
 
-    private func takeContinuationLocked() -> CheckedContinuation<Void, Never>? {
-        guard !resumed, let cont = continuation else { return nil }
-        resumed = true
-        continuation = nil
+    private func takeContinuationLocked(_ state: inout State) -> CheckedContinuation<Void, Never>? {
+        guard !state.resumed, let cont = state.continuation else { return nil }
+        state.resumed = true
+        state.continuation = nil
         return cont
     }
 }

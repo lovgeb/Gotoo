@@ -1,5 +1,6 @@
 import Foundation
 import GotooAI
+import os
 
 /// 归档条目的链接类型元数据。
 public enum ArchiveEntryLinkKind: String, Hashable, Sendable {
@@ -62,27 +63,26 @@ public enum ArchiveKind: String, CaseIterable, Equatable, Hashable, Sendable {
 }
 
 /// 仅驻留内存的会话级归档密码缓存（按窗口/窗格会话隔离，绝不落盘或写入日志）。
-public final class ArchiveSessionPasswordStore: @unchecked Sendable {
+public final class ArchiveSessionPasswordStore: Sendable {
     public static let shared = ArchiveSessionPasswordStore()
 
-    private struct Key: Hashable {
+    private struct Key: Hashable, Sendable {
         let sessionID: UUID
         let archivePath: String
     }
 
-    private let lock = NSLock()
-    private var passwords: [Key: String] = [:]
+    private let passwords = OSAllocatedUnfairLock(initialState: [Key: String]())
 
     public init() {}
 
     public func password(for archiveURL: URL, sessionID: UUID) -> String? {
         let key = Key(sessionID: sessionID, archivePath: archiveURL.standardizedFileURL.path)
-        return lock.withLock { passwords[key] }
+        return passwords.withLock { $0[key] }
     }
 
     public func setPassword(_ password: String, for archiveURL: URL, sessionID: UUID) {
         let key = Key(sessionID: sessionID, archivePath: archiveURL.standardizedFileURL.path)
-        lock.withLock {
+        passwords.withLock { passwords in
             if password.isEmpty {
                 passwords.removeValue(forKey: key)
             } else {
@@ -93,20 +93,20 @@ public final class ArchiveSessionPasswordStore: @unchecked Sendable {
 
     public func removePassword(for archiveURL: URL, sessionID: UUID) {
         let key = Key(sessionID: sessionID, archivePath: archiveURL.standardizedFileURL.path)
-        lock.withLock {
-            passwords.removeValue(forKey: key)
+        passwords.withLock {
+            _ = $0.removeValue(forKey: key)
         }
     }
 
     public func clearSession(_ sessionID: UUID) {
-        lock.withLock {
+        passwords.withLock { passwords in
             passwords = passwords.filter { $0.key.sessionID != sessionID }
         }
     }
 
     public func clearAll() {
-        lock.withLock {
-            passwords.removeAll()
+        passwords.withLock {
+            $0.removeAll()
         }
     }
 }
@@ -313,8 +313,8 @@ public enum ArchiveBrowseService {
     private static let sevenZZToolCache = SevenZZToolProbeCache()
     private static let taskCancelledError = FileOpError(message: "任务已取消")
 
-    private final class SevenZZToolProbeCache: @unchecked Sendable {
-        enum LookupResult {
+    private final class SevenZZToolProbeCache: Sendable {
+        enum LookupResult: Sendable {
             case miss
             case hit(String?)
         }
@@ -325,11 +325,10 @@ public enum ArchiveBrowseService {
             let path: String?
         }
 
-        private let lock = NSLock()
-        private var entry: Entry?
+        private let entry = OSAllocatedUnfairLock<Entry?>(initialState: nil)
 
         func lookup(pathEnvironment: String, now: TimeInterval) -> LookupResult {
-            lock.withLock {
+            entry.withLock { entry in
                 guard let entry,
                     entry.pathEnvironment == pathEnvironment,
                     now < entry.expiresAt
@@ -341,8 +340,8 @@ public enum ArchiveBrowseService {
         }
 
         func store(_ path: String?, pathEnvironment: String, now: TimeInterval, ttl: TimeInterval) {
-            lock.withLock {
-                entry = Entry(
+            entry.withLock {
+                $0 = Entry(
                     pathEnvironment: pathEnvironment,
                     expiresAt: now + max(0, ttl),
                     path: path
@@ -351,14 +350,14 @@ public enum ArchiveBrowseService {
         }
 
         func reset() {
-            lock.withLock {
-                entry = nil
+            entry.withLock {
+                $0 = nil
             }
         }
     }
 
-    private final class RarToolProbeCache: @unchecked Sendable {
-        enum LookupResult {
+    private final class RarToolProbeCache: Sendable {
+        enum LookupResult: Sendable {
             case miss
             case hit(ArchiveRarTool?)
         }
@@ -369,11 +368,10 @@ public enum ArchiveBrowseService {
             let tool: ArchiveRarTool?
         }
 
-        private let lock = NSLock()
-        private var entry: Entry?
+        private let entry = OSAllocatedUnfairLock<Entry?>(initialState: nil)
 
         func lookup(pathEnvironment: String, now: TimeInterval) -> LookupResult {
-            lock.withLock {
+            entry.withLock { entry in
                 guard let entry,
                     entry.pathEnvironment == pathEnvironment,
                     now < entry.expiresAt
@@ -385,8 +383,8 @@ public enum ArchiveBrowseService {
         }
 
         func store(_ tool: ArchiveRarTool?, pathEnvironment: String, now: TimeInterval, ttl: TimeInterval) {
-            lock.withLock {
-                entry = Entry(
+            entry.withLock {
+                $0 = Entry(
                     pathEnvironment: pathEnvironment,
                     expiresAt: now + max(0, ttl),
                     tool: tool
@@ -395,8 +393,8 @@ public enum ArchiveBrowseService {
         }
 
         func reset() {
-            lock.withLock {
-                entry = nil
+            entry.withLock {
+                $0 = nil
             }
         }
     }
@@ -1835,20 +1833,21 @@ public enum ArchiveBrowseService {
         modifiedDateParser.parse(text, now: now)
     }
 
-    private final class LockedArchiveModifiedDateParser: @unchecked Sendable {
-        private let lock = NSLock()
-        private var cachedTimeZone: TimeZone
-        private var gregorianCalendar: Calendar
-        private let fullDateFormatters: [DateFormatter]
-        private let monthDayTimeFormatter: DateFormatter
+    private final class LockedArchiveModifiedDateParser: Sendable {
+        private struct State {
+            var cachedTimeZone: TimeZone
+            var gregorianCalendar: Calendar
+            let fullDateFormatters: [DateFormatter]
+            let monthDayTimeFormatter: DateFormatter
+        }
+
+        private let state: OSAllocatedUnfairLock<State>
 
         init() {
             let tz = TimeZone.current
             let posixLocale = Locale(identifier: "en_US_POSIX")
-            self.cachedTimeZone = tz
             var cal = Calendar(identifier: .gregorian)
             cal.timeZone = tz
-            self.gregorianCalendar = cal
 
             func makeFormatter(_ format: String) -> DateFormatter {
                 let formatter = DateFormatter()
@@ -1858,40 +1857,45 @@ public enum ArchiveBrowseService {
                 return formatter
             }
 
-            self.fullDateFormatters = [
-                makeFormatter("yyyy-MM-dd HH:mm:ss"),
-                makeFormatter("yyyy-MM-dd HH:mm"),
-                makeFormatter("MMM d yyyy"),
-            ]
-            self.monthDayTimeFormatter = makeFormatter("MMM d HH:mm")
+            let initial = State(
+                cachedTimeZone: tz,
+                gregorianCalendar: cal,
+                fullDateFormatters: [
+                    makeFormatter("yyyy-MM-dd HH:mm:ss"),
+                    makeFormatter("yyyy-MM-dd HH:mm"),
+                    makeFormatter("MMM d yyyy"),
+                ],
+                monthDayTimeFormatter: makeFormatter("MMM d HH:mm")
+            )
+            self.state = OSAllocatedUnfairLock(uncheckedState: initial)
         }
 
         func parse(_ text: String, now: Date) -> Date? {
             let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
             guard !trimmed.isEmpty, trimmed != "—" else { return nil }
-            return lock.withLock {
+            return state.withLockUnchecked { state in
                 let currentTimeZone = TimeZone.current
-                if cachedTimeZone != currentTimeZone {
-                    cachedTimeZone = currentTimeZone
-                    gregorianCalendar.timeZone = currentTimeZone
-                    for formatter in fullDateFormatters {
+                if state.cachedTimeZone != currentTimeZone {
+                    state.cachedTimeZone = currentTimeZone
+                    state.gregorianCalendar.timeZone = currentTimeZone
+                    for formatter in state.fullDateFormatters {
                         formatter.timeZone = currentTimeZone
                     }
-                    monthDayTimeFormatter.timeZone = currentTimeZone
+                    state.monthDayTimeFormatter.timeZone = currentTimeZone
                 }
 
-                for formatter in fullDateFormatters {
+                for formatter in state.fullDateFormatters {
                     if let date = formatter.date(from: trimmed) {
                         return date
                     }
                 }
 
-                if let date = monthDayTimeFormatter.date(from: trimmed) {
-                    var comps = gregorianCalendar.dateComponents([.month, .day, .hour, .minute], from: date)
-                    comps.year = gregorianCalendar.component(.year, from: now)
-                    if let adjusted = gregorianCalendar.date(from: comps) {
+                if let date = state.monthDayTimeFormatter.date(from: trimmed) {
+                    var comps = state.gregorianCalendar.dateComponents([.month, .day, .hour, .minute], from: date)
+                    comps.year = state.gregorianCalendar.component(.year, from: now)
+                    if let adjusted = state.gregorianCalendar.date(from: comps) {
                         if adjusted > now.addingTimeInterval(86400 * 30),
-                            let prevYear = gregorianCalendar.date(byAdding: .year, value: -1, to: adjusted)
+                            let prevYear = state.gregorianCalendar.date(byAdding: .year, value: -1, to: adjusted)
                         {
                             return prevYear
                         }

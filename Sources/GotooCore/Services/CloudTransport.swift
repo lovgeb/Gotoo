@@ -643,13 +643,16 @@ public final class URLSessionCloudTransport: CloudHTTPTransport, @unchecked Send
 
 private final class CloudTransferDelegateMultiplexer: NSObject, URLSessionDownloadDelegate, URLSessionDataDelegate, URLSessionTaskDelegate, @unchecked Sendable
 {
-    private let lock = NSLock()
+    private struct Handlers: Sendable {
+        var download: [Int: CloudDownloadTransferDelegate] = [:]
+        var upload: [Int: CloudUploadTransferDelegate] = [:]
+    }
+
     private let allowedHosts: Set<String>
     private let allowedDomainSuffixes: [String]
     private let allowLoopbackForTesting: Bool
     private let dnsResolver: CloudURLValidator.DNSResolver
-    private var downloadHandlers: [Int: CloudDownloadTransferDelegate] = [:]
-    private var uploadHandlers: [Int: CloudUploadTransferDelegate] = [:]
+    private let handlers = OSAllocatedUnfairLock(initialState: Handlers())
 
     init(
         allowedHosts: Set<String> = [],
@@ -665,18 +668,18 @@ private final class CloudTransferDelegateMultiplexer: NSObject, URLSessionDownlo
     }
 
     var activeHandlerCount: Int {
-        lock.withLock { downloadHandlers.count + uploadHandlers.count }
+        handlers.withLock { $0.download.count + $0.upload.count }
     }
 
     func registerDownload(_ handler: CloudDownloadTransferDelegate, for taskIdentifier: Int) {
-        lock.withLock {
-            downloadHandlers[taskIdentifier] = handler
+        handlers.withLock {
+            $0.download[taskIdentifier] = handler
         }
     }
 
     func registerUpload(_ handler: CloudUploadTransferDelegate, for taskIdentifier: Int) {
-        lock.withLock {
-            uploadHandlers[taskIdentifier] = handler
+        handlers.withLock {
+            $0.upload[taskIdentifier] = handler
         }
     }
 
@@ -687,7 +690,7 @@ private final class CloudTransferDelegateMultiplexer: NSObject, URLSessionDownlo
         totalBytesWritten: Int64,
         totalBytesExpectedToWrite: Int64
     ) {
-        let handler = lock.withLock { downloadHandlers[downloadTask.taskIdentifier] }
+        let handler = handlers.withLock { $0.download[downloadTask.taskIdentifier] }
         handler?.urlSession(
             session,
             downloadTask: downloadTask,
@@ -702,7 +705,7 @@ private final class CloudTransferDelegateMultiplexer: NSObject, URLSessionDownlo
         downloadTask: URLSessionDownloadTask,
         didFinishDownloadingTo location: URL
     ) {
-        let handler = lock.withLock { downloadHandlers.removeValue(forKey: downloadTask.taskIdentifier) }
+        let handler = handlers.withLock { $0.download.removeValue(forKey: downloadTask.taskIdentifier) }
         handler?.urlSession(session, downloadTask: downloadTask, didFinishDownloadingTo: location)
     }
 
@@ -713,8 +716,8 @@ private final class CloudTransferDelegateMultiplexer: NSObject, URLSessionDownlo
         newRequest request: URLRequest,
         completionHandler: @escaping @Sendable (URLRequest?) -> Void
     ) {
-        let (downloadHandler, uploadHandler) = lock.withLock {
-            (downloadHandlers[task.taskIdentifier], uploadHandlers[task.taskIdentifier])
+        let (downloadHandler, uploadHandler) = handlers.withLock {
+            ($0.download[task.taskIdentifier], $0.upload[task.taskIdentifier])
         }
         if let downloadHandler {
             downloadHandler.urlSession(
@@ -768,7 +771,7 @@ private final class CloudTransferDelegateMultiplexer: NSObject, URLSessionDownlo
         totalBytesSent: Int64,
         totalBytesExpectedToSend: Int64
     ) {
-        let handler = lock.withLock { uploadHandlers[task.taskIdentifier] }
+        let handler = handlers.withLock { $0.upload[task.taskIdentifier] }
         handler?.urlSession(
             session,
             task: task,
@@ -779,15 +782,15 @@ private final class CloudTransferDelegateMultiplexer: NSObject, URLSessionDownlo
     }
 
     func urlSession(_ session: URLSession, dataTask: URLSessionDataTask, didReceive data: Data) {
-        let handler = lock.withLock { uploadHandlers[dataTask.taskIdentifier] }
+        let handler = handlers.withLock { $0.upload[dataTask.taskIdentifier] }
         handler?.urlSession(session, dataTask: dataTask, didReceive: data)
     }
 
     func urlSession(_ session: URLSession, task: URLSessionTask, didCompleteWithError error: Error?) {
-        let (downloadHandler, uploadHandler) = lock.withLock {
+        let (downloadHandler, uploadHandler) = handlers.withLock {
             (
-                downloadHandlers.removeValue(forKey: task.taskIdentifier),
-                uploadHandlers.removeValue(forKey: task.taskIdentifier)
+                $0.download.removeValue(forKey: task.taskIdentifier),
+                $0.upload.removeValue(forKey: task.taskIdentifier)
             )
         }
         downloadHandler?.urlSession(session, task: task, didCompleteWithError: error)

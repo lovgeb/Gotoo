@@ -1,4 +1,5 @@
 import Foundation
+import os
 
 /// 批量重命名选择来源分类（用于路由执行后端及拒绝跨后端混合选择）。
 public enum BatchRenameOrigin: Sendable, Equatable {
@@ -140,15 +141,18 @@ public struct BatchRenameExecutorHooks: Sendable {
     }
 }
 
-private final class SFTPProcessCancellationBox: @unchecked Sendable {
-    private let lock = NSLock()
-    private var process: Process?
-    private var cancelled = false
+private final class SFTPProcessCancellationBox: Sendable {
+    private struct State {
+        var process: Process?
+        var cancelled = false
+    }
+
+    private let state = OSAllocatedUnfairLock(uncheckedState: State())
 
     func attach(_ proc: Process) {
-        let shouldTerminate: Bool = lock.withLock {
-            process = proc
-            return cancelled
+        let shouldTerminate: Bool = state.withLockUnchecked { state in
+            state.process = proc
+            return state.cancelled
         }
         if shouldTerminate && proc.isRunning {
             proc.terminate()
@@ -156,9 +160,9 @@ private final class SFTPProcessCancellationBox: @unchecked Sendable {
     }
 
     func cancel() {
-        let proc: Process? = lock.withLock {
-            cancelled = true
-            return process
+        let proc: Process? = state.withLockUnchecked { state in
+            state.cancelled = true
+            return state.process
         }
         if let proc, proc.isRunning {
             proc.terminate()
@@ -166,16 +170,15 @@ private final class SFTPProcessCancellationBox: @unchecked Sendable {
     }
 }
 
-private final class FTPBatchCancellationFlag: @unchecked Sendable {
-    private let lock = NSLock()
-    private var cancelled = false
+private final class FTPBatchCancellationFlag: Sendable {
+    private let cancelled = OSAllocatedUnfairLock(initialState: false)
 
     var isCancelled: Bool {
-        lock.withLock { cancelled }
+        cancelled.withLock { $0 }
     }
 
     func cancel() {
-        lock.withLock { cancelled = true }
+        cancelled.withLock { $0 = true }
     }
 }
 

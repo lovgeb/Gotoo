@@ -1,33 +1,37 @@
 import Foundation
+import os
 
-internal final class FileSystemWatchRuntime: @unchecked Sendable {
-    private let lock = NSLock()
-    private var source: DispatchSourceFileSystemObject?
-    private var debounceWork: DispatchWorkItem?
-    private var rearmWork: DispatchWorkItem?
-    private var watchedPath: String?
-    private var generation: UInt64 = 0
+internal final class FileSystemWatchRuntime: Sendable {
+    private struct State {
+        var source: DispatchSourceFileSystemObject?
+        var debounceWork: DispatchWorkItem?
+        var rearmWork: DispatchWorkItem?
+        var watchedPath: String?
+        var generation: UInt64 = 0
+    }
+
+    private let state = OSAllocatedUnfairLock(uncheckedState: State())
 
     var hasActiveSource: Bool {
-        lock.withLock { source != nil }
+        state.withLockUnchecked { $0.source != nil }
     }
 
     var currentGeneration: UInt64 {
-        lock.withLock { generation }
+        state.withLockUnchecked { $0.generation }
     }
 
     func matches(generation expectedGeneration: UInt64, watchedPath expectedPath: String) -> Bool {
-        lock.withLock {
-            generation == expectedGeneration && watchedPath == expectedPath
+        state.withLockUnchecked { state in
+            state.generation == expectedGeneration && state.watchedPath == expectedPath
         }
     }
 
     func installSource(_ newSource: DispatchSourceFileSystemObject, watchedPath path: String? = nil) -> UInt64 {
-        let (previous, currentToken): (DispatchSourceFileSystemObject?, UInt64) = lock.withLock {
-            let old = source
-            source = newSource
-            watchedPath = path
-            return (old, generation)
+        let (previous, currentToken): (DispatchSourceFileSystemObject?, UInt64) = state.withLockUnchecked { state in
+            let old = state.source
+            state.source = newSource
+            state.watchedPath = path
+            return (old, state.generation)
         }
         previous?.cancel()
         return currentToken
@@ -37,10 +41,10 @@ internal final class FileSystemWatchRuntime: @unchecked Sendable {
         _ newSource: DispatchSourceFileSystemObject,
         expectedGeneration: UInt64
     ) -> Bool {
-        let (accepted, previous): (Bool, DispatchSourceFileSystemObject?) = lock.withLock {
-            guard generation == expectedGeneration else { return (false, nil) }
-            let old = source
-            source = newSource
+        let (accepted, previous): (Bool, DispatchSourceFileSystemObject?) = state.withLockUnchecked { state in
+            guard state.generation == expectedGeneration else { return (false, nil) }
+            let old = state.source
+            state.source = newSource
             return (true, old)
         }
         if accepted {
@@ -52,10 +56,10 @@ internal final class FileSystemWatchRuntime: @unchecked Sendable {
     }
 
     func replaceDebounceWork(_ work: DispatchWorkItem, expectedGeneration: UInt64) -> Bool {
-        let (accepted, previous): (Bool, DispatchWorkItem?) = lock.withLock {
-            guard generation == expectedGeneration else { return (false, nil) }
-            let old = debounceWork
-            debounceWork = work
+        let (accepted, previous): (Bool, DispatchWorkItem?) = state.withLockUnchecked { state in
+            guard state.generation == expectedGeneration else { return (false, nil) }
+            let old = state.debounceWork
+            state.debounceWork = work
             return (true, old)
         }
         previous?.cancel()
@@ -63,10 +67,10 @@ internal final class FileSystemWatchRuntime: @unchecked Sendable {
     }
 
     func replaceRearmWork(_ work: DispatchWorkItem, expectedGeneration: UInt64) -> Bool {
-        let (accepted, previous): (Bool, DispatchWorkItem?) = lock.withLock {
-            guard generation == expectedGeneration else { return (false, nil) }
-            let old = rearmWork
-            rearmWork = work
+        let (accepted, previous): (Bool, DispatchWorkItem?) = state.withLockUnchecked { state in
+            guard state.generation == expectedGeneration else { return (false, nil) }
+            let old = state.rearmWork
+            state.rearmWork = work
             return (true, old)
         }
         previous?.cancel()
@@ -74,15 +78,15 @@ internal final class FileSystemWatchRuntime: @unchecked Sendable {
     }
 
     func cancelAndBumpGeneration() {
-        let (oldDebounce, oldRearm, oldSource): (DispatchWorkItem?, DispatchWorkItem?, DispatchSourceFileSystemObject?) = lock.withLock {
-            generation &+= 1
-            let d = debounceWork
-            let r = rearmWork
-            let s = source
-            debounceWork = nil
-            rearmWork = nil
-            source = nil
-            watchedPath = nil
+        let (oldDebounce, oldRearm, oldSource): (DispatchWorkItem?, DispatchWorkItem?, DispatchSourceFileSystemObject?) = state.withLockUnchecked { state in
+            state.generation &+= 1
+            let d = state.debounceWork
+            let r = state.rearmWork
+            let s = state.source
+            state.debounceWork = nil
+            state.rearmWork = nil
+            state.source = nil
+            state.watchedPath = nil
             return (d, r, s)
         }
         oldDebounce?.cancel()

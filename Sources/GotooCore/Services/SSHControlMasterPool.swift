@@ -2,11 +2,12 @@ import CryptoKit
 import Darwin
 import Foundation
 import GotooAI
+import os
 
 /// OpenSSH ControlMaster 连接池：为每组 SFTP 服务器配置维护复用控制套接字，
 /// 确保套接字路径严格小于 macOS 104 字节 Unix Domain Socket 限制、目录权限为 `0700`，
 /// 支持失效套接字检测与自动清理，并在断开或应用退出时关闭所有主连接。
-public final class SSHControlMasterPool: @unchecked Sendable {
+public final class SSHControlMasterPool: Sendable {
 
     public static let shared = SSHControlMasterPool()
 
@@ -24,9 +25,8 @@ public final class SSHControlMasterPool: @unchecked Sendable {
 
     private static let socketFileNameByteLength = "/c-".utf8.count + 24 + ".sock".utf8.count
 
-    private let lock = NSLock()
     private let baseDirectoryPath: String
-    private var trackedBySocketPath: [String: TrackedSocket] = [:]
+    private let trackedBySocketPath = OSAllocatedUnfairLock(initialState: [String: TrackedSocket]())
 
     public init(baseDirectoryPath: String? = nil) {
         if let custom = baseDirectoryPath, !custom.isEmpty {
@@ -58,8 +58,8 @@ public final class SSHControlMasterPool: @unchecked Sendable {
             .trimmingCharacters(in: .whitespacesAndNewlines)
             .trimmingCharacters(in: CharacterSet(charactersIn: "[]"))
             .lowercased()
-        lock.withLock {
-            trackedBySocketPath[candidate] = TrackedSocket(
+        trackedBySocketPath.withLock {
+            $0[candidate] = TrackedSocket(
                 socketPath: candidate,
                 targetSpec: targetSpec,
                 serverID: config.id,
@@ -105,7 +105,7 @@ public final class SSHControlMasterPool: @unchecked Sendable {
 
     /// 检测并移除失效控制套接字，避免后续连接持续复用坏套接字。
     public func evictStaleSocket(at socketPath: String) {
-        let tracked = lock.withLock { trackedBySocketPath[socketPath] }
+        let tracked = trackedBySocketPath.withLock { $0[socketPath] }
         if let tracked {
             sendControlExit(socketPath: tracked.socketPath, targetSpec: tracked.targetSpec)
         }
@@ -121,10 +121,10 @@ public final class SSHControlMasterPool: @unchecked Sendable {
             .trimmingCharacters(in: CharacterSet(charactersIn: "[]"))
             .lowercased()
         guard !normalizedHost.isEmpty else { return 0 }
-        let matched: [TrackedSocket] = lock.withLock {
-            let items = trackedBySocketPath.values.filter { $0.host == normalizedHost && $0.port == port }
+        let matched = trackedBySocketPath.withLock { tracked -> [TrackedSocket] in
+            let items = tracked.values.filter { $0.host == normalizedHost && $0.port == port }
             for item in items {
-                trackedBySocketPath.removeValue(forKey: item.socketPath)
+                tracked.removeValue(forKey: item.socketPath)
             }
             return items
         }
@@ -137,10 +137,10 @@ public final class SSHControlMasterPool: @unchecked Sendable {
 
     /// 断开并关闭指定服务器 ID 关联的所有 ControlMaster 套接字。
     public func closeConnection(forServerID serverID: UUID) {
-        let matched: [TrackedSocket] = lock.withLock {
-            let items = trackedBySocketPath.values.filter { $0.serverID == serverID }
+        let matched = trackedBySocketPath.withLock { tracked -> [TrackedSocket] in
+            let items = tracked.values.filter { $0.serverID == serverID }
             for item in items {
-                trackedBySocketPath.removeValue(forKey: item.socketPath)
+                tracked.removeValue(forKey: item.socketPath)
             }
             return items
         }
@@ -159,7 +159,7 @@ public final class SSHControlMasterPool: @unchecked Sendable {
         guard let candidate = candidateSocketPath(for: config, targetSpec: targetSpec, tailscaleRoute: tailscaleRoute) else {
             return
         }
-        let tracked = lock.withLock { trackedBySocketPath.removeValue(forKey: candidate) }
+        let tracked = trackedBySocketPath.withLock { $0.removeValue(forKey: candidate) }
         guard Self.verifySocketDirectory(at: baseDirectoryPath) else {
             return
         }
@@ -169,9 +169,9 @@ public final class SSHControlMasterPool: @unchecked Sendable {
 
     /// 关闭所有已跟踪的 ControlMaster 主连接（用于应用退出清理）。
     public func closeAll() {
-        let all: [TrackedSocket] = lock.withLock {
-            let items = Array(trackedBySocketPath.values)
-            trackedBySocketPath.removeAll()
+        let all = trackedBySocketPath.withLock { tracked -> [TrackedSocket] in
+            let items = Array(tracked.values)
+            tracked.removeAll()
             return items
         }
         for item in all {
@@ -182,7 +182,7 @@ public final class SSHControlMasterPool: @unchecked Sendable {
 
     /// 当前已跟踪的活跃套接字数量（供单元测试校验）。
     public var trackedSocketCount: Int {
-        lock.withLock { trackedBySocketPath.count }
+        trackedBySocketPath.withLock { $0.count }
     }
 
     private static func canonicalKey(

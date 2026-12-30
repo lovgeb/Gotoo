@@ -2,6 +2,7 @@ import CoreGraphics
 import Foundation
 import ImageIO
 import UniformTypeIdentifiers
+import os
 
 public enum ImageOutputFormat: String, CaseIterable, Sendable {
     case png = "PNG (.png)"
@@ -106,29 +107,29 @@ public struct ImageMetadata: Sendable, Equatable {
 /// 纯 Swift + ImageIO + CoreGraphics 图像处理服务（元数据读取、格式转换/缩放、无损重编码旋转/翻转）。
 public enum ImageToolsService {
 
-    private static let exifDateLock = NSLock()
-    private static let exifDateFormatters: [DateFormatter] = {
-        let formats = [
-            "yyyy:MM:dd HH:mm:ss",
-            "yyyy:MM:dd HH:mm:ss.SSS",
-            "yyyy-MM-dd HH:mm:ss",
-            "yyyy:MM:dd HH:mm:ssXXXXX",
-            "yyyy-MM-dd'T'HH:mm:ssXXXXX",
-        ]
-        return formats.map { fmt in
-            let df = DateFormatter()
-            df.locale = Locale(identifier: "en_US_POSIX")
-            df.dateFormat = fmt
-            return df
-        }
-    }()
+    private static let exifDateFormatters = OSAllocatedUnfairLock<[DateFormatter]>(
+        uncheckedState: {
+            let formats = [
+                "yyyy:MM:dd HH:mm:ss",
+                "yyyy:MM:dd HH:mm:ss.SSS",
+                "yyyy-MM-dd HH:mm:ss",
+                "yyyy:MM:dd HH:mm:ssXXXXX",
+                "yyyy-MM-dd'T'HH:mm:ssXXXXX",
+            ]
+            return formats.map { fmt in
+                let df = DateFormatter()
+                df.locale = Locale(identifier: "en_US_POSIX")
+                df.dateFormat = fmt
+                return df
+            }
+        }())
 
     /// 解析 EXIF / TIFF 日期字符串（常见格式 `yyyy:MM:dd HH:mm:ss`）。
     public static func parseExifDate(_ raw: String) -> Date? {
         let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty, !trimmed.hasPrefix("0000:00:00") else { return nil }
-        return exifDateLock.withLock {
-            for formatter in exifDateFormatters {
+        return exifDateFormatters.withLockUnchecked { formatters in
+            for formatter in formatters {
                 if let parsed = formatter.date(from: trimmed) {
                     return parsed
                 }

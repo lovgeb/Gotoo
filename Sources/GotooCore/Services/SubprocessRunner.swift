@@ -1,6 +1,7 @@
 import Darwin
 import Foundation
 import GotooAI
+import os
 
 extension SubprocessRunner {
     enum PTYPasswordMode: Sendable, Equatable {
@@ -612,35 +613,42 @@ extension SubprocessRunner {
     }
 
     private final class PTYProcessProxy: Process, @unchecked Sendable {
-        private let lock = NSLock()
-        private var _executableURL: URL?
-        private var _arguments: [String]?
-        private var _currentDirectoryURL: URL?
+        private struct State: Sendable {
+            var executableURL: URL?
+            var arguments: [String]?
+            var currentDirectoryURL: URL?
+            var isRunning = true
+            var terminationRequested = false
+        }
+
+        private let state: OSAllocatedUnfairLock<State>
         private let _pid: Int32
-        private var _isRunning = true
-        private var _terminationRequested = false
 
         init(executableURL: URL, arguments: [String], currentDirectoryURL: URL?, pid: pid_t) {
-            self._executableURL = executableURL
-            self._arguments = arguments
-            self._currentDirectoryURL = currentDirectoryURL
+            self.state = OSAllocatedUnfairLock(
+                initialState: State(
+                    executableURL: executableURL,
+                    arguments: arguments,
+                    currentDirectoryURL: currentDirectoryURL
+                )
+            )
             self._pid = pid
             super.init()
         }
 
         override var executableURL: URL? {
-            get { lock.withLock { _executableURL } }
-            set { lock.withLock { _executableURL = newValue } }
+            get { state.withLock { $0.executableURL } }
+            set { state.withLock { $0.executableURL = newValue } }
         }
 
         override var arguments: [String]? {
-            get { lock.withLock { _arguments } }
-            set { lock.withLock { _arguments = newValue } }
+            get { state.withLock { $0.arguments } }
+            set { state.withLock { $0.arguments = newValue } }
         }
 
         override var currentDirectoryURL: URL? {
-            get { lock.withLock { _currentDirectoryURL } }
-            set { lock.withLock { _currentDirectoryURL = newValue } }
+            get { state.withLock { $0.currentDirectoryURL } }
+            set { state.withLock { $0.currentDirectoryURL = newValue } }
         }
 
         override var processIdentifier: Int32 {
@@ -648,21 +656,21 @@ extension SubprocessRunner {
         }
 
         override var isRunning: Bool {
-            lock.withLock { _isRunning }
+            state.withLock { $0.isRunning }
         }
 
         var wasTerminationRequested: Bool {
-            lock.withLock { _terminationRequested }
+            state.withLock { $0.terminationRequested }
         }
 
         func markExited() {
-            lock.withLock { _isRunning = false }
+            state.withLock { $0.isRunning = false }
         }
 
         override func terminate() {
-            let shouldKill = lock.withLock { () -> Bool in
-                _terminationRequested = true
-                return _isRunning && _pid > 0
+            let shouldKill = state.withLock { state -> Bool in
+                state.terminationRequested = true
+                return state.isRunning && _pid > 0
             }
             if shouldKill {
                 _ = kill(_pid, SIGTERM)
@@ -670,20 +678,20 @@ extension SubprocessRunner {
         }
 
         override func interrupt() {
-            let shouldKill = lock.withLock { _isRunning && _pid > 0 }
+            let shouldKill = state.withLock { $0.isRunning && _pid > 0 }
             if shouldKill {
                 _ = kill(_pid, SIGINT)
             }
         }
 
         override func suspend() -> Bool {
-            let shouldKill = lock.withLock { _isRunning && _pid > 0 }
+            let shouldKill = state.withLock { $0.isRunning && _pid > 0 }
             guard shouldKill else { return false }
             return kill(_pid, SIGSTOP) == 0
         }
 
         override func resume() -> Bool {
-            let shouldKill = lock.withLock { _isRunning && _pid > 0 }
+            let shouldKill = state.withLock { $0.isRunning && _pid > 0 }
             guard shouldKill else { return false }
             return kill(_pid, SIGCONT) == 0
         }

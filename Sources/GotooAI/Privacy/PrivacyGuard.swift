@@ -1,5 +1,6 @@
-import Foundation
 import Darwin
+import Foundation
+import os
 
 /// 隐私、路径边界与 Reach Test 硬护栏：
 /// 1. 永远屏蔽系统关键凭证目录（.ssh、.gnupg、钥匙串、.env*、*.pem 等）与 .gotooignore；
@@ -878,30 +879,39 @@ public enum PrivacyGuard {
         case general
     }
 
-    private final class GlobBox: @unchecked Sendable {
+    private final class GlobBox: Sendable {
+        private struct RegexState {
+            var compiledRegex: NSRegularExpression?
+            var didAttemptCompile = false
+        }
+
         let fastPath: GlobFastPath
-        private let lock = NSLock()
-        private var compiledRegex: NSRegularExpression?
-        private var didAttemptCompile = false
         private let pattern: String
+        private let regexState: OSAllocatedUnfairLock<RegexState>
 
         init(pattern: String, fastPath: GlobFastPath) {
             self.pattern = pattern
             self.fastPath = fastPath
             if case .general = fastPath {
-                self.compiledRegex = Self.compileRegex(pattern: pattern)
-                self.didAttemptCompile = true
+                self.regexState = OSAllocatedUnfairLock(
+                    uncheckedState: RegexState(
+                        compiledRegex: Self.compileRegex(pattern: pattern),
+                        didAttemptCompile: true
+                    )
+                )
+            } else {
+                self.regexState = OSAllocatedUnfairLock(uncheckedState: RegexState())
             }
         }
 
         func regex() -> NSRegularExpression? {
-            lock.lock()
-            defer { lock.unlock() }
-            if !didAttemptCompile {
-                compiledRegex = Self.compileRegex(pattern: pattern)
-                didAttemptCompile = true
+            regexState.withLockUnchecked { state in
+                if !state.didAttemptCompile {
+                    state.compiledRegex = Self.compileRegex(pattern: pattern)
+                    state.didAttemptCompile = true
+                }
+                return state.compiledRegex
             }
-            return compiledRegex
         }
 
         private static func compileRegex(pattern: String) -> NSRegularExpression? {
@@ -919,39 +929,38 @@ public enum PrivacyGuard {
         }
     }
 
-    private final class GlobCache: @unchecked Sendable {
+    private final class GlobCache: Sendable {
+        private struct State: Sendable {
+            var entries: [String: GlobBox] = [:]
+            var order: [String] = []
+        }
+
         static let shared = GlobCache()
-        private let lock = NSLock()
         private let maxEntries = 512
-        private var entries: [String: GlobBox] = [:]
-        private var order: [String] = []
+        private let state = OSAllocatedUnfairLock(initialState: State())
 
         func entry(for pattern: String) -> GlobBox {
-            lock.lock()
-            if let existing = entries[pattern] {
-                lock.unlock()
+            if let existing = state.withLock({ $0.entries[pattern] }) {
                 return existing
             }
-            lock.unlock()
 
             let created = GlobBox(pattern: pattern, fastPath: Self.classify(pattern))
 
-            lock.lock()
-            if let existing = entries[pattern] {
-                lock.unlock()
-                return existing
-            }
-            if entries.count >= maxEntries {
-                let evictCount = min(order.count, max(1, maxEntries / 4))
-                for i in 0..<evictCount {
-                    entries.removeValue(forKey: order[i])
+            return state.withLock { state in
+                if let existing = state.entries[pattern] {
+                    return existing
                 }
-                order.removeFirst(evictCount)
+                if state.entries.count >= maxEntries {
+                    let evictCount = min(state.order.count, max(1, maxEntries / 4))
+                    for i in 0..<evictCount {
+                        state.entries.removeValue(forKey: state.order[i])
+                    }
+                    state.order.removeFirst(evictCount)
+                }
+                state.entries[pattern] = created
+                state.order.append(pattern)
+                return created
             }
-            entries[pattern] = created
-            order.append(pattern)
-            lock.unlock()
-            return created
         }
 
         private static func asciiLowerBytesIfASCII(_ s: String) -> [UInt8]? {

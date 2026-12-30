@@ -5,6 +5,7 @@ import GotooAI
 import ImageIO
 import PDFKit
 import UniformTypeIdentifiers
+import os
 
 public enum QuickActionCategory: String, Sendable, Equatable, Hashable {
     case builtIn
@@ -74,7 +75,7 @@ public struct QuickActionExecutionResult: Sendable, Equatable {
 
 /// Pure Swift 6 unified Quick Actions service combining built-in image transforms,
 /// local PDF creation, Automator `.workflow` bundles, and macOS Shortcuts.
-public final class QuickActionsService: @unchecked Sendable {
+public final class QuickActionsService: Sendable {
 
     public typealias CommandRunner = @Sendable (_ executablePath: String, _ arguments: [String], _ stdinText: String?) throws -> QuickActionProcessOutput
 
@@ -91,8 +92,7 @@ public final class QuickActionsService: @unchecked Sendable {
         var isRefreshing: Bool = false
     }
 
-    private let lock = NSLock()
-    private var cache = CacheSnapshot()
+    private let cache = OSAllocatedUnfairLock(initialState: CacheSnapshot())
     private let serviceDirectories: [URL]
     private let automatorPath: String
     private let shortcutsPath: String
@@ -151,7 +151,7 @@ public final class QuickActionsService: @unchecked Sendable {
         guard !eligible.isEmpty else { return [] }
 
         var actions = builtInActions(for: eligible)
-        let snapshot = lock.withLock { cache }
+        let snapshot = cache.withLock { $0 }
         actions.append(contentsOf: snapshot.automatorActions)
         actions.append(contentsOf: snapshot.shortcutActions)
         return actions
@@ -159,7 +159,7 @@ public final class QuickActionsService: @unchecked Sendable {
 
     /// Returns cached external Automator workflows and macOS Shortcuts without blocking.
     public func cachedExternalActions() -> (automator: [QuickActionDescriptor], shortcuts: [QuickActionDescriptor]) {
-        let snapshot = lock.withLock { cache }
+        let snapshot = cache.withLock { $0 }
         return (automator: snapshot.automatorActions, shortcuts: snapshot.shortcutActions)
     }
 
@@ -173,7 +173,7 @@ public final class QuickActionsService: @unchecked Sendable {
 
     /// Synchronously refreshes the discovery cache (intended to run off the main actor or in tests).
     public func refreshExternalActionsNow(force: Bool = false) {
-        let shouldRun: Bool = lock.withLock {
+        let shouldRun: Bool = cache.withLock { cache in
             if cache.isRefreshing {
                 return false
             }
@@ -192,7 +192,7 @@ public final class QuickActionsService: @unchecked Sendable {
         let automator = discoverAutomatorWorkflows()
         let shortcuts = discoverShortcuts()
 
-        lock.withLock {
+        cache.withLock { cache in
             cache.automatorActions = automator
             cache.shortcutActions = shortcuts
             cache.directoryModDates = modDates
@@ -202,7 +202,7 @@ public final class QuickActionsService: @unchecked Sendable {
     }
 
     public func invalidateCache() {
-        lock.withLock {
+        cache.withLock { cache in
             cache.lastRefresh = nil
             cache.directoryModDates.removeAll()
         }

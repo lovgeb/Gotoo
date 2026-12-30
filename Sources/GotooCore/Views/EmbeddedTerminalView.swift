@@ -2,6 +2,7 @@ import AppKit
 import CoreText
 import Foundation
 import QuartzCore
+import os
 
 // MARK: - 内置交互式终端画布（渲染 + 幽灵补全 + 键盘 + 中文 IME + 选区拷贝粘贴 + 文件拖入）
 
@@ -1708,29 +1709,32 @@ public final class TerminalCanvasView: NSView, @preconcurrency NSTextInputClient
 @MainActor
 public final class EmbeddedTerminalPanelView: NSView, TextScaleResponsive {
 
-    private final class PTYOutputCoalescer: @unchecked Sendable {
-        private let lock = NSLock()
-        private var buffer = Data()
-        private var scheduled = false
-        private var cancelled = false
+    private final class PTYOutputCoalescer: Sendable {
+        private struct State: Sendable {
+            var buffer = Data()
+            var scheduled = false
+            var cancelled = false
+        }
+
+        private let state = OSAllocatedUnfairLock(initialState: State())
 
         func enqueue(_ data: Data, onFlush: @MainActor @escaping (Data) -> Void) {
             guard !data.isEmpty else { return }
-            let shouldSchedule: Bool = lock.withLock {
-                guard !cancelled else { return false }
-                buffer.append(data)
-                if scheduled { return false }
-                scheduled = true
+            let shouldSchedule: Bool = state.withLock { state in
+                guard !state.cancelled else { return false }
+                state.buffer.append(data)
+                if state.scheduled { return false }
+                state.scheduled = true
                 return true
             }
             guard shouldSchedule else { return }
             DispatchQueue.main.asyncAfter(deadline: .now() + 0.016) { [weak self] in
                 guard let self else { return }
-                let chunk: Data? = self.lock.withLock {
-                    self.scheduled = false
-                    guard !self.cancelled, !self.buffer.isEmpty else { return nil }
-                    let out = self.buffer
-                    self.buffer.removeAll(keepingCapacity: true)
+                let chunk: Data? = self.state.withLock { state in
+                    state.scheduled = false
+                    guard !state.cancelled, !state.buffer.isEmpty else { return nil }
+                    let out = state.buffer
+                    state.buffer.removeAll(keepingCapacity: true)
                     return out
                 }
                 if let chunk {
@@ -1742,9 +1746,9 @@ public final class EmbeddedTerminalPanelView: NSView, TextScaleResponsive {
         }
 
         func cancel() {
-            lock.withLock {
-                cancelled = true
-                buffer.removeAll(keepingCapacity: false)
+            state.withLock { state in
+                state.cancelled = true
+                state.buffer.removeAll(keepingCapacity: false)
             }
         }
     }

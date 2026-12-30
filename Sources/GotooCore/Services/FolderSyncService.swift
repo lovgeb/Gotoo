@@ -478,17 +478,14 @@ struct LocalSyncTrashRecord: Sendable, Equatable {
     let replacedByOverwrite: Bool
 }
 
-private final class LocalSnapshotCancellationFlag: @unchecked Sendable {
-    private let lock = NSLock()
-    private var cancelled = false
+private final class LocalSnapshotCancellationFlag: Sendable {
+    private let cancelled = OSAllocatedUnfairLock(initialState: false)
 
     func cancel() {
-        lock.withLock {
-            cancelled = true
-        }
+        cancelled.withLock { $0 = true }
     }
 
-    var isCancelled: Bool { lock.withLock { cancelled } }
+    var isCancelled: Bool { cancelled.withLock { $0 } }
 }
 
 public struct LocalSyncEndpoint: SyncEndpoint {
@@ -957,15 +954,18 @@ internal struct SFTPSyncBatchOptions: Sendable {
     }
 }
 
-private final class ActiveProcessBox: @unchecked Sendable {
-    private let lock = NSLock()
-    private var process: Process?
-    private var cancelled = false
+private final class ActiveProcessBox: Sendable {
+    private struct State {
+        var process: Process?
+        var cancelled = false
+    }
+
+    private let state = OSAllocatedUnfairLock(uncheckedState: State())
 
     func attach(_ proc: Process) {
-        let shouldTerminate: Bool = lock.withLock {
-            process = proc
-            return cancelled
+        let shouldTerminate: Bool = state.withLockUnchecked { state in
+            state.process = proc
+            return state.cancelled
         }
         if shouldTerminate {
             proc.terminate()
@@ -973,9 +973,9 @@ private final class ActiveProcessBox: @unchecked Sendable {
     }
 
     func cancel() {
-        let proc: Process? = lock.withLock {
-            cancelled = true
-            return process
+        let proc: Process? = state.withLockUnchecked { state in
+            state.cancelled = true
+            return state.process
         }
         if let proc, proc.isRunning {
             proc.terminate()
@@ -983,7 +983,7 @@ private final class ActiveProcessBox: @unchecked Sendable {
     }
 
     var isCancelled: Bool {
-        lock.withLock { cancelled }
+        state.withLockUnchecked { $0.cancelled }
     }
 }
 
@@ -2432,14 +2432,17 @@ public enum FolderSyncService {
         let estimatedBytes: Int64
     }
 
-    private final class SyncExecutionProgressTracker: @unchecked Sendable {
-        private let lock = NSLock()
+    private final class SyncExecutionProgressTracker: Sendable {
+        private struct State: Sendable {
+            var completedCount: Int = 0
+            var transferredBytes: Int64 = 0
+            var reportedIndices: Set<Int> = []
+        }
+
+        private let state = OSAllocatedUnfairLock(initialState: State())
         private let totalCount: Int
         private let totalBytes: Int64
         private let onProgress: (@Sendable (FolderSyncProgress) -> Void)?
-        private var completedCount: Int = 0
-        private var transferredBytes: Int64 = 0
-        private var reportedIndices: Set<Int> = []
 
         init(totalCount: Int, totalBytes: Int64, onProgress: (@Sendable (FolderSyncProgress) -> Void)?) {
             self.totalCount = totalCount
@@ -2448,17 +2451,17 @@ public enum FolderSyncService {
         }
 
         func recordItem(index: Int, path: String, bytes: Int64, addBytes: Bool) {
-            let progress: FolderSyncProgress? = lock.withLock {
-                guard reportedIndices.insert(index).inserted else { return nil }
-                completedCount += 1
+            let progress: FolderSyncProgress? = state.withLock { state in
+                guard state.reportedIndices.insert(index).inserted else { return nil }
+                state.completedCount += 1
                 if addBytes {
-                    transferredBytes += max(0, bytes)
+                    state.transferredBytes += max(0, bytes)
                 }
                 return FolderSyncProgress(
-                    completedCount: completedCount,
+                    completedCount: state.completedCount,
                     totalCount: totalCount,
                     activePath: path,
-                    transferredBytes: transferredBytes,
+                    transferredBytes: state.transferredBytes,
                     totalBytes: totalBytes
                 )
             }

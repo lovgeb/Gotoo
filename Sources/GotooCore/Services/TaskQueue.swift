@@ -2,6 +2,7 @@ import AppKit
 import Darwin
 import Foundation
 import UniformTypeIdentifiers
+import os
 
 /// 协作式暂停门控：供本地流式拷贝与批量远程子任务在块/文件边界安全暂停，取消时立即唤醒避免死锁。
 public final class TransferPauseGate: @unchecked Sendable {
@@ -306,94 +307,97 @@ public final class TaskQueue {
             case cancelAndResume
         }
 
-        private let lock = NSLock()
-        private var _isCancelled: Bool = false
-        private var _isPaused: Bool = false
-        private var _activeProcess: Process?
-        private var _subprocessPauseMode: SubprocessPauseMode = .signal
-        private var _cancelHook: (() -> Void)?
-        private var _pauseHook: (() -> Void)?
-        private var _resumeHook: (() -> Void)?
-        private var _completedPairs: [(from: URL, to: URL)] = []
-        private var _failedSourceURLs: [URL] = []
-        private var _stagedErrorEntries: [TaskErrorEntry] = []
-        private var _skippedItemCount: Int = 0
-        private var _transferDescriptor: TransferDescriptor?
-        private var _accumulator: TransferAccumulator?
+        private struct LockedState {
+            var isCancelled: Bool = false
+            var isPaused: Bool = false
+            var activeProcess: Process?
+            var subprocessPauseMode: SubprocessPauseMode = .signal
+            var cancelHook: (() -> Void)?
+            var pauseHook: (() -> Void)?
+            var resumeHook: (() -> Void)?
+            var completedPairs: [(from: URL, to: URL)] = []
+            var failedSourceURLs: [URL] = []
+            var stagedErrorEntries: [TaskErrorEntry] = []
+            var skippedItemCount: Int = 0
+            var transferDescriptor: TransferDescriptor?
+            var accumulator: TransferAccumulator?
+        }
+
+        private let lockedState = OSAllocatedUnfairLock(uncheckedState: LockedState())
         fileprivate var hasRunningSlot: Bool = false
         fileprivate var workClosure: (@Sendable (TaskItem) -> OpResult)?
         fileprivate var asyncWorkClosure: (@Sendable (TaskItem, @escaping @Sendable (Double, Int64, Int64) -> Void) async -> OpResult)?
 
         public var isCancelled: Bool {
-            get { lock.withLock { _isCancelled } }
-            set { lock.withLock { _isCancelled = newValue } }
+            get { lockedState.withLockUnchecked { $0.isCancelled } }
+            set { lockedState.withLockUnchecked { $0.isCancelled = newValue } }
         }
 
         public var isPaused: Bool {
-            get { lock.withLock { _isPaused } }
-            set { lock.withLock { _isPaused = newValue } }
+            get { lockedState.withLockUnchecked { $0.isPaused } }
+            set { lockedState.withLockUnchecked { $0.isPaused = newValue } }
         }
 
         public var activeProcess: Process? {
-            get { lock.withLock { _activeProcess } }
-            set { lock.withLock { _activeProcess = newValue } }
+            get { lockedState.withLockUnchecked { $0.activeProcess } }
+            set { lockedState.withLockUnchecked { $0.activeProcess = newValue } }
         }
 
         public var subprocessPauseMode: SubprocessPauseMode {
-            get { lock.withLock { _subprocessPauseMode } }
-            set { lock.withLock { _subprocessPauseMode = newValue } }
+            get { lockedState.withLockUnchecked { $0.subprocessPauseMode } }
+            set { lockedState.withLockUnchecked { $0.subprocessPauseMode = newValue } }
         }
 
         public var cancelHook: (() -> Void)? {
-            get { lock.withLock { _cancelHook } }
-            set { lock.withLock { _cancelHook = newValue } }
+            get { lockedState.withLockUnchecked { $0.cancelHook } }
+            set { lockedState.withLockUnchecked { $0.cancelHook = newValue } }
         }
 
         public var pauseHook: (() -> Void)? {
-            get { lock.withLock { _pauseHook } }
-            set { lock.withLock { _pauseHook = newValue } }
+            get { lockedState.withLockUnchecked { $0.pauseHook } }
+            set { lockedState.withLockUnchecked { $0.pauseHook = newValue } }
         }
 
         public var resumeHook: (() -> Void)? {
-            get { lock.withLock { _resumeHook } }
-            set { lock.withLock { _resumeHook = newValue } }
+            get { lockedState.withLockUnchecked { $0.resumeHook } }
+            set { lockedState.withLockUnchecked { $0.resumeHook = newValue } }
         }
 
         public var completedPairs: [(from: URL, to: URL)] {
-            get { lock.withLock { _completedPairs } }
-            set { lock.withLock { _completedPairs = newValue } }
+            get { lockedState.withLockUnchecked { $0.completedPairs } }
+            set { lockedState.withLockUnchecked { $0.completedPairs = newValue } }
         }
 
         public var skippedItemCount: Int {
-            get { lock.withLock { _skippedItemCount } }
-            set { lock.withLock { _skippedItemCount = max(0, newValue) } }
+            get { lockedState.withLockUnchecked { $0.skippedItemCount } }
+            set { lockedState.withLockUnchecked { $0.skippedItemCount = max(0, newValue) } }
         }
 
         public func incrementSkippedCount(by delta: Int = 1) {
             guard delta > 0 else { return }
-            lock.withLock {
-                _skippedItemCount += delta
+            lockedState.withLockUnchecked {
+                $0.skippedItemCount += delta
             }
         }
 
         public var failedSourceURLs: [URL] {
-            get { lock.withLock { _failedSourceURLs } }
-            set { lock.withLock { _failedSourceURLs = newValue } }
+            get { lockedState.withLockUnchecked { $0.failedSourceURLs } }
+            set { lockedState.withLockUnchecked { $0.failedSourceURLs = newValue } }
         }
 
         public var stagedErrorEntries: [TaskErrorEntry] {
-            get { lock.withLock { _stagedErrorEntries } }
-            set { lock.withLock { _stagedErrorEntries = newValue } }
+            get { lockedState.withLockUnchecked { $0.stagedErrorEntries } }
+            set { lockedState.withLockUnchecked { $0.stagedErrorEntries = newValue } }
         }
 
         public var transferDescriptor: TransferDescriptor? {
-            get { lock.withLock { _transferDescriptor } }
-            set { lock.withLock { _transferDescriptor = newValue } }
+            get { lockedState.withLockUnchecked { $0.transferDescriptor } }
+            set { lockedState.withLockUnchecked { $0.transferDescriptor = newValue } }
         }
 
         public var accumulator: TransferAccumulator? {
-            get { lock.withLock { _accumulator } }
-            set { lock.withLock { _accumulator = newValue } }
+            get { lockedState.withLockUnchecked { $0.accumulator } }
+            set { lockedState.withLockUnchecked { $0.accumulator = newValue } }
         }
 
         public var canRetry: Bool {
@@ -1000,16 +1004,15 @@ public final class TaskQueue {
         return (name as NSString).deletingPathExtension
     }
 
-    private final class LockedSkipCounter: @unchecked Sendable {
-        private let lock = NSLock()
-        private var value: Int = 0
+    private final class LockedSkipCounter: Sendable {
+        private let value = OSAllocatedUnfairLock(initialState: 0)
 
         func increment() {
-            lock.withLock { value += 1 }
+            value.withLock { $0 += 1 }
         }
 
         var count: Int {
-            lock.withLock { value }
+            value.withLock { $0 }
         }
     }
 
@@ -3292,24 +3295,27 @@ extension TaskListWindowController: NSTableViewDataSource, NSTableViewDelegate {
     }
 }
 
-private final class LockedBandwidthLimits: @unchecked Sendable {
-    private let lock = NSLock()
-    private var uploadKBps = 0
-    private var downloadKBps = 0
+private final class LockedBandwidthLimits: Sendable {
+    private struct State: Sendable {
+        var uploadKBps = 0
+        var downloadKBps = 0
+    }
+
+    private let state = OSAllocatedUnfairLock(initialState: State())
 
     var uploadLimitKBps: Int {
-        lock.withLock { uploadKBps }
+        state.withLock { $0.uploadKBps }
     }
 
     var downloadLimitKBps: Int {
-        lock.withLock { downloadKBps }
+        state.withLock { $0.downloadKBps }
     }
 
     func setUpload(_ value: Int) {
-        lock.withLock { uploadKBps = max(0, value) }
+        state.withLock { $0.uploadKBps = max(0, value) }
     }
 
     func setDownload(_ value: Int) {
-        lock.withLock { downloadKBps = max(0, value) }
+        state.withLock { $0.downloadKBps = max(0, value) }
     }
 }

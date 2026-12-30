@@ -1,5 +1,6 @@
 import CryptoKit
 import Foundation
+import os
 
 // MARK: - 123云盘客户端（次平台，开放平台 Open API）
 
@@ -1025,19 +1026,19 @@ public final class Pan123Client: Sendable {
         return LockedISO8601DateParser.parse(trimmed) ?? posixDateParser.parse(trimmed)
     }
 
-    private final class LockedPOSIXDateParser: @unchecked Sendable {
-        private let lock = NSLock()
-        private let posixDateFormatter: DateFormatter = {
-            let f = DateFormatter()
-            f.locale = Locale(identifier: "en_US_POSIX")
-            f.timeZone = TimeZone.current
-            f.dateFormat = "yyyy-MM-dd HH:mm:ss"
-            return f
-        }()
+    private final class LockedPOSIXDateParser: Sendable {
+        private let posixDateFormatter = OSAllocatedUnfairLock<DateFormatter>(
+            uncheckedState: {
+                let f = DateFormatter()
+                f.locale = Locale(identifier: "en_US_POSIX")
+                f.timeZone = TimeZone.current
+                f.dateFormat = "yyyy-MM-dd HH:mm:ss"
+                return f
+            }())
 
         func parse(_ trimmed: String) -> Date? {
-            lock.withLock {
-                posixDateFormatter.date(from: trimmed)
+            posixDateFormatter.withLockUnchecked {
+                $0.date(from: trimmed)
             }
         }
     }
