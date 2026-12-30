@@ -2604,4 +2604,357 @@ struct SearchAndSmartFoldersTests {
         mainWC.applyThemeToAll(includeRegisteredWindows: false)
         #expect(mockWC.scaleCallCount >= 1)
     }
+
+    // MARK: - Pre-compiled SearchQuery.PreparedEvaluator
+
+    @Test("SearchQuery prunes empty nested groups at compile time and preserves match semantics")
+    func searchQueryPrunesEmptyNestedGroupsAndPreservesSemantics() {
+        let nestedEmptyAll = SearchRuleGroup(
+            match: .all,
+            nodes: [
+                .group(SearchRuleGroup(match: .any, nodes: [])),
+                .group(
+                    SearchRuleGroup(
+                        match: .none,
+                        nodes: [
+                            .group(SearchRuleGroup(match: .all, nodes: []))
+                        ]
+                    )
+                ),
+            ]
+        )
+        let emptyQuery = SearchQuery(ruleGroup: nestedEmptyAll)
+        #expect(emptyQuery.isEmpty == true)
+        #expect(emptyQuery.evaluationRootGroupForTesting.nodes.isEmpty == true)
+        let emptyEvaluator = emptyQuery.prepared(now: Date(timeIntervalSince1970: 1_750_000_000))
+        #expect(emptyEvaluator.isEmpty == true)
+
+        let sampleEntry = FileEntry(
+            url: URL(fileURLWithPath: "/tmp/quarterly-report.pdf"),
+            name: "quarterly-report.pdf",
+            isDirectory: false,
+            fileSize: 4096,
+            modificationDate: Date(timeIntervalSince1970: 1_750_000_000),
+            tagNames: ["红色"]
+        )
+        #expect(emptyQuery.matches(sampleEntry) == true)
+        #expect(emptyEvaluator.matches(sampleEntry) == true)
+
+        // Mix active nodes with deeply nested empty groups under all / any / none combinators.
+        let mixedGroup = SearchRuleGroup(
+            match: .all,
+            nodes: [
+                .group(nestedEmptyAll),
+                .group(
+                    SearchRuleGroup(
+                        match: .any,
+                        nodes: [
+                            .group(SearchRuleGroup(match: .all, nodes: [])),
+                            .term(.ext("pdf", negated: false)),
+                            .term(.ext("md", negated: false)),
+                        ]
+                    )
+                ),
+                .group(
+                    SearchRuleGroup(
+                        match: .none,
+                        nodes: [
+                            .group(SearchRuleGroup(match: .any, nodes: [])),
+                            .term(.name(op: .contains, value: "draft", negated: false)),
+                        ]
+                    )
+                ),
+            ]
+        )
+        let mixedQuery = SearchQuery(ruleGroup: mixedGroup)
+
+        func containsEmptyNode(_ group: SearchRuleGroup) -> Bool {
+            for node in group.nodes {
+                if node.isEmpty {
+                    return true
+                }
+                if case .group(let sub) = node {
+                    if sub.nodes.isEmpty || containsEmptyNode(sub) {
+                        return true
+                    }
+                }
+            }
+            return false
+        }
+
+        #expect(containsEmptyNode(mixedQuery.evaluationRootGroupForTesting) == false)
+
+        let now = Date(timeIntervalSince1970: 1_750_000_000)
+        let evaluator = mixedQuery.prepared(now: now)
+        let testEntries: [FileEntry] = [
+            sampleEntry,
+            FileEntry(url: URL(fileURLWithPath: "/tmp/draft-report.pdf"), name: "draft-report.pdf", isDirectory: false),
+            FileEntry(url: URL(fileURLWithPath: "/tmp/notes.md"), name: "notes.md", isDirectory: false),
+            FileEntry(url: URL(fileURLWithPath: "/tmp/photo.png"), name: "photo.png", isDirectory: false),
+        ]
+        for entry in testEntries {
+            #expect(evaluator.matches(entry) == mixedQuery.matches(entry, now: now))
+        }
+        #expect(evaluator.matches(testEntries[0]) == true)
+        #expect(evaluator.matches(testEntries[1]) == false)
+        #expect(evaluator.matches(testEntries[2]) == true)
+        #expect(evaluator.matches(testEntries[3]) == false)
+    }
+
+    @Test("SearchQuery.PreparedEvaluator matches withinDays boundaries, DST transitions, and swapped between bounds")
+    func preparedEvaluatorDateBoundariesAndDST() throws {
+        var pacificCalendar = Calendar(identifier: .gregorian)
+        pacificCalendar.timeZone = try #require(TimeZone(identifier: "America/Los_Angeles"))
+
+        // 2026-03-08 is US spring-forward DST day (23-hour day).
+        // 2026-03-09 12:00 PDT minus 1 calendar day is 2026-03-08 12:00 PDT (24h earlier),
+        // while 2026-03-09 00:30 PDT minus 1 calendar day is 2026-03-08 00:30 PST (23h earlier).
+        let afterDST = try #require(
+            pacificCalendar.date(from: DateComponents(year: 2026, month: 3, day: 9, hour: 0, minute: 30))
+        )
+        let exactDSTCutoff = try #require(pacificCalendar.date(byAdding: .day, value: -1, to: afterDST))
+        let oneSecondBeforeCutoff = exactDSTCutoff.addingTimeInterval(-1)
+
+        // Verify clamping: withinDays(0) and withinDays(-5) clamp to 1 day.
+        let clampedQuery = SearchQuery(
+            ruleGroup: SearchRuleGroup(
+                match: .all,
+                nodes: [
+                    .term(.modifiedWithinDays(0, negated: false)),
+                    .term(.createdDate(.withinDays(-5), negated: false)),
+                ]
+            )
+        )
+        let dstEvaluator = clampedQuery.prepared(now: afterDST, calendar: pacificCalendar)
+
+        let onBoundary = FileEntry(
+            url: URL(fileURLWithPath: "/tmp/on-boundary.txt"),
+            name: "on-boundary.txt",
+            isDirectory: false,
+            modificationDate: exactDSTCutoff,
+            creationDate: exactDSTCutoff
+        )
+        let beforeBoundary = FileEntry(
+            url: URL(fileURLWithPath: "/tmp/before-boundary.txt"),
+            name: "before-boundary.txt",
+            isDirectory: false,
+            modificationDate: oneSecondBeforeCutoff,
+            creationDate: exactDSTCutoff
+        )
+        #expect(dstEvaluator.matches(onBoundary) == true)
+        #expect(dstEvaluator.matches(beforeBoundary) == false)
+
+        // Verify parity with default Calendar.current for standard .withinDays and swapped .between bounds.
+        let now = Date(timeIntervalSince1970: 1_760_000_000)
+        let earlyBound = now.addingTimeInterval(-10 * 86_400)
+        let lateBound = now.addingTimeInterval(-2 * 86_400)
+        let swappedBetweenQuery = SearchQuery(
+            ruleGroup: SearchRuleGroup(
+                match: .all,
+                nodes: [
+                    .term(.modifiedDate(.between(start: lateBound, end: earlyBound), negated: false)),
+                    .term(.modifiedWithinDays(14, negated: false)),
+                ]
+            )
+        )
+        let swappedEvaluator = swappedBetweenQuery.prepared(now: now)
+
+        let dates: [Date] = [
+            earlyBound.addingTimeInterval(-1),
+            earlyBound,
+            now.addingTimeInterval(-5 * 86_400),
+            lateBound,
+            lateBound.addingTimeInterval(1),
+        ]
+        for (idx, date) in dates.enumerated() {
+            let entry = FileEntry(
+                url: URL(fileURLWithPath: "/tmp/date-\(idx).txt"),
+                name: "date-\(idx).txt",
+                isDirectory: false,
+                modificationDate: date
+            )
+            #expect(swappedEvaluator.matches(entry) == swappedBetweenQuery.matches(entry, now: now))
+        }
+        let inBoundEntry = FileEntry(
+            url: URL(fileURLWithPath: "/tmp/in.txt"),
+            name: "in.txt",
+            isDirectory: false,
+            modificationDate: earlyBound
+        )
+        let outBoundEntry = FileEntry(
+            url: URL(fileURLWithPath: "/tmp/out.txt"),
+            name: "out.txt",
+            isDirectory: false,
+            modificationDate: earlyBound.addingTimeInterval(-1)
+        )
+        #expect(swappedEvaluator.matches(inBoundEntry) == true)
+        #expect(swappedEvaluator.matches(outBoundEntry) == false)
+    }
+
+    @Test("SearchQuery.PreparedEvaluator pre-resolves Finder tag aliases, regexes, supplementaryText, and is Sendable across TaskGroup")
+    func preparedEvaluatorTagAliasesRegexAndSendableConcurrency() async {
+        let now = Date(timeIntervalSince1970: 1_760_000_000)
+        let redQuery = SearchQuery(rawQuery: "tag:Red -tag:Blue ext:pdf")
+        let redEvaluator = redQuery.prepared(now: now)
+
+        let zhRedEntry = FileEntry(
+            url: URL(fileURLWithPath: "/tmp/invoice.pdf"),
+            name: "invoice.pdf",
+            isDirectory: false,
+            tagNames: ["红色"]
+        )
+        let enRedEntry = FileEntry(
+            url: URL(fileURLWithPath: "/tmp/receipt.pdf"),
+            name: "receipt.pdf",
+            isDirectory: false,
+            tagNames: ["red"]
+        )
+        let redAndBlueEntry = FileEntry(
+            url: URL(fileURLWithPath: "/tmp/both.pdf"),
+            name: "both.pdf",
+            isDirectory: false,
+            tagNames: ["红色", "蓝色"]
+        )
+        let customTagQuery = SearchQuery(rawQuery: "tag:Finance")
+        let customTagEvaluator = customTagQuery.prepared(now: now)
+        let customTagEntry = FileEntry(
+            url: URL(fileURLWithPath: "/tmp/q4.pdf"),
+            name: "q4.pdf",
+            isDirectory: false,
+            tagNames: ["2026-finance-team"]
+        )
+
+        for entry in [zhRedEntry, enRedEntry, redAndBlueEntry] {
+            #expect(redEvaluator.matches(entry) == redQuery.matches(entry, now: now))
+        }
+        #expect(redEvaluator.matches(zhRedEntry) == true)
+        #expect(redEvaluator.matches(enRedEntry) == true)
+        #expect(redEvaluator.matches(redAndBlueEntry) == false)
+        #expect(customTagEvaluator.matches(customTagEntry) == customTagQuery.matches(customTagEntry, now: now))
+        #expect(customTagEvaluator.matches(customTagEntry) == true)
+
+        // Invalid regex must return false even when negated, matching SearchQuery.matches semantics.
+        let invalidRegexNegated = SearchQuery(ruleGroup: SearchRuleGroup(match: .all, nodes: [.term(.regex("[unclosed", negated: true))]))
+        let invalidRegexEvaluator = invalidRegexNegated.prepared(now: now)
+        #expect(invalidRegexEvaluator.matches(zhRedEntry) == false)
+        #expect(invalidRegexEvaluator.matches(zhRedEntry) == invalidRegexNegated.matches(zhRedEntry, now: now))
+
+        // Verify supplementaryText matching and ArchiveEntry Candidate overload.
+        let textQuery = SearchQuery(rawQuery: "budget ext:pdf")
+        let textEvaluator = textQuery.prepared(now: now)
+        #expect(textEvaluator.matches(zhRedEntry, supplementaryText: "Annual budget summary") == true)
+        #expect(textEvaluator.matches(zhRedEntry, supplementaryText: "Unrelated text") == false)
+        let archiveCandidate = SearchQuery.Candidate(
+            archiveEntry: ArchiveEntry(
+                path: "2026/budget/invoice.pdf",
+                isDirectory: false,
+                uncompressedSize: 1024,
+                modifiedText: "2026-03-01 10:00"
+            )
+        )
+        #expect(
+            textEvaluator.matches(archiveCandidate, supplementaryText: "2026/budget/invoice.pdf")
+                == textQuery.matches(archiveCandidate, supplementaryText: "2026/budget/invoice.pdf", now: now)
+        )
+        #expect(textEvaluator.matches(archiveCandidate, supplementaryText: "2026/budget/invoice.pdf") == true)
+
+        // Verify Sendable sharing of PreparedEvaluator across concurrent TaskGroup workers.
+        let entries = [zhRedEntry, enRedEntry, redAndBlueEntry, customTagEntry]
+        let concurrentMatchCount = await withTaskGroup(of: Bool.self) { group in
+            for entry in entries {
+                group.addTask {
+                    redEvaluator.matches(entry)
+                }
+            }
+            var count = 0
+            for await matched in group {
+                if matched {
+                    count += 1
+                }
+            }
+            return count
+        }
+        #expect(concurrentMatchCount == 2)
+    }
+
+    @Test("Benchmark: PreparedEvaluator accelerates matching 50,000 entries with compound date and tag rules")
+    func preparedEvaluatorLargeBatchBenchmark() {
+        let now = Date(timeIntervalSince1970: 1_760_000_000)
+        let startBound = now.addingTimeInterval(-30 * 86_400)
+        let endBound = now.addingTimeInterval(-1 * 86_400)
+
+        let compoundGroup = SearchRuleGroup(
+            match: .all,
+            nodes: [
+                .group(SearchRuleGroup(match: .any, nodes: [])),
+                .term(.ext("pdf", negated: false)),
+                .term(.modifiedWithinDays(7, negated: false)),
+                .term(.createdDate(.between(start: endBound, end: startBound), negated: false)),
+                .group(
+                    SearchRuleGroup(
+                        match: .any,
+                        nodes: [
+                            .term(.tag("Red", negated: false)),
+                            .term(.tag("Orange", negated: false)),
+                        ]
+                    )
+                ),
+            ]
+        )
+        let query = SearchQuery(ruleGroup: compoundGroup)
+
+        let totalEntries = 50_000
+        var entries: [FileEntry] = []
+        entries.reserveCapacity(totalEntries)
+        let recentDate = now.addingTimeInterval(-3 * 86_400)
+        let oldDate = now.addingTimeInterval(-20 * 86_400)
+        for index in 0..<totalEntries {
+            let isPDF = index % 2 == 0
+            let name = isPDF ? "doc-\(index).pdf" : "note-\(index).txt"
+            let modDate = index % 4 == 0 ? recentDate : oldDate
+            let tags: [String] =
+                if index % 8 == 0 {
+                    ["红色"]
+                } else if index % 8 == 4 {
+                    ["Orange"]
+                } else {
+                    ["Green"]
+                }
+            entries.append(
+                FileEntry(
+                    url: URL(fileURLWithPath: "/tmp/bench/\(name)"),
+                    name: name,
+                    isDirectory: false,
+                    fileSize: 2048,
+                    modificationDate: modDate,
+                    creationDate: recentDate,
+                    tagNames: tags
+                )
+            )
+        }
+
+        let clock = ContinuousClock()
+        var baselineMatches = 0
+        let baselineDuration = clock.measure {
+            for entry in entries {
+                if query.matches(entry, now: now) {
+                    baselineMatches += 1
+                }
+            }
+        }
+
+        var preparedMatches = 0
+        let preparedDuration = clock.measure {
+            let evaluator = query.prepared(now: now)
+            for entry in entries {
+                if evaluator.matches(entry) {
+                    preparedMatches += 1
+                }
+            }
+        }
+
+        #expect(preparedMatches == baselineMatches)
+        #expect(preparedMatches == totalEntries / 4)
+        #expect(preparedDuration < baselineDuration)
+    }
 }
