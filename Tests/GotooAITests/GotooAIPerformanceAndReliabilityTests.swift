@@ -3135,4 +3135,277 @@ struct GotooAIPerformanceAndReliabilityTests {
             #expect(batched.brief == legacy.brief)
         }
     }
+
+    // MARK: - 13. AutoInboxEngine Persistent Non-Match Cache, Invalidation, Pruning & Bounded Concurrency
+
+    @Test("AutoInboxEngine caches non-match content verdicts, skips unchanged files on re-evaluation, invalidates on updates, and prunes stale rows")
+    func autoInboxNonMatchCacheLifecycleAndBenchmark() async throws {
+        let dir = try makeTempDir()
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        let watchDir = dir.appendingPathComponent("DownloadsCache", isDirectory: true)
+        let destDir = dir.appendingPathComponent("SortedInvoices", isDirectory: true)
+        try FileManager.default.createDirectory(at: watchDir, withIntermediateDirectories: true)
+
+        let nonMatchCount = 50
+        var nonMatchURLs: [URL] = []
+        nonMatchURLs.reserveCapacity(nonMatchCount)
+        for i in 0..<nonMatchCount {
+            let fileURL = watchDir.appendingPathComponent("note_\(i).txt")
+            let body = i == 7 ? "quarterly budget summary number \(i)" : "routine memo number \(i)"
+            try Data(body.utf8).write(to: fileURL)
+            nonMatchURLs.append(fileURL)
+        }
+
+        let db = try SQLiteDatabase(url: dir.appendingPathComponent("inbox-non-match-cache.sqlite"))
+        let engine = AutoInboxEngine(database: db)
+
+        // Verify cache schema stores no raw extracted text or OCR columns
+        let cacheColumns = try db.query("PRAGMA table_info(auto_inbox_non_match_cache);") { $0.text(1) ?? "" }
+        #expect(!cacheColumns.isEmpty)
+        let storesSensitiveText = cacheColumns.contains { col in
+            col.contains("text") || col.contains("ocr") || col.contains("content")
+        }
+        #expect(!storesSensitiveText, "Cache schema must not store raw extracted text or OCR output: \(cacheColumns)")
+
+        let rule = WatchRule(
+            name: "Invoice Content Rule",
+            naturalPrompt: "move invoice text files",
+            watchDirectory: watchDir.path,
+            ast: WatchRuleAST(
+                extensions: ["txt"],
+                contentKeywords: ["invoice"],
+                actionKind: .moveToFolder,
+                destinationTemplate: destDir.path
+            ),
+            executionMode: .reviewFirst
+        )
+        try engine.saveRule(rule)
+
+        // Pass 1: all 50 non-matching files are extracted and cached
+        let beforePass1 = ContentExtractor.totalCompletedExtractionsForTesting()
+        let pass1 = await engine.evaluateRule(rule)
+        let pass1Extractions = ContentExtractor.totalCompletedExtractionsForTesting() - beforePass1
+        #expect(pass1.queued.isEmpty)
+        #expect(pass1.autoPlans.isEmpty)
+        #expect(pass1Extractions == nonMatchCount)
+
+        let cachedAfterPass1 =
+            try db.query(
+                "SELECT COUNT(*) FROM auto_inbox_non_match_cache WHERE rule_id = ?;",
+                bindings: [.text(rule.id.uuidString)]
+            ) { Int($0.int(0)) }.first ?? -1
+        #expect(cachedAfterPass1 == nonMatchCount)
+
+        // Pass 2: add 1 new matching file -> only the 1 new file invokes ContentExtractor.extractAsync
+        let newMatchURL = watchDir.appendingPathComponent("new_receipt.txt")
+        try Data("monthly invoice total $420".utf8).write(to: newMatchURL)
+
+        let clock = ContinuousClock()
+        let beforePass2 = ContentExtractor.totalCompletedExtractionsForTesting()
+        var pass2: (queued: [PendingInboxItem], autoPlans: [AIActionPlan]) = ([], [])
+        let pass2Elapsed = await clock.measure {
+            pass2 = await engine.evaluateRule(rule)
+        }
+        let pass2Extractions = ContentExtractor.totalCompletedExtractionsForTesting() - beforePass2
+        #expect(pass2.queued.count == 1)
+        #expect(pass2.queued.first?.matchedURL.lastPathComponent == newMatchURL.lastPathComponent)
+        #expect(pass2Extractions == 1)
+        #expect(pass2Elapsed < .seconds(1.0), "Steady-state re-evaluation took \(pass2Elapsed)")
+
+        // Pass 3: modifying a cached non-matching file invalidates its cache entry and matches
+        let modifiedURL = nonMatchURLs[0]
+        try Data("updated document containing invoice #9901".utf8).write(to: modifiedURL)
+        try FileManager.default.setAttributes(
+            [.modificationDate: Date().addingTimeInterval(2)],
+            ofItemAtPath: modifiedURL.path
+        )
+
+        let beforePass3 = ContentExtractor.totalCompletedExtractionsForTesting()
+        let pass3 = await engine.evaluateRule(rule)
+        let pass3Extractions = ContentExtractor.totalCompletedExtractionsForTesting() - beforePass3
+        #expect(pass3.queued.count == 1)
+        #expect(pass3.queued.first?.matchedURL.lastPathComponent == modifiedURL.lastPathComponent)
+        #expect(pass3Extractions == 1)
+
+        let cachedAfterPass3 =
+            try db.query(
+                "SELECT COUNT(*) FROM auto_inbox_non_match_cache WHERE rule_id = ?;",
+                bindings: [.text(rule.id.uuidString)]
+            ) { Int($0.int(0)) }.first ?? -1
+        #expect(cachedAfterPass3 == nonMatchCount - 1)
+
+        // Pass 4: editing rule contentKeywords invalidates cached non-matches and catches new matches
+        var updatedRule = rule
+        updatedRule.ast.contentKeywords = ["invoice", "quarterly"]
+        try engine.saveRule(updatedRule)
+
+        let cachedImmediatelyAfterRuleEdit =
+            try db.query(
+                "SELECT COUNT(*) FROM auto_inbox_non_match_cache WHERE rule_id = ?;",
+                bindings: [.text(rule.id.uuidString)]
+            ) { Int($0.int(0)) }.first ?? -1
+        #expect(cachedImmediatelyAfterRuleEdit == 0)
+
+        let beforePass4 = ContentExtractor.totalCompletedExtractionsForTesting()
+        let pass4 = await engine.evaluateRule(updatedRule)
+        let pass4Extractions = ContentExtractor.totalCompletedExtractionsForTesting() - beforePass4
+        #expect(pass4.queued.count == 1)
+        #expect(pass4.queued.first?.matchedURL.lastPathComponent == nonMatchURLs[7].lastPathComponent)
+        #expect(pass4Extractions == nonMatchCount - 1)
+
+        // Pass 5: removing files from disk prunes their stale cache rows without extra extractions
+        for idx in 1...5 {
+            try FileManager.default.removeItem(at: nonMatchURLs[idx])
+        }
+        let beforePass5 = ContentExtractor.totalCompletedExtractionsForTesting()
+        let pass5 = await engine.evaluateRule(updatedRule)
+        let pass5Extractions = ContentExtractor.totalCompletedExtractionsForTesting() - beforePass5
+        #expect(pass5.queued.isEmpty)
+        #expect(pass5Extractions == 0)
+
+        let cachedAfterPrune =
+            try db.query(
+                "SELECT COUNT(*) FROM auto_inbox_non_match_cache WHERE rule_id = ?;",
+                bindings: [.text(rule.id.uuidString)]
+            ) { Int($0.int(0)) }.first ?? -1
+        #expect(cachedAfterPrune == nonMatchCount - 7)
+
+        // minAgeDays + contentKeywords: young files rejected during metadata check must not be cached
+        let ageWatchDir = dir.appendingPathComponent("AgeWatch", isDirectory: true)
+        try FileManager.default.createDirectory(at: ageWatchDir, withIntermediateDirectories: true)
+        let youngFile = ageWatchDir.appendingPathComponent("recent_doc.txt")
+        try Data("invoice ready after age threshold".utf8).write(to: youngFile)
+
+        let ageRule = WatchRule(
+            name: "Aged Invoice Rule",
+            naturalPrompt: "move old invoice files",
+            watchDirectory: ageWatchDir.path,
+            ast: WatchRuleAST(
+                extensions: ["txt"],
+                contentKeywords: ["invoice"],
+                minAgeDays: 7,
+                actionKind: .moveToFolder,
+                destinationTemplate: destDir.path
+            ),
+            executionMode: .reviewFirst
+        )
+        try engine.saveRule(ageRule)
+
+        let beforeAgePass1 = ContentExtractor.totalCompletedExtractionsForTesting()
+        let agePass1 = await engine.evaluateRule(ageRule)
+        let agePass1Extractions = ContentExtractor.totalCompletedExtractionsForTesting() - beforeAgePass1
+        #expect(agePass1.queued.isEmpty)
+        #expect(agePass1Extractions == 0)
+
+        let cachedForAgeRule =
+            try db.query(
+                "SELECT COUNT(*) FROM auto_inbox_non_match_cache WHERE rule_id = ?;",
+                bindings: [.text(ageRule.id.uuidString)]
+            ) { Int($0.int(0)) }.first ?? -1
+        #expect(cachedForAgeRule == 0)
+
+        try FileManager.default.setAttributes(
+            [.modificationDate: Date().addingTimeInterval(-10 * 86400)],
+            ofItemAtPath: youngFile.path
+        )
+        let beforeAgePass2 = ContentExtractor.totalCompletedExtractionsForTesting()
+        let agePass2 = await engine.evaluateRule(ageRule)
+        let agePass2Extractions = ContentExtractor.totalCompletedExtractionsForTesting() - beforeAgePass2
+        #expect(agePass2.queued.count == 1)
+        #expect(agePass2Extractions == 1)
+
+        // Deleting a rule removes all of its cached non-match rows
+        try engine.deleteRule(id: rule.id)
+        let cachedAfterDeleteRule =
+            try db.query(
+                "SELECT COUNT(*) FROM auto_inbox_non_match_cache WHERE rule_id = ?;",
+                bindings: [.text(rule.id.uuidString)]
+            ) { Int($0.int(0)) }.first ?? -1
+        #expect(cachedAfterDeleteRule == 0)
+    }
+
+    @Test("AutoInboxEngine extracts uncached content files with bounded concurrency matching ContentExtractor.maxConcurrentExtractions")
+    func autoInboxBoundedConcurrentContentExtraction() async throws {
+        let dir = try makeTempDir()
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        let watchDir = dir.appendingPathComponent("ConcurrentWatch", isDirectory: true)
+        let destDir = dir.appendingPathComponent("ConcurrentSorted", isDirectory: true)
+        try FileManager.default.createDirectory(at: watchDir, withIntermediateDirectories: true)
+
+        let fileCount = 8
+        for i in 0..<fileCount {
+            try Data("plain content \(i)".utf8).write(to: watchDir.appendingPathComponent("doc_\(i).txt"))
+        }
+
+        actor ConcurrencyProbe {
+            var active = 0
+            var peak = 0
+            var total = 0
+
+            func begin() {
+                active += 1
+                total += 1
+                if active > peak {
+                    peak = active
+                }
+            }
+
+            func end() {
+                active = max(0, active - 1)
+            }
+
+            func snapshot() -> (peak: Int, total: Int) {
+                (peak: peak, total: total)
+            }
+        }
+
+        let probe = ConcurrencyProbe()
+        let db = try SQLiteDatabase(url: dir.appendingPathComponent("inbox-concurrency.sqlite"))
+        let engine = AutoInboxEngine(database: db) { _ in
+            await probe.begin()
+            try? await Task.sleep(for: .milliseconds(35))
+            await probe.end()
+            return ExtractedContent(
+                kind: "document",
+                text: "non matching body",
+                ocrText: nil,
+                finderComment: "",
+                tagNames: [],
+                visualPrintData: nil,
+                pixelWidth: 0,
+                pixelHeight: 0
+            )
+        }
+
+        let rule = WatchRule(
+            name: "Bounded Concurrency Rule",
+            naturalPrompt: "match invoice body",
+            watchDirectory: watchDir.path,
+            ast: WatchRuleAST(
+                extensions: ["txt"],
+                contentKeywords: ["invoice"],
+                actionKind: .moveToFolder,
+                destinationTemplate: destDir.path
+            ),
+            executionMode: .reviewFirst
+        )
+        try engine.saveRule(rule)
+
+        let pass1 = await engine.evaluateRule(rule)
+        #expect(pass1.queued.isEmpty)
+        let statsAfterPass1 = await probe.snapshot()
+        #expect(statsAfterPass1.total == fileCount)
+        #expect(statsAfterPass1.peak <= ContentExtractor.maxConcurrentExtractions)
+        if ContentExtractor.maxConcurrentExtractions > 1 {
+            #expect(statsAfterPass1.peak == ContentExtractor.maxConcurrentExtractions)
+        }
+
+        // Second pass skips all 8 cached non-matching files
+        let pass2 = await engine.evaluateRule(rule)
+        #expect(pass2.queued.isEmpty)
+        let statsAfterPass2 = await probe.snapshot()
+        #expect(statsAfterPass2.total == fileCount)
+    }
 }
