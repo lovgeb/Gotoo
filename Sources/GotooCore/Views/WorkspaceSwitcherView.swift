@@ -345,7 +345,7 @@ public final class WorkspaceSwitcherButton: GotooFocusableView {
 // MARK: - 工作区下拉管理浮层（主题一致的无边框悬浮面板：搜索 / 保存 / 恢复变动 / 切换 / 编辑）
 
 @MainActor
-public final class WorkspacePopoverController: NSViewController, NSWindowDelegate, NSTextFieldDelegate {
+public final class WorkspacePopoverController: NSViewController, NSWindowDelegate, NSTextFieldDelegate, TextScaleResponsive {
 
     public var onActivateWorkspace: ((UUID) -> Void)?
     public var onSaveNewWorkspace: ((String, String) -> Void)?
@@ -359,6 +359,7 @@ public final class WorkspacePopoverController: NSViewController, NSWindowDelegat
     public var onPopoverOpened: (() -> Void)?
     public var onPopoverClosed: (() -> Void)?
     public var onFallbackFocusRestore: ((NSWindow) -> Bool)?
+    public var announcementService: AccessibilityAnnouncementService = .shared
 
     public private(set) var visibleWorkspaceIDs: [UUID] = []
     public private(set) var isPinned: Bool = false
@@ -374,6 +375,19 @@ public final class WorkspacePopoverController: NSViewController, NSWindowDelegat
     public var highlightedIndexForTesting: Int? { highlightedIndex }
     public func openCreateFormForTesting() { openCreateForm() }
     public func submitFormForTesting() { submitForm() }
+    internal var searchClearButtonForTesting: IconToolButton { searchClearBtn }
+    internal var iconChoiceButtonsForTesting: [WorkspaceIconChoiceButton] { iconChoiceButtons }
+    internal var rowViewsForTesting: [WorkspaceRowView] { rowViews }
+    internal var activeTitleLabelForTesting: NSTextField { activeTitleLabel }
+    internal var activeSubtitleLabelForTesting: NSTextField { activeSubtitleLabel }
+    internal var formHeaderLabelForTesting: NSTextField { formHeaderLabel }
+    internal var formHintLabelForTesting: NSTextField { formHintLabel }
+    internal var keyboardHintsLabelForTesting: NSTextField { keyboardHintsLabel }
+    internal var emptyLabelForTesting: NSTextField { emptyLabel }
+    internal var saveAsNewButtonForTesting: GotooPillButton { saveAsNewBtn }
+    internal var formCardForTesting: NSView { formCard }
+    internal func rebuildKeyViewLoopForTesting() -> [NSView] { rebuildKeyViewLoop() }
+    internal func triggerRestoreForTesting() { restoreClicked() }
     internal private(set) var reloadDataCountForTesting: Int = 0
 
     public var isShown: Bool {
@@ -384,7 +398,8 @@ public final class WorkspacePopoverController: NSViewController, NSWindowDelegat
         panelHost.recentlyDismissed(within: 0.22)
     }
 
-    private let panelWidth: CGFloat = 304
+    private let basePanelWidth: CGFloat = 304
+    private var panelWidth: CGFloat { effectivePanelWidth() }
     private let panelHost = FloatingPopoverPanelHost()
     private weak var anchorView: NSView?
     private var hoverOpenedUptime: TimeInterval = 0
@@ -660,6 +675,8 @@ public final class WorkspacePopoverController: NSViewController, NSWindowDelegat
             contentView: view,
             delegate: self
         ) { [weak self] p in
+            guard let self else { return }
+            p.contentViewController = self
             p.onCancelOperation = { [weak self] in
                 self?.handleEscapeKey()
             }
@@ -703,9 +720,36 @@ public final class WorkspacePopoverController: NSViewController, NSWindowDelegat
                     self.openCreateFormClicked()
                     return true
                 }
+                if !self.isFormVisible {
+                    if key == "e" && mods == .command {
+                        return self.editHighlightedWorkspace()
+                    }
+                    if (key == "\u{7f}" || key == "\u{08}") && mods == .command {
+                        return self.deleteHighlightedWorkspace()
+                    }
+                }
                 return false
             }
         }
+    }
+
+    @discardableResult
+    private func rebuildKeyViewLoop() -> [NSView] {
+        guard isViewLoaded else { return [] }
+        var orderedRoots: [NSView] = [searchContainer, activeCard]
+        if isFormVisible {
+            orderedRoots.append(formCard)
+        }
+        orderedRoots.append(listDocumentView)
+        if showFooterRow {
+            orderedRoots.append(saveAsNewBtn)
+        }
+        let preferred: NSView = isFormVisible ? nameField : searchField
+        return GotooKeyViewLoop.rebuild(
+            in: panelHost.panel,
+            orderedRoots: orderedRoots,
+            preferredInitialFirstResponder: preferred
+        )
     }
 
     public func handleAnchorHoverChanged(
@@ -820,6 +864,7 @@ public final class WorkspacePopoverController: NSViewController, NSWindowDelegat
         p.appearance = AppState.shared.resolvedTheme.appearance
         p.hidesOnDeactivate = stealFocus
         applyTheme()
+        rebuildKeyViewLoop()
         panelHost.positionBelowAnchor(positioningView, size: preferredContentSize, alignment: .leading)
 
         if stealFocus {
@@ -849,6 +894,7 @@ public final class WorkspacePopoverController: NSViewController, NSWindowDelegat
         openTask = nil
         closeTask?.cancel()
         closeTask = nil
+        announcementService.cancelPending(for: .workspaceSwitcher)
         let wasPinned = isPinned
         isPointerInsidePanel = false
         isAnchorHovered = false
@@ -1037,6 +1083,55 @@ public final class WorkspacePopoverController: NSViewController, NSWindowDelegat
         updateActiveCardAppearance()
     }
 
+    public func applyTextScale() {
+        guard isViewLoaded else { return }
+        let theme = AppState.shared.resolvedTheme
+
+        searchField.font = DesignTokens.fontBody(12.5)
+        searchField.placeholderAttributedString = NSAttributedString(
+            string: searchField.placeholderString ?? "",
+            attributes: [.font: DesignTokens.fontBody(12.5), .foregroundColor: theme.inkTertiary]
+        )
+        searchIcon.pointSize = DesignTokens.scaledDimension(12)
+        searchClearBtn.symbolPointSize = DesignTokens.scaledDimension(11.5)
+
+        activeIconView.pointSize = DesignTokens.scaledDimension(13)
+        activeTitleLabel.font = DesignTokens.fontTitle(12.5)
+        activeSubtitleLabel.font = DesignTokens.fontSmall(10.5)
+        statusBadge.applyTextScale()
+        savePrimaryBtn.font = DesignTokens.fontMedium(11)
+        savePrimaryBtn.symbolPointSize = DesignTokens.scaledDimension(10.5)
+        restoreBtn.font = DesignTokens.fontMedium(11)
+        restoreBtn.symbolPointSize = DesignTokens.scaledDimension(10.5)
+
+        formHeaderLabel.font = DesignTokens.fontMedium(11.5)
+        formHintLabel.font = DesignTokens.fontSmall(10.5)
+        nameField.font = DesignTokens.fontSmall(12)
+        nameField.placeholderAttributedString = NSAttributedString(
+            string: nameField.placeholderString ?? "",
+            attributes: [.font: DesignTokens.fontSmall(12), .foregroundColor: theme.inkTertiary]
+        )
+        formConfirmBtn.font = DesignTokens.fontMedium(11)
+        formCancelBtn.font = DesignTokens.fontMedium(11)
+        for btn in iconChoiceButtons {
+            btn.needsDisplay = true
+        }
+
+        listSectionLabel.font = DesignTokens.fontSection(10)
+        listCountLabel.font = DesignTokens.fontMonoDigits(10, weight: .medium)
+        emptyLabel.font = DesignTokens.fontSmall(11)
+        for row in rowViews {
+            row.applyTextScale()
+        }
+
+        saveAsNewBtn.font = DesignTokens.fontMedium(11)
+        saveAsNewBtn.symbolPointSize = DesignTokens.scaledDimension(10.5)
+        saveAsNewShortcutLabel.font = DesignTokens.fontMonoDigits(10.5)
+        keyboardHintsLabel.font = DesignTokens.fontSmall(10.5)
+
+        layoutContent(resizePanel: true)
+    }
+
     public func reloadData() {
         reloadDataCountForTesting += 1
         if !isViewLoaded { _ = view }
@@ -1084,18 +1179,20 @@ public final class WorkspacePopoverController: NSViewController, NSWindowDelegat
         }
 
         updateActiveCardAppearance(hasChanges: summary.hasChanges, hasNamedWorkspace: activeWS != nil)
-        applySearchQuery(currentSearchQuery, updateSize: false)
+        applySearchQuery(currentSearchQuery, updateSize: false, announceResults: false)
         layoutContent(resizePanel: true)
+        rebuildKeyViewLoop()
     }
 
     public func applySearchQuery(_ query: String) {
-        applySearchQuery(query, updateSize: true)
+        applySearchQuery(query, updateSize: true, announceResults: true)
     }
 
-    private func applySearchQuery(_ query: String, updateSize: Bool) {
+    private func applySearchQuery(_ query: String, updateSize: Bool, announceResults: Bool) {
         if !isViewLoaded { _ = view }
         currentSearchQuery = query
-        searchClearBtn.isHidden = query.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        let trimmed = query.trimmingCharacters(in: .whitespacesAndNewlines)
+        searchClearBtn.isHidden = trimmed.isEmpty
 
         let state = AppState.shared
         filteredWorkspaces = state.searchWorkspaces(query: query)
@@ -1104,7 +1201,7 @@ public final class WorkspacePopoverController: NSViewController, NSWindowDelegat
             highlightedIndex = nil
         } else if let idx = highlightedIndex, idx >= filteredWorkspaces.count {
             highlightedIndex = filteredWorkspaces.count - 1
-        } else if !query.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+        } else if !trimmed.isEmpty {
             highlightedIndex = 0
         }
 
@@ -1113,6 +1210,40 @@ public final class WorkspacePopoverController: NSViewController, NSWindowDelegat
         if updateSize {
             layoutContent(resizePanel: true)
         }
+        rebuildKeyViewLoop()
+        if announceResults {
+            announceSearchResults(trimmedQuery: trimmed)
+        }
+    }
+
+    private func announceSearchResults(trimmedQuery: String) {
+        guard isPinned && !isHoverPreview else { return }
+        let message: String
+        if filteredWorkspaces.isEmpty {
+            if trimmedQuery.isEmpty {
+                message = GotooL10n.text("workspace.switcher.announce.noWorkspaces", defaultValue: "No saved workspaces")
+            } else {
+                let format = GotooL10n.text(
+                    "workspace.switcher.announce.noMatchFormat",
+                    defaultValue: "No workspaces found matching \"%@\""
+                )
+                message = String(format: format, trimmedQuery)
+            }
+        } else if filteredWorkspaces.count == 1 {
+            message = GotooL10n.text("workspace.switcher.announce.singleResult", defaultValue: "1 workspace found")
+        } else {
+            let format = GotooL10n.text(
+                "workspace.switcher.announce.resultsCountFormat",
+                defaultValue: "%d workspaces found"
+            )
+            message = String(format: format, filteredWorkspaces.count)
+        }
+        announcementService.announce(
+            message,
+            priority: .medium,
+            channel: .workspaceSwitcher,
+            element: panelHost.panel ?? view
+        )
     }
 
     private func updateActiveCardAppearance(hasChanges: Bool? = nil, hasNamedWorkspace: Bool? = nil) {
@@ -1165,8 +1296,7 @@ public final class WorkspacePopoverController: NSViewController, NSWindowDelegat
                 self?.openEditForm(for: ws)
             }
             row.onDelete = { [weak self] in
-                self?.onDeleteWorkspace?(ws.id)
-                self?.reloadData()
+                self?.deleteWorkspace(ws)
             }
             row.onOpenLinkedHub = { [weak self] hubID in
                 self?.closePopover()
@@ -1175,8 +1305,38 @@ public final class WorkspacePopoverController: NSViewController, NSWindowDelegat
             row.onMenuTracking = { [weak self] tracking in
                 self?.isContextMenuOpen = tracking
             }
+            row.onActionButtonsVisibilityChanged = { [weak self] in
+                self?.rebuildKeyViewLoop()
+            }
             listDocumentView.addSubview(row)
             rowViews.append(row)
+        }
+    }
+
+    private func deleteWorkspace(_ ws: SavedWorkspace) {
+        let panel = panelHost.panel
+        let hadFocusInRow: Bool = {
+            guard let responderView = panel?.firstResponder as? NSView else { return false }
+            return rowViews.contains { responderView === $0 || responderView.isDescendant(of: $0) }
+        }()
+        onDeleteWorkspace?(ws.id)
+        let format = GotooL10n.text(
+            "workspace.status.deletedFormat",
+            defaultValue: "Deleted workspace \"%@\""
+        )
+        announcementService.announce(
+            String(format: format, ws.name),
+            priority: .medium,
+            channel: .workspaceSwitcher,
+            element: panel ?? view
+        )
+        reloadData()
+        if hadFocusInRow, let panel, panel.isVisible, isPinned {
+            if let idx = highlightedIndex, let nextRow = rowViews[safe: idx] {
+                panel.makeFirstResponder(nextRow)
+            } else {
+                restoreFocusToSearchField()
+            }
         }
     }
 
@@ -1199,6 +1359,7 @@ public final class WorkspacePopoverController: NSViewController, NSWindowDelegat
         syncIconSelection()
         updateFooterHintsText()
         layoutContent(resizePanel: true)
+        rebuildKeyViewLoop()
         view.window?.makeFirstResponder(nameField)
         nameField.selectText(nil)
     }
@@ -1216,6 +1377,7 @@ public final class WorkspacePopoverController: NSViewController, NSWindowDelegat
         syncIconSelection()
         updateFooterHintsText()
         layoutContent(resizePanel: true)
+        rebuildKeyViewLoop()
         view.window?.makeFirstResponder(nameField)
         nameField.selectText(nil)
     }
@@ -1228,6 +1390,7 @@ public final class WorkspacePopoverController: NSViewController, NSWindowDelegat
         formCard.isHidden = true
         updateFooterHintsText()
         layoutContent(resizePanel: true)
+        rebuildKeyViewLoop()
         restoreFocusToSearchField()
     }
 
@@ -1277,6 +1440,33 @@ public final class WorkspacePopoverController: NSViewController, NSWindowDelegat
         return false
     }
 
+    private func targetWorkspaceForRowShortcut() -> SavedWorkspace? {
+        if let idx = highlightedIndex, let ws = filteredWorkspaces[safe: idx] {
+            return ws
+        }
+        if let responderView = panelHost.panel?.firstResponder as? NSView,
+            let rowIdx = rowViews.firstIndex(where: { responderView === $0 || responderView.isDescendant(of: $0) }),
+            let ws = filteredWorkspaces[safe: rowIdx]
+        {
+            return ws
+        }
+        return nil
+    }
+
+    @discardableResult
+    private func editHighlightedWorkspace() -> Bool {
+        guard let ws = targetWorkspaceForRowShortcut() else { return false }
+        openEditForm(for: ws)
+        return true
+    }
+
+    @discardableResult
+    private func deleteHighlightedWorkspace() -> Bool {
+        guard let ws = targetWorkspaceForRowShortcut() else { return false }
+        deleteWorkspace(ws)
+        return true
+    }
+
     private func updateFooterHintsText() {
         keyboardHintsLabel.stringValue =
             isFormVisible
@@ -1303,8 +1493,15 @@ public final class WorkspacePopoverController: NSViewController, NSWindowDelegat
         let name = nameField.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !name.isEmpty else {
             NSSound.beep()
+            announcementService.announce(
+                GotooL10n.text("workspace.switcher.announce.emptyName", defaultValue: "Workspace name cannot be empty"),
+                priority: .high,
+                channel: .workspaceSwitcher,
+                element: panelHost.panel ?? view
+            )
             return
         }
+        let isRename = editingWorkspaceID != nil
         if let editID = editingWorkspaceID {
             onRenameWorkspace?(editID, name, selectedIconName)
         } else {
@@ -1317,6 +1514,26 @@ public final class WorkspacePopoverController: NSViewController, NSWindowDelegat
         formCard.isHidden = true
         reloadData()
         restoreFocusToSearchField()
+        let announcement: String
+        if isRename {
+            let format = GotooL10n.text(
+                "workspace.switcher.announce.renamedFormat",
+                defaultValue: "Renamed workspace \"%@\""
+            )
+            announcement = String(format: format, name)
+        } else {
+            let format = GotooL10n.text(
+                "workspace.switcher.announce.savedFormat",
+                defaultValue: "Saved workspace \"%@\""
+            )
+            announcement = String(format: format, name)
+        }
+        announcementService.announce(
+            announcement,
+            priority: .medium,
+            channel: .workspaceSwitcher,
+            element: panelHost.panel ?? view
+        )
     }
 
     private func activateAndClose(id: UUID) {
@@ -1334,34 +1551,136 @@ public final class WorkspacePopoverController: NSViewController, NSWindowDelegat
         }
     }
 
+    private func availableVisibleScreenFrame() -> NSRect? {
+        if let anchorWin = anchorView?.window {
+            return (anchorWin.screen ?? NSScreen.main)?.visibleFrame
+        }
+        return (panelHost.panel?.screen ?? NSScreen.main)?.visibleFrame
+    }
+
+    private func effectivePanelWidth() -> CGFloat {
+        let scaled = DesignTokens.scaledDimension(basePanelWidth)
+        guard let visibleFrame = availableVisibleScreenFrame() else {
+            return scaled
+        }
+        let maxW = max(basePanelWidth, floor(visibleFrame.width - 16))
+        return min(scaled, maxW)
+    }
+
+    private func maxAllowedPopoverHeight() -> CGFloat? {
+        guard let visibleFrame = availableVisibleScreenFrame() else { return nil }
+        let fullVisibleMax = max(220, floor(visibleFrame.height - 16))
+        guard let anchor = anchorView, let hostWin = anchor.window else {
+            return fullVisibleMax
+        }
+        let anchorOnScreen = hostWin.convertToScreen(anchor.convert(anchor.bounds, to: nil))
+        let spaceBelow = floor(anchorOnScreen.minY - 4 - (visibleFrame.minY + 8))
+        let spaceAbove = floor((visibleFrame.maxY - 8) - (anchorOnScreen.maxY + 4))
+        let bestVerticalSpace = max(spaceBelow, spaceAbove)
+        guard bestVerticalSpace >= 220 else { return fullVisibleMax }
+        return min(fullVisibleMax, bestVerticalSpace)
+    }
+
     private func layoutContent(resizePanel: Bool) {
         guard isViewLoaded else { return }
         let w = panelWidth
         let pad: CGFloat = 12
         let innerW = w - pad * 2
+        let textScale = DesignTokens.activeTextScale
 
-        let searchH: CGFloat = 38
-        let activeCardH: CGFloat = 76
-        let formCardH: CGFloat = isFormVisible ? 112 : 0
-        let listHeaderH: CGFloat = 18
-        let rowH: CGFloat = 42
+        // 1. Search bar metrics
+        let clearSize = max(DesignTokens.minPointerTargetSize, min(32, DesignTokens.scaledDimension(DesignTokens.minPointerTargetSize)))
+        let searchFieldH = ceil(searchField.intrinsicContentSize.height)
+        let searchBoxH = max(DesignTokens.scaledDimension(28), max(clearSize + 4, searchFieldH + 6))
+        let searchH = searchBoxH + 10
+
+        // 2. Active workspace card metrics
+        let activeIconSize = max(26, min(40, DesignTokens.scaledDimension(26)))
+        let activeTitleH = max(16, ceil(activeTitleLabel.intrinsicContentSize.height))
+        let activeSubH = max(14, ceil(activeSubtitleLabel.intrinsicContentSize.height))
+        let actionBtnH = max(26, ceil(max(savePrimaryBtn.intrinsicContentSize.height, restoreBtn.intrinsicContentSize.height)))
+        let badgeIntrinsic = statusBadge.intrinsicContentSize
+        let badgeH = max(18, ceil(badgeIntrinsic.height))
+        let activeTopBlockH = max(activeIconSize, activeTitleH + 2 + activeSubH)
+        let activeCardH = max(DesignTokens.scaledDimension(76), 9 + activeTopBlockH + 8 + actionBtnH + 8)
+
+        // 3. Inline form card metrics
+        let formHeaderH = max(15, ceil(formHeaderLabel.intrinsicContentSize.height))
+        let formHintH = max(13, ceil(formHintLabel.intrinsicContentSize.height))
+        let iconSize = max(DesignTokens.minPointerTargetSize, min(32, DesignTokens.scaledDimension(24)))
+        let iconGap: CGFloat = textScale > 1.0 ? DesignTokens.compactControlGap : 2
+        let iconRowGap: CGFloat = DesignTokens.compactControlGap
+        let iconCount = iconChoiceButtons.count
+        let availableIconW = max(iconSize, innerW - 16)
+        let singleRowIconsW = CGFloat(iconCount) * iconSize + CGFloat(max(0, iconCount - 1)) * iconGap
+        let iconRowCount: Int
+        let iconsPerRow: Int
+        if iconCount == 0 || singleRowIconsW <= availableIconW {
+            iconRowCount = iconCount == 0 ? 0 : 1
+            iconsPerRow = max(1, iconCount)
+        } else {
+            let maxPerRow = max(1, Int(floor((availableIconW + iconGap) / (iconSize + iconGap))))
+            iconRowCount = max(2, Int(ceil(Double(iconCount) / Double(maxPerRow))))
+            iconsPerRow = Int(ceil(Double(iconCount) / Double(iconRowCount)))
+        }
+        let iconsBlockH: CGFloat =
+            iconRowCount == 0
+            ? 0
+            : CGFloat(iconRowCount) * iconSize + CGFloat(max(0, iconRowCount - 1)) * iconRowGap
+
+        let confirmW = max(50, ceil(formConfirmBtn.intrinsicContentSize.width))
+        let cancelW = max(46, ceil(formCancelBtn.intrinsicContentSize.width))
+        let formBtnH = max(
+            DesignTokens.minPointerTargetSize,
+            ceil(max(formConfirmBtn.intrinsicContentSize.height, formCancelBtn.intrinsicContentSize.height))
+        )
+        let nameFieldH = max(DesignTokens.scaledDimension(26), max(formBtnH, ceil(nameField.intrinsicContentSize.height) + 6))
+        let formBottomH = max(nameFieldH, formBtnH)
+        let formCardH: CGFloat =
+            isFormVisible
+            ? max(DesignTokens.scaledDimension(112), 8 + formHeaderH + 2 + formHintH + 6 + iconsBlockH + 8 + formBottomH + 9)
+            : 0
+
+        // 4. List & footer metrics
+        let listSectionH = max(16, ceil(listSectionLabel.intrinsicContentSize.height))
+        let listCountH = max(16, ceil(listCountLabel.intrinsicContentSize.height))
+        let listHeaderH = max(18, max(listSectionH, listCountH) + 2)
+        let rowH = WorkspaceRowView.preferredRowHeight()
         let rowGap: CGFloat = 2
+        let emptyLabelH = max(16, ceil(emptyLabel.intrinsicContentSize.height))
+        let minListH = max(38, emptyLabelH + 16)
         let contentListH: CGFloat =
             filteredWorkspaces.isEmpty
-            ? 38
+            ? minListH
             : CGFloat(filteredWorkspaces.count) * rowH + CGFloat(max(0, filteredWorkspaces.count - 1)) * rowGap
-        let scrollH: CGFloat = min(210, max(38, contentListH))
-        let footerH: CGFloat = showFooterRow ? 62 : 28
+        let desiredScrollH: CGFloat = min(DesignTokens.scaledDimension(210), max(minListH, contentListH))
+
+        let hintsH = max(14, ceil(keyboardHintsLabel.intrinsicContentSize.height))
+        let saveAsNewBtnH = max(DesignTokens.minPointerTargetSize, ceil(saveAsNewBtn.intrinsicContentSize.height))
+        let saveAsNewShortcutH = max(14, ceil(saveAsNewShortcutLabel.intrinsicContentSize.height))
+        let footerH: CGFloat =
+            showFooterRow
+            ? max(DesignTokens.scaledDimension(62), 7 + hintsH + 6 + max(saveAsNewBtnH, saveAsNewShortcutH) + 7)
+            : max(DesignTokens.scaledDimension(28), 7 + hintsH + 7)
         let footerBlockH: CGFloat = 8 + footerH
 
-        let totalH =
+        let nonScrollH =
             searchH
             + 12 + activeCardH
             + (isFormVisible ? (10 + formCardH) : 0)
             + 12 + listHeaderH
-            + 4 + scrollH
+            + 4
             + footerBlockH
 
+        let scrollH: CGFloat
+        if let maxAllowedH = maxAllowedPopoverHeight() {
+            let remaining = floor(maxAllowedH - nonScrollH)
+            scrollH = min(desiredScrollH, max(min(minListH, desiredScrollH), remaining))
+        } else {
+            scrollH = desiredScrollH
+        }
+
+        let totalH = nonScrollH + scrollH
         let newSize = NSSize(width: w, height: totalH)
         preferredContentSize = newSize
 
@@ -1378,64 +1697,81 @@ public final class WorkspacePopoverController: NSViewController, NSWindowDelegat
 
         // 1. 顶部一体化搜索栏
         y -= searchH
-        let searchBoxH: CGFloat = 28
         let searchBoxY = y + floor((searchH - searchBoxH) / 2)
         searchContainer.frame = NSRect(x: pad, y: searchBoxY, width: innerW, height: searchBoxH)
         let scW = searchContainer.frame.width
-        searchIcon.frame = NSRect(x: 8, y: 0, width: 14, height: searchBoxH)
-        searchClearBtn.frame = NSRect(x: scW - 24, y: floor((searchBoxH - 20) / 2), width: 20, height: 20)
-        let fieldMaxX = searchClearBtn.isHidden ? (scW - 8) : (scW - 28)
-        searchField.frame = NSRect(x: 28, y: 0, width: max(40, fieldMaxX - 28), height: searchBoxH)
+        let searchIconW = max(14, DesignTokens.scaledDimension(14))
+        searchIcon.frame = NSRect(x: 8, y: 0, width: searchIconW, height: searchBoxH)
+        searchClearBtn.frame = NSRect(
+            x: scW - clearSize - 2,
+            y: floor((searchBoxH - clearSize) / 2),
+            width: clearSize,
+            height: clearSize
+        )
+        let fieldX = 8 + searchIconW + 6
+        let fieldMaxX = searchClearBtn.isHidden ? (scW - 8) : (searchClearBtn.frame.minX - DesignTokens.compactControlGap)
+        searchField.frame = NSRect(x: fieldX, y: 0, width: max(40, fieldMaxX - fieldX), height: searchBoxH)
         searchDivider.frame = NSRect(x: 0, y: y, width: w, height: DesignTokens.strokeHairline)
 
         // 2. 当前工作区卡片
         y -= 12 + activeCardH
         activeCard.frame = NSRect(x: pad, y: y, width: innerW, height: activeCardH)
-        activeIconBg.frame = NSRect(x: 10, y: activeCardH - 36, width: 26, height: 26)
+        activeIconBg.frame = NSRect(x: 10, y: activeCardH - 10 - activeIconSize, width: activeIconSize, height: activeIconSize)
         activeIconView.frame = activeIconBg.bounds
 
-        let badgeW = min(118, max(48, ceil(statusBadge.intrinsicContentSize.width)))
-        statusBadge.frame = NSRect(x: innerW - 10 - badgeW, y: activeCardH - 32, width: badgeW, height: 18)
+        let badgeW = min(max(118, floor(innerW * 0.36)), max(48, ceil(badgeIntrinsic.width)))
+        let titleX = 10 + activeIconSize + 8
+        let activeTitleY = activeCardH - 9 - activeTitleH
+        let activeSubY = activeTitleY - 2 - activeSubH
+        let badgeY = min(activeCardH - 6 - badgeH, max(8 + actionBtnH + 4, activeTitleY + floor((activeTitleH - badgeH) / 2)))
+        statusBadge.frame = NSRect(x: innerW - 10 - badgeW, y: badgeY, width: badgeW, height: badgeH)
 
-        let titleX: CGFloat = 44
         let titleMaxW = max(60, statusBadge.frame.minX - titleX - 8)
-        activeTitleLabel.frame = NSRect(x: titleX, y: activeCardH - 25, width: titleMaxW, height: 16)
-        activeSubtitleLabel.frame = NSRect(x: titleX, y: activeCardH - 40, width: innerW - titleX - 10, height: 14)
+        activeTitleLabel.frame = NSRect(x: titleX, y: activeTitleY, width: titleMaxW, height: activeTitleH)
+        activeSubtitleLabel.frame = NSRect(x: titleX, y: activeSubY, width: innerW - titleX - 10, height: activeSubH)
 
         let btnW = floor((innerW - 20 - 8) / 2)
-        savePrimaryBtn.frame = NSRect(x: 10, y: 8, width: btnW, height: 26)
-        restoreBtn.frame = NSRect(x: 10 + btnW + 8, y: 8, width: btnW, height: 26)
+        savePrimaryBtn.frame = NSRect(x: 10, y: 8, width: btnW, height: actionBtnH)
+        restoreBtn.frame = NSRect(x: 10 + btnW + 8, y: 8, width: btnW, height: actionBtnH)
 
         // 3. 内联保存/编辑表单
         if isFormVisible {
             y -= 10 + formCardH
             formCard.frame = NSRect(x: pad, y: y, width: innerW, height: formCardH)
-            formHeaderLabel.frame = NSRect(x: 10, y: formCardH - 23, width: innerW - 20, height: 15)
-            formHintLabel.frame = NSRect(x: 10, y: formCardH - 38, width: innerW - 20, height: 13)
+            let headerY = formCardH - 8 - formHeaderH
+            let hintY = headerY - 2 - formHintH
+            formHeaderLabel.frame = NSRect(x: 10, y: headerY, width: innerW - 20, height: formHeaderH)
+            formHintLabel.frame = NSRect(x: 10, y: hintY, width: innerW - 20, height: formHintH)
 
-            let iconSize: CGFloat = 24
-            let iconGap: CGFloat = 2
-            let totalIconsW = CGFloat(iconChoiceButtons.count) * iconSize + CGFloat(max(0, iconChoiceButtons.count - 1)) * iconGap
-            var ix = floor((innerW - totalIconsW) / 2)
-            let iy = formCardH - 68
-            for btn in iconChoiceButtons {
-                btn.frame = NSRect(x: ix, y: iy, width: iconSize, height: iconSize)
-                ix += iconSize + iconGap
+            var currentRowTopY = hintY - 6
+            for rowIndex in 0..<iconRowCount {
+                let start = rowIndex * iconsPerRow
+                let end = min(iconCount, start + iconsPerRow)
+                let countInRow = end - start
+                let rowIconsW = CGFloat(countInRow) * iconSize + CGFloat(max(0, countInRow - 1)) * iconGap
+                var ix = floor((innerW - rowIconsW) / 2)
+                let iy = currentRowTopY - iconSize
+                for idx in start..<end {
+                    iconChoiceButtons[idx].frame = NSRect(x: ix, y: iy, width: iconSize, height: iconSize)
+                    ix += iconSize + iconGap
+                }
+                currentRowTopY = iy - iconRowGap
             }
 
-            let confirmW: CGFloat = 50
-            let cancelW: CGFloat = 46
-            let fieldW = max(90, innerW - 20 - confirmW - cancelW - 10)
-            nameFieldBg.frame = NSRect(x: 10, y: 9, width: fieldW, height: 26)
-            nameField.frame = NSRect(x: 8, y: 0, width: max(40, fieldW - 16), height: 26)
-            formConfirmBtn.frame = NSRect(x: nameFieldBg.frame.maxX + 6, y: 10, width: confirmW, height: 24)
-            formCancelBtn.frame = NSRect(x: formConfirmBtn.frame.maxX + 4, y: 10, width: cancelW, height: 24)
+            let controlGap = DesignTokens.compactControlGap
+            let fieldW = max(90, innerW - 20 - confirmW - cancelW - 6 - controlGap)
+            nameFieldBg.frame = NSRect(x: 10, y: 9, width: fieldW, height: nameFieldH)
+            nameField.frame = NSRect(x: 8, y: 0, width: max(40, fieldW - 16), height: nameFieldH)
+            let formBtnY = 9 + floor((nameFieldH - formBtnH) / 2)
+            formConfirmBtn.frame = NSRect(x: nameFieldBg.frame.maxX + 6, y: formBtnY, width: confirmW, height: formBtnH)
+            formCancelBtn.frame = NSRect(x: formConfirmBtn.frame.maxX + controlGap, y: formBtnY, width: cancelW, height: formBtnH)
         }
 
         // 4. 已保存工作区列表
         y -= 12 + listHeaderH
-        listSectionLabel.frame = NSRect(x: pad + 2, y: y + 1, width: innerW - 56, height: 16)
-        listCountLabel.frame = NSRect(x: w - pad - 50, y: y + 1, width: 48, height: 16)
+        let countW = max(48, ceil(listCountLabel.intrinsicContentSize.width) + 4)
+        listSectionLabel.frame = NSRect(x: pad + 2, y: y + floor((listHeaderH - listSectionH) / 2), width: innerW - countW - 8, height: listSectionH)
+        listCountLabel.frame = NSRect(x: w - pad - countW, y: y + floor((listHeaderH - listCountH) / 2), width: countW, height: listCountH)
 
         y -= 4 + scrollH
         listScrollView.frame = NSRect(x: pad, y: y, width: innerW, height: scrollH)
@@ -1447,7 +1783,7 @@ public final class WorkspacePopoverController: NSViewController, NSWindowDelegat
             row.frame = NSRect(x: 0, y: ry, width: innerW, height: rowH)
             ry += rowH + rowGap
         }
-        emptyLabel.frame = NSRect(x: pad + 8, y: y + floor((scrollH - 16) / 2), width: innerW - 16, height: 16)
+        emptyLabel.frame = NSRect(x: pad + 8, y: y + floor((scrollH - emptyLabelH) / 2), width: innerW - 16, height: emptyLabelH)
 
         // 5. 底部快捷键提示条 + 条件「另存为新工作区」操作行
         footerDivider.isHidden = false
@@ -1456,14 +1792,18 @@ public final class WorkspacePopoverController: NSViewController, NSWindowDelegat
         saveAsNewBtn.isHidden = !showFooterRow
         saveAsNewShortcutLabel.isHidden = !showFooterRow
         footerDivider.frame = NSRect(x: 0, y: footerH, width: w, height: DesignTokens.strokeHairline)
+        keyboardHintsLabel.frame = NSRect(x: pad + 2, y: 7, width: innerW - 4, height: hintsH)
         if showFooterRow {
-            let scW: CGFloat = 46
-            saveAsNewShortcutLabel.frame = NSRect(x: w - pad - scW, y: 36, width: scW, height: 14)
+            let scW = max(46, ceil(saveAsNewShortcutLabel.intrinsicContentSize.width) + 4)
+            let actionRowY = 7 + hintsH + 6
             let newBtnW = max(140, ceil(saveAsNewBtn.intrinsicContentSize.width))
-            saveAsNewBtn.frame = NSRect(x: pad, y: 31, width: min(innerW - scW - 6, newBtnW), height: 24)
-            keyboardHintsLabel.frame = NSRect(x: pad + 2, y: 7, width: innerW - 4, height: 14)
-        } else {
-            keyboardHintsLabel.frame = NSRect(x: pad + 2, y: 7, width: innerW - 4, height: 14)
+            saveAsNewBtn.frame = NSRect(x: pad, y: actionRowY, width: min(innerW - scW - 6, newBtnW), height: saveAsNewBtnH)
+            saveAsNewShortcutLabel.frame = NSRect(
+                x: w - pad - scW,
+                y: actionRowY + floor((saveAsNewBtnH - saveAsNewShortcutH) / 2),
+                width: scW,
+                height: saveAsNewShortcutH
+            )
         }
     }
 
@@ -1536,6 +1876,7 @@ public final class WorkspacePopoverController: NSViewController, NSWindowDelegat
         if let idx = highlightedIndex, let row = rowViews[safe: idx] {
             listDocumentView.scrollToVisible(row.frame)
         }
+        rebuildKeyViewLoop()
     }
 
     // MARK: - 按钮动作
@@ -1546,9 +1887,18 @@ public final class WorkspacePopoverController: NSViewController, NSWindowDelegat
             if summary.hasChanges {
                 onUpdateActiveWorkspace?()
                 reloadData()
+                let format = GotooL10n.text(
+                    "workspace.switcher.announce.savedFormat",
+                    defaultValue: "Saved workspace \"%@\""
+                )
+                announcementService.announce(
+                    String(format: format, activeWS.name),
+                    priority: .medium,
+                    channel: .workspaceSwitcher,
+                    element: panelHost.panel ?? view
+                )
             } else {
                 openCreateForm()
-                _ = activeWS
             }
         } else {
             openCreateForm()
@@ -1556,8 +1906,28 @@ public final class WorkspacePopoverController: NSViewController, NSWindowDelegat
     }
 
     @objc private func restoreClicked() {
+        let activeName = AppState.shared.activeWorkspace?.name
         onRestoreChanges?()
         reloadData()
+        let message: String
+        if let activeName {
+            let format = GotooL10n.text(
+                "workspace.status.restoredSavedFormat",
+                defaultValue: "Restored workspace \"%@\" to saved layout"
+            )
+            message = String(format: format, activeName)
+        } else {
+            message = GotooL10n.text(
+                "workspace.status.restoredBaseline",
+                defaultValue: "Restored initial window layout"
+            )
+        }
+        announcementService.announce(
+            message,
+            priority: .medium,
+            channel: .workspaceSwitcher,
+            element: panelHost.panel ?? view
+        )
     }
 
     @objc private func openCreateFormClicked() {
@@ -1576,11 +1946,15 @@ public final class WorkspacePopoverController: NSViewController, NSWindowDelegat
 // MARK: - 辅助视图
 
 @MainActor
-private final class WorkspaceIconChoiceButton: NSView {
+internal final class WorkspaceIconChoiceButton: GotooFocusableView {
     let symbolName: String
     var onSelect: ((String) -> Void)?
     var isSelected: Bool = false {
-        didSet { needsDisplay = true }
+        didSet {
+            guard isSelected != oldValue else { return }
+            needsDisplay = true
+            NSAccessibility.post(element: self, notification: .valueChanged)
+        }
     }
 
     private var hovered = false
@@ -1592,6 +1966,13 @@ private final class WorkspaceIconChoiceButton: NSView {
     }
 
     required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
+
+    override var focusRingCornerRadius: CGFloat { DesignTokens.radiusControl }
+
+    override func handleKeyboardPrimaryAction() -> Bool {
+        onSelect?(symbolName)
+        return true
+    }
 
     override func updateTrackingAreas() {
         super.updateTrackingAreas()
@@ -1616,6 +1997,39 @@ private final class WorkspaceIconChoiceButton: NSView {
         }
     }
 
+    override func isAccessibilityElement() -> Bool { true }
+    override func accessibilityRole() -> NSAccessibility.Role? { .radioButton }
+    override func accessibilityLabel() -> String? { Self.localizedLabel(for: symbolName) }
+    override func accessibilityValue() -> Any? { isSelected ? 1 : 0 }
+    override func isAccessibilitySelected() -> Bool { isSelected }
+
+    static func localizedLabel(for symbolName: String) -> String {
+        switch symbolName {
+        case "square.stack.3d.up":
+            return GotooL10n.text("workspace.switcher.icon.stack", defaultValue: "Workspace stack icon")
+        case "folder.fill":
+            return GotooL10n.text("workspace.switcher.icon.folder", defaultValue: "Folder icon")
+        case "hammer.fill":
+            return GotooL10n.text("workspace.switcher.icon.hammer", defaultValue: "Tools icon")
+        case "terminal.fill":
+            return GotooL10n.text("workspace.switcher.icon.terminal", defaultValue: "Terminal icon")
+        case "doc.text.fill":
+            return GotooL10n.text("workspace.switcher.icon.document", defaultValue: "Document icon")
+        case "photo.on.rectangle.angled":
+            return GotooL10n.text("workspace.switcher.icon.photos", defaultValue: "Photos icon")
+        case "globe":
+            return GotooL10n.text("workspace.switcher.icon.globe", defaultValue: "Globe icon")
+        case "sparkles":
+            return GotooL10n.text("workspace.switcher.icon.sparkles", defaultValue: "Sparkles icon")
+        case "archivebox.fill":
+            return GotooL10n.text("workspace.switcher.icon.archive", defaultValue: "Archive icon")
+        case "briefcase.fill":
+            return GotooL10n.text("workspace.switcher.icon.briefcase", defaultValue: "Briefcase icon")
+        default:
+            return symbolName
+        }
+    }
+
     override func draw(_ dirtyRect: NSRect) {
         let theme = AppState.shared.resolvedTheme
         let rect = bounds.insetBy(dx: 0.5, dy: 0.5)
@@ -1624,38 +2038,42 @@ private final class WorkspaceIconChoiceButton: NSView {
             theme.accentSoft.setFill()
             path.fill()
             theme.accent.withAlphaComponent(0.7).setStroke()
-            path.lineWidth = 1
+            path.lineWidth = theme.isIncreasedContrast ? DesignTokens.strokeRegular : DesignTokens.strokeHairline
             path.stroke()
         } else if hovered {
             theme.controlHover.setFill()
             path.fill()
         }
+        let symbolPointSize = min(max(12, bounds.height - 10), DesignTokens.scaledDimension(12))
         GotooSymbolMetrics.drawCenteredSymbol(
             symbolName,
-            pointSize: 12,
+            pointSize: symbolPointSize,
             weight: .medium,
             tint: isSelected ? theme.accent : theme.inkSecondary,
             in: bounds,
-            accessibilityDescription: symbolName,
+            accessibilityDescription: Self.localizedLabel(for: symbolName),
             backingScale: window?.backingScaleFactor ?? 2.0,
             isFlipped: false
         )
+        drawKeyboardFocusRingIfNeeded()
     }
 }
 
 @MainActor
-private final class WorkspaceRowView: NSView {
+internal final class WorkspaceRowView: GotooFocusableView, TextScaleResponsive {
     var onSelect: (() -> Void)?
     var onUpdateHere: (() -> Void)?
     var onEdit: (() -> Void)?
     var onDelete: (() -> Void)?
     var onOpenLinkedHub: ((UUID) -> Void)?
     var onMenuTracking: ((Bool) -> Void)?
+    var onActionButtonsVisibilityChanged: (() -> Void)?
 
     private var workspace: SavedWorkspace?
     private var isActiveWorkspace = false
     private var isKeyboardHighlighted = false
     private var isHovered = false
+    private var lastActionsVisible = false
 
     private let iconBg = BackgroundView(frame: .zero)
     private let iconView = GotooCenteredSymbolView(symbol: SavedWorkspace.defaultIconName, pointSize: 13, weight: .medium)
@@ -1670,12 +2088,56 @@ private final class WorkspaceRowView: NSView {
     private let editBtn = IconToolButton(symbol: "pencil", tooltip: "编辑")
     private let deleteBtn = IconToolButton(symbol: "trash", tooltip: "删除")
 
+    internal var hubButtonForTesting: IconToolButton { hubBtn }
+    internal var editButtonForTesting: IconToolButton { editBtn }
+    internal var deleteButtonForTesting: IconToolButton { deleteBtn }
+    internal var titleLabelForTesting: NSTextField { titleLabel }
+    internal var subtitleLabelForTesting: NSTextField { subtitleLabel }
+
+    static func preferredRowHeight() -> CGFloat {
+        let titleFont = DesignTokens.fontMedium(12.5)
+        let subtitleFont = DesignTokens.fontSmall(10.5)
+        let titleH = max(15, ceil(titleFont.ascender - titleFont.descender + titleFont.leading + 1))
+        let subtitleH = max(13, ceil(subtitleFont.ascender - subtitleFont.descender + subtitleFont.leading + 1))
+        let minContentH = 6 + titleH + 2 + subtitleH + 5
+        return max(DesignTokens.scaledRowHeight(42), max(DesignTokens.minPointerTargetSize + 8, minContentH))
+    }
+
     override init(frame frameRect: NSRect) {
         super.init(frame: frameRect)
         setup()
     }
 
     required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
+
+    override var focusRingCornerRadius: CGFloat { DesignTokens.radiusRow }
+    override var focusRingRect: NSRect { bounds.insetBy(dx: 2, dy: 1) }
+
+    private var hasLinkedHub: Bool {
+        workspace?.linkedHubID.flatMap { AppState.shared.projectHub(id: $0) } != nil
+    }
+
+    private var isActionChildFocused: Bool {
+        guard let responder = window?.firstResponder as? NSView else { return false }
+        return responder === hubBtn || responder === editBtn || responder === deleteBtn
+    }
+
+    private var shouldShowActionButtons: Bool {
+        isHovered || isKeyboardHighlighted || isKeyboardFocused || isActionChildFocused
+    }
+
+    override func handleKeyboardPrimaryAction() -> Bool {
+        onSelect?()
+        return true
+    }
+
+    override func handleKeyboardSecondaryAction(event: NSEvent) -> Bool {
+        let menu = buildContextMenu()
+        onMenuTracking?(true)
+        defer { onMenuTracking?(false) }
+        menu.popUp(positioning: nil, at: NSPoint(x: min(max(12, bounds.width - 12), 24), y: bounds.midY), in: self)
+        return true
+    }
 
     private func setup() {
         wantsLayer = true
@@ -1693,14 +2155,27 @@ private final class WorkspaceRowView: NSView {
             guard let hubID = self?.workspace?.linkedHubID else { return }
             self?.onOpenLinkedHub?(hubID)
         }
+        hubBtn.onFocusChanged = { [weak self] _ in
+            self?.syncActionButtonVisibility()
+        }
 
         editBtn.symbolPointSize = 11
         editBtn.isHidden = true
         editBtn.onClick = { [weak self] in self?.onEdit?() }
+        editBtn.onFocusChanged = { [weak self] _ in
+            self?.syncActionButtonVisibility()
+        }
 
         deleteBtn.symbolPointSize = 11
         deleteBtn.isHidden = true
         deleteBtn.onClick = { [weak self] in self?.onDelete?() }
+        deleteBtn.onFocusChanged = { [weak self] _ in
+            self?.syncActionButtonVisibility()
+        }
+
+        onFocusChanged = { [weak self] _ in
+            self?.syncActionButtonVisibility()
+        }
 
         let hintCell = OpticallyCenteredTextFieldCell(textCell: "↵")
         hintCell.alignment = .center
@@ -1715,6 +2190,19 @@ private final class WorkspaceRowView: NSView {
         }
     }
 
+    private func syncActionButtonVisibility() {
+        let visible = shouldShowActionButtons
+        editBtn.isHidden = !visible
+        deleteBtn.isHidden = !visible
+        hubBtn.isHidden = !hasLinkedHub
+        needsLayout = true
+        needsDisplay = true
+        if visible != lastActionsVisible {
+            lastActionsVisible = visible
+            onActionButtonsVisibilityChanged?()
+        }
+    }
+
     func configure(workspace: SavedWorkspace, isActive: Bool, isKeyboardHighlighted: Bool) {
         self.workspace = workspace
         self.isActiveWorkspace = isActive
@@ -1724,7 +2212,13 @@ private final class WorkspaceRowView: NSView {
         titleLabel.stringValue = workspace.name
         subtitleLabel.stringValue = workspace.layoutSummaryText
         activeBadge.isHidden = !isActive
+        let actionsVisible = shouldShowActionButtons
+        editBtn.isHidden = !actionsVisible
+        deleteBtn.isHidden = !actionsVisible
+        hubBtn.isHidden = !hasLinkedHub
+        lastActionsVisible = actionsVisible
         applyTheme()
+        applyTextScale()
         needsLayout = true
         needsDisplay = true
     }
@@ -1732,8 +2226,20 @@ private final class WorkspaceRowView: NSView {
     func setKeyboardHighlighted(_ highlighted: Bool) {
         guard isKeyboardHighlighted != highlighted else { return }
         isKeyboardHighlighted = highlighted
+        syncActionButtonVisibility()
+    }
+
+    func applyTextScale() {
+        titleLabel.font = DesignTokens.fontMedium(12.5)
+        subtitleLabel.font = DesignTokens.fontSmall(10.5)
+        returnHintLabel.font = DesignTokens.fontMonoDigits(11, weight: .medium)
+        iconView.pointSize = DesignTokens.scaledDimension(13)
+        activeBadge.pointSize = DesignTokens.scaledDimension(12)
+        let actionIconSize = min(16, DesignTokens.scaledDimension(11))
+        hubBtn.symbolPointSize = actionIconSize
+        editBtn.symbolPointSize = actionIconSize
+        deleteBtn.symbolPointSize = actionIconSize
         needsLayout = true
-        needsDisplay = true
     }
 
     func applyTheme() {
@@ -1754,46 +2260,51 @@ private final class WorkspaceRowView: NSView {
         super.layout()
         let w = bounds.width
         let h = bounds.height
-        iconBg.frame = NSRect(x: 8, y: floor((h - 26) / 2), width: 26, height: 26)
+        let iconSize = max(26, min(36, DesignTokens.scaledDimension(26)))
+        iconBg.frame = NSRect(x: 8, y: floor((h - iconSize) / 2), width: iconSize, height: iconSize)
         iconView.frame = iconBg.bounds
 
         var rightX = w - 6
-        let hasLinkedHub = (workspace?.linkedHubID.flatMap { AppState.shared.projectHub(id: $0) } != nil)
-        if isHovered {
+        let btnSize = DesignTokens.minPointerTargetSize
+        let btnGap = DesignTokens.compactControlGap
+        let actionsVisible = shouldShowActionButtons
+        if actionsVisible {
             deleteBtn.isHidden = false
             editBtn.isHidden = false
-            rightX -= 22
-            deleteBtn.frame = NSRect(x: rightX, y: floor((h - 22) / 2), width: 22, height: 22)
-            rightX -= 22
-            editBtn.frame = NSRect(x: rightX, y: floor((h - 22) / 2), width: 22, height: 22)
+            rightX -= btnSize
+            deleteBtn.frame = NSRect(x: rightX, y: floor((h - btnSize) / 2), width: btnSize, height: btnSize)
+            rightX -= btnGap + btnSize
+            editBtn.frame = NSRect(x: rightX, y: floor((h - btnSize) / 2), width: btnSize, height: btnSize)
             if hasLinkedHub {
                 hubBtn.isHidden = false
-                rightX -= 22
-                hubBtn.frame = NSRect(x: rightX, y: floor((h - 22) / 2), width: 22, height: 22)
+                rightX -= btnGap + btnSize
+                hubBtn.frame = NSRect(x: rightX, y: floor((h - btnSize) / 2), width: btnSize, height: btnSize)
             } else {
                 hubBtn.isHidden = true
             }
-            rightX -= 4
+            rightX -= btnGap
         } else {
             deleteBtn.isHidden = true
             editBtn.isHidden = true
             if hasLinkedHub {
                 hubBtn.isHidden = false
-                rightX -= 22
-                hubBtn.frame = NSRect(x: rightX, y: floor((h - 22) / 2), width: 22, height: 22)
-                rightX -= 2
+                rightX -= btnSize
+                hubBtn.frame = NSRect(x: rightX, y: floor((h - btnSize) / 2), width: btnSize, height: btnSize)
+                rightX -= btnGap
             } else {
                 hubBtn.isHidden = true
             }
         }
+        lastActionsVisible = actionsVisible
 
         if isActiveWorkspace {
-            rightX -= 18
-            activeBadge.frame = NSRect(x: rightX, y: 0, width: 14, height: h)
+            let badgeW = max(14, min(20, DesignTokens.scaledDimension(14)))
+            rightX -= badgeW + 2
+            activeBadge.frame = NSRect(x: rightX, y: 0, width: badgeW, height: h)
             rightX -= 4
         }
 
-        if isKeyboardHighlighted && !isHovered {
+        if isKeyboardHighlighted && !isHovered && !actionsVisible {
             returnHintLabel.isHidden = false
             rightX -= 18
             returnHintLabel.frame = NSRect(x: rightX, y: 0, width: 16, height: h)
@@ -1802,10 +2313,15 @@ private final class WorkspaceRowView: NSView {
             returnHintLabel.isHidden = true
         }
 
-        let textX: CGFloat = 42
+        let textX = 8 + iconSize + 8
         let textW = max(40, rightX - textX)
-        titleLabel.frame = NSRect(x: textX, y: h - 19, width: textW, height: 15)
-        subtitleLabel.frame = NSRect(x: textX, y: 5, width: textW, height: 13)
+        let titleH = max(15, ceil(titleLabel.intrinsicContentSize.height))
+        let subtitleH = max(13, ceil(subtitleLabel.intrinsicContentSize.height))
+        let textGap: CGFloat = 2
+        let blockH = titleH + textGap + subtitleH
+        let bottomY = max(2, floor((h - blockH) / 2))
+        subtitleLabel.frame = NSRect(x: textX, y: bottomY, width: textW, height: subtitleH)
+        titleLabel.frame = NSRect(x: textX, y: bottomY + subtitleH + textGap, width: textW, height: titleH)
     }
 
     override func updateTrackingAreas() {
@@ -1816,25 +2332,24 @@ private final class WorkspaceRowView: NSView {
 
     override func mouseEntered(with event: NSEvent) {
         isHovered = true
-        needsLayout = true
-        needsDisplay = true
+        syncActionButtonVisibility()
     }
 
     override func mouseExited(with event: NSEvent) {
         isHovered = false
-        needsLayout = true
-        needsDisplay = true
+        syncActionButtonVisibility()
     }
 
     override func mouseUp(with event: NSEvent) {
         let pt = convert(event.locationInWindow, from: nil)
         guard bounds.contains(pt) else { return }
+        if !hubBtn.isHidden && hubBtn.frame.contains(pt) { return }
         if !editBtn.isHidden && editBtn.frame.contains(pt) { return }
         if !deleteBtn.isHidden && deleteBtn.frame.contains(pt) { return }
         onSelect?()
     }
 
-    override func rightMouseDown(with event: NSEvent) {
+    internal func buildContextMenu() -> NSMenu {
         let menu = NSMenu()
         let switchItem = NSMenuItem(title: "切换至此工作区", action: #selector(menuSwitch), keyEquivalent: "")
         switchItem.target = self
@@ -1852,7 +2367,11 @@ private final class WorkspaceRowView: NSView {
         let deleteItem = NSMenuItem(title: "删除工作区", action: #selector(menuDelete), keyEquivalent: "")
         deleteItem.target = self
         menu.addItem(deleteItem)
+        return menu
+    }
 
+    override func rightMouseDown(with event: NSEvent) {
+        let menu = buildContextMenu()
         onMenuTracking?(true)
         defer { onMenuTracking?(false) }
         NSMenu.popUpContextMenu(menu, with: event, for: self)
@@ -1862,6 +2381,96 @@ private final class WorkspaceRowView: NSView {
     @objc private func menuUpdateHere() { onUpdateHere?() }
     @objc private func menuEdit() { onEdit?() }
     @objc private func menuDelete() { onDelete?() }
+
+    override func isAccessibilityElement() -> Bool { true }
+    override func accessibilityRole() -> NSAccessibility.Role? { .button }
+
+    override func accessibilityLabel() -> String? {
+        guard let workspace else { return titleLabel.stringValue }
+        let subtitle = workspace.layoutSummaryText
+        if isActiveWorkspace {
+            let activeText = GotooL10n.text("workspace.switcher.row.activeState", defaultValue: "Active")
+            return "\(workspace.name), \(activeText), \(subtitle)"
+        }
+        return "\(workspace.name), \(subtitle)"
+    }
+
+    override func accessibilityValue() -> Any? {
+        isActiveWorkspace
+            ? GotooL10n.text("workspace.switcher.row.activeState", defaultValue: "Active")
+            : nil
+    }
+
+    override func isAccessibilitySelected() -> Bool {
+        isActiveWorkspace || isKeyboardHighlighted
+    }
+
+    override func accessibilityChildren() -> [Any]? {
+        var children: [Any] = []
+        if !hubBtn.isHidden { children.append(hubBtn) }
+        if !editBtn.isHidden { children.append(editBtn) }
+        if !deleteBtn.isHidden { children.append(deleteBtn) }
+        return children
+    }
+
+    override func accessibilityCustomActions() -> [NSAccessibilityCustomAction]? {
+        var actions: [NSAccessibilityCustomAction] = []
+        let switchTitle = GotooL10n.text("workspace.switcher.action.switch", defaultValue: "Switch to Workspace")
+        actions.append(
+            NSAccessibilityCustomAction(name: switchTitle) { [weak self] in
+                MainActor.assumeIsolated {
+                    guard let self, let onSelect = self.onSelect else { return false }
+                    onSelect()
+                    return true
+                }
+            }
+        )
+        let updateTitle = GotooL10n.text("workspace.switcher.action.update", defaultValue: "Update with Current Layout")
+        actions.append(
+            NSAccessibilityCustomAction(name: updateTitle) { [weak self] in
+                MainActor.assumeIsolated {
+                    guard let self, let onUpdateHere = self.onUpdateHere else { return false }
+                    onUpdateHere()
+                    return true
+                }
+            }
+        )
+        let editTitle = GotooL10n.text("workspace.switcher.action.edit", defaultValue: "Rename and Change Icon")
+        actions.append(
+            NSAccessibilityCustomAction(name: editTitle) { [weak self] in
+                MainActor.assumeIsolated {
+                    guard let self, let onEdit = self.onEdit else { return false }
+                    onEdit()
+                    return true
+                }
+            }
+        )
+        if hasLinkedHub {
+            let hubTitle = GotooL10n.text("workspace.hub.openLinked", defaultValue: "Open Linked Project Hub")
+            actions.append(
+                NSAccessibilityCustomAction(name: hubTitle) { [weak self] in
+                    MainActor.assumeIsolated {
+                        guard let self, let hubID = self.workspace?.linkedHubID, let onOpenLinkedHub = self.onOpenLinkedHub else {
+                            return false
+                        }
+                        onOpenLinkedHub(hubID)
+                        return true
+                    }
+                }
+            )
+        }
+        let deleteTitle = GotooL10n.text("workspace.switcher.action.delete", defaultValue: "Delete Workspace")
+        actions.append(
+            NSAccessibilityCustomAction(name: deleteTitle) { [weak self] in
+                MainActor.assumeIsolated {
+                    guard let self, let onDelete = self.onDelete else { return false }
+                    onDelete()
+                    return true
+                }
+            }
+        )
+        return actions
+    }
 
     override func draw(_ dirtyRect: NSRect) {
         let theme = AppState.shared.resolvedTheme
@@ -1877,5 +2486,6 @@ private final class WorkspaceRowView: NSView {
             theme.controlBg.setFill()
             path.fill()
         }
+        drawKeyboardFocusRingIfNeeded()
     }
 }

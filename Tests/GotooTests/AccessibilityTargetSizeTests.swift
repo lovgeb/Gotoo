@@ -930,4 +930,112 @@ struct AccessibilityTargetSizeTests {
         #expect(handleFrame.height >= DesignTokens.minPointerTarget)
         #expect(abs(hairlineFrame.width - DesignTokens.strokeHairline) <= 0.01)
     }
+
+    @MainActor
+    @Test("WorkspacePopoverController searchClearBtn and WorkspaceRowView actions meet 24x24pt with 4pt gaps")
+    func workspaceSwitcherTargetSizesAndGaps() throws {
+        _ = NSApplication.shared
+        let state = AppState.shared
+        let origSettings = state.settings
+        defer { state.updateSettings { $0 = origSettings } }
+
+        let hub = ProjectHub(name: "Release Hub")
+        let ws = SavedWorkspace(name: "Release", tabs: [], iconName: "folder.fill", linkedHubID: hub.id)
+        state.updateSettings {
+            $0.projectHubs = [hub]
+            $0.workspaces = [ws]
+            $0.activeWorkspaceID = ws.id
+        }
+
+        let popover = WorkspacePopoverController()
+        popover.reloadData()
+        popover.applySearchQuery("Rel")
+        popover.view.layoutSubtreeIfNeeded()
+
+        let clearBtn = popover.searchClearButtonForTesting
+        #expect(clearBtn.isHidden == false)
+        #expect(clearBtn.frame.width >= DesignTokens.minPointerTargetSize)
+        #expect(clearBtn.frame.height >= DesignTokens.minPointerTargetSize)
+
+        let row = try #require(popover.rowViewsForTesting.first)
+        row.setKeyboardHighlighted(true)
+        row.layoutSubtreeIfNeeded()
+
+        let hubFrame = row.hubButtonForTesting.frame
+        let editFrame = row.editButtonForTesting.frame
+        let deleteFrame = row.deleteButtonForTesting.frame
+        for frame in [hubFrame, editFrame, deleteFrame] {
+            #expect(frame.width >= DesignTokens.minPointerTargetSize)
+            #expect(frame.height >= DesignTokens.minPointerTargetSize)
+        }
+        #expect(editFrame.minX - hubFrame.maxX >= DesignTokens.compactControlGap)
+        #expect(deleteFrame.minX - editFrame.maxX >= DesignTokens.compactControlGap)
+    }
+
+    @MainActor
+    @Test("WorkspacePopoverController conforms to TextScaleResponsive and renders without label clipping at 200% text scale")
+    func workspacePopoverScalesCleanlyAt200Percent() throws {
+        _ = NSApplication.shared
+        let state = AppState.shared
+        let origSettings = state.settings
+        let prevScale = state.settings.textScale
+        defer {
+            state.updateSettings { $0 = origSettings }
+            AppState.shared.applyTextScale(prevScale)
+        }
+
+        let ws1 = SavedWorkspace(name: "Alpha Workspace", tabs: [], iconName: "folder.fill")
+        let ws2 = SavedWorkspace(name: "Beta Workspace", tabs: [], iconName: "terminal.fill")
+        state.updateSettings {
+            $0.workspaces = [ws1, ws2]
+            $0.activeWorkspaceID = ws1.id
+        }
+
+        let popover = WorkspacePopoverController()
+        let isResponsive = (popover as AnyObject) is any TextScaleResponsive
+        #expect(isResponsive == true)
+
+        AppState.shared.applyTextScale(1.0)
+        popover.reloadData()
+        popover.openCreateFormForTesting()
+        popover.view.layoutSubtreeIfNeeded()
+        let widthAt100 = popover.view.bounds.width
+        let heightAt100 = popover.view.bounds.height
+
+        AppState.shared.applyTextScale(2.0)
+        popover.applyTextScale()
+        popover.view.layoutSubtreeIfNeeded()
+
+        let boundsAt200 = popover.view.bounds
+        #expect(boundsAt200.width > widthAt100)
+        #expect(boundsAt200.height > heightAt100)
+
+        let labelsToCheck: [NSTextField] = [
+            popover.activeTitleLabelForTesting,
+            popover.activeSubtitleLabelForTesting,
+            popover.formHeaderLabelForTesting,
+            popover.formHintLabelForTesting,
+            popover.keyboardHintsLabelForTesting,
+        ]
+        for label in labelsToCheck where !label.isHidden {
+            let neededH = ceil(label.intrinsicContentSize.height)
+            #expect(label.frame.height + 0.5 >= neededH)
+        }
+
+        let row = try #require(popover.rowViewsForTesting.first)
+        row.layoutSubtreeIfNeeded()
+        #expect(row.titleLabelForTesting.frame.height + 0.5 >= ceil(row.titleLabelForTesting.intrinsicContentSize.height))
+        #expect(row.subtitleLabelForTesting.frame.height + 0.5 >= ceil(row.subtitleLabelForTesting.intrinsicContentSize.height))
+
+        // Icon choice buttons remain >= 24x24pt and inside formCard at 200% scale
+        let formBounds = popover.formCardForTesting.bounds
+        for btn in popover.iconChoiceButtonsForTesting {
+            #expect(btn.frame.width >= DesignTokens.minPointerTargetSize)
+            #expect(btn.frame.height >= DesignTokens.minPointerTargetSize)
+            #expect(btn.frame.minX >= 0)
+            #expect(btn.frame.maxX <= formBounds.width)
+            #expect(btn.frame.minY >= 0)
+            #expect(btn.frame.maxY <= formBounds.height)
+        }
+    }
 }
