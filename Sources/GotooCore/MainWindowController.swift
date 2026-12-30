@@ -3234,6 +3234,7 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
         }
         if let wsView = workspacePopover?.view {
             DesignTokens.refreshFonts(in: wsView)
+            workspacePopover?.applyTextScale()
         }
         GotooTooltipController.shared.refreshThemeIfVisible()
         layoutWindowSubtree()
