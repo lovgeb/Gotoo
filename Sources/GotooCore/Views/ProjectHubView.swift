@@ -1666,6 +1666,7 @@ internal final class ProjectHubItemCardView: GotooFocusableView, GotooThemeable,
     internal var subtitleLabelForTesting: NSTextField { subtitleLabel }
     internal var offlineBadgeLabelForTesting: NSTextField { offlineBadgeLabel }
     internal var locateButtonForTesting: GotooPillButton { locateBtn }
+    internal var pinButtonForTesting: GotooHoverButton { pinBtn }
     internal var starButtonForTesting: GotooHoverButton { starBtn }
     internal var removeButtonForTesting: GotooHoverButton { removeBtn }
     internal var availabilityForTesting: ProjectHubItemAvailability { availability }
