@@ -20,6 +20,8 @@ public final class FolderSyncWindowController: GotooAccessibleWindowController, 
     private var activeExecuteTask: Task<Void, Never>?
     private var activeDiffTask: Task<Void, Never>?
     private var diffStagingDirectory: URL?
+    private var activeDiffWindows: [FileDiffWindowController] = []
+    public var currentFileDiffWindowForTesting: FileDiffWindowController? { activeDiffWindows.last }
     private var scanGeneration: UInt64 = 0
     private var executeGeneration: UInt64 = 0
 
@@ -1831,12 +1833,16 @@ public final class FolderSyncWindowController: GotooAccessibleWindowController, 
         let settings = appState.settings
         let probeLeft = URL(fileURLWithPath: "/tmp/left")
         let probeRight = URL(fileURLWithPath: "/tmp/right")
-        if case .failure(let error) = DiffToolService.resolveInvocation(
+        let probeResolution: DiffToolResolution
+        switch DiffToolService.resolveComparison(
             left: probeLeft,
             right: probeRight,
             configuredTool: settings.diffToolPreset,
             customCommand: settings.customDiffToolCommand
         ) {
+        case .success(let resolved):
+            probeResolution = resolved
+        case .failure(let error):
             if case .notConfiguredOrInstalled = error {
                 DiffToolService.presentMissingToolAlert(window: window) { [weak self] in
                     self?.onOpenDiffToolSettings?()
@@ -1853,9 +1859,30 @@ public final class FolderSyncWindowController: GotooAccessibleWindowController, 
             return
         }
 
+        let isBuiltInMode: Bool
+        if case .builtIn = probeResolution {
+            isBuiltInMode = true
+        } else {
+            isBuiltInMode = false
+        }
+
+        let leftEP = leftEndpoint
+        let rightEP = rightEndpoint
+        let needsRemoteStaging = (leftEP.localRootURL == nil || rightEP.localRootURL == nil)
+
         let stagingRoot: URL
+        let ownedBuiltInStagingDir: URL?
         do {
-            stagingRoot = try ensureDiffStagingDirectory()
+            if isBuiltInMode && needsRemoteStaging {
+                let perItemDir = FileManager.default.temporaryDirectory
+                    .appendingPathComponent("gotoo-folder-sync-builtin-diff-\(UUID().uuidString)", isDirectory: true)
+                try FileManager.default.createDirectory(at: perItemDir, withIntermediateDirectories: true)
+                stagingRoot = perItemDir
+                ownedBuiltInStagingDir = perItemDir
+            } else {
+                stagingRoot = try ensureDiffStagingDirectory()
+                ownedBuiltInStagingDir = nil
+            }
         } catch {
             summaryLabel.setAccessibleStatus(
                 error.localizedDescription,
@@ -1872,15 +1899,13 @@ public final class FolderSyncWindowController: GotooAccessibleWindowController, 
         let token = ToolOperationCancelToken()
         activeDiffToken = token
 
-        let leftEP = leftEndpoint
-        let rightEP = rightEndpoint
         let leftSnap = item.leftSnapshot ?? lastPlan?.leftSnapshots[item.relativePath]
         let rightSnap = item.rightSnapshot ?? lastPlan?.rightSnapshots[item.relativePath]
         let configuredTool = settings.diffToolPreset
         let customCommand = settings.customDiffToolCommand
         let relPath = item.relativePath
 
-        if leftEP.localRootURL == nil || rightEP.localRootURL == nil {
+        if needsRemoteStaging {
             summaryLabel.setAccessibleStatus(
                 String(
                     format: GotooL10n.text(
@@ -1915,16 +1940,71 @@ public final class FolderSyncWindowController: GotooAccessibleWindowController, 
                     isCancelled: token.isCancelledClosure
                 )
                 let (leftURL, rightURL) = try await (leftURLTask, rightURLTask)
-                guard let self, !token.isCancelled, !Task.isCancelled else { return }
+                guard let self, !token.isCancelled, !Task.isCancelled else {
+                    if let ownedBuiltInStagingDir {
+                        try? FileManager.default.removeItem(at: ownedBuiltInStagingDir)
+                    }
+                    return
+                }
                 self.activeDiffTask = nil
                 self.activeDiffToken = nil
-                switch DiffToolService.launch(
+
+                switch DiffToolService.resolveComparison(
                     left: leftURL,
                     right: rightURL,
                     configuredTool: configuredTool,
                     customCommand: customCommand
                 ) {
-                case .success(let toolName):
+                case .success(.external(let invocation)):
+                    switch DiffToolService.launchExternal(invocation) {
+                    case .success(let toolName):
+                        self.summaryLabel.setAccessibleStatus(
+                            String(
+                                format: GotooL10n.text(
+                                    "folderSync.compare.launched",
+                                    defaultValue: "Opened \"%@\" in %@"
+                                ),
+                                relPath,
+                                toolName
+                            ),
+                            priority: .low,
+                            channel: .folderSync,
+                            service: self.announcementService,
+                            element: self.window
+                        )
+                    case .failure(let error):
+                        self.summaryLabel.setAccessibleStatus(
+                            error.localizedDescription,
+                            priority: .high,
+                            channel: .folderSync,
+                            service: self.announcementService,
+                            element: self.window
+                        )
+                    }
+                case .success(.builtIn(let resolvedLeft, let resolvedRight)):
+                    let externalInvocation = DiffToolService.firstAvailableExternalInvocation(
+                        left: resolvedLeft,
+                        right: resolvedRight,
+                        customCommand: customCommand
+                    )
+                    let diffWindow = FileDiffWindowController(
+                        leftURL: resolvedLeft,
+                        rightURL: resolvedRight,
+                        leftDisplayName: "\(leftEP.displayName): \(relPath)",
+                        rightDisplayName: "\(rightEP.displayName): \(relPath)",
+                        externalInvocation: externalInvocation
+                    )
+                    diffWindow.onWindowWillClose = { [weak self, weak diffWindow] in
+                        if let ownedBuiltInStagingDir {
+                            try? FileManager.default.removeItem(at: ownedBuiltInStagingDir)
+                        }
+                        if let self, let diffWindow {
+                            self.activeDiffWindows.removeAll { $0 === diffWindow }
+                        }
+                    }
+                    self.activeDiffWindows.append(diffWindow)
+                    diffWindow.showWindow(nil)
+                    diffWindow.window?.makeKeyAndOrderFront(nil)
                     self.summaryLabel.setAccessibleStatus(
                         String(
                             format: GotooL10n.text(
@@ -1932,7 +2012,7 @@ public final class FolderSyncWindowController: GotooAccessibleWindowController, 
                                 defaultValue: "Opened \"%@\" in %@"
                             ),
                             relPath,
-                            toolName
+                            DiffToolPreset.builtIn.localizedTitle
                         ),
                         priority: .low,
                         channel: .folderSync,
@@ -1940,10 +2020,16 @@ public final class FolderSyncWindowController: GotooAccessibleWindowController, 
                         element: self.window
                     )
                 case .failure(.notConfiguredOrInstalled):
+                    if let ownedBuiltInStagingDir {
+                        try? FileManager.default.removeItem(at: ownedBuiltInStagingDir)
+                    }
                     DiffToolService.presentMissingToolAlert(window: self.window) { [weak self] in
                         self?.onOpenDiffToolSettings?()
                     }
                 case .failure(let error):
+                    if let ownedBuiltInStagingDir {
+                        try? FileManager.default.removeItem(at: ownedBuiltInStagingDir)
+                    }
                     self.summaryLabel.setAccessibleStatus(
                         error.localizedDescription,
                         priority: .high,
@@ -1953,6 +2039,9 @@ public final class FolderSyncWindowController: GotooAccessibleWindowController, 
                     )
                 }
             } catch {
+                if let ownedBuiltInStagingDir {
+                    try? FileManager.default.removeItem(at: ownedBuiltInStagingDir)
+                }
                 guard let self, !token.isCancelled, !Task.isCancelled else { return }
                 self.activeDiffTask = nil
                 self.activeDiffToken = nil

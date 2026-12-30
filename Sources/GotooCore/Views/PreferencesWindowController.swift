@@ -2559,23 +2559,33 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
                     detectedDefault.displayName
                 )
             }
-            return GotooL10n.text("prefs.general.diffTool.autoNone", defaultValue: "Auto-Detect (None Found)")
+            return GotooL10n.text("prefs.general.diffTool.autoBuiltIn", defaultValue: "Auto-Detect (Built-in Viewer)")
         }()
+        let builtInDiffLabel = DiffToolPreset.builtIn.localizedTitle
         let customDiffLabel = GotooL10n.text("prefs.general.diffTool.customOption", defaultValue: "Custom Command")
-        let diffPopupItems = [autoDiffLabel] + diffToolChoices.map(\.displayName) + [customDiffLabel]
+        let diffPopupItems = [autoDiffLabel, builtInDiffLabel] + diffToolChoices.map(\.displayName) + [customDiffLabel]
         let trimmedDiffPreset = settings.diffToolPreset.trimmingCharacters(in: .whitespacesAndNewlines)
         let selectedDiffIdx: Int = {
+            if trimmedDiffPreset == DiffToolPreset.builtIn.rawValue {
+                return 1
+            }
             if trimmedDiffPreset == DiffToolPreset.custom.rawValue {
                 return diffPopupItems.count - 1
             }
             if let preset = DiffToolPreset(rawValue: trimmedDiffPreset),
                 let matchIdx = diffToolChoices.firstIndex(where: { $0.preset == preset })
             {
-                return matchIdx + 1
+                return matchIdx + 2
             }
             return 0
         }()
         let diffToolSubtitle: String = {
+            if trimmedDiffPreset == DiffToolPreset.builtIn.rawValue {
+                return GotooL10n.text(
+                    "prefs.general.diffTool.builtInSub",
+                    defaultValue: "Native side-by-side and unified diff viewer (no external tool required)"
+                )
+            }
             if trimmedDiffPreset == DiffToolPreset.custom.rawValue {
                 return settings.customDiffToolCommand.isEmpty
                     ? GotooL10n.text("prefs.general.diffTool.customEmptySub", defaultValue: "Enter a custom CLI command with $left and $right below")
@@ -2590,8 +2600,8 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
                 return (detectedDefault.executablePath as NSString).abbreviatingWithTildeInPath
             }
             return GotooL10n.text(
-                "prefs.general.diffTool.noneSub",
-                defaultValue: "No supported diff tool detected (Kaleidoscope, Beyond Compare, FileMerge, Araxis Merge, VS Code, Cursor)"
+                "prefs.general.diffTool.autoBuiltInSub",
+                defaultValue: "Using built-in diff viewer (no external diff tool detected)"
             )
         }()
 
@@ -2737,9 +2747,11 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
                     guard let self else { return }
                     if idx == 0 {
                         AppState.shared.updateSettings { $0.diffToolPreset = "" }
-                    } else if idx == self.diffToolChoices.count + 1 {
+                    } else if idx == 1 {
+                        AppState.shared.updateSettings { $0.diffToolPreset = DiffToolPreset.builtIn.rawValue }
+                    } else if idx == self.diffToolChoices.count + 2 {
                         AppState.shared.updateSettings { $0.diffToolPreset = DiffToolPreset.custom.rawValue }
-                    } else if let choice = self.diffToolChoices[safe: idx - 1] {
+                    } else if let choice = self.diffToolChoices[safe: idx - 2] {
                         AppState.shared.updateSettings { $0.diffToolPreset = choice.preset.rawValue }
                     }
                     self.showPage(.general, preserveScroll: true)

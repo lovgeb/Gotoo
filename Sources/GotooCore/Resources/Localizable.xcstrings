@@ -18082,6 +18082,22 @@
         }
       }
     },
+    "enum.diffToolPreset.builtIn": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Built-in Diff Viewer"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "内置对比查看器"
+          }
+        }
+      }
+    },
     "enum.diffToolPreset.cursor": {
       "localizations": {
         "en": {
@@ -21292,6 +21308,614 @@
           "stringUnit": {
             "state": "translated",
             "value": "请选择文稿、桌面等常规用户目录后重试。"
+          }
+        }
+      }
+    },
+    "fileDiff.a11y.hunkPosition": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Change %d of %d"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "第 %d 处差异，共 %d 处"
+          }
+        }
+      }
+    },
+    "fileDiff.a11y.ignoreWhitespaceOff": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Ignore whitespace disabled"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "已关闭忽略空白"
+          }
+        }
+      }
+    },
+    "fileDiff.a11y.ignoreWhitespaceOn": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Ignore whitespace enabled"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "已开启忽略空白"
+          }
+        }
+      }
+    },
+    "fileDiff.a11y.modeChanged": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Switched to %@ view"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "已切换至%@视图"
+          }
+        }
+      }
+    },
+    "fileDiff.a11y.readySummary": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Comparison ready: %d changes, %d added, %d removed"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "对比完成：共 %d 处差异，新增 %d 行，删除 %d 行"
+          }
+        }
+      }
+    },
+    "fileDiff.a11y.tableHelp": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Use Command-Right-Bracket and Command-Left-Bracket to jump between changes"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "使用 ⌘] 和 ⌘[ 在差异块之间跳转"
+          }
+        }
+      }
+    },
+    "fileDiff.a11y.tableLabel": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "File Differences"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "文件差异列表"
+          }
+        }
+      }
+    },
+    "fileDiff.a11y.viewMode": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Diff View Mode"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "差异视图模式"
+          }
+        }
+      }
+    },
+    "fileDiff.action.ignoreWhitespace": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Ignore Space"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "忽略空白"
+          }
+        }
+      }
+    },
+    "fileDiff.action.openExternal": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Open External"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "外部工具打开"
+          }
+        }
+      }
+    },
+    "fileDiff.action.openInTool": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Open in %@"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "在 %@ 中打开"
+          }
+        }
+      }
+    },
+    "fileDiff.action.retry": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Retry"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "重试"
+          }
+        }
+      }
+    },
+    "fileDiff.binary.differTitle": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Binary / Large File Comparison"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "二进制 / 大文件对比摘要"
+          }
+        }
+      }
+    },
+    "fileDiff.binary.firstDiffOffset": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "First differing byte at offset %lld (0x%llX)"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "首个差异字节位于偏移 %lld (0x%llX)"
+          }
+        }
+      }
+    },
+    "fileDiff.binary.identicalTitle": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Files Are Byte-for-Byte Identical"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "文件内容逐字节完全一致"
+          }
+        }
+      }
+    },
+    "fileDiff.binary.metadataDetail": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Size: %@\nModified: %@\nSHA-256:\n%@"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "大小：%@\n修改时间：%@\nSHA-256：\n%@"
+          }
+        }
+      }
+    },
+    "fileDiff.binary.noDifference": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "SHA-256 digests match and no differing bytes were found."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "SHA-256 摘要一致，未发现任何差异字节。"
+          }
+        }
+      }
+    },
+    "fileDiff.binary.reason.binaryContent": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Binary payload detected. Showing file metadata and SHA-256 digests."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "检测到二进制数据，已切换为元数据与 SHA-256 摘要对比。"
+          }
+        }
+      }
+    },
+    "fileDiff.binary.reason.fileTooLarge": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "File exceeds the %@ inline text diff limit. Showing metadata and SHA-256 summary."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "文件大小超过 %@ 文本对比上限，已切换为元数据与 SHA-256 摘要对比。"
+          }
+        }
+      }
+    },
+    "fileDiff.binary.reason.nonUTF8": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Non-UTF-8 encoding detected. Showing file metadata and SHA-256 digests."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "检测到非 UTF-8 编码，已切换为元数据与 SHA-256 摘要对比。"
+          }
+        }
+      }
+    },
+    "fileDiff.binary.reason.tooManyLines": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "File exceeds the %d line inline diff limit. Showing metadata and SHA-256 summary."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "文件行数超过 %d 行上限，已切换为元数据与 SHA-256 摘要对比。"
+          }
+        }
+      }
+    },
+    "fileDiff.binary.unknownDate": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Unknown"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "未知"
+          }
+        }
+      }
+    },
+    "fileDiff.error.loadTitle": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Unable to Compare Files"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "无法对比文件"
+          }
+        }
+      }
+    },
+    "fileDiff.mode.sideBySide": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Side-by-Side"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "并排对比"
+          }
+        }
+      }
+    },
+    "fileDiff.mode.unified": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Unified"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "统一视图"
+          }
+        }
+      }
+    },
+    "fileDiff.status.binaryDiffer": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Files differ"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "存在差异"
+          }
+        }
+      }
+    },
+    "fileDiff.status.error": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Comparison failed"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "对比失败"
+          }
+        }
+      }
+    },
+    "fileDiff.status.identical": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Files are identical"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "文件内容完全一致"
+          }
+        }
+      }
+    },
+    "fileDiff.status.loading": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Comparing files…"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "正在对比文件…"
+          }
+        }
+      }
+    },
+    "fileDiff.status.summary": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "+%d  -%d  •  %d changes"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "+%d  -%d  •  %d 处差异"
+          }
+        }
+      }
+    },
+    "fileDiff.tooltip.ignoreWhitespace": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Ignore Whitespace (⌥W)"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "忽略空白差异 (⌥W)"
+          }
+        }
+      }
+    },
+    "fileDiff.tooltip.nextChange": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Next Change (⌘])"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "下一处差异 (⌘])"
+          }
+        }
+      }
+    },
+    "fileDiff.tooltip.openExternal": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Open in External Diff Tool"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "在外部对比工具中打开"
+          }
+        }
+      }
+    },
+    "fileDiff.tooltip.previousChange": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Previous Change (⌘[)"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "上一处差异 (⌘[)"
+          }
+        }
+      }
+    },
+    "fileDiff.tooltip.retry": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Retry comparing files"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "重新对比文件"
+          }
+        }
+      }
+    },
+    "fileDiff.tooltip.sideBySide": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Side-by-Side (⌘1)"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "并排对比 (⌘1)"
+          }
+        }
+      }
+    },
+    "fileDiff.tooltip.unified": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Unified (⌘2)"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "统一视图 (⌘2)"
+          }
+        }
+      }
+    },
+    "fileDiff.window.title": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Compare: %@ ↔ %@"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "对比：%@ ↔ %@"
           }
         }
       }
@@ -44854,6 +45478,38 @@
         }
       }
     },
+    "prefs.general.diffTool.autoBuiltIn": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Auto-Detect (Built-in Viewer)"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "自动检测（内置查看器）"
+          }
+        }
+      }
+    },
+    "prefs.general.diffTool.autoBuiltInSub": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Using built-in diff viewer (no external diff tool detected)"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "当前使用内置对比查看器（未检测到外部对比工具）"
+          }
+        }
+      }
+    },
     "prefs.general.diffTool.autoDetected": {
       "localizations": {
         "en": {
@@ -44882,6 +45538,22 @@
           "stringUnit": {
             "state": "translated",
             "value": "自动检测（未检测到）"
+          }
+        }
+      }
+    },
+    "prefs.general.diffTool.builtInSub": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Native side-by-side and unified diff viewer (no external tool required)"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "原生并排与统一视图文件对比查看器（无需安装外部工具）"
           }
         }
       }
