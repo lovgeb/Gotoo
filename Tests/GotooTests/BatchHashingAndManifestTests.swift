@@ -497,4 +497,168 @@ struct BatchHashingAndManifestTests {
         #expect(!batchWC.hasActiveHashTaskForTesting)
         #expect(!batchWC.operationBarForTesting.isRunning)
     }
+
+    @MainActor
+    @Test("Keeps cached displayedBatchRows synchronized across batch hashing, filter toggles, and empty manifests")
+    func keepsDisplayedBatchRowsSynchronizedAcrossLifecycle() async throws {
+        let root = try makeTempDirectory()
+        defer { try? FileManager.default.removeItem(at: root) }
+
+        let goodFile = root.appendingPathComponent("good.txt")
+        let badFile = root.appendingPathComponent("bad.txt")
+        try Data("hello".utf8).write(to: goodFile)
+        try Data("tampered".utf8).write(to: badFile)
+
+        let wc = FileHashWindowController(urls: [root])
+        defer { wc.window?.close() }
+        #expect(wc.isBatchMode)
+
+        for _ in 0..<100 {
+            if !wc.hasActiveHashTaskForTesting { break }
+            try await Task.sleep(for: .milliseconds(20))
+        }
+
+        #expect(!wc.hasActiveHashTaskForTesting)
+        #expect(wc.batchRows.count == 2)
+        #expect(wc.displayedBatchRows == wc.batchRows)
+        #expect(wc.numberOfRows(in: wc.batchTableViewForTesting) == 2)
+
+        // All rows are .computed (non-problem), so mismatch filter empties displayedBatchRows.
+        wc.setShowMismatchesOnly(true)
+        #expect(wc.displayedBatchRows.isEmpty)
+        #expect(wc.numberOfRows(in: wc.batchTableViewForTesting) == 0)
+
+        // Importing a manifest while showMismatchesOnly is enabled keeps displayedBatchRows filtered.
+        let manifestURL = root.appendingPathComponent("SHA256SUMS")
+        let manifestContent = """
+            2cf24dba5fb0a30e26e83b2ac5b9e29e1b161e5c1fa7425e73043362938b9824  good.txt
+            0000000000000000000000000000000000000000000000000000000000000000  bad.txt
+            2cf24dba5fb0a30e26e83b2ac5b9e29e1b161e5c1fa7425e73043362938b9824  missing.txt
+            """
+        try manifestContent.write(to: manifestURL, atomically: true, encoding: .utf8)
+
+        wc.importManifest(from: manifestURL)
+        for _ in 0..<100 {
+            if !wc.hasActiveHashTaskForTesting { break }
+            try await Task.sleep(for: .milliseconds(20))
+        }
+
+        #expect(!wc.hasActiveHashTaskForTesting)
+        #expect(wc.batchRows.count == 3)
+        #expect(wc.displayedBatchRows.count == 2)
+        #expect(wc.displayedBatchRows.allSatisfy(\.state.isProblemState))
+        #expect(wc.numberOfRows(in: wc.batchTableViewForTesting) == 2)
+
+        let filteredReportLines = wc.formattedBatchReport().split(separator: "\n")
+        #expect(filteredReportLines.count == 3)
+
+        // Importing an empty manifest immediately clears cached displayedBatchRows.
+        let emptyManifestURL = root.appendingPathComponent("EMPTY.sha256")
+        try "# empty manifest\n".write(to: emptyManifestURL, atomically: true, encoding: .utf8)
+        wc.importManifest(from: emptyManifestURL)
+        for _ in 0..<100 {
+            if !wc.hasActiveHashTaskForTesting { break }
+            try await Task.sleep(for: .milliseconds(20))
+        }
+
+        #expect(wc.batchRows.isEmpty)
+        #expect(wc.displayedBatchRows.isEmpty)
+        #expect(wc.numberOfRows(in: wc.batchTableViewForTesting) == 0)
+
+        wc.setShowMismatchesOnly(false)
+        #expect(wc.displayedBatchRows.isEmpty)
+        #expect(wc.numberOfRows(in: wc.batchTableViewForTesting) == 0)
+    }
+
+    @MainActor
+    @Test("Coalesces batch table reloads to a bounded count during batch hashing and manifest verification")
+    func coalescesBatchTableReloadsToBoundedCount() async throws {
+        let root = try makeTempDirectory()
+        defer { try? FileManager.default.removeItem(at: root) }
+
+        let fileCount = 60
+        let matchCount = 50
+        let helloSHA256 = "2cf24dba5fb0a30e26e83b2ac5b9e29e1b161e5c1fa7425e73043362938b9824"
+        var manifestLines: [String] = []
+        manifestLines.reserveCapacity(fileCount)
+
+        for idx in 0..<fileCount {
+            let name = String(format: "file-%02d.txt", idx)
+            let fileURL = root.appendingPathComponent(name)
+            let content = idx < matchCount ? "hello" : "tampered-\(idx)"
+            try Data(content.utf8).write(to: fileURL)
+            manifestLines.append("\(helloSHA256)  \(name)")
+        }
+
+        // 1. Folder batch hashing should reload far fewer than 2N + 1 times.
+        let folderWC = FileHashWindowController(urls: [root])
+        defer { folderWC.window?.close() }
+        for _ in 0..<200 {
+            if !folderWC.hasActiveHashTaskForTesting { break }
+            try await Task.sleep(for: .milliseconds(20))
+        }
+
+        #expect(!folderWC.hasActiveHashTaskForTesting)
+        #expect(folderWC.batchRows.count == fileCount)
+        #expect(folderWC.displayedBatchRows.count == fileCount)
+        #expect(folderWC.batchRows.allSatisfy { $0.state == .computed })
+        #expect(folderWC.batchTableReloadCountForTesting < fileCount)
+
+        // 2. Manifest verification should also coalesce reloads instead of reloading per file.
+        let manifestURL = root.appendingPathComponent("SHA256SUMS")
+        try (manifestLines.joined(separator: "\n") + "\n").write(to: manifestURL, atomically: true, encoding: .utf8)
+
+        let manifestWC = FileHashWindowController(urls: [manifestURL])
+        defer { manifestWC.window?.close() }
+        for _ in 0..<200 {
+            if !manifestWC.hasActiveHashTaskForTesting { break }
+            try await Task.sleep(for: .milliseconds(20))
+        }
+
+        #expect(!manifestWC.hasActiveHashTaskForTesting)
+        #expect(manifestWC.batchRows.count == fileCount)
+        #expect(manifestWC.displayedBatchRows.count == fileCount)
+        #expect(manifestWC.batchRows.filter { $0.state == .match }.count == matchCount)
+        #expect(manifestWC.batchRows.filter { $0.state == .mismatch }.count == fileCount - matchCount)
+        #expect(manifestWC.batchTableReloadCountForTesting < fileCount)
+
+        manifestWC.setShowMismatchesOnly(true)
+        #expect(manifestWC.displayedBatchRows.count == fileCount - matchCount)
+        #expect(manifestWC.numberOfRows(in: manifestWC.batchTableViewForTesting) == fileCount - matchCount)
+    }
+
+    @MainActor
+    @Test("Discards buffered coalescer updates from superseded generations when importing a new manifest")
+    func discardsBufferedUpdatesFromSupersededGeneration() async throws {
+        let root = try makeTempDirectory()
+        defer { try? FileManager.default.removeItem(at: root) }
+
+        let helloSHA256 = "2cf24dba5fb0a30e26e83b2ac5b9e29e1b161e5c1fa7425e73043362938b9824"
+        for idx in 0..<40 {
+            let fileURL = root.appendingPathComponent(String(format: "bulk-%02d.txt", idx))
+            try Data("hello".utf8).write(to: fileURL)
+        }
+
+        let singleManifestURL = root.appendingPathComponent("SINGLE.sha256")
+        try "\(helloSHA256)  bulk-00.txt\n".write(to: singleManifestURL, atomically: true, encoding: .utf8)
+
+        let wc = FileHashWindowController(urls: [root])
+        defer { wc.window?.close() }
+
+        // Immediately supersede the folder batch run with a 1-entry manifest.
+        wc.importManifest(from: singleManifestURL)
+        for _ in 0..<100 {
+            if !wc.hasActiveHashTaskForTesting { break }
+            try await Task.sleep(for: .milliseconds(20))
+        }
+        // Wait past the 50 ms coalescer window to ensure no stale flush mutates the new generation.
+        try await Task.sleep(for: .milliseconds(80))
+
+        #expect(!wc.hasActiveHashTaskForTesting)
+        #expect(wc.batchRows.count == 1)
+        #expect(wc.displayedBatchRows.count == 1)
+        #expect(wc.batchRows[0].relativePath == "bulk-00.txt")
+        #expect(wc.batchRows[0].state == .match)
+        #expect(wc.numberOfRows(in: wc.batchTableViewForTesting) == 1)
+    }
 }

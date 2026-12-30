@@ -1,5 +1,6 @@
 import AppKit
 import GotooAI
+import os
 
 // MARK: - 1. 哈希计算与对比窗口 (⌥⌘H)
 
@@ -57,6 +58,79 @@ public struct BatchHashRow: Identifiable, Equatable, Sendable {
     }
 }
 
+private final class BatchItemUpdateCoalescer: Sendable {
+    struct Entry: Sendable {
+        let rowIndex: Int
+        let item: BatchHashItemResult
+    }
+
+    private struct State: Sendable {
+        var pending: [Entry] = []
+        var flushScheduled: Bool = false
+        var lastFlushUptimeNanos: UInt64 = 0
+        var invalidated: Bool = false
+    }
+
+    private let minIntervalNanos: UInt64
+    private let state = OSAllocatedUnfairLock(initialState: State())
+
+    init(minInterval: TimeInterval = 0.05) {
+        let clamped = max(0, minInterval)
+        self.minIntervalNanos = UInt64((clamped * 1_000_000_000.0).rounded())
+    }
+
+    func enqueue(
+        rowIndex: Int,
+        item: BatchHashItemResult,
+        flushHandler: @escaping @MainActor @Sendable ([Entry]) -> Void
+    ) {
+        let now = DispatchTime.now().uptimeNanoseconds
+        let minIntervalNanos = self.minIntervalNanos
+        let delayNanos: UInt64? = state.withLock { current in
+            guard !current.invalidated else { return nil }
+            current.pending.append(Entry(rowIndex: rowIndex, item: item))
+            guard !current.flushScheduled else { return nil }
+            current.flushScheduled = true
+            if current.lastFlushUptimeNanos == 0 {
+                return 0
+            }
+            let elapsed = now >= current.lastFlushUptimeNanos ? now - current.lastFlushUptimeNanos : 0
+            return elapsed >= minIntervalNanos ? 0 : minIntervalNanos - elapsed
+        }
+
+        guard let delayNanos else { return }
+        Task { @MainActor [self] in
+            if delayNanos > 0 {
+                try? await Task.sleep(for: .nanoseconds(delayNanos))
+            }
+            let batch = self.drainPendingForFlush()
+            guard !batch.isEmpty else { return }
+            flushHandler(batch)
+        }
+    }
+
+    func cancelAndClear() {
+        state.withLock { current in
+            current.invalidated = true
+            current.flushScheduled = false
+            current.pending.removeAll()
+        }
+    }
+
+    private func drainPendingForFlush() -> [Entry] {
+        state.withLock { current in
+            current.flushScheduled = false
+            guard !current.invalidated, !current.pending.isEmpty else {
+                return []
+            }
+            current.lastFlushUptimeNanos = DispatchTime.now().uptimeNanoseconds
+            let drained = current.pending
+            current.pending.removeAll(keepingCapacity: true)
+            return drained
+        }
+    }
+}
+
 @MainActor
 public final class FileHashWindowController:
     GotooAccessibleWindowController,
@@ -90,12 +164,7 @@ public final class FileHashWindowController:
     public private(set) var selectedAlgorithm: ChecksumAlgorithm = .sha256
     public private(set) var showMismatchesOnly: Bool = false
     public private(set) var batchRows: [BatchHashRow] = []
-    public var displayedBatchRows: [BatchHashRow] {
-        if showMismatchesOnly {
-            return batchRows.filter { $0.state.isProblemState }
-        }
-        return batchRows
-    }
+    public private(set) var displayedBatchRows: [BatchHashRow] = []
 
     private let resultCard = GotooCardView(frame: .zero)
     private let fileIconView = NSImageView(frame: .zero)
@@ -143,6 +212,7 @@ public final class FileHashWindowController:
     private var appliedExtraFooterHeight: CGFloat = 0
     private var hashTask: Task<Void, Never>?
     private var hashCancelToken: ToolOperationCancelToken?
+    private var activeBatchItemCoalescer: BatchItemUpdateCoalescer?
     private var hashGeneration: UInt64 = 0
 
     public convenience init(url: URL) {
@@ -266,7 +336,7 @@ public final class FileHashWindowController:
             algorithmPopUp.applyTheme()
             mismatchesOnlyCheck.needsDisplay = true
             batchTableView.backgroundColor = .clear
-            batchTableView.reloadData()
+            reloadBatchTableData()
         } else {
             for (_, field) in valueFields {
                 field.applyTheme()
@@ -668,6 +738,8 @@ public final class FileHashWindowController:
     }
 
     private func stopActiveHashTask() {
+        activeBatchItemCoalescer?.cancelAndClear()
+        activeBatchItemCoalescer = nil
         hashCancelToken?.cancel()
         hashCancelToken = nil
         hashTask?.cancel()
@@ -708,15 +780,16 @@ public final class FileHashWindowController:
         selectedAlgorithm = algorithm
         algorithmPopUp.selectCase(algorithm, in: ChecksumAlgorithm.allCases)
         if isBatchMode {
-            batchTableView.reloadData()
+            reloadBatchTableData()
         }
     }
 
     public func setShowMismatchesOnly(_ enabled: Bool) {
         showMismatchesOnly = enabled
         mismatchesOnlyCheck.isChecked = enabled
+        rebuildDisplayedBatchRows()
         if isBatchMode {
-            batchTableView.reloadData()
+            reloadBatchTableData()
         }
     }
 
@@ -724,6 +797,25 @@ public final class FileHashWindowController:
     internal var hasActiveHashTaskForTesting: Bool { hashTask != nil }
     internal var batchTableViewForTesting: NSTableView { batchTableView }
     internal var statusTextForTesting: String { statusLabel.stringValue }
+    internal private(set) var batchTableReloadCountForTesting: Int = 0
+
+    private func rebuildDisplayedBatchRows() {
+        if showMismatchesOnly {
+            displayedBatchRows = batchRows.filter { $0.state.isProblemState }
+        } else {
+            displayedBatchRows = batchRows
+        }
+    }
+
+    private func reloadBatchTableData() {
+        batchTableReloadCountForTesting += 1
+        batchTableView.reloadData()
+    }
+
+    private func rebuildDisplayedBatchRowsAndReload() {
+        rebuildDisplayedBatchRows()
+        reloadBatchTableData()
+    }
 
     internal func applyHashResultForTesting(_ res: Result<FileHashResult, FileOpError>) {
         stopActiveHashTask()
@@ -879,7 +971,7 @@ public final class FileHashWindowController:
                 )
             }
             self.batchRows = initialRows
-            self.batchTableView.reloadData()
+            self.rebuildDisplayedBatchRowsAndReload()
 
             guard !enumeration.targets.isEmpty else {
                 self.hashTask = nil
@@ -890,6 +982,8 @@ public final class FileHashWindowController:
             }
 
             let targets = enumeration.targets
+            let itemCoalescer = BatchItemUpdateCoalescer(minInterval: 0.05)
+            self.activeBatchItemCoalescer = itemCoalescer
             self.operationBar.startDeterminate(
                 status: GotooL10n.text("fileTools.hash.batch.status.hashing", defaultValue: "Calculating batch hashes…"),
                 fraction: 0.0
@@ -899,9 +993,12 @@ public final class FileHashWindowController:
                 guard let self, !token.isCancelled, self.hashGeneration == generation else { return }
                 self.operationBar.update(progress: snap)
             }
-            let itemHandler: @MainActor @Sendable (BatchHashItemResult, Int) -> Void = { [weak self] item, idx in
+            let batchFlushHandler: @MainActor @Sendable ([BatchItemUpdateCoalescer.Entry]) -> Void = { [weak self] batch in
                 guard let self, !token.isCancelled, self.hashGeneration == generation else { return }
-                self.applyBatchItemResult(item, atRowIndex: idx)
+                for entry in batch {
+                    self.applyBatchItemResult(entry.item, atRowIndex: entry.rowIndex)
+                }
+                self.rebuildDisplayedBatchRowsAndReload()
             }
             let results = await BlockingIOExecutor.run(qos: .userInitiated) {
                 FileService.computeBatchHashes(
@@ -927,21 +1024,23 @@ public final class FileHashWindowController:
                         throttler.emit(snapshot, handler: progressHandler)
                     },
                     onItemCompleted: { idx, item in
-                        Task { @MainActor in
-                            itemHandler(item, idx)
-                        }
+                        itemCoalescer.enqueue(rowIndex: idx, item: item, flushHandler: batchFlushHandler)
                     }
                 )
             }
 
             guard !token.isCancelled, !Task.isCancelled, self.hashGeneration == generation else { return }
+            itemCoalescer.cancelAndClear()
+            if self.activeBatchItemCoalescer === itemCoalescer {
+                self.activeBatchItemCoalescer = nil
+            }
             for (idx, item) in results.enumerated() {
                 self.applyBatchItemResult(item, atRowIndex: idx)
             }
             self.hashTask = nil
             self.hashCancelToken = nil
             self.operationBar.stop(hide: true)
-            self.batchTableView.reloadData()
+            self.rebuildDisplayedBatchRowsAndReload()
             self.updateBatchSummaryStatus(announce: true)
         }
     }
@@ -1128,7 +1227,9 @@ public final class FileHashWindowController:
         let manifestRootURL = manifestURL.deletingLastPathComponent()
         let token = ToolOperationCancelToken()
         let throttler = ToolOperationProgressThrottler(minInterval: 0.05)
+        let itemCoalescer = BatchItemUpdateCoalescer(minInterval: 0.05)
         hashCancelToken = token
+        activeBatchItemCoalescer = itemCoalescer
 
         let verifyingStatus = GotooL10n.text("fileTools.hash.batch.status.verifying", defaultValue: "Verifying manifest…")
         statusLabel.textColor = AppState.shared.resolvedTheme.inkTertiary
@@ -1151,12 +1252,20 @@ public final class FileHashWindowController:
 
             switch preparation {
             case .cancelled:
+                itemCoalescer.cancelAndClear()
+                if self.activeBatchItemCoalescer === itemCoalescer {
+                    self.activeBatchItemCoalescer = nil
+                }
                 self.hashTask = nil
                 self.hashCancelToken = nil
                 self.operationBar.stop(hide: true)
                 return
 
             case .readFailure(let reason):
+                itemCoalescer.cancelAndClear()
+                if self.activeBatchItemCoalescer === itemCoalescer {
+                    self.activeBatchItemCoalescer = nil
+                }
                 self.hashTask = nil
                 self.hashCancelToken = nil
                 self.operationBar.stop(hide: true)
@@ -1174,6 +1283,10 @@ public final class FileHashWindowController:
                 return
 
             case .empty(let primaryAlgorithm):
+                itemCoalescer.cancelAndClear()
+                if self.activeBatchItemCoalescer === itemCoalescer {
+                    self.activeBatchItemCoalescer = nil
+                }
                 self.activeManifestURL = manifestURL
                 self.batchRootURL = manifestRootURL
                 self.fileNameLabel.stringValue = self.batchHeaderTitle()
@@ -1181,7 +1294,7 @@ public final class FileHashWindowController:
                     self.setAlgorithm(primary)
                 }
                 self.batchRows = []
-                self.batchTableView.reloadData()
+                self.rebuildDisplayedBatchRowsAndReload()
                 self.hashTask = nil
                 self.hashCancelToken = nil
                 self.operationBar.stop(hide: true)
@@ -1203,9 +1316,13 @@ public final class FileHashWindowController:
                     self.setAlgorithm(primary)
                 }
                 self.batchRows = rows
-                self.batchTableView.reloadData()
+                self.rebuildDisplayedBatchRowsAndReload()
 
                 guard !preparedTargets.isEmpty else {
+                    itemCoalescer.cancelAndClear()
+                    if self.activeBatchItemCoalescer === itemCoalescer {
+                        self.activeBatchItemCoalescer = nil
+                    }
                     self.hashTask = nil
                     self.hashCancelToken = nil
                     self.operationBar.stop(hide: true)
@@ -1225,9 +1342,12 @@ public final class FileHashWindowController:
                 guard let self, !token.isCancelled, self.hashGeneration == generation else { return }
                 self.operationBar.update(progress: snap)
             }
-            let itemHandler: @MainActor @Sendable (BatchHashItemResult, Int) -> Void = { [weak self] item, rowIndex in
+            let batchFlushHandler: @MainActor @Sendable ([BatchItemUpdateCoalescer.Entry]) -> Void = { [weak self] batch in
                 guard let self, !token.isCancelled, self.hashGeneration == generation else { return }
-                self.applyBatchItemResult(item, atRowIndex: rowIndex)
+                for entry in batch {
+                    self.applyBatchItemResult(entry.item, atRowIndex: entry.rowIndex)
+                }
+                self.rebuildDisplayedBatchRowsAndReload()
             }
 
             let results = await BlockingIOExecutor.run(qos: .userInitiated) {
@@ -1255,14 +1375,16 @@ public final class FileHashWindowController:
                     },
                     onItemCompleted: { targetIdx, item in
                         guard let rowIndex = rowIndexByTargetIndex[safe: targetIdx] else { return }
-                        Task { @MainActor in
-                            itemHandler(item, rowIndex)
-                        }
+                        itemCoalescer.enqueue(rowIndex: rowIndex, item: item, flushHandler: batchFlushHandler)
                     }
                 )
             }
 
             guard !token.isCancelled, !Task.isCancelled, self.hashGeneration == generation else { return }
+            itemCoalescer.cancelAndClear()
+            if self.activeBatchItemCoalescer === itemCoalescer {
+                self.activeBatchItemCoalescer = nil
+            }
             for (targetIdx, item) in results.enumerated() {
                 if let rowIndex = rowIndexByTargetIndex[safe: targetIdx] {
                     self.applyBatchItemResult(item, atRowIndex: rowIndex)
@@ -1271,7 +1393,7 @@ public final class FileHashWindowController:
             self.hashTask = nil
             self.hashCancelToken = nil
             self.operationBar.stop(hide: true)
-            self.batchTableView.reloadData()
+            self.rebuildDisplayedBatchRowsAndReload()
             self.updateBatchSummaryStatus(announce: true)
         }
     }
@@ -1292,7 +1414,6 @@ public final class FileHashWindowController:
         case .failure(let err):
             batchRows[rowIndex].state = .error(err.message)
         }
-        batchTableView.reloadData()
     }
 
     private func updateBatchSummaryStatus(announce: Bool) {
