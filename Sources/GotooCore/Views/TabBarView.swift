@@ -290,6 +290,10 @@ public final class TabBarView: GotooFocusableView, NSSpringLoadingDestination {
         guard let item = tabRects[safe: index] else { return nil }
         return closeHitRect(for: item.rect)
     }
+    internal var inlineRenameFocusRingRectForTesting: NSRect? {
+        recomputeRects()
+        return inlineRenameController.activeFocusRingRect(in: tabRects)
+    }
 
     private func closeHitRect(for tabRect: NSRect) -> NSRect {
         let side = DesignTokens.minPointerTarget
@@ -652,7 +656,7 @@ public final class TabBarView: GotooFocusableView, NSSpringLoadingDestination {
             NSBezierPath(ovalIn: bottomCap).fill()
         }
 
-        if isKeyboardFocused {
+        if !inlineRenameController.drawFocusRingIfEditing(in: tabRects, cornerRadius: 7), isKeyboardFocused {
             let idx = focusedSlotIndex ?? (activeID.flatMap { id in tabs.firstIndex(where: { $0.id == id }) } ?? 0)
             if let item = tabRects[safe: idx] {
                 Self.drawFocusRing(in: item.rect.insetBy(dx: 0.5, dy: 0.5), cornerRadius: 7)
@@ -1111,10 +1115,6 @@ public final class TabBarView: GotooFocusableView, NSSpringLoadingDestination {
         GotooL10n.text("tabBar.a11y.barLabel", defaultValue: "Tab Bar")
     }
 
-    private func closeButtonRect(for tabRect: NSRect) -> NSRect {
-        NSRect(x: tabRect.maxX - 20, y: tabRect.midY - 8, width: 16, height: 16)
-    }
-
     private func makeAccessibilityItems() -> [TabStripAccessibilityBuilder.TabItem] {
         if tabRects.count != tabs.count {
             recomputeRects()
@@ -1143,8 +1143,8 @@ public final class TabBarView: GotooFocusableView, NSSpringLoadingDestination {
             onSelectTab: { [weak self] tabID in
                 self?.onSelectTab?(tabID)
             },
-            closeButtonRect: { [weak self] rect in
-                self?.closeButtonRect(for: rect) ?? .zero
+            closeButtonHitRect: { [weak self] rect in
+                self?.closeHitRect(for: rect) ?? .zero
             },
             closeButtonLabel: { title in
                 String(
@@ -1176,7 +1176,10 @@ public final class TabBarView: GotooFocusableView, NSSpringLoadingDestination {
             onNewTab: { [weak self] in
                 self?.onNewTab?()
             },
-            preActionHook: nil
+            preActionHook: nil,
+            inlineRenameField: { [weak self] in
+                self?.inlineRenameController.activeRenameTarget
+            }
         )
     }
 

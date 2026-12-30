@@ -17,7 +17,7 @@ enum TabStripAccessibilityBuilder {
         let currentTabRect: (UUID, NSRect) -> NSRect
         let isTabSelected: (UUID) -> Bool
         let onSelectTab: (UUID) -> Void
-        let closeButtonRect: (NSRect) -> NSRect
+        let closeButtonHitRect: (NSRect) -> NSRect
         let closeButtonLabel: (String) -> String
         let closeButtonHelp: (() -> String?)?
         let onCloseTab: (UUID) -> Void
@@ -26,6 +26,7 @@ enum TabStripAccessibilityBuilder {
         let plusButtonHelp: (() -> String?)?
         let onNewTab: () -> Void
         let preActionHook: (() -> Void)?
+        let inlineRenameField: (() -> (tabID: UUID, field: NSTextField)?)?
     }
 
     static func makeTabProxy(
@@ -68,9 +69,9 @@ enum TabStripAccessibilityBuilder {
     static func makeChildren(
         for items: [TabItem],
         configuration: Configuration
-    ) -> [GotooAccessibilityProxyElement] {
+    ) -> [Any] {
         let currentTabRect = configuration.currentTabRect
-        let closeButtonRect = configuration.closeButtonRect
+        let closeButtonHitRect = configuration.closeButtonHitRect
         let closeButtonLabel = configuration.closeButtonLabel
         let closeButtonHelp = configuration.closeButtonHelp ?? { nil }
         let onCloseTab = configuration.onCloseTab
@@ -79,12 +80,17 @@ enum TabStripAccessibilityBuilder {
         let plusButtonHelp = configuration.plusButtonHelp ?? { nil }
         let onNewTab = configuration.onNewTab
         let preActionHook = configuration.preActionHook
+        let activeRename = configuration.inlineRenameField?()
 
-        var children: [GotooAccessibilityProxyElement] = []
-        children.reserveCapacity(items.count * 2 + 1)
+        var children: [Any] = []
+        children.reserveCapacity(items.count * 2 + (activeRename == nil ? 1 : 2))
 
         for item in items {
             children.append(makeTabProxy(for: item, configuration: configuration))
+
+            if let activeRename, activeRename.tabID == item.id {
+                children.append(activeRename.field)
+            }
 
             if item.isClosable {
                 let tabID = item.id
@@ -94,7 +100,7 @@ enum TabStripAccessibilityBuilder {
                     hostView: configuration.hostView,
                     role: .button,
                     localFrame: {
-                        closeButtonRect(currentTabRect(tabID, fallbackRect))
+                        closeButtonHitRect(currentTabRect(tabID, fallbackRect))
                     },
                     label: { closeButtonLabel(title) },
                     help: closeButtonHelp,
