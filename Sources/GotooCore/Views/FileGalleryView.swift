@@ -2,7 +2,7 @@ import AppKit
 
 /// 画廊视图：上方大图预览区 + 底部横向胶片条。
 @MainActor
-public final class FileGalleryView: NSView {
+public final class FileGalleryView: NSView, TextScaleResponsive {
 
     public var onOpen: ((FileEntry) -> Void)?
     public var onOpenSelectedEntries: (([FileEntry]) -> Void)?
@@ -19,12 +19,14 @@ public final class FileGalleryView: NSView {
     public var onFocused: (() -> Void)?
     public var onDropURLs: (([URL], URL, Bool) -> Void)?
     public var onNavigateToSidebar: (() -> Bool)?
+    public var announcementService: AccessibilityAnnouncementService = .shared
 
     public var currentDirectory: URL? {
         didSet {
             let nextScopeKey = Self.directoryCacheScopeKey(for: currentDirectory)
             if nextScopeKey != cachedDirectoryScopeKey {
                 clearFolderCountCache()
+                announcementService.cancelPending(for: .fileGallery)
                 cachedDirectoryScopeKey = nextScopeKey
             }
             updateDraggingSourceOperationMasks()
@@ -92,12 +94,23 @@ public final class FileGalleryView: NSView {
     private var cachedEntriesParentPath: String?
     public private(set) var typographyTier: TypographyTier = .standard
     private var effectiveGalleryTier: TypographyTier = .standard
+    private var isUpdatingHeroSynchronously: Bool = false
     internal var heroTitleTextForTesting: String { heroTitleLabel.stringValue }
     internal var heroMetaTextForTesting: String { heroMetaLabel.stringValue }
     internal var folderCountCacheSizeForTesting: Int { folderCountCache.count }
     internal var activeRenameFieldForTesting: InlineRenameOverlayField? { activeRenameField }
     internal var heroSurfaceForTesting: InlineQuickLookSurface { heroSurface }
     internal var heroDisplayModeForTesting: InlineQuickLookSurface.DisplayMode { heroSurface.displayMode }
+    internal var stripCollectionForTesting: NSCollectionView { stripCollection }
+    internal var heroContainerForTesting: BackgroundView { heroContainer }
+    internal var heroTitleLabelForTesting: NSTextField { heroTitleLabel }
+    internal var heroMetaLabelForTesting: NSTextField { heroMetaLabel }
+    internal var stripTopHairlineForTesting: HairlineView { stripTopHairline }
+    internal var stripTrailingFadeForTesting: NSView { stripTrailingFade }
+    internal var stripScrollForTesting: GotooScrollView { stripScroll }
+    internal var stripFlowLayoutForTesting: NSCollectionViewFlowLayout? {
+        stripCollection.collectionViewLayout as? NSCollectionViewFlowLayout
+    }
 
     internal func waitForPendingFolderCountForTesting() async {
         if let task = folderCountTask {
@@ -137,6 +150,45 @@ public final class FileGalleryView: NSView {
             : scale.codeFont
     }
 
+    private static func singleLineHeight(for font: NSFont) -> CGFloat {
+        ceil(font.ascender - font.descender + font.leading)
+    }
+
+    private func resolvedStripNameFont() -> NSFont {
+        DesignTokens.fontSmall(effectiveGalleryTier == .standard ? 10.5 : 10.0)
+    }
+
+    private func resolvedStripItemSize(maxHeight: CGFloat? = nil) -> NSSize {
+        let nameFont = resolvedStripNameFont()
+        let nameLineH = max(DesignTokens.scaledDimension(16), Self.singleLineHeight(for: nameFont) + 4)
+        let desiredH = max(86, 6 + 48 + 4 + nameLineH + 6)
+        let itemH = maxHeight.map { min(desiredH, max(72, $0)) } ?? desiredH
+        let itemW = DesignTokens.scaledDimension(82)
+        return NSSize(width: itemW, height: itemH)
+    }
+
+    public func applyTextScale() {
+        applyAdaptiveTypography(height: bounds.height)
+        heroSurface.applyTextScale()
+        if let flow = stripCollection.collectionViewLayout as? NSCollectionViewFlowLayout {
+            let nextSize = resolvedStripItemSize()
+            if flow.itemSize != nextSize {
+                flow.itemSize = nextSize
+            }
+            flow.invalidateLayout()
+        }
+        let prevSel = stripCollection.selectionIndexPaths
+        stripCollection.reloadData()
+        if !prevSel.isEmpty {
+            stripCollection.selectionIndexPaths = prevSel
+            refreshVisibleSelections()
+        }
+        needsLayout = true
+        if bounds.width > 0 && bounds.height > 0 {
+            layoutSubtreeIfNeeded()
+        }
+    }
+
     public var selectedEntries: [FileEntry] {
         stripCollection.selectionIndexPaths.compactMap { entries[safe: $0.item] }
     }
@@ -155,15 +207,25 @@ public final class FileGalleryView: NSView {
     private func setup() {
         wantsLayer = true
         registerForDraggedTypes(FileDragDrop.acceptedDraggedTypes)
+        setAccessibilityElement(false)
+        setAccessibilityRole(.group)
+        setAccessibilityLabel(GotooL10n.text("gallery.a11y.container", defaultValue: "Gallery View"))
 
         heroContainer.cornerRadius = DesignTokens.radiusPanel
         heroContainer.borderWidth = 0
+        heroContainer.setAccessibilityElement(false)
+        heroContainer.setAccessibilityRole(.group)
+        heroContainer.setAccessibilityLabel(GotooL10n.text("gallery.a11y.heroPreview", defaultValue: "Gallery Preview"))
         heroSurface.prefersHighResolutionThumbnailSize = 320
         heroSurface.showsCodeHeader = false
         heroSurface.codeFont = DesignTokens.fontMonospace(11.5)
         heroSurface.onNavigationKeyDown = { [weak self] event in
             self?.forwardKeyDown(event)
             return true
+        }
+        heroSurface.onDisplayModeChanged = { [weak self] mode in
+            guard let self, !self.isUpdatingHeroSynchronously else { return }
+            self.announcePreviewModeUpdate(mode)
         }
 
         heroTitleLabel.font = DesignTokens.fontTitle(15)
@@ -178,7 +240,7 @@ public final class FileGalleryView: NSView {
 
         let flow = NSCollectionViewFlowLayout()
         flow.scrollDirection = .horizontal
-        flow.itemSize = NSSize(width: 82, height: 86)
+        flow.itemSize = resolvedStripItemSize()
         flow.minimumLineSpacing = 8
         flow.minimumInteritemSpacing = 8
         flow.sectionInset = NSEdgeInsets(top: 8, left: 14, bottom: 8, right: 14)
@@ -190,10 +252,15 @@ public final class FileGalleryView: NSView {
         stripCollection.allowsEmptySelection = true
         stripCollection.allowsMultipleSelection = true
         stripCollection.backgroundColors = [.clear]
+        stripCollection.setAccessibilityRole(.list)
+        stripCollection.setAccessibilityLabel(GotooL10n.text("gallery.a11y.filmstrip", defaultValue: "Gallery Filmstrip"))
         stripCollection.register(GalleryStripItem.self, forItemWithIdentifier: NSUserInterfaceItemIdentifier("GalleryStripItem"))
         stripCollection.registerForDraggedTypes(FileDragDrop.acceptedDraggedTypes)
         stripCollection.setDraggingSourceOperationMask(FileDragDrop.localSourceOperationMask, forLocal: true)
         stripCollection.setDraggingSourceOperationMask(FileDragDrop.externalSourceOperationMask, forLocal: false)
+
+        stripTopHairline.setAccessibilityElement(false)
+        stripTrailingFade.setAccessibilityElement(false)
 
         stripCollection.onDoubleClickItem = { [weak self] ip in
             guard let self, let entry = self.entries[safe: ip.item] else { return }
@@ -299,8 +366,11 @@ public final class FileGalleryView: NSView {
         if nextTier != effectiveGalleryTier {
             applyAdaptiveTypography(height: bounds.height)
         }
-        let stripH: CGFloat = 104
         let pad: CGFloat = 14
+        let unClampedItemSize = resolvedStripItemSize()
+        let desiredStripH = unClampedItemSize.height + 18
+        let maxStripH = max(86, floor(min(bounds.height * 0.42, bounds.height - 120 - pad * 2)))
+        let stripH = bounds.height > 0 ? min(desiredStripH, maxStripH) : desiredStripH
         stripScroll.frame = NSRect(x: 0, y: 0, width: bounds.width, height: stripH)
         stripTopHairline.frame = NSRect(x: 0, y: stripH, width: bounds.width, height: DesignTokens.strokeHairline)
         let fadeW: CGFloat = 36
@@ -311,12 +381,32 @@ public final class FileGalleryView: NSView {
 
         let hw = heroContainer.bounds.width
         let hh = heroContainer.bounds.height
-        heroMetaLabel.frame = NSRect(x: 16, y: 12, width: hw - 32, height: 16)
-        heroTitleLabel.frame = NSRect(x: 16, y: 30, width: hw - 32, height: 20)
-        let heroContentFrame = NSRect(x: 20, y: 58, width: max(40, hw - 40), height: max(40, hh - 74))
+        let metaFont = heroMetaLabel.font ?? DesignTokens.typography(for: effectiveGalleryTier).listMetaFont
+        let titleFont = heroTitleLabel.font ?? DesignTokens.typography(for: effectiveGalleryTier).heroTitleFont
+        let metaH = max(
+            DesignTokens.scaledDimension(16),
+            ceil(heroMetaLabel.fittingSize.height),
+            Self.singleLineHeight(for: metaFont) + 2
+        )
+        let titleH = max(
+            DesignTokens.scaledDimension(20),
+            ceil(heroTitleLabel.fittingSize.height),
+            Self.singleLineHeight(for: titleFont) + 2
+        )
+        let metaY: CGFloat = 12
+        let titleY = metaY + metaH + 2
+        let contentY = titleY + titleH + 8
+        heroMetaLabel.frame = NSRect(x: 16, y: metaY, width: max(0, hw - 32), height: metaH)
+        heroTitleLabel.frame = NSRect(x: 16, y: titleY, width: max(0, hw - 32), height: titleH)
+        let heroContentFrame = NSRect(x: 20, y: contentY, width: max(40, hw - 40), height: max(40, hh - contentY - 16))
         heroSurface.frame = heroContentFrame
 
         if let flow = stripCollection.collectionViewLayout as? NSCollectionViewFlowLayout {
+            let targetItemSize = resolvedStripItemSize(maxHeight: stripH - 16)
+            if abs(flow.itemSize.width - targetItemSize.width) > 0.5 || abs(flow.itemSize.height - targetItemSize.height) > 0.5 {
+                flow.itemSize = targetItemSize
+                flow.invalidateLayout()
+            }
             let contentW = max(stripScroll.contentSize.width, flow.collectionViewContentSize.width)
             let contentH = max(stripH, stripScroll.contentSize.height)
             if abs(stripCollection.frame.width - contentW) > 0.5 || abs(stripCollection.frame.height - contentH) > 0.5 {
@@ -374,16 +464,20 @@ public final class FileGalleryView: NSView {
 
         layoutSubtreeIfNeeded()
         let labelFrame = heroTitleLabel.frame
+        let font = heroTitleLabel.font ?? DesignTokens.typography(for: effectiveGalleryTier).heroTitleFont
         let maxW = max(120, heroContainer.bounds.width - 24)
         let width = min(max(180, labelFrame.width), maxW)
-        let height: CGFloat = 26
+        let height = max(
+            DesignTokens.scaledDimension(26),
+            ceil(labelFrame.height) + 6,
+            Self.singleLineHeight(for: font) + 8
+        )
         let overlayX = max(12, min(heroContainer.bounds.width - width - 12, labelFrame.midX - width / 2))
         let overlayY = max(4, min(heroContainer.bounds.height - height - 4, labelFrame.midY - height / 2))
         let field = InlineRenameOverlayField(frame: NSRect(x: overlayX, y: overlayY, width: width, height: height))
         heroTitleLabel.isHidden = true
         heroContainer.addSubview(field)
         activeRenameField = field
-        let font = heroTitleLabel.font ?? DesignTokens.typography(for: effectiveGalleryTier).heroTitleFont
         field.begin(entry: entry, multiLineCentered: true, font: font) { [weak self, weak field] newName in
             field?.removeFromSuperview()
             self?.heroTitleLabel.isHidden = false
@@ -437,6 +531,7 @@ public final class FileGalleryView: NSView {
             onSelectionChanged?(selectedEntries)
         } else {
             cancelFolderCountTask()
+            announcementService.cancelPending(for: .fileGallery)
             activeRenameField?.removeFromSuperview()
             activeRenameField = nil
             heroTitleLabel.isHidden = false
@@ -696,8 +791,11 @@ public final class FileGalleryView: NSView {
         guard let entry = entries[safe: index] else { return }
         heroTitleLabel.stringValue = entry.name
         heroMetaLabel.stringValue = heroMetaString(for: entry, sizeOrCountText: entry.formattedSize)
+        isUpdatingHeroSynchronously = true
         heroSurface.disableLiveQuickLookView = disableLiveQuickLookView
         heroSurface.display(entry: entry)
+        isUpdatingHeroSynchronously = false
+        announceActiveItem(entry, index: index)
 
         guard isEligibleForLocalFolderCount(entry) else { return }
 
@@ -739,8 +837,75 @@ public final class FileGalleryView: NSView {
             if let count {
                 self.storeFolderCount(count, for: cacheKey)
                 self.heroMetaLabel.stringValue = self.heroMetaString(for: entry, sizeOrCountText: self.formattedFolderCount(count))
+                self.announceFolderCount(count, for: entry)
             }
         }
+    }
+
+    private func announceActiveItem(_ entry: FileEntry, index: Int) {
+        let kind = entry.localizedKind.trimmingCharacters(in: .whitespacesAndNewlines)
+        let message: String
+        if kind.isEmpty {
+            message = String(
+                format: GotooL10n.text("gallery.a11y.announce.activeItemNameOnly", defaultValue: "%@, item %lld of %lld"),
+                entry.name,
+                Int64(index + 1),
+                Int64(entries.count)
+            )
+        } else {
+            message = String(
+                format: GotooL10n.text("gallery.a11y.announce.activeItem", defaultValue: "%@, %@, item %lld of %lld"),
+                entry.name,
+                kind,
+                Int64(index + 1),
+                Int64(entries.count)
+            )
+        }
+        announcementService.announce(
+            message,
+            priority: .medium,
+            channel: .fileGallery,
+            element: window ?? self
+        )
+    }
+
+    private func announceFolderCount(_ count: Int, for entry: FileEntry) {
+        let format =
+            count == 1
+            ? GotooL10n.text("gallery.a11y.announce.folderCount.one", defaultValue: "%@, 1 item")
+            : GotooL10n.text("gallery.a11y.announce.folderCount.other", defaultValue: "%@, %lld items")
+        let message = count == 1 ? String(format: format, entry.name) : String(format: format, entry.name, Int64(count))
+        announcementService.announce(
+            message,
+            priority: .medium,
+            channel: .fileGallery,
+            element: window ?? self
+        )
+    }
+
+    private func announcePreviewModeUpdate(_ mode: InlineQuickLookSurface.DisplayMode) {
+        guard let index = activeIndex, let entry = entries[safe: index] else { return }
+        let message: String
+        switch mode {
+        case .textSnippet:
+            message = String(
+                format: GotooL10n.text("gallery.a11y.announce.textPreview", defaultValue: "Text preview ready for %@"),
+                entry.name
+            )
+        case .liveQuickLook:
+            message = String(
+                format: GotooL10n.text("gallery.a11y.announce.livePreview", defaultValue: "Quick Look preview ready for %@"),
+                entry.name
+            )
+        case .thumbnail, .empty:
+            return
+        }
+        announcementService.announce(
+            message,
+            priority: .medium,
+            channel: .fileGallery,
+            element: window ?? self
+        )
     }
 }
 
@@ -906,7 +1071,12 @@ public final class GalleryStripItem: NSCollectionViewItem {
     private let thumb = NSImageView()
     private let nameLabel = NSTextField(labelWithString: "")
     private var currentEntryID = ""
+    private var currentEntry: FileEntry?
+    private var isCutState = false
     private var isDropHighlighted = false
+
+    internal var thumbViewForTesting: NSImageView { thumb }
+    internal var nameLabelForTesting: NSTextField { nameLabel }
 
     public override var isSelected: Bool {
         didSet {
@@ -919,28 +1089,50 @@ public final class GalleryStripItem: NSCollectionViewItem {
     public override func loadView() {
         view = card
         card.cornerRadius = DesignTokens.radiusControl
+        card.setAccessibilityElement(true)
+        card.setAccessibilityRole(.cell)
+        card.setAccessibilityHelp(
+            GotooL10n.text(
+                "gallery.a11y.stripItemHelp",
+                defaultValue: "Use Left and Right Arrow keys to browse, Space for Quick Look, Return to rename, or Command-Down Arrow to open."
+            )
+        )
+
         thumb.imageScaling = .scaleProportionallyUpOrDown
+        thumb.setAccessibilityElement(false)
         nameLabel.font = DesignTokens.fontSmall(10.5)
         nameLabel.alignment = .center
         nameLabel.lineBreakMode = .byTruncatingMiddle
+        nameLabel.setAccessibilityElement(false)
+        nameLabel.setContentCompressionResistancePriority(.required, for: .vertical)
 
         thumb.translatesAutoresizingMaskIntoConstraints = false
         nameLabel.translatesAutoresizingMaskIntoConstraints = false
         view.addSubview(thumb)
         view.addSubview(nameLabel)
+
+        let thumbWidth = thumb.widthAnchor.constraint(equalToConstant: 48)
+        thumbWidth.priority = .defaultHigh
+        let thumbHeight = thumb.heightAnchor.constraint(equalToConstant: 48)
+        thumbHeight.priority = .defaultHigh
+
         NSLayoutConstraint.activate([
             thumb.topAnchor.constraint(equalTo: view.topAnchor, constant: 6),
             thumb.centerXAnchor.constraint(equalTo: view.centerXAnchor),
-            thumb.widthAnchor.constraint(equalToConstant: 48),
-            thumb.heightAnchor.constraint(equalToConstant: 48),
+            thumbWidth,
+            thumbHeight,
+            thumb.heightAnchor.constraint(greaterThanOrEqualToConstant: 24),
+            thumb.widthAnchor.constraint(equalTo: thumb.heightAnchor),
             nameLabel.topAnchor.constraint(equalTo: thumb.bottomAnchor, constant: 4),
             nameLabel.leadingAnchor.constraint(equalTo: view.leadingAnchor, constant: 4),
             nameLabel.trailingAnchor.constraint(equalTo: view.trailingAnchor, constant: -4),
+            nameLabel.bottomAnchor.constraint(lessThanOrEqualTo: view.bottomAnchor, constant: -4),
         ])
     }
 
     public func configure(entry: FileEntry, selected: Bool, isCut: Bool = false, typographyTier: TypographyTier = .standard) {
         currentEntryID = entry.id
+        currentEntry = entry
         let targetID = entry.id
         nameLabel.font = DesignTokens.fontSmall(typographyTier == .standard ? 10.5 : 10.0)
         thumb.image = ThumbnailService.shared.immediateIcon(for: entry, size: 48)
@@ -955,7 +1147,10 @@ public final class GalleryStripItem: NSCollectionViewItem {
     }
 
     public func setCutState(_ isCut: Bool, entry: FileEntry) {
+        currentEntry = entry
+        isCutState = isCut
         view.alphaValue = isCut ? 0.42 : (entry.isHidden ? 0.54 : 1.0)
+        updateAccessibilitySemantics()
     }
 
     private func applySelectionAppearance() {
@@ -969,23 +1164,49 @@ public final class GalleryStripItem: NSCollectionViewItem {
             card.borderWidth = isSelected ? 0.75 : 0
             card.borderColor = isSelected ? theme.accent.withAlphaComponent(0.45) : .clear
         }
+        card.setAccessibilitySelected(isSelected)
+    }
+
+    private func updateAccessibilitySemantics() {
+        guard let entry = currentEntry else {
+            card.setAccessibilityLabel(nil)
+            card.setAccessibilitySelected(isSelected)
+            return
+        }
+        var parts: [String] = [entry.name]
+        let kind = entry.localizedKind.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !kind.isEmpty {
+            parts.append(kind)
+        }
+        if isCutState {
+            parts.append(GotooL10n.text("gallery.a11y.status.cut", defaultValue: "Cut"))
+        }
+        if entry.isHidden {
+            parts.append(GotooL10n.text("gallery.a11y.status.hidden", defaultValue: "Hidden"))
+        }
+        card.setAccessibilityLabel(parts.joined(separator: ", "))
+        card.setAccessibilitySelected(isSelected)
     }
 
     public func updateSelected(_ selected: Bool, entry: FileEntry) {
+        currentEntry = entry
         if isSelected != selected {
             isSelected = selected
         } else {
             applySelectionAppearance()
         }
+        updateAccessibilitySemantics()
     }
 
     public func setDropTarget(_ highlighted: Bool, selected: Bool, entry: FileEntry) {
+        currentEntry = entry
         isDropHighlighted = highlighted
         if isSelected != selected {
             isSelected = selected
         } else {
             applySelectionAppearance()
         }
+        updateAccessibilitySemantics()
     }
 }
 

@@ -64,6 +64,7 @@ public final class FileBrowserView: NSView, NSTextFieldDelegate {
     public var announcementService: AccessibilityAnnouncementService = .shared {
         didSet {
             loadStateOverlay.announcementService = announcementService
+            galleryView.announcementService = announcementService
         }
     }
 

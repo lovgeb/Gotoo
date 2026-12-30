@@ -5,7 +5,7 @@ import Quartz
 /// high-resolution thumbnail fallback, text snippet fallback, non-focus-stealing key forwarding,
 /// and a shared `disableLiveQuickLookView` gate for headless tests.
 @MainActor
-public final class InlineQuickLookSurface: NSView {
+public final class InlineQuickLookSurface: NSView, TextScaleResponsive {
 
     public enum DisplayMode: Equatable, Sendable {
         case empty
@@ -46,9 +46,13 @@ public final class InlineQuickLookSurface: NSView {
             quickLook?.onNavigationKeyDown = onNavigationKeyDown
         }
     }
+    public var onDisplayModeChanged: ((DisplayMode) -> Void)?
 
     public var codeFont: NSFont = DesignTokens.fontMonospace(11.5) {
         didSet {
+            if !isApplyingTextScale {
+                baseCodeFontSize = Self.unscaledBasePointSize(from: codeFont)
+            }
             codeLabel.font = codeFont
             if !codeCard.isHidden {
                 syncCodeDocumentSize()
@@ -58,6 +62,9 @@ public final class InlineQuickLookSurface: NSView {
 
     public var codeHeaderFont: NSFont = DesignTokens.fontMicro(10) {
         didSet {
+            if !isApplyingTextScale {
+                baseCodeHeaderFontSize = Self.unscaledBasePointSize(from: codeHeaderFont)
+            }
             codeHeaderLabel.font = codeHeaderFont
             needsLayout = true
         }
@@ -67,7 +74,13 @@ public final class InlineQuickLookSurface: NSView {
         codeLabel.font?.pointSize ?? 0
     }
 
-    public private(set) var displayMode: DisplayMode = .empty
+    public private(set) var displayMode: DisplayMode = .empty {
+        didSet {
+            if displayMode != oldValue {
+                onDisplayModeChanged?(displayMode)
+            }
+        }
+    }
 
     internal var hasInstantiatedQuickLookViewForTesting: Bool {
         quickLook != nil
@@ -76,6 +89,20 @@ public final class InlineQuickLookSurface: NSView {
     internal var displayedTextSnippetForTesting: String? {
         codeCard.isHidden ? nil : codeLabel.stringValue
     }
+
+    internal var fallbackImageViewForTesting: NSImageView { fallbackImageView }
+    internal var codeCardForTesting: BackgroundView { codeCard }
+    internal var codeHeaderLabelForTesting: NSTextField { codeHeaderLabel }
+    internal var codeLabelForTesting: NSTextField { codeLabel }
+    internal var codeBottomFadeForTesting: BottomFadeScrimView { codeBottomFade }
+    internal var quickLookAccessibilityLabelForTesting: String? {
+        quickLook?.accessibilityLabel() ?? lastQuickLookAccessibilityLabel
+    }
+
+    private var baseCodeFontSize: CGFloat = 11.5
+    private var baseCodeHeaderFontSize: CGFloat = 10.0
+    private var isApplyingTextScale: Bool = false
+    private var lastQuickLookAccessibilityLabel: String?
 
     private var quickLook: NonStealingQLPreviewView?
     private let fallbackImageView = NSImageView()
@@ -107,23 +134,35 @@ public final class InlineQuickLookSurface: NSView {
     private func setup() {
         wantsLayer = true
         clipsToBounds = true
+        setAccessibilityElement(false)
+        setAccessibilityRole(.group)
+        setAccessibilityLabel(GotooL10n.text("quicklook.a11y.surface", defaultValue: "Inline Preview"))
 
         fallbackImageView.imageScaling = .scaleProportionallyUpOrDown
         fallbackImageView.isHidden = true
+        fallbackImageView.setAccessibilityElement(true)
+        fallbackImageView.setAccessibilityRole(.image)
         addSubview(fallbackImageView)
 
         codeCard.cornerRadius = DesignTokens.radiusPanel
         codeCard.borderWidth = 0
         codeCard.isHidden = true
+        codeCard.setAccessibilityElement(false)
+        codeCard.setAccessibilityRole(.group)
+        codeCard.setAccessibilityLabel(GotooL10n.text("quicklook.a11y.codePreview", defaultValue: "Code preview"))
 
         codeHeaderLabel.font = codeHeaderFont
         codeHeaderLabel.isHidden = !showsCodeHeader
+        codeHeaderLabel.setAccessibilityElement(true)
+        codeHeaderLabel.setAccessibilityRole(.staticText)
 
         codeLabel.isEditable = false
         codeLabel.isSelectable = true
         codeLabel.font = codeFont
         codeLabel.lineBreakMode = .byWordWrapping
         codeLabel.usesSingleLineMode = false
+        codeLabel.setAccessibilityElement(true)
+        codeLabel.setAccessibilityRole(.staticText)
         codeDocView.addSubview(codeLabel)
 
         codeScroll.documentView = codeDocView
@@ -135,6 +174,7 @@ public final class InlineQuickLookSurface: NSView {
         codeScroll.contentInsets = NSEdgeInsets(top: 0, left: 0, bottom: 14, right: 0)
 
         codeBottomFade.isHidden = true
+        codeBottomFade.setAccessibilityElement(false)
         codeBottomFade.attach(to: codeScroll) { [weak self] in
             guard let self, !self.codeCard.isHidden else { return nil }
             return self.codeDocView.frame.height
@@ -146,6 +186,26 @@ public final class InlineQuickLookSurface: NSView {
         addSubview(codeCard)
 
         applyTheme()
+        updateAccessibilityMetadata()
+    }
+
+    public func applyTextScale() {
+        isApplyingTextScale = true
+        defer { isApplyingTextScale = false }
+        codeFont = DesignTokens.fontMonospace(baseCodeFontSize)
+        codeHeaderFont = DesignTokens.fontMicro(baseCodeHeaderFontSize)
+        needsLayout = true
+        if bounds.width > 0 && bounds.height > 0 {
+            layoutSubtreeIfNeeded()
+        } else if !codeCard.isHidden {
+            syncCodeDocumentSize()
+        }
+    }
+
+    private static func unscaledBasePointSize(from font: NSFont) -> CGFloat {
+        let scale = max(1.0, DesignTokens.activeTextScale)
+        let unscaled = font.pointSize / scale
+        return max(8.0, (unscaled * 2.0).rounded() / 2.0)
     }
 
     public override func layout() {
@@ -160,7 +220,8 @@ public final class InlineQuickLookSurface: NSView {
         let cardBounds = codeCard.bounds
         let scrollTopInset: CGFloat
         if showsCodeHeader {
-            let headerH: CGFloat = 15
+            let fittingH = ceil(codeHeaderLabel.fittingSize.height)
+            let headerH: CGFloat = max(DesignTokens.scaledDimension(15), fittingH)
             codeHeaderLabel.frame = NSRect(
                 x: 10,
                 y: max(0, cardBounds.height - 6 - headerH),
@@ -233,6 +294,7 @@ public final class InlineQuickLookSurface: NSView {
         fallbackImageView.image = nil
         fallbackImageView.isHidden = true
         displayMode = .empty
+        updateAccessibilityMetadata()
     }
 
     public func showPlaceholderSymbol(_ symbolName: String, accessibilityDescription: String? = nil) {
@@ -246,6 +308,7 @@ public final class InlineQuickLookSurface: NSView {
         fallbackImageView.image = NSImage(systemSymbolName: symbolName, accessibilityDescription: accessibilityDescription)
         fallbackImageView.isHidden = false
         displayMode = .empty
+        updateAccessibilityMetadata(placeholderDescription: accessibilityDescription)
     }
 
     public func showFallbackImage(_ image: NSImage?) {
@@ -259,6 +322,7 @@ public final class InlineQuickLookSurface: NSView {
         fallbackImageView.image = image
         fallbackImageView.isHidden = (image == nil)
         displayMode = (image == nil) ? .empty : .thumbnail
+        updateAccessibilityMetadata(placeholderDescription: image?.accessibilityDescription)
     }
 
     public func display(entry: FileEntry?) {
@@ -288,6 +352,7 @@ public final class InlineQuickLookSurface: NSView {
                 self.fallbackImageView.image = img
             }
             displayMode = .thumbnail
+            updateAccessibilityMetadata()
             return
         }
 
@@ -318,6 +383,7 @@ public final class InlineQuickLookSurface: NSView {
             quickLook?.previewItem = nil
             fallbackImageView.isHidden = false
             displayMode = .thumbnail
+            updateAccessibilityMetadata()
         } else {
             activateLiveQuickLook(for: previewURL)
         }
@@ -363,6 +429,7 @@ public final class InlineQuickLookSurface: NSView {
             codeLabel.stringValue = snippet.text
             codeLabel.textColor = AppState.shared.resolvedTheme.inkPrimary
             displayMode = .textSnippet
+            updateAccessibilityMetadata()
             needsLayout = true
             syncCodeDocumentSize()
         } else if likelyText {
@@ -375,6 +442,7 @@ public final class InlineQuickLookSurface: NSView {
                 codeBottomFade.isHidden = true
                 fallbackImageView.isHidden = false
                 displayMode = .thumbnail
+                updateAccessibilityMetadata()
             }
         }
     }
@@ -405,6 +473,7 @@ public final class InlineQuickLookSurface: NSView {
         if displayMode == .liveQuickLook {
             fallbackImageView.isHidden = false
             displayMode = (currentEntry == nil) ? .empty : .thumbnail
+            updateAccessibilityMetadata()
         }
     }
 
@@ -418,9 +487,84 @@ public final class InlineQuickLookSurface: NSView {
             codeBottomFade.isHidden = true
             ql.previewItem = url as NSURL
             displayMode = .liveQuickLook
+            updateAccessibilityMetadata(liveQuickLookURL: url)
         } else {
             fallbackImageView.isHidden = false
             displayMode = .thumbnail
+            updateAccessibilityMetadata()
+        }
+    }
+
+    private func updateAccessibilityMetadata(
+        placeholderDescription: String? = nil,
+        liveQuickLookURL: URL? = nil
+    ) {
+        let surfaceDefaultLabel = GotooL10n.text("quicklook.a11y.surface", defaultValue: "Inline Preview")
+        let trimmedPlaceholder = placeholderDescription?.trimmingCharacters(in: .whitespacesAndNewlines)
+
+        if let entry = currentEntry {
+            let kind = entry.localizedKind.trimmingCharacters(in: .whitespacesAndNewlines)
+            let imageLabel: String
+            if kind.isEmpty {
+                imageLabel = String(
+                    format: GotooL10n.text("quicklook.a11y.previewThumbnailNameOnly", defaultValue: "Preview of %@"),
+                    entry.name
+                )
+            } else {
+                imageLabel = String(
+                    format: GotooL10n.text("quicklook.a11y.previewThumbnail", defaultValue: "Preview of %@, %@"),
+                    entry.name,
+                    kind
+                )
+            }
+            fallbackImageView.setAccessibilityRole(.image)
+            fallbackImageView.setAccessibilityLabel(imageLabel)
+
+            let codePreviewLabel = String(
+                format: GotooL10n.text("quicklook.a11y.codePreviewNamed", defaultValue: "Code preview of %@"),
+                entry.name
+            )
+            codeCard.setAccessibilityRole(.group)
+            codeCard.setAccessibilityLabel(codePreviewLabel)
+
+            let liveLabel = String(
+                format: GotooL10n.text("quicklook.a11y.livePreview", defaultValue: "Quick Look preview of %@"),
+                entry.name
+            )
+            lastQuickLookAccessibilityLabel = liveLabel
+            quickLook?.setAccessibilityLabel(liveLabel)
+            setAccessibilityLabel(imageLabel)
+        } else {
+            let fallbackLabel: String?
+            if let trimmedPlaceholder, !trimmedPlaceholder.isEmpty {
+                fallbackLabel = trimmedPlaceholder
+            } else if !fallbackImageView.isHidden {
+                if displayMode == .thumbnail {
+                    fallbackLabel = GotooL10n.text("quicklook.a11y.previewImage", defaultValue: "Preview image")
+                } else {
+                    fallbackLabel = GotooL10n.text("quicklook.a11y.placeholder", defaultValue: "No preview available")
+                }
+            } else {
+                fallbackLabel = nil
+            }
+            fallbackImageView.setAccessibilityRole(.image)
+            fallbackImageView.setAccessibilityLabel(fallbackLabel)
+
+            codeCard.setAccessibilityRole(.group)
+            codeCard.setAccessibilityLabel(GotooL10n.text("quicklook.a11y.codePreview", defaultValue: "Code preview"))
+
+            if let liveQuickLookURL {
+                let liveLabel = String(
+                    format: GotooL10n.text("quicklook.a11y.livePreview", defaultValue: "Quick Look preview of %@"),
+                    liveQuickLookURL.lastPathComponent
+                )
+                lastQuickLookAccessibilityLabel = liveLabel
+                quickLook?.setAccessibilityLabel(liveLabel)
+            } else {
+                lastQuickLookAccessibilityLabel = nil
+                quickLook?.setAccessibilityLabel(nil)
+            }
+            setAccessibilityLabel(fallbackLabel ?? surfaceDefaultLabel)
         }
     }
 
@@ -429,6 +573,9 @@ public final class InlineQuickLookSurface: NSView {
         guard let ql = NonStealingQLPreviewView(frame: bounds, style: .normal) else { return }
         ql.autoresizingMask = [.width, .height]
         ql.onNavigationKeyDown = onNavigationKeyDown
+        if let label = lastQuickLookAccessibilityLabel {
+            ql.setAccessibilityLabel(label)
+        }
         addSubview(ql)
         quickLook = ql
     }
