@@ -66,14 +66,40 @@ public struct HomeGradientSpec: Equatable, Sendable {
     }
 }
 
+/// Sampled average and worst-case luminance RGB values from a backdrop image.
+public struct HomeBackdropColorSample: Equatable, Sendable {
+    public let averageRGB: HomeBackgroundRGB
+    public let brightestRGB: HomeBackgroundRGB
+    public let darkestRGB: HomeBackgroundRGB
+
+    public init(
+        averageRGB: HomeBackgroundRGB,
+        brightestRGB: HomeBackgroundRGB,
+        darkestRGB: HomeBackgroundRGB
+    ) {
+        self.averageRGB = averageRGB
+        self.brightestRGB = brightestRGB
+        self.darkestRGB = darkestRGB
+    }
+}
+
 /// Downscaled, optionally blurred custom wallpaper image ready for rendering on `@MainActor`.
 public struct HomeCustomImageResult: Sendable {
     public let cgImage: CGImage
     public let averageRGB: HomeBackgroundRGB
+    public let brightestRGB: HomeBackgroundRGB
+    public let darkestRGB: HomeBackgroundRGB
 
-    public init(cgImage: CGImage, averageRGB: HomeBackgroundRGB) {
+    public init(
+        cgImage: CGImage,
+        averageRGB: HomeBackgroundRGB,
+        brightestRGB: HomeBackgroundRGB? = nil,
+        darkestRGB: HomeBackgroundRGB? = nil
+    ) {
         self.cgImage = cgImage
         self.averageRGB = averageRGB
+        self.brightestRGB = brightestRGB ?? averageRGB
+        self.darkestRGB = darkestRGB ?? averageRGB
     }
 }
 
@@ -200,12 +226,54 @@ public enum HomeBackgroundRenderer {
         }
     }
 
+    private static func effectiveBackdropExtremes(
+        for config: HomeBackgroundConfig,
+        customImageLoaded: Bool,
+        customAverageRGB: HomeBackgroundRGB?,
+        customBrightestRGB: HomeBackgroundRGB?,
+        customDarkestRGB: HomeBackgroundRGB?
+    ) -> (brightest: HomeBackgroundRGB, darkest: HomeBackgroundRGB)? {
+        switch config.mode {
+        case .none:
+            return nil
+        case .gradient:
+            let stops = gradientSpec(for: config.preset).stops
+            guard let first = stops.first else { return nil }
+            var brightest = first
+            var darkest = first
+            var maxLum = relativeLuminance(of: first)
+            var minLum = maxLum
+            for stop in stops.dropFirst() {
+                let lum = relativeLuminance(of: stop)
+                if lum > maxLum {
+                    maxLum = lum
+                    brightest = stop
+                }
+                if lum < minLum {
+                    minLum = lum
+                    darkest = stop
+                }
+            }
+            return (brightest, darkest)
+        case .customImage:
+            guard customImageLoaded, let average = customAverageRGB else { return nil }
+            let scrimOpacity = HomeBackgroundConfig.clampTintOpacity(config.tintOpacity)
+            let isDarkImage = relativeLuminance(of: average) < 0.45
+            let scrimColor = isDarkImage ? HomeBackgroundRGB(r: 0, g: 0, b: 0) : HomeBackgroundRGB(r: 1, g: 1, b: 1)
+            let brightest = (customBrightestRGB ?? average).blended(with: scrimColor, fraction: scrimOpacity)
+            let darkest = (customDarkestRGB ?? average).blended(with: scrimColor, fraction: scrimOpacity)
+            return (brightest, darkest)
+        }
+    }
+
     /// Resolves frosted card materials, contrast-safe ink colors, and hairline/increased-contrast borders.
     public static func resolveSurfaceStyle(
         baseTheme: ResolvedTheme,
         config: HomeBackgroundConfig,
         customImageLoaded: Bool,
-        customAverageRGB: HomeBackgroundRGB?
+        customAverageRGB: HomeBackgroundRGB?,
+        customBrightestRGB: HomeBackgroundRGB? = nil,
+        customDarkestRGB: HomeBackgroundRGB? = nil
     ) -> HomeSurfaceStyle {
         let cardBorderWidth = baseTheme.isIncreasedContrast ? DesignTokens.strokeRegular : DesignTokens.strokeHairline
         guard
@@ -239,16 +307,37 @@ public enum HomeBackgroundRenderer {
         let isDarkBackdrop = backdropLum < 0.42
         let backdropColor = backdropRGB.nsColor
 
+        let extremes = effectiveBackdropExtremes(
+            for: config,
+            customImageLoaded: customImageLoaded,
+            customAverageRGB: customAverageRGB,
+            customBrightestRGB: customBrightestRGB,
+            customDarkestRGB: customDarkestRGB
+        )
+        let brightestBackdropRGB = extremes?.brightest ?? backdropRGB
+        let darkestBackdropRGB = extremes?.darkest ?? backdropRGB
+        let worstCaseBackdropRGB = isDarkBackdrop ? brightestBackdropRGB : darkestBackdropRGB
+        let luminanceSpread = max(
+            0.0,
+            relativeLuminance(of: brightestBackdropRGB) - relativeLuminance(of: darkestBackdropRGB)
+        )
+
         let cardAlpha: CGFloat
         if baseTheme.isIncreasedContrast {
             cardAlpha = isDarkBackdrop ? 0.88 : 0.90
         } else {
-            cardAlpha = isDarkBackdrop ? 0.68 : 0.76
+            let baseAlpha: CGFloat = isDarkBackdrop ? 0.68 : 0.76
+            let maxVarianceBoost: CGFloat = isDarkBackdrop ? 0.16 : 0.12
+            let normalizedSpread = min(1.0, max(0.0, (luminanceSpread - 0.20) / 0.65))
+            cardAlpha = min(
+                isDarkBackdrop ? 0.86 : 0.88,
+                baseAlpha + CGFloat(normalizedSpread) * maxVarianceBoost
+            )
         }
 
         let cardTintBase = isDarkBackdrop ? NSColor(hex: 0x151A24) : NSColor(hex: 0xFFFFFF)
         let cardTintColor = cardTintBase.withAlphaComponent(cardAlpha)
-        let effectiveCardBg = cardTintColor.composited(over: backdropColor)
+        let effectiveCardBg = cardTintColor.composited(over: worstCaseBackdropRGB.nsColor)
 
         let targetInk = isDarkBackdrop ? NSColor(hex: 0xF8FAFC) : NSColor(hex: 0x111827)
         let primarySeed = isDarkBackdrop ? NSColor(hex: 0xF3F6FA) : NSColor(hex: 0x131922)
@@ -610,8 +699,13 @@ public enum HomeBackgroundRenderer {
             return nil
         }
 
-        let avg = averageRGB(of: finalImage)
-        let result = HomeCustomImageResult(cgImage: finalImage, averageRGB: avg)
+        let stats = sampleRGBStats(of: finalImage)
+        let result = HomeCustomImageResult(
+            cgImage: finalImage,
+            averageRGB: stats.averageRGB,
+            brightestRGB: stats.brightestRGB,
+            darkestRGB: stats.darkestRGB
+        )
         customImageCache.withLock { state in
             state.evictStaleEntries(for: decodedKey)
             let tick = state.nextTick()
@@ -632,12 +726,13 @@ public enum HomeBackgroundRenderer {
         return sharedCIContextBox.context.createCGImage(output, from: extent)
     }
 
-    /// Samples a downscaled 8×8 sRGB representation of a `CGImage` to compute average color for contrast decisions.
-    public nonisolated static func averageRGB(of cgImage: CGImage) -> HomeBackgroundRGB {
+    /// Samples a downscaled 8×8 sRGB representation of a `CGImage` to compute average, brightest, and darkest tile colors.
+    public nonisolated static func sampleRGBStats(of cgImage: CGImage) -> HomeBackdropColorSample {
         let sampleSize = 8
         let bytesPerPixel = 4
         let bytesPerRow = sampleSize * bytesPerPixel
         var pixels = [UInt8](repeating: 0, count: sampleSize * sampleSize * bytesPerPixel)
+        let fallback = HomeBackgroundRGB(r: 0.5, g: 0.5, b: 0.5)
         guard
             let colorSpace = CGColorSpace(name: CGColorSpace.sRGB),
             let ctx = CGContext(
@@ -650,7 +745,11 @@ public enum HomeBackgroundRenderer {
                 bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
             )
         else {
-            return HomeBackgroundRGB(r: 0.5, g: 0.5, b: 0.5)
+            return HomeBackdropColorSample(
+                averageRGB: fallback,
+                brightestRGB: fallback,
+                darkestRGB: fallback
+            )
         }
         ctx.interpolationQuality = .low
         ctx.draw(cgImage, in: CGRect(x: 0, y: 0, width: sampleSize, height: sampleSize))
@@ -658,14 +757,42 @@ public enum HomeBackgroundRenderer {
         var rTotal = 0.0
         var gTotal = 0.0
         var bTotal = 0.0
+        var brightest = fallback
+        var darkest = fallback
+        var maxLum = -1.0
+        var minLum = 2.0
         let count = Double(sampleSize * sampleSize)
         for idx in 0..<(sampleSize * sampleSize) {
             let base = idx * bytesPerPixel
-            rTotal += Double(pixels[base]) / 255.0
-            gTotal += Double(pixels[base + 1]) / 255.0
-            bTotal += Double(pixels[base + 2]) / 255.0
+            let tile = HomeBackgroundRGB(
+                r: Double(pixels[base]) / 255.0,
+                g: Double(pixels[base + 1]) / 255.0,
+                b: Double(pixels[base + 2]) / 255.0
+            )
+            rTotal += tile.r
+            gTotal += tile.g
+            bTotal += tile.b
+            let lum = relativeLuminance(of: tile)
+            if lum > maxLum {
+                maxLum = lum
+                brightest = tile
+            }
+            if lum < minLum {
+                minLum = lum
+                darkest = tile
+            }
         }
-        return HomeBackgroundRGB(r: rTotal / count, g: gTotal / count, b: bTotal / count)
+        let average = HomeBackgroundRGB(r: rTotal / count, g: gTotal / count, b: bTotal / count)
+        return HomeBackdropColorSample(
+            averageRGB: average,
+            brightestRGB: brightest,
+            darkestRGB: darkest
+        )
+    }
+
+    /// Samples a downscaled 8×8 sRGB representation of a `CGImage` to compute average color for contrast decisions.
+    public nonisolated static func averageRGB(of cgImage: CGImage) -> HomeBackgroundRGB {
+        sampleRGBStats(of: cgImage).averageRGB
     }
 
     /// Draws a procedural CoreGraphics gradient into a `CGContext` covering `rect`.

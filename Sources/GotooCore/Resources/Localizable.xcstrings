@@ -28527,6 +28527,54 @@
         }
       }
     },
+    "home.customize.announced.customImage": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Custom background image set to %@"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "已将自定义背景图片设为 %@"
+          }
+        }
+      }
+    },
+    "home.customize.announced.pinnedFolder": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Pinned folder set to %@"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "已将固定文件夹设为 %@"
+          }
+        }
+      }
+    },
+    "home.customize.announced.reset": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Home customization reset to defaults"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "主页自定义设置已恢复默认"
+          }
+        }
+      }
+    },
     "home.customize.button": {
       "localizations": {
         "en": {
@@ -28795,6 +28843,22 @@
           "stringUnit": {
             "state": "translated",
             "value": "选择…"
+          }
+        }
+      }
+    },
+    "home.pinnedFolder.chooseAccessibility": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Choose pinned folder, current: %@"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "选择固定文件夹，当前：%@"
           }
         }
       }

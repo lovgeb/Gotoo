@@ -8,6 +8,7 @@ public final class HomeCustomizePopoverPresenter: NSObject, NSPopoverDelegate {
 
     public private(set) var activePopover: NSPopover?
     public private(set) var activeController: HomeCustomizePopoverController?
+    private weak var lastAnchorView: NSView?
 
     public func toggle(
         customization: HomeCustomizationSettings,
@@ -33,7 +34,8 @@ public final class HomeCustomizePopoverPresenter: NSObject, NSPopoverDelegate {
         preferredEdge: NSRectEdge = .maxY,
         onChange: @escaping (HomeCustomizationSettings) -> Void
     ) {
-        close()
+        close(restoreFocus: false)
+        lastAnchorView = anchorView
         let controller = HomeCustomizePopoverController(customization: customization)
         controller.onCustomizationChanged = onChange
         controller.hostWindowProvider = { [weak anchorView] in
@@ -49,6 +51,10 @@ public final class HomeCustomizePopoverPresenter: NSObject, NSPopoverDelegate {
             guard let self, let popover, self.activePopover === popover else { return }
             self.activePopover?.behavior = isPresenting ? .applicationDefined : .transient
         }
+        controller.onPreferredSizeChanged = { [weak self, weak popover] size in
+            guard let self, let popover, self.activePopover === popover else { return }
+            popover.contentSize = size
+        }
         if anchorView.window != nil {
             popover.show(relativeTo: anchorView.bounds, of: anchorView, preferredEdge: preferredEdge)
         } else {
@@ -57,27 +63,51 @@ public final class HomeCustomizePopoverPresenter: NSObject, NSPopoverDelegate {
 
         activePopover = popover
         activeController = controller
+        controller.rebuildKeyViewLoop(assignInitialFocus: true)
     }
 
     public func close() {
-        activePopover?.performClose(nil)
+        close(restoreFocus: true)
+    }
+
+    private func close(restoreFocus: Bool) {
+        let popoverToClose = activePopover
         activePopover = nil
         activeController = nil
+        if let popoverToClose, popoverToClose.isShown {
+            popoverToClose.performClose(nil)
+        }
+        if restoreFocus {
+            restoreFocusToLastAnchorIfPossible()
+        } else {
+            lastAnchorView = nil
+        }
     }
 
     public func popoverDidClose(_ notification: Notification) {
         activePopover = nil
         activeController = nil
+        restoreFocusToLastAnchorIfPossible()
+    }
+
+    private func restoreFocusToLastAnchorIfPossible() {
+        guard let anchor = lastAnchorView else { return }
+        lastAnchorView = nil
+        guard let anchorWindow = anchor.window, anchor.acceptsFirstResponder else { return }
+        _ = anchorWindow.makeFirstResponder(anchor)
     }
 }
 
 /// Compact native AppKit popover controller for customizing Home widgets, Pinned Folder, and background themes.
 @MainActor
-public final class HomeCustomizePopoverController: NSViewController {
+public final class HomeCustomizePopoverController: NSViewController, TextScaleResponsive {
 
     public var onCustomizationChanged: ((HomeCustomizationSettings) -> Void)?
+    public var announcementService: AccessibilityAnnouncementService = .shared
     internal var hostWindowProvider: (() -> NSWindow?)?
     internal var onModalPickerStateChanged: ((Bool) -> Void)?
+    internal var onPreferredSizeChanged: ((NSSize) -> Void)?
+    internal var screenVisibleFrameOverrideForTesting: NSRect?
     public private(set) var customization: HomeCustomizationSettings
     private var isPresentingModalPicker = false
 
@@ -86,15 +116,18 @@ public final class HomeCustomizePopoverController: NSViewController {
         let customization: HomeCustomizationSettings
         let onCustomizationChanged: ((HomeCustomizationSettings) -> Void)?
         let onModalPickerStateChanged: ((Bool) -> Void)?
+        let announcementService: AccessibilityAnnouncementService
 
         init(
             customization: HomeCustomizationSettings,
             onCustomizationChanged: ((HomeCustomizationSettings) -> Void)?,
-            onModalPickerStateChanged: ((Bool) -> Void)?
+            onModalPickerStateChanged: ((Bool) -> Void)?,
+            announcementService: AccessibilityAnnouncementService
         ) {
             self.customization = customization
             self.onCustomizationChanged = onCustomizationChanged
             self.onModalPickerStateChanged = onModalPickerStateChanged
+            self.announcementService = announcementService
         }
     }
 
@@ -149,6 +182,17 @@ public final class HomeCustomizePopoverController: NSViewController {
     internal var blurSliderForTesting: NSSlider { blurSlider }
     internal var tintSliderForTesting: NSSlider { tintSlider }
     internal var resetButtonForTesting: GotooPillButton { resetButton }
+    internal var headerLabelForTesting: NSTextField { headerLabel }
+    internal var widgetsSectionLabelForTesting: NSTextField { widgetsSectionLabel }
+    internal var backgroundSectionLabelForTesting: NSTextField { backgroundSectionLabel }
+    internal var rowLabelsForTesting: [NSTextField] {
+        [recentsRowLabel, downloadsRowLabel, diskRowLabel, pinnedRowLabel]
+    }
+    internal var pinnedFolderValueLabelForTesting: NSTextField { pinnedFolderValueLabel }
+    internal var blurTitleLabelForTesting: NSTextField { blurTitleLabel }
+    internal var blurValueLabelForTesting: NSTextField { blurValueLabel }
+    internal var tintTitleLabelForTesting: NSTextField { tintTitleLabel }
+    internal var tintValueLabelForTesting: NSTextField { tintValueLabel }
 
     public init(customization: HomeCustomizationSettings) {
         self.customization = customization
@@ -280,7 +324,7 @@ public final class HomeCustomizePopoverController: NSViewController {
         resetButton.action = #selector(resetClicked)
         resetButton.setAccessibilityLabel(resetButton.title)
 
-        let allViews: [NSView] = [
+        let leadingViews: [NSView] = [
             headerLabel,
             widgetsSectionLabel,
             recentsRowIcon, recentsRowLabel, recentsSwitch,
@@ -291,16 +335,52 @@ public final class HomeCustomizePopoverController: NSViewController {
             dividerView,
             backgroundSectionLabel,
             noneBackgroundButton, customImageButton,
+        ]
+        let trailingViews: [NSView] = [
             blurTitleLabel, blurValueLabel, blurSlider,
             tintTitleLabel, tintValueLabel, tintSlider,
             footerDividerView,
             resetButton,
         ]
-        for subview in allViews {
+        for subview in leadingViews {
             rootView.addSubview(subview)
         }
         for swatch in presetSwatchButtons {
             rootView.addSubview(swatch)
+        }
+        for subview in trailingViews {
+            rootView.addSubview(subview)
+        }
+    }
+
+    public func applyTextScale() {
+        headerLabel.font = DesignTokens.fontMedium(13)
+        widgetsSectionLabel.font = DesignTokens.fontSection(10.5)
+        backgroundSectionLabel.font = DesignTokens.fontSection(10.5)
+
+        let scaledIconPointSize = DesignTokens.scaledDimension(12.5)
+        for icon in [recentsRowIcon, downloadsRowIcon, diskRowIcon, pinnedRowIcon] {
+            icon.pointSize = scaledIconPointSize
+        }
+        for label in [recentsRowLabel, downloadsRowLabel, diskRowLabel, pinnedRowLabel] {
+            label.font = DesignTokens.fontBody(12)
+        }
+
+        pinnedFolderValueLabel.font = DesignTokens.fontSmall(11)
+        blurTitleLabel.font = DesignTokens.fontSmall(11)
+        blurValueLabel.font = DesignTokens.fontMonoDigits(10.5)
+        tintTitleLabel.font = DesignTokens.fontSmall(11)
+        tintValueLabel.font = DesignTokens.fontMonoDigits(10.5)
+
+        let pillFont = DesignTokens.fontMedium(11)
+        let pillSymbolSize = DesignTokens.scaledDimension(10.5)
+        for button in [choosePinnedFolderButton, noneBackgroundButton, customImageButton, resetButton] {
+            button.font = pillFont
+            button.symbolPointSize = pillSymbolSize
+        }
+
+        if isViewLoaded {
+            layoutControls()
         }
     }
 
@@ -308,26 +388,20 @@ public final class HomeCustomizePopoverController: NSViewController {
         let theme = overrideTheme ?? AppState.shared.resolvedTheme
         rootView.appearance = theme.appearance
 
-        headerLabel.font = DesignTokens.fontMedium(13)
         headerLabel.textColor = theme.inkPrimary
-
-        widgetsSectionLabel.font = DesignTokens.fontSection(10.5)
         widgetsSectionLabel.textColor = theme.inkTertiary
-        backgroundSectionLabel.font = DesignTokens.fontSection(10.5)
         backgroundSectionLabel.textColor = theme.inkTertiary
 
         for icon in [recentsRowIcon, downloadsRowIcon, diskRowIcon, pinnedRowIcon] {
             icon.tintColor = theme.accent
         }
         for label in [recentsRowLabel, downloadsRowLabel, diskRowLabel, pinnedRowLabel] {
-            label.font = DesignTokens.fontBody(12)
             label.textColor = theme.inkPrimary
         }
         for toggle in [recentsSwitch, downloadsSwitch, diskSwitch, pinnedSwitch] {
             toggle.applyTheme()
         }
 
-        pinnedFolderValueLabel.font = DesignTokens.fontSmall(11)
         pinnedFolderValueLabel.textColor = theme.inkSecondary
         choosePinnedFolderButton.applyTheme()
 
@@ -340,17 +414,13 @@ public final class HomeCustomizePopoverController: NSViewController {
             swatch.applyTheme(theme)
         }
 
-        blurTitleLabel.font = DesignTokens.fontSmall(11)
         blurTitleLabel.textColor = theme.inkSecondary
-        blurValueLabel.font = DesignTokens.fontMonoDigits(10.5)
         blurValueLabel.textColor = theme.inkTertiary
-
-        tintTitleLabel.font = DesignTokens.fontSmall(11)
         tintTitleLabel.textColor = theme.inkSecondary
-        tintValueLabel.font = DesignTokens.fontMonoDigits(10.5)
         tintValueLabel.textColor = theme.inkTertiary
 
         resetButton.applyTheme()
+        applyTextScale()
     }
 
     private func syncFromCustomization() {
@@ -368,6 +438,15 @@ public final class HomeCustomizePopoverController: NSViewController {
             pinnedFolderValueLabel.stringValue = folderURL.lastPathComponent.isEmpty ? folderURL.path : folderURL.lastPathComponent
             pinnedFolderValueLabel.toolTip = folderURL.path
         }
+        choosePinnedFolderButton.setAccessibilityLabel(
+            String(
+                format: GotooL10n.text(
+                    "home.pinnedFolder.chooseAccessibility",
+                    defaultValue: "Choose pinned folder, current: %@"
+                ),
+                pinnedFolderValueLabel.stringValue
+            )
+        )
 
         noneBackgroundButton.isToggledOn = customization.background.mode == .none
         customImageButton.isToggledOn = customization.background.mode == .customImage
@@ -377,6 +456,7 @@ public final class HomeCustomizePopoverController: NSViewController {
                 && customization.background.preset == swatch.preset
         }
 
+        let previousSlidersHidden = blurSlider.isHidden
         let showImageControls = customization.background.mode == .customImage && !customization.background.customImagePath.isEmpty
         blurTitleLabel.isHidden = !showImageControls
         blurValueLabel.isHidden = !showImageControls
@@ -385,26 +465,134 @@ public final class HomeCustomizePopoverController: NSViewController {
         tintValueLabel.isHidden = !showImageControls
         tintSlider.isHidden = !showImageControls
 
+        let blurText = "\(Int(customization.background.blurRadius.rounded()))pt"
         blurSlider.doubleValue = customization.background.blurRadius
-        blurValueLabel.stringValue = "\(Int(customization.background.blurRadius.rounded()))pt"
+        blurValueLabel.stringValue = blurText
+        blurSlider.setAccessibilityValueDescription(blurText)
+
+        let tintText = "\(Int((customization.background.tintOpacity * 100).rounded()))%"
         tintSlider.doubleValue = customization.background.tintOpacity
-        tintValueLabel.stringValue = "\(Int((customization.background.tintOpacity * 100).rounded()))%"
+        tintValueLabel.stringValue = tintText
+        tintSlider.setAccessibilityValueDescription(tintText)
+
+        if isViewLoaded, blurSlider.isHidden != previousSlidersHidden {
+            rebuildKeyViewLoop(assignInitialFocus: false)
+        }
+    }
+
+    @discardableResult
+    internal func rebuildKeyViewLoop(assignInitialFocus: Bool = false) -> [NSView] {
+        guard isViewLoaded else { return [] }
+        let preferred: NSView = recentsSwitch
+        let loop = GotooKeyViewLoop.rebuild(
+            in: view.window,
+            orderedRoots: [rootView],
+            preferredInitialFirstResponder: preferred
+        )
+        if assignInitialFocus, let targetWindow = view.window {
+            let focusTarget = targetWindow.initialFirstResponder ?? preferred
+            targetWindow.makeFirstResponder(focusTarget)
+        }
+        return loop
+    }
+
+    private func resolvedPopoverWidth(for desiredWidth: CGFloat) -> CGFloat {
+        let visibleFrame =
+            screenVisibleFrameOverrideForTesting
+            ?? hostWindowProvider?()?.screen?.visibleFrame
+            ?? (isViewLoaded ? view.window?.screen?.visibleFrame : nil)
+            ?? NSScreen.main?.visibleFrame
+        guard let visibleFrame, visibleFrame.width > 0 else {
+            return desiredWidth
+        }
+        let margin: CGFloat = 24
+        let maxWidth = max(240, floor(visibleFrame.width - margin))
+        return min(desiredWidth, maxWidth)
     }
 
     private func layoutControls() {
-        let width: CGFloat = 292
-        let pad: CGFloat = 14
-        let innerW = width - pad * 2
-        var y: CGFloat = 12
-
-        headerLabel.frame = NSRect(x: pad, y: y, width: innerW, height: 20)
-        y += 26
-
-        widgetsSectionLabel.frame = NSRect(x: pad, y: y, width: innerW, height: 15)
-        y += 19
-
-        let rowH: CGFloat = 26
+        let pad = DesignTokens.scaledDimension(14)
+        let baseWidth = DesignTokens.scaledDimension(292)
+        let iconW = DesignTokens.scaledDimension(16)
+        let iconLeadingOffset = iconW + DesignTokens.scaledDimension(6)
+        let labelGap = DesignTokens.scaledDimension(8)
         let switchW: CGFloat = 36
+        let btnGap = DesignTokens.scaledDimension(8)
+        let sliderGap = DesignTokens.scaledDimension(6)
+
+        let headerW = ceil(headerLabel.intrinsicContentSize.width)
+        let sectionW = max(
+            ceil(widgetsSectionLabel.intrinsicContentSize.width),
+            ceil(backgroundSectionLabel.intrinsicContentSize.width)
+        )
+        let maxRowLabelW =
+            [recentsRowLabel, downloadsRowLabel, diskRowLabel, pinnedRowLabel]
+            .map { ceil($0.intrinsicContentSize.width) }
+            .max() ?? 0
+        let rowsRequiredInnerW = iconLeadingOffset + maxRowLabelW + labelGap + switchW
+
+        let rawChooseW = max(
+            DesignTokens.scaledDimension(78),
+            ceil(choosePinnedFolderButton.intrinsicContentSize.width)
+        )
+        let pinnedMinLabelW = min(
+            DesignTokens.scaledDimension(160),
+            max(DesignTokens.scaledDimension(72), ceil(pinnedFolderValueLabel.intrinsicContentSize.width))
+        )
+        let pinnedRowRequiredInnerW = iconLeadingOffset + pinnedMinLabelW + labelGap + rawChooseW
+
+        let noneBtnIntrinsicW = ceil(noneBackgroundButton.intrinsicContentSize.width)
+        let customBtnIntrinsicW = ceil(customImageButton.intrinsicContentSize.width)
+        let bgButtonsRequiredInnerW = noneBtnIntrinsicW + btnGap + customBtnIntrinsicW
+
+        let sliderTitleW = max(
+            DesignTokens.scaledDimension(44),
+            ceil(blurTitleLabel.intrinsicContentSize.width),
+            ceil(tintTitleLabel.intrinsicContentSize.width)
+        )
+        let valueW = max(
+            DesignTokens.scaledDimension(36),
+            ceil(blurValueLabel.intrinsicContentSize.width),
+            ceil(tintValueLabel.intrinsicContentSize.width)
+        )
+        let sliderRequiredInnerW = sliderTitleW + sliderGap + DesignTokens.scaledDimension(64) + sliderGap + valueW
+        let resetIntrinsicW = max(
+            DesignTokens.scaledDimension(120),
+            ceil(resetButton.intrinsicContentSize.width)
+        )
+
+        let requiredInnerW = max(
+            baseWidth - pad * 2,
+            headerW,
+            sectionW,
+            rowsRequiredInnerW,
+            pinnedRowRequiredInnerW,
+            bgButtonsRequiredInnerW,
+            sliderRequiredInnerW,
+            resetIntrinsicW
+        )
+        let width = resolvedPopoverWidth(for: ceil(requiredInnerW + pad * 2))
+        let innerW = max(120, width - pad * 2)
+        var y = DesignTokens.scaledDimension(12)
+
+        let headerH = max(DesignTokens.scaledRowHeight(20), ceil(headerLabel.intrinsicContentSize.height))
+        headerLabel.frame = NSRect(x: pad, y: y, width: innerW, height: headerH)
+        y += headerH + DesignTokens.scaledDimension(6)
+
+        let sectionH = max(
+            DesignTokens.scaledRowHeight(15),
+            ceil(widgetsSectionLabel.intrinsicContentSize.height),
+            ceil(backgroundSectionLabel.intrinsicContentSize.height)
+        )
+        widgetsSectionLabel.frame = NSRect(x: pad, y: y, width: innerW, height: sectionH)
+        y += sectionH + DesignTokens.scaledDimension(4)
+
+        let maxRowLabelH =
+            [recentsRowLabel, downloadsRowLabel, diskRowLabel, pinnedRowLabel]
+            .map { ceil($0.intrinsicContentSize.height) }
+            .max() ?? 0
+        let rowH = max(DesignTokens.scaledRowHeight(26), maxRowLabelH + 4, DesignTokens.minPointerTargetSize)
+        let rowGap = DesignTokens.scaledDimension(2)
         let rows: [(GotooCenteredSymbolView, NSTextField, GotooToggleSwitch)] = [
             (recentsRowIcon, recentsRowLabel, recentsSwitch),
             (downloadsRowIcon, downloadsRowLabel, downloadsSwitch),
@@ -412,40 +600,77 @@ public final class HomeCustomizePopoverController: NSViewController {
             (pinnedRowIcon, pinnedRowLabel, pinnedSwitch),
         ]
         for (icon, label, toggle) in rows {
-            icon.frame = NSRect(x: pad, y: y, width: 16, height: rowH)
+            icon.frame = NSRect(x: pad, y: y, width: iconW, height: rowH)
             toggle.frame = NSRect(
-                x: pad + innerW - switchW, y: y + floor((rowH - DesignTokens.minPointerTarget) / 2), width: switchW, height: DesignTokens.minPointerTarget)
-            label.frame = NSRect(x: pad + 22, y: y, width: max(0, toggle.frame.minX - (pad + 22) - 8), height: rowH)
-            y += rowH + 2
+                x: pad + innerW - switchW,
+                y: y + floor((rowH - DesignTokens.minPointerTarget) / 2),
+                width: switchW,
+                height: DesignTokens.minPointerTarget
+            )
+            label.frame = NSRect(
+                x: pad + iconLeadingOffset,
+                y: y,
+                width: max(0, toggle.frame.minX - (pad + iconLeadingOffset) - labelGap),
+                height: rowH
+            )
+            y += rowH + rowGap
         }
 
-        y += 2
-        let chooseW = min(110, max(78, ceil(choosePinnedFolderButton.intrinsicContentSize.width)))
-        choosePinnedFolderButton.frame = NSRect(x: pad + innerW - chooseW, y: y, width: chooseW, height: DesignTokens.minPointerTargetSize)
-        pinnedFolderValueLabel.frame = NSRect(
-            x: pad + 22,
-            y: y,
-            width: max(0, choosePinnedFolderButton.frame.minX - (pad + 22) - 8),
-            height: DesignTokens.minPointerTargetSize
+        y += DesignTokens.scaledDimension(2)
+        let buttonH = max(
+            DesignTokens.minPointerTargetSize,
+            DesignTokens.scaledRowHeight(DesignTokens.minPointerTargetSize),
+            ceil(choosePinnedFolderButton.intrinsicContentSize.height),
+            ceil(noneBackgroundButton.intrinsicContentSize.height),
+            ceil(customImageButton.intrinsicContentSize.height),
+            ceil(resetButton.intrinsicContentSize.height)
         )
-        y += DesignTokens.minPointerTargetSize + 10
+        let chooseW = min(innerW, rawChooseW)
+        let pinnedRowH = max(buttonH, ceil(pinnedFolderValueLabel.intrinsicContentSize.height) + 4)
+        choosePinnedFolderButton.frame = NSRect(
+            x: pad + innerW - chooseW,
+            y: y + floor((pinnedRowH - buttonH) / 2),
+            width: chooseW,
+            height: buttonH
+        )
+        pinnedFolderValueLabel.frame = NSRect(
+            x: pad + iconLeadingOffset,
+            y: y,
+            width: max(0, choosePinnedFolderButton.frame.minX - (pad + iconLeadingOffset) - labelGap),
+            height: pinnedRowH
+        )
+        y += pinnedRowH + DesignTokens.scaledDimension(10)
 
         dividerView.frame = NSRect(x: pad, y: y, width: innerW, height: DesignTokens.strokeHairline)
-        y += 10
+        y += DesignTokens.scaledDimension(10)
 
-        backgroundSectionLabel.frame = NSRect(x: pad, y: y, width: innerW, height: 15)
-        y += 19
+        backgroundSectionLabel.frame = NSRect(x: pad, y: y, width: innerW, height: sectionH)
+        y += sectionH + DesignTokens.scaledDimension(4)
 
-        let btnGap: CGFloat = 8
         let halfBtnW = floor((innerW - btnGap) / 2)
-        noneBackgroundButton.frame = NSRect(x: pad, y: y, width: halfBtnW, height: DesignTokens.minPointerTargetSize)
-        customImageButton.frame = NSRect(x: pad + halfBtnW + btnGap, y: y, width: innerW - halfBtnW - btnGap, height: DesignTokens.minPointerTargetSize)
-        y += DesignTokens.minPointerTargetSize + 10
+        let noneBtnW: CGFloat
+        if halfBtnW >= noneBtnIntrinsicW && (innerW - btnGap - halfBtnW) >= customBtnIntrinsicW {
+            noneBtnW = halfBtnW
+        } else if noneBtnIntrinsicW + customBtnIntrinsicW <= innerW - btnGap {
+            let extra = (innerW - btnGap) - (noneBtnIntrinsicW + customBtnIntrinsicW)
+            noneBtnW = floor(noneBtnIntrinsicW + extra / 2)
+        } else {
+            let total = max(1, noneBtnIntrinsicW + customBtnIntrinsicW)
+            noneBtnW = floor((innerW - btnGap) * (noneBtnIntrinsicW / total))
+        }
+        noneBackgroundButton.frame = NSRect(x: pad, y: y, width: noneBtnW, height: buttonH)
+        customImageButton.frame = NSRect(
+            x: pad + noneBtnW + btnGap,
+            y: y,
+            width: max(0, innerW - noneBtnW - btnGap),
+            height: buttonH
+        )
+        y += buttonH + DesignTokens.scaledDimension(10)
 
         let swatchCols = 3
-        let swatchGap: CGFloat = 8
+        let swatchGap = DesignTokens.scaledDimension(8)
         let swatchW = floor((innerW - swatchGap * CGFloat(swatchCols - 1)) / CGFloat(swatchCols))
-        let swatchH: CGFloat = 34
+        let swatchH = DesignTokens.scaledDimension(34)
         for (idx, swatch) in presetSwatchButtons.enumerated() {
             let col = idx % swatchCols
             let row = idx / swatchCols
@@ -454,41 +679,50 @@ public final class HomeCustomizePopoverController: NSViewController {
             swatch.frame = NSRect(x: sx, y: sy, width: swatchW, height: swatchH)
         }
         let swatchRows = (presetSwatchButtons.count + swatchCols - 1) / swatchCols
-        y += CGFloat(swatchRows) * swatchH + CGFloat(max(0, swatchRows - 1)) * swatchGap + 10
+        y += CGFloat(swatchRows) * swatchH + CGFloat(max(0, swatchRows - 1)) * swatchGap + DesignTokens.scaledDimension(10)
 
         if !blurSlider.isHidden {
-            let sliderRowH: CGFloat = 20
-            let valueW: CGFloat = 36
-            blurTitleLabel.frame = NSRect(x: pad, y: y, width: 44, height: sliderRowH)
-            blurValueLabel.frame = NSRect(x: pad + innerW - valueW, y: y, width: valueW, height: sliderRowH)
-            blurSlider.frame = NSRect(
-                x: blurTitleLabel.frame.maxX + 6,
-                y: y,
-                width: max(40, blurValueLabel.frame.minX - blurTitleLabel.frame.maxX - 12),
-                height: sliderRowH
+            let sliderRowH = max(
+                DesignTokens.scaledRowHeight(20),
+                ceil(blurTitleLabel.intrinsicContentSize.height) + 2,
+                ceil(blurValueLabel.intrinsicContentSize.height) + 2,
+                ceil(tintTitleLabel.intrinsicContentSize.height) + 2,
+                ceil(tintValueLabel.intrinsicContentSize.height) + 2
             )
-            y += sliderRowH + 6
+            let clampedTitleW = min(sliderTitleW, floor(innerW * 0.35))
+            let clampedValueW = min(valueW, floor(innerW * 0.30))
 
-            tintTitleLabel.frame = NSRect(x: pad, y: y, width: 44, height: sliderRowH)
-            tintValueLabel.frame = NSRect(x: pad + innerW - valueW, y: y, width: valueW, height: sliderRowH)
-            tintSlider.frame = NSRect(
-                x: tintTitleLabel.frame.maxX + 6,
+            blurTitleLabel.frame = NSRect(x: pad, y: y, width: clampedTitleW, height: sliderRowH)
+            blurValueLabel.frame = NSRect(x: pad + innerW - clampedValueW, y: y, width: clampedValueW, height: sliderRowH)
+            blurSlider.frame = NSRect(
+                x: blurTitleLabel.frame.maxX + sliderGap,
                 y: y,
-                width: max(40, tintValueLabel.frame.minX - tintTitleLabel.frame.maxX - 12),
+                width: max(40, blurValueLabel.frame.minX - blurTitleLabel.frame.maxX - sliderGap * 2),
                 height: sliderRowH
             )
-            y += sliderRowH + 10
+            y += sliderRowH + DesignTokens.scaledDimension(6)
+
+            tintTitleLabel.frame = NSRect(x: pad, y: y, width: clampedTitleW, height: sliderRowH)
+            tintValueLabel.frame = NSRect(x: pad + innerW - clampedValueW, y: y, width: clampedValueW, height: sliderRowH)
+            tintSlider.frame = NSRect(
+                x: tintTitleLabel.frame.maxX + sliderGap,
+                y: y,
+                width: max(40, tintValueLabel.frame.minX - tintTitleLabel.frame.maxX - sliderGap * 2),
+                height: sliderRowH
+            )
+            y += sliderRowH + DesignTokens.scaledDimension(10)
         }
 
         footerDividerView.frame = NSRect(x: pad, y: y, width: innerW, height: DesignTokens.strokeHairline)
-        y += 8
+        y += DesignTokens.scaledDimension(8)
 
-        let resetW = min(innerW, max(120, ceil(resetButton.intrinsicContentSize.width)))
-        resetButton.frame = NSRect(x: pad, y: y, width: resetW, height: DesignTokens.minPointerTargetSize)
-        y += DesignTokens.minPointerTargetSize + 12
+        let resetW = min(innerW, resetIntrinsicW)
+        resetButton.frame = NSRect(x: pad, y: y, width: resetW, height: buttonH)
+        y += buttonH + DesignTokens.scaledDimension(12)
 
         preferredContentSize = NSSize(width: width, height: y)
         rootView.frame = NSRect(origin: .zero, size: preferredContentSize)
+        onPreferredSizeChanged?(preferredContentSize)
     }
 
     private func mutateCustomization(_ transform: (inout HomeCustomizationSettings) -> Void) {
@@ -502,7 +736,8 @@ public final class HomeCustomizePopoverController: NSViewController {
 
     private func presentModalPicker(
         _ panel: NSOpenPanel,
-        applySelection: @escaping @MainActor (URL, inout HomeCustomizationSettings) -> Void
+        applySelection: @escaping @MainActor (URL, inout HomeCustomizationSettings) -> Void,
+        announcementMessage: @escaping @MainActor (URL) -> String
     ) {
         guard !isPresentingModalPicker else { return }
         isPresentingModalPicker = true
@@ -510,7 +745,8 @@ public final class HomeCustomizePopoverController: NSViewController {
         let fallback = ModalPickerFallbackState(
             customization: customization,
             onCustomizationChanged: onCustomizationChanged,
-            onModalPickerStateChanged: onModalPickerStateChanged
+            onModalPickerStateChanged: onModalPickerStateChanged,
+            announcementService: announcementService
         )
         onModalPickerStateChanged?(true)
 
@@ -522,14 +758,27 @@ public final class HomeCustomizePopoverController: NSViewController {
             guard let selectedURL = await WindowSheetCoordinator.presentSingleOpenPanel(panel, in: hostWindow) else {
                 return
             }
+            let message = announcementMessage(selectedURL)
             if let self {
                 self.mutateCustomization { settings in
                     applySelection(selectedURL, &settings)
                 }
+                self.announcementService.announce(
+                    message,
+                    priority: .medium,
+                    channel: .status,
+                    element: hostWindow
+                )
             } else {
                 var updated = fallback.customization
                 applySelection(selectedURL, &updated)
                 fallback.onCustomizationChanged?(updated)
+                fallback.announcementService.announce(
+                    message,
+                    priority: .medium,
+                    channel: .status,
+                    element: hostWindow
+                )
             }
         }
     }
@@ -544,10 +793,24 @@ public final class HomeCustomizePopoverController: NSViewController {
             "home.pinnedFolder.panelMessage",
             defaultValue: "Choose a local folder to display on Home"
         )
-        presentModalPicker(panel) { selectedURL, settings in
-            settings.pinnedFolderPath = selectedURL.standardizedFileURL.path
-            settings.showPinnedFolder = true
-        }
+        presentModalPicker(
+            panel,
+            applySelection: { selectedURL, settings in
+                settings.pinnedFolderPath = selectedURL.standardizedFileURL.path
+                settings.showPinnedFolder = true
+            },
+            announcementMessage: { selectedURL in
+                let folderURL = selectedURL.standardizedFileURL
+                let name = folderURL.lastPathComponent.isEmpty ? folderURL.path : folderURL.lastPathComponent
+                return String(
+                    format: GotooL10n.text(
+                        "home.customize.announced.pinnedFolder",
+                        defaultValue: "Pinned folder set to %@"
+                    ),
+                    name
+                )
+            }
+        )
     }
 
     @objc private func noneBackgroundClicked() {
@@ -567,10 +830,24 @@ public final class HomeCustomizePopoverController: NSViewController {
             "home.background.panelMessage",
             defaultValue: "Choose a local image file for the Home background"
         )
-        presentModalPicker(panel) { selectedURL, settings in
-            settings.background.mode = .customImage
-            settings.background.customImagePath = selectedURL.standardizedFileURL.path
-        }
+        presentModalPicker(
+            panel,
+            applySelection: { selectedURL, settings in
+                settings.background.mode = .customImage
+                settings.background.customImagePath = selectedURL.standardizedFileURL.path
+            },
+            announcementMessage: { selectedURL in
+                let imageURL = selectedURL.standardizedFileURL
+                let name = imageURL.lastPathComponent.isEmpty ? imageURL.path : imageURL.lastPathComponent
+                return String(
+                    format: GotooL10n.text(
+                        "home.customize.announced.customImage",
+                        defaultValue: "Custom background image set to %@"
+                    ),
+                    name
+                )
+            }
+        )
     }
 
     @objc private func blurSliderChanged(_ sender: NSSlider) {
@@ -594,6 +871,15 @@ public final class HomeCustomizePopoverController: NSViewController {
         mutateCustomization {
             $0 = .defaults
         }
+        announcementService.announce(
+            GotooL10n.text(
+                "home.customize.announced.reset",
+                defaultValue: "Home customization reset to defaults"
+            ),
+            priority: .medium,
+            channel: .status,
+            element: hostWindowProvider?() ?? view.window
+        )
     }
 }
 
@@ -603,10 +889,13 @@ internal final class HomeBackgroundPresetSwatchButton: GotooFocusableView {
 
     let preset: HomeBackgroundPreset
     var onSelect: ((HomeBackgroundPreset) -> Void)?
+    internal var onAccessibilityNotificationPostedForTesting: ((NSAccessibility.Notification) -> Void)?
     var isSelectedPreset: Bool = false {
         didSet {
             if isSelectedPreset != oldValue {
                 needsDisplay = true
+                NSAccessibility.post(element: self, notification: .valueChanged)
+                onAccessibilityNotificationPostedForTesting?(.valueChanged)
             }
         }
     }
@@ -631,6 +920,10 @@ internal final class HomeBackgroundPresetSwatchButton: GotooFocusableView {
     func applyTheme(_ theme: ResolvedTheme) {
         currentTheme = theme
         needsDisplay = true
+    }
+
+    override func accessibilitySubrole() -> NSAccessibility.Subrole? {
+        .toggle
     }
 
     override func accessibilityValue() -> Any? {

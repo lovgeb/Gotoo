@@ -74,6 +74,8 @@ public final class HomeStartView: NSView {
     private var pinnedFolderLoadTask: Task<Void, Never>?
     private var loadedCustomBackgroundImage: CGImage?
     private var loadedCustomBackgroundAverageRGB: HomeBackgroundRGB?
+    private var loadedCustomBackgroundBrightestRGB: HomeBackgroundRGB?
+    private var loadedCustomBackgroundDarkestRGB: HomeBackgroundRGB?
     private var loadedCustomBackgroundCacheKey: String = ""
     private var pendingCustomBackgroundCacheKey: String = ""
     private var loadedCustomBackgroundPath: String = ""
@@ -566,6 +568,8 @@ public final class HomeStartView: NSView {
         guard bg.mode == .customImage, !bg.customImagePath.isEmpty else {
             loadedCustomBackgroundImage = nil
             loadedCustomBackgroundAverageRGB = nil
+            loadedCustomBackgroundBrightestRGB = nil
+            loadedCustomBackgroundDarkestRGB = nil
             loadedCustomBackgroundCacheKey = ""
             loadedCustomBackgroundPath = ""
             backdropView.customImage = nil
@@ -578,6 +582,8 @@ public final class HomeStartView: NSView {
         if let result = HomeBackgroundRenderer.loadCustomImageSync(path: bg.customImagePath, blurRadius: bg.blurRadius) {
             loadedCustomBackgroundImage = result.cgImage
             loadedCustomBackgroundAverageRGB = result.averageRGB
+            loadedCustomBackgroundBrightestRGB = result.brightestRGB
+            loadedCustomBackgroundDarkestRGB = result.darkestRGB
             loadedCustomBackgroundCacheKey = cacheKey
             loadedCustomBackgroundPath = bg.customImagePath
             backdropView.customImage = result.cgImage
@@ -585,6 +591,8 @@ public final class HomeStartView: NSView {
         } else {
             loadedCustomBackgroundImage = nil
             loadedCustomBackgroundAverageRGB = nil
+            loadedCustomBackgroundBrightestRGB = nil
+            loadedCustomBackgroundDarkestRGB = nil
             loadedCustomBackgroundCacheKey = ""
             loadedCustomBackgroundPath = ""
             backdropView.customImage = nil
@@ -602,6 +610,8 @@ public final class HomeStartView: NSView {
             pendingCustomBackgroundCacheKey = ""
             loadedCustomBackgroundImage = nil
             loadedCustomBackgroundAverageRGB = nil
+            loadedCustomBackgroundBrightestRGB = nil
+            loadedCustomBackgroundDarkestRGB = nil
             loadedCustomBackgroundCacheKey = ""
             loadedCustomBackgroundPath = ""
             backdropView.customImage = nil
@@ -641,6 +651,8 @@ public final class HomeStartView: NSView {
             if let loaded {
                 self.loadedCustomBackgroundImage = loaded.cgImage
                 self.loadedCustomBackgroundAverageRGB = loaded.averageRGB
+                self.loadedCustomBackgroundBrightestRGB = loaded.brightestRGB
+                self.loadedCustomBackgroundDarkestRGB = loaded.darkestRGB
                 self.loadedCustomBackgroundCacheKey = cacheKey
                 self.loadedCustomBackgroundPath = path
                 self.backdropView.customImage = loaded.cgImage
@@ -649,6 +661,8 @@ public final class HomeStartView: NSView {
                 // Graceful fallback to None when custom image moved, was deleted, or failed to decode.
                 self.loadedCustomBackgroundImage = nil
                 self.loadedCustomBackgroundAverageRGB = nil
+                self.loadedCustomBackgroundBrightestRGB = nil
+                self.loadedCustomBackgroundDarkestRGB = nil
                 self.loadedCustomBackgroundCacheKey = ""
                 self.loadedCustomBackgroundPath = ""
                 self.backdropView.customImage = nil
@@ -678,7 +692,9 @@ public final class HomeStartView: NSView {
             baseTheme: theme,
             config: customization.background,
             customImageLoaded: loadedCustomBackgroundImage != nil,
-            customAverageRGB: loadedCustomBackgroundAverageRGB
+            customAverageRGB: loadedCustomBackgroundAverageRGB,
+            customBrightestRGB: loadedCustomBackgroundBrightestRGB,
+            customDarkestRGB: loadedCustomBackgroundDarkestRGB
         )
         surfaceStyle = style
 

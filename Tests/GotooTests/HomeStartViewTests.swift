@@ -1176,4 +1176,408 @@ struct HomeStartViewTests {
         paneA.applyCustomization(noneSettings)
         #expect(paneA.isCustomBackgroundLoadedForTesting == false)
     }
+
+    @MainActor
+    private final class MockHomeAnnouncementPoster: AccessibilityAnnouncementPosting {
+        var posted: [(message: String, priority: NSAccessibilityPriorityLevel)] = []
+
+        func postAnnouncement(
+            _ message: String,
+            priority: NSAccessibilityPriorityLevel,
+            element: Any?
+        ) {
+            posted.append((message: message, priority: priority))
+        }
+    }
+
+    @MainActor
+    private final class ImmediateHomeAnnouncementScheduler: AccessibilityAnnouncementScheduling {
+        private final class NoOpWork: AccessibilityScheduledWork {
+            func cancel() {}
+        }
+
+        func schedule(
+            after delay: TimeInterval,
+            action: @escaping @MainActor @Sendable () -> Void
+        ) -> AccessibilityScheduledWork {
+            action()
+            return NoOpWork()
+        }
+    }
+
+    @MainActor
+    private func writeSplitContrastTestPNG(
+        to url: URL,
+        leftColor: NSColor,
+        rightColor: NSColor,
+        leftFraction: CGFloat = 0.5,
+        size: Int = 64
+    ) throws {
+        let rep = try #require(
+            NSBitmapImageRep(
+                bitmapDataPlanes: nil,
+                pixelsWide: size,
+                pixelsHigh: size,
+                bitsPerSample: 8,
+                samplesPerPixel: 4,
+                hasAlpha: true,
+                isPlanar: false,
+                colorSpaceName: .calibratedRGB,
+                bytesPerRow: 0,
+                bitsPerPixel: 0
+            )
+        )
+        let splitX = Int((CGFloat(size) * leftFraction).rounded())
+        NSGraphicsContext.saveGraphicsState()
+        NSGraphicsContext.current = NSGraphicsContext(bitmapImageRep: rep)
+        leftColor.setFill()
+        NSRect(x: 0, y: 0, width: splitX, height: size).fill()
+        rightColor.setFill()
+        NSRect(x: splitX, y: 0, width: size - splitX, height: size).fill()
+        NSGraphicsContext.restoreGraphicsState()
+        let data = try #require(rep.representation(using: .png, properties: [:]))
+        try data.write(to: url)
+    }
+
+    @MainActor
+    @Test("HomeBackgroundRenderer enforces >= 4.5:1 contrast over bright and dark regions of 50/50 split custom photos at 0% and 18% tint")
+    func homeBackgroundRendererWorstCaseSplitPhotoContrast() throws {
+        HomeBackgroundRenderer.clearCustomImageCacheForTesting()
+        defer { HomeBackgroundRenderer.clearCustomImageCacheForTesting() }
+
+        let tempDir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("gotoo-bg-split-contrast-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: tempDir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: tempDir) }
+
+        let splitImageURL = tempDir.appendingPathComponent("split-bw.png")
+        try writeSplitContrastTestPNG(
+            to: splitImageURL,
+            leftColor: NSColor(srgbRed: 0, green: 0, blue: 0, alpha: 1),
+            rightColor: NSColor(srgbRed: 1, green: 1, blue: 1, alpha: 1)
+        )
+
+        let loaded = try #require(HomeBackgroundRenderer.loadCustomImageSync(path: splitImageURL.path, blurRadius: 0))
+        #expect(HomeBackgroundRenderer.relativeLuminance(of: loaded.brightestRGB) > 0.9)
+        #expect(HomeBackgroundRenderer.relativeLuminance(of: loaded.darkestRGB) < 0.05)
+
+        let view = HomeStartView(frame: NSRect(x: 0, y: 0, width: 840, height: 640))
+        let themes: [ResolvedTheme] = [
+            ResolvedTheme.resolve(preset: .nordic, isDark: false, increasedContrast: false),
+            ResolvedTheme.resolve(preset: .nordic, isDark: true, increasedContrast: false),
+            ResolvedTheme.resolve(preset: .nordic, isDark: false, increasedContrast: true),
+            ResolvedTheme.resolve(preset: .nordic, isDark: true, increasedContrast: true),
+        ]
+
+        for tintOpacity: Double in [0.0, 0.18] {
+            var settings = HomeCustomizationSettings.defaults
+            settings.background = HomeBackgroundConfig(
+                mode: .customImage,
+                customImagePath: splitImageURL.path,
+                blurRadius: 0,
+                tintOpacity: tintOpacity
+            )
+            view.applyCustomization(settings)
+            view.reloadCustomBackgroundSynchronouslyForTesting()
+            #expect(view.isCustomBackgroundLoadedForTesting == true)
+
+            let scrimColor = HomeBackgroundRGB(r: 0, g: 0, b: 0)
+            let brightAfterScrim = loaded.brightestRGB.blended(with: scrimColor, fraction: tintOpacity).nsColor
+            let darkAfterScrim = loaded.darkestRGB.blended(with: scrimColor, fraction: tintOpacity).nsColor
+
+            for theme in themes {
+                view.applyTheme(theme)
+                let style = view.surfaceStyle
+                let expectedBorder = theme.isIncreasedContrast ? DesignTokens.strokeRegular : DesignTokens.strokeHairline
+                #expect(style.cardBorderWidth == expectedBorder)
+                for card in view.cardsForTesting {
+                    #expect(card.borderWidth == expectedBorder)
+                }
+
+                let cardOverBright = style.cardTintColor.composited(over: brightAfterScrim)
+                let cardOverDark = style.cardTintColor.composited(over: darkAfterScrim)
+                let minPrimary = theme.isIncreasedContrast ? 7.0 : 4.5
+
+                #expect(style.inkPrimary.wcagContrastRatio(over: cardOverBright) >= minPrimary)
+                #expect(style.inkSecondary.wcagContrastRatio(over: cardOverBright) >= 4.5)
+                #expect(style.inkTertiary.wcagContrastRatio(over: cardOverBright) >= 4.5)
+                #expect(style.inkPrimary.wcagContrastRatio(over: cardOverDark) >= minPrimary)
+                #expect(style.inkSecondary.wcagContrastRatio(over: cardOverDark) >= 4.5)
+                #expect(style.inkTertiary.wcagContrastRatio(over: cardOverDark) >= 4.5)
+            }
+        }
+
+        // Source-compatible overload without worst-case parameters still resolves cleanly.
+        let legacyStyle = HomeBackgroundRenderer.resolveSurfaceStyle(
+            baseTheme: themes[0],
+            config: HomeBackgroundConfig(mode: .customImage, customImagePath: splitImageURL.path, blurRadius: 0, tintOpacity: 0),
+            customImageLoaded: true,
+            customAverageRGB: loaded.averageRGB
+        )
+        #expect(legacyStyle.usesFrostedCards == true)
+        #expect(legacyStyle.inkTertiary.wcagContrastRatio(over: legacyStyle.cardEffectiveSurfaceColor) >= 4.5)
+    }
+
+    @MainActor
+    @Test("HomeCustomizePopoverController conforms to TextScaleResponsive, scales cleanly to 200% without clipping, and clamps to small screens")
+    func homeCustomizePopoverTextScaleResponsiveWithoutClipping() throws {
+        let prevScale = AppState.shared.settings.textScale
+        defer { AppState.shared.applyTextScale(prevScale) }
+        AppState.shared.applyTextScale(1.0)
+
+        var settings = HomeCustomizationSettings.defaults
+        settings.background = HomeBackgroundConfig(
+            mode: .customImage,
+            customImagePath: "/tmp/gotoo-scale-test.png",
+            blurRadius: 24,
+            tintOpacity: 0.65
+        )
+        let controller = HomeCustomizePopoverController(customization: settings)
+        controller.screenVisibleFrameOverrideForTesting = NSRect(x: 0, y: 0, width: 1440, height: 900)
+        #expect((controller as AnyObject) is any TextScaleResponsive)
+        _ = controller.view
+
+        let sizeAt1x = controller.preferredContentSize
+
+        AppState.shared.applyTextScale(2.0)
+        controller.applyTextScale()
+        let sizeAt2x = controller.preferredContentSize
+
+        #expect(sizeAt2x.width > sizeAt1x.width)
+        #expect(sizeAt2x.height > sizeAt1x.height)
+
+        let labelsToCheck: [NSTextField] =
+            [
+                controller.headerLabelForTesting,
+                controller.widgetsSectionLabelForTesting,
+                controller.backgroundSectionLabelForTesting,
+                controller.blurTitleLabelForTesting,
+                controller.blurValueLabelForTesting,
+                controller.tintTitleLabelForTesting,
+                controller.tintValueLabelForTesting,
+            ] + controller.rowLabelsForTesting
+
+        for label in labelsToCheck {
+            let intrinsic = label.intrinsicContentSize
+            #expect(label.frame.width + 1.0 >= intrinsic.width)
+            #expect(label.frame.height + 1.0 >= intrinsic.height)
+        }
+
+        let chooseBtn = controller.choosePinnedFolderButtonForTesting
+        #expect(chooseBtn.frame.width + 1.0 >= chooseBtn.intrinsicContentSize.width)
+        #expect(chooseBtn.frame.height + 1.0 >= chooseBtn.intrinsicContentSize.height)
+
+        let noneBtn = controller.noneBackgroundButtonForTesting
+        let customBtn = controller.customImageButtonForTesting
+        #expect(noneBtn.frame.width + 1.0 >= noneBtn.intrinsicContentSize.width)
+        #expect(customBtn.frame.width + 1.0 >= customBtn.intrinsicContentSize.width)
+        #expect(!noneBtn.frame.intersects(customBtn.frame))
+
+        let resetBtn = controller.resetButtonForTesting
+        #expect(resetBtn.frame.width + 1.0 >= resetBtn.intrinsicContentSize.width)
+        #expect(resetBtn.frame.height + 1.0 >= resetBtn.intrinsicContentSize.height)
+
+        // Clamps popover width on small screens without overflowing visible frame.
+        controller.screenVisibleFrameOverrideForTesting = NSRect(x: 0, y: 0, width: 420, height: 640)
+        controller.applyTextScale()
+        #expect(controller.preferredContentSize.width <= 420 - 24)
+    }
+
+    @MainActor
+    @Test("HomeCustomizePopoverPresenter builds key-view loop, updates loop on slider toggle, and restores focus to anchor view")
+    func homeCustomizePopoverKeyViewLoopAndFocusRestoration() throws {
+        let window = NSWindow(
+            contentRect: NSRect(x: 0, y: 0, width: 900, height: 680),
+            styleMask: [.titled, .closable],
+            backing: .buffered,
+            defer: false
+        )
+        let view = HomeStartView(frame: NSRect(x: 0, y: 0, width: 900, height: 680))
+        window.contentView = view
+        window.layoutIfNeeded()
+
+        let presenter = view.customizePopoverPresenterForTesting
+        let anchorButton = view.customizeButtonForTesting
+
+        presenter.present(
+            customization: HomeCustomizationSettings.defaults,
+            relativeTo: anchorButton,
+            preferredEdge: .maxY
+        ) { updated in
+            view.applyCustomization(updated)
+        }
+
+        let controller = try #require(presenter.activeController)
+        let loopWithoutSliders = controller.rebuildKeyViewLoop(assignInitialFocus: false)
+        let hasRecents = loopWithoutSliders.contains(where: { $0 === controller.recentsSwitchForTesting })
+        let hasReset = loopWithoutSliders.contains(where: { $0 === controller.resetButtonForTesting })
+        let hasBlurHidden = loopWithoutSliders.contains(where: { $0 === controller.blurSliderForTesting })
+        let hasTintHidden = loopWithoutSliders.contains(where: { $0 === controller.tintSliderForTesting })
+        #expect(hasRecents == true)
+        #expect(hasReset == true)
+        #expect(hasBlurHidden == false)
+        #expect(hasTintHidden == false)
+        #expect(loopWithoutSliders.first === controller.recentsSwitchForTesting)
+        #expect(loopWithoutSliders.last === controller.resetButtonForTesting)
+
+        // Verify swatch buttons appear between customImageButton and resetButton in visual order.
+        let customIdx = try #require(loopWithoutSliders.firstIndex(where: { $0 === controller.customImageButtonForTesting }))
+        let firstSwatchIdx = try #require(
+            loopWithoutSliders.firstIndex(where: { $0 === controller.presetSwatchButtonsForTesting.first })
+        )
+        let resetIdx = try #require(loopWithoutSliders.firstIndex(where: { $0 === controller.resetButtonForTesting }))
+        #expect(customIdx < firstSwatchIdx)
+        #expect(firstSwatchIdx < resetIdx)
+
+        // Enabling custom image shows blur/tint sliders and updates the key-view loop.
+        var withImage = HomeCustomizationSettings.defaults
+        withImage.background = HomeBackgroundConfig(
+            mode: .customImage,
+            customImagePath: "/tmp/gotoo-loop-test.png",
+            blurRadius: 6,
+            tintOpacity: 0.25
+        )
+        controller.updateCustomization(withImage)
+        let loopWithSliders = GotooKeyViewLoop.focusableViews(in: controller.view)
+        let hasBlurShown = loopWithSliders.contains(where: { $0 === controller.blurSliderForTesting })
+        let hasTintShown = loopWithSliders.contains(where: { $0 === controller.tintSliderForTesting })
+        #expect(hasBlurShown == true)
+        #expect(hasTintShown == true)
+        #expect(controller.blurSliderForTesting.nextKeyView === controller.tintSliderForTesting)
+        #expect(controller.tintSliderForTesting.nextKeyView === controller.resetButtonForTesting)
+        #expect(controller.resetButtonForTesting.nextKeyView === controller.recentsSwitchForTesting)
+
+        // Closing via popoverDidClose restores focus to anchorButton when attached to a window.
+        _ = window.makeFirstResponder(nil)
+        presenter.popoverDidClose(Notification(name: NSPopover.didCloseNotification, object: nil))
+        #expect(window.firstResponder === anchorButton)
+
+        // Re-present and close via close() also restores focus.
+        presenter.present(
+            customization: HomeCustomizationSettings.defaults,
+            relativeTo: anchorButton,
+            preferredEdge: .maxY
+        ) { _ in }
+        _ = window.makeFirstResponder(nil)
+        presenter.close()
+        #expect(window.firstResponder === anchorButton)
+
+        // Unattached anchor skips focus restoration safely.
+        let detachedAnchor = GotooPillButton(title: "Detached", style: .neutral)
+        presenter.present(
+            customization: HomeCustomizationSettings.defaults,
+            relativeTo: detachedAnchor,
+            preferredEdge: .maxY
+        ) { _ in }
+        presenter.close()
+        #expect(presenter.activePopover == nil)
+        #expect(presenter.activeController == nil)
+    }
+
+    @MainActor
+    @Test("HomeCustomizePopoverController exposes slider value descriptions, contextual folder label, swatch toggle semantics, and status announcements")
+    func homeCustomizePopoverVoiceOverSemanticsAndAnnouncements() async throws {
+        defer {
+            WindowSheetCoordinator.openPanelHandlerForTesting = nil
+        }
+
+        let poster = MockHomeAnnouncementPoster()
+        let scheduler = ImmediateHomeAnnouncementScheduler()
+        let service = AccessibilityAnnouncementService(
+            poster: poster,
+            scheduler: scheduler,
+            deduplicationWindow: 0
+        )
+
+        var initial = HomeCustomizationSettings.defaults
+        initial.background = HomeBackgroundConfig(
+            mode: .customImage,
+            customImagePath: "/tmp/gotoo-a11y-bg.png",
+            blurRadius: 8,
+            tintOpacity: 0.25
+        )
+        let view = HomeStartView(frame: NSRect(x: 0, y: 0, width: 840, height: 640))
+        view.applyCustomization(initial)
+
+        let presenter = view.customizePopoverPresenterForTesting
+        presenter.present(
+            customization: initial,
+            relativeTo: view.customizeButtonForTesting,
+            preferredEdge: .maxY
+        ) { updated in
+            view.applyCustomization(updated)
+        }
+        let controller = try #require(presenter.activeController)
+        controller.announcementService = service
+
+        // 1. Slider value descriptions
+        #expect(controller.blurSliderForTesting.accessibilityValueDescription() == "8pt")
+        #expect(controller.tintSliderForTesting.accessibilityValueDescription() == "25%")
+
+        controller.blurSliderForTesting.doubleValue = 12
+        _ = controller.blurSliderForTesting.sendAction(
+            controller.blurSliderForTesting.action,
+            to: controller.blurSliderForTesting.target
+        )
+        controller.tintSliderForTesting.doubleValue = 0.40
+        _ = controller.tintSliderForTesting.sendAction(
+            controller.tintSliderForTesting.action,
+            to: controller.tintSliderForTesting.target
+        )
+        #expect(controller.blurSliderForTesting.accessibilityValueDescription() == "12pt")
+        #expect(controller.tintSliderForTesting.accessibilityValueDescription() == "40%")
+
+        // 2. Contextual choosePinnedFolderButton accessibility label (unset -> pinned folder name)
+        let unsetLabel = try #require(controller.choosePinnedFolderButtonForTesting.accessibilityLabel())
+        #expect(unsetLabel.contains("Not set"))
+
+        // 3. Swatch .toggle subrole and .valueChanged notification
+        let swatches = controller.presetSwatchButtonsForTesting
+        #expect(!swatches.isEmpty)
+        for swatch in swatches {
+            #expect(swatch.accessibilitySubrole() == .toggle)
+        }
+        var postedNotifications: [NSAccessibility.Notification] = []
+        swatches[0].onAccessibilityNotificationPostedForTesting = { postedNotifications.append($0) }
+        #expect(swatches[0].handleKeyboardPrimaryAction() == true)
+        #expect(swatches[0].isSelectedPreset == true)
+        #expect(postedNotifications == [.valueChanged])
+
+        // 4. Status announcements for pinned folder, custom image, and reset
+        let pinnedURL = URL(fileURLWithPath: "/tmp/Projects", isDirectory: true)
+        WindowSheetCoordinator.openPanelHandlerForTesting = { _, _ in [pinnedURL] }
+        controller.choosePinnedFolderButtonForTesting.performClick(nil)
+        let pinnedAnnounced = await waitUntil {
+            poster.posted.contains(where: { $0.message.contains("Projects") })
+        }
+        #expect(pinnedAnnounced == true)
+        let pinnedLabel = try #require(controller.choosePinnedFolderButtonForTesting.accessibilityLabel())
+        #expect(pinnedLabel.contains("Projects"))
+
+        let imageURL = URL(fileURLWithPath: "/tmp/mountain-wallpaper.png")
+        WindowSheetCoordinator.openPanelHandlerForTesting = { _, _ in [imageURL] }
+        controller.customImageButtonForTesting.performClick(nil)
+        let imageAnnounced = await waitUntil {
+            poster.posted.contains(where: { $0.message.contains("mountain-wallpaper.png") })
+        }
+        #expect(imageAnnounced == true)
+
+        controller.resetButtonForTesting.performClick(nil)
+        let hasResetAnnouncement = poster.posted.contains(where: {
+            $0.message.localizedCaseInsensitiveContains("reset")
+        })
+        #expect(hasResetAnnouncement == true)
+
+        // 5. Announcement still delivered when popoverDidClose fires before picker returns
+        let afterCloseURL = URL(fileURLWithPath: "/tmp/AfterCloseFolder", isDirectory: true)
+        WindowSheetCoordinator.openPanelHandlerForTesting = { _, _ in
+            presenter.popoverDidClose(Notification(name: NSPopover.didCloseNotification, object: nil))
+            return [afterCloseURL]
+        }
+        controller.choosePinnedFolderButtonForTesting.performClick(nil)
+        let afterCloseAnnounced = await waitUntil {
+            poster.posted.contains(where: { $0.message.contains("AfterCloseFolder") })
+        }
+        #expect(afterCloseAnnounced == true)
+    }
 }
