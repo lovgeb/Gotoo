@@ -341,8 +341,9 @@ public enum PathCopyStyle: Sendable {
     case fileURL
 }
 
-public enum ArchiveFormat: String, CaseIterable, Sendable {
+public enum ArchiveFormat: String, CaseIterable, Codable, Equatable, Hashable, Sendable {
     case zip = "ZIP (.zip)"
+    case sevenZ = "7Z (.7z)"
     case tarGz = "TAR.GZ (.tar.gz)"
     case tarBz2 = "TAR.BZ2 (.tar.bz2)"
     case tarXz = "TAR.XZ (.tar.xz)"
@@ -350,10 +351,160 @@ public enum ArchiveFormat: String, CaseIterable, Sendable {
     public var fileExtension: String {
         switch self {
         case .zip: return "zip"
+        case .sevenZ: return "7z"
         case .tarGz: return "tar.gz"
         case .tarBz2: return "tar.bz2"
         case .tarXz: return "tar.xz"
         }
+    }
+
+    public var supportsEncryption: Bool {
+        switch self {
+        case .zip, .sevenZ: return true
+        case .tarGz, .tarBz2, .tarXz: return false
+        }
+    }
+
+    public var supportsSplitVolumes: Bool {
+        switch self {
+        case .zip, .sevenZ: return true
+        case .tarGz, .tarBz2, .tarXz: return false
+        }
+    }
+
+    public var supportedEncryptionMethods: [ArchiveEncryptionMethod] {
+        switch self {
+        case .zip: return [.none, .aes256, .zipCrypto]
+        case .sevenZ: return [.none, .aes256]
+        case .tarGz, .tarBz2, .tarXz: return [.none]
+        }
+    }
+}
+
+public enum ArchiveCompressionLevel: String, CaseIterable, Codable, Equatable, Hashable, Sendable {
+    case store
+    case fast
+    case normal
+    case maximum
+
+    public var localizedTitle: String {
+        switch self {
+        case .store:
+            return GotooL10n.text("fileTools.compress.level.store", defaultValue: "Store (No Compression)")
+        case .fast:
+            return GotooL10n.text("fileTools.compress.level.fast", defaultValue: "Fast")
+        case .normal:
+            return GotooL10n.text("fileTools.compress.level.normal", defaultValue: "Normal")
+        case .maximum:
+            return GotooL10n.text("fileTools.compress.level.maximum", defaultValue: "Maximum")
+        }
+    }
+
+    internal var sevenZZLevel: String {
+        switch self {
+        case .store: return "0"
+        case .fast: return "1"
+        case .normal: return "5"
+        case .maximum: return "9"
+        }
+    }
+
+    internal var zipFlag: String {
+        switch self {
+        case .store: return "-0"
+        case .fast: return "-1"
+        case .normal: return "-6"
+        case .maximum: return "-9"
+        }
+    }
+
+    internal var gzipEnvFlag: String {
+        switch self {
+        case .store, .fast: return "-1"
+        case .normal: return "-6"
+        case .maximum: return "-9"
+        }
+    }
+
+    internal var bzip2EnvFlag: String {
+        switch self {
+        case .store, .fast: return "-1"
+        case .normal: return "-6"
+        case .maximum: return "-9"
+        }
+    }
+
+    internal var xzEnvFlag: String {
+        switch self {
+        case .store: return "-0"
+        case .fast: return "-1"
+        case .normal: return "-6"
+        case .maximum: return "-9"
+        }
+    }
+}
+
+public enum ArchiveEncryptionMethod: String, CaseIterable, Codable, Equatable, Hashable, Sendable {
+    case none
+    case aes256
+    case zipCrypto
+
+    public var localizedTitle: String {
+        switch self {
+        case .none:
+            return GotooL10n.text("fileTools.compress.encryption.none", defaultValue: "None")
+        case .aes256:
+            return GotooL10n.text("fileTools.compress.encryption.aes256", defaultValue: "AES-256")
+        case .zipCrypto:
+            return GotooL10n.text("fileTools.compress.encryption.zipCrypto", defaultValue: "ZipCrypto (Legacy)")
+        }
+    }
+}
+
+public struct ArchiveCreationOptions: Codable, Equatable, Hashable, Sendable {
+    public var format: ArchiveFormat
+    public var compressionLevel: ArchiveCompressionLevel
+    public var encryptionMethod: ArchiveEncryptionMethod
+    public var encryptFileNames: Bool
+    public var splitVolumeSizeMB: Int?
+
+    public init(
+        format: ArchiveFormat = .zip,
+        compressionLevel: ArchiveCompressionLevel = .normal,
+        encryptionMethod: ArchiveEncryptionMethod = .none,
+        encryptFileNames: Bool = false,
+        splitVolumeSizeMB: Int? = nil
+    ) {
+        self.format = format
+        self.compressionLevel = compressionLevel
+        self.encryptionMethod = encryptionMethod
+        self.encryptFileNames = encryptFileNames
+        if let split = splitVolumeSizeMB, split > 0 {
+            self.splitVolumeSizeMB = split
+        } else {
+            self.splitVolumeSizeMB = nil
+        }
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        format = try c.decodeIfPresent(ArchiveFormat.self, forKey: .format) ?? .zip
+        compressionLevel = try c.decodeIfPresent(ArchiveCompressionLevel.self, forKey: .compressionLevel) ?? .normal
+        encryptionMethod = try c.decodeIfPresent(ArchiveEncryptionMethod.self, forKey: .encryptionMethod) ?? .none
+        encryptFileNames = try c.decodeIfPresent(Bool.self, forKey: .encryptFileNames) ?? false
+        if let split = try c.decodeIfPresent(Int.self, forKey: .splitVolumeSizeMB), split > 0 {
+            splitVolumeSizeMB = split
+        } else {
+            splitVolumeSizeMB = nil
+        }
+    }
+
+    public var requiresSevenZZ: Bool {
+        format == .sevenZ || (format == .zip && encryptionMethod == .aes256)
+    }
+
+    public var isEncrypted: Bool {
+        format.supportsEncryption && encryptionMethod != .none
     }
 }
 
@@ -4016,12 +4167,56 @@ public enum FileService {
 
     // MARK: - 压缩 / 解压
 
+    internal struct CompressCommandSpec: Equatable, Sendable {
+        let executablePath: String
+        let arguments: [String]
+        let environmentOverrides: [String: String]
+        let usesPTYPassword: Bool
+    }
+
     public static func compress(
         _ items: [FileEntry],
         to archiveURL: URL,
         format: ArchiveFormat = .zip,
         excludePatterns: [String]? = nil,
         password: String? = nil,
+        processHandler: (@Sendable (Process) -> Void)? = nil
+    ) -> OpResult {
+        let hasPassword = password?.isEmpty == false
+        let inferredEncryption: ArchiveEncryptionMethod
+        if hasPassword {
+            switch format {
+            case .zip: inferredEncryption = .zipCrypto
+            case .sevenZ: inferredEncryption = .aes256
+            case .tarGz, .tarBz2, .tarXz: inferredEncryption = .none
+            }
+        } else {
+            inferredEncryption = .none
+        }
+        let options = ArchiveCreationOptions(
+            format: format,
+            compressionLevel: .normal,
+            encryptionMethod: inferredEncryption,
+            encryptFileNames: false,
+            splitVolumeSizeMB: nil
+        )
+        return compress(
+            items,
+            to: archiveURL,
+            options: options,
+            excludePatterns: excludePatterns,
+            password: password,
+            processHandler: processHandler
+        )
+    }
+
+    public static func compress(
+        _ items: [FileEntry],
+        to archiveURL: URL,
+        options: ArchiveCreationOptions,
+        excludePatterns: [String]? = nil,
+        password: String? = nil,
+        sevenZZPathOverride: String? = nil,
         processHandler: (@Sendable (Process) -> Void)? = nil
     ) -> OpResult {
         let effectiveExcludePatterns = excludePatterns ?? TransferSkipRuleEngine.activeArchiveExcludePatterns()
@@ -4127,95 +4322,48 @@ public enum FileService {
             }
         }
 
-        let nonEmptyZipPassword: String? = (format == .zip && password?.isEmpty == false) ? password : nil
-        if let zipPassword = nonEmptyZipPassword {
-            guard isValidZipPassword(zipPassword) else {
-                return .failure(
-                    FileOpError(
-                        message: GotooL10n.text(
-                            "fileOp.error.zipPasswordInvalidChars",
-                            defaultValue: "ZIP password cannot contain newlines or null characters"
-                        )
-                    )
-                )
-            }
+        let commandSpec: CompressCommandSpec
+        switch buildCompressCommand(
+            archivePath: archivePath,
+            relativeNames: relativeNames,
+            options: options,
+            excludePatterns: effectiveExcludePatterns,
+            password: password,
+            sevenZZPath: sevenZZPathOverride ?? ArchiveBrowseService.availableSevenZZTool()
+        ) {
+        case .success(let spec):
+            commandSpec = spec
+        case .failure(let err):
+            return .failure(err)
         }
 
-        let executablePath: String
-        let args: [String]
+        let preExistingFileNames = Set((try? fm.contentsOfDirectory(atPath: archiveDir.path)) ?? [])
 
-        switch format {
-        case .zip:
-            executablePath = "/usr/bin/zip"
-            var zipArgs = ["-r", "-y", "-q"]
-            if nonEmptyZipPassword != nil {
-                zipArgs.append("-e")
-            }
-            if !effectiveExcludePatterns.isEmpty {
-                for pat in effectiveExcludePatterns {
-                    guard !pat.isEmpty, !pat.contains("\0"), !pat.hasPrefix("-"), !pat.hasPrefix("@") else {
-                        return .failure(
-                            FileOpError(
-                                message: String(
-                                    format: GotooL10n.text("fileOp.error.invalidExcludePattern", defaultValue: "Invalid exclude pattern: %@"),
-                                    pat
-                                )
-                            )
-                        )
-                    }
-                }
-                zipArgs.append("-x")
-                zipArgs.append(contentsOf: effectiveExcludePatterns)
-                zipArgs.append("@")
-            }
-            zipArgs.append(archivePath)
-            zipArgs.append("--")
-            zipArgs.append(contentsOf: relativeNames)
-            args = zipArgs
-
-        case .tarGz, .tarBz2, .tarXz:
-            executablePath = "/usr/bin/tar"
-            var tarArgs: [String] = []
-            for pat in effectiveExcludePatterns {
-                guard !pat.isEmpty, !pat.contains("\0") else {
-                    return .failure(
-                        FileOpError(
-                            message: String(
-                                format: GotooL10n.text("fileOp.error.invalidExcludePattern", defaultValue: "Invalid exclude pattern: %@"),
-                                pat
-                            )
-                        )
-                    )
-                }
-                tarArgs.append("--exclude=\(pat)")
-            }
-            let tarFlag: String
-            switch format {
-            case .tarGz: tarFlag = "-czf"
-            case .tarBz2: tarFlag = "-cjf"
-            case .tarXz: tarFlag = "-cJf"
-            case .zip: tarFlag = "-czf"
-            }
-            tarArgs.append(contentsOf: [tarFlag, archivePath, "--"])
-            tarArgs.append(contentsOf: relativeNames)
-            args = tarArgs
-        }
-
-        if let zipPassword = nonEmptyZipPassword {
-            return runZipWithPTYPassword(
-                executablePath: executablePath,
-                arguments: args,
+        if commandSpec.usesPTYPassword, let nonEmptyPassword = password, !nonEmptyPassword.isEmpty {
+            return runArchiveWithPTYPassword(
+                executablePath: commandSpec.executablePath,
+                arguments: commandSpec.arguments,
+                environmentOverrides: commandSpec.environmentOverrides,
                 workingDirectory: workingDirectory,
                 archiveURL: normalizedArchiveURL,
-                password: zipPassword,
+                options: options,
+                preExistingFileNames: preExistingFileNames,
+                password: nonEmptyPassword,
                 processHandler: processHandler
             )
         }
 
         let process = Process()
         process.currentDirectoryURL = workingDirectory
-        process.executableURL = URL(fileURLWithPath: executablePath)
-        process.arguments = args
+        process.executableURL = URL(fileURLWithPath: commandSpec.executablePath)
+        process.arguments = commandSpec.arguments
+        if !commandSpec.environmentOverrides.isEmpty {
+            var env = ProcessInfo.processInfo.environment
+            for (key, value) in commandSpec.environmentOverrides {
+                env[key] = value
+            }
+            process.environment = env
+        }
         do {
             let result = try SubprocessRunner.run(
                 process,
@@ -4225,10 +4373,11 @@ public enum FileService {
                 )
             )
             if result.terminationReason == .uncaughtSignal {
-                try? fm.removeItem(at: normalizedArchiveURL)
+                cleanupPartialArchiveOutputs(for: normalizedArchiveURL, options: options, preExistingFileNames: preExistingFileNames)
                 return .failure(FileOpError(message: GotooL10n.text("fileOp.error.compressCancelled", defaultValue: "Compression cancelled")))
             }
             if result.terminationStatus != 0 {
+                cleanupPartialArchiveOutputs(for: normalizedArchiveURL, options: options, preExistingFileNames: preExistingFileNames)
                 let err = String(data: result.stderr, encoding: .utf8) ?? ""
                 let msg = err.trimmingCharacters(in: .whitespacesAndNewlines)
                 return .failure(
@@ -4244,8 +4393,258 @@ public enum FileService {
             }
             return .success(())
         } catch {
+            cleanupPartialArchiveOutputs(for: normalizedArchiveURL, options: options, preExistingFileNames: preExistingFileNames)
             return .failure(FileOpError.from(error))
         }
+    }
+
+    internal static func buildCompressCommand(
+        archivePath: String,
+        relativeNames: [String],
+        options: ArchiveCreationOptions,
+        excludePatterns: [String],
+        password: String?,
+        sevenZZPath: String?
+    ) -> Result<CompressCommandSpec, FileOpError> {
+        let nonEmptyPassword: String? = (password?.isEmpty == false) ? password : nil
+        if options.isEncrypted {
+            guard let activePassword = nonEmptyPassword else {
+                return .failure(
+                    FileOpError(
+                        message: GotooL10n.text(
+                            "fileOp.error.compressPasswordRequired",
+                            defaultValue: "Please enter a password when archive encryption is enabled"
+                        )
+                    )
+                )
+            }
+            guard isValidZipPassword(activePassword) else {
+                return .failure(
+                    FileOpError(
+                        message: GotooL10n.text(
+                            "fileOp.error.zipPasswordInvalidChars",
+                            defaultValue: "ZIP password cannot contain newlines or null characters"
+                        )
+                    )
+                )
+            }
+        }
+
+        let effectiveSplitMB: Int? = options.format.supportsSplitVolumes ? options.splitVolumeSizeMB : nil
+
+        // Path 1: 7zz (.7z and AES-256 .zip)
+        if options.requiresSevenZZ {
+            guard let sevenZZPath, !sevenZZPath.isEmpty else {
+                return .failure(
+                    FileOpError(
+                        message: GotooL10n.text(
+                            "fileOp.error.sevenZZMissing",
+                            defaultValue: "7zz is required for 7Z and AES-256 archives. Install it with: brew install sevenzip"
+                        )
+                    )
+                )
+            }
+            var sevenArgs = [
+                "a",
+                options.format == .sevenZ ? "-t7z" : "-tzip",
+                "-mx=\(options.compressionLevel.sevenZZLevel)",
+                "-y",
+            ]
+            let usesPTY = options.isEncrypted && nonEmptyPassword != nil
+            if usesPTY {
+                sevenArgs.append("-p")
+                if options.format == .zip {
+                    sevenArgs.append("-mem=AES256")
+                } else if options.format == .sevenZ && options.encryptFileNames {
+                    sevenArgs.append("-mhe=on")
+                }
+            }
+            if let splitMB = effectiveSplitMB, splitMB > 0 {
+                sevenArgs.append("-v\(splitMB)m")
+            }
+            for pat in excludePatterns {
+                guard !pat.isEmpty, !pat.contains("\0") else {
+                    return .failure(
+                        FileOpError(
+                            message: String(
+                                format: GotooL10n.text("fileOp.error.invalidExcludePattern", defaultValue: "Invalid exclude pattern: %@"),
+                                pat
+                            )
+                        )
+                    )
+                }
+                sevenArgs.append("-xr!\(pat)")
+            }
+            sevenArgs.append("--")
+            sevenArgs.append(archivePath)
+            sevenArgs.append(contentsOf: relativeNames)
+            return .success(
+                CompressCommandSpec(
+                    executablePath: sevenZZPath,
+                    arguments: sevenArgs,
+                    environmentOverrides: [:],
+                    usesPTYPassword: usesPTY
+                )
+            )
+        }
+
+        // Path 2: /usr/bin/zip (unencrypted and ZipCrypto .zip)
+        if options.format == .zip {
+            var zipArgs = ["-r", "-y", "-q", options.compressionLevel.zipFlag]
+            if let splitMB = effectiveSplitMB, splitMB > 0 {
+                zipArgs.append(contentsOf: ["-s", "\(splitMB)m"])
+            }
+            let usesPTY = options.encryptionMethod == .zipCrypto && nonEmptyPassword != nil
+            if usesPTY {
+                zipArgs.append("-e")
+            }
+            if !excludePatterns.isEmpty {
+                for pat in excludePatterns {
+                    guard !pat.isEmpty, !pat.contains("\0"), !pat.hasPrefix("-"), !pat.hasPrefix("@") else {
+                        return .failure(
+                            FileOpError(
+                                message: String(
+                                    format: GotooL10n.text("fileOp.error.invalidExcludePattern", defaultValue: "Invalid exclude pattern: %@"),
+                                    pat
+                                )
+                            )
+                        )
+                    }
+                }
+                zipArgs.append("-x")
+                zipArgs.append(contentsOf: excludePatterns)
+                zipArgs.append("@")
+            }
+            zipArgs.append(archivePath)
+            zipArgs.append("--")
+            zipArgs.append(contentsOf: relativeNames)
+            return .success(
+                CompressCommandSpec(
+                    executablePath: "/usr/bin/zip",
+                    arguments: zipArgs,
+                    environmentOverrides: [:],
+                    usesPTYPassword: usesPTY
+                )
+            )
+        }
+
+        // Path 3: /usr/bin/tar (.tar.gz, .tar.bz2, .tar.xz)
+        var tarArgs: [String] = []
+        for pat in excludePatterns {
+            guard !pat.isEmpty, !pat.contains("\0") else {
+                return .failure(
+                    FileOpError(
+                        message: String(
+                            format: GotooL10n.text("fileOp.error.invalidExcludePattern", defaultValue: "Invalid exclude pattern: %@"),
+                            pat
+                        )
+                    )
+                )
+            }
+            tarArgs.append("--exclude=\(pat)")
+        }
+        let tarFlag: String
+        let envOverrides: [String: String]
+        switch options.format {
+        case .tarGz:
+            tarFlag = "-czf"
+            envOverrides = ["GZIP": options.compressionLevel.gzipEnvFlag]
+        case .tarBz2:
+            tarFlag = "-cjf"
+            envOverrides = ["BZIP2": options.compressionLevel.bzip2EnvFlag]
+        case .tarXz:
+            tarFlag = "-cJf"
+            envOverrides = ["XZ_OPT": options.compressionLevel.xzEnvFlag]
+        case .zip, .sevenZ:
+            tarFlag = "-czf"
+            envOverrides = [:]
+        }
+        tarArgs.append(contentsOf: [tarFlag, archivePath, "--"])
+        tarArgs.append(contentsOf: relativeNames)
+        return .success(
+            CompressCommandSpec(
+                executablePath: "/usr/bin/tar",
+                arguments: tarArgs,
+                environmentOverrides: envOverrides,
+                usesPTYPassword: false
+            )
+        )
+    }
+
+    internal static func generatedArchiveOutputURLs(
+        for archiveURL: URL,
+        options: ArchiveCreationOptions,
+        fileManager: FileManager = .default
+    ) -> [URL] {
+        let normalized = archiveURL.standardizedFileURL
+        let dir = normalized.deletingLastPathComponent()
+        let baseName = normalized.lastPathComponent
+        guard let names = try? fileManager.contentsOfDirectory(atPath: dir.path) else {
+            return fileManager.fileExists(atPath: normalized.path) ? [normalized] : []
+        }
+        let matching =
+            names
+            .filter { isMatchingArchiveOutputName($0, archiveName: baseName, format: options.format) }
+            .sorted { $0.localizedStandardCompare($1) == .orderedAscending }
+        return matching.map { dir.appendingPathComponent($0) }
+    }
+
+    internal static func cleanupPartialArchiveOutputs(
+        for archiveURL: URL,
+        options: ArchiveCreationOptions,
+        preExistingFileNames: Set<String> = [],
+        fileManager: FileManager = .default
+    ) {
+        let normalized = archiveURL.standardizedFileURL
+        let dir = normalized.deletingLastPathComponent()
+        let baseName = normalized.lastPathComponent
+        guard let names = try? fileManager.contentsOfDirectory(atPath: dir.path) else {
+            if !preExistingFileNames.contains(baseName) {
+                try? fileManager.removeItem(at: normalized)
+            }
+            return
+        }
+        for name in names where !preExistingFileNames.contains(name) {
+            if isMatchingArchiveOutputName(name, archiveName: baseName, format: options.format) {
+                try? fileManager.removeItem(at: dir.appendingPathComponent(name))
+            }
+        }
+    }
+
+    internal static func isMatchingArchiveOutputName(
+        _ candidateName: String,
+        archiveName: String,
+        format: ArchiveFormat
+    ) -> Bool {
+        if candidateName == archiveName {
+            return true
+        }
+        // 7zz numbered split volumes: archive.7z.001, archive.zip.001, etc.
+        let numberedPrefix = archiveName + "."
+        if candidateName.hasPrefix(numberedPrefix) {
+            let suffix = candidateName.dropFirst(numberedPrefix.count)
+            if suffix.count >= 3, suffix.allSatisfy(\.isASCII), suffix.allSatisfy(\.isNumber) {
+                return true
+            }
+        }
+        // /usr/bin/zip split volumes: archive.z01, archive.z02, ..., archive.z100
+        if format == .zip {
+            let lowerArchive = archiveName.lowercased()
+            let stem: String
+            if lowerArchive.hasSuffix(".zip") && archiveName.count > 4 {
+                stem = String(archiveName.dropLast(4))
+            } else {
+                stem = archiveName
+            }
+            let zipSplitPrefix = stem + ".z"
+            if candidateName.hasPrefix(zipSplitPrefix) {
+                let suffix = candidateName.dropFirst(zipSplitPrefix.count)
+                if suffix.count >= 2, suffix.allSatisfy(\.isASCII), suffix.allSatisfy(\.isNumber) {
+                    return true
+                }
+            }
+        }
+        return false
     }
 
     internal static func deterministicUniqueStagedName(
@@ -4297,20 +4696,31 @@ public enum FileService {
         SubprocessRunner.sanitizePTYErrorOutput(raw)
     }
 
-    private static func runZipWithPTYPassword(
+    private static func runArchiveWithPTYPassword(
         executablePath: String,
         arguments: [String],
+        environmentOverrides: [String: String],
         workingDirectory: URL,
         archiveURL: URL,
+        options: ArchiveCreationOptions,
+        preExistingFileNames: Set<String>,
         password: String,
         processHandler: (@Sendable (Process) -> Void)?
     ) -> OpResult {
-        let fm = FileManager.default
+        var resolvedEnv: [String: String]?
+        if !environmentOverrides.isEmpty {
+            var env = ProcessInfo.processInfo.environment
+            for (key, value) in environmentOverrides {
+                env[key] = value
+            }
+            resolvedEnv = env
+        }
         let request = SubprocessRunner.PTYPasswordRequest(
             executableURL: URL(fileURLWithPath: executablePath),
             arguments: arguments,
             password: password,
             mode: .confirmPrompt,
+            environment: resolvedEnv,
             currentDirectoryURL: workingDirectory,
             captureStdout: false,
             beforeRun: processHandler
@@ -4320,6 +4730,7 @@ public enum FileService {
         do {
             result = try SubprocessRunner.runWithPTYPassword(request)
         } catch let spawnError as SubprocessRunner.PTYSpawnError {
+            cleanupPartialArchiveOutputs(for: archiveURL, options: options, preExistingFileNames: preExistingFileNames)
             switch spawnError {
             case .openPTYFailed(let err):
                 return .failure(
@@ -4350,11 +4761,12 @@ public enum FileService {
                 )
             }
         } catch {
+            cleanupPartialArchiveOutputs(for: archiveURL, options: options, preExistingFileNames: preExistingFileNames)
             return .failure(FileOpError.from(error))
         }
 
         if result.timedOutWaitingForPrompt {
-            try? fm.removeItem(at: archiveURL)
+            cleanupPartialArchiveOutputs(for: archiveURL, options: options, preExistingFileNames: preExistingFileNames)
             return .failure(
                 FileOpError(
                     message: GotooL10n.text(
@@ -4366,11 +4778,12 @@ public enum FileService {
         }
 
         if result.terminationReason == .uncaughtSignal || result.cancelled {
-            try? fm.removeItem(at: archiveURL)
+            cleanupPartialArchiveOutputs(for: archiveURL, options: options, preExistingFileNames: preExistingFileNames)
             return .failure(FileOpError(message: GotooL10n.text("fileOp.error.compressCancelled", defaultValue: "Compression cancelled")))
         }
 
         if result.terminationStatus != 0 {
+            cleanupPartialArchiveOutputs(for: archiveURL, options: options, preExistingFileNames: preExistingFileNames)
             let rawErr = String(decoding: result.stderr, as: UTF8.self)
             let msg = sanitizeZipPTYErrorOutput(rawErr)
             return .failure(

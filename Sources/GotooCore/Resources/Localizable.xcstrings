@@ -21811,6 +21811,22 @@
         }
       }
     },
+    "fileOp.error.compressPasswordRequired": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Please enter a password when archive encryption is enabled"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "启用归档加密时请输入密码"
+          }
+        }
+      }
+    },
     "fileOp.error.copyIntoSelf": {
       "localizations": {
         "en": {
@@ -22335,6 +22351,22 @@
           "stringUnit": {
             "state": "translated",
             "value": "请选择普通文件"
+          }
+        }
+      }
+    },
+    "fileOp.error.sevenZZMissing": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "7zz is required for 7Z and AES-256 archives. Install it with: brew install sevenzip"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "创建 7Z 与 AES-256 归档需要 7zz。请通过 Homebrew 安装：brew install sevenzip"
           }
         }
       }
@@ -22869,6 +22901,86 @@
         }
       }
     },
+    "fileTools.compress.encryptFileNames": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Encrypt file names (7Z header encryption)"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "加密文件名（7Z 文件头加密）"
+          }
+        }
+      }
+    },
+    "fileTools.compress.encryptFileNamesTooltip": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Hide file names inside encrypted 7Z archives (-mhe=on)"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "在加密的 7Z 归档中隐藏文件名（-mhe=on）"
+          }
+        }
+      }
+    },
+    "fileTools.compress.encryption.aes256": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "AES-256"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "AES-256"
+          }
+        }
+      }
+    },
+    "fileTools.compress.encryption.none": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "None"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "不加密"
+          }
+        }
+      }
+    },
+    "fileTools.compress.encryption.zipCrypto": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "ZipCrypto (Legacy)"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "ZipCrypto（传统）"
+          }
+        }
+      }
+    },
     "fileTools.compress.ignoreMeta": {
       "localizations": {
         "en": {
@@ -22885,6 +22997,22 @@
         }
       }
     },
+    "fileTools.compress.label.encryption": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Encryption"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "加密方式"
+          }
+        }
+      }
+    },
     "fileTools.compress.label.format": {
       "localizations": {
         "en": {
@@ -22897,6 +23025,22 @@
           "stringUnit": {
             "state": "translated",
             "value": "格式"
+          }
+        }
+      }
+    },
+    "fileTools.compress.label.level": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Compression"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "压缩级别"
           }
         }
       }
@@ -22933,6 +23077,102 @@
         }
       }
     },
+    "fileTools.compress.label.split": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Split Volume"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "分卷大小"
+          }
+        }
+      }
+    },
+    "fileTools.compress.level.fast": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Fast"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "快速"
+          }
+        }
+      }
+    },
+    "fileTools.compress.level.maximum": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Maximum"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "极限压缩"
+          }
+        }
+      }
+    },
+    "fileTools.compress.level.normal": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Normal"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "标准"
+          }
+        }
+      }
+    },
+    "fileTools.compress.level.store": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Store (No Compression)"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "仅存储（不压缩）"
+          }
+        }
+      }
+    },
+    "fileTools.compress.passwordDisabledPlaceholder": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Select an encryption method to set a password"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "选择加密方式后可设置密码"
+          }
+        }
+      }
+    },
     "fileTools.compress.passwordPlaceholder": {
       "localizations": {
         "en": {
@@ -22945,6 +23185,214 @@
           "stringUnit": {
             "state": "translated",
             "value": "可选密码（仅 ZIP 支持）"
+          }
+        }
+      }
+    },
+    "fileTools.compress.passwordRequiredPlaceholder": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Enter archive password"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "请输入归档密码"
+          }
+        }
+      }
+    },
+    "fileTools.compress.passwordUnsupported": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Not supported by TAR formats"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "TAR 格式不支持加密"
+          }
+        }
+      }
+    },
+    "fileTools.compress.recheckSevenZZ": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Re-check"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "重新检测"
+          }
+        }
+      }
+    },
+    "fileTools.compress.recheckSevenZZTooltip": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Re-check whether 7zz is installed on this Mac"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "重新检测本机是否已安装 7zz"
+          }
+        }
+      }
+    },
+    "fileTools.compress.sevenZZMissingHint": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "7Z and AES-256 require 7zz. Install via Homebrew: brew install sevenzip"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "7Z 与 AES-256 需要 7zz，请运行：brew install sevenzip"
+          }
+        }
+      }
+    },
+    "fileTools.compress.split.100mb": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "100 MB"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "100 MB"
+          }
+        }
+      }
+    },
+    "fileTools.compress.split.10mb": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "10 MB"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "10 MB"
+          }
+        }
+      }
+    },
+    "fileTools.compress.split.4096mb": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "4096 MB (FAT32)"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "4096 MB (FAT32)"
+          }
+        }
+      }
+    },
+    "fileTools.compress.split.700mb": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "700 MB (CD)"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "700 MB (CD)"
+          }
+        }
+      }
+    },
+    "fileTools.compress.split.custom": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Custom (MB)…"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "自定义 (MB)…"
+          }
+        }
+      }
+    },
+    "fileTools.compress.split.off": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Off (Single File)"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "不分卷（单文件）"
+          }
+        }
+      }
+    },
+    "fileTools.compress.splitCustomAccessibility": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Custom Split Volume Size (MB)"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "自定义分卷大小 (MB)"
+          }
+        }
+      }
+    },
+    "fileTools.compress.splitUnitMB": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "MB"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "MB"
           }
         }
       }

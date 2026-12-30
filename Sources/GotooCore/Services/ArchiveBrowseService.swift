@@ -310,7 +310,52 @@ public enum ArchiveBrowseService {
 
     private static let rarToolCacheTTL: TimeInterval = 5.0
     private static let rarToolCache = RarToolProbeCache()
+    private static let sevenZZToolCache = SevenZZToolProbeCache()
     private static let taskCancelledError = FileOpError(message: "任务已取消")
+
+    private final class SevenZZToolProbeCache: @unchecked Sendable {
+        enum LookupResult {
+            case miss
+            case hit(String?)
+        }
+
+        private struct Entry: Sendable {
+            let pathEnvironment: String
+            let expiresAt: TimeInterval
+            let path: String?
+        }
+
+        private let lock = NSLock()
+        private var entry: Entry?
+
+        func lookup(pathEnvironment: String, now: TimeInterval) -> LookupResult {
+            lock.withLock {
+                guard let entry,
+                    entry.pathEnvironment == pathEnvironment,
+                    now < entry.expiresAt
+                else {
+                    return .miss
+                }
+                return .hit(entry.path)
+            }
+        }
+
+        func store(_ path: String?, pathEnvironment: String, now: TimeInterval, ttl: TimeInterval) {
+            lock.withLock {
+                entry = Entry(
+                    pathEnvironment: pathEnvironment,
+                    expiresAt: now + max(0, ttl),
+                    path: path
+                )
+            }
+        }
+
+        func reset() {
+            lock.withLock {
+                entry = nil
+            }
+        }
+    }
 
     private final class RarToolProbeCache: @unchecked Sendable {
         enum LookupResult {
@@ -358,6 +403,66 @@ public enum ArchiveBrowseService {
 
     internal static func resetRarToolCacheForTesting() {
         rarToolCache.reset()
+    }
+
+    public static func resetSevenZZToolCache() {
+        sevenZZToolCache.reset()
+    }
+
+    internal static func resetSevenZZToolCacheForTesting() {
+        sevenZZToolCache.reset()
+    }
+
+    /// 查找本机可用的 `7zz` 可执行文件路径（独立于 `availableRarTool()`，即使同时安装了 `unar` 也能直接定位 `7zz`）。
+    public static func availableSevenZZTool(
+        searchPaths: [String]? = nil,
+        fileManager: FileManager = .default
+    ) -> String? {
+        resolveAvailableSevenZZTool(searchPaths: searchPaths, fileManager: fileManager)
+    }
+
+    internal static func resolveAvailableSevenZZTool(
+        searchPaths: [String]? = nil,
+        fileManager: FileManager = .default,
+        pathEnvironment: String? = nil,
+        now: TimeInterval = ProcessInfo.processInfo.systemUptime,
+        ttl: TimeInterval = rarToolCacheTTL,
+        isExecutable: ((String) -> Bool)? = nil
+    ) -> String? {
+        let useDefaultCache = searchPaths == nil && fileManager === FileManager.default
+        let resolvedPathEnv = pathEnvironment ?? (ProcessInfo.processInfo.environment["PATH"] ?? "")
+        if useDefaultCache, case .hit(let cached) = sevenZZToolCache.lookup(pathEnvironment: resolvedPathEnv, now: now) {
+            return cached
+        }
+
+        let dirs: [String]
+        if let searchPaths {
+            dirs = searchPaths
+        } else {
+            let envPaths =
+                resolvedPathEnv
+                .split(separator: ":")
+                .map(String.init)
+            dirs = ["/opt/homebrew/bin", "/usr/local/bin", "/opt/local/bin", "/usr/bin"] + envPaths
+        }
+
+        let executableCheck: (String) -> Bool = isExecutable ?? { fileManager.isExecutableFile(atPath: $0) }
+        var seen = Set<String>()
+        var resolvedPath: String?
+        for dir in dirs {
+            let cleanDir = dir.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !cleanDir.isEmpty, seen.insert(cleanDir).inserted else { continue }
+            let candidate = (cleanDir as NSString).appendingPathComponent("7zz")
+            if executableCheck(candidate) {
+                resolvedPath = candidate
+                break
+            }
+        }
+
+        if useDefaultCache {
+            sevenZZToolCache.store(resolvedPath, pathEnvironment: resolvedPathEnv, now: now, ttl: ttl)
+        }
+        return resolvedPath
     }
 
     /// 查找本机可用的 `.rar` 工具链（优先 `lsar` + `unar`，其次 `7zz`）。
@@ -1069,7 +1174,21 @@ public enum ArchiveBrowseService {
             return .failure(err)
         }
 
-        let output = executeSync(command, beforeRun: processHandler)
+        var output = executeSync(command, beforeRun: processHandler)
+        if context.kind == .zip,
+            let pwd = context.password,
+            shouldFallbackToSevenZZForZipAES(output),
+            let sevenZZPath = availableSevenZZTool()
+        {
+            clearDirectoryContents(stagingDir)
+            let fallbackCommand = ArchiveCommandSpec(
+                executableURL: URL(fileURLWithPath: sevenZZPath),
+                arguments: ["x", "-y", "-o\(stagingDir.path)", archiveURL.path],
+                captureStdout: false,
+                ptyPassword: .singlePrompt(pwd)
+            )
+            output = executeSync(fallbackCommand, beforeRun: processHandler)
+        }
         if case .failure(let err) = decodeExtractAllOutput(
             output,
             archiveURL: archiveURL,
@@ -1147,11 +1266,26 @@ public enum ArchiveBrowseService {
             return .failure(err)
         }
 
-        let output = executeSync(command)
+        var output = executeSync(command)
+        let kind = archiveKind(for: archiveURL)
+        if kind == .zip,
+            let pwd = validPassword,
+            shouldFallbackToSevenZZForZipAES(output),
+            let sevenZZPath = availableSevenZZTool()
+        {
+            clearDirectoryContents(stagingDir)
+            let fallbackCommand = ArchiveCommandSpec(
+                executableURL: URL(fileURLWithPath: sevenZZPath),
+                arguments: ["x", "-y", "-o\(stagingDir.path)", archiveURL.path, "--"] + safePaths,
+                captureStdout: false,
+                ptyPassword: .singlePrompt(pwd)
+            )
+            output = executeSync(fallbackCommand)
+        }
         if case .failure(let err) = decodeExtractSelectedOutput(
             output,
             archiveURL: archiveURL,
-            kind: archiveKind(for: archiveURL),
+            kind: kind,
             passwordProvided: validPassword != nil
         ) {
             return .failure(err)
@@ -1220,11 +1354,26 @@ public enum ArchiveBrowseService {
             return .failure(err)
         }
 
-        let output = await executeAsync(command)
+        var output = await executeAsync(command)
+        let kind = archiveKind(for: archiveURL)
+        if kind == .zip,
+            let pwd = validPassword,
+            shouldFallbackToSevenZZForZipAES(output),
+            let sevenZZPath = availableSevenZZTool()
+        {
+            clearDirectoryContents(stagingDir)
+            let fallbackCommand = ArchiveCommandSpec(
+                executableURL: URL(fileURLWithPath: sevenZZPath),
+                arguments: ["x", "-y", "-o\(stagingDir.path)", archiveURL.path, "--"] + safePaths,
+                captureStdout: false,
+                ptyPassword: .singlePrompt(pwd)
+            )
+            output = await executeAsync(fallbackCommand)
+        }
         if case .failure(let err) = decodeExtractSelectedOutput(
             output,
             archiveURL: archiveURL,
-            kind: archiveKind(for: archiveURL),
+            kind: kind,
             passwordProvided: validPassword != nil
         ) {
             return .failure(err)
@@ -1332,6 +1481,31 @@ public enum ArchiveBrowseService {
     ) -> Result<Int, FileOpError> {
         finalizeExtraction(stagingDir: stagingDir, archiveURL: archiveURL, destination: destination)
             .map { extractedCount }
+    }
+
+    private static func shouldFallbackToSevenZZForZipAES(_ output: ArchiveProcessOutput) -> Bool {
+        guard !output.cancelled,
+            output.launchError == nil,
+            output.terminationReason != .uncaughtSignal,
+            output.terminationStatus != 0
+        else {
+            return false
+        }
+        let combined = (String(decoding: output.stderr, as: UTF8.self) + "\n" + String(decoding: output.stdout, as: UTF8.self)).lowercased()
+        return combined.contains("unsupported compression method 99")
+            || combined.contains("compression method 99")
+            || combined.contains("pk compat")
+            || combined.contains("aes")
+    }
+
+    private static func clearDirectoryContents(_ directory: URL) {
+        let fm = FileManager.default
+        guard let items = try? fm.contentsOfDirectory(at: directory, includingPropertiesForKeys: nil) else {
+            return
+        }
+        for item in items {
+            try? fm.removeItem(at: item)
+        }
     }
 
     private static func decodeExtractAllOutput(

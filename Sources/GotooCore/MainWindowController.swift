@@ -12415,8 +12415,17 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
         guard !sel.isEmpty, let dir = state.activePane?.currentURL else { return }
         let defName = sel.count == 1 ? sel[0].name : "GotooArchive"
         let win = CompressOptionsWindowController(defaultName: defName)
-        win.onConfirm = { name, format, excludes, pwd in
-            TaskQueue.shared.enqueue(sel, kind: .compress, destination: dir, archiveFormat: format, archiveName: name, excludePatterns: excludes, password: pwd)
+        win.onConfirmOptions = { name, options, excludes, pwd in
+            TaskQueue.shared.enqueue(
+                sel,
+                kind: .compress,
+                destination: dir,
+                archiveFormat: options.format,
+                archiveOptions: options,
+                archiveName: name,
+                excludePatterns: excludes,
+                password: pwd
+            )
         }
         compressWindow = win
         win.showWindow(nil)
