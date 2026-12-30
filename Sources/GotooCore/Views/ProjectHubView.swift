@@ -1607,7 +1607,7 @@ internal final class ProjectHubItemCardView: GotooFocusableView, GotooThemeable,
         let subtitleHeight = max(DesignTokens.scaledDimension(baseSubtitleH), subtitleLineH)
         let badgeHeight = max(DesignTokens.scaledDimension(18), badgeLineH)
         let verticalPadding = DesignTokens.scaledDimension(baseVerticalPad)
-        let labelGap = max(DesignTokens.spacingXS, DesignTokens.scaledDimension(4))
+        let labelGap = max(4, DesignTokens.scaledDimension(4))
         let topRowHeight = max(titleHeight, actionButtonSide())
         let bottomRowHeight = max(subtitleHeight, max(badgeHeight, DesignTokens.minPointerTarget))
         let contentHeight = verticalPadding * 2 + topRowHeight + labelGap + bottomRowHeight
@@ -1982,7 +1982,7 @@ internal final class ProjectHubItemCardView: GotooFocusableView, GotooThemeable,
         thumbnailView.frame = iconBox.bounds
 
         let btnSide = Self.actionButtonSide()
-        let btnGap = DesignTokens.spacingXS
+        let btnGap: CGFloat = 4
         let topRowH = max(metrics.titleHeight, btnSide)
         let bottomRowH = max(metrics.subtitleHeight, max(metrics.badgeHeight, DesignTokens.minPointerTarget))
         let textBlockH = topRowH + metrics.labelGap + bottomRowH
