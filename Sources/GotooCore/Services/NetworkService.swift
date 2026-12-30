@@ -5030,9 +5030,9 @@ internal final class WebDAVSessionDelegate: NSObject, URLSessionDelegate, URLSes
     }
 
     func urlSession(_ session: URLSession, didBecomeInvalidWithError error: Error?) {
-        let remaining: [TaskHandler] = lock.withLock {
-            let values = Array(handlersByTaskID.values)
-            handlersByTaskID.removeAll()
+        let remaining: [TaskHandler] = handlersByTaskID.withLock { map in
+            let values = Array(map.values)
+            map.removeAll()
             return values
         }
         let opError: FileOpError
