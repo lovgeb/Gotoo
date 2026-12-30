@@ -4651,6 +4651,14 @@ public final class GotooCapsuleTextField: NSView, NSTextFieldDelegate, TextScale
         }
     }
 
+    public var showsValidationError: Bool = false {
+        didSet {
+            if showsValidationError != oldValue {
+                applyTheme()
+            }
+        }
+    }
+
     private let bgView = BackgroundView(frame: .zero)
     private var isFocusedField = false
     private var _isEnabled = true
@@ -4804,6 +4812,10 @@ public final class GotooCapsuleTextField: NSView, NSTextFieldDelegate, TextScale
                 minimumRatio: 4.6,
                 target: theme.inkSecondary
             )
+        } else if showsValidationError {
+            bgView.borderColor = theme.danger
+            bgView.borderWidth = isFocusedField ? 1.25 : DesignTokens.strokeRegular
+            textField.textColor = theme.inkPrimary
         } else if isFocusedField {
             bgView.borderColor = theme.accent.withAlphaComponent(0.78)
             bgView.borderWidth = 1.25
