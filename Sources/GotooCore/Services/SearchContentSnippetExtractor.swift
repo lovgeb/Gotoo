@@ -128,28 +128,6 @@ public enum SearchContentSnippetExtractor {
         return extractTextSnippet(from: url, terms: normalizedTerms, isCancelled: isCancelled)
     }
 
-    public static func extractSnippets(
-        for entries: [FileEntry],
-        terms: [String],
-        maxEntries: Int = defaultBatchLimit,
-        isCancelled: (@Sendable () -> Bool)? = nil
-    ) -> [URL: SearchContentSnippet] {
-        let normalizedTerms = normalizeTerms(terms)
-        guard !normalizedTerms.isEmpty, maxEntries > 0 else { return [:] }
-        var snippets: [URL: SearchContentSnippet] = [:]
-        var scanned = 0
-        for entry in entries {
-            if isCancelled?() == true { break }
-            if scanned >= maxEntries { break }
-            guard isEligibleEntry(entry) else { continue }
-            scanned += 1
-            if let snippet = extractSnippet(for: entry, normalizedTerms: normalizedTerms, isCancelled: isCancelled) {
-                snippets[entry.url] = snippet
-            }
-        }
-        return snippets
-    }
-
     public static func extractSnippetsProgressively(
         for entries: [FileEntry],
         terms: [String],
