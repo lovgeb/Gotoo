@@ -9,6 +9,7 @@ public final class ProtocolTranscriptWindowController: GotooAccessibleWindowCont
 
     private let store: ProtocolTranscriptStore
     private let coalescingInterval: Duration
+    private let announcementService: AccessibilityAnnouncementService
     private var observerToken: UUID?
     private let refreshPendingLock = OSAllocatedUnfairLock(initialState: false)
     private var pendingRefreshTask: Task<Void, Never>?
@@ -23,6 +24,11 @@ public final class ProtocolTranscriptWindowController: GotooAccessibleWindowCont
     internal private(set) var refreshCountForTesting: Int = 0
     internal var isSubscribedToStoreForTesting: Bool { observerToken != nil }
     internal var transcriptStringForTesting: String { transcriptTextView.string }
+    internal var toolbarViewForTesting: NSView { toolbarView }
+    internal var statusBarViewForTesting: NSView { statusBarView }
+    internal var statusLabelForTesting: NSTextField { statusLabel }
+    internal var transcriptScrollViewForTesting: NSScrollView { transcriptScrollView }
+    internal var transcriptTextViewForTesting: NSTextView { transcriptTextView }
 
     public private(set) var selectedProtocol: ProtocolTranscriptProtocol?
     public private(set) var selectedHost: String?
@@ -49,10 +55,12 @@ public final class ProtocolTranscriptWindowController: GotooAccessibleWindowCont
 
     public init(
         store: ProtocolTranscriptStore = .shared,
-        coalescingInterval: Duration = .milliseconds(100)
+        coalescingInterval: Duration = .milliseconds(100),
+        announcementService: AccessibilityAnnouncementService = .shared
     ) {
         self.store = store
         self.coalescingInterval = coalescingInterval
+        self.announcementService = announcementService
         self.pauseButton = GotooPillButton(
             title: GotooL10n.text("transcript.button.pause", defaultValue: "Pause"),
             symbol: "pause.fill",
@@ -95,6 +103,7 @@ public final class ProtocolTranscriptWindowController: GotooAccessibleWindowCont
         applyTheme()
         registerForThemeUpdates()
         refreshLiveTranscript(scrollToBottom: true)
+        rebuildKeyViewLoop()
     }
 
     required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
@@ -115,7 +124,7 @@ public final class ProtocolTranscriptWindowController: GotooAccessibleWindowCont
     }
 
     public override func keyViewLoopRoots() -> [NSView] {
-        [protocolPopUp, hostPopUp, searchField.textField, pauseButton, clearButton, copyButton, exportButton, transcriptTextView]
+        [protocolPopUp, hostPopUp, searchField, pauseButton, clearButton, copyButton, exportButton, transcriptTextView]
     }
 
     public override func preferredInitialFirstResponder() -> NSView? {
@@ -132,20 +141,27 @@ public final class ProtocolTranscriptWindowController: GotooAccessibleWindowCont
 
     public func togglePause() {
         isPaused.toggle()
+        pauseButton.isToggledOn = isPaused
         if isPaused {
             frozenEntries = store.allEntries()
-            pauseButton.title = GotooL10n.text("transcript.button.resume", defaultValue: "Resume")
-            pauseButton.symbolName = "play.fill"
-            pauseButton.isToggledOn = true
             pauseButton.toolTip = GotooL10n.text("transcript.button.resumeTooltip", defaultValue: "Resume live streaming")
             reloadTranscript(scrollToBottom: false, snapshot: frozenEntries)
+            announcementService.announce(
+                GotooL10n.text("transcript.a11y.announcePaused", defaultValue: "Protocol transcript paused."),
+                priority: .medium,
+                channel: .protocolTranscript,
+                element: window
+            )
         } else {
             frozenEntries = []
-            pauseButton.title = GotooL10n.text("transcript.button.pause", defaultValue: "Pause")
-            pauseButton.symbolName = "pause.fill"
-            pauseButton.isToggledOn = false
             pauseButton.toolTip = GotooL10n.text("transcript.button.pauseTooltip", defaultValue: "Pause live streaming")
             refreshLiveTranscript(scrollToBottom: true)
+            announcementService.announce(
+                GotooL10n.text("transcript.a11y.announceResumed", defaultValue: "Protocol transcript resumed."),
+                priority: .medium,
+                channel: .protocolTranscript,
+                element: window
+            )
         }
     }
 
@@ -186,6 +202,9 @@ public final class ProtocolTranscriptWindowController: GotooAccessibleWindowCont
         toolbarDivider.autoresizingMask = [.width, .minYMargin]
         content.addSubview(toolbarDivider)
 
+        protocolPopUp.setAccessibilityLabel(
+            GotooL10n.text("transcript.a11y.protocolFilter", defaultValue: "Filter by protocol")
+        )
         protocolPopUp.onSelect = { [weak self] idx, _ in
             guard let self else { return }
             if idx <= 0 {
@@ -198,6 +217,9 @@ public final class ProtocolTranscriptWindowController: GotooAccessibleWindowCont
         }
         toolbarView.addSubview(protocolPopUp)
 
+        hostPopUp.setAccessibilityLabel(
+            GotooL10n.text("transcript.a11y.hostFilter", defaultValue: "Filter by host")
+        )
         hostPopUp.onSelect = { [weak self] idx, _ in
             guard let self else { return }
             if idx <= 0 {
@@ -209,10 +231,17 @@ public final class ProtocolTranscriptWindowController: GotooAccessibleWindowCont
         }
         toolbarView.addSubview(hostPopUp)
 
+        searchField.textField.setAccessibilityLabel(
+            GotooL10n.text("transcript.a11y.searchField", defaultValue: "Filter protocol transcript")
+        )
         searchField.placeholderString = GotooL10n.text("transcript.search.placeholder", defaultValue: "Filter commands, responses, or hosts…")
         searchField.onTextChanged = { [weak self] text in
             guard let self else { return }
+            let wasEmpty = self.searchQuery.isEmpty
             self.searchQuery = text
+            if wasEmpty != text.isEmpty {
+                self.rebuildKeyViewLoop()
+            }
             self.reloadTranscript(scrollToBottom: false)
         }
         toolbarView.addSubview(searchField)
@@ -243,6 +272,9 @@ public final class ProtocolTranscriptWindowController: GotooAccessibleWindowCont
         transcriptTextView.isVerticallyResizable = true
         transcriptTextView.autoresizingMask = [.width]
         transcriptTextView.textContainer?.widthTracksTextView = true
+        transcriptTextView.setAccessibilityLabel(
+            GotooL10n.text("transcript.a11y.transcriptLog", defaultValue: "Protocol transcript log")
+        )
 
         transcriptScrollView.drawsBackground = false
         transcriptScrollView.hasVerticalScroller = true
@@ -267,45 +299,120 @@ public final class ProtocolTranscriptWindowController: GotooAccessibleWindowCont
         guard let content = window?.contentView else { return }
         let width = content.bounds.width
         let height = content.bounds.height
-        let toolbarHeight: CGFloat = 46
-        let statusHeight: CGFloat = 28
+        let padX: CGFloat = 12
+        let padY: CGFloat = 8
+        let gap: CGFloat = 8
+        let rowGap: CGFloat = 8
+        let availW = max(0, width - padX * 2)
+
+        let desiredProtoW = DesignTokens.scaledDimension(108)
+        let desiredHostW = DesignTokens.scaledDimension(148)
+        let minSingleRowSearchW = DesignTokens.scaledDimension(120)
+
+        let pauseSize = pauseButton.intrinsicContentSize
+        let clearSize = clearButton.intrinsicContentSize
+        let copySize = copyButton.intrinsicContentSize
+        let exportSize = exportButton.intrinsicContentSize
+
+        let buttons: [(GotooPillButton, CGFloat)] = [
+            (pauseButton, pauseSize.width),
+            (clearButton, clearSize.width),
+            (copyButton, copySize.width),
+            (exportButton, exportSize.width),
+        ]
+        let buttonsNaturalW = buttons.reduce(CGFloat(0)) { $0 + $1.1 } + gap * CGFloat(buttons.count - 1)
+        let singleRowMinW = desiredProtoW + gap + desiredHostW + gap + minSingleRowSearchW + gap + buttonsNaturalW
+
+        let row1H = max(
+            protocolPopUp.intrinsicContentSize.height,
+            hostPopUp.intrinsicContentSize.height,
+            searchField.intrinsicContentSize.height
+        )
+        let row2H = max(
+            pauseSize.height,
+            clearSize.height,
+            copySize.height,
+            exportSize.height
+        )
+
+        let toolbarHeight: CGFloat
+        if singleRowMinW <= availW {
+            let controlH = max(row1H, row2H)
+            toolbarHeight = padY * 2 + controlH
+            let controlY = padY
+
+            protocolPopUp.frame = NSRect(x: padX, y: controlY, width: desiredProtoW, height: controlH)
+            hostPopUp.frame = NSRect(x: protocolPopUp.frame.maxX + gap, y: controlY, width: desiredHostW, height: controlH)
+
+            let searchX = hostPopUp.frame.maxX + gap
+            let searchW = max(minSingleRowSearchW, width - padX - buttonsNaturalW - gap - searchX)
+            searchField.frame = NSRect(x: searchX, y: controlY, width: searchW, height: controlH)
+
+            var rx = width - padX
+            for (button, btnW) in buttons.reversed() {
+                rx -= btnW
+                button.frame = NSRect(x: rx, y: controlY, width: btnW, height: controlH)
+                rx -= gap
+            }
+        } else {
+            toolbarHeight = padY * 2 + row1H + rowGap + row2H
+            let row2Y = padY
+            let row1Y = padY + row2H + rowGap
+
+            let minWrappedSearchW = min(DesignTokens.scaledDimension(120), max(80, floor(availW * 0.25)))
+            let maxPopUpsW = max(0, availW - gap * 2 - minWrappedSearchW)
+            let desiredPopUpsW = desiredProtoW + desiredHostW
+            let protoW: CGFloat
+            let hostW: CGFloat
+            if desiredPopUpsW > maxPopUpsW, desiredPopUpsW > 0 {
+                let scale = maxPopUpsW / desiredPopUpsW
+                protoW = floor(desiredProtoW * scale)
+                hostW = floor(desiredHostW * scale)
+            } else {
+                protoW = desiredProtoW
+                hostW = desiredHostW
+            }
+
+            protocolPopUp.frame = NSRect(x: padX, y: row1Y, width: protoW, height: row1H)
+            hostPopUp.frame = NSRect(x: protocolPopUp.frame.maxX + gap, y: row1Y, width: hostW, height: row1H)
+            let searchX = hostPopUp.frame.maxX + gap
+            let searchW = max(0, width - padX - searchX)
+            searchField.frame = NSRect(x: searchX, y: row1Y, width: searchW, height: row1H)
+
+            let buttonGapsW = gap * CGFloat(buttons.count - 1)
+            let buttonsNaturalSum = buttons.reduce(CGFloat(0)) { $0 + $1.1 }
+            let buttonScale: CGFloat
+            if buttonsNaturalSum + buttonGapsW > availW, buttonsNaturalSum > 0 {
+                buttonScale = max(0, (availW - buttonGapsW) / buttonsNaturalSum)
+            } else {
+                buttonScale = 1.0
+            }
+
+            var rx = width - padX
+            for (button, naturalW) in buttons.reversed() {
+                let btnW = buttonScale < 1.0 ? floor(naturalW * buttonScale) : naturalW
+                rx -= btnW
+                button.frame = NSRect(x: rx, y: row2Y, width: btnW, height: row2H)
+                rx -= gap
+            }
+        }
 
         toolbarView.frame = NSRect(x: 0, y: height - toolbarHeight, width: width, height: toolbarHeight)
         toolbarDivider.frame = NSRect(x: 0, y: height - toolbarHeight - 1, width: width, height: 1)
 
-        let controlY: CGFloat = 10
-        let controlH: CGFloat = 26
-        let protoW: CGFloat = 108
-        let hostW: CGFloat = 148
-        let exportW: CGFloat = 86
-        let copyW: CGFloat = 72
-        let clearW: CGFloat = 72
-        let pauseW: CGFloat = 84
-        let gap: CGFloat = 8
-
-        protocolPopUp.frame = NSRect(x: 12, y: controlY, width: protoW, height: controlH)
-        hostPopUp.frame = NSRect(x: protocolPopUp.frame.maxX + gap, y: controlY, width: hostW, height: controlH)
-
-        let rightButtonsWidth = pauseW + clearW + copyW + exportW + gap * 3
-        let searchX = hostPopUp.frame.maxX + gap
-        let searchW = max(100, width - searchX - rightButtonsWidth - 20)
-        searchField.frame = NSRect(x: searchX, y: controlY, width: searchW, height: controlH)
-
-        var rx = width - 12 - exportW
-        exportButton.frame = NSRect(x: rx, y: controlY, width: exportW, height: controlH)
-        rx -= (gap + copyW)
-        copyButton.frame = NSRect(x: rx, y: controlY, width: copyW, height: controlH)
-        rx -= (gap + clearW)
-        clearButton.frame = NSRect(x: rx, y: controlY, width: clearW, height: controlH)
-        rx -= (gap + pauseW)
-        pauseButton.frame = NSRect(x: rx, y: controlY, width: pauseW, height: controlH)
+        let statusFont = statusLabel.font ?? DesignTokens.fontSmall(11)
+        let statusLineH = max(
+            ceil(statusLabel.intrinsicContentSize.height),
+            ceil(statusFont.ascender - statusFont.descender)
+        )
+        let statusHeight = max(28, statusLineH + 12)
 
         statusBarView.frame = NSRect(x: 0, y: 0, width: width, height: statusHeight)
         statusDivider.frame = NSRect(x: 0, y: statusHeight, width: width, height: 1)
-        statusLabel.frame = NSRect(x: 12, y: 0, width: max(120, width - 24), height: statusHeight)
+        statusLabel.frame = NSRect(x: padX, y: 0, width: max(120, width - padX * 2), height: statusHeight)
 
         let scrollY = statusHeight + 1
-        let scrollH = max(80, height - toolbarHeight - 1 - scrollY)
+        let scrollH = max(0, height - toolbarHeight - 1 - scrollY)
         transcriptScrollView.frame = NSRect(x: 0, y: scrollY, width: width, height: scrollH)
     }
 
@@ -593,15 +700,28 @@ public final class ProtocolTranscriptWindowController: GotooAccessibleWindowCont
         }
         syncFilterPopUps(from: [])
         reloadTranscript(scrollToBottom: false, snapshot: [])
+        announcementService.announce(
+            GotooL10n.text("transcript.a11y.announceCleared", defaultValue: "Protocol transcript cleared."),
+            priority: .medium,
+            channel: .protocolTranscript,
+            element: window
+        )
     }
 
     @objc private func copyClicked() {
         let text = store.formattedTranscriptText(entries: filteredEntries())
         NSPasteboard.general.clearContents()
         NSPasteboard.general.setString(text, forType: .string)
-        statusLabel.stringValue = GotooL10n.text(
+        let message = GotooL10n.text(
             "transcript.status.copied",
             defaultValue: "Copied redacted transcript to clipboard."
+        )
+        statusLabel.stringValue = message
+        announcementService.announce(
+            message,
+            priority: .medium,
+            channel: .protocolTranscript,
+            element: window
         )
     }
 
@@ -614,15 +734,46 @@ public final class ProtocolTranscriptWindowController: GotooAccessibleWindowCont
         let contentToExport = store.formattedTranscriptText(entries: filteredEntries())
         Task { @MainActor [weak self] in
             guard let self, let destinationURL = await WindowSheetCoordinator.presentSavePanel(panel, in: self.window) else { return }
-            do {
-                try contentToExport.write(to: destinationURL, atomically: true, encoding: .utf8)
-                self.statusLabel.stringValue = String(
-                    format: GotooL10n.text("transcript.status.exportedFormat", defaultValue: "Exported transcript to %@"),
-                    destinationURL.lastPathComponent
-                )
-            } catch {
-                self.statusLabel.stringValue = error.localizedDescription
-            }
+            self.exportTranscriptContent(contentToExport, to: destinationURL)
+        }
+    }
+
+    internal func triggerClearForTesting() {
+        clearClicked()
+    }
+
+    internal func triggerCopyForTesting() {
+        copyClicked()
+    }
+
+    internal func exportTranscriptForTesting(to destinationURL: URL) {
+        let contentToExport = store.formattedTranscriptText(entries: filteredEntries())
+        exportTranscriptContent(contentToExport, to: destinationURL)
+    }
+
+    private func exportTranscriptContent(_ contentToExport: String, to destinationURL: URL) {
+        do {
+            try contentToExport.write(to: destinationURL, atomically: true, encoding: .utf8)
+            let message = String(
+                format: GotooL10n.text("transcript.status.exportedFormat", defaultValue: "Exported transcript to %@"),
+                destinationURL.lastPathComponent
+            )
+            statusLabel.stringValue = message
+            announcementService.announce(
+                message,
+                priority: .medium,
+                channel: .protocolTranscript,
+                element: window
+            )
+        } catch {
+            let message = error.localizedDescription
+            statusLabel.stringValue = message
+            announcementService.announce(
+                message,
+                priority: .high,
+                channel: .protocolTranscript,
+                element: window
+            )
         }
     }
 
@@ -636,6 +787,7 @@ public final class ProtocolTranscriptWindowController: GotooAccessibleWindowCont
         exportButton.font = DesignTokens.fontSmall(12)
         statusLabel.font = DesignTokens.fontSmall(11)
         reloadTranscript(scrollToBottom: false)
+        layoutSubviews()
     }
 
     public func applyTheme() {
