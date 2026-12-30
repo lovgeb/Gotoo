@@ -866,42 +866,14 @@ public final class SystemIntegrationService {
     private nonisolated static func readRegularMCPConfigFile(
         at canonicalURL: URL
     ) throws -> (data: Data, permissions: mode_t) {
-        let fd = Darwin.open(canonicalURL.path, O_RDONLY | O_NOFOLLOW)
-        guard fd >= 0 else {
+        do {
+            return try POSIXRegularFileIO.readRegularFileNoFollow(
+                at: canonicalURL,
+                maxBytes: maxReadableMCPConfigBytes
+            )
+        } catch {
             throw MCPConfigMutationError.unreadableExistingConfig(canonicalURL.path)
         }
-        defer { _ = Darwin.close(fd) }
-
-        var st = stat()
-        guard Darwin.fstat(fd, &st) == 0,
-            (st.st_mode & S_IFMT) == S_IFREG,
-            st.st_size >= 0,
-            st.st_size <= Int64(maxReadableMCPConfigBytes)
-        else {
-            throw MCPConfigMutationError.unreadableExistingConfig(canonicalURL.path)
-        }
-
-        var data = Data()
-        data.reserveCapacity(Int(st.st_size))
-        var buffer = [UInt8](repeating: 0, count: 16_384)
-        while true {
-            let bytesRead = buffer.withUnsafeMutableBytes { rawBuffer -> Int in
-                guard let base = rawBuffer.baseAddress else { return 0 }
-                return Darwin.read(fd, base, rawBuffer.count)
-            }
-            if bytesRead < 0 {
-                if errno == EINTR { continue }
-                throw MCPConfigMutationError.unreadableExistingConfig(canonicalURL.path)
-            }
-            if bytesRead == 0 {
-                break
-            }
-            if data.count + bytesRead > maxReadableMCPConfigBytes {
-                throw MCPConfigMutationError.unreadableExistingConfig(canonicalURL.path)
-            }
-            data.append(contentsOf: buffer.prefix(bytesRead))
-        }
-        return (data, mode_t(st.st_mode & 0o777))
     }
 
     private nonisolated static func atomicWriteRegularFile(
@@ -909,55 +881,13 @@ public final class SystemIntegrationService {
         to targetURL: URL,
         permissions: mode_t
     ) throws {
-        let dirURL = targetURL.deletingLastPathComponent()
-        let tempURL = dirURL.appendingPathComponent(
-            ".\(targetURL.lastPathComponent).gotoo-tmp.\(UUID().uuidString)",
-            isDirectory: false
+        try POSIXRegularFileIO.atomicWriteRegularFile(
+            data: data,
+            to: targetURL,
+            permissions: permissions,
+            tempFilePrefix: ".\(targetURL.lastPathComponent).gotoo-tmp.",
+            beforeRename: nil
         )
-        let fd = Darwin.open(tempURL.path, O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW, mode_t(0o600))
-        guard fd >= 0 else {
-            throw NSError(domain: NSPOSIXErrorDomain, code: Int(errno))
-        }
-
-        var didClose = false
-        var didRename = false
-        defer {
-            if !didClose {
-                _ = Darwin.close(fd)
-            }
-            if !didRename {
-                _ = Darwin.unlink(tempURL.path)
-            }
-        }
-
-        guard Darwin.fchmod(fd, permissions) == 0 else {
-            throw NSError(domain: NSPOSIXErrorDomain, code: Int(errno))
-        }
-
-        try data.withUnsafeBytes { rawBuffer in
-            guard let base = rawBuffer.baseAddress else { return }
-            var totalWritten = 0
-            while totalWritten < rawBuffer.count {
-                let written = Darwin.write(fd, base.advanced(by: totalWritten), rawBuffer.count - totalWritten)
-                if written < 0 {
-                    if errno == EINTR { continue }
-                    throw NSError(domain: NSPOSIXErrorDomain, code: Int(errno))
-                }
-                totalWritten += written
-            }
-        }
-
-        _ = Darwin.fsync(fd)
-        guard Darwin.close(fd) == 0 else {
-            didClose = true
-            throw NSError(domain: NSPOSIXErrorDomain, code: Int(errno))
-        }
-        didClose = true
-
-        guard Darwin.rename(tempURL.path, targetURL.path) == 0 else {
-            throw NSError(domain: NSPOSIXErrorDomain, code: Int(errno))
-        }
-        didRename = true
     }
 
     private nonisolated static func isCanonicalPath(_ candidate: URL, withinCanonicalDirectory root: URL) -> Bool {
