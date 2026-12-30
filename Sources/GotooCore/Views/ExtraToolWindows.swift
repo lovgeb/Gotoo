@@ -5100,7 +5100,7 @@ public final class ConvertAndShrinkWindowController: GotooAccessibleWindowContro
             qualityTitleLabel.textColor = theme.inkSecondary
             bodyDocView.addSubview(qualityTitleLabel)
 
-            qualitySlider.cell = ConvertSliderCell()
+            qualitySlider.cell = GotooThemedSliderCell()
             qualitySlider.minValue = 10
             qualitySlider.maxValue = 100
             qualitySlider.doubleValue = 85
@@ -5708,52 +5708,4 @@ private final class BatchFinalizer {
 @MainActor
 private final class FlippedConvertFailureListView: NSView {
     override var isFlipped: Bool { true }
-}
-
-@MainActor
-private final class ConvertSliderCell: NSSliderCell {
-    override func drawBar(inside rect: NSRect, flipped: Bool) {
-        let theme = AppState.shared.resolvedTheme
-        let barRect = NSRect(x: rect.minX, y: rect.midY - 2, width: rect.width, height: 4)
-        let trackRadius = barRect.height / 2
-        let trackPath = NSBezierPath(roundedRect: barRect, xRadius: trackRadius, yRadius: trackRadius)
-        let trackColor = isEnabled ? theme.sliderTrack : theme.sliderTrackDisabled
-        trackColor.setFill()
-        trackPath.fill()
-
-        let denom = max(1e-6, maxValue - minValue)
-        let fraction = max(0, min(1, CGFloat((doubleValue - minValue) / denom)))
-        if fraction > 0.01 {
-            let fillRect = NSRect(x: barRect.minX, y: barRect.minY, width: max(4, barRect.width * fraction), height: 4)
-            let fillPath = NSBezierPath(roundedRect: fillRect, xRadius: trackRadius, yRadius: trackRadius)
-            let fillColor = isEnabled ? theme.accent : theme.inkTertiary.withAlphaComponent(0.35)
-            fillColor.setFill()
-            fillPath.fill()
-        }
-    }
-
-    override func drawKnob(_ knobRect: NSRect) {
-        let theme = AppState.shared.resolvedTheme
-        let side = min(knobRect.width, knobRect.height) - 3
-        let circle = NSRect(
-            x: knobRect.midX - side / 2,
-            y: knobRect.midY - side / 2,
-            width: side,
-            height: side
-        )
-        let path = NSBezierPath(ovalIn: circle)
-        if !isEnabled {
-            theme.sliderKnobFillDisabled.setFill()
-            path.fill()
-            theme.sliderKnobStroke.setStroke()
-            path.lineWidth = 1.0
-            path.stroke()
-        } else {
-            theme.sliderKnobFill.setFill()
-            path.fill()
-            theme.sliderKnobStroke.setStroke()
-            path.lineWidth = 0.75
-            path.stroke()
-        }
-    }
 }
