@@ -546,7 +546,8 @@ struct BatchHashingAndManifestTests {
         #expect(!wc.hasActiveHashTaskForTesting)
         #expect(wc.batchRows.count == 3)
         #expect(wc.displayedBatchRows.count == 2)
-        #expect(wc.displayedBatchRows.allSatisfy(\.state.isProblemState))
+        let allProblemStates = wc.displayedBatchRows.allSatisfy(\.state.isProblemState)
+        #expect(allProblemStates)
         #expect(wc.numberOfRows(in: wc.batchTableViewForTesting) == 2)
 
         let filteredReportLines = wc.formattedBatchReport().split(separator: "\n")
@@ -601,7 +602,8 @@ struct BatchHashingAndManifestTests {
         #expect(!folderWC.hasActiveHashTaskForTesting)
         #expect(folderWC.batchRows.count == fileCount)
         #expect(folderWC.displayedBatchRows.count == fileCount)
-        #expect(folderWC.batchRows.allSatisfy { $0.state == .computed })
+        let allComputed = folderWC.batchRows.allSatisfy { $0.state == .computed }
+        #expect(allComputed)
         #expect(folderWC.batchTableReloadCountForTesting < fileCount)
 
         // 2. Manifest verification should also coalesce reloads instead of reloading per file.
@@ -618,8 +620,10 @@ struct BatchHashingAndManifestTests {
         #expect(!manifestWC.hasActiveHashTaskForTesting)
         #expect(manifestWC.batchRows.count == fileCount)
         #expect(manifestWC.displayedBatchRows.count == fileCount)
-        #expect(manifestWC.batchRows.filter { $0.state == .match }.count == matchCount)
-        #expect(manifestWC.batchRows.filter { $0.state == .mismatch }.count == fileCount - matchCount)
+        let matchedCount = manifestWC.batchRows.filter { $0.state == .match }.count
+        let mismatchedCount = manifestWC.batchRows.filter { $0.state == .mismatch }.count
+        #expect(matchedCount == matchCount)
+        #expect(mismatchedCount == fileCount - matchCount)
         #expect(manifestWC.batchTableReloadCountForTesting < fileCount)
 
         manifestWC.setShowMismatchesOnly(true)
