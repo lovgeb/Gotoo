@@ -1137,4 +1137,242 @@ struct AccessibilityAnnouncementTests {
         h.scheduler.advance(by: 0.50)
         #expect(h.poster.posted.count == countBeforeCloseTest)
     }
+
+    // MARK: - Remote Folder Size Announcements (WCAG 2.2 SC 4.1.3)
+
+    @MainActor
+    @Test("Shared remote folder size helper maps priorities, bypasses debounce on error, and honors low-priority preference")
+    func remoteFolderSizeAnnouncementHelperMappingAndPreference() throws {
+        #expect(AccessibilityAnnouncementService.remoteFolderSizePriority(for: .started) == .low)
+        #expect(AccessibilityAnnouncementService.remoteFolderSizePriority(for: .cancelled) == .low)
+        #expect(AccessibilityAnnouncementService.remoteFolderSizePriority(for: .completed(formattedSize: "4 KB", itemCount: 3)) == .medium)
+        #expect(AccessibilityAnnouncementService.remoteFolderSizePriority(for: .failed(message: "Permission denied")) == .high)
+
+        let h = makeHarness(lowPriorityEnabled: true)
+        let target = NSTextField(labelWithString: "")
+
+        // Start (.low, debounced on .fileTools)
+        h.service.announceRemoteFolderSize(.started, element: target)
+        #expect(h.poster.posted.isEmpty)
+        h.scheduler.advance(by: 0.30)
+        let startedEvent = try #require(h.poster.posted.last)
+        #expect(h.poster.posted.count == 1)
+        #expect(startedEvent.priority == .low)
+        #expect(startedEvent.message == AccessibilityAnnouncementService.remoteFolderSizeMessage(for: .started))
+        #expect((startedEvent.element as? NSTextField) === target)
+
+        // Cancelled (.low, debounced on .fileTools)
+        h.service.announceRemoteFolderSize(.cancelled, element: target)
+        h.scheduler.advance(by: 0.30)
+        let cancelledEvent = try #require(h.poster.posted.last)
+        #expect(h.poster.posted.count == 2)
+        #expect(cancelledEvent.priority == .low)
+        #expect(cancelledEvent.message == AccessibilityAnnouncementService.remoteFolderSizeMessage(for: .cancelled))
+
+        // Completed with itemCount (.medium)
+        h.service.announceRemoteFolderSize(.completed(formattedSize: "4 KB", itemCount: 3), element: target)
+        h.scheduler.advance(by: 0.30)
+        let completedWithItems = try #require(h.poster.posted.last)
+        #expect(h.poster.posted.count == 3)
+        #expect(completedWithItems.priority == .medium)
+        #expect(completedWithItems.message.contains("4 KB"))
+        #expect(completedWithItems.message.contains("3"))
+
+        // Completed without itemCount (.medium)
+        h.service.announceRemoteFolderSize(.completed(formattedSize: "8 MB", itemCount: nil), element: target)
+        h.scheduler.advance(by: 0.30)
+        let completedNoItems = try #require(h.poster.posted.last)
+        #expect(h.poster.posted.count == 4)
+        #expect(completedNoItems.priority == .medium)
+        #expect(completedNoItems.message.contains("8 MB"))
+
+        // Failure (.high) bypasses debounce immediately
+        h.service.announceRemoteFolderSize(.started, element: target)
+        h.service.announceRemoteFolderSize(.failed(message: "Connection timed out"), element: target)
+        let failedEvent = try #require(h.poster.posted.last)
+        #expect(h.poster.posted.count == 5)
+        #expect(failedEvent.priority == .high)
+        #expect(failedEvent.message == "Connection timed out")
+
+        // When background low-priority announcements are disabled, start & cancel are silenced while completion & errors still post
+        h.lowPriorityToggle.isEnabled = false
+        h.clock.advance(by: 3.0)
+        let countBeforeDisabled = h.poster.posted.count
+
+        h.service.announceRemoteFolderSize(.started, element: target)
+        h.service.announceRemoteFolderSize(.cancelled, element: target)
+        h.scheduler.advance(by: 0.30)
+        #expect(h.poster.posted.count == countBeforeDisabled)
+
+        h.service.announceRemoteFolderSize(.completed(formattedSize: "12 KB", itemCount: 2), element: target)
+        h.scheduler.advance(by: 0.30)
+        #expect(h.poster.posted.count == countBeforeDisabled + 1)
+        #expect(try #require(h.poster.posted.last).priority == .medium)
+
+        h.service.announceRemoteFolderSize(.failed(message: "Access denied"), element: target)
+        #expect(h.poster.posted.count == countBeforeDisabled + 2)
+        #expect(try #require(h.poster.posted.last).priority == .high)
+    }
+
+    @MainActor
+    @Test("PreviewPanelView announces start, cancellation, completion, and error for remote folder size without moving focus")
+    func previewPanelRemoteSizeAnnouncementsAllFourStates() async throws {
+        _ = NSApplication.shared
+        let h = makeHarness(lowPriorityEnabled: true)
+        let folderURL = try #require(URL(string: "sftp://example.com/srv/releases"))
+        let remoteFolder = FileEntry(
+            url: folderURL,
+            name: "releases",
+            isDirectory: true,
+            fileSize: nil,
+            isRemote: true
+        )
+
+        let preview = PreviewPanelView(frame: NSRect(x: 0, y: 0, width: 320, height: 560))
+        preview.disableLiveQuickLookView = true
+        preview.announcementService = h.service
+        preview.setEntries([remoteFolder])
+        preview.layoutSubtreeIfNeeded()
+
+        let window = NSWindow(
+            contentRect: NSRect(x: 0, y: 0, width: 320, height: 560),
+            styleMask: [.titled],
+            backing: .buffered,
+            defer: false
+        )
+        window.contentView = preview
+        defer { window.orderOut(nil) }
+        _ = window.makeFirstResponder(preview.calculateRemoteSizeButtonForTesting)
+
+        // 1. Start + Cancel
+        preview.onCalculateRemoteDirectorySize = { _ in
+            try? await Task.sleep(for: .seconds(5))
+            return .success(NetworkService.RemoteDirectorySizeResult(bytes: 1024, itemCount: 1))
+        }
+        preview.triggerCalculateRemoteSizeForTesting()
+        h.scheduler.advance(by: 0.30)
+        let startEvent = try #require(h.poster.posted.last)
+        #expect(h.poster.posted.count == 1)
+        #expect(startEvent.priority == .low)
+        #expect(startEvent.message == AccessibilityAnnouncementService.remoteFolderSizeMessage(for: .started))
+        #expect((startEvent.element as? NSWindow) === window)
+
+        preview.triggerCalculateRemoteSizeForTesting()
+        h.scheduler.advance(by: 0.30)
+        let cancelEvent = try #require(h.poster.posted.last)
+        #expect(h.poster.posted.count == 2)
+        #expect(cancelEvent.priority == .low)
+        #expect(cancelEvent.message == AccessibilityAnnouncementService.remoteFolderSizeMessage(for: .cancelled))
+        #expect(window.firstResponder === preview.calculateRemoteSizeButtonForTesting)
+
+        // 2. Start + Completion (with item count)
+        h.clock.advance(by: 3.0)
+        let expectedBytes: Int64 = 4096
+        let expectedFormatted = FileSizeFormatter.formatSystem(expectedBytes)
+        preview.onCalculateRemoteDirectorySize = { _ in
+            .success(NetworkService.RemoteDirectorySizeResult(bytes: expectedBytes, itemCount: 3, usedShellDU: false))
+        }
+        preview.triggerCalculateRemoteSizeForTesting()
+        await preview.waitForRemoteSizeTaskForTesting()
+        h.scheduler.advance(by: 0.30)
+        let completeEvent = try #require(h.poster.posted.last)
+        #expect(completeEvent.priority == .medium)
+        #expect(completeEvent.message.contains(expectedFormatted))
+        #expect(completeEvent.message.contains("3"))
+        #expect(window.firstResponder === preview.calculateRemoteSizeButtonForTesting)
+
+        // 3. Failure bypasses debounce immediately at .high priority
+        h.clock.advance(by: 3.0)
+        preview.onCalculateRemoteDirectorySize = { _ in
+            .failure(FileOpError(message: "Remote SFTP permission denied"))
+        }
+        preview.triggerCalculateRemoteSizeForTesting()
+        await preview.waitForRemoteSizeTaskForTesting()
+        let errorEvent = try #require(h.poster.posted.last)
+        #expect(errorEvent.priority == .high)
+        #expect(errorEvent.message == "Remote SFTP permission denied")
+        #expect(window.firstResponder === preview.calculateRemoteSizeButtonForTesting)
+    }
+
+    @MainActor
+    @Test("FileInfoWindowController announces all four remote folder size states and keeps statusHintLabel clean")
+    func fileInfoRemoteSizeAnnouncementsAllFourStates() async throws {
+        _ = NSApplication.shared
+        let h = makeHarness(lowPriorityEnabled: true)
+        let folderURL = try #require(URL(string: "sftp://example.com/srv/project"))
+        let remoteFolder = FileEntry(
+            url: folderURL,
+            name: "project",
+            isDirectory: true,
+            fileSize: nil,
+            isRemote: true
+        )
+
+        // 1. Start + Cancel
+        let slowContext = FileInfoWindowController.RemoteSizeContext(
+            serverKind: .sftp,
+            onCalculateSize: {
+                try? await Task.sleep(for: .seconds(5))
+                return .success(NetworkService.RemoteDirectorySizeResult(bytes: 2048, itemCount: 2))
+            }
+        )
+        let ctrl = FileInfoWindowController(
+            entry: remoteFolder,
+            remoteSizeContext: slowContext,
+            announcementService: h.service
+        )
+        defer { ctrl.close() }
+
+        ctrl.triggerCalculateRemoteSizeForTesting()
+        #expect(ctrl.statusHintTextForTesting.isEmpty)
+        h.scheduler.advance(by: 0.30)
+        let startEvent = try #require(h.poster.posted.last)
+        #expect(h.poster.posted.count == 1)
+        #expect(startEvent.priority == .low)
+        #expect(startEvent.message == AccessibilityAnnouncementService.remoteFolderSizeMessage(for: .started))
+
+        ctrl.triggerCalculateRemoteSizeForTesting()
+        #expect(ctrl.statusHintTextForTesting == GotooL10n.text("remoteSize.error.cancelled", defaultValue: "Remote folder size calculation was cancelled"))
+        h.scheduler.advance(by: 0.30)
+        let cancelEvent = try #require(h.poster.posted.last)
+        #expect(h.poster.posted.count == 2)
+        #expect(cancelEvent.priority == .low)
+        #expect(cancelEvent.message == AccessibilityAnnouncementService.remoteFolderSizeMessage(for: .cancelled))
+
+        // 2. Completion announces formatted size & item count at .medium while keeping statusHintLabel visually clear
+        h.clock.advance(by: 3.0)
+        let expectedBytes: Int64 = 6144
+        let expectedFormatted = FileSizeFormatter.formatSystem(expectedBytes)
+        let successContext = FileInfoWindowController.RemoteSizeContext(
+            serverKind: .sftp,
+            onCalculateSize: {
+                .success(NetworkService.RemoteDirectorySizeResult(bytes: expectedBytes, itemCount: 5, usedShellDU: false))
+            }
+        )
+        ctrl.updateSelection(entries: [remoteFolder], remoteSizeContext: successContext)
+        ctrl.triggerCalculateRemoteSizeForTesting()
+        await ctrl.waitForPendingOperationsForTesting()
+        h.scheduler.advance(by: 0.30)
+        #expect(ctrl.statusHintTextForTesting.isEmpty)
+        let completeEvent = try #require(h.poster.posted.last)
+        #expect(completeEvent.priority == .medium)
+        #expect(completeEvent.message.contains(expectedFormatted))
+        #expect(completeEvent.message.contains("5"))
+
+        // 3. Failure announces immediately at .high priority and displays error in statusHintLabel
+        h.clock.advance(by: 3.0)
+        let errorContext = FileInfoWindowController.RemoteSizeContext(
+            serverKind: .ftp,
+            onCalculateSize: {
+                .failure(FileOpError(message: "FTP directory listing failed"))
+            }
+        )
+        ctrl.updateSelection(entries: [remoteFolder], remoteSizeContext: errorContext)
+        ctrl.triggerCalculateRemoteSizeForTesting()
+        await ctrl.waitForPendingOperationsForTesting()
+        let errorEvent = try #require(h.poster.posted.last)
+        #expect(errorEvent.priority == .high)
+        #expect(errorEvent.message == "FTP directory listing failed")
+        #expect(ctrl.statusHintTextForTesting == "FTP directory listing failed")
+    }
 }

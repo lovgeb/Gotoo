@@ -1939,7 +1939,12 @@ public final class FileInfoWindowController: GotooAccessibleWindowController, NS
             layoutPersistentViews()
             setStatusHint(
                 GotooL10n.text("remoteSize.error.cancelled", defaultValue: "Remote folder size calculation was cancelled"),
-                severity: .info
+                severity: .info,
+                announce: false
+            )
+            announcementService.announceRemoteFolderSize(
+                .cancelled,
+                element: window ?? statusHintLabel
             )
             return
         }
@@ -1957,6 +1962,10 @@ public final class FileInfoWindowController: GotooAccessibleWindowController, NS
         setStatusHint("", severity: .info, announce: false)
         syncRemoteSizeButtonsState()
         layoutPersistentViews()
+        announcementService.announceRemoteFolderSize(
+            .started,
+            element: window ?? statusHintLabel
+        )
 
         remoteSizeTask = Task { @MainActor [weak self] in
             defer {
@@ -1972,23 +1981,32 @@ public final class FileInfoWindowController: GotooAccessibleWindowController, NS
 
             switch result {
             case .success(let stats):
+                let formatted = FileSizeFormatter.formatSystem(stats.bytes)
                 let displayText = self.formattedRemoteSizeText(for: stats)
                 if self.isMultiSelectionMode {
                     self.multiSizeValLabel.stringValue = displayText
                 } else {
                     self.sizeValLabel.stringValue = displayText
                     if let activeEntry = self.entries.first {
-                        self.singleSubtitleLabel.stringValue = "\(activeEntry.localizedKind) · \(FileSizeFormatter.formatSystem(stats.bytes))"
+                        self.singleSubtitleLabel.stringValue = "\(activeEntry.localizedKind) · \(formatted)"
                     }
                 }
                 self.setStatusHint("", severity: .success, announce: false)
+                self.announcementService.announceRemoteFolderSize(
+                    .completed(formattedSize: formatted, itemCount: stats.itemCount),
+                    element: self.window ?? self.statusHintLabel
+                )
             case .failure(let err):
                 if self.isMultiSelectionMode {
                     self.multiSizeValLabel.stringValue = self.defaultSizePlaceholderText()
                 } else {
                     self.sizeValLabel.stringValue = self.defaultSizePlaceholderText()
                 }
-                self.setStatusHint(err.message, severity: .error)
+                self.setStatusHint(err.message, severity: .error, announce: false)
+                self.announcementService.announceRemoteFolderSize(
+                    .failed(message: err.message),
+                    element: self.window ?? self.statusHintLabel
+                )
             }
         }
     }
