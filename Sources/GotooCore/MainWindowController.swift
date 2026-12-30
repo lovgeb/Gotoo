@@ -13574,18 +13574,20 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
             let res: OpResult = await withCheckedContinuation { continuation in
                 let contBox = QuickLookTransferContinuationBox(continuation)
                 let listenerHandle = QuickLookListenerHandle()
-                let taskItem = TaskQueue.shared.enqueueRemoteTransfer(
+                let taskItem = TaskQueue.shared.enqueueAsyncRemoteTransfer(
                     kind: .download,
                     title: "快速查看 \(entry.name)",
                     destination: destURL
                 ) { [weak self] item, onProgress in
                     let transferResult: OpResult
                     if let transferOverride {
-                        transferResult = transferOverride(entry, config, remotePath, destURL, item)
+                        transferResult = await BlockingIOExecutor.run {
+                            transferOverride(entry, config, remotePath, destURL, item)
+                        }
                     } else {
                         switch config.kind {
                         case .webdav:
-                            transferResult = NetworkService.downloadWebDAVStreaming(
+                            transferResult = await NetworkService.downloadWebDAVStreamingAsync(
                                 config: config,
                                 remotePath: remotePath,
                                 password: password,
@@ -13597,41 +13599,43 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
                                 }
                             )
                         case .sftp:
-                            transferResult = NetworkService.downloadSFTP(
-                                config: config,
-                                remotePath: remotePath,
-                                to: destURL,
-                                password: password,
-                                tailscaleRoute: tailscaleRoute,
-                                onProgress: onProgress,
-                                onProcessCreated: { proc in
-                                    item.bindSubprocess(proc)
-                                }
-                            )
+                            transferResult = await BlockingIOExecutor.run {
+                                NetworkService.downloadSFTP(
+                                    config: config,
+                                    remotePath: remotePath,
+                                    to: destURL,
+                                    password: password,
+                                    tailscaleRoute: tailscaleRoute,
+                                    onProgress: onProgress,
+                                    onProcessCreated: { proc in
+                                        item.bindSubprocess(proc)
+                                    }
+                                )
+                            }
                         case .ftp:
-                            let downloadRes = NetworkService.downloadFTP(
-                                config: config,
-                                remotePath: remotePath,
-                                to: destURL,
-                                password: password,
-                                tailscaleRoute: tailscaleRoute,
-                                isCancelled: { item.isCancelled },
-                                isPaused: { item.isPaused },
-                                waitIfPaused: { item.pauseGate.waitIfPaused() },
-                                onProgress: onProgress,
-                                onProcessCreated: { proc in
-                                    item.bindSubprocess(proc, pauseMode: .cancelAndResume)
+                            transferResult = await BlockingIOExecutor.run {
+                                let downloadRes = NetworkService.downloadFTP(
+                                    config: config,
+                                    remotePath: remotePath,
+                                    to: destURL,
+                                    password: password,
+                                    tailscaleRoute: tailscaleRoute,
+                                    isCancelled: { item.isCancelled },
+                                    isPaused: { item.isPaused },
+                                    waitIfPaused: { item.pauseGate.waitIfPaused() },
+                                    onProgress: onProgress,
+                                    onProcessCreated: { proc in
+                                        item.bindSubprocess(proc, pauseMode: .cancelAndResume)
+                                    }
+                                )
+                                if case .success = downloadRes {
+                                    let sourceURL = NetworkService.buildFTPURL(config: config, remotePath: remotePath)
+                                    if case .failure(let quarantineError) = FileQuarantine.ensureQuarantined(at: destURL, sourceURL: sourceURL) {
+                                        return OpResult.failure(quarantineError)
+                                    }
+                                    return downloadRes
                                 }
-                            )
-                            if case .success = downloadRes {
-                                let sourceURL = NetworkService.buildFTPURL(config: config, remotePath: remotePath)
-                                if case .failure(let quarantineError) = FileQuarantine.ensureQuarantined(at: destURL, sourceURL: sourceURL) {
-                                    transferResult = .failure(quarantineError)
-                                } else {
-                                    transferResult = downloadRes
-                                }
-                            } else {
-                                transferResult = downloadRes
+                                return downloadRes
                             }
                         default:
                             transferResult = .failure(FileOpError(message: "当前协议暂不支持快速查看"))
@@ -13824,13 +13828,13 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
 
         case .webdav(let config, let remotePath, let password, let tailscaleRoute):
             let destURL = NetworkService.buildWebDAVURL(config: config, remotePath: remotePath) ?? session.localURL
-            _ = TaskQueue.shared.enqueueRemoteTransfer(
+            _ = TaskQueue.shared.enqueueAsyncRemoteTransfer(
                 kind: .upload,
                 title: "自动回传 \(session.displayName)",
                 destination: destURL,
                 isSilentAutoSaveBack: true
             ) { item, onProgress in
-                let res = NetworkService.uploadWebDAVStreaming(
+                let res = await NetworkService.uploadWebDAVStreamingAsync(
                     localURL: session.localURL,
                     config: config,
                     remotePath: remotePath,
@@ -15361,19 +15365,17 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
             let res: OpResult
             switch config.kind {
             case .webdav:
-                res = await BlockingIOExecutor.run {
-                    NetworkService.downloadWebDAVStreaming(
-                        config: config,
-                        remotePath: remotePath,
-                        password: password,
-                        to: destination,
-                        tailscaleRoute: tailscaleRoute,
-                        onProgress: onProgress,
-                        onTaskCreated: { urlTask in
-                            taskItem.bindURLSessionTask(urlTask)
-                        }
-                    )
-                }
+                res = await NetworkService.downloadWebDAVStreamingAsync(
+                    config: config,
+                    remotePath: remotePath,
+                    password: password,
+                    to: destination,
+                    tailscaleRoute: tailscaleRoute,
+                    onProgress: onProgress,
+                    onTaskCreated: { urlTask in
+                        taskItem.bindURLSessionTask(urlTask)
+                    }
+                )
             case .sftp:
                 res = await BlockingIOExecutor.run {
                     NetworkService.downloadSFTP(

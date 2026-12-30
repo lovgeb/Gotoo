@@ -1779,7 +1779,7 @@ public final class TaskQueue {
             let localDest = URL(fileURLWithPath: spec.destinationPath)
             switch config.kind {
             case .webdav:
-                return NetworkService.downloadWebDAVStreaming(
+                return await NetworkService.downloadWebDAVStreamingAsync(
                     config: config,
                     remotePath: remotePath,
                     password: password,
@@ -1903,7 +1903,7 @@ public final class TaskQueue {
                     }
                 )
             case .webdav:
-                res = NetworkService.uploadWebDAVStreaming(
+                res = await NetworkService.uploadWebDAVStreamingAsync(
                     localURL: localURL,
                     config: config,
                     remotePath: targetRemotePath,

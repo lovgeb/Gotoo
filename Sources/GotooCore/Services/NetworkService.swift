@@ -239,70 +239,13 @@ public enum NetworkService {
         to localURL: URL,
         tailscaleRoute: TailscaleDialRoute? = nil
     ) async -> OpResult {
-        await withCheckedContinuation { continuation in
-            DispatchQueue.global(qos: .userInitiated).async {
-                let res = downloadWebDAVStreaming(
-                    config: config,
-                    remotePath: remotePath,
-                    password: password,
-                    to: localURL,
-                    tailscaleRoute: tailscaleRoute
-                )
-                continuation.resume(returning: res)
-            }
-        }
-    }
-
-    public static func downloadWebDAVStreaming(
-        config: ServerConnectionConfig,
-        remotePath: String,
-        password: String?,
-        to localURL: URL,
-        tailscaleRoute: TailscaleDialRoute? = nil,
-        onProgress: (@Sendable (Double, Int64, Int64) -> Void)? = nil,
-        onTaskCreated: (@Sendable (URLSessionTask) -> Void)? = nil
-    ) -> OpResult {
-        downloadWebDAVStreaming(
+        await downloadWebDAVStreamingAsync(
             config: config,
             remotePath: remotePath,
             password: password,
             to: localURL,
-            tailscaleRoute: tailscaleRoute,
-            sessionPool: .shared,
-            onProgress: onProgress,
-            onTaskCreated: onTaskCreated
+            tailscaleRoute: tailscaleRoute
         )
-    }
-
-    internal static func downloadWebDAVStreaming(
-        config: ServerConnectionConfig,
-        remotePath: String,
-        password: String?,
-        to localURL: URL,
-        tailscaleRoute: TailscaleDialRoute? = nil,
-        sessionPool: WebDAVSessionPool,
-        onProgress: (@Sendable (Double, Int64, Int64) -> Void)? = nil,
-        onTaskCreated: (@Sendable (URLSessionTask) -> Void)? = nil
-    ) -> OpResult {
-        guard let request = makeWebDAVRequest(method: "GET", config: config, remotePath: remotePath, password: password, timeoutInterval: 120) else {
-            return .failure(FileOpError(message: "无效的 WebDAV 地址"))
-        }
-        let lease = sessionPool.acquire(config: config, tailscaleRoute: tailscaleRoute)
-        defer { sessionPool.release(lease) }
-
-        let resultBox = LockedOpResultBox()
-        let task = lease.session.downloadTask(with: request)
-        lease.delegate.registerTask(
-            task.taskIdentifier,
-            destinationURL: localURL,
-            onProgress: onProgress,
-            onComplete: { res in
-                resultBox.complete(res)
-            }
-        )
-        task.resume()
-        onTaskCreated?(task)
-        return resultBox.wait()
     }
 
     public static func downloadWebDAVStreamingAsync(
@@ -688,71 +631,6 @@ public enum NetworkService {
             password: password,
             tailscaleRoute: tailscaleRoute
         )
-    }
-
-    public static func uploadWebDAVStreaming(
-        localURL: URL,
-        config: ServerConnectionConfig,
-        remotePath: String,
-        password: String?,
-        tailscaleRoute: TailscaleDialRoute? = nil,
-        onProgress: (@Sendable (Double, Int64, Int64) -> Void)? = nil,
-        onTaskCreated: (@Sendable (URLSessionTask) -> Void)? = nil
-    ) -> OpResult {
-        uploadWebDAVStreaming(
-            localURL: localURL,
-            config: config,
-            remotePath: remotePath,
-            password: password,
-            tailscaleRoute: tailscaleRoute,
-            sessionPool: .shared,
-            onProgress: onProgress,
-            onTaskCreated: onTaskCreated
-        )
-    }
-
-    internal static func uploadWebDAVStreaming(
-        localURL: URL,
-        config: ServerConnectionConfig,
-        remotePath: String,
-        password: String?,
-        tailscaleRoute: TailscaleDialRoute? = nil,
-        sessionPool: WebDAVSessionPool,
-        onProgress: (@Sendable (Double, Int64, Int64) -> Void)? = nil,
-        onTaskCreated: (@Sendable (URLSessionTask) -> Void)? = nil
-    ) -> OpResult {
-        guard FileManager.default.fileExists(atPath: localURL.path) else {
-            return .failure(FileOpError(message: "本地文件不存在：\(localURL.lastPathComponent)"))
-        }
-        guard
-            let request = makeWebDAVRequest(
-                method: "PUT",
-                config: config,
-                remotePath: remotePath,
-                password: password,
-                headers: ["Content-Type": "application/octet-stream"],
-                body: nil,
-                timeoutInterval: 120
-            )
-        else {
-            return .failure(FileOpError(message: "无效的 WebDAV 地址"))
-        }
-        let lease = sessionPool.acquire(config: config, tailscaleRoute: tailscaleRoute)
-        defer { sessionPool.release(lease) }
-
-        let resultBox = LockedOpResultBox()
-        let task = lease.session.uploadTask(with: request, fromFile: localURL)
-        lease.delegate.registerTask(
-            task.taskIdentifier,
-            destinationURL: nil,
-            onProgress: onProgress,
-            onComplete: { res in
-                resultBox.complete(res)
-            }
-        )
-        task.resume()
-        onTaskCreated?(task)
-        return resultBox.wait()
     }
 
     public static func uploadWebDAVStreamingAsync(
@@ -5301,40 +5179,6 @@ private final class LockedOneShotFlag: Sendable {
             state = false
             return true
         }
-    }
-}
-
-private final class LockedOpResultBox: Sendable {
-    private struct State: Sendable {
-        var completed = false
-        var result: OpResult = .failure(
-            FileOpError(
-                message: GotooL10n.text(
-                    "network.transfer.incomplete",
-                    defaultValue: "Transfer did not complete"
-                )
-            )
-        )
-    }
-
-    private let semaphore = DispatchSemaphore(value: 0)
-    private let state = OSAllocatedUnfairLock(initialState: State())
-
-    func complete(_ value: OpResult) {
-        let shouldSignal = state.withLock { state -> Bool in
-            guard !state.completed else { return false }
-            state.completed = true
-            state.result = value
-            return true
-        }
-        if shouldSignal {
-            semaphore.signal()
-        }
-    }
-
-    func wait() -> OpResult {
-        semaphore.wait()
-        return state.withLock { $0.result }
     }
 }
 
