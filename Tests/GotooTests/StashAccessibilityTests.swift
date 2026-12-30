@@ -499,4 +499,231 @@ struct StashAccessibilityTests {
         shelf.pinShelf()
         #expect(shelf.countdownState == .inactive)
     }
+
+    @MainActor
+    @Test("HoverActionMenuController and HoverMenuCoordinator scale rows, headers, and footer at 200% and reflow live")
+    func hoverMenuTextScaleResponsiveAndLiveReflow() {
+        let prevScale = DesignTokens.activeTextScale
+        defer { DesignTokens.configureTextScale(prevScale) }
+
+        DesignTokens.configureTextScale(1.0)
+        let plainItem = HoverMenuActionItem(id: "plain", title: "Sort by Name", symbol: "arrow.up.arrow.down") {}
+        let subtitleItem = HoverMenuActionItem(
+            id: "sub",
+            title: "Auto-Add to Stash",
+            symbol: "tray.and.arrow.down",
+            badgeText: "On",
+            isToggledOn: true,
+            subtitle: "Watch Downloads folder"
+        ) {}
+        let section = HoverMenuActionSection(title: "Options", items: [plainItem, subtitleItem])
+        let menuVC = HoverActionMenuController(sections: [section])
+        #expect((menuVC as AnyObject) is any TextScaleResponsive)
+
+        let root = NSView(frame: NSRect(x: 0, y: 0, width: 920, height: 600))
+        let anchorBtn = GotooPillButton(title: "Trigger", style: .neutral)
+        anchorBtn.frame = NSRect(x: 40, y: 40, width: 80, height: 24)
+        root.addSubview(anchorBtn)
+        let hostWin = makeHostWindow(contentView: root)
+        defer { hostWin.orderOut(nil); hostWin.contentView = nil }
+
+        let coordinator = HoverMenuCoordinator<String>(preferAbove: true)
+        coordinator.bypassAppActiveCheckForTesting = true
+        defer { coordinator.dismiss() }
+
+        coordinator.presentPinned(menuVC, for: "menu", anchor: anchorBtn)
+        #expect(HoverActionRowView.preferredHeight(for: plainItem) == 32)
+        #expect(HoverActionRowView.preferredHeight(for: subtitleItem) == 42)
+        #expect(menuVC.sectionHeaderViewsForTesting.first?.frame.height == 22)
+        #expect(menuVC.footerLabelForTesting.frame.height == 26)
+        let height100 = menuVC.preferredContentSize.height
+
+        DesignTokens.configureTextScale(2.0)
+        coordinator.applyTextScale()
+
+        let titleFont200 = DesignTokens.fontMedium(12)
+        let subFont200 = DesignTokens.fontSmall(10.5)
+        let titleLineH = ceil(titleFont200.ascender - titleFont200.descender)
+        let subLineH = ceil(subFont200.ascender - subFont200.descender)
+
+        #expect(HoverActionRowView.preferredHeight(for: plainItem) == 64)
+        #expect(HoverActionRowView.preferredHeight(for: subtitleItem) == 84)
+        #expect(HoverActionRowView.preferredHeight(for: plainItem) > titleLineH)
+        #expect(HoverActionRowView.preferredHeight(for: subtitleItem) > titleLineH + subLineH)
+        #expect(menuVC.sectionHeaderViewsForTesting.first?.frame.height == 44)
+        #expect(menuVC.footerLabelForTesting.frame.height == 52)
+        #expect(menuVC.preferredContentSize.height > height100)
+        #expect(menuVC.rowViewsForTesting.count == 2)
+        #expect(menuVC.rowViewsForTesting[0].nextKeyView === menuVC.rowViewsForTesting[1])
+        #expect(menuVC.rowViewsForTesting[1].nextKeyView === menuVC.rowViewsForTesting[0])
+    }
+
+    @MainActor
+    @Test("DesignTokens.scaledStashShelfHeight and StashShelfView conform to TextScaleResponsive and reflow cleanly at 200%")
+    func stashShelfScaledHeightAndTextScaleReflow() {
+        let prevScale = DesignTokens.activeTextScale
+        defer { DesignTokens.configureTextScale(prevScale) }
+
+        #expect(DesignTokens.scaledStashShelfHeight(for: 1.0) == DesignTokens.stashShelfHeight)
+        #expect(DesignTokens.scaledStashShelfHeight(for: 1.5) == 84)
+        #expect(DesignTokens.scaledStashShelfHeight(for: 2.0) == 112)
+
+        DesignTokens.configureTextScale(1.0)
+        let shelf = StashShelfView(frame: NSRect(x: 0, y: 0, width: 960, height: DesignTokens.scaledStashShelfHeight))
+        #expect((shelf as AnyObject) is any TextScaleResponsive)
+        shelf.startAutoHideCountdown(seconds: 5.0)
+        defer { shelf.cancelAutoHideCountdown() }
+        shelf.layoutSubtreeIfNeeded()
+
+        #expect(shelf.titleLabelForTesting.frame.height == 24)
+        #expect(shelf.emptyHintLabelForTesting.frame.height == 24)
+        #expect(shelf.countdownBadgeViewForTesting.frame.height == 22)
+        #expect(shelf.smartClassifyButtonForTesting.frame.height >= DesignTokens.minPointerTargetSize)
+
+        DesignTokens.configureTextScale(2.0)
+        shelf.frame = NSRect(x: 0, y: 0, width: 960, height: DesignTokens.scaledStashShelfHeight)
+        DesignTokens.refreshFonts(in: shelf)
+        shelf.layoutSubtreeIfNeeded()
+
+        #expect(DesignTokens.scaledStashShelfHeight == 112)
+        #expect(shelf.titleLabelForTesting.frame.height == 48)
+        #expect(shelf.emptyHintLabelForTesting.frame.height == 48)
+        #expect(shelf.countdownBadgeViewForTesting.frame.height == 44)
+        #expect(shelf.smartClassifyButtonForTesting.frame.height == 48)
+        #expect(shelf.putHereButtonForTesting.frame.height == 48)
+        #expect(shelf.moreButtonForTesting.frame.height == 48)
+        #expect(shelf.stackSummaryViewForTesting.frame.height == 64)
+    }
+
+    @MainActor
+    @Test("Stash popovers enforce >= 24pt pointer targets at 100% and scale cleanly via TextScaleResponsive at 200%")
+    func stashPopoversTargetSizesAndTextScaleReflow() {
+        let prevScale = DesignTokens.activeTextScale
+        defer { DesignTokens.configureTextScale(prevScale) }
+
+        DesignTokens.configureTextScale(1.0)
+        let item = StashItem(entry: FileEntry(url: URL(fileURLWithPath: "/tmp/doc.pdf"), isDirectory: false, fileSize: 256))
+        let itemsVC = StashItemsPopoverController(
+            items: [item],
+            expireMinutes: 30,
+            onRemoveItem: { _ in },
+            onRevealItem: { _ in },
+            onClearAll: {},
+            onClose: {}
+        )
+        #expect((itemsVC as AnyObject) is any TextScaleResponsive)
+        _ = itemsVC.view
+
+        // WCAG 2.5.8 >= 24pt pointer targets at 100%
+        #expect(itemsVC.clearAllButtonForTesting.frame.height >= DesignTokens.minPointerTargetSize)
+        #expect(itemsVC.clearAllButtonForTesting.frame.width >= DesignTokens.minPointerTargetSize)
+        #expect(itemsVC.rowViewsForTesting.first?.moveBtn.frame.width ?? 0 >= DesignTokens.minPointerTargetSize)
+        #expect(itemsVC.rowViewsForTesting.first?.moveBtn.frame.height ?? 0 >= DesignTokens.minPointerTargetSize)
+
+        let suggestion = makeSampleSuggestion(name: "proposal.pdf", selected: true)
+        let smartVC = StashSmartClassifyPopoverController(
+            suggestions: [suggestion],
+            currentScope: .systemFolders,
+            onConfirm: { _ in },
+            onOpenGhostDiff: { _ in },
+            onCancel: {},
+            onScopeChanged: { _ in }
+        )
+        #expect((smartVC as AnyObject) is any TextScaleResponsive)
+        _ = smartVC.view
+
+        let check100 = smartVC.rowControlsForTesting.first?.checkBtn
+        #expect(check100?.frame.width ?? 0 >= DesignTokens.minPointerTargetSize)
+        #expect(check100?.frame.height ?? 0 >= DesignTokens.minPointerTargetSize)
+
+        // Live 200% text scale reflow
+        DesignTokens.configureTextScale(2.0)
+        itemsVC.applyTextScale()
+        smartVC.applyTextScale()
+
+        #expect(itemsVC.clearAllButtonForTesting.frame.height == 48)
+        #expect(itemsVC.rowViewsForTesting.first?.frame.height == 92)
+        #expect(itemsVC.rowViewsForTesting.first?.nameLabelForTesting.frame.height == 36)
+        #expect(itemsVC.rowViewsForTesting.first?.subLabelForTesting.frame.height == 30)
+        #expect(itemsVC.footerHintLabelForTesting.frame.height == 56)
+
+        let check200 = smartVC.rowControlsForTesting.first?.checkBtn
+        let labels200 = smartVC.rowLabelsForTesting.first
+        #expect(check200?.frame.width == 48)
+        #expect(check200?.frame.height == 48)
+        #expect(smartVC.titleLabelForTesting.frame.height == 40)
+        #expect(smartVC.subtitleLabelForTesting.frame.height == 34)
+        #expect(labels200?.titleLabel.frame.height == 36)
+        #expect(labels200?.subLabel.frame.height == 32)
+    }
+
+    @MainActor
+    @Test("Smart Classify scope switches and Stash item removals announce on .stash channel and preserve keyboard selection")
+    func stashScopeSwitchAndItemRemovalAnnouncementsAndFocus() {
+        GotooKeyboardNavigation.fullKeyboardAccessOverrideForTesting = true
+        defer { GotooKeyboardNavigation.fullKeyboardAccessOverrideForTesting = nil }
+
+        let poster = MockAnnouncementPoster()
+        let scheduler = ManualScheduler()
+        let service = AccessibilityAnnouncementService(
+            poster: poster,
+            scheduler: scheduler,
+            isLowPriorityEnabled: { true }
+        )
+
+        // 1. Smart Classify scope switch announces new scope and suggestion count
+        let s1 = makeSampleSuggestion(name: "alpha.pdf", selected: true)
+        let s2 = makeSampleSuggestion(name: "beta.png", selected: true)
+        let smartVC = StashSmartClassifyPopoverController(
+            suggestions: [s1],
+            currentScope: .systemFolders,
+            onConfirm: { _ in },
+            onOpenGhostDiff: { _ in },
+            onCancel: {},
+            onScopeChanged: { _ in },
+            announcementService: service
+        )
+        _ = smartVC.view
+        smartVC.updateSuggestions([s1, s2], scope: .activeFolder)
+        scheduler.flushAll()
+
+        #expect(poster.posted.count == 1)
+        #expect(poster.posted[0].priority == .medium)
+        #expect(poster.posted[0].message.contains(StashClassifyScope.activeFolder.localizedTitle))
+        #expect(poster.posted[0].message.contains("2"))
+
+        // 2. StashItemsPopoverController.removeItemLocally announces remaining count and preserves selection & focus
+        let item1 = StashItem(entry: FileEntry(url: URL(fileURLWithPath: "/tmp/one.txt"), isDirectory: false, fileSize: 10))
+        let item2 = StashItem(entry: FileEntry(url: URL(fileURLWithPath: "/tmp/two.txt"), isDirectory: false, fileSize: 20))
+        let item3 = StashItem(entry: FileEntry(url: URL(fileURLWithPath: "/tmp/three.txt"), isDirectory: false, fileSize: 30))
+
+        let itemsVC = StashItemsPopoverController(
+            items: [item1, item2, item3],
+            expireMinutes: 30,
+            onRemoveItem: { _ in },
+            onRevealItem: { _ in },
+            onClearAll: {},
+            onClose: {},
+            announcementService: service
+        )
+        _ = itemsVC.view
+        let win = makeHostWindow(contentView: itemsVC.view, width: 420, height: 240)
+        defer { win.orderOut(nil); win.contentView = nil }
+        itemsVC.refreshKeyViewLoop()
+
+        // Select last row (index 2) and focus it, then remove it -> clamps selection to index 1 and keeps focus
+        itemsVC.moveSelection(delta: -1)
+        #expect(itemsVC.keyboardSelectedIndexForTesting == 2)
+        #expect(win.makeFirstResponder(itemsVC.rowViewsForTesting[2]))
+
+        itemsVC.removeItemLocally(id: item3.id)
+        scheduler.flushAll()
+
+        #expect(itemsVC.rowViewsForTesting.count == 2)
+        #expect(itemsVC.keyboardSelectedIndexForTesting == 1)
+        #expect(win.firstResponder === itemsVC.rowViewsForTesting[1])
+        #expect(poster.posted.count == 2)
+        #expect(poster.posted[1].priority == .medium)
+        #expect(poster.posted[1].message.contains("2"))
+    }
 }

@@ -117,6 +117,8 @@ internal final class StashHoverFileRowView: GotooFocusableView, NSDraggingSource
     private let iconView = NSImageView(frame: .zero)
     private let nameLabel: NSTextField
     private let subLabel: NSTextField
+    internal var nameLabelForTesting: NSTextField { nameLabel }
+    internal var subLabelForTesting: NSTextField { subLabel }
     internal let moveBtn = GotooPillButton(title: "", symbol: "arrow.right.doc.on.clipboard", style: .ghost, compactIconOnly: true, tooltip: "移动到当前目录")
     internal let copyBtn = GotooPillButton(title: "", symbol: "doc.on.doc", style: .ghost, compactIconOnly: true, tooltip: "复制到当前目录")
     internal let removeBtn = GotooPillButton(title: "", symbol: "xmark", style: .ghost, compactIconOnly: true, tooltip: "从暂存架移出")
@@ -155,8 +157,9 @@ internal final class StashHoverFileRowView: GotooFocusableView, NSDraggingSource
             alignment: .left,
             lineBreakMode: .byTruncatingMiddle
         )
+        let rowH = StashItemsPopoverController.scaledRowHeight
         super.init(
-            frame: NSRect(x: 0, y: CGFloat(rowIndex) * StashItemsPopoverController.rowHeight, width: rowWidth, height: StashItemsPopoverController.rowHeight))
+            frame: NSRect(x: 0, y: CGFloat(rowIndex) * rowH, width: rowWidth, height: rowH))
         wantsLayer = true
         setup(showSeparator: showSeparator)
     }
@@ -165,7 +168,7 @@ internal final class StashHoverFileRowView: GotooFocusableView, NSDraggingSource
 
     private func setup(showSeparator: Bool) {
         let theme = AppState.shared.resolvedTheme
-        let rowH = StashItemsPopoverController.rowHeight
+        let rowH = StashItemsPopoverController.scaledRowHeight
 
         iconView.frame = NSRect(x: 12, y: floor((rowH - 24) / 2), width: 24, height: 24)
         iconView.imageScaling = .scaleProportionallyUpOrDown
@@ -176,12 +179,11 @@ internal final class StashHoverFileRowView: GotooFocusableView, NSDraggingSource
         }
         addSubview(iconView)
 
-        let btnW: CGFloat = 24
-        let btnH: CGFloat = 24
-        let btnY = floor((rowH - btnH) / 2)
-        removeBtn.frame = NSRect(x: rowWidth - 10 - btnW, y: btnY, width: btnW, height: btnH)
-        copyBtn.frame = NSRect(x: removeBtn.frame.minX - 4 - btnW, y: btnY, width: btnW, height: btnH)
-        moveBtn.frame = NSRect(x: copyBtn.frame.minX - 4 - btnW, y: btnY, width: btnW, height: btnH)
+        let btnSize = max(DesignTokens.minPointerTargetSize, DesignTokens.scaledDimension(24))
+        let btnY = floor((rowH - btnSize) / 2)
+        removeBtn.frame = NSRect(x: rowWidth - 10 - btnSize, y: btnY, width: btnSize, height: btnSize)
+        copyBtn.frame = NSRect(x: removeBtn.frame.minX - 4 - btnSize, y: btnY, width: btnSize, height: btnSize)
+        moveBtn.frame = NSRect(x: copyBtn.frame.minX - 4 - btnSize, y: btnY, width: btnSize, height: btnSize)
 
         for btn in [moveBtn, copyBtn, removeBtn] {
             btn.symbolPointSize = btn === removeBtn ? 10 : 10.5
@@ -201,12 +203,16 @@ internal final class StashHoverFileRowView: GotooFocusableView, NSDraggingSource
 
         let textX: CGFloat = 44
         let textW = max(90, moveBtn.frame.minX - textX - 8)
+        let nameY = DesignTokens.scaledDimension(5)
+        let nameH = DesignTokens.scaledDimension(18)
+        let subY = nameY + nameH + DesignTokens.scaledDimension(1)
+        let subH = DesignTokens.scaledDimension(15)
         nameLabel.textColor = theme.inkPrimary
-        nameLabel.frame = NSRect(x: textX, y: 5, width: textW, height: 18)
+        nameLabel.frame = NSRect(x: textX, y: nameY, width: textW, height: nameH)
         addSubview(nameLabel)
 
         subLabel.textColor = theme.inkTertiary
-        subLabel.frame = NSRect(x: textX, y: 24, width: textW, height: 15)
+        subLabel.frame = NSRect(x: textX, y: subY, width: textW, height: subH)
         addSubview(subLabel)
 
         separator.isHidden = !showSeparator
@@ -343,16 +349,23 @@ internal final class StashHoverFileRowView: GotooFocusableView, NSDraggingSource
 // MARK: - 暂存架堆叠明细浮层（30 分钟生命周期清单）
 
 @MainActor
-public final class StashItemsPopoverController: NSViewController, StashHoverResizableContent, StashHoverKeyboardNavigable, HoverMenuKeyFocusProviding {
+public final class StashItemsPopoverController: NSViewController, StashHoverResizableContent, StashHoverKeyboardNavigable, HoverMenuKeyFocusProviding,
+    TextScaleResponsive
+{
 
     static let defaultWidth: CGFloat = 412
     static let headerHeight: CGFloat = 36
     static let footerHeight: CGFloat = 28
     static let rowHeight: CGFloat = 46
 
+    static var scaledDefaultWidth: CGFloat { DesignTokens.scaledDimension(defaultWidth) }
+    static var scaledHeaderHeight: CGFloat { DesignTokens.scaledDimension(headerHeight) }
+    static var scaledFooterHeight: CGFloat { DesignTokens.scaledDimension(footerHeight) }
+    static var scaledRowHeight: CGFloat { DesignTokens.scaledRowHeight(rowHeight) }
+
     private var items: [StashItem]
     private let expireMinutes: Int
-    private let maxListHeight: CGFloat
+    private let baseMaxHeight: CGFloat
     private let onRemoveItem: (String) -> Void
     private let onRevealItem: (FileEntry) -> Void
     private let onMoveItem: ((FileEntry) -> Void)?
@@ -360,6 +373,11 @@ public final class StashItemsPopoverController: NSViewController, StashHoverResi
     private let onBeginItemDrag: (() -> Void)?
     private let onClearAll: () -> Void
     private let onClose: () -> Void
+    private let announcementService: AccessibilityAnnouncementService
+
+    private var scaledMaxListHeight: CGFloat {
+        max(Self.scaledRowHeight, DesignTokens.scaledDimension(baseMaxHeight) - Self.scaledHeaderHeight - Self.scaledFooterHeight)
+    }
 
     private let listDoc = FlippedView(frame: .zero)
     private let scrollView = GotooScrollView(frame: .zero)
@@ -373,6 +391,9 @@ public final class StashItemsPopoverController: NSViewController, StashHoverResi
     private var rowViews: [StashHoverFileRowView] = []
     internal var rowViewsForTesting: [StashHoverFileRowView] { rowViews }
     internal var clearAllButtonForTesting: GotooPillButton { clearAllBtn }
+    internal var titleLabelForTesting: NSTextField { titleLabel }
+    internal var footerHintLabelForTesting: NSTextField { footerHintLabel }
+    internal var keyboardSelectedIndexForTesting: Int? { keyboardSelectedIndex }
     public var initialKeyFocusView: NSView? { clearAllBtn }
     private var keyboardSelectedIndex: Int?
 
@@ -386,11 +407,12 @@ public final class StashItemsPopoverController: NSViewController, StashHoverResi
         onCopyItem: ((FileEntry) -> Void)? = nil,
         onBeginItemDrag: (() -> Void)? = nil,
         onClearAll: @escaping () -> Void,
-        onClose: @escaping () -> Void
+        onClose: @escaping () -> Void,
+        announcementService: AccessibilityAnnouncementService = .shared
     ) {
         self.items = items
         self.expireMinutes = expireMinutes
-        self.maxListHeight = max(Self.rowHeight, maxHeight - Self.headerHeight - Self.footerHeight)
+        self.baseMaxHeight = maxHeight
         self.onRemoveItem = onRemoveItem
         self.onRevealItem = onRevealItem
         self.onMoveItem = onMoveItem
@@ -398,15 +420,16 @@ public final class StashItemsPopoverController: NSViewController, StashHoverResi
         self.onBeginItemDrag = onBeginItemDrag
         self.onClearAll = onClearAll
         self.onClose = onClose
+        self.announcementService = announcementService
         super.init(nibName: nil, bundle: nil)
     }
 
     required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
 
     public override func loadView() {
-        let width = Self.defaultWidth
-        let listH = min(maxListHeight, max(Self.rowHeight, CGFloat(items.count) * Self.rowHeight))
-        let totalH = Self.headerHeight + listH + Self.footerHeight
+        let width = Self.scaledDefaultWidth
+        let listH = min(scaledMaxListHeight, max(Self.scaledRowHeight, CGFloat(items.count) * Self.scaledRowHeight))
+        let totalH = Self.scaledHeaderHeight + listH + Self.scaledFooterHeight
 
         let root = StashKeyLoopContainerView(frame: NSRect(x: 0, y: 0, width: width, height: totalH))
         root.onDidMoveToWindow = { [weak self] in
@@ -454,34 +477,93 @@ public final class StashItemsPopoverController: NSViewController, StashHoverResi
         rebuildRows(width: width)
     }
 
+    public func applyTextScale() {
+        guard isViewLoaded else { return }
+        let priorSelection = keyboardSelectedIndex
+        let win = view.window
+        let priorResponder = win?.firstResponder as? NSView
+        let focusedRowIdx = rowViews.firstIndex { row in
+            priorResponder === row || priorResponder?.isDescendant(of: row) == true
+        }
+        let clearWasFocused = (priorResponder === clearAllBtn)
+
+        titleLabel.font = DesignTokens.fontSection(12)
+        clearAllBtn.font = DesignTokens.fontSmall(11)
+        footerHintLabel.font = DesignTokens.fontSmall(10.5)
+
+        let width = Self.scaledDefaultWidth
+        let listH = min(scaledMaxListHeight, max(Self.scaledRowHeight, CGFloat(items.count) * Self.scaledRowHeight))
+        let totalH = Self.scaledHeaderHeight + listH + Self.scaledFooterHeight
+        let nextSize = NSSize(width: width, height: totalH)
+        view.frame.size = nextSize
+        preferredContentSize = nextSize
+        layoutChrome(for: nextSize)
+        rebuildRows(width: width, preservedSelection: priorSelection)
+        refreshKeyViewLoop()
+
+        if clearWasFocused {
+            _ = win?.makeFirstResponder(clearAllBtn)
+        } else if let focusedRowIdx, rowViews.indices.contains(focusedRowIdx) {
+            _ = win?.makeFirstResponder(rowViews[focusedRowIdx])
+        }
+    }
+
     public func applyHostedSize(_ size: NSSize) {
         guard isViewLoaded else { return }
-        let clampedH = max(Self.headerHeight + Self.rowHeight + Self.footerHeight, size.height)
+        let headerH = Self.scaledHeaderHeight
+        let footerH = Self.scaledFooterHeight
+        let rowH = Self.scaledRowHeight
+        let clampedH = max(headerH + rowH + footerH, size.height)
         let w = max(280, size.width)
         view.frame.size = NSSize(width: w, height: clampedH)
         layoutChrome(for: NSSize(width: w, height: clampedH))
-        let docH = max(scrollView.bounds.height, CGFloat(items.count) * Self.rowHeight)
-        listDoc.frame = NSRect(x: 0, y: 0, width: w, height: docH)
+        if let firstRowW = rowViews.first?.frame.width, abs(firstRowW - w) > 0.5 {
+            let priorSelection = keyboardSelectedIndex
+            let win = view.window
+            let priorResponder = win?.firstResponder as? NSView
+            let focusedRowIdx = rowViews.firstIndex { row in
+                priorResponder === row || priorResponder?.isDescendant(of: row) == true
+            }
+            rebuildRows(width: w, preservedSelection: priorSelection)
+            if let focusedRowIdx, rowViews.indices.contains(focusedRowIdx) {
+                _ = win?.makeFirstResponder(rowViews[focusedRowIdx])
+            }
+        } else {
+            let docH = max(scrollView.bounds.height, CGFloat(items.count) * rowH)
+            listDoc.frame = NSRect(x: 0, y: 0, width: w, height: docH)
+        }
     }
 
     private func layoutChrome(for size: NSSize) {
         let w = size.width
         let h = size.height
-        let listH = max(Self.rowHeight, h - Self.headerHeight - Self.footerHeight)
+        let headerH = Self.scaledHeaderHeight
+        let footerH = Self.scaledFooterHeight
+        let rowH = Self.scaledRowHeight
+        let listH = max(rowH, h - headerH - footerH)
 
-        headerIcon.frame = NSRect(x: 12, y: 0, width: 18, height: Self.headerHeight)
-        clearAllBtn.frame = NSRect(x: w - 12 - 58, y: floor((Self.headerHeight - 22) / 2), width: 58, height: 22)
-        titleLabel.frame = NSRect(x: 34, y: 0, width: max(80, clearAllBtn.frame.minX - 42), height: Self.headerHeight)
-        topLine.frame = NSRect(x: 12, y: Self.headerHeight - 0.5, width: w - 24, height: 0.5)
+        let clearBtnH = max(DesignTokens.minPointerTargetSize, DesignTokens.scaledDimension(DesignTokens.minPointerTargetSize))
+        let clearBtnW = max(DesignTokens.minPointerTargetSize, DesignTokens.scaledDimension(58))
+        headerIcon.frame = NSRect(x: 12, y: 0, width: 18, height: headerH)
+        clearAllBtn.frame = NSRect(x: w - 12 - clearBtnW, y: floor((headerH - clearBtnH) / 2), width: clearBtnW, height: clearBtnH)
+        titleLabel.frame = NSRect(x: 34, y: 0, width: max(80, clearAllBtn.frame.minX - 42), height: headerH)
+        topLine.frame = NSRect(x: 12, y: headerH - 0.5, width: w - 24, height: 0.5)
 
-        scrollView.frame = NSRect(x: 0, y: Self.footerHeight == 0 ? 0 : Self.headerHeight, width: w, height: listH)
+        scrollView.frame = NSRect(x: 0, y: footerH == 0 ? 0 : headerH, width: w, height: listH)
 
-        let footerY = Self.headerHeight + listH
+        let footerY = headerH + listH
         bottomLine.frame = NSRect(x: 12, y: footerY, width: w - 24, height: 0.5)
-        footerHintLabel.frame = NSRect(x: 12, y: footerY, width: w - 24, height: Self.footerHeight)
+        footerHintLabel.frame = NSRect(x: 12, y: footerY, width: w - 24, height: footerH)
     }
 
-    private func rebuildRows(width: CGFloat) {
+    private func rebuildRows(width: CGFloat, preservedSelection: Int? = nil) {
+        clearAllBtn.nextKeyView = nil
+        for row in rowViews {
+            row.nextKeyView = nil
+            row.moveBtn.nextKeyView = nil
+            row.copyBtn.nextKeyView = nil
+            row.removeBtn.nextKeyView = nil
+        }
         listDoc.subviews.forEach { $0.removeFromSuperview() }
         rowViews.removeAll()
         keyboardSelectedIndex = nil
@@ -527,9 +609,13 @@ public final class StashItemsPopoverController: NSViewController, StashHoverResi
             rowViews.append(row)
         }
 
-        let docH = max(scrollView.bounds.height, CGFloat(items.count) * Self.rowHeight)
+        let docH = max(scrollView.bounds.height, CGFloat(items.count) * Self.scaledRowHeight)
         listDoc.frame = NSRect(x: 0, y: 0, width: width, height: docH)
 
+        if let preservedSelection, !rowViews.isEmpty {
+            let clamped = max(0, min(preservedSelection, rowViews.count - 1))
+            setKeyboardSelection(clamped)
+        }
         updateKeyViewLoop()
     }
 
@@ -546,15 +632,61 @@ public final class StashItemsPopoverController: NSViewController, StashHoverResi
         GotooKeyViewLoop.chain(chainViews, closeLoop: true)
     }
 
-    private func removeItemLocally(id: String) {
+    internal func removeItemLocally(id: String) {
+        let removedIndex = items.firstIndex { $0.id == id }
+        let priorSelection = keyboardSelectedIndex
+        let win = isViewLoaded ? view.window : nil
+        let priorResponder = win?.firstResponder as? NSView
+        let hadRowFocus =
+            priorResponder != nil
+            && rowViews.contains { row in
+                priorResponder === row || priorResponder?.isDescendant(of: row) == true
+            }
+
         items.removeAll { $0.id == id }
         onRemoveItem(id)
+
+        let message = String(
+            format: GotooL10n.text(
+                "stash.a11y.items.removed",
+                defaultValue: "Item removed from Stash, %lld remaining"
+            ),
+            Int64(items.count)
+        )
+        announcementService.announce(
+            message,
+            priority: .medium,
+            channel: .stash,
+            element: isViewLoaded ? (view.window ?? view) : nil
+        )
+
         if items.isEmpty {
+            keyboardSelectedIndex = nil
             onClose()
             return
         }
+        guard isViewLoaded else { return }
+
+        let nextSelection: Int?
+        if let prior = priorSelection {
+            if let removedIndex, removedIndex < prior {
+                nextSelection = max(0, min(prior - 1, items.count - 1))
+            } else {
+                nextSelection = max(0, min(prior, items.count - 1))
+            }
+        } else if hadRowFocus, let removedIndex {
+            nextSelection = max(0, min(removedIndex, items.count - 1))
+        } else {
+            nextSelection = nil
+        }
+
         titleLabel.stringValue = "暂存架内容（\(items.count) 项）"
-        rebuildRows(width: view.bounds.width)
+        rebuildRows(width: view.bounds.width, preservedSelection: nextSelection)
+
+        if hadRowFocus, let targetIdx = keyboardSelectedIndex, rowViews.indices.contains(targetIdx) {
+            _ = win?.makeFirstResponder(rowViews[targetIdx])
+            scrollView.contentView.scrollToVisible(rowViews[targetIdx].frame)
+        }
     }
 
     public func moveSelection(delta: Int) {
@@ -607,18 +739,26 @@ public final class StashItemsPopoverController: NSViewController, StashHoverResi
 // MARK: - 暂存架智能分类移动建议浮层
 
 @MainActor
-public final class StashSmartClassifyPopoverController: NSViewController, StashHoverResizableContent, StashHoverKeyboardNavigable, HoverMenuKeyFocusProviding {
+public final class StashSmartClassifyPopoverController: NSViewController, StashHoverResizableContent, StashHoverKeyboardNavigable, HoverMenuKeyFocusProviding,
+    TextScaleResponsive
+{
 
     private struct RowControls {
         let checkBtn: GotooPillButton
         let pickBtn: GotooPillButton
         let titleLabel: NSTextField
+        let subLabel: NSTextField
     }
 
     static let defaultWidth: CGFloat = 508
     static let headerHeight: CGFloat = 56
     static let footerHeight: CGFloat = 46
     static let rowHeight: CGFloat = 54
+
+    static var scaledDefaultWidth: CGFloat { DesignTokens.scaledDimension(defaultWidth) }
+    static var scaledHeaderHeight: CGFloat { DesignTokens.scaledDimension(headerHeight) }
+    static var scaledFooterHeight: CGFloat { DesignTokens.scaledDimension(footerHeight) }
+    static var scaledRowHeight: CGFloat { DesignTokens.scaledRowHeight(rowHeight) }
 
     private var suggestions: [StashMoveSuggestion]
     private var currentScope: StashClassifyScope
@@ -628,6 +768,7 @@ public final class StashSmartClassifyPopoverController: NSViewController, StashH
     private let onScopeChanged: ((StashClassifyScope) -> Void)?
     private let onInteractionPin: (() -> Void)?
     private let onModalPickerStateChanged: ((Bool) -> Void)?
+    private let announcementService: AccessibilityAnnouncementService
     public var managesKeyEventsExternally: Bool = false
 
     private let listDoc = FlippedView(frame: .zero)
@@ -648,8 +789,13 @@ public final class StashSmartClassifyPopoverController: NSViewController, StashH
     internal var scopeSegmentedControlForTesting: GotooSegmentedPill { scopeSeg }
     internal var ghostDiffButtonForTesting: GotooPillButton { ghostDiffBtn }
     internal var confirmButtonForTesting: GotooPillButton { confirmBtn }
+    internal var titleLabelForTesting: NSTextField { titleLabel }
+    internal var subtitleLabelForTesting: NSTextField { subtitleLabel }
     internal var rowControlsForTesting: [(checkBtn: GotooPillButton, pickBtn: GotooPillButton)] {
         rowControls.map { ($0.checkBtn, $0.pickBtn) }
+    }
+    internal var rowLabelsForTesting: [(titleLabel: NSTextField, subLabel: NSTextField)] {
+        rowControls.map { ($0.titleLabel, $0.subLabel) }
     }
     public var initialKeyFocusView: NSView? {
         if !scopeSeg.isHidden {
@@ -666,7 +812,8 @@ public final class StashSmartClassifyPopoverController: NSViewController, StashH
         onCancel: @escaping () -> Void,
         onScopeChanged: ((StashClassifyScope) -> Void)? = nil,
         onInteractionPin: (() -> Void)? = nil,
-        onModalPickerStateChanged: ((Bool) -> Void)? = nil
+        onModalPickerStateChanged: ((Bool) -> Void)? = nil,
+        announcementService: AccessibilityAnnouncementService = .shared
     ) {
         self.suggestions = suggestions
         self.currentScope = currentScope
@@ -676,6 +823,7 @@ public final class StashSmartClassifyPopoverController: NSViewController, StashH
         self.onScopeChanged = onScopeChanged
         self.onInteractionPin = onInteractionPin
         self.onModalPickerStateChanged = onModalPickerStateChanged
+        self.announcementService = announcementService
         super.init(nibName: nil, bundle: nil)
     }
 
@@ -688,9 +836,10 @@ public final class StashSmartClassifyPopoverController: NSViewController, StashH
     }
 
     public override func loadView() {
-        let width = Self.defaultWidth
-        let listH = min(270, max(Self.rowHeight, CGFloat(suggestions.count) * Self.rowHeight))
-        let totalH = Self.headerHeight + listH + Self.footerHeight
+        let width = Self.scaledDefaultWidth
+        let maxListH = DesignTokens.scaledDimension(270)
+        let listH = min(maxListH, max(Self.scaledRowHeight, CGFloat(suggestions.count) * Self.scaledRowHeight))
+        let totalH = Self.scaledHeaderHeight + listH + Self.scaledFooterHeight
 
         let root = StashKeyLoopContainerView(frame: NSRect(x: 0, y: 0, width: width, height: totalH))
         root.onDidMoveToWindow = { [weak self] in
@@ -768,40 +917,114 @@ public final class StashSmartClassifyPopoverController: NSViewController, StashH
         titleLabel.stringValue = "智能分类移动建议（\(next.count) 项）"
         rebuildRows(width: view.bounds.width)
         updateFooterButtonStates()
+        let message = String(
+            format: GotooL10n.text(
+                "stash.a11y.smartClassify.scopeUpdated",
+                defaultValue: "Smart Organize switched to %@, %lld suggestions"
+            ),
+            scope.localizedTitle,
+            Int64(next.count)
+        )
+        announcementService.announce(
+            message,
+            priority: .medium,
+            channel: .stash,
+            element: view.window ?? view
+        )
+    }
+
+    public func applyTextScale() {
+        guard isViewLoaded else { return }
+        let win = view.window
+        let priorResponder = win?.firstResponder as? NSView
+        let focusedCheckIdx = rowControls.firstIndex { $0.checkBtn === priorResponder }
+        let focusedPickIdx = rowControls.firstIndex { $0.pickBtn === priorResponder }
+
+        titleLabel.font = DesignTokens.fontSection(12.5)
+        subtitleLabel.font = DesignTokens.fontSmall(10.5)
+        hintLabel.font = DesignTokens.fontSmall(10.5)
+        confirmBtn.font = DesignTokens.fontMedium(11.5)
+        ghostDiffBtn.font = DesignTokens.fontMedium(11.5)
+        DesignTokens.refreshFonts(in: scopeSeg)
+
+        let width = Self.scaledDefaultWidth
+        let maxListH = DesignTokens.scaledDimension(270)
+        let listH = min(maxListH, max(Self.scaledRowHeight, CGFloat(suggestions.count) * Self.scaledRowHeight))
+        let totalH = Self.scaledHeaderHeight + listH + Self.scaledFooterHeight
+        let nextSize = NSSize(width: width, height: totalH)
+        view.frame.size = nextSize
+        preferredContentSize = nextSize
+        layoutChrome(for: nextSize)
+        rebuildRows(width: width)
+        refreshKeyViewLoop()
+
+        if let idx = focusedCheckIdx, rowControls.indices.contains(idx) {
+            _ = win?.makeFirstResponder(rowControls[idx].checkBtn)
+        } else if let idx = focusedPickIdx, rowControls.indices.contains(idx) {
+            _ = win?.makeFirstResponder(rowControls[idx].pickBtn)
+        }
     }
 
     public func applyHostedSize(_ size: NSSize) {
         guard isViewLoaded else { return }
-        let minTotal = Self.headerHeight + Self.rowHeight + Self.footerHeight
+        let headerH = Self.scaledHeaderHeight
+        let footerH = Self.scaledFooterHeight
+        let rowH = Self.scaledRowHeight
+        let minTotal = headerH + rowH + footerH
         let h = max(minTotal, size.height)
         let w = max(360, size.width)
         view.frame.size = NSSize(width: w, height: h)
         layoutChrome(for: NSSize(width: w, height: h))
-        let docH = max(scrollView.bounds.height, CGFloat(suggestions.count) * Self.rowHeight)
-        listDoc.frame = NSRect(x: 0, y: 0, width: w, height: docH)
+        if abs(listDoc.bounds.width - w) > 0.5 {
+            let win = view.window
+            let priorResponder = win?.firstResponder as? NSView
+            let focusedCheckIdx = rowControls.firstIndex { $0.checkBtn === priorResponder }
+            let focusedPickIdx = rowControls.firstIndex { $0.pickBtn === priorResponder }
+            rebuildRows(width: w)
+            if let idx = focusedCheckIdx, rowControls.indices.contains(idx) {
+                _ = win?.makeFirstResponder(rowControls[idx].checkBtn)
+            } else if let idx = focusedPickIdx, rowControls.indices.contains(idx) {
+                _ = win?.makeFirstResponder(rowControls[idx].pickBtn)
+            }
+        } else {
+            let docH = max(scrollView.bounds.height, CGFloat(suggestions.count) * rowH)
+            listDoc.frame = NSRect(x: 0, y: 0, width: w, height: docH)
+        }
     }
 
     private func layoutChrome(for size: NSSize) {
         let w = size.width
         let h = size.height
-        let listH = max(Self.rowHeight, h - Self.headerHeight - Self.footerHeight)
+        let headerH = Self.scaledHeaderHeight
+        let footerH = Self.scaledFooterHeight
+        let rowH = Self.scaledRowHeight
+        let listH = max(rowH, h - headerH - footerH)
 
-        let scopeW: CGFloat = scopeSeg.isHidden ? 0 : 148
+        let scopeH = max(DesignTokens.minPointerTargetSize, DesignTokens.scaledDimension(24))
+        let scopeW: CGFloat = scopeSeg.isHidden ? 0 : min(DesignTokens.scaledDimension(148), max(120, floor(w * 0.42)))
         if !scopeSeg.isHidden {
-            scopeSeg.frame = NSRect(x: w - 14 - scopeW, y: 9, width: scopeW, height: 24)
+            scopeSeg.frame = NSRect(x: w - 14 - scopeW, y: DesignTokens.scaledDimension(9), width: scopeW, height: scopeH)
         }
         let titleW = scopeSeg.isHidden ? (w - 32) : max(120, scopeSeg.frame.minX - 24)
-        titleLabel.frame = NSRect(x: 16, y: 8, width: titleW, height: 20)
-        subtitleLabel.frame = NSRect(x: 16, y: 31, width: w - 32, height: 17)
-        topLine.frame = NSRect(x: 12, y: Self.headerHeight - 0.5, width: w - 24, height: 0.5)
+        let titleY = DesignTokens.scaledDimension(8)
+        let titleH = DesignTokens.scaledDimension(20)
+        let subY = titleY + titleH + DesignTokens.scaledDimension(3)
+        let subH = DesignTokens.scaledDimension(17)
+        titleLabel.frame = NSRect(x: 16, y: titleY, width: titleW, height: titleH)
+        subtitleLabel.frame = NSRect(x: 16, y: subY, width: w - 32, height: subH)
+        topLine.frame = NSRect(x: 12, y: headerH - 0.5, width: w - 24, height: 0.5)
 
-        scrollView.frame = NSRect(x: 0, y: Self.headerHeight, width: w, height: listH)
+        scrollView.frame = NSRect(x: 0, y: headerH, width: w, height: listH)
 
-        let footerY = Self.headerHeight + listH
+        let footerY = headerH + listH
         bottomLine.frame = NSRect(x: 12, y: footerY, width: w - 24, height: 0.5)
-        hintLabel.frame = NSRect(x: 16, y: footerY, width: 170, height: Self.footerHeight)
-        confirmBtn.frame = NSRect(x: w - 14 - 114, y: footerY + 10, width: 114, height: 26)
-        ghostDiffBtn.frame = NSRect(x: confirmBtn.frame.minX - 8 - 114, y: footerY + 10, width: 114, height: 26)
+        let btnH = max(DesignTokens.minPointerTargetSize, DesignTokens.scaledDimension(26))
+        let btnW = min(DesignTokens.scaledDimension(114), max(80, floor((w - 48) / 2.5)))
+        let btnY = footerY + floor((footerH - btnH) / 2)
+        confirmBtn.frame = NSRect(x: w - 14 - btnW, y: btnY, width: btnW, height: btnH)
+        ghostDiffBtn.frame = NSRect(x: confirmBtn.frame.minX - 8 - btnW, y: btnY, width: btnW, height: btnH)
+        let hintW = max(80, ghostDiffBtn.frame.minX - 24)
+        hintLabel.frame = NSRect(x: 16, y: footerY, width: hintW, height: footerH)
     }
 
     public override func viewDidAppear() {
@@ -870,7 +1093,8 @@ public final class StashSmartClassifyPopoverController: NSViewController, StashH
             target = delta >= 0 ? 0 : (rowControls.count - 1)
         }
         keyboardSelectedRowIndex = target
-        let rowRect = NSRect(x: 0, y: CGFloat(target) * Self.rowHeight, width: listDoc.bounds.width, height: Self.rowHeight)
+        let rowH = Self.scaledRowHeight
+        let rowRect = NSRect(x: 0, y: CGFloat(target) * rowH, width: listDoc.bounds.width, height: rowH)
         scrollView.contentView.scrollToVisible(rowRect)
         if let win = view.window, win.isKeyWindow {
             let preferPick = rowControls.contains { $0.pickBtn === win.firstResponder }
@@ -903,7 +1127,14 @@ public final class StashSmartClassifyPopoverController: NSViewController, StashH
 
     private func rebuildRows(width: CGFloat) {
         let theme = AppState.shared.resolvedTheme
-        let rowH = Self.rowHeight
+        let rowH = Self.scaledRowHeight
+        let checkSize = max(DesignTokens.minPointerTargetSize, DesignTokens.scaledDimension(DesignTokens.minPointerTargetSize))
+        let pickH = max(DesignTokens.minPointerTargetSize, DesignTokens.scaledDimension(24))
+        let pickW = max(DesignTokens.minPointerTargetSize, DesignTokens.scaledDimension(54))
+        let titleY = DesignTokens.scaledDimension(8)
+        let titleH = DesignTokens.scaledDimension(18)
+        let subY = titleY + titleH + DesignTokens.scaledDimension(2)
+        let subH = DesignTokens.scaledDimension(16)
         // Clear closed key-view links before removing old row buttons so AppKit never retains stale nextKeyView targets.
         scopeSeg.nextKeyView = nil
         ghostDiffBtn.nextKeyView = nil
@@ -931,7 +1162,7 @@ public final class StashSmartClassifyPopoverController: NSViewController, StashH
             checkBtn.symbolPointSize = 9.5
             checkBtn.cornerRadius = DesignTokens.radiusControl
             checkBtn.tracksHoverWhenInactive = true
-            checkBtn.frame = NSRect(x: 14, y: 17, width: 20, height: 20)
+            checkBtn.frame = NSRect(x: 14, y: floor((rowH - checkSize) / 2), width: checkSize, height: checkSize)
             checkBtn.tag = idx
             checkBtn.target = self
             checkBtn.action = #selector(toggleRowClicked(_:))
@@ -946,7 +1177,8 @@ public final class StashSmartClassifyPopoverController: NSViewController, StashH
             )
             row.addSubview(checkBtn)
 
-            let iconView = NSImageView(frame: NSRect(x: 42, y: 15, width: 24, height: 24))
+            let iconX = checkBtn.frame.maxX + 6
+            let iconView = NSImageView(frame: NSRect(x: iconX, y: floor((rowH - 24) / 2), width: 24, height: 24))
             iconView.imageScaling = .scaleProportionallyUpOrDown
             iconView.setAccessibilityElement(false)
             iconView.image = ThumbnailService.shared.immediateIcon(for: item.entry, size: 24)
@@ -958,7 +1190,7 @@ public final class StashSmartClassifyPopoverController: NSViewController, StashH
             pickBtn.horizontalPadding = 8
             pickBtn.verticalPadding = 2
             pickBtn.tracksHoverWhenInactive = true
-            pickBtn.frame = NSRect(x: width - 14 - 54, y: 15, width: 54, height: 24)
+            pickBtn.frame = NSRect(x: width - 14 - pickW, y: floor((rowH - pickH) / 2), width: pickW, height: pickH)
             pickBtn.tag = idx
             pickBtn.target = self
             pickBtn.action = #selector(pickCustomFolderClicked(_:))
@@ -973,7 +1205,8 @@ public final class StashSmartClassifyPopoverController: NSViewController, StashH
             )
             row.addSubview(pickBtn)
 
-            let textW = max(120, pickBtn.frame.minX - 74 - 10)
+            let textX = iconView.frame.maxX + 8
+            let textW = max(120, pickBtn.frame.minX - textX - 10)
             let titleLbl = NSTextField.gotooOpticallyCenteredLabel(
                 "\(item.entry.name)  →  \(item.displayDestinationPath)",
                 font: DesignTokens.fontBody(12),
@@ -981,10 +1214,8 @@ public final class StashSmartClassifyPopoverController: NSViewController, StashH
                 lineBreakMode: .byTruncatingMiddle
             )
             titleLbl.textColor = item.isSelected ? theme.inkPrimary : theme.inkTertiary
-            titleLbl.frame = NSRect(x: 74, y: 8, width: textW, height: 18)
+            titleLbl.frame = NSRect(x: textX, y: titleY, width: textW, height: titleH)
             row.addSubview(titleLbl)
-
-            rowControls.append(RowControls(checkBtn: checkBtn, pickBtn: pickBtn, titleLabel: titleLbl))
 
             let subLbl = NSTextField.gotooOpticallyCenteredLabel(
                 "\(item.categoryName) · \(item.rationale)",
@@ -993,8 +1224,10 @@ public final class StashSmartClassifyPopoverController: NSViewController, StashH
                 lineBreakMode: .byTruncatingTail
             )
             subLbl.textColor = theme.inkTertiary
-            subLbl.frame = NSRect(x: 74, y: 28, width: textW, height: 16)
+            subLbl.frame = NSRect(x: textX, y: subY, width: textW, height: subH)
             row.addSubview(subLbl)
+
+            rowControls.append(RowControls(checkBtn: checkBtn, pickBtn: pickBtn, titleLabel: titleLbl, subLabel: subLbl))
 
             if idx < suggestions.count - 1 {
                 let sep = HairlineView(frame: NSRect(x: 14, y: rowH - 0.5, width: width - 28, height: 0.5))
@@ -1253,6 +1486,10 @@ public final class StashHoverCoordinator {
 
     public func applyTheme() {
         core.applyTheme()
+    }
+
+    public func applyTextScale() {
+        core.applyTextScale()
     }
 
     public func dismiss() {

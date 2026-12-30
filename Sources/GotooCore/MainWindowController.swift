@@ -1090,7 +1090,7 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
         let toolH = effectiveToolbarHeight
         let tabH: CGFloat = state.tabs.count > 1 ? DesignTokens.scaledTabBarHeight : 0
         let statusH = DesignTokens.scaledStatusBarHeight
-        let stashH: CGFloat = stashVisible ? (DesignTokens.stashShelfHeight + 4) : 0
+        let stashH: CGFloat = stashVisible ? (DesignTokens.scaledStashShelfHeight + 4) : 0
         let interCardGap: CGFloat = stashVisible ? 10 : 6
         return max(BottomAIPanelView.minHeight, min(540, h - toolH - tabH - statusH - stashH - interCardGap - 160))
     }
@@ -1105,7 +1105,7 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
         let showTabs = state.tabs.count > 1
         let tabH: CGFloat = showTabs ? DesignTokens.scaledTabBarHeight : 0
         let statusH = DesignTokens.scaledStatusBarHeight
-        let stashH: CGFloat = stashVisible ? (DesignTokens.stashShelfHeight + 4) : 0
+        let stashH: CGFloat = stashVisible ? (DesignTokens.scaledStashShelfHeight + 4) : 0
         let maxAIH = maxBottomAIPanelHeight()
         let configuredAIH = CGFloat(state.settings.bottomAIPanelHeight)
         let showingAI = bottomAIPanelVisible || (bottomAIAnimState != nil)
@@ -3198,6 +3198,8 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
         goToFolderPanel.applyTextScale()
         quickActionsBarPanel.applyTextScale()
         viewOptionsPanelController?.applyTextScale()
+        toolbarView.hoverCoordinator.applyTextScale()
+        statusBar.hoverCoordinator.applyTextScale()
         if includeRegisteredWindows {
             GotooThemeRegistry.shared.applyThemeToAll(refreshFonts: true)
         }
@@ -21405,7 +21407,8 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
             },
             onClose: { [weak self] in
                 self?.stashShelf.dismissAllHoverPanels()
-            }
+            },
+            announcementService: stashShelf.announcementService
         )
     }
 
@@ -21545,7 +21548,8 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
                 },
                 onModalPickerStateChanged: { [weak self] isActive in
                     self?.stashShelf.hoverCoordinator.setModalChildActive(isActive)
-                }
+                },
+                announcementService: self.stashShelf.announcementService
             )
             weakVC = vc
             _ = anchorView

@@ -5,7 +5,7 @@ import AppKit
 /// - 文件列表、智能归类、「放入此处」与「更多」均支持鼠标悬停智能（上/下）弹出交互面板；
 /// - 支持 5 秒自动隐藏倒计时（鼠标悬停在暂存条或任一悬浮面板内均保持暂停，任意交互取消并固定展示）。
 @MainActor
-public final class StashShelfView: NSView {
+public final class StashShelfView: NSView, TextScaleResponsive {
 
     public enum AutoHideCountdownState: Equatable, Sendable {
         case inactive
@@ -61,8 +61,13 @@ public final class StashShelfView: NSView {
     public func setTypographyTier(_ tier: TypographyTier) {
         guard typographyTier != tier else { return }
         typographyTier = tier
-        let scale = DesignTokens.typography(for: tier)
-        let titleFont = DesignTokens.fontSection(tier == .standard ? 11.0 : scale.sectionSize)
+        applyTypographyFonts()
+        needsLayout = true
+    }
+
+    private func applyTypographyFonts() {
+        let scale = DesignTokens.typography(for: typographyTier)
+        let titleFont = DesignTokens.fontSection(typographyTier == .standard ? 11.0 : scale.sectionSize)
         titleLabel.font = titleFont
         emptyHint.font = scale.metaFont
         let btnFont = DesignTokens.fontMedium(scale.metaSize)
@@ -72,13 +77,27 @@ public final class StashShelfView: NSView {
         }
         titleLabel.needsDisplay = true
         emptyHint.needsDisplay = true
+    }
+
+    public func applyTextScale() {
+        applyTypographyFonts()
+        autoStashIndicator.needsDisplay = true
+        countdownBadge.needsDisplay = true
+        stackSummaryView.needsDisplay = true
         needsLayout = true
+        if !isHidden && bounds.width > 0 {
+            layout()
+        }
+        hoverCoordinator.applyTextScale()
+        needsDisplay = true
     }
 
     public var stackSummaryTitleForTesting: String { stackSummaryView.summaryTitleForTesting }
     public var countdownBadgeViewForTesting: NSView { countdownBadge }
     internal var stackSummaryViewForTesting: StashStackSummaryView { stackSummaryView }
     public var autoStashIndicatorViewForTesting: NSView { autoStashIndicator }
+    internal var titleLabelForTesting: NSTextField { titleLabel }
+    internal var emptyHintLabelForTesting: NSTextField { emptyHint }
     internal var smartClassifyButtonForTesting: GotooPillButton { smartClassifyBtn }
     internal var putHereButtonForTesting: GotooPillButton { putHereBtn }
     internal var moreButtonForTesting: GotooPillButton { moreBtn }
@@ -610,7 +629,8 @@ public final class StashShelfView: NSView {
             },
             onClose: { [weak self] in
                 self?.dismissAllHoverPanels()
-            }
+            },
+            announcementService: announcementService
         )
     }
 
@@ -873,17 +893,22 @@ public final class StashShelfView: NSView {
 
     public override func layout() {
         super.layout()
-        let cardFrame = NSRect(x: 8, y: 2, width: max(120, bounds.width - 8 - DesignTokens.windowEdgeMargin), height: max(36, bounds.height - 4))
+        let minCardH = DesignTokens.scaledDimension(36)
+        let cardFrame = NSRect(x: 8, y: 2, width: max(120, bounds.width - 8 - DesignTokens.windowEdgeMargin), height: max(minCardH, bounds.height - 4))
         cardContainer.frame = cardFrame
         let w = cardFrame.width
         let h = cardFrame.height
-        let btnY = floor((h - 24) / 2)
-        titleLabel.frame = NSRect(x: 12, y: btnY, width: 42, height: 24)
+        let controlH = max(DesignTokens.minPointerTargetSize, DesignTokens.scaledDimension(24))
+        let btnY = floor((h - controlH) / 2)
+        let titleW = DesignTokens.scaledDimension(42)
+        titleLabel.frame = NSRect(x: 12, y: btnY, width: titleW, height: controlH)
 
-        var leftCursorX: CGFloat = 56
+        var leftCursorX: CGFloat = titleLabel.frame.maxX + 2
         if isAutoStashEnabled {
             autoStashIndicator.isHidden = false
-            autoStashIndicator.frame = NSRect(x: leftCursorX, y: floor((h - 14) / 2), width: 12, height: 14)
+            let indW = DesignTokens.scaledDimension(12)
+            let indH = DesignTokens.scaledDimension(14)
+            autoStashIndicator.frame = NSRect(x: leftCursorX, y: floor((h - indH) / 2), width: indW, height: indH)
             leftCursorX = autoStashIndicator.frame.maxX + 4
         } else {
             autoStashIndicator.isHidden = true
@@ -891,14 +916,18 @@ public final class StashShelfView: NSView {
 
         if countdownState != .inactive && w >= 380 {
             countdownBadge.isHidden = false
-            countdownBadge.frame = NSRect(x: leftCursorX, y: floor((h - 22) / 2), width: 46, height: 22)
+            let badgeW = DesignTokens.scaledDimension(46)
+            let badgeH = DesignTokens.scaledDimension(22)
+            countdownBadge.frame = NSRect(x: leftCursorX, y: floor((h - badgeH) / 2), width: badgeW, height: badgeH)
             leftCursorX = countdownBadge.frame.maxX + 6
         } else {
             countdownBadge.isHidden = true
         }
 
+        let wideThreshold = DesignTokens.scaledDimension(500)
+        let mediumThreshold = DesignTokens.scaledDimension(380)
         let buttonSpecs: [(GotooPillButton, CGFloat)]
-        if w >= 500 {
+        if w >= wideThreshold {
             smartClassifyBtn.compactIconOnly = false
             smartClassifyBtn.title = "智能归类"
             smartClassifyBtn.symbolName = "wand.and.stars"
@@ -909,11 +938,11 @@ public final class StashShelfView: NSView {
             moreBtn.title = "更多"
             moreBtn.symbolName = "ellipsis.circle"
             buttonSpecs = [
-                (moreBtn, 56),
-                (putHereBtn, 78),
-                (smartClassifyBtn, 78),
+                (moreBtn, DesignTokens.scaledDimension(56)),
+                (putHereBtn, DesignTokens.scaledDimension(78)),
+                (smartClassifyBtn, DesignTokens.scaledDimension(78)),
             ]
-        } else if w >= 380 {
+        } else if w >= mediumThreshold {
             smartClassifyBtn.compactIconOnly = false
             smartClassifyBtn.title = "智能归类"
             smartClassifyBtn.symbolName = "wand.and.stars"
@@ -924,9 +953,9 @@ public final class StashShelfView: NSView {
             moreBtn.title = ""
             moreBtn.symbolName = "ellipsis"
             buttonSpecs = [
-                (moreBtn, 28),
-                (putHereBtn, 76),
-                (smartClassifyBtn, 76),
+                (moreBtn, max(DesignTokens.minPointerTargetSize, DesignTokens.scaledDimension(28))),
+                (putHereBtn, DesignTokens.scaledDimension(76)),
+                (smartClassifyBtn, DesignTokens.scaledDimension(76)),
             ]
         } else {
             smartClassifyBtn.compactIconOnly = true
@@ -938,10 +967,11 @@ public final class StashShelfView: NSView {
             moreBtn.compactIconOnly = true
             moreBtn.title = ""
             moreBtn.symbolName = "ellipsis"
+            let compactBtnW = max(DesignTokens.minPointerTargetSize, DesignTokens.scaledDimension(28))
             buttonSpecs = [
-                (moreBtn, 28),
-                (putHereBtn, 28),
-                (smartClassifyBtn, 28),
+                (moreBtn, compactBtnW),
+                (putHereBtn, compactBtnW),
+                (smartClassifyBtn, compactBtnW),
             ]
         }
 
@@ -949,7 +979,7 @@ public final class StashShelfView: NSView {
         for (btn, bw) in buttonSpecs {
             rx -= bw
             btn.isHidden = false
-            btn.frame = NSRect(x: rx, y: btnY, width: bw, height: 24)
+            btn.frame = NSRect(x: rx, y: btnY, width: bw, height: controlH)
             rx -= 6
         }
 
@@ -958,8 +988,9 @@ public final class StashShelfView: NSView {
         let hasItems = !items.isEmpty
         stackSummaryView.isHidden = !hasItems
         emptyHint.isHidden = hasItems
-        stackSummaryView.frame = NSRect(x: contentX, y: floor((h - 32) / 2), width: contentW, height: 32)
-        emptyHint.frame = NSRect(x: contentX + 2, y: btnY, width: contentW - 4, height: 24)
+        let summaryH = DesignTokens.scaledDimension(32)
+        stackSummaryView.frame = NSRect(x: contentX, y: floor((h - summaryH) / 2), width: contentW, height: summaryH)
+        emptyHint.frame = NSRect(x: contentX + 2, y: btnY, width: max(0, contentW - 4), height: controlH)
     }
 
     public func setEntries(_ entries: [FileEntry]) {
@@ -1251,7 +1282,7 @@ private final class StashCountdownBadgeView: NSView {
             .font: DesignTokens.fontMonoDigits(10.5),
             .foregroundColor: isPaused ? theme.accent : theme.inkSecondary,
         ]
-        let ringDiameter: CGFloat = 11.0
+        let ringDiameter = DesignTokens.scaledDimension(11.0)
         let spacing: CGFloat = 3.5
         let align: (CGFloat) -> CGFloat = { round($0 * scale) / scale }
         let textInk = GotooTextMetrics.opticalInkBounds(for: text, attributes: textAttrs)
@@ -1465,11 +1496,12 @@ internal final class StashStackSummaryView: GotooFocusableView, NSDraggingSource
         )
 
         if let countBadgeText {
+            let pillH = DesignTokens.scaledDimension(18)
             let pillRect = NSRect(
                 x: chevronMinX - 6 - countPillW,
-                y: round((textMidY - 9.0) * scale) / scale,
+                y: round((textMidY - pillH / 2.0) * scale) / scale,
                 width: countPillW,
-                height: 18
+                height: pillH
             )
             let pillPath = NSBezierPath(roundedRect: pillRect, xRadius: pillRect.height / 2, yRadius: pillRect.height / 2)
             theme.controlBg.setFill()

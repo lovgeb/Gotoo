@@ -64521,6 +64521,22 @@
         }
       }
     },
+    "stash.a11y.items.removed": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Item removed from Stash, %lld remaining"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "已从暂存架移出，剩余 %lld 项"
+          }
+        }
+      }
+    },
     "stash.a11y.smartClassify.pickFolder": {
       "localizations": {
         "en": {
@@ -64533,6 +64549,22 @@
           "stringUnit": {
             "state": "translated",
             "value": "为「%@」选择目标文件夹"
+          }
+        }
+      }
+    },
+    "stash.a11y.smartClassify.scopeUpdated": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Smart Organize switched to %@, %lld suggestions"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "智能归类已切换至%@，共 %lld 项建议"
           }
         }
       }

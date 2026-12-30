@@ -254,9 +254,9 @@ public final class HoverActionRowView: GotooFocusableView {
 
     public static func preferredHeight(for item: HoverMenuActionItem) -> CGFloat {
         if let subtitle = item.subtitle, !subtitle.isEmpty {
-            return subtitleRowHeight
+            return DesignTokens.scaledRowHeight(subtitleRowHeight)
         }
-        return rowHeight
+        return DesignTokens.scaledRowHeight(rowHeight)
     }
 
     public init(item: HoverMenuActionItem) {
@@ -370,7 +370,7 @@ public final class HoverActionRowView: GotooFocusableView {
         ]
         if let badgeText = item.badgeText, !badgeText.isEmpty {
             let bw = ceil((badgeText as NSString).size(withAttributes: badgeAttrs).width)
-            badgeWidth = bw + 12
+            badgeWidth = bw + DesignTokens.scaledDimension(12)
             trailingReserve += badgeWidth + 8
         }
 
@@ -401,9 +401,11 @@ public final class HoverActionRowView: GotooFocusableView {
         ]
 
         let hasSubtitle = !(item.subtitle?.isEmpty ?? true)
+        let topPad = DesignTokens.scaledDimension(4)
+        let titleBoxH = DesignTokens.scaledDimension(19)
         let titleBoxRect =
             hasSubtitle
-            ? NSRect(x: titleX, y: 4, width: titleW, height: 19)
+            ? NSRect(x: titleX, y: topPad, width: titleW, height: titleBoxH)
             : NSRect(x: titleX, y: 0, width: titleW, height: bounds.height)
 
         let textMidY = GotooTextMetrics.drawOpticallyCenteredText(
@@ -423,10 +425,12 @@ public final class HoverActionRowView: GotooFocusableView {
                 .foregroundColor: item.isEnabled ? theme.inkTertiary : theme.inkTertiary.withAlphaComponent(0.50),
                 .paragraphStyle: subPara,
             ]
+            let subBoxY = topPad + titleBoxH
+            let subBoxH = DesignTokens.scaledDimension(15)
             _ = GotooTextMetrics.drawOpticallyCenteredText(
                 subtitle,
                 attributes: subAttrs,
-                in: NSRect(x: titleX, y: 23, width: titleW, height: 15),
+                in: NSRect(x: titleX, y: subBoxY, width: titleW, height: subBoxH),
                 alignment: .left,
                 isFlipped: isFlipped,
                 backingScale: scale
@@ -476,13 +480,13 @@ public final class HoverActionRowView: GotooFocusableView {
 
         let verticalSpanRect =
             hasSubtitle
-            ? NSRect(x: 0, y: 4, width: bounds.width, height: 19)
+            ? NSRect(x: 0, y: topPad, width: bounds.width, height: titleBoxH)
             : bounds
 
         var trailingCursorX = bounds.width - rightInset
 
         if let badgeText = item.badgeText, !badgeText.isEmpty, badgeWidth > 0 {
-            let pillH: CGFloat = 18
+            let pillH = DesignTokens.scaledDimension(18)
             let pillY = round((textMidY - pillH / 2.0) * scale) / scale
             let pillRect = NSRect(x: trailingCursorX - badgeWidth, y: pillY, width: badgeWidth, height: pillH)
             let badgePath = NSBezierPath(roundedRect: pillRect, xRadius: pillH / 2.0, yRadius: pillH / 2.0)
@@ -558,6 +562,7 @@ public final class HoverActionRowView: GotooFocusableView {
 @MainActor
 private final class HoverActionSectionHeaderView: NSView {
     static let headerHeight: CGFloat = 22
+    static var scaledHeaderHeight: CGFloat { DesignTokens.scaledRowHeight(headerHeight) }
 
     var title: String {
         didSet { needsDisplay = true }
@@ -596,7 +601,9 @@ private final class HoverActionSectionHeaderView: NSView {
 
 /// 通用分组式悬浮动作面板（支持分组小标题、实时快捷键、可选超限滚动、键盘上下选择）。
 @MainActor
-public final class HoverActionMenuController: NSViewController, HoverMenuKeyboardNavigable, HoverMenuResizableContent, HoverMenuKeyFocusProviding {
+public final class HoverActionMenuController: NSViewController, HoverMenuKeyboardNavigable, HoverMenuResizableContent, HoverMenuKeyFocusProviding,
+    TextScaleResponsive
+{
 
     private var sections: [HoverMenuActionSection]
     private let panelWidth: CGFloat
@@ -614,7 +621,9 @@ public final class HoverActionMenuController: NSViewController, HoverMenuKeyboar
     private var keyboardSelectedRowIndex: Int?
     private var totalListHeight: CGFloat = 0
 
-    private let footerH: CGFloat = 26
+    private let baseFooterHeight: CGFloat = 26
+    private var scaledFooterHeight: CGFloat { DesignTokens.scaledDimension(baseFooterHeight) }
+    private var scaledPanelWidth: CGFloat { DesignTokens.scaledDimension(panelWidth) }
 
     public var menuItemsForTesting: [HoverMenuActionItem] {
         sections.flatMap(\.items)
@@ -622,6 +631,14 @@ public final class HoverActionMenuController: NSViewController, HoverMenuKeyboar
 
     public var rowViewsForTesting: [HoverActionRowView] {
         rowViews
+    }
+
+    internal var sectionHeaderViewsForTesting: [NSView] {
+        sectionHeaders
+    }
+
+    internal var footerLabelForTesting: NSTextField {
+        footerLabel
     }
 
     public var initialKeyFocusView: NSView? {
@@ -652,10 +669,11 @@ public final class HoverActionMenuController: NSViewController, HoverMenuKeyboar
     required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
 
     public override func loadView() {
+        let width = scaledPanelWidth
         let totalH = computeTotalHeight(for: sections)
-        let root = FlippedView(frame: NSRect(x: 0, y: 0, width: panelWidth, height: totalH))
+        let root = FlippedView(frame: NSRect(x: 0, y: 0, width: width, height: totalH))
         self.view = root
-        self.preferredContentSize = NSSize(width: panelWidth, height: totalH)
+        self.preferredContentSize = NSSize(width: width, height: totalH)
 
         scrollView.drawsBackground = false
         scrollView.borderType = .noBorder
@@ -668,28 +686,61 @@ public final class HoverActionMenuController: NSViewController, HoverMenuKeyboar
         root.addSubview(scrollView)
         root.addSubview(footerDivider)
         root.addSubview(footerLabel)
-        rebuildContents()
-        applyHostedSize(NSSize(width: panelWidth, height: totalH))
+        rebuildContents(width: width)
+        applyHostedSize(NSSize(width: width, height: totalH))
     }
 
     public func updateSections(_ nextSections: [HoverMenuActionSection]) {
         self.sections = nextSections
         guard isViewLoaded else { return }
+        let width = scaledPanelWidth
         let totalH = computeTotalHeight(for: sections)
-        view.frame.size = NSSize(width: panelWidth, height: totalH)
-        preferredContentSize = NSSize(width: panelWidth, height: totalH)
-        rebuildContents()
-        applyHostedSize(NSSize(width: panelWidth, height: totalH))
+        view.frame.size = NSSize(width: width, height: totalH)
+        preferredContentSize = NSSize(width: width, height: totalH)
+        rebuildContents(width: width)
+        applyHostedSize(NSSize(width: width, height: totalH))
+    }
+
+    public func applyTextScale() {
+        guard isViewLoaded else { return }
+        let priorSelection = keyboardSelectedRowIndex
+        let focusedIdx = rowViews.firstIndex { $0 === view.window?.firstResponder }
+        footerLabel.font = DesignTokens.fontSmall(10.5)
+        let width = scaledPanelWidth
+        let totalH = computeTotalHeight(for: sections)
+        view.frame.size = NSSize(width: width, height: totalH)
+        preferredContentSize = NSSize(width: width, height: totalH)
+        rebuildContents(width: width, preservedSelection: priorSelection)
+        applyHostedSize(NSSize(width: width, height: totalH))
+        refreshKeyViewLoop()
+        if let focusedIdx, rowViews.indices.contains(focusedIdx), rowViews[focusedIdx].item.isEnabled {
+            _ = view.window?.makeFirstResponder(rowViews[focusedIdx])
+        }
+    }
+
+    public func refreshKeyViewLoop() {
+        GotooKeyViewLoop.chain(rowViews.filter { $0.item.isEnabled }, closeLoop: true)
     }
 
     public func applyHostedSize(_ size: NSSize) {
         guard isViewLoaded else { return }
-        let w = size.width > 0 ? size.width : panelWidth
+        let footerH = scaledFooterHeight
+        let w = size.width > 0 ? size.width : scaledPanelWidth
         let h = size.height > footerH ? size.height : (totalListHeight + footerH)
         let scrollH = max(0, h - footerH)
         scrollView.frame = NSRect(x: 0, y: 0, width: w, height: scrollH)
         documentView.frame = NSRect(x: 0, y: 0, width: w, height: max(scrollH, totalListHeight))
-        footerDivider.frame = NSRect(x: 12, y: scrollH, width: max(0, w - 24), height: 0.5)
+        for header in sectionHeaders where abs(header.frame.width - w) > 0.5 {
+            header.frame.size.width = w
+        }
+        for row in rowViews where abs(row.frame.width - w) > 0.5 {
+            row.frame.size.width = w
+        }
+        let sepW = max(0, w - 24)
+        for sep in separatorViews where abs(sep.frame.width - sepW) > 0.5 {
+            sep.frame.size.width = sepW
+        }
+        footerDivider.frame = NSRect(x: 12, y: scrollH, width: sepW, height: 0.5)
         footerLabel.frame = NSRect(x: 14, y: scrollH, width: max(0, w - 28), height: footerH)
     }
 
@@ -704,17 +755,20 @@ public final class HoverActionMenuController: NSViewController, HoverMenuKeyboar
         let listPad: CGFloat = 6
         return topPad
             + rowsHeight
-            + CGFloat(headerCount) * HoverActionSectionHeaderView.headerHeight
+            + CGFloat(headerCount) * HoverActionSectionHeaderView.scaledHeaderHeight
             + CGFloat(sectionGaps) * 7
             + listPad
     }
 
     private func computeTotalHeight(for sections: [HoverMenuActionSection]) -> CGFloat {
-        computeListHeight(for: sections) + footerH
+        computeListHeight(for: sections) + scaledFooterHeight
     }
 
-    private func rebuildContents() {
+    private func rebuildContents(width: CGFloat, preservedSelection: Int? = nil) {
         let theme = AppState.shared.resolvedTheme
+        for row in rowViews {
+            row.nextKeyView = nil
+        }
         documentView.subviews.forEach { $0.removeFromSuperview() }
         rowViews.removeAll()
         sectionHeaders.removeAll()
@@ -722,19 +776,20 @@ public final class HoverActionMenuController: NSViewController, HoverMenuKeyboar
         keyboardSelectedRowIndex = nil
 
         let nonEmpty = sections.filter { !$0.items.isEmpty }
+        let headerH = HoverActionSectionHeaderView.scaledHeaderHeight
         var y: CGFloat = 6
         for (secIdx, section) in nonEmpty.enumerated() {
             if let title = section.title, !title.isEmpty {
                 let header = HoverActionSectionHeaderView(title: title)
-                header.frame = NSRect(x: 0, y: y, width: panelWidth, height: HoverActionSectionHeaderView.headerHeight)
+                header.frame = NSRect(x: 0, y: y, width: width, height: headerH)
                 documentView.addSubview(header)
                 sectionHeaders.append(header)
-                y += HoverActionSectionHeaderView.headerHeight
+                y += headerH
             }
             for item in section.items {
                 let rowH = HoverActionRowView.preferredHeight(for: item)
                 let row = HoverActionRowView(item: item)
-                row.frame = NSRect(x: 0, y: y, width: panelWidth, height: rowH)
+                row.frame = NSRect(x: 0, y: y, width: width, height: rowH)
                 row.onHoverChanged = { [weak self, weak row] hovered in
                     guard let self, hovered, let row else { return }
                     if let idx = self.rowViews.firstIndex(where: { $0 === row }) {
@@ -754,7 +809,7 @@ public final class HoverActionMenuController: NSViewController, HoverMenuKeyboar
                 y += rowH
             }
             if secIdx < nonEmpty.count - 1 {
-                let sep = HairlineView(frame: NSRect(x: 12, y: y + 3, width: panelWidth - 24, height: 0.5))
+                let sep = HairlineView(frame: NSRect(x: 12, y: y + 3, width: max(0, width - 24), height: 0.5))
                 sep.lineColor = theme.hairline
                 documentView.addSubview(sep)
                 separatorViews.append(sep)
@@ -764,13 +819,16 @@ public final class HoverActionMenuController: NSViewController, HoverMenuKeyboar
 
         y += 6
         totalListHeight = y
-        documentView.frame = NSRect(x: 0, y: 0, width: panelWidth, height: totalListHeight)
+        documentView.frame = NSRect(x: 0, y: 0, width: width, height: totalListHeight)
 
         footerDivider.lineColor = theme.hairline
         footerLabel.stringValue = footerHintText
         footerLabel.textColor = theme.inkTertiary
 
-        GotooKeyViewLoop.chain(rowViews.filter { $0.item.isEnabled }, closeLoop: true)
+        if let preservedSelection, rowViews.indices.contains(preservedSelection), rowViews[preservedSelection].item.isEnabled {
+            setKeyboardSelection(preservedSelection)
+        }
+        refreshKeyViewLoop()
     }
 
     public func applyTheme() {
@@ -1120,6 +1178,26 @@ public final class HoverMenuCoordinator<Trigger: Hashable> {
         panel?.appearance = AppState.shared.resolvedTheme.appearance
         surfaceView?.needsDisplay = true
         (activeContentController as? HoverActionMenuController)?.applyTheme()
+    }
+
+    public func applyTextScale() {
+        guard let controller = activeContentController else { return }
+        if let responsive = controller as? any TextScaleResponsive {
+            responsive.applyTextScale()
+        } else if controller.isViewLoaded {
+            DesignTokens.refreshFonts(in: controller.view)
+        }
+        guard isPanelVisible, let panel, let anchor = activeAnchorView else { return }
+        let desiredSize = resolvedContentSize(for: controller)
+        let placement = computePlacement(desiredSize: desiredSize, anchor: anchor, alignment: activeAlignment)
+        activeDirection = placement.direction
+        controller.view.frame = NSRect(origin: .zero, size: placement.frame.size)
+        if let resizable = controller as? HoverMenuResizableContent {
+            resizable.applyHostedSize(placement.frame.size)
+        }
+        panel.setFrame(placement.frame, display: true)
+        surfaceView?.needsDisplay = true
+        (controller as? HoverMenuKeyFocusProviding)?.refreshKeyViewLoop()
     }
 
     public func dismiss() {
