@@ -352,7 +352,7 @@ public enum SearchContentSnippetExtractor {
         )
     }
 
-    private static func isReadableTextFile(_ url: URL) -> Bool {
+    internal static func isReadableTextFile(_ url: URL) -> Bool {
         if FileService.isLikelyTextPreview(for: url) {
             return true
         }
@@ -368,6 +368,29 @@ public enum SearchContentSnippetExtractor {
             }
         }
         return false
+    }
+
+    internal static func isReadableRemoteTextEntry(_ entry: FileEntry) -> Bool {
+        guard !entry.isDirectory, !entry.isPackage else { return false }
+        let virtualURL = URL(fileURLWithPath: entry.name)
+        if isReadableTextFile(virtualURL) {
+            return true
+        }
+        if entry.fileExtension.isEmpty, let size = entry.fileSize, size > 0, size <= 128 * 1024 {
+            return true
+        }
+        return false
+    }
+
+    internal static func decodeTextData(_ data: Data) -> String? {
+        guard !data.isEmpty, !data.contains(0) else { return nil }
+        for drop in 0..<min(4, data.count) {
+            let slice = drop == 0 ? data : data.dropLast(drop)
+            if let text = String(data: slice, encoding: .utf8) {
+                return text
+            }
+        }
+        return String(data: data, encoding: .isoLatin1)
     }
 
     private static func extractTextSnippet(
@@ -386,21 +409,8 @@ public enum SearchContentSnippetExtractor {
         guard let data = try? handle.read(upToCount: maxTextBytes) else {
             return nil
         }
-        guard !data.isEmpty, !data.contains(0) else { return nil }
         if isCancelled?() == true { return nil }
-
-        var decoded: String?
-        for drop in 0..<min(4, data.count) {
-            let slice = drop == 0 ? data : data.dropLast(drop)
-            if let text = String(data: slice, encoding: .utf8) {
-                decoded = text
-                break
-            }
-        }
-        if decoded == nil {
-            decoded = String(data: data, encoding: .isoLatin1)
-        }
-        guard let text = decoded else { return nil }
+        guard let text = decodeTextData(data) else { return nil }
         return makeSnippet(from: text, terms: terms)
     }
 

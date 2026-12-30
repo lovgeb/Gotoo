@@ -717,7 +717,8 @@ internal final class CompactSearchPopoverController: NSViewController, NSTextFie
         case .remote:
             folderScopeBtn.isHidden = true
             spotlightScopeBtn.isHidden = true
-            contentToggleBtn.isHidden = true
+            contentToggleBtn.isHidden = !searchBackend.allowsMatchContent
+            contentToggleBtn.isToggledOn = currentMatchContent
             remoteScopeBtn.title = GotooL10n.text("search.scope.remoteDir.title", defaultValue: "Remote Folder")
             remoteScopeBtn.toolTip = GotooL10n.text("search.scope.remoteDir.tooltip", defaultValue: "Search current remote server folder")
             remoteScopeBtn.setAccessibilityLabel(GotooL10n.text("search.scope.remoteDir.accessibility", defaultValue: "Search scope Remote Folder"))
@@ -746,7 +747,7 @@ internal final class CompactSearchPopoverController: NSViewController, NSTextFie
 
     private func visibleScopeRowButtons() -> [GotooPillButton] {
         if !searchBackend.allowsScopeSelection {
-            return [remoteScopeBtn]
+            return searchBackend.allowsMatchContent ? [remoteScopeBtn, contentToggleBtn] : [remoteScopeBtn]
         }
         return [folderScopeBtn, spotlightScopeBtn, contentToggleBtn]
     }
@@ -907,6 +908,11 @@ internal final class CompactSearchPopoverController: NSViewController, NSTextFie
             if !searchBackend.allowsScopeSelection {
                 let rw = min(max(40, w - 16), ceil(remoteScopeBtn.intrinsicContentSize.width))
                 remoteScopeBtn.frame = NSRect(x: sx, y: scopeY, width: rw, height: scopeBtnH)
+                sx += rw + 4
+                if searchBackend.allowsMatchContent {
+                    let cw = ceil(contentToggleBtn.intrinsicContentSize.width)
+                    contentToggleBtn.frame = NSRect(x: max(sx, w - 8 - cw), y: scopeY, width: cw, height: scopeBtnH)
+                }
             } else {
                 for btn in [folderScopeBtn, spotlightScopeBtn] {
                     let bw = ceil(btn.intrinsicContentSize.width)

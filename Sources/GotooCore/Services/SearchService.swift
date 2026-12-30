@@ -1711,6 +1711,19 @@ public enum SearchService {
             ServerConnectionConfig, String, String?, TailscaleDialRoute?
         ) async -> Result<[FileEntry], FileOpError>
 
+    public typealias RemoteFileContentReader =
+        @Sendable (
+            ServerConnectionConfig,
+            String,
+            String?,
+            TailscaleDialRoute?,
+            Int,
+            @Sendable () -> Bool
+        ) async -> Data?
+
+    public static let remoteContentSearchMaxBytes: Int = SearchContentSnippetExtractor.maxTextBytes
+    public static let remoteContentSearchMaxFileSizeBytes: Int64 = 2 * 1024 * 1024
+
     public static func defaultRemoteDirectoryLister(
         config: ServerConnectionConfig,
         remotePath: String,
@@ -1754,6 +1767,109 @@ public enum SearchService {
         }
     }
 
+    /// Reads up to `maxBytes` of a remote file for bounded content search, using HTTP Range headers for WebDAV
+    /// and a self-cleaning temporary file download for SFTP / FTP.
+    public static func defaultRemoteFileContentReader(
+        config: ServerConnectionConfig,
+        remotePath: String,
+        password: String?,
+        tailscaleRoute: TailscaleDialRoute?,
+        maxBytes: Int,
+        isCancelled: @escaping @Sendable () -> Bool
+    ) async -> Data? {
+        guard maxBytes > 0, !isCancelled(), !Task.isCancelled else { return nil }
+
+        switch config.kind {
+        case .webdav:
+            guard
+                let request = NetworkService.makeWebDAVRequest(
+                    method: "GET",
+                    config: config,
+                    remotePath: remotePath,
+                    password: password,
+                    headers: ["Range": "bytes=0-\(maxBytes - 1)"],
+                    timeoutInterval: 15
+                )
+            else {
+                return nil
+            }
+            do {
+                let (data, response) = try await NetworkService.performWebDAVDataRequest(
+                    request,
+                    config: config,
+                    tailscaleRoute: tailscaleRoute
+                )
+                guard !isCancelled(), !Task.isCancelled else { return nil }
+                if let http = response as? HTTPURLResponse,
+                    http.statusCode != 200 && http.statusCode != 206
+                {
+                    return nil
+                }
+                guard !data.isEmpty else { return nil }
+                return data.count > maxBytes ? Data(data.prefix(maxBytes)) : data
+            } catch {
+                return nil
+            }
+
+        case .sftp, .ftp:
+            let tempDir = FileManager.default.temporaryDirectory
+                .appendingPathComponent("gotoo-remote-search-\(UUID().uuidString)", isDirectory: true)
+            let tempFile = tempDir.appendingPathComponent("payload.bin", isDirectory: false)
+            return await withCheckedContinuation { continuation in
+                DispatchQueue.global(qos: .userInitiated).async {
+                    defer { try? FileManager.default.removeItem(at: tempDir) }
+                    guard !isCancelled() else {
+                        continuation.resume(returning: nil)
+                        return
+                    }
+                    do {
+                        try FileManager.default.createDirectory(at: tempDir, withIntermediateDirectories: true)
+                    } catch {
+                        continuation.resume(returning: nil)
+                        return
+                    }
+                    let downloadResult: OpResult
+                    if config.kind == .sftp {
+                        downloadResult = NetworkService.downloadSFTP(
+                            config: config,
+                            remotePath: remotePath,
+                            to: tempFile,
+                            isDirectory: false,
+                            password: password,
+                            tailscaleRoute: tailscaleRoute,
+                            inactivityTimeout: 15,
+                            isCancelled: isCancelled
+                        )
+                    } else {
+                        downloadResult = NetworkService.downloadFTP(
+                            config: config,
+                            remotePath: remotePath,
+                            to: tempFile,
+                            password: password,
+                            tailscaleRoute: tailscaleRoute,
+                            inactivityTimeout: 15,
+                            isCancelled: isCancelled
+                        )
+                    }
+                    guard case .success = downloadResult, !isCancelled() else {
+                        continuation.resume(returning: nil)
+                        return
+                    }
+                    guard let handle = try? FileHandle(forReadingFrom: tempFile) else {
+                        continuation.resume(returning: nil)
+                        return
+                    }
+                    defer { try? handle.close() }
+                    let data = try? handle.read(upToCount: maxBytes)
+                    continuation.resume(returning: data)
+                }
+            }
+
+        case .ssh, .smb:
+            return nil
+        }
+    }
+
     /// Returns protocol-aware bounded worker limits for concurrent remote directory traversal.
     public static func defaultRemoteSearchConcurrency(for kind: ServerProtocolKind) -> Int {
         switch kind {
@@ -1768,13 +1884,20 @@ public enum SearchService {
         }
     }
 
-    private struct RemoteListingTaskResult: Sendable {
-        let dirPath: String
-        let depth: Int
-        let listing: Result<[FileEntry], FileOpError>
+    private enum RemoteSearchTaskResult: Sendable {
+        case listing(dirPath: String, depth: Int, result: Result<[FileEntry], FileOpError>)
+        case content(entry: FileEntry, matched: Bool, snippet: SearchContentSnippet?)
     }
 
-    /// 可取消的远程 SFTP / WebDAV 递归目录搜索，返回包含截断元数据的 `SearchResultPage`。
+    private static func isRemoteContentCandidate(_ entry: FileEntry) -> Bool {
+        guard SearchContentSnippetExtractor.isReadableRemoteTextEntry(entry) else { return false }
+        if let size = entry.fileSize {
+            return size > 0 && size <= remoteContentSearchMaxFileSizeBytes
+        }
+        return true
+    }
+
+    /// 可取消的远程 SFTP / WebDAV / FTP 递归目录搜索，支持有界文件内容匹配并返回包含截断元数据与片段预览的 `SearchResultPage`。
     public static func searchRemoteDirectoryPage(
         config: ServerConnectionConfig,
         rootPath: String,
@@ -1784,15 +1907,22 @@ public enum SearchService {
         maxDepth: Int = 4,
         limit: Int = 300,
         maxConcurrency: Int? = nil,
+        matchContent: Bool = false,
         isCancelled: @Sendable @escaping () -> Bool,
-        listDirectory: @escaping RemoteDirectoryLister = defaultRemoteDirectoryLister
+        listDirectory: @escaping RemoteDirectoryLister = defaultRemoteDirectoryLister,
+        readRemoteFilePrefix: @escaping RemoteFileContentReader = defaultRemoteFileContentReader
     ) async -> Result<SearchResultPage, FileOpError> {
         let normalizedRoot = normalizeRemotePath(rootPath)
         let workerLimit = max(1, maxConcurrency ?? defaultRemoteSearchConcurrency(for: config.kind))
+        let positiveTextTerms = matchContent ? SearchContentSnippetExtractor.positiveTextTerms(from: query) : []
+        let shouldInspectContent = matchContent && !positiveTextTerms.isEmpty
         var results: [FileEntry] = []
+        var contentSnippets: [URL: SearchContentSnippet] = [:]
         var visitedPaths = Set<String>([normalizedRoot])
-        var queue: [(path: String, depth: Int)] = []
-        var headIndex = 0
+        var dirQueue: [(path: String, depth: Int)] = []
+        var dirHeadIndex = 0
+        var contentQueue: [(entry: FileEntry, remotePath: String)] = []
+        var contentHeadIndex = 0
         let searchNow = Date()
         var firstError: FileOpError?
         var succeededAtLeastOnce = false
@@ -1810,12 +1940,15 @@ public enum SearchService {
                 }
                 if query.matches(entry, now: searchNow) {
                     results.append(entry)
+                } else if shouldInspectContent && isRemoteContentCandidate(entry) {
+                    let entryPath = remotePathForEntry(entry, parentPath: dirPath)
+                    contentQueue.append((entry, entryPath))
                 }
                 if entry.isDirectory && !entry.isPackage {
                     let childPath = remotePathForEntry(entry, parentPath: dirPath)
                     if depth < maxDepth {
                         if visitedPaths.insert(childPath).inserted {
-                            queue.append((childPath, depth + 1))
+                            dirQueue.append((childPath, depth + 1))
                         }
                     } else if !visitedPaths.contains(childPath) {
                         reachedDepthLimit = true
@@ -1859,42 +1992,76 @@ public enum SearchService {
             }
         }
 
-        if !reachedLimit && headIndex < queue.count && !isCancelled() && !Task.isCancelled {
+        if !reachedLimit
+            && (dirHeadIndex < dirQueue.count || contentHeadIndex < contentQueue.count)
+            && !isCancelled()
+            && !Task.isCancelled
+        {
             if results.count >= limit {
                 reachedLimit = true
             } else {
-                await withTaskGroup(of: RemoteListingTaskResult.self) { group in
+                await withTaskGroup(of: RemoteSearchTaskResult.self) { group in
                     var inFlight = 0
 
                     while true {
                         while inFlight < workerLimit,
-                            headIndex < queue.count,
                             !reachedLimit,
                             results.count < limit,
                             !isCancelled(),
                             !Task.isCancelled
                         {
-                            let next = queue[headIndex]
-                            headIndex += 1
-                            if headIndex >= 256 && headIndex * 2 >= queue.count {
-                                queue.removeFirst(headIndex)
-                                headIndex = 0
-                            }
-                            inFlight += 1
-                            group.addTask {
-                                if isCancelled() || Task.isCancelled {
-                                    return RemoteListingTaskResult(
-                                        dirPath: next.path,
-                                        depth: next.depth,
-                                        listing: .success([])
-                                    )
+                            if contentHeadIndex < contentQueue.count {
+                                let nextFile = contentQueue[contentHeadIndex]
+                                contentHeadIndex += 1
+                                if contentHeadIndex >= 256 && contentHeadIndex * 2 >= contentQueue.count {
+                                    contentQueue.removeFirst(contentHeadIndex)
+                                    contentHeadIndex = 0
                                 }
-                                let listing = await listDirectory(config, next.path, password, tailscaleRoute)
-                                return RemoteListingTaskResult(
-                                    dirPath: next.path,
-                                    depth: next.depth,
-                                    listing: listing
-                                )
+                                inFlight += 1
+                                group.addTask {
+                                    if isCancelled() || Task.isCancelled {
+                                        return .content(entry: nextFile.entry, matched: false, snippet: nil)
+                                    }
+                                    let data = await readRemoteFilePrefix(
+                                        config,
+                                        nextFile.remotePath,
+                                        password,
+                                        tailscaleRoute,
+                                        remoteContentSearchMaxBytes,
+                                        { isCancelled() || Task.isCancelled }
+                                    )
+                                    if isCancelled() || Task.isCancelled {
+                                        return .content(entry: nextFile.entry, matched: false, snippet: nil)
+                                    }
+                                    guard let data,
+                                        let decoded = SearchContentSnippetExtractor.decodeTextData(data),
+                                        query.matches(nextFile.entry, supplementaryText: decoded, now: searchNow)
+                                    else {
+                                        return .content(entry: nextFile.entry, matched: false, snippet: nil)
+                                    }
+                                    let snippet = SearchContentSnippetExtractor.makeSnippet(
+                                        from: decoded,
+                                        terms: positiveTextTerms
+                                    )
+                                    return .content(entry: nextFile.entry, matched: true, snippet: snippet)
+                                }
+                            } else if dirHeadIndex < dirQueue.count {
+                                let nextDir = dirQueue[dirHeadIndex]
+                                dirHeadIndex += 1
+                                if dirHeadIndex >= 256 && dirHeadIndex * 2 >= dirQueue.count {
+                                    dirQueue.removeFirst(dirHeadIndex)
+                                    dirHeadIndex = 0
+                                }
+                                inFlight += 1
+                                group.addTask {
+                                    if isCancelled() || Task.isCancelled {
+                                        return .listing(dirPath: nextDir.path, depth: nextDir.depth, result: .success([]))
+                                    }
+                                    let listing = await listDirectory(config, nextDir.path, password, tailscaleRoute)
+                                    return .listing(dirPath: nextDir.path, depth: nextDir.depth, result: listing)
+                                }
+                            } else {
+                                break
                             }
                         }
 
@@ -1914,14 +2081,28 @@ public enum SearchService {
                             break
                         }
 
-                        switch taskResult.listing {
-                        case .failure(let err):
-                            if firstError == nil {
-                                firstError = err
+                        switch taskResult {
+                        case .listing(let dirPath, let depth, let listing):
+                            switch listing {
+                            case .failure(let err):
+                                if firstError == nil {
+                                    firstError = err
+                                }
+                            case .success(let entries):
+                                succeededAtLeastOnce = true
+                                processEntries(entries, dirPath: dirPath, depth: depth)
                             }
-                        case .success(let entries):
-                            succeededAtLeastOnce = true
-                            processEntries(entries, dirPath: taskResult.dirPath, depth: taskResult.depth)
+                        case .content(let entry, let matched, let snippet):
+                            if matched {
+                                if results.count < limit {
+                                    results.append(entry)
+                                    if let snippet {
+                                        contentSnippets[entry.url] = snippet
+                                    }
+                                } else {
+                                    reachedLimit = true
+                                }
+                            }
                         }
 
                         if isCancelled() || Task.isCancelled {
@@ -1935,7 +2116,7 @@ public enum SearchService {
                         }
 
                         if results.count >= limit {
-                            if headIndex < queue.count || inFlight > 0 {
+                            if dirHeadIndex < dirQueue.count || contentHeadIndex < contentQueue.count || inFlight > 0 {
                                 reachedLimit = true
                             }
                             group.cancelAll()
@@ -1954,7 +2135,8 @@ public enum SearchService {
             isTruncated: reachedLimit || reachedDepthLimit,
             totalAvailableCount: nil,
             reachedLimit: reachedLimit,
-            reachedDepthLimit: reachedDepthLimit
+            reachedDepthLimit: reachedDepthLimit,
+            contentSnippets: contentSnippets
         )
         return .success(page)
     }

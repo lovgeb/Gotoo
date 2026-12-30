@@ -687,8 +687,10 @@ public final class SmartFolderPredicateSheetController: GotooAccessibleWindowCon
     public static func present(
         smartFolder: SmartFolder,
         isRemoteBackend: Bool = false,
+        searchBackend: PaneSearchBackend? = nil,
         in window: NSWindow?
     ) async -> SmartFolderPredicateSheetDecision {
+        let resolvedBackend = searchBackend ?? (isRemoteBackend ? .remote : .local)
         let controller = SmartFolderPredicateSheetController(
             mode: .editSmartFolder,
             name: smartFolder.name,
@@ -699,10 +701,11 @@ public final class SmartFolderPredicateSheetController: GotooAccessibleWindowCon
             matchContent: smartFolder.matchContent,
             rawSpotlightPredicate: smartFolder.rawSpotlightPredicate,
             rawSpotlightScopes: smartFolder.rawSpotlightScopes,
-            isRemoteBackend: isRemoteBackend
+            isRemoteBackend: resolvedBackend != .local,
+            searchBackend: resolvedBackend
         )
         if let hook = presentationHandlerForTesting {
-            return hook(.editSmartFolder, controller.buildDraft(), isRemoteBackend)
+            return hook(.editSmartFolder, controller.buildDraft(), resolvedBackend != .local)
         }
         guard let sheetWindow = controller.window else { return .cancel }
         _ = await WindowSheetCoordinator.presentCustomSheet(sheetWindow, in: window)
@@ -717,8 +720,10 @@ public final class SmartFolderPredicateSheetController: GotooAccessibleWindowCon
         scopePath: String?,
         matchContent: Bool,
         isRemoteBackend: Bool,
+        searchBackend: PaneSearchBackend? = nil,
         in window: NSWindow?
     ) async -> SmartFolderPredicateSheetDecision {
+        let resolvedBackend = searchBackend ?? (isRemoteBackend ? .remote : .local)
         let controller = SmartFolderPredicateSheetController(
             mode: .editSearchCriteria,
             name: "",
@@ -729,10 +734,11 @@ public final class SmartFolderPredicateSheetController: GotooAccessibleWindowCon
             matchContent: matchContent,
             rawSpotlightPredicate: nil,
             rawSpotlightScopes: nil,
-            isRemoteBackend: isRemoteBackend
+            isRemoteBackend: resolvedBackend != .local,
+            searchBackend: resolvedBackend
         )
         if let hook = presentationHandlerForTesting {
-            return hook(.editSearchCriteria, controller.buildDraft(), isRemoteBackend)
+            return hook(.editSearchCriteria, controller.buildDraft(), resolvedBackend != .local)
         }
         guard let sheetWindow = controller.window else { return .cancel }
         _ = await WindowSheetCoordinator.presentCustomSheet(sheetWindow, in: window)
@@ -740,6 +746,7 @@ public final class SmartFolderPredicateSheetController: GotooAccessibleWindowCon
     }
 
     public let mode: Mode
+    public let searchBackend: PaneSearchBackend
     public let isRemoteBackend: Bool
     public var announcementService: AccessibilityAnnouncementService
     public private(set) var decision: SmartFolderPredicateSheetDecision = .cancel
@@ -954,15 +961,18 @@ public final class SmartFolderPredicateSheetController: GotooAccessibleWindowCon
         rawSpotlightPredicate: String?,
         rawSpotlightScopes: [String]?,
         isRemoteBackend: Bool = false,
+        searchBackend: PaneSearchBackend? = nil,
         announcementService: AccessibilityAnnouncementService = .shared
     ) {
+        let resolvedBackend = searchBackend ?? (isRemoteBackend ? .remote : .local)
         self.mode = mode
-        self.isRemoteBackend = isRemoteBackend
+        self.searchBackend = resolvedBackend
+        self.isRemoteBackend = resolvedBackend != .local
         self.announcementService = announcementService
         self.folderName = name
-        self.selectedScope = isRemoteBackend ? .remote : scope
+        self.selectedScope = resolvedBackend.normalizedScope(scope)
         self.scopePath = scopePath
-        self.matchContent = isRemoteBackend ? false : matchContent
+        self.matchContent = resolvedBackend.allowsMatchContent ? matchContent : false
         self.preservedRawSpotlightPredicate = rawSpotlightPredicate
         self.preservedRawSpotlightScopes = rawSpotlightScopes
 
@@ -1399,7 +1409,7 @@ public final class SmartFolderPredicateSheetController: GotooAccessibleWindowCon
         let resolvedName = effectiveFolderName
         let rawPath = scopePathField.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
         let resolvedPath: String? = (selectedScope == .currentFolder && !rawPath.isEmpty) ? rawPath : nil
-        let effectiveMatchContent = isRemoteBackend ? false : matchContent
+        let effectiveMatchContent = searchBackend.allowsMatchContent ? matchContent : false
 
         if isPreservingRawSpotlightPredicate {
             let compiledQuery: String
@@ -1590,7 +1600,7 @@ public final class SmartFolderPredicateSheetController: GotooAccessibleWindowCon
         chooseFolderButton.target = self
         chooseFolderButton.action = #selector(handleChooseFolder)
 
-        matchContentCheckBox.isEnabled = !isRemoteBackend
+        matchContentCheckBox.isEnabled = searchBackend.allowsMatchContent
         matchContentCheckBox.isChecked = matchContent
         matchContentCheckBox.onToggle = { [weak self] checked in
             self?.matchContent = checked

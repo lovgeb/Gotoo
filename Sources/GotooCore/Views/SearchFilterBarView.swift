@@ -135,7 +135,7 @@ public final class SearchFilterBarView: NSView {
             self.currentQuery = SearchQuery(rawQuery: queryText)
         }
         self.currentScope = normalizedScope
-        self.matchContent = matchContent
+        self.matchContent = searchBackend.allowsMatchContent ? matchContent : false
         self.searchBackend = searchBackend
         self.isReadOnlySmartFolder = isReadOnlySmartFolder
 
@@ -511,11 +511,11 @@ public final class SearchFilterBarView: NSView {
 
         menu.addItem(.separator())
 
-        // Match content toggle (Spotlight-only; disabled on non-local panes; kept last for keyboard test parity)
+        // Match content toggle (supported on local and remote panes; disabled on cloud; kept last for keyboard test parity)
         let contentItem = NSMenuItem(title: "同时匹配文件内容 (Name & Content)", action: #selector(toggleMatchContent), keyEquivalent: "")
         contentItem.target = self
         contentItem.state = matchContent ? .on : .off
-        contentItem.isEnabled = isLocalBackend
+        contentItem.isEnabled = searchBackend.allowsMatchContent
         menu.addItem(contentItem)
 
         let anchor = NSPoint(x: 0, y: addChipButton.bounds.minY - 2)
@@ -651,13 +651,13 @@ public final class SearchFilterBarView: NSView {
     }
 
     @objc private func addTagTerm(_ sender: NSMenuItem) {
-        guard !isRemotePane else { return }
+        guard searchBackend == .local else { return }
         guard let tag = sender.representedObject as? String else { return }
         appendTerm(.tag(tag, negated: false))
     }
 
     @objc private func toggleMatchContent() {
-        guard !isRemotePane else { return }
+        guard searchBackend.allowsMatchContent else { return }
         matchContent.toggle()
         rebuildChipViews()
         needsLayout = true

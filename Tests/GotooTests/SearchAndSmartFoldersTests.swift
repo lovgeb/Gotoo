@@ -946,7 +946,7 @@ struct SearchAndSmartFoldersTests {
 
         popover.updateState(query: "", scope: .spotlight, matchContent: true, searchBackend: .remote)
         #expect(popover.visibleScopeTitlesForTesting == [remoteDirScopeTitle])
-        #expect(popover.isContentToggleHiddenForTesting == true)
+        #expect(popover.isContentToggleHiddenForTesting == false)
 
         popover.updateState(query: "", scope: .semantic, matchContent: true, searchBackend: .cloud)
         #expect(popover.visibleScopeTitlesForTesting == [cloudScopeTitle])
@@ -1234,6 +1234,164 @@ struct SearchAndSmartFoldersTests {
         #expect(partialPage.entries.map(\.name) == ["found.txt"])
     }
 
+    @Test("SearchService.searchRemoteDirectoryPage supports bounded content search, snippets, short-circuiting, and filtering")
+    func remoteDirectoryContentSearchMatchesSnippetsAndFilters() async throws {
+        let serverID = UUID()
+        let config = ServerConnectionConfig(
+            id: serverID,
+            name: "Content WebDAV",
+            kind: .webdav,
+            host: "dav.example.com",
+            port: 443,
+            username: "reader",
+            basePath: "/srv"
+        )
+
+        let makeRemoteFile: (String, String, Int64?) -> FileEntry = { path, name, size in
+            FileEntry(
+                url: RemoteLocationURL.make(serverID: serverID, remotePath: path),
+                name: name,
+                isDirectory: false,
+                fileSize: size,
+                modificationDate: Date(),
+                isRemote: true
+            )
+        }
+
+        let nameHitEntry = makeRemoteFile("/srv/quarterly-invoice.txt", "quarterly-invoice.txt", 256)
+        let contentHitEntry = makeRemoteFile("/srv/notes.md", "notes.md", 512)
+        let nulPayloadEntry = makeRemoteFile("/srv/corrupt.txt", "corrupt.txt", 256)
+        let binaryEntry = makeRemoteFile("/srv/diagram.png", "diagram.png", 1024)
+        let oversizedEntry = makeRemoteFile(
+            "/srv/huge.log",
+            "huge.log",
+            SearchService.remoteContentSearchMaxFileSizeBytes + 1024
+        )
+        let readErrorEntry = makeRemoteFile("/srv/unreadable.txt", "unreadable.txt", 128)
+
+        let tree: [String: [FileEntry]] = [
+            "/srv": [
+                nameHitEntry,
+                contentHitEntry,
+                nulPayloadEntry,
+                binaryEntry,
+                oversizedEntry,
+                readErrorEntry,
+            ]
+        ]
+
+        let payloads: [String: Data] = [
+            "/srv/notes.md": Data("Summary: the Q4 invoice reconciliation is complete.\n".utf8),
+            "/srv/corrupt.txt": Data([0x69, 0x6E, 0x76, 0x6F, 0x69, 0x63, 0x65, 0x00, 0xFF]),
+        ]
+
+        let readPaths = OSAllocatedUnfairLock(initialState: [String]())
+        let reader: SearchService.RemoteFileContentReader = { _, path, _, _, maxBytes, _ in
+            readPaths.withLock { $0.append(path) }
+            guard let data = payloads[path] else { return nil }
+            return Data(data.prefix(maxBytes))
+        }
+
+        // 1. matchContent == true matches filename hits without reading, matches content-only hits with snippets,
+        //    and skips binary, oversized, NUL-byte, and unreadable files while preserving partial results.
+        let contentPage = try await SearchService.searchRemoteDirectoryPage(
+            config: config,
+            rootPath: "/srv",
+            query: SearchQuery(rawQuery: "invoice"),
+            password: nil,
+            maxConcurrency: 2,
+            matchContent: true,
+            isCancelled: { false },
+            listDirectory: { _, path, _, _ in .success(tree[path] ?? []) },
+            readRemoteFilePrefix: reader
+        ).get()
+
+        let matchedNames = Set(contentPage.entries.map(\.name))
+        #expect(matchedNames == Set(["quarterly-invoice.txt", "notes.md"]))
+        let snippet = try #require(contentPage.contentSnippets[contentHitEntry.url])
+        #expect(snippet.text.localizedCaseInsensitiveContains("invoice"))
+        #expect(snippet.matchedTerm.lowercased() == "invoice")
+        #expect(contentPage.contentSnippets[nameHitEntry.url] == nil)
+
+        let inspectedPaths = Set(readPaths.withLock { $0 })
+        #expect(!inspectedPaths.contains("/srv/quarterly-invoice.txt"))
+        #expect(!inspectedPaths.contains("/srv/diagram.png"))
+        #expect(!inspectedPaths.contains("/srv/huge.log"))
+        #expect(inspectedPaths.contains("/srv/notes.md"))
+        #expect(inspectedPaths.contains("/srv/corrupt.txt"))
+
+        // 2. matchContent == false preserves metadata-only parity and performs zero content reads.
+        readPaths.withLock { $0.removeAll() }
+        let metadataOnlyPage = try await SearchService.searchRemoteDirectoryPage(
+            config: config,
+            rootPath: "/srv",
+            query: SearchQuery(rawQuery: "invoice"),
+            password: nil,
+            maxConcurrency: 2,
+            matchContent: false,
+            isCancelled: { false },
+            listDirectory: { _, path, _, _ in .success(tree[path] ?? []) },
+            readRemoteFilePrefix: reader
+        ).get()
+
+        #expect(metadataOnlyPage.entries.map(\.name) == ["quarterly-invoice.txt"])
+        #expect(metadataOnlyPage.contentSnippets.isEmpty)
+        #expect(readPaths.withLock { $0.isEmpty })
+    }
+
+    @Test("SearchService.searchRemoteDirectoryPage aborts remote content reads promptly on cancellation")
+    func remoteDirectoryContentSearchStopsOnCancellation() async throws {
+        let serverID = UUID()
+        let config = ServerConnectionConfig(
+            id: serverID,
+            name: "Cancel Content SFTP",
+            kind: .sftp,
+            host: "10.0.0.12",
+            port: 22,
+            username: "ops",
+            basePath: "/srv"
+        )
+
+        let files = (1...12).map { idx in
+            FileEntry(
+                url: RemoteLocationURL.make(serverID: serverID, remotePath: "/srv/doc-\(idx).txt"),
+                name: "doc-\(idx).txt",
+                isDirectory: false,
+                fileSize: 256,
+                modificationDate: Date(),
+                isRemote: true
+            )
+        }
+
+        let cancelState = OSAllocatedUnfairLock(initialState: (cancelled: false, readCount: 0))
+        let reader: SearchService.RemoteFileContentReader = { _, _, _, _, _, _ in
+            cancelState.withLock { state in
+                state.readCount += 1
+                if state.readCount >= 2 {
+                    state.cancelled = true
+                }
+            }
+            try? await Task.sleep(for: .milliseconds(20))
+            return Data("contains needle token".utf8)
+        }
+
+        let page = try await SearchService.searchRemoteDirectoryPage(
+            config: config,
+            rootPath: "/srv",
+            query: SearchQuery(rawQuery: "needle"),
+            password: nil,
+            maxConcurrency: 2,
+            matchContent: true,
+            isCancelled: { cancelState.withLock { $0.cancelled } },
+            listDirectory: { _, path, _, _ in .success(path == "/srv" ? files : []) },
+            readRemoteFilePrefix: reader
+        ).get()
+
+        let readsExecuted = cancelState.withLock { $0.readCount }
+        #expect(readsExecuted < files.count)
+        #expect(page.entries.count < files.count)
+    }
+
     // MARK: - Smart Folder Predicate Builder & Extended SearchQuery
 
     @Test("SearchQuery parses and serializes created dates, absolute date ranges, custom sizes, and name prefix/suffix/exact operators")
@@ -1422,7 +1580,7 @@ struct SearchAndSmartFoldersTests {
         #expect(draft.ruleGroup?.hasCompoundSemantics == true)
         #expect(subgroupID != rootID)
 
-        // 2. Remote backend forces .remote scope and disables matchContent.
+        // 2. Remote backend forces .remote scope and enables matchContent while cloud disables matchContent.
         let remoteController = SmartFolderPredicateSheetController(
             mode: .editSearchCriteria,
             name: "",
@@ -1437,7 +1595,26 @@ struct SearchAndSmartFoldersTests {
         )
         let remoteDraft = remoteController.buildDraft()
         #expect(remoteDraft.scope == .remote)
-        #expect(remoteDraft.matchContent == false)
+        #expect(remoteDraft.matchContent == true)
+        #expect(remoteController.matchContentCheckBoxForTesting.isEnabled == true)
+
+        let cloudController = SmartFolderPredicateSheetController(
+            mode: .editSearchCriteria,
+            name: "",
+            query: "ext:txt",
+            ruleGroup: nil,
+            scope: .spotlight,
+            scopePath: nil,
+            matchContent: true,
+            rawSpotlightPredicate: nil,
+            rawSpotlightScopes: nil,
+            isRemoteBackend: true,
+            searchBackend: .cloud
+        )
+        let cloudDraft = cloudController.buildDraft()
+        #expect(cloudDraft.scope == .remote)
+        #expect(cloudDraft.matchContent == false)
+        #expect(cloudController.matchContentCheckBoxForTesting.isEnabled == false)
 
         // 3. Imported raw Spotlight predicate is preserved on metadata-only edit and cleared only after confirmation.
         let importedController = SmartFolderPredicateSheetController(
@@ -1601,14 +1778,22 @@ struct SearchAndSmartFoldersTests {
         let hasEditCriteria = localMenu.items.contains(where: { $0.title == editCriteriaTitle })
         #expect(hasEditCriteria == true)
 
-        // 2. Remote pane disables Tag and Match Content menu items.
+        // 2. Remote pane keeps Tag disabled while enabling Match Content; cloud disables both.
         bar.update(queryText: "ext:pdf", scope: .remote, matchContent: false, searchBackend: .remote)
         bar.triggerAddFilterMenuForTesting()
         let remoteMenu = try #require(capturedMenu)
         let remoteTagItem = try #require(remoteMenu.items.first(where: { $0.title == "标签 (Tag)" }))
         #expect(remoteTagItem.isEnabled == false)
         let remoteContentItem = try #require(remoteMenu.items.first(where: { $0.title == "同时匹配文件内容 (Name & Content)" }))
-        #expect(remoteContentItem.isEnabled == false)
+        #expect(remoteContentItem.isEnabled == true)
+
+        bar.update(queryText: "ext:pdf", scope: .remote, matchContent: false, searchBackend: .cloud)
+        bar.triggerAddFilterMenuForTesting()
+        let cloudMenu = try #require(capturedMenu)
+        let cloudTagItem = try #require(cloudMenu.items.first(where: { $0.title == "标签 (Tag)" }))
+        #expect(cloudTagItem.isEnabled == false)
+        let cloudContentItem = try #require(cloudMenu.items.first(where: { $0.title == "同时匹配文件内容 (Name & Content)" }))
+        #expect(cloudContentItem.isEnabled == false)
 
         // 3. Compound ruleGroup displays a compound summary chip.
         let compoundGroup = SearchRuleGroup(
