@@ -1,6 +1,7 @@
 import AppKit
 import Foundation
 import Testing
+import os
 @testable import GotooAI
 @testable import GotooCore
 
@@ -696,7 +697,7 @@ struct WelcomeWindowControllerTests {
             expectedCommand: appBinary
         )
 
-        var shouldFailMutation = false
+        let shouldFailMutation = OSAllocatedUnfairLock(initialState: false)
         let harness = makeAnnouncementHarness(lowPriorityEnabled: true)
         let state = AppState(settingsURL: tempDir.appendingPathComponent("settings.json"), monitorVolumes: false)
         let controller = WelcomeWindowController(
@@ -708,7 +709,7 @@ struct WelcomeWindowControllerTests {
             announcementService: harness.service,
             mcpClientDetector: { [cursorStatus, codexStatus] },
             mcpClientInstaller: { client, action in
-                if shouldFailMutation {
+                if shouldFailMutation.withLock({ $0 }) {
                     throw NSError(
                         domain: "MCPTestError",
                         code: 1,
@@ -783,7 +784,7 @@ struct WelcomeWindowControllerTests {
         WindowSheetCoordinator.confirmHandlerForTesting = { _, _, _, _, _, _ in true }
 
         // 1. Mutation failure keeps focus on same client action button and announces .high immediately
-        shouldFailMutation = true
+        shouldFailMutation.withLock { $0 = true }
         let cursorBtn = try #require(controller.mcpClientActionButtonsForTesting[.cursor])
         _ = win.makeFirstResponder(cursorBtn)
         await controller.triggerConnectMCPClientForTesting(.cursor, action: .updatePath)
@@ -792,7 +793,7 @@ struct WelcomeWindowControllerTests {
         #expect(harness.poster.posted.last?.message.contains("Cursor") == true)
 
         // 2. Mutation success on first client (.cursor) moves focus to next client (.codex) and announces .medium
-        shouldFailMutation = false
+        shouldFailMutation.withLock { $0 = false }
         let postedBeforeCursorSuccess = harness.poster.posted.count
         await controller.triggerConnectMCPClientForTesting(.cursor, action: .updatePath)
         #expect(win.firstResponder === controller.mcpClientActionButtonsForTesting[.codex])
