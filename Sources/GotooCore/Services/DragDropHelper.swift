@@ -216,12 +216,12 @@ public final class RemoteFilePromiseProviderDelegate: NSObject, NSFilePromisePro
                 return res
             }
         case .webdav(let config, let remotePath, let password, let tailscaleRoute):
-            taskItem = TaskQueue.shared.enqueueRemoteTransfer(
+            taskItem = TaskQueue.shared.enqueueAsyncRemoteTransfer(
                 kind: .download,
                 title: title,
                 destination: destination
             ) { item, onProgress in
-                let res = NetworkService.downloadWebDAVStreaming(
+                let res = await NetworkService.downloadWebDAVStreamingAsync(
                     config: config,
                     remotePath: remotePath,
                     password: password,

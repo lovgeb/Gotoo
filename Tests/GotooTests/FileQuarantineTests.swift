@@ -256,7 +256,7 @@ struct FileQuarantineTests {
         #expect(rawQuarantineAttributeLength(at: targetFile) == -1)
     }
 
-    @Test("NetworkService.downloadWebDAVStreaming sets com.apple.quarantine before returning success")
+    @Test("NetworkService.downloadWebDAV sets com.apple.quarantine before returning success")
     func webDAVDownloadSetsQuarantine() async throws {
         let dir = try makeTempDir()
         defer { try? FileManager.default.removeItem(at: dir) }

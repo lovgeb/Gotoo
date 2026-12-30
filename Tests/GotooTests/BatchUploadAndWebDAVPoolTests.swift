@@ -760,7 +760,7 @@ struct BatchUploadAndWebDAVPoolTests {
 
         // Also run a streaming download on the same pool to verify full reuse
         let downloadDest = dir.appendingPathComponent("dl.bin")
-        let dlResult = NetworkService.downloadWebDAVStreaming(
+        let dlResult = await NetworkService.downloadWebDAVStreamingAsync(
             config: config,
             remotePath: "/dl.bin",
             password: "secret",
