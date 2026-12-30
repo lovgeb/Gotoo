@@ -1,0 +1,131 @@
+import Darwin
+import Foundation
+
+internal enum POSIXRegularFileIO {
+
+    enum ReadError: Error, Equatable, Sendable {
+        case notFound
+        case symlinkLoop
+        case notRegularFile
+        case exceedsMaxBytes
+        case posix(Int32)
+    }
+
+    static func readRegularFileNoFollow(
+        at targetURL: URL,
+        maxBytes: Int? = nil
+    ) throws(ReadError) -> (data: Data, permissions: mode_t) {
+        let fd = Darwin.open(targetURL.path, O_RDONLY | O_NOFOLLOW)
+        if fd < 0 {
+            let err = errno
+            if err == ENOENT {
+                throw .notFound
+            }
+            if err == ELOOP {
+                throw .symlinkLoop
+            }
+            throw .posix(err)
+        }
+        defer { _ = Darwin.close(fd) }
+
+        var st = stat()
+        guard Darwin.fstat(fd, &st) == 0 else {
+            throw .posix(errno)
+        }
+        guard (st.st_mode & S_IFMT) == S_IFREG else {
+            throw .notRegularFile
+        }
+        if let maxBytes {
+            guard st.st_size >= 0, st.st_size <= Int64(maxBytes) else {
+                throw .exceedsMaxBytes
+            }
+        }
+
+        var data = Data()
+        if maxBytes != nil, st.st_size > 0 {
+            data.reserveCapacity(Int(st.st_size))
+        }
+        var buffer = [UInt8](repeating: 0, count: 16_384)
+        while true {
+            let bytesRead = buffer.withUnsafeMutableBytes { rawBuffer -> Int in
+                guard let base = rawBuffer.baseAddress else { return 0 }
+                return Darwin.read(fd, base, rawBuffer.count)
+            }
+            if bytesRead < 0 {
+                let err = errno
+                if err == EINTR { continue }
+                throw .posix(err)
+            }
+            if bytesRead == 0 {
+                break
+            }
+            if let maxBytes, bytesRead > maxBytes - data.count {
+                throw .exceedsMaxBytes
+            }
+            data.append(contentsOf: buffer.prefix(bytesRead))
+        }
+        return (data, mode_t(st.st_mode & 0o777))
+    }
+
+    static func atomicWriteRegularFile(
+        data: Data,
+        to targetURL: URL,
+        permissions: mode_t,
+        tempFilePrefix: String,
+        beforeRename: (() throws -> Void)? = nil
+    ) throws {
+        let dirURL = targetURL.deletingLastPathComponent()
+        let tempURL = dirURL.appendingPathComponent(
+            "\(tempFilePrefix)\(UUID().uuidString)",
+            isDirectory: false
+        )
+        let fd = Darwin.open(tempURL.path, O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW, mode_t(0o600))
+        guard fd >= 0 else {
+            throw NSError(domain: NSPOSIXErrorDomain, code: Int(errno))
+        }
+
+        var didClose = false
+        var didRename = false
+        defer {
+            if !didClose {
+                _ = Darwin.close(fd)
+            }
+            if !didRename {
+                _ = Darwin.unlink(tempURL.path)
+            }
+        }
+
+        guard Darwin.fchmod(fd, permissions) == 0 else {
+            throw NSError(domain: NSPOSIXErrorDomain, code: Int(errno))
+        }
+
+        try data.withUnsafeBytes { rawBuffer in
+            guard let base = rawBuffer.baseAddress else { return }
+            var totalWritten = 0
+            while totalWritten < rawBuffer.count {
+                let written = Darwin.write(fd, base.advanced(by: totalWritten), rawBuffer.count - totalWritten)
+                if written < 0 {
+                    let err = errno
+                    if err == EINTR { continue }
+                    throw NSError(domain: NSPOSIXErrorDomain, code: Int(err))
+                }
+                totalWritten += written
+            }
+        }
+
+        _ = Darwin.fsync(fd)
+        guard Darwin.close(fd) == 0 else {
+            let err = errno
+            didClose = true
+            throw NSError(domain: NSPOSIXErrorDomain, code: Int(err))
+        }
+        didClose = true
+
+        try beforeRename?()
+
+        guard Darwin.rename(tempURL.path, targetURL.path) == 0 else {
+            throw NSError(domain: NSPOSIXErrorDomain, code: Int(errno))
+        }
+        didRename = true
+    }
+}

@@ -791,44 +791,19 @@ public enum SSHHostKeyService {
     }
 
     private static func readRegularFileNoFollow(at targetURL: URL) throws -> (data: Data, permissions: Int)? {
-        let fd = Darwin.open(targetURL.path, O_RDONLY | O_NOFOLLOW)
-        if fd < 0 {
-            let err = errno
-            if err == ENOENT {
+        do {
+            let file = try POSIXRegularFileIO.readRegularFileNoFollow(at: targetURL, maxBytes: nil)
+            return (file.data, Int(file.permissions))
+        } catch {
+            switch error {
+            case .notFound:
                 return nil
-            }
-            if err == ELOOP {
+            case .symlinkLoop, .notRegularFile, .exceedsMaxBytes:
                 throw invalidKnownHostsPathError()
+            case .posix(let code):
+                throw NSError(domain: NSPOSIXErrorDomain, code: Int(code))
             }
-            throw NSError(domain: NSPOSIXErrorDomain, code: Int(err))
         }
-        defer { _ = Darwin.close(fd) }
-
-        var st = stat()
-        guard Darwin.fstat(fd, &st) == 0 else {
-            throw NSError(domain: NSPOSIXErrorDomain, code: Int(errno))
-        }
-        guard (st.st_mode & S_IFMT) == S_IFREG else {
-            throw invalidKnownHostsPathError()
-        }
-
-        var data = Data()
-        var buffer = [UInt8](repeating: 0, count: 16_384)
-        while true {
-            let bytesRead = buffer.withUnsafeMutableBytes { rawBuffer -> Int in
-                guard let base = rawBuffer.baseAddress else { return 0 }
-                return Darwin.read(fd, base, rawBuffer.count)
-            }
-            if bytesRead < 0 {
-                if errno == EINTR { continue }
-                throw NSError(domain: NSPOSIXErrorDomain, code: Int(errno))
-            }
-            if bytesRead == 0 {
-                break
-            }
-            data.append(contentsOf: buffer.prefix(bytesRead))
-        }
-        return (data, Int(st.st_mode & 0o777))
     }
 
     private static func atomicWriteRegularFile(
@@ -848,55 +823,17 @@ public enum SSHHostKeyService {
             throw invalidKnownHostsPathError()
         }
 
-        let tempURL = dirURL.appendingPathComponent(".known_hosts.tmp.\(UUID().uuidString)", isDirectory: false)
-        let fd = Darwin.open(tempURL.path, O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW, mode_t(0o600))
-        guard fd >= 0 else {
-            throw NSError(domain: NSPOSIXErrorDomain, code: Int(errno))
-        }
-
-        var didClose = false
-        var didRename = false
-        defer {
-            if !didClose {
-                _ = Darwin.close(fd)
-            }
-            if !didRename {
-                _ = Darwin.unlink(tempURL.path)
-            }
-        }
-
-        guard Darwin.fchmod(fd, permissions) == 0 else {
-            throw NSError(domain: NSPOSIXErrorDomain, code: Int(errno))
-        }
-
-        try data.withUnsafeBytes { rawBuffer in
-            guard let base = rawBuffer.baseAddress else { return }
-            var totalWritten = 0
-            while totalWritten < rawBuffer.count {
-                let written = Darwin.write(fd, base.advanced(by: totalWritten), rawBuffer.count - totalWritten)
-                if written < 0 {
-                    if errno == EINTR { continue }
-                    throw NSError(domain: NSPOSIXErrorDomain, code: Int(errno))
+        try POSIXRegularFileIO.atomicWriteRegularFile(
+            data: data,
+            to: targetURL,
+            permissions: permissions,
+            tempFilePrefix: ".known_hosts.tmp.",
+            beforeRename: {
+                guard !isExistingNonRegularFile(atPath: targetURL.path) else {
+                    throw invalidKnownHostsPathError()
                 }
-                totalWritten += written
             }
-        }
-
-        _ = Darwin.fsync(fd)
-        guard Darwin.close(fd) == 0 else {
-            didClose = true
-            throw NSError(domain: NSPOSIXErrorDomain, code: Int(errno))
-        }
-        didClose = true
-
-        guard !isExistingNonRegularFile(atPath: targetURL.path) else {
-            throw invalidKnownHostsPathError()
-        }
-
-        guard Darwin.rename(tempURL.path, targetURL.path) == 0 else {
-            throw NSError(domain: NSPOSIXErrorDomain, code: Int(errno))
-        }
-        didRename = true
+        )
     }
 
     private static func writeVerifiedKeyLines(to targetURL: URL, keyLines: [String]) throws {
