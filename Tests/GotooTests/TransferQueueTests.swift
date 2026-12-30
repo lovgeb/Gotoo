@@ -554,6 +554,266 @@ struct TransferQueueTests {
         #expect(dirPlan?.map(\.policy) == [.overwrite])
     }
 
+    @Test("FileService.probeExistingEntries probes only K incoming names off main thread without enumerating 2,000-file directory")
+    func probeExistingEntriesTargetsIncomingNamesOffMainThread() async throws {
+        let dir = try makeTempDir("gotoo-probe-2000")
+        defer {
+            try? FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: dir.path)
+            try? FileManager.default.removeItem(at: dir)
+        }
+
+        let fm = FileManager.default
+        let emptyData = Data()
+        for index in 0..<2_000 {
+            let url = dir.appendingPathComponent("unrelated-\(index).txt")
+            _ = fm.createFile(atPath: url.path, contents: emptyData)
+        }
+        let alphaData = Data("hello-alpha".utf8)
+        let betaData = Data("hello-beta-12345".utf8)
+        try alphaData.write(to: dir.appendingPathComponent("alpha.txt"))
+        try betaData.write(to: dir.appendingPathComponent("beta.txt"))
+
+        // Clear directory read permission (execute-only) so `contentsOfDirectory` fails with EACCES,
+        // proving `probeExistingEntries` only probes the K incoming target names directly.
+        if geteuid() != 0 {
+            try fm.setAttributes([.posixPermissions: 0o111], ofItemAtPath: dir.path)
+            let enumerationSucceeded = (try? fm.contentsOfDirectory(at: dir, includingPropertiesForKeys: nil)) != nil
+            #expect(!enumerationSucceeded)
+        }
+
+        let offMainStarts = AtomicInt(0)
+        let onMainStarts = AtomicInt(0)
+        let probe = await FileService.probeExistingEntriesForTesting(
+            in: dir,
+            forNames: [
+                "alpha.txt",
+                "beta.txt",
+                "alpha.txt",
+                "missing.txt",
+                "../escape.txt",
+                "sub/nested.txt",
+            ]
+        ) {
+            if Thread.isMainThread {
+                onMainStarts.increment()
+            } else {
+                offMainStarts.increment()
+            }
+        }
+
+        #expect(offMainStarts.current == 1)
+        #expect(onMainStarts.current == 0)
+        #expect(Set(probe.existingByName.keys) == Set(["alpha.txt", "beta.txt"]))
+        #expect(probe.existingByName["alpha.txt"]?.name == "alpha.txt")
+        #expect(probe.existingByName["alpha.txt"]?.isDirectory == false)
+        #expect(probe.existingByName["alpha.txt"]?.fileSize == Int64(alphaData.count))
+        #expect(probe.existingByName["alpha.txt"]?.modificationDate != nil)
+        #expect(probe.existingByName["beta.txt"]?.fileSize == Int64(betaData.count))
+
+        let alphaExists = await FileService.itemExists(named: "alpha.txt", in: dir)
+        let missingExists = await FileService.itemExists(named: "missing.txt", in: dir)
+        let traversalExists = await FileService.itemExists(named: "../escape.txt", in: dir)
+        #expect(alphaExists)
+        #expect(!missingExists)
+        #expect(!traversalExists)
+    }
+
+    @Test("FileService.probeExistingEntries and itemExists detect broken symlinks inside destination")
+    func probeExistingEntriesDetectsBrokenSymlinks() async throws {
+        let dir = try makeTempDir("gotoo-probe-broken-symlink")
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        let fm = FileManager.default
+        let brokenLocal = dir.appendingPathComponent("broken-local.txt")
+        let brokenLocalSuffixed = dir.appendingPathComponent("broken-local 1.txt")
+        let brokenOutside = dir.appendingPathComponent("broken-outside.txt")
+        try fm.createSymbolicLink(atPath: brokenLocal.path, withDestinationPath: "missing-relative-target.txt")
+        try fm.createSymbolicLink(atPath: brokenLocalSuffixed.path, withDestinationPath: "/nonexistent-gotoo-target/suffixed.txt")
+        try fm.createSymbolicLink(atPath: brokenOutside.path, withDestinationPath: "/nonexistent-gotoo-target/outside.txt")
+
+        let probe = await FileService.probeExistingEntries(
+            in: dir,
+            forNames: ["broken-local.txt", "broken-outside.txt", "absent.txt"]
+        )
+        #expect(Set(probe.existingByName.keys) == Set(["broken-local.txt", "broken-outside.txt"]))
+        #expect(await FileService.itemExists(named: "broken-local.txt", in: dir))
+        #expect(await FileService.itemExists(named: "broken-local 1.txt", in: dir))
+        #expect(await FileService.itemExists(named: "broken-outside.txt", in: dir))
+
+        let incoming = FileEntry(url: URL(fileURLWithPath: "/remote/broken-local.txt"), name: "broken-local.txt", isDirectory: false, isRemote: true)
+        let planned = await RemoteTransferConflictPlanner.resolveAsync(
+            items: [incoming],
+            nameForItem: \.name,
+            entryForItem: { $0 },
+            existingByName: probe.existingByName,
+            policyOption: .keepBoth,
+            caseInsensitiveNames: probe.isCaseInsensitiveVolume,
+            nameExists: { name in
+                await FileService.itemExists(named: name, in: dir)
+            }
+        )
+        #expect(planned?.map(\.resolvedName) == ["broken-local 2.txt"])
+        #expect(planned?.map(\.policy) == [.keepBoth])
+    }
+
+    @Test("RemoteTransferConflictPlanner.resolveAsync skips occupied suffixes and handles duplicate and case-variant batches")
+    func remoteTransferConflictPlannerResolveAsyncNameExistsAndDuplicates() async {
+        let itemA1 = FileEntry(url: URL(fileURLWithPath: "/remote/1/a.txt"), name: "a.txt", isDirectory: false, isRemote: true)
+        let itemA2 = FileEntry(url: URL(fileURLWithPath: "/remote/2/a.txt"), name: "a.txt", isDirectory: false, isRemote: true)
+        let existingA = FileEntry(url: URL(fileURLWithPath: "/local/a.txt"), name: "a.txt", isDirectory: false)
+        let occupiedOnDisk: Set<String> = ["a 1.txt", "a 2.txt", "fresh 1.txt"]
+
+        // Occupied numbered suffixes on disk are skipped, and duplicate incoming names in one batch get distinct suffixes.
+        let keepBothPlan = await RemoteTransferConflictPlanner.resolveAsync(
+            items: [itemA1, itemA2],
+            nameForItem: \.name,
+            entryForItem: { $0 },
+            existingByName: ["a.txt": existingA],
+            policyOption: .keepBoth,
+            nameExists: { candidate in
+                occupiedOnDisk.contains(candidate)
+            }
+        )
+        #expect(keepBothPlan?.map(\.resolvedName) == ["a 3.txt", "a 4.txt"])
+        #expect(keepBothPlan?.map(\.policy) == [.keepBoth, .keepBoth])
+
+        // Duplicate incoming names that do not exist on disk still avoid clobbering each other and skip occupied suffixes.
+        let fresh1 = FileEntry(url: URL(fileURLWithPath: "/remote/1/fresh.txt"), name: "fresh.txt", isDirectory: false, isRemote: true)
+        let fresh2 = FileEntry(url: URL(fileURLWithPath: "/remote/2/fresh.txt"), name: "fresh.txt", isDirectory: false, isRemote: true)
+        let duplicateFreshPlan = await RemoteTransferConflictPlanner.resolveAsync(
+            items: [fresh1, fresh2],
+            nameForItem: \.name,
+            entryForItem: { $0 },
+            existingByName: [:],
+            policyOption: .ask,
+            nameExists: { candidate in
+                occupiedOnDisk.contains(candidate)
+            }
+        )
+        #expect(duplicateFreshPlan?.map(\.resolvedName) == ["fresh.txt", "fresh 2.txt"])
+        #expect(duplicateFreshPlan?.map(\.policy) == [.overwrite, .keepBoth])
+
+        // Case-variant incoming names on a case-insensitive volume track reserved names case-insensitively.
+        let reportUpper = FileEntry(url: URL(fileURLWithPath: "/remote/Report.txt"), name: "Report.txt", isDirectory: false, isRemote: true)
+        let reportLower = FileEntry(url: URL(fileURLWithPath: "/remote/report.txt"), name: "report.txt", isDirectory: false, isRemote: true)
+        let existingReport = FileEntry(url: URL(fileURLWithPath: "/local/report.txt"), name: "report.txt", isDirectory: false)
+        let caseInsensitiveConflictPlan = await RemoteTransferConflictPlanner.resolveAsync(
+            items: [reportUpper, reportLower],
+            nameForItem: \.name,
+            entryForItem: { $0 },
+            existingByName: ["report.txt": existingReport],
+            policyOption: .keepBoth,
+            caseInsensitiveNames: true,
+            nameExists: { _ in false }
+        )
+        #expect(caseInsensitiveConflictPlan?.map(\.resolvedName) == ["Report 1.txt", "report 2.txt"])
+
+        let photoUpper = FileEntry(url: URL(fileURLWithPath: "/remote/Photo.png"), name: "Photo.png", isDirectory: false, isRemote: true)
+        let photoLower = FileEntry(url: URL(fileURLWithPath: "/remote/photo.png"), name: "photo.png", isDirectory: false, isRemote: true)
+        let caseInsensitiveFreshPlan = await RemoteTransferConflictPlanner.resolveAsync(
+            items: [photoUpper, photoLower],
+            nameForItem: \.name,
+            entryForItem: { $0 },
+            existingByName: [:],
+            policyOption: .ask,
+            caseInsensitiveNames: true,
+            nameExists: { _ in false }
+        )
+        #expect(caseInsensitiveFreshPlan?.map(\.resolvedName) == ["Photo.png", "photo 1.png"])
+    }
+
+    @Test("RemoteTransferConflictPlanner.resolveAsync preserves resume, merge, skip, overwrite, cancel, and default nil nameExists")
+    func remoteTransferConflictPlannerResolveAsyncPolicies() async {
+        let fileA = FileEntry(url: URL(fileURLWithPath: "/remote/a.txt"), name: "a.txt", isDirectory: false, isRemote: true)
+        let dirSrc = FileEntry(url: URL(fileURLWithPath: "/remote/Folder"), name: "Folder", isDirectory: true, isRemote: true)
+        let existingA = FileEntry(url: URL(fileURLWithPath: "/local/a.txt"), name: "a.txt", isDirectory: false)
+        let existingDir = FileEntry(url: URL(fileURLWithPath: "/local/Folder"), name: "Folder", isDirectory: true)
+        let existingMap = ["a.txt": existingA, "Folder": existingDir]
+
+        // .resume preserved for file when allowResume == true, falls back to .overwrite for directories or allowResume == false
+        let resumePlan = await RemoteTransferConflictPlanner.resolveAsync(
+            items: [fileA, dirSrc],
+            nameForItem: \.name,
+            entryForItem: { $0 },
+            existingByName: existingMap,
+            policyOption: .ask,
+            allowResume: true,
+            nameExists: { _ in false }
+        ) { _, _, _, _ in
+            (.resume, true)
+        }
+        #expect(resumePlan?.map(\.resolvedName) == ["a.txt", "Folder"])
+        #expect(resumePlan?.map(\.policy) == [.resume, .overwrite])
+
+        // .merge preserves .merge for dir-vs-dir and falls back to .keepBoth with nameExists for file-vs-file
+        let mergePlan = await RemoteTransferConflictPlanner.resolveAsync(
+            items: [dirSrc, fileA],
+            nameForItem: \.name,
+            entryForItem: { $0 },
+            existingByName: existingMap,
+            policyOption: .ask,
+            nameExists: { candidate in
+                candidate == "a 1.txt"
+            }
+        ) { _, _, _, _ in
+            (.merge, true)
+        }
+        #expect(mergePlan?.map(\.resolvedName) == ["Folder", "a 2.txt"])
+        #expect(mergePlan?.map(\.policy) == [.merge, .keepBoth])
+
+        // .skip omits conflicting entries without calling nameExists
+        var nameExistsCalls = 0
+        let skipPlan = await RemoteTransferConflictPlanner.resolveAsync(
+            items: [fileA],
+            nameForItem: \.name,
+            entryForItem: { $0 },
+            existingByName: existingMap,
+            policyOption: .skip,
+            nameExists: { _ in
+                nameExistsCalls += 1
+                return true
+            }
+        )
+        #expect(skipPlan?.isEmpty == true)
+        #expect(nameExistsCalls == 0)
+
+        // .overwrite preserves original name
+        let overwritePlan = await RemoteTransferConflictPlanner.resolveAsync(
+            items: [fileA],
+            nameForItem: \.name,
+            entryForItem: { $0 },
+            existingByName: existingMap,
+            policyOption: .overwrite,
+            nameExists: { _ in true }
+        )
+        #expect(overwritePlan?.map(\.resolvedName) == ["a.txt"])
+        #expect(overwritePlan?.map(\.policy) == [.overwrite])
+
+        // .cancel aborts entire batch (nil)
+        let cancelledPlan = await RemoteTransferConflictPlanner.resolveAsync(
+            items: [fileA],
+            nameForItem: \.name,
+            entryForItem: { $0 },
+            existingByName: existingMap,
+            policyOption: .ask,
+            nameExists: { _ in false }
+        ) { _, _, _, _ in
+            (.cancel, false)
+        }
+        #expect(cancelledPlan == nil)
+
+        // Omitting nameExists (default nil) preserves existing behavior
+        let defaultPlan = await RemoteTransferConflictPlanner.resolveAsync(
+            items: [fileA],
+            nameForItem: \.name,
+            entryForItem: { $0 },
+            existingByName: existingMap,
+            policyOption: .keepBoth
+        )
+        #expect(defaultPlan?.map(\.resolvedName) == ["a 1.txt"])
+        #expect(defaultPlan?.map(\.policy) == [.keepBoth])
+    }
+
     @Test("TaskQueue clamps negative upload and download bandwidth limits to 0")
     func taskQueueBandwidthLimitClamping() {
         let queue = TaskQueue()

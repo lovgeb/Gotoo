@@ -2173,11 +2173,32 @@ public enum RemoteTransferConflictPlanner {
         existingByName: [String: FileEntry],
         policyOption: ConflictPolicyOption,
         allowResume: Bool = false,
+        caseInsensitiveNames: Bool = false,
+        nameExists: ((String) async -> Bool)? = nil,
         askHandler: ((FileEntry, FileEntry, Int, Bool) async -> (decision: ConflictDecision, applyToAll: Bool))? = nil
     ) async -> [PlannedItem<Item>]? {
         guard !items.isEmpty else { return [] }
-        var reservedNames = Set(existingByName.keys)
-        let conflictingCount = items.filter { existingByName[nameForItem($0)] != nil }.count
+        let existingByNormalizedName: [String: FileEntry] =
+            caseInsensitiveNames
+            ? Dictionary(
+                existingByName.map { (normalizedReservedName($0.key, caseInsensitive: true), $0.value) },
+                uniquingKeysWith: { first, _ in first }
+            )
+            : [:]
+        func existingEntry(for rawName: String) -> FileEntry? {
+            if let exact = existingByName[rawName] {
+                return exact
+            }
+            if caseInsensitiveNames {
+                return existingByNormalizedName[normalizedReservedName(rawName, caseInsensitive: true)]
+            }
+            return nil
+        }
+
+        var reservedNames = Set(
+            existingByName.keys.map { normalizedReservedName($0, caseInsensitive: caseInsensitiveNames) }
+        )
+        let conflictingCount = items.filter { existingEntry(for: nameForItem($0)) != nil }.count
         var remainingConflicts = max(0, conflictingCount - 1)
         var cachedApplyAll: ConflictPolicy?
         var planned: [PlannedItem<Item>] = []
@@ -2198,9 +2219,21 @@ public enum RemoteTransferConflictPlanner {
 
         for item in items {
             let rawName = nameForItem(item)
-            guard let existing = existingByName[rawName] else {
-                reservedNames.insert(rawName)
-                planned.append(PlannedItem(item: item, resolvedName: rawName, policy: .overwrite))
+            let normalizedRawName = normalizedReservedName(rawName, caseInsensitive: caseInsensitiveNames)
+            guard let existing = existingEntry(for: rawName) else {
+                if reservedNames.contains(normalizedRawName) {
+                    let unique = await uniqueRemoteNameAsync(
+                        rawName,
+                        reservedNames: reservedNames,
+                        caseInsensitive: caseInsensitiveNames,
+                        nameExists: nameExists
+                    )
+                    reservedNames.insert(normalizedReservedName(unique, caseInsensitive: caseInsensitiveNames))
+                    planned.append(PlannedItem(item: item, resolvedName: unique, policy: .keepBoth))
+                } else {
+                    reservedNames.insert(normalizedRawName)
+                    planned.append(PlannedItem(item: item, resolvedName: rawName, policy: .overwrite))
+                }
                 continue
             }
 
@@ -2222,18 +2255,57 @@ public enum RemoteTransferConflictPlanner {
                 policy = chosen
             }
             remainingConflicts = max(0, remainingConflicts - 1)
-            appendPlannedItem(
+            await appendPlannedItemAsync(
                 item,
                 rawName: rawName,
                 srcEntry: srcEntry,
                 existing: existing,
                 policy: policy,
                 allowResume: allowResume,
+                caseInsensitiveNames: caseInsensitiveNames,
+                nameExists: nameExists,
                 reservedNames: &reservedNames,
                 planned: &planned
             )
         }
         return planned
+    }
+
+    private static func normalizedReservedName(_ name: String, caseInsensitive: Bool) -> String {
+        caseInsensitive ? name.lowercased() : name
+    }
+
+    @MainActor
+    private static func uniqueRemoteNameAsync(
+        _ name: String,
+        reservedNames: Set<String>,
+        caseInsensitive: Bool,
+        nameExists: ((String) async -> Bool)?
+    ) async -> String {
+        func isOccupied(_ candidate: String) async -> Bool {
+            let key = normalizedReservedName(candidate, caseInsensitive: caseInsensitive)
+            if reservedNames.contains(key) {
+                return true
+            }
+            if let nameExists {
+                return await nameExists(candidate)
+            }
+            return false
+        }
+
+        if !(await isOccupied(name)) {
+            return name
+        }
+        let ext = (name as NSString).pathExtension
+        let base = ext.isEmpty ? name : (name as NSString).deletingPathExtension
+        var index = 1
+        while true {
+            let candidate = "\(base) \(index)" + (ext.isEmpty ? "" : ".\(ext)")
+            if !(await isOccupied(candidate)) {
+                return candidate
+            }
+            index += 1
+        }
     }
 
     private static func conflictPolicy(for decision: ConflictDecision) -> ConflictPolicy? {
@@ -2244,6 +2316,56 @@ public enum RemoteTransferConflictPlanner {
         case .keepBoth: return .keepBoth
         case .skip: return .skip
         case .merge: return .merge
+        }
+    }
+
+    @MainActor
+    private static func appendPlannedItemAsync<Item: Sendable>(
+        _ item: Item,
+        rawName: String,
+        srcEntry: FileEntry,
+        existing: FileEntry,
+        policy: ConflictPolicy,
+        allowResume: Bool,
+        caseInsensitiveNames: Bool,
+        nameExists: ((String) async -> Bool)?,
+        reservedNames: inout Set<String>,
+        planned: inout [PlannedItem<Item>]
+    ) async {
+        switch policy {
+        case .skip:
+            return
+        case .overwrite:
+            reservedNames.insert(normalizedReservedName(rawName, caseInsensitive: caseInsensitiveNames))
+            planned.append(PlannedItem(item: item, resolvedName: rawName, policy: .overwrite))
+        case .resume:
+            let effectivePolicy: ConflictPolicy =
+                (allowResume && !srcEntry.isDirectory && !existing.isDirectory) ? .resume : .overwrite
+            reservedNames.insert(normalizedReservedName(rawName, caseInsensitive: caseInsensitiveNames))
+            planned.append(PlannedItem(item: item, resolvedName: rawName, policy: effectivePolicy))
+        case .keepBoth:
+            let unique = await uniqueRemoteNameAsync(
+                rawName,
+                reservedNames: reservedNames,
+                caseInsensitive: caseInsensitiveNames,
+                nameExists: nameExists
+            )
+            reservedNames.insert(normalizedReservedName(unique, caseInsensitive: caseInsensitiveNames))
+            planned.append(PlannedItem(item: item, resolvedName: unique, policy: .keepBoth))
+        case .merge:
+            if srcEntry.isDirectory && existing.isDirectory {
+                reservedNames.insert(normalizedReservedName(rawName, caseInsensitive: caseInsensitiveNames))
+                planned.append(PlannedItem(item: item, resolvedName: rawName, policy: .merge))
+            } else {
+                let unique = await uniqueRemoteNameAsync(
+                    rawName,
+                    reservedNames: reservedNames,
+                    caseInsensitive: caseInsensitiveNames,
+                    nameExists: nameExists
+                )
+                reservedNames.insert(normalizedReservedName(unique, caseInsensitive: caseInsensitiveNames))
+                planned.append(PlannedItem(item: item, resolvedName: unique, policy: .keepBoth))
+            }
         }
     }
 
