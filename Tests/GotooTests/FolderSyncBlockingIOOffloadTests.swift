@@ -380,13 +380,15 @@ struct FolderSyncBlockingIOOffloadTests {
             )
         }
 
+        let syncItems = items
+        let expectedItemCount = syncItems.count
         let taskBox = OSAllocatedUnfairLock<Task<FolderSyncExecutionResult, Never>?>(initialState: nil)
         let syncTask = Task {
             while taskBox.withLock({ $0 == nil }) {
                 await Task.yield()
             }
             return await FolderSyncService.execute(
-                items: items,
+                items: syncItems,
                 left: LocalSyncEndpoint(rootURL: leftDir),
                 right: LocalSyncEndpoint(rootURL: rightDir),
                 isCancelled: { false },
@@ -401,7 +403,7 @@ struct FolderSyncBlockingIOOffloadTests {
 
         let result = await syncTask.value
         #expect(result.cancelled)
-        #expect(result.succeeded < items.count)
+        #expect(result.succeeded < expectedItemCount)
     }
 
     @Test("Benchmark: cooperative pool scheduling latency remains low during concurrent blocking FTP syncs")
