@@ -338,7 +338,8 @@ public enum ProfileSyncMergeEngine {
     }
 
     private static func sanitizeLocalPath(_ rawPath: String) -> String {
-        let stripped = rawPath
+        let stripped =
+            rawPath
             .replacingOccurrences(of: "\0", with: "")
             .trimmingCharacters(in: .whitespacesAndNewlines)
         guard !stripped.isEmpty else { return "" }
