@@ -438,4 +438,222 @@ struct AccessibilityHelpersAndFormsTests {
         compactCell.configure(node: bothNode, selected: false, isCompactRail: true)
         #expect(compactCell.accessibilityLabel() == "旧工作区（已隐藏、不可用）")
     }
+
+    @MainActor
+    private final class MockFontPickerPoster: AccessibilityAnnouncementPosting {
+        var posted: [(message: String, priority: NSAccessibilityPriorityLevel)] = []
+
+        func postAnnouncement(
+            _ message: String,
+            priority: NSAccessibilityPriorityLevel,
+            element: Any?
+        ) {
+            posted.append((message: message, priority: priority))
+        }
+    }
+
+    @MainActor
+    private final class ManualFontPickerScheduler: AccessibilityAnnouncementScheduling {
+        private final class Entry: AccessibilityScheduledWork {
+            let id = UUID()
+            let fireAt: Date
+            let action: @MainActor @Sendable () -> Void
+            var isCancelled = false
+
+            init(fireAt: Date, action: @escaping @MainActor @Sendable () -> Void) {
+                self.fireAt = fireAt
+                self.action = action
+            }
+
+            func cancel() {
+                isCancelled = true
+            }
+        }
+
+        var now: Date = Date(timeIntervalSince1970: 1_700_000_000)
+        private var entries: [Entry] = []
+
+        func schedule(
+            after delay: TimeInterval,
+            action: @escaping @MainActor @Sendable () -> Void
+        ) -> AccessibilityScheduledWork {
+            let entry = Entry(fireAt: now.addingTimeInterval(max(0, delay)), action: action)
+            entries.append(entry)
+            return entry
+        }
+
+        func advance(by seconds: TimeInterval) {
+            let target = now.addingTimeInterval(max(0, seconds))
+            while true {
+                let due =
+                    entries
+                    .filter { !$0.isCancelled && $0.fireAt <= target }
+                    .sorted { $0.fireAt < $1.fireAt }
+                guard let next = due.first else { break }
+                entries.removeAll { $0.id == next.id }
+                now = next.fireAt
+                next.action()
+            }
+            now = target
+            entries.removeAll { $0.isCancelled }
+        }
+    }
+
+    @MainActor
+    @Test("FontPickerPopoverController announces keyboard navigation and search counts, exposes row press, and updates preview strip accessibility")
+    func testFontPickerVoiceOverAnnouncementsRowPressAndPreviewStrip() throws {
+        _ = NSApplication.shared
+        #expect(AccessibilityAnnouncementChannel.fontPicker.defaultDebounceInterval == 0.20)
+
+        let poster = MockFontPickerPoster()
+        let scheduler = ManualFontPickerScheduler()
+        let service = AccessibilityAnnouncementService(
+            poster: poster,
+            scheduler: scheduler,
+            nowProvider: { scheduler.now },
+            deduplicationWindow: 0,
+            isLowPriorityEnabled: { true }
+        )
+
+        let hostWindow = NSWindow(
+            contentRect: NSRect(x: 100, y: 100, width: 800, height: 600),
+            styleMask: [.titled, .closable, .resizable],
+            backing: .buffered,
+            defer: false
+        )
+        hostWindow.contentView = NSView(frame: NSRect(x: 0, y: 0, width: 800, height: 600))
+        hostWindow.orderFront(nil)
+        defer { hostWindow.orderOut(nil) }
+
+        let anchor = GotooFontPickerButton(mode: .ui, frame: NSRect(x: 200, y: 500, width: 220, height: 26))
+        hostWindow.contentView?.addSubview(anchor)
+
+        let popover = FontPickerPopoverController(mode: .ui, selectedFamily: "")
+        popover.announcementService = service
+        defer { popover.closePopover() }
+
+        // Initial queries before presentation must remain silent
+        popover.applySearchQueryForTesting("")
+        scheduler.advance(by: 0.5)
+        #expect(poster.posted.isEmpty)
+
+        // Presenting does not emit duplicate initial search announcements
+        popover.present(from: anchor)
+        #expect(popover.isShown)
+        scheduler.advance(by: 0.5)
+        #expect(poster.posted.isEmpty)
+
+        // Search count announcement respects 0.20s debounce
+        let sampleOption = try #require(popover.filteredOptionsForTesting.dropFirst().first)
+        popover.applySearchQueryForTesting(sampleOption.familyName)
+        scheduler.advance(by: 0.19)
+        #expect(poster.posted.isEmpty)
+        scheduler.advance(by: 0.02)
+        #expect(poster.posted.count == 1)
+        #expect(poster.posted.last?.priority == .medium)
+
+        // Empty search state announcement includes query
+        let missingQuery = "GotooNonExistentFontFamilyXYZ"
+        popover.applySearchQueryForTesting(missingQuery)
+        scheduler.advance(by: 0.25)
+        #expect(poster.posted.count == 2)
+        #expect(poster.posted.last?.message.contains(missingQuery) == true)
+
+        // Restore full list and test keyboard Down/Up highlight announcements
+        popover.applySearchQueryForTesting("")
+        scheduler.advance(by: 0.25)
+        let baselineCount = poster.posted.count
+        let panel = try #require(popover.panelForTesting)
+        let totalOptions = popover.filteredOptionsForTesting.count
+        #expect(totalOptions >= 2)
+
+        let downEvent = try #require(
+            NSEvent.keyEvent(
+                with: .keyDown,
+                location: .zero,
+                modifierFlags: [],
+                timestamp: ProcessInfo.processInfo.systemUptime,
+                windowNumber: 0,
+                context: nil,
+                characters: "\u{F701}",
+                charactersIgnoringModifiers: "\u{F701}",
+                isARepeat: false,
+                keyCode: 125
+            ))
+        panel.sendEvent(downEvent)
+        #expect(popover.highlightedIndexForTesting == 1)
+        scheduler.advance(by: 0.25)
+        #expect(poster.posted.count == baselineCount + 1)
+        let downMessage = try #require(poster.posted.last?.message)
+        #expect(downMessage.contains(popover.filteredOptionsForTesting[1].displayName))
+        #expect(downMessage.contains("2 of \(totalOptions)"))
+
+        let upEvent = try #require(
+            NSEvent.keyEvent(
+                with: .keyDown,
+                location: .zero,
+                modifierFlags: [],
+                timestamp: ProcessInfo.processInfo.systemUptime,
+                windowNumber: 0,
+                context: nil,
+                characters: "\u{F700}",
+                charactersIgnoringModifiers: "\u{F700}",
+                isARepeat: false,
+                keyCode: 126
+            ))
+        panel.sendEvent(upEvent)
+        #expect(popover.highlightedIndexForTesting == 0)
+        scheduler.advance(by: 0.25)
+        #expect(poster.posted.count == baselineCount + 2)
+        let upMessage = try #require(poster.posted.last?.message)
+        #expect(upMessage.contains(popover.filteredOptionsForTesting[0].displayName))
+        #expect(upMessage.contains("Selected"))
+        #expect(upMessage.contains("1 of \(totalOptions)"))
+
+        // FontOptionRowCell exposes combined accessibility metadata and press activation
+        var activatedFamily: String?
+        popover.onSelectFont = { activatedFamily = $0 }
+        let rowCell = try #require(
+            popover.tableViewForTesting.view(atColumn: 0, row: 0, makeIfNecessary: true) as? FontOptionRowCell
+        )
+        #expect(rowCell.isAccessibilityElement())
+        #expect(rowCell.accessibilityRole() == .button)
+        #expect(rowCell.isAccessibilitySelected())
+        let rowLabel = try #require(rowCell.accessibilityLabel())
+        #expect(rowLabel.contains(popover.filteredOptionsForTesting[0].displayName))
+        #expect(rowLabel.contains("Selected"))
+
+        // Pending announcement is cancelled when closing the popover
+        panel.sendEvent(downEvent)
+        let countBeforeClose = poster.posted.count
+        #expect(rowCell.accessibilityPerformPress())
+        #expect(activatedFamily == popover.filteredOptionsForTesting[0].familyName)
+        #expect(!popover.isShown)
+        scheduler.advance(by: 0.5)
+        #expect(poster.posted.count == countBeforeClose)
+
+        // GotooFontPreviewStripView exposes mode, font title, point size, and sample text
+        let uiPreview = GotooFontPreviewStripView(mode: .ui, familyName: "", fontSize: 13, frame: NSRect(x: 0, y: 0, width: 400, height: 32))
+        #expect(uiPreview.isAccessibilityElement())
+        #expect(uiPreview.accessibilityRole() == .staticText)
+        #expect(uiPreview.accessibilityLabel() == GotooL10n.text("fontPicker.preview.uiLabel", defaultValue: "Interface Font Preview"))
+        let uiValue1 = try #require(uiPreview.accessibilityValue() as? String)
+        #expect(uiValue1.contains(SystemFontCatalog.displayTitle(for: "", isTerminal: false)))
+        #expect(uiValue1.contains("13 pt"))
+        #expect(uiValue1.contains("AaBbCc"))
+
+        uiPreview.familyName = sampleOption.familyName
+        uiPreview.fontSize = 15
+        let uiValue2 = try #require(uiPreview.accessibilityValue() as? String)
+        #expect(uiValue2.contains(SystemFontCatalog.displayTitle(for: sampleOption.familyName, isTerminal: false)))
+        #expect(uiValue2.contains("15 pt"))
+
+        let terminalPreview = GotooFontPreviewStripView(mode: .terminal, familyName: "", fontSize: 12, frame: NSRect(x: 0, y: 0, width: 400, height: 32))
+        #expect(terminalPreview.isAccessibilityElement())
+        #expect(terminalPreview.accessibilityRole() == .staticText)
+        #expect(terminalPreview.accessibilityLabel() == GotooL10n.text("fontPicker.preview.terminalLabel", defaultValue: "Terminal Font Preview"))
+        let termValue = try #require(terminalPreview.accessibilityValue() as? String)
+        #expect(termValue.contains("12 pt"))
+        #expect(termValue.contains("$ ls -la"))
+    }
 }
