@@ -46858,6 +46858,342 @@
         }
       }
     },
+    "prefs.locations.profileSync.chooseFolderBtn": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Choose Folder…"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "选择文件夹…"
+          }
+        }
+      }
+    },
+    "prefs.locations.profileSync.choosePrompt": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Select Sync Folder"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "选择同步文件夹"
+          }
+        }
+      }
+    },
+    "prefs.locations.profileSync.conflictBackupStatus": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Merged profile sync changes (saved timestamped conflict backup)"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "已合并跨 Mac 配置同步变更（已保存带时间戳的冲突备份）"
+          }
+        }
+      }
+    },
+    "prefs.locations.profileSync.defaultFolderSub": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "iCloud Drive (Default): %@"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "iCloud 云盘（默认）：%@"
+          }
+        }
+      }
+    },
+    "prefs.locations.profileSync.enableSub": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Sync bookmarks, collections, workspaces, saved servers, and sync presets via iCloud Drive or any synced folder (secrets stay in local Keychain)"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "通过 iCloud 云盘或任意同步文件夹自动同步书签、收藏集、工作区、已保存服务器与同步预设（密码与密钥仅保留在本机钥匙串）"
+          }
+        }
+      }
+    },
+    "prefs.locations.profileSync.enableTitle": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Cross-Mac Folder Sync"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "跨 Mac 文件夹同步"
+          }
+        }
+      }
+    },
+    "prefs.locations.profileSync.error.disabled": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Cross-Mac Folder Sync is turned off"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "跨 Mac 文件夹同步已关闭"
+          }
+        }
+      }
+    },
+    "prefs.locations.profileSync.folderResetStatus": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Switched sync folder back to iCloud Drive"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "已将同步文件夹恢复为默认 iCloud 云盘目录"
+          }
+        }
+      }
+    },
+    "prefs.locations.profileSync.folderTitle": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Sync Folder"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "同步文件夹"
+          }
+        }
+      }
+    },
+    "prefs.locations.profileSync.folderUpdatedStatus": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Updated sync folder: %@"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "已更新同步文件夹：%@"
+          }
+        }
+      }
+    },
+    "prefs.locations.profileSync.recoveredStatus": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Recovered from corrupted sync bundle (backup saved) and synced"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "已从损坏的同步包中恢复（已保留备份）并完成同步"
+          }
+        }
+      }
+    },
+    "prefs.locations.profileSync.status.disabled": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Off"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "已关闭"
+          }
+        }
+      }
+    },
+    "prefs.locations.profileSync.status.error": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Sync failed: %@"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "同步失败：%@"
+          }
+        }
+      }
+    },
+    "prefs.locations.profileSync.status.idle": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Ready to sync"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "准备就绪"
+          }
+        }
+      }
+    },
+    "prefs.locations.profileSync.status.syncedAt": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Last synced: %@"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "上次同步：%@"
+          }
+        }
+      }
+    },
+    "prefs.locations.profileSync.status.syncing": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Syncing…"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "正在同步…"
+          }
+        }
+      }
+    },
+    "prefs.locations.profileSync.statusTitle": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Sync Status"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "同步状态"
+          }
+        }
+      }
+    },
+    "prefs.locations.profileSync.syncFailedStatus": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Cross-Mac sync failed: %@"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "跨 Mac 同步失败：%@"
+          }
+        }
+      }
+    },
+    "prefs.locations.profileSync.syncNowBtn": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Sync Now"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "立即同步"
+          }
+        }
+      }
+    },
+    "prefs.locations.profileSync.syncedStatus": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Cross-Mac profile sync completed"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "跨 Mac 配置同步已完成"
+          }
+        }
+      }
+    },
+    "prefs.locations.profileSync.useDefaultBtn": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Use iCloud Drive"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "使用 iCloud 云盘"
+          }
+        }
+      }
+    },
     "prefs.locations.quickLaunchNamePlaceholder": {
       "localizations": {
         "en": {
@@ -51640,6 +51976,54 @@
           "stringUnit": {
             "state": "translated",
             "value": "自定义隐藏通配符"
+          }
+        }
+      }
+    },
+    "prefs.search.locations.profileSync.keywords": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "icloud,sync,cross-mac,bookmarks,workspaces,servers,presets,dropbox,syncthing"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "icloud,同步,跨设备,跨 mac,书签,工作区,服务器,同步预设,dropbox,syncthing"
+          }
+        }
+      }
+    },
+    "prefs.search.locations.profileSync.subtitle": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Automatically sync bookmarks, workspaces, saved servers, and sync presets across Macs using iCloud Drive or any synced folder"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "通过 iCloud 云盘或任意本地同步文件夹在多台 Mac 间自动同步书签、工作区、已保存服务器与同步预设"
+          }
+        }
+      }
+    },
+    "prefs.search.locations.profileSync.title": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Cross-Mac Folder Sync (iCloud Drive)"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "跨 Mac 文件夹同步（iCloud 云盘）"
           }
         }
       }

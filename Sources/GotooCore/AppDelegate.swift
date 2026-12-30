@@ -219,6 +219,7 @@ public final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate,
             self.activeController?.handleSyncletRunCompleted(preset: preset, result: result)
         }
         service.startScheduler()
+        ProfileSyncCoordinator.shared.configureFromSettings()
     }
 
     public func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool {
@@ -271,6 +272,7 @@ public final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate,
         TaskQueue.shared.persistJournalSync()
         RemoteEditSessionWatcher.shared.stopAll()
         SyncletService.shared.stopScheduler()
+        ProfileSyncCoordinator.shared.stop()
         RemotePreviewCache.shared.clearAll()
         ArchivePreviewCache.shared.clearAll()
         NetworkService.disconnectAllSFTP()

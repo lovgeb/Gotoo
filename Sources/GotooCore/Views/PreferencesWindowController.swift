@@ -276,6 +276,8 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
     private var defaultFileManagerStatusLabel: NSTextField?
     private var setDefaultFileManagerBtn: GotooPillButton?
     private var restoreFinderDefaultBtn: GotooPillButton?
+    private var profileSyncStatusLabel: NSTextField?
+    private var profileSyncNowBtn: GotooPillButton?
     private var lastRenderedDefaultFileManagerStatus: DefaultFileManagerStatus?
     private var isUpdatingDefaultFileManager = false
     private var automationObserverID: UUID?
@@ -284,6 +286,7 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
     private var aiIndexObserverID: UUID?
     private var pluginManagerObserverID: UUID?
     private var pluginSettingsObserverID: UUID?
+    private var profileSyncObserverID: UUID?
     private var toolbarCustomizerPopover: ToolbarCustomizerPopoverController?
     private var isApplyingSidebarToggle = false
     private var fontPickerButtons: [GotooFontPickerButton] = []
@@ -404,6 +407,16 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
         pluginSettingsObserverID = AppState.shared.observe(.pluginSettings) { [weak self] in
             self?.handlePluginStateChanged()
         }
+        profileSyncObserverID = AppState.shared.observe(.profileSync) { [weak self] in
+            guard let self, self.selectedPage == .locations, self.window?.isVisible == true else { return }
+            self.showPage(.locations, preserveScroll: true)
+        }
+        NotificationCenter.default.addObserver(
+            self,
+            selector: #selector(handleProfileSyncStatusNotification),
+            name: ProfileSyncCoordinator.statusDidChangeNotification,
+            object: nil
+        )
     }
 
     private func handlePluginStateChanged() {
@@ -428,7 +441,7 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
     required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
 
     deinit {
-        let obs = [automationObserverID, tailscaleObserverID, sidebarObserverID, pluginSettingsObserverID].compactMap { $0 }
+        let obs = [automationObserverID, tailscaleObserverID, sidebarObserverID, pluginSettingsObserverID, profileSyncObserverID].compactMap { $0 }
         let aiObs = aiIndexObserverID
         let pmObs = pluginManagerObserverID
         let pullTask = ollamaPullTask
@@ -3329,6 +3342,89 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
         y = addSectionHeading(
             GotooL10n.text("prefs.section.locations.backup", defaultValue: "Configuration Backup & Migration"), to: doc, x: cardX, y: y, width: cardW,
             theme: theme)
+
+        let configuredSyncPath = settings.profileSyncFolderPath.trimmingCharacters(in: .whitespacesAndNewlines)
+        let resolvedSyncURL = ProfileSyncCoordinator.resolvedFolderURL(for: configuredSyncPath)
+        let folderDisplaySubtitle: String
+        if configuredSyncPath.isEmpty {
+            folderDisplaySubtitle = String(
+                format: GotooL10n.text(
+                    "prefs.locations.profileSync.defaultFolderSub",
+                    defaultValue: "iCloud Drive (Default): %@"
+                ),
+                (resolvedSyncURL.path as NSString).abbreviatingWithTildeInPath
+            )
+        } else {
+            folderDisplaySubtitle = (resolvedSyncURL.path as NSString).abbreviatingWithTildeInPath
+        }
+
+        let chooseSyncFolderBtn = GotooPillButton(
+            title: GotooL10n.text("prefs.locations.profileSync.chooseFolderBtn", defaultValue: "Choose Folder…"),
+            symbol: "folder",
+            style: .neutral
+        )
+        chooseSyncFolderBtn.controlSize = .small
+        chooseSyncFolderBtn.target = self
+        chooseSyncFolderBtn.action = #selector(chooseProfileSyncFolderClicked)
+
+        var syncFolderButtons: [GotooPillButton] = []
+        if !configuredSyncPath.isEmpty {
+            let resetFolderBtn = GotooPillButton(
+                title: GotooL10n.text("prefs.locations.profileSync.useDefaultBtn", defaultValue: "Use iCloud Drive"),
+                symbol: "icloud",
+                style: .neutral
+            )
+            resetFolderBtn.controlSize = .small
+            resetFolderBtn.target = self
+            resetFolderBtn.action = #selector(resetProfileSyncFolderClicked)
+            syncFolderButtons.append(resetFolderBtn)
+        }
+        syncFolderButtons.append(chooseSyncFolderBtn)
+
+        let syncStatus = ProfileSyncCoordinator.shared.status
+        let syncStatusLbl = NSTextField(labelWithString: syncStatus.localizedDescription)
+        syncStatusLbl.font = DesignTokens.fontSmall(11)
+        syncStatusLbl.textColor = profileSyncStatusColor(for: syncStatus, theme: theme)
+        syncStatusLbl.lineBreakMode = .byTruncatingTail
+        self.profileSyncStatusLabel = syncStatusLbl
+
+        let syncNowBtn = GotooPillButton(
+            title: GotooL10n.text("prefs.locations.profileSync.syncNowBtn", defaultValue: "Sync Now"),
+            symbol: "arrow.triangle.2.circlepath",
+            style: .neutral
+        )
+        syncNowBtn.controlSize = .small
+        syncNowBtn.target = self
+        syncNowBtn.action = #selector(syncProfileNowClicked)
+        syncNowBtn.isEnabled = settings.profileSyncEnabled && syncStatus != .syncing
+        self.profileSyncNowBtn = syncNowBtn
+
+        y = addSettingGroup(
+            [
+                .toggle(
+                    title: GotooL10n.text("prefs.locations.profileSync.enableTitle", defaultValue: "Cross-Mac Folder Sync"),
+                    subtitle: GotooL10n.text(
+                        "prefs.locations.profileSync.enableSub",
+                        defaultValue:
+                            "Sync bookmarks, collections, workspaces, saved servers, and sync presets via iCloud Drive or any synced folder (secrets stay in local Keychain)"
+                    ),
+                    isOn: settings.profileSyncEnabled
+                ) { [weak self] on in
+                    AppState.shared.updateSettings { $0.profileSyncEnabled = on }
+                    self?.showPage(.locations, preserveScroll: true)
+                },
+                .action(
+                    title: GotooL10n.text("prefs.locations.profileSync.folderTitle", defaultValue: "Sync Folder"),
+                    subtitle: folderDisplaySubtitle,
+                    buttons: syncFolderButtons
+                ),
+                .statusAction(
+                    title: GotooL10n.text("prefs.locations.profileSync.statusTitle", defaultValue: "Sync Status"),
+                    statusLabel: syncStatusLbl,
+                    buttons: [syncNowBtn]
+                ),
+            ], to: doc, x: cardX, y: y, width: cardW, theme: theme)
+
         let exportBtn = GotooPillButton(
             title: GotooL10n.text("prefs.locations.exportBackupBtn", defaultValue: "Export Backup…"), symbol: "square.and.arrow.up", style: .neutral)
         exportBtn.controlSize = .small
@@ -9023,6 +9119,109 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
                 ),
                 severity: .info
             )
+        }
+    }
+
+    private func profileSyncStatusColor(for status: ProfileSyncStatus, theme: ResolvedTheme) -> NSColor {
+        switch status {
+        case .synced:
+            return theme.accent
+        case .syncing:
+            return theme.inkSecondary
+        case .error:
+            return NSColor.systemRed
+        case .disabled, .idle:
+            return theme.inkTertiary
+        }
+    }
+
+    @objc private func handleProfileSyncStatusNotification() {
+        refreshProfileSyncStatusUI()
+    }
+
+    private func refreshProfileSyncStatusUI() {
+        let status = ProfileSyncCoordinator.shared.status
+        let theme = AppState.shared.resolvedTheme
+        profileSyncStatusLabel?.stringValue = status.localizedDescription
+        profileSyncStatusLabel?.textColor = profileSyncStatusColor(for: status, theme: theme)
+        profileSyncNowBtn?.isEnabled = AppState.shared.settings.profileSyncEnabled && status != .syncing
+    }
+
+    @objc private func chooseProfileSyncFolderClicked() {
+        let panel = NSOpenPanel()
+        panel.canChooseFiles = false
+        panel.canChooseDirectories = true
+        panel.canCreateDirectories = true
+        panel.prompt = GotooL10n.text("prefs.locations.profileSync.choosePrompt", defaultValue: "Select Sync Folder")
+        let currentURL = ProfileSyncCoordinator.resolvedFolderURL(for: AppState.shared.settings.profileSyncFolderPath)
+        if FileManager.default.fileExists(atPath: currentURL.path) {
+            panel.directoryURL = currentURL
+        }
+        let hostWindow = window
+        Task { @MainActor [weak self] in
+            guard let chosen = await WindowSheetCoordinator.presentSingleOpenPanel(panel, in: hostWindow) else { return }
+            let path = chosen.standardizedFileURL.path
+            AppState.shared.updateSettings { s in
+                s.profileSyncFolderPath = path
+            }
+            AppState.shared.setStatus(
+                String(
+                    format: GotooL10n.text("prefs.locations.profileSync.folderUpdatedStatus", defaultValue: "Updated sync folder: %@"),
+                    (path as NSString).abbreviatingWithTildeInPath
+                ),
+                severity: .success
+            )
+            self?.showPage(.locations, preserveScroll: true)
+        }
+    }
+
+    @objc private func resetProfileSyncFolderClicked() {
+        AppState.shared.updateSettings { s in
+            s.profileSyncFolderPath = ""
+        }
+        AppState.shared.setStatus(
+            GotooL10n.text("prefs.locations.profileSync.folderResetStatus", defaultValue: "Switched sync folder back to iCloud Drive"),
+            severity: .info
+        )
+        showPage(.locations, preserveScroll: true)
+    }
+
+    @objc private func syncProfileNowClicked() {
+        guard AppState.shared.settings.profileSyncEnabled else { return }
+        profileSyncNowBtn?.isEnabled = false
+        Task { @MainActor [weak self] in
+            let result = await ProfileSyncCoordinator.shared.syncNow()
+            if let errorMessage = result.errorDescription {
+                AppState.shared.setStatus(
+                    String(
+                        format: GotooL10n.text("prefs.locations.profileSync.syncFailedStatus", defaultValue: "Cross-Mac sync failed: %@"),
+                        errorMessage
+                    ),
+                    severity: .error
+                )
+            } else if result.didRecoverFromCorruption {
+                AppState.shared.setStatus(
+                    GotooL10n.text(
+                        "prefs.locations.profileSync.recoveredStatus",
+                        defaultValue: "Recovered from corrupted sync bundle (backup saved) and synced"
+                    ),
+                    severity: .info
+                )
+            } else if result.hadConflictBackup {
+                AppState.shared.setStatus(
+                    GotooL10n.text(
+                        "prefs.locations.profileSync.conflictBackupStatus",
+                        defaultValue: "Merged profile sync changes (saved timestamped conflict backup)"
+                    ),
+                    severity: .info
+                )
+            } else {
+                AppState.shared.setStatus(
+                    GotooL10n.text("prefs.locations.profileSync.syncedStatus", defaultValue: "Cross-Mac profile sync completed"),
+                    severity: .success
+                )
+            }
+            self?.refreshProfileSyncStatusUI()
         }
     }
 
