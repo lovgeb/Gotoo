@@ -6400,6 +6400,41 @@ public enum GotooAccessibilityHelpers {
         }
     }
 
+    /// 组合基础可见标签与可选状态后缀，保留基础可见标签位于前缀以满足语音控制（WCAG 2.2 SC 2.5.3）。
+    public static func stateAwareLabel(baseLabel: String, stateSuffix: String?) -> String {
+        let trimmedBase = baseLabel.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard let stateSuffix else { return trimmedBase }
+        let trimmedState = stateSuffix.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmedState.isEmpty else { return trimmedBase }
+        guard !trimmedBase.isEmpty else { return trimmedState }
+        if trimmedBase.contains(trimmedState) {
+            return trimmedBase
+        }
+        return String(
+            format: GotooL10n.text("a11y.badge.labelWithSummary", defaultValue: "%@, %@"),
+            trimmedBase,
+            trimmedState
+        )
+    }
+
+    /// 将可见 `NSTextField` 标签、可选状态后缀与可选帮助说明同步到目标控件的无障碍属性。
+    public static func associateStatefulLabel(
+        _ label: NSTextField,
+        with control: NSView,
+        fallbackLabel: String? = nil,
+        stateSuffix: String? = nil,
+        help: String? = nil
+    ) {
+        control.setAccessibilityTitleUIElement(label)
+        let base = (fallbackLabel ?? label.stringValue).trimmingCharacters(in: .whitespacesAndNewlines)
+        let combined = stateAwareLabel(baseLabel: base, stateSuffix: stateSuffix)
+        if !combined.isEmpty {
+            control.setAccessibilityLabel(combined)
+        }
+        let trimmedHelp = help?.trimmingCharacters(in: .whitespacesAndNewlines)
+        control.setAccessibilityHelp((trimmedHelp?.isEmpty == false) ? trimmedHelp : nil)
+    }
+
     /// 为 `NSTableView` 设置无障碍名称与可选说明。
     public static func labelTable(_ tableView: NSTableView, label: String, help: String? = nil) {
         let trimmed = label.trimmingCharacters(in: .whitespacesAndNewlines)
