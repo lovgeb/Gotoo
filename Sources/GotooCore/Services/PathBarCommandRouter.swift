@@ -3,6 +3,7 @@ import Foundation
 /// Resolved action produced by `PathBarCommandRouter` when the user submits input in the path bar.
 public enum PathBarCommandRoute: Equatable, Sendable {
     case navigate(URL)
+    case connectRemoteURI(ParsedRemoteURI)
     case openTerminal(targetDirectory: URL)
     case openEditor(command: String, editorName: String, appPath: String, targetURL: URL)
     case launchQuickLaunchItem(item: QuickLaunchItem, targetDirectory: URL)
@@ -75,6 +76,14 @@ public enum PathBarCommandRouter {
         }
         if raw.hasPrefix("\(AboutMacLocationURL.scheme)://"), let aboutURL = URL(string: raw) {
             return .navigate(aboutURL)
+        }
+        if let remoteResult = RemoteURIParser.parseIfRemoteURI(raw) {
+            switch remoteResult {
+            case .success(let parsed):
+                return .connectRemoteURI(parsed)
+            case .failure(let error):
+                return .error(message: error.localizedMessage)
+            }
         }
         if let serverID = activeServerID, raw.hasPrefix("/") {
             return .navigate(RemoteLocationURL.make(serverID: serverID, remotePath: raw))

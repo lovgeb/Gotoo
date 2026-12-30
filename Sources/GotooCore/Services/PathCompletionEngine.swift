@@ -19,6 +19,28 @@ public enum PathCompletionEngine: Sendable {
     public enum Destination: Sendable, Equatable, Hashable {
         case localDirectory(URL)
         case savedServer(UUID)
+        case remoteURI(ParsedRemoteURI)
+    }
+
+    public static func remoteURICandidate(for parsed: ParsedRemoteURI) -> Candidate {
+        let subtitle = String(
+            format: GotooL10n.text(
+                "goToFolder.remoteURI.connectSubtitle",
+                defaultValue: "Connect via %@"
+            ),
+            parsed.kind.rawValue
+        )
+        return Candidate(
+            id: "remote-uri:\(parsed.redactedDisplayURI)",
+            title: parsed.redactedDisplayURI,
+            subtitle: subtitle,
+            completionPath: parsed.redactedDisplayURI,
+            icon: "server.rack",
+            badge: parsed.kind.rawValue,
+            score: 2_000,
+            destination: .remoteURI(parsed),
+            source: .server
+        )
     }
 
     public struct Candidate: Identifiable, Sendable, Equatable, Hashable {

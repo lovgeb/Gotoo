@@ -8,6 +8,7 @@ public final class GoToFolderPanel: AccessibleFloatingPanel, NSTextFieldDelegate
     public var onNavigate: ((URL) -> Void)?
     public var onOpenInNewTab: ((URL) -> Void)?
     public var onConnectServer: ((UUID) -> Void)?
+    public var onConnectRemoteURI: ((ParsedRemoteURI) -> Void)?
     public var announcementService: AccessibilityAnnouncementService = .shared
     public var completionDebounceInterval: TimeInterval = 0.05
     public var homeDirectoryProvider: () -> URL = { FileManager.default.homeDirectoryForCurrentUser }
@@ -434,6 +435,21 @@ public final class GoToFolderPanel: AccessibleFloatingPanel, NSTextFieldDelegate
         userSelectedCandidate = false
         hideStatusHint()
 
+        if let remoteResult = RemoteURIParser.parseIfRemoteURI(input) {
+            setEnumerating(false)
+            lastDirectoryResult = nil
+            switch remoteResult {
+            case .success(let parsed):
+                let candidate = PathCompletionEngine.remoteURICandidate(for: parsed)
+                applyCandidateList([candidate], autoSelectFirst: true)
+                announceCandidateCount()
+            case .failure(let err):
+                applyCandidateList([], autoSelectFirst: false)
+                showStatusHint(err.localizedMessage, announce: false)
+            }
+            return
+        }
+
         if !PathCompletionEngine.isPathInput(input) {
             setEnumerating(false)
             lastDirectoryResult = nil
@@ -688,6 +704,11 @@ public final class GoToFolderPanel: AccessibleFloatingPanel, NSTextFieldDelegate
                     self.onConnectServer?(serverID)
                 }
                 return
+            case .remoteURI(let parsed):
+                executeAndDismiss {
+                    self.onConnectRemoteURI?(parsed)
+                }
+                return
             case .localDirectory(let url):
                 if candidate.source == .directory {
                     executeAndDismiss {
@@ -705,6 +726,17 @@ public final class GoToFolderPanel: AccessibleFloatingPanel, NSTextFieldDelegate
         }
 
         guard !rawInput.isEmpty else { return }
+        if let remoteResult = RemoteURIParser.parseIfRemoteURI(rawInput) {
+            switch remoteResult {
+            case .success(let parsed):
+                executeAndDismiss {
+                    self.onConnectRemoteURI?(parsed)
+                }
+            case .failure(let err):
+                showStatusHint(err.localizedMessage, announce: true)
+            }
+            return
+        }
         validateAndOpenLocalPath(rawInput, openInNewTab: openInNewTab)
     }
 

@@ -1139,6 +1139,10 @@ public final class ConnectServerWindowController: GotooAccessibleWindowControlle
     internal let tlsCheck = GotooCheckBox(title: "使用 TLS / HTTPS", isChecked: true)
     let allowInsecureTLSCheck = GotooCheckBox(title: "允许自签名证书", isChecked: false)
     internal let tsSSHCheck = GotooCheckBox(title: "使用 Tailscale SSH", isChecked: false)
+    internal let saveServerCheck = GotooCheckBox(
+        title: GotooL10n.text("connectServer.saveToSavedServers", defaultValue: "Save to Saved Servers"),
+        isChecked: true
+    )
 
     private let sshKeyLabel = NSTextField.gotooOpticallyCenteredLabel("SSH 私钥", font: DesignTokens.fontSmall(11.5), alignment: .right)
     private let sshKeyPopUp = GotooPopUpButton(frame: .zero)
@@ -1170,6 +1174,7 @@ public final class ConnectServerWindowController: GotooAccessibleWindowControlle
     private var sshCandidates: [NetworkService.SSHIdentityCandidate] = []
     private var selectedSSHKeyPath: String?
     private var isTestingConnection = false
+    private var isApplyingParsedURI = false
     private var headerTitleLabel: NSTextField?
     private var headerSubLabel: NSTextField?
     private var primaryRowLabels: [NSTextField] = []
@@ -1283,7 +1288,7 @@ public final class ConnectServerWindowController: GotooAccessibleWindowControlle
         for popUp in [savedPopUp, tailscalePopUp, kindPopUp, sshKeyPopUp, skipModePopUp] {
             popUp.applyTextScale()
         }
-        for check in [tlsCheck, allowInsecureTLSCheck, tsSSHCheck] {
+        for check in [tlsCheck, allowInsecureTLSCheck, tsSSHCheck, saveServerCheck] {
             check.applyTextScale()
         }
 
@@ -1294,7 +1299,10 @@ public final class ConnectServerWindowController: GotooAccessibleWindowControlle
                 ceil(tlsCheck.intrinsicContentSize.height),
                 max(
                     ceil(tsSSHCheck.intrinsicContentSize.height),
-                    ceil(allowInsecureTLSCheck.intrinsicContentSize.height)
+                    max(
+                        ceil(allowInsecureTLSCheck.intrinsicContentSize.height),
+                        ceil(saveServerCheck.intrinsicContentSize.height)
+                    )
                 )
             )
         )
@@ -1342,13 +1350,14 @@ public final class ConnectServerWindowController: GotooAccessibleWindowControlle
 
         let tlsW = max(ceil(tlsCheck.intrinsicContentSize.width), ceil(tsSSHCheck.intrinsicContentSize.width)) + 6
         let allowInsecureW = ceil(allowInsecureTLSCheck.intrinsicContentSize.width) + 6
+        let saveServerW = ceil(saveServerCheck.intrinsicContentSize.width) + 6
         let portLblW = portLabel.map { ceil($0.intrinsicContentSize.width) + 4 } ?? GotooScaledSheetLayout.textHeight(32)
         let portFieldW = GotooScaledSheetLayout.textHeight(64)
 
         let kindMinW = GotooScaledSheetLayout.textHeight(180) + 10 + tlsW
         let hostMinW = GotooScaledSheetLayout.textHeight(180) + 8 + portLblW + 6 + portFieldW
         let savedMinW = GotooScaledSheetLayout.textHeight(200) + 10 + sideActionW
-        let minFieldW = max(allowInsecureW, max(kindMinW, max(hostMinW, savedMinW)))
+        let minFieldW = max(max(allowInsecureW, saveServerW), max(kindMinW, max(hostMinW, savedMinW)))
         let formRequiredW = 32 + fieldX + minFieldW + docPadR + 14
         let desiredW = max(GotooScaledSheetLayout.textHeight(516), max(footerRequiredW, formRequiredW))
 
@@ -1387,6 +1396,7 @@ public final class ConnectServerWindowController: GotooAccessibleWindowControlle
             + fieldH + rowGap  // proxyJump
             + fieldH + rowGap  // skipMode
             + fieldH + smallGap  // skipCustom
+            + checkH + smallGap  // saveServer
             + statusRowH  // status + transcriptBtn
             + docPadV
 
@@ -1515,7 +1525,11 @@ public final class ConnectServerWindowController: GotooAccessibleWindowControlle
         skipCustomField.frame = NSRect(x: fieldX, y: y, width: fieldW, height: fieldH)
         y += fieldH + smallGap
 
-        // 14. Status + View Transcript button
+        // 14. Save to Saved Servers
+        saveServerCheck.frame = NSRect(x: fieldX, y: y, width: min(fieldW, max(saveServerW, 180)), height: checkH)
+        y += checkH + smallGap
+
+        // 15. Status + View Transcript button
         let statusLabelW = max(100, fieldW - transcriptBtnW - 10)
         statusLabel.frame = NSRect(x: fieldX, y: y + floor((statusRowH - statusLabelH) / 2), width: statusLabelW, height: statusLabelH)
         viewTranscriptBtn.frame = NSRect(
@@ -1599,7 +1613,10 @@ public final class ConnectServerWindowController: GotooAccessibleWindowControlle
 
         nameField.placeholderString = "例如：生产服务器"
         groupField.placeholderString = GotooL10n.text("connectServer.groupPlaceholder", defaultValue: "Optional, e.g. Production / EU")
-        hostField.placeholderString = "files.example.com"
+        hostField.placeholderString = GotooL10n.text(
+            "connectServer.hostPlaceholder",
+            defaultValue: "files.example.com or sftp://user@host/path"
+        )
         portField.stringValue = "443"
         userField.placeholderString = "例如：root 或 ubuntu"
         passField.placeholderString = "可选（使用 SSH 私钥时留空）"
@@ -1613,7 +1630,13 @@ public final class ConnectServerWindowController: GotooAccessibleWindowControlle
             defaultValue: "Optional server glob patterns, e.g. *.log, .env"
         )
 
-        hostField.onTextChanged = { [weak self] _ in self?.refreshLocalityStatusHint() }
+        hostField.onTextChanged = { [weak self] text in
+            guard let self else { return }
+            if !self.isApplyingParsedURI, self.applyRemoteURI(text) {
+                return
+            }
+            self.refreshLocalityStatusHint()
+        }
         portField.onTextChanged = { [weak self] _ in self?.refreshLocalityStatusHint() }
         proxyJumpField.onTextChanged = { [weak self] _ in self?.refreshLocalityStatusHint() }
 
@@ -1685,6 +1708,8 @@ public final class ConnectServerWindowController: GotooAccessibleWindowControlle
         formDocumentView.addSubview(skipCustomLabel)
         GotooAccessibilityHelpers.associateLabel(skipCustomLabel, with: skipCustomField)
         formDocumentView.addSubview(skipCustomField)
+
+        formDocumentView.addSubview(saveServerCheck)
 
         statusLabel.textColor = theme.inkSecondary
         statusLabel.lineBreakMode = .byTruncatingTail
@@ -1759,7 +1784,56 @@ public final class ConnectServerWindowController: GotooAccessibleWindowControlle
         kindChanged()
     }
 
+    @discardableResult
+    public func applyRemoteURI(_ rawInput: String) -> Bool {
+        guard let result = RemoteURIParser.parseIfRemoteURI(rawInput),
+            case .success(let parsed) = result
+        else {
+            return false
+        }
+        applyParsedRemoteURI(parsed)
+        return true
+    }
+
+    public func prefill(
+        from parsed: ParsedRemoteURI,
+        saveToSavedServers: Bool = false,
+        statusMessage: String? = nil
+    ) {
+        applyParsedRemoteURI(parsed)
+        saveServerCheck.isChecked = saveToSavedServers
+        if let statusMessage, !statusMessage.isEmpty {
+            showStatus(
+                statusMessage,
+                color: AppState.shared.resolvedTheme.inkSecondary,
+                isError: false,
+                priority: .medium
+            )
+        }
+    }
+
+    private func applyParsedRemoteURI(_ parsed: ParsedRemoteURI) {
+        isApplyingParsedURI = true
+        defer { isApplyingParsedURI = false }
+
+        editingServerID = nil
+        savedPopUp.selectItem(at: 0)
+        deleteServerBtn.isEnabled = false
+        kindPopUp.selectCase(parsed.kind, in: ServerProtocolKind.allCases)
+        tlsCheck.isChecked = parsed.useTLS
+        hostField.stringValue = parsed.host
+        portField.stringValue = "\(parsed.port)"
+        userField.stringValue = parsed.username ?? ""
+        passField.stringValue = parsed.password ?? ""
+        pathField.stringValue = parsed.remotePath
+        updateProtocolControls(announce: false)
+        refreshLocalityStatusHint(announce: false)
+    }
+
     public func setHostInputForTesting(_ host: String) {
+        if applyRemoteURI(host) {
+            return
+        }
         hostField.stringValue = host
         refreshLocalityStatusHint()
     }
@@ -1768,6 +1842,18 @@ public final class ConnectServerWindowController: GotooAccessibleWindowControlle
         portField.stringValue = port
         refreshLocalityStatusHint()
     }
+
+    public func setSaveToSavedServersForTesting(_ save: Bool) {
+        saveServerCheck.isChecked = save
+    }
+
+    public var isSaveToSavedServersCheckedForTesting: Bool { saveServerCheck.isChecked }
+    public var currentProtocolForTesting: ServerProtocolKind { kindPopUp.selectedCase(from: ServerProtocolKind.allCases) ?? .webdav }
+    public var currentHostInputForTesting: String { hostField.stringValue }
+    public var currentPortInputForTesting: String { portField.stringValue }
+    public var currentUsernameInputForTesting: String { userField.stringValue }
+    public var currentPasswordInputForTesting: String { passField.stringValue }
+    public var currentPathInputForTesting: String { pathField.stringValue }
 
     public var savedPopUpItemsForTesting: [String] { savedPopUp.items }
     public var savedPopUpDisabledIndicesForTesting: Set<Int> { savedPopUp.disabledIndices }
@@ -2070,7 +2156,16 @@ public final class ConnectServerWindowController: GotooAccessibleWindowControlle
     }
 
     private func buildValidatedConfig() -> Result<(ServerConnectionConfig, String?), FileOpError> {
-        let host = hostField.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
+        var host = hostField.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
+        if let remoteResult = RemoteURIParser.parseIfRemoteURI(host) {
+            switch remoteResult {
+            case .failure(let err):
+                return .failure(FileOpError(message: err.localizedMessage))
+            case .success(let parsed):
+                applyParsedRemoteURI(parsed)
+                host = hostField.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
+            }
+        }
         guard !host.isEmpty else {
             return .failure(FileOpError(message: "请输入主机地址或域名"))
         }
@@ -2215,6 +2310,7 @@ public final class ConnectServerWindowController: GotooAccessibleWindowControlle
         editingDisabledSkipPresetKeys = cfg.disabledSkipPresetKeys
         editingCustomSkipRules = cfg.customSkipRules
         deleteServerBtn.isEnabled = true
+        saveServerCheck.isChecked = true
         nameField.stringValue = cfg.name
         groupField.stringValue = cfg.groupPathDisplayString
         kindPopUp.selectCase(cfg.kind, in: ServerProtocolKind.allCases)
@@ -2331,7 +2427,9 @@ public final class ConnectServerWindowController: GotooAccessibleWindowControlle
             return
         case .success(let (cfg, pwd)):
             lastValidationError = nil
-            AppState.shared.saveServer(cfg, password: pwd)
+            if saveServerCheck.isChecked {
+                AppState.shared.saveServer(cfg, password: pwd)
+            }
             onConnect?(cfg, pwd)
             window?.close()
         }

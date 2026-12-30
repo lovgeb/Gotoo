@@ -73559,6 +73559,150 @@
           }
         }
       }
+    },
+    "connectServer.credentialsRequired": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Enter credentials to connect to this server"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "请输入凭据以连接此服务器"
+          }
+        }
+      }
+    },
+    "connectServer.hostPlaceholder": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "files.example.com or sftp://user@host/path"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "files.example.com 或 sftp://user@host/path"
+          }
+        }
+      }
+    },
+    "connectServer.saveToSavedServers": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Save to Saved Servers"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "保存到已存服务器"
+          }
+        }
+      }
+    },
+    "goToFolder.remoteURI.connectSubtitle": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Connect via %@"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "通过 %@ 连接"
+          }
+        }
+      }
+    },
+    "remoteURI.error.invalidPort": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Invalid port \"%@\". Enter a number between 1 and 65535."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "端口“%@”无效，请输入 1–65535 之间的数字。"
+          }
+        }
+      }
+    },
+    "remoteURI.error.invalidURI": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Invalid remote server URI"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "远程服务器 URI 格式无效"
+          }
+        }
+      }
+    },
+    "remoteURI.error.missingHost": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Remote URI is missing a host address"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "远程 URI 缺少主机地址"
+          }
+        }
+      }
+    },
+    "remoteURI.error.missingScheme": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Remote URI is missing a protocol scheme (for example sftp:// or smb://)"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "远程 URI 缺少协议前缀（例如 sftp:// 或 smb://）"
+          }
+        }
+      }
+    },
+    "remoteURI.error.unsupportedScheme": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Unsupported remote protocol scheme: %@"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "不支持的远程协议：%@"
+          }
+        }
+      }
     }
   },
   "version": "1.0"
