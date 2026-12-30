@@ -1063,7 +1063,7 @@ public struct SFTPSyncEndpoint: SyncEndpoint, PathBasedRemoteSyncEndpoint {
         let opts = batchOptions
         let processBox = ActiveProcessBox()
         return try await withTaskCancellationHandler {
-            try await Task.detached(priority: .userInitiated) {
+            try await BlockingIOExecutor.runThrowing(qos: .userInitiated) {
                 try NetworkService.listSFTPBatch(
                     config: cfg,
                     remotePaths: remotePaths,
@@ -1077,7 +1077,7 @@ public struct SFTPSyncEndpoint: SyncEndpoint, PathBasedRemoteSyncEndpoint {
                         opts.onProcessCreated?(proc)
                     }
                 ).get()
-            }.value
+            }
         } onCancel: {
             processBox.cancel()
         }
@@ -1125,7 +1125,7 @@ public struct SFTPSyncEndpoint: SyncEndpoint, PathBasedRemoteSyncEndpoint {
         let opts = batchOptions
         let processBox = ActiveProcessBox()
         let result: OpResult = await withTaskCancellationHandler {
-            await Task.detached(priority: .userInitiated) {
+            await BlockingIOExecutor.run(qos: .userInitiated) {
                 NetworkService.createSFTPDirectoriesBatch(
                     config: cfg,
                     remotePaths: dirsToCreate,
@@ -1139,7 +1139,7 @@ public struct SFTPSyncEndpoint: SyncEndpoint, PathBasedRemoteSyncEndpoint {
                         opts.onProcessCreated?(proc)
                     }
                 )
-            }.value
+            }
         } onCancel: {
             processBox.cancel()
         }
@@ -1165,7 +1165,7 @@ public struct SFTPSyncEndpoint: SyncEndpoint, PathBasedRemoteSyncEndpoint {
         let opts = batchOptions
         let processBox = ActiveProcessBox()
         try await withTaskCancellationHandler {
-            try await Task.detached(priority: .userInitiated) {
+            try await BlockingIOExecutor.runThrowing(qos: .userInitiated) {
                 if let customHandler = opts.singleDownloadHandler {
                     try customHandler(cfg, remotePath, destinationURL, pwd, route, { processBox.isCancelled }).get()
                 } else {
@@ -1182,28 +1182,39 @@ public struct SFTPSyncEndpoint: SyncEndpoint, PathBasedRemoteSyncEndpoint {
                         }
                     ).get()
                 }
-            }.value
+            }
         } onCancel: {
             processBox.cancel()
         }
     }
 
     func createRemoteDirectory(remotePath: String) async {
+        if Task.isCancelled { return }
         let cfg = config
         let pwd = password
         let route = tailscaleRoute
         let opts = batchOptions
-        _ = await Task.detached(priority: .userInitiated) {
-            NetworkService.createSFTPDirectoriesBatch(
-                config: cfg,
-                remotePaths: [remotePath],
-                password: pwd,
-                tailscaleRoute: route,
-                executableURL: opts.executableURL,
-                onAskpassCreated: opts.onAskpassCreated,
-                onProcessCreated: opts.onProcessCreated
-            )
-        }.value
+        let processBox = ActiveProcessBox()
+        await withTaskCancellationHandler {
+            await BlockingIOExecutor.run(qos: .userInitiated) {
+                if processBox.isCancelled { return }
+                _ = NetworkService.createSFTPDirectoriesBatch(
+                    config: cfg,
+                    remotePaths: [remotePath],
+                    password: pwd,
+                    tailscaleRoute: route,
+                    executableURL: opts.executableURL,
+                    isCancelled: { processBox.isCancelled },
+                    onAskpassCreated: opts.onAskpassCreated,
+                    onProcessCreated: { proc in
+                        processBox.attach(proc)
+                        opts.onProcessCreated?(proc)
+                    }
+                )
+            }
+        } onCancel: {
+            processBox.cancel()
+        }
     }
 
     func uploadRemoteFile(localURL: URL, remotePath: String) async throws {
@@ -1213,7 +1224,7 @@ public struct SFTPSyncEndpoint: SyncEndpoint, PathBasedRemoteSyncEndpoint {
         let opts = batchOptions
         let processBox = ActiveProcessBox()
         try await withTaskCancellationHandler {
-            try await Task.detached(priority: .userInitiated) {
+            try await BlockingIOExecutor.runThrowing(qos: .userInitiated) {
                 if let customHandler = opts.singleUploadHandler {
                     try customHandler(localURL, cfg, remotePath, pwd, route, { processBox.isCancelled }).get()
                 } else {
@@ -1230,7 +1241,7 @@ public struct SFTPSyncEndpoint: SyncEndpoint, PathBasedRemoteSyncEndpoint {
                         }
                     ).get()
                 }
-            }.value
+            }
         } onCancel: {
             processBox.cancel()
         }
@@ -1243,7 +1254,7 @@ public struct SFTPSyncEndpoint: SyncEndpoint, PathBasedRemoteSyncEndpoint {
         let opts = batchOptions
         let processBox = ActiveProcessBox()
         try await withTaskCancellationHandler {
-            try await Task.detached(priority: .userInitiated) {
+            try await BlockingIOExecutor.runThrowing(qos: .userInitiated) {
                 let res = NetworkService.deleteSFTPBatchPerItem(
                     config: cfg,
                     remotePaths: [remotePath],
@@ -1263,7 +1274,7 @@ public struct SFTPSyncEndpoint: SyncEndpoint, PathBasedRemoteSyncEndpoint {
                 if let err = res.failedErrors[0] {
                     throw err
                 }
-            }.value
+            }
         } onCancel: {
             processBox.cancel()
         }
@@ -1412,9 +1423,17 @@ public struct FTPSyncEndpoint: SyncEndpoint {
             skipSymlinks: true,
             isCancelled: isCancelled,
             listDirectory: { currentRemotePath in
-                try await Task.detached(priority: .userInitiated) {
-                    try ops.listDirectory(cfg, currentRemotePath, pwd, route).get()
-                }.value
+                let taskCancelled = OSAllocatedUnfairLock(initialState: false)
+                return try await withTaskCancellationHandler {
+                    try await BlockingIOExecutor.runThrowing(qos: .userInitiated) {
+                        if isCancelled() || taskCancelled.withLock({ $0 }) {
+                            return [FileEntry]()
+                        }
+                        return try ops.listDirectory(cfg, currentRemotePath, pwd, route).get()
+                    }
+                } onCancel: {
+                    taskCancelled.withLock { $0 = true }
+                }
             },
             childDirectoryKey: { _, rel in
                 let base = root == "/" ? "" : (root.hasSuffix("/") ? String(root.dropLast()) : root)
@@ -1452,9 +1471,20 @@ public struct FTPSyncEndpoint: SyncEndpoint {
         let pwd = password
         let route = tailscaleRoute
         let ops = operations
-        let res = await Task.detached(priority: .userInitiated) {
-            ops.downloadFile(cfg, rPath, dest, pwd, route, isCancelled)
-        }.value
+        let taskCancelled = OSAllocatedUnfairLock(initialState: false)
+        let res: OpResult = await withTaskCancellationHandler {
+            await BlockingIOExecutor.run(qos: .userInitiated) {
+                let combinedCancelled: @Sendable () -> Bool = {
+                    isCancelled() || taskCancelled.withLock { $0 }
+                }
+                if combinedCancelled() {
+                    return .failure(FileOpError(message: GotooL10n.text("folderSync.error.cancelled", defaultValue: "Sync cancelled")))
+                }
+                return ops.downloadFile(cfg, rPath, dest, pwd, route, combinedCancelled)
+            }
+        } onCancel: {
+            taskCancelled.withLock { $0 = true }
+        }
         if case .failure(let err) = res {
             try? FileManager.default.removeItem(at: tempDir)
             throw err
@@ -1507,23 +1537,49 @@ public struct FTPSyncEndpoint: SyncEndpoint {
                         if isCancelled() || Task.isCancelled {
                             throw FileOpError(message: GotooL10n.text("folderSync.error.cancelled", defaultValue: "Sync cancelled"))
                         }
-                        _ = await Task.detached(priority: .userInitiated) {
-                            ops.createDirectory(cfg, dirRemotePath, pwd, route)
-                        }.value
+                        let taskCancelled = OSAllocatedUnfairLock(initialState: false)
+                        await withTaskCancellationHandler {
+                            await BlockingIOExecutor.run(qos: .userInitiated) {
+                                if isCancelled() || taskCancelled.withLock({ $0 }) { return }
+                                _ = ops.createDirectory(cfg, dirRemotePath, pwd, route)
+                            }
+                        } onCancel: {
+                            taskCancelled.withLock { $0 = true }
+                        }
+                        if isCancelled() || Task.isCancelled || taskCancelled.withLock({ $0 }) {
+                            throw FileOpError(message: GotooL10n.text("folderSync.error.cancelled", defaultValue: "Sync cancelled"))
+                        }
                     }
                 } else {
-                    _ = await Task.detached(priority: .userInitiated) {
-                        ops.createDirectory(cfg, dirRemotePath, pwd, route)
-                    }.value
+                    let taskCancelled = OSAllocatedUnfairLock(initialState: false)
+                    await withTaskCancellationHandler {
+                        await BlockingIOExecutor.run(qos: .userInitiated) {
+                            if isCancelled() || taskCancelled.withLock({ $0 }) { return }
+                            _ = ops.createDirectory(cfg, dirRemotePath, pwd, route)
+                        }
+                    } onCancel: {
+                        taskCancelled.withLock { $0 = true }
+                    }
                 }
             }
         }
         if isCancelled() || Task.isCancelled {
             throw FileOpError(message: GotooL10n.text("folderSync.error.cancelled", defaultValue: "Sync cancelled"))
         }
-        let res = await Task.detached(priority: .userInitiated) {
-            ops.uploadFile(localURL, cfg, rPath, pwd, route, isCancelled)
-        }.value
+        let uploadTaskCancelled = OSAllocatedUnfairLock(initialState: false)
+        let res: OpResult = await withTaskCancellationHandler {
+            await BlockingIOExecutor.run(qos: .userInitiated) {
+                let combinedCancelled: @Sendable () -> Bool = {
+                    isCancelled() || uploadTaskCancelled.withLock { $0 }
+                }
+                if combinedCancelled() {
+                    return .failure(FileOpError(message: GotooL10n.text("folderSync.error.cancelled", defaultValue: "Sync cancelled")))
+                }
+                return ops.uploadFile(localURL, cfg, rPath, pwd, route, combinedCancelled)
+            }
+        } onCancel: {
+            uploadTaskCancelled.withLock { $0 = true }
+        }
         if case .failure(let err) = res {
             throw err
         }
@@ -1540,9 +1596,20 @@ public struct FTPSyncEndpoint: SyncEndpoint {
         let pwd = password
         let route = tailscaleRoute
         let ops = operations
-        let res = await Task.detached(priority: .userInitiated) {
-            ops.deleteFile(cfg, rPath, pwd, route, isCancelled)
-        }.value
+        let taskCancelled = OSAllocatedUnfairLock(initialState: false)
+        let res: OpResult = await withTaskCancellationHandler {
+            await BlockingIOExecutor.run(qos: .userInitiated) {
+                let combinedCancelled: @Sendable () -> Bool = {
+                    isCancelled() || taskCancelled.withLock { $0 }
+                }
+                if combinedCancelled() {
+                    return .failure(FileOpError(message: GotooL10n.text("folderSync.error.cancelled", defaultValue: "Sync cancelled")))
+                }
+                return ops.deleteFile(cfg, rPath, pwd, route, combinedCancelled)
+            }
+        } onCancel: {
+            taskCancelled.withLock { $0 = true }
+        }
         if case .failure(let err) = res {
             throw err
         }
@@ -2095,16 +2162,24 @@ public enum FolderSyncService {
         onProgress: (@Sendable (FolderSyncProgress) -> Void)? = nil
     ) async -> FolderSyncExecutionResult {
         if let leftURL = left.localRootURL, let rightURL = right.localRootURL {
-            return await Task.detached(priority: .userInitiated) {
-                execute(
-                    items: items,
-                    leftRoot: leftURL,
-                    rightRoot: rightURL,
-                    journal: journal,
-                    isCancelled: isCancelled,
-                    onProgress: onProgress
-                )
-            }.value
+            let taskCancelled = OSAllocatedUnfairLock(initialState: false)
+            return await withTaskCancellationHandler {
+                await BlockingIOExecutor.run(qos: .userInitiated) {
+                    let combinedCancelled: @Sendable () -> Bool = {
+                        isCancelled() || taskCancelled.withLock { $0 }
+                    }
+                    return execute(
+                        items: items,
+                        leftRoot: leftURL,
+                        rightRoot: rightURL,
+                        journal: journal,
+                        isCancelled: combinedCancelled,
+                        onProgress: onProgress
+                    )
+                }
+            } onCancel: {
+                taskCancelled.withLock { $0 = true }
+            }
         }
 
         let active = items.filter { $0.isIncluded && $0.action != .skip }
@@ -2832,7 +2907,7 @@ public enum FolderSyncService {
             let immutableUploads = uploadItems
 
             let batchResults: NetworkService.SFTPBatchItemResults = await withTaskCancellationHandler {
-                await Task.detached(priority: .userInitiated) {
+                await BlockingIOExecutor.run(qos: .userInitiated) {
                     NetworkService.uploadSFTPBatchPerItem(
                         items: immutableUploads,
                         config: cfg,
@@ -2856,7 +2931,7 @@ public enum FolderSyncService {
                             opts.onProcessCreated?(proc)
                         }
                     )
-                }.value
+                }
             } onCancel: {
                 processBox.cancel()
             }
@@ -2962,7 +3037,7 @@ public enum FolderSyncService {
             let immutableDownloads = downloadItems
 
             let batchResults: NetworkService.SFTPBatchItemResults = await withTaskCancellationHandler {
-                await Task.detached(priority: .userInitiated) {
+                await BlockingIOExecutor.run(qos: .userInitiated) {
                     NetworkService.downloadSFTPBatchPerItem(
                         items: immutableDownloads,
                         config: cfg,
@@ -2986,7 +3061,7 @@ public enum FolderSyncService {
                             opts.onProcessCreated?(proc)
                         }
                     )
-                }.value
+                }
             } onCancel: {
                 processBox.cancel()
             }
@@ -3093,7 +3168,7 @@ public enum FolderSyncService {
             let immutablePaths = remotePaths
 
             let batchResults: NetworkService.SFTPBatchItemResults = await withTaskCancellationHandler {
-                await Task.detached(priority: .userInitiated) {
+                await BlockingIOExecutor.run(qos: .userInitiated) {
                     NetworkService.deleteSFTPBatchPerItem(
                         config: cfg,
                         remotePaths: immutablePaths,
@@ -3117,7 +3192,7 @@ public enum FolderSyncService {
                             opts.onProcessCreated?(proc)
                         }
                     )
-                }.value
+                }
             } onCancel: {
                 processBox.cancel()
             }
