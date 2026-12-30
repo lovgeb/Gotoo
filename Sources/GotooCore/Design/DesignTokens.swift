@@ -420,6 +420,11 @@ public enum DesignTokens {
         return s <= 1.0 ? tabBarHeight : ceil(tabBarHeight * s)
     }
 
+    public static func scaledStashShelfHeight(for textScale: CGFloat) -> CGFloat {
+        let s = clampedTextScale(textScale)
+        return s <= 1.0 ? stashShelfHeight : ceil(stashShelfHeight * s)
+    }
+
     public static func scaledPaneHeaderHeight(for textScale: CGFloat) -> CGFloat {
         let s = clampedTextScale(textScale)
         return s <= 1.0 ? paneHeaderHeight : ceil(paneHeaderHeight * s)
@@ -432,6 +437,7 @@ public enum DesignTokens {
 
     @MainActor public static var scaledTitleToolbarHeight: CGFloat { scaledTitleToolbarHeight(for: activeTextScale) }
     @MainActor public static var scaledTabBarHeight: CGFloat { scaledTabBarHeight(for: activeTextScale) }
+    @MainActor public static var scaledStashShelfHeight: CGFloat { scaledStashShelfHeight(for: activeTextScale) }
     @MainActor public static var scaledPaneHeaderHeight: CGFloat { scaledPaneHeaderHeight(for: activeTextScale) }
     @MainActor public static var scaledStatusBarHeight: CGFloat { scaledStatusBarHeight(for: activeTextScale) }
 
