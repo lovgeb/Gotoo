@@ -30,6 +30,7 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
     public typealias OllamaPullRunner =
         (_ tag: String, _ baseURL: String, _ onProgress: @escaping @Sendable (OllamaPullProgress) -> Void) async throws -> Void
     public var ollamaPullRunnerForTesting: OllamaPullRunner?
+    public var profileSyncStatusOverrideForTesting: ProfileSyncStatus?
     public var currentDefaultFileManagerSummaryText: String? { defaultFileManagerStatusLabel?.stringValue }
     public var currentBodyScrollY: CGFloat { bodyScroll.contentView.bounds.origin.y }
     public var currentEditorChoiceNamesForTesting: [String] { editorChoices.map(\.name) }
@@ -173,6 +174,8 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
     public var headerTitleLabelForTesting: NSTextField { headerTitleLabel }
     public var headerSubtitleLabelForTesting: NSTextField { headerSubtitleLabel }
     public var headerHairlineForTesting: NSView { headerHairline }
+    internal var profileSyncStatusLabelForTesting: NSTextField? { profileSyncStatusLabel }
+    internal var profileSyncNowButtonForTesting: GotooPillButton? { profileSyncNowBtn }
     public var searchResultPageIDsForTesting: [PreferencesPageID] {
         sidebarRows.compactMap {
             if case .searchHit(let entry) = $0 { return entry.pageID }
@@ -278,6 +281,10 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
     private var restoreFinderDefaultBtn: GotooPillButton?
     private var profileSyncStatusLabel: NSTextField?
     private var profileSyncNowBtn: GotooPillButton?
+    private var lastAnnouncedProfileSyncStatus: ProfileSyncStatus?
+    private var currentProfileSyncStatus: ProfileSyncStatus {
+        profileSyncStatusOverrideForTesting ?? ProfileSyncCoordinator.shared.status
+    }
     private var lastRenderedDefaultFileManagerStatus: DefaultFileManagerStatus?
     private var isUpdatingDefaultFileManager = false
     private var automationObserverID: UUID?
@@ -1208,6 +1215,8 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
         defaultFileManagerStatusLabel = nil
         setDefaultFileManagerBtn = nil
         restoreFinderDefaultBtn = nil
+        profileSyncStatusLabel = nil
+        profileSyncNowBtn = nil
         lastRenderedDefaultFileManagerStatus = nil
         tsControlURLDebounce?.cancel()
         tsControlURLDebounce = nil
@@ -3393,12 +3402,14 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
         }
         syncFolderButtons.append(chooseSyncFolderBtn)
 
-        let syncStatus = ProfileSyncCoordinator.shared.status
+        let syncStatus = currentProfileSyncStatus
         let syncStatusLbl = NSTextField(labelWithString: syncStatus.localizedDescription)
         syncStatusLbl.font = DesignTokens.fontSmall(11)
         syncStatusLbl.textColor = profileSyncStatusColor(for: syncStatus, theme: theme)
         syncStatusLbl.lineBreakMode = .byTruncatingTail
+        syncStatusLbl.toolTip = syncStatus.localizedDescription
         self.profileSyncStatusLabel = syncStatusLbl
+        self.lastAnnouncedProfileSyncStatus = syncStatus
 
         let syncNowBtn = GotooPillButton(
             title: GotooL10n.text("prefs.locations.profileSync.syncNowBtn", defaultValue: "Sync Now"),
@@ -9134,16 +9145,27 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
         }
     }
 
-    private func profileSyncStatusColor(for status: ProfileSyncStatus, theme: ResolvedTheme) -> NSColor {
+    internal func profileSyncStatusColor(for status: ProfileSyncStatus, theme: ResolvedTheme) -> NSColor {
         switch status {
         case .synced:
             return theme.accent
         case .syncing:
             return theme.inkSecondary
         case .error:
-            return NSColor.systemRed
+            return theme.danger
         case .disabled, .idle:
             return theme.inkTertiary
+        }
+    }
+
+    internal static func profileSyncAnnouncementPriority(for status: ProfileSyncStatus) -> NSAccessibilityPriorityLevel {
+        switch status {
+        case .error:
+            return .high
+        case .syncing, .synced:
+            return .medium
+        case .idle, .disabled:
+            return .low
         }
     }
 
@@ -9151,12 +9173,51 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
         refreshProfileSyncStatusUI()
     }
 
+    internal func refreshProfileSyncStatusUIForTesting() {
+        refreshProfileSyncStatusUI()
+    }
+
     private func refreshProfileSyncStatusUI() {
-        let status = ProfileSyncCoordinator.shared.status
+        let status = currentProfileSyncStatus
         let theme = AppState.shared.resolvedTheme
-        profileSyncStatusLabel?.stringValue = status.localizedDescription
+        let statusText = status.localizedDescription
+        let shouldAnnounce =
+            window?.isVisible == true
+            && selectedPage == .locations
+            && status != lastAnnouncedProfileSyncStatus
+        if shouldAnnounce {
+            lastAnnouncedProfileSyncStatus = status
+        }
+        profileSyncStatusLabel?.setAccessibleStatus(
+            statusText,
+            priority: Self.profileSyncAnnouncementPriority(for: status),
+            channel: .folderSync,
+            service: announcementService,
+            element: window,
+            announce: shouldAnnounce
+        )
         profileSyncStatusLabel?.textColor = profileSyncStatusColor(for: status, theme: theme)
+        profileSyncStatusLabel?.toolTip = statusText
         profileSyncNowBtn?.isEnabled = AppState.shared.settings.profileSyncEnabled && status != .syncing
+
+        let needsRelayout: Bool
+        if let label = profileSyncStatusLabel, label.frame.width > 0 {
+            let statusFont = label.font ?? DesignTokens.fontSmall(11)
+            let measured = Self.measuredTextHeight(
+                statusText,
+                font: statusFont,
+                width: label.frame.width,
+                maxLines: 0,
+                baseLineHeight: 15
+            )
+            let currentlyWraps = !label.usesSingleLineMode
+            needsRelayout = measured.wraps != currentlyWraps || abs(measured.height - label.frame.height) > 1.0
+        } else {
+            needsRelayout = false
+        }
+        if needsRelayout && selectedPage == .locations {
+            showPage(.locations, preserveScroll: true)
+        }
     }
 
     @objc private func chooseProfileSyncFolderClicked() {
