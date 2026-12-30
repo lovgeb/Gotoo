@@ -8,12 +8,13 @@ import Foundation
 /// Memory & Swap, Chip & Thermal, Displays, Security, and Software) plus Hide Names
 /// (`you@this-mac`) and Copy as Text header actions.
 @MainActor
-public final class AboutThisMacView: NSView {
+public final class AboutThisMacView: NSView, TextScaleResponsive {
 
     public var onOpenSmartClean: (() -> Void)?
     public var onRefreshRequested: (() -> Void)?
     public var onCopiedText: ((String) -> Void)?
     public var onFocused: (() -> Void)?
+    public var announcementService: AccessibilityAnnouncementService = .shared
 
     public private(set) var snapshot: SystemDiagnosticsSnapshot?
     public private(set) var isHidingNames: Bool = false
@@ -110,16 +111,24 @@ public final class AboutThisMacView: NSView {
 
     // MARK: - Testing Accessors
 
+    internal var headerCardForTesting: NSView { headerCard }
     internal var sectionCardsForTesting: [NSView] {
         [diskCard, batteryCard, memoryCard, chipCard, displaysCard, securityCard, softwareCard]
     }
-
+    internal var scrollViewForTesting: GotooScrollView { scrollView }
+    internal var headerTitleLabelForTesting: NSTextField { headerTitleLabel }
+    internal var headerIdentityLabelForTesting: NSTextField { headerIdentityLabel }
     internal var hideNamesButtonForTesting: GotooPillButton { hideNamesButton }
     internal var copyAsTextButtonForTesting: GotooPillButton { copyAsTextButton }
+    internal var refreshButtonForTesting: GotooPillButton { refreshButton }
     internal var freeUpSpaceButtonForTesting: GotooPillButton { freeUpSpaceButton }
     internal var identityTextForTesting: String { headerIdentityLabel.stringValue }
     internal var diskBarTrackForTesting: BackgroundView { diskBarTrack }
     internal var diskBarFillForTesting: BackgroundView { diskBarFill }
+    internal var keyValueRowFieldsForTesting: [(key: NSTextField, value: NSTextField)] {
+        let allRows = diskRows + batteryRows + memoryRows + chipRows + displayRows + securityRows + softwareRows
+        return allRows.map { ($0.keyLabelForTesting, $0.valueLabelForTesting) }
+    }
 
     internal func toggleHideNamesForTesting() {
         handleHideNamesClicked()
@@ -161,6 +170,15 @@ public final class AboutThisMacView: NSView {
             documentView.addSubview(card)
         }
 
+        headerCard.configureAccessibility(title: GotooL10n.text("aboutMac.title", defaultValue: "About This Mac"))
+        diskCard.configureAccessibility(title: GotooL10n.text("aboutMac.section.startupDisk", defaultValue: "Startup Disk"))
+        batteryCard.configureAccessibility(title: GotooL10n.text("aboutMac.section.battery", defaultValue: "Battery"))
+        memoryCard.configureAccessibility(title: GotooL10n.text("aboutMac.section.memory", defaultValue: "Memory & Swap"))
+        chipCard.configureAccessibility(title: GotooL10n.text("aboutMac.section.chipThermal", defaultValue: "Chip & Thermal"))
+        displaysCard.configureAccessibility(title: GotooL10n.text("aboutMac.section.displays", defaultValue: "Displays"))
+        securityCard.configureAccessibility(title: GotooL10n.text("aboutMac.section.security", defaultValue: "Security"))
+        softwareCard.configureAccessibility(title: GotooL10n.text("aboutMac.section.software", defaultValue: "Software"))
+
         // Header setup
         headerTitleLabel.stringValue = GotooL10n.text("aboutMac.title", defaultValue: "About This Mac")
         headerIdentityLabel.lineBreakMode = .byTruncatingTail
@@ -197,6 +215,108 @@ public final class AboutThisMacView: NSView {
         renderPlaceholderState()
     }
 
+    public override var acceptsFirstResponder: Bool {
+        !isHiddenOrHasHiddenAncestor
+    }
+
+    public override var canBecomeKeyView: Bool {
+        !isHiddenOrHasHiddenAncestor && alphaValue > 0.01
+    }
+
+    public override func becomeFirstResponder() -> Bool {
+        let accepted = super.becomeFirstResponder()
+        if accepted {
+            onFocused?()
+            needsDisplay = true
+        }
+        return accepted
+    }
+
+    public override func viewDidMoveToWindow() {
+        super.viewDidMoveToWindow()
+        rebuildKeyViewLoopIfVisible()
+    }
+
+    public override func viewDidUnhide() {
+        super.viewDidUnhide()
+        rebuildKeyViewLoopIfVisible()
+    }
+
+    public override func keyDown(with event: NSEvent) {
+        let mods = event.modifierFlags.intersection([.command, .control, .option, .shift])
+        let lineStep = DesignTokens.scaledRowHeight(44)
+        let pageStep = max(60, scrollView.contentView.bounds.height - 40)
+
+        if mods.isEmpty && event.keyCode == 126 {
+            scrollVertically(by: -lineStep)
+            return
+        }
+        if mods.isEmpty && event.keyCode == 125 {
+            scrollVertically(by: lineStep)
+            return
+        }
+        if (mods.isEmpty && event.keyCode == 116) || (mods == [.shift] && event.keyCode == 49) {
+            scrollVertically(by: -pageStep)
+            return
+        }
+        if (mods.isEmpty && event.keyCode == 121) || (mods.isEmpty && event.keyCode == 49) {
+            scrollVertically(by: pageStep)
+            return
+        }
+        if mods.isEmpty && event.keyCode == 115 {
+            scrollToVerticalOffset(0)
+            return
+        }
+        if mods.isEmpty && event.keyCode == 119 {
+            let maxY = max(0, documentView.bounds.height - scrollView.contentView.bounds.height)
+            scrollToVerticalOffset(maxY)
+            return
+        }
+        super.keyDown(with: event)
+    }
+
+    private func scrollVertically(by deltaY: CGFloat) {
+        let clipView = scrollView.contentView
+        scrollToVerticalOffset(clipView.bounds.origin.y + deltaY)
+    }
+
+    private func scrollToVerticalOffset(_ y: CGFloat) {
+        let clipView = scrollView.contentView
+        let maxY = max(0, documentView.bounds.height - clipView.bounds.height)
+        let targetY = min(maxY, max(0, y))
+        clipView.scroll(to: NSPoint(x: 0, y: targetY))
+        scrollView.reflectScrolledClipView(clipView)
+    }
+
+    private func rebuildKeyViewLoopIfVisible() {
+        guard let window, !isHiddenOrHasHiddenAncestor else { return }
+        if let mainWC = window.windowController as? MainWindowController {
+            mainWC.rebuildKeyViewLoop()
+        } else {
+            GotooKeyViewLoop.rebuild(
+                in: window,
+                orderedRoots: [self],
+                preferredInitialFirstResponder: self
+            )
+        }
+    }
+
+    private func announceIfVisible(_ message: String) {
+        guard let window, !isHiddenOrHasHiddenAncestor else { return }
+        announcementService.announce(
+            message,
+            priority: .medium,
+            channel: .status,
+            element: window
+        )
+    }
+
+    public func applyTextScale() {
+        applyTheme()
+        needsLayout = true
+        layoutSubtreeIfNeeded()
+    }
+
     public func setTypographyTier(_ tier: TypographyTier) {
         guard typographyTier != tier else { return }
         typographyTier = tier
@@ -210,6 +330,15 @@ public final class AboutThisMacView: NSView {
         applyTheme()
         needsLayout = true
         layoutSubtreeIfNeeded()
+        rebuildKeyViewLoopIfVisible()
+
+        let title = GotooL10n.text("aboutMac.title", defaultValue: "About This Mac")
+        let availText = ByteCountFormatter.string(fromByteCount: newSnapshot.disk.availableBytes, countStyle: .file)
+        let freeText = String(
+            format: GotooL10n.text("sidebar.mac.freeShort", defaultValue: "%@ free"),
+            availText
+        )
+        announceIfVisible("\(title): \(newSnapshot.chipThermal.chipName), \(freeText)")
     }
 
     public func updateSoftware(_ updatedSoftware: SoftwareSnapshot) {
@@ -219,6 +348,21 @@ public final class AboutThisMacView: NSView {
         applyTheme()
         needsLayout = true
         layoutSubtreeIfNeeded()
+        rebuildKeyViewLoopIfVisible()
+
+        guard !updatedSoftware.isLoadingPackages, let report = updatedSoftware.packageReport else {
+            return
+        }
+        let softwareTitle = GotooL10n.text("aboutMac.section.software", defaultValue: "Software")
+        let available = report.managers.filter(\.available)
+        if available.isEmpty {
+            let cliLabel = GotooL10n.text("aboutMac.software.cliPackages", defaultValue: "CLI Packages")
+            let noneText = GotooL10n.text("aboutMac.software.noneDetected", defaultValue: "None detected")
+            announceIfVisible("\(softwareTitle): \(cliLabel) \(noneText)")
+        } else {
+            let totalLabel = GotooL10n.text("aboutMac.software.cliPackagesTotal", defaultValue: "CLI Packages Total")
+            announceIfVisible("\(softwareTitle): \(totalLabel) \(report.totalPackageCount)")
+        }
     }
 
     public func setHideNames(_ hide: Bool) {
@@ -520,6 +664,7 @@ public final class AboutThisMacView: NSView {
         }
 
         let scale = DesignTokens.typography(for: typographyTier)
+        headerIcon.pointSize = DesignTokens.scaledDimension(18)
         headerIcon.tintColor = theme.accent
         headerTitleLabel.font = scale.heroTitleFont
         headerTitleLabel.textColor = theme.inkPrimary
@@ -532,6 +677,7 @@ public final class AboutThisMacView: NSView {
         freeUpSpaceButton.applyTheme()
 
         let isDiskWarning = snapshot?.disk.isWarningThreshold == true
+        diskIcon.pointSize = DesignTokens.scaledDimension(13)
         diskIcon.tintColor = isDiskWarning ? theme.warning : theme.accent
         diskTitleLabel.font = scale.panelTitleFont
         diskTitleLabel.textColor = theme.inkPrimary
@@ -622,44 +768,56 @@ public final class AboutThisMacView: NSView {
 
     private func layoutHeaderCard(width: CGFloat) -> CGFloat {
         let pad: CGFloat = 14
-        let btnH: CGFloat = 26
-        let refreshW: CGFloat = 28
-        let copyW = max(108, ceil(copyAsTextButton.fittingSize.width) + 4)
-        let hideW = max(104, ceil(hideNamesButton.fittingSize.width) + 4)
+        let titleH = max(DesignTokens.scaledRowHeight(22), ceil(headerTitleLabel.fittingSize.height))
+        let identityH = max(DesignTokens.scaledRowHeight(18), ceil(headerIdentityLabel.fittingSize.height))
+        let btnH = max(
+            DesignTokens.scaledDimension(26),
+            ceil(max(hideNamesButton.fittingSize.height, copyAsTextButton.fittingSize.height))
+        )
+        let refreshW = max(DesignTokens.scaledDimension(28), btnH)
+        let copyW = max(DesignTokens.scaledDimension(108), ceil(copyAsTextButton.fittingSize.width) + 4)
+        let hideW = max(DesignTokens.scaledDimension(104), ceil(hideNamesButton.fittingSize.width) + 4)
         let buttonsTotalW = hideW + 6 + copyW + 6 + refreshW
+        let iconSide = DesignTokens.scaledDimension(22)
+        let textX = pad + iconSide + 6
+        let textBlockH = titleH + identityH
 
-        let stacked = width < 520
+        let stacked = width < max(520, textX + 120 + 10 + buttonsTotalW + pad)
         if stacked {
-            headerIcon.frame = NSRect(x: pad, y: pad, width: 22, height: 22)
-            headerTitleLabel.frame = NSRect(x: pad + 28, y: pad, width: width - pad * 2 - 28, height: 22)
-            headerIdentityLabel.frame = NSRect(x: pad + 28, y: pad + 23, width: width - pad * 2 - 28, height: 18)
-            let btnY = pad + 48
+            headerIcon.frame = NSRect(x: pad, y: pad, width: iconSide, height: titleH)
+            headerTitleLabel.frame = NSRect(x: textX, y: pad, width: max(40, width - textX - pad), height: titleH)
+            headerIdentityLabel.frame = NSRect(x: textX, y: pad + titleH + 1, width: max(40, width - textX - pad), height: identityH)
+            let btnY = pad + textBlockH + 8
             hideNamesButton.frame = NSRect(x: pad, y: btnY, width: hideW, height: btnH)
             copyAsTextButton.frame = NSRect(x: hideNamesButton.frame.maxX + 6, y: btnY, width: copyW, height: btnH)
             refreshButton.frame = NSRect(x: copyAsTextButton.frame.maxX + 6, y: btnY, width: refreshW, height: btnH)
             return btnY + btnH + pad
         } else {
+            let contentH = max(textBlockH, btnH)
             let rightStart = width - pad - buttonsTotalW
-            let textW = max(120, rightStart - (pad + 28) - 10)
-            headerIcon.frame = NSRect(x: pad, y: pad + 8, width: 22, height: 22)
-            headerTitleLabel.frame = NSRect(x: pad + 28, y: pad, width: textW, height: 22)
-            headerIdentityLabel.frame = NSRect(x: pad + 28, y: pad + 22, width: textW, height: 18)
+            let textW = max(120, rightStart - textX - 10)
+            headerIcon.frame = NSRect(x: pad, y: pad + floor((contentH - iconSide) / 2), width: iconSide, height: iconSide)
+            headerTitleLabel.frame = NSRect(x: textX, y: pad, width: textW, height: titleH)
+            headerIdentityLabel.frame = NSRect(x: textX, y: pad + titleH, width: textW, height: identityH)
 
-            let btnY = pad + 7
+            let btnY = pad + floor((contentH - btnH) / 2)
             hideNamesButton.frame = NSRect(x: rightStart, y: btnY, width: hideW, height: btnH)
             copyAsTextButton.frame = NSRect(x: hideNamesButton.frame.maxX + 6, y: btnY, width: copyW, height: btnH)
             refreshButton.frame = NSRect(x: copyAsTextButton.frame.maxX + 6, y: btnY, width: refreshW, height: btnH)
-            return pad + 40 + pad
+            return pad + contentH + pad
         }
     }
 
     private func layoutDiskCard(width: CGFloat) -> CGFloat {
         let pad: CGFloat = 14
-        let headerH: CGFloat = 26
-        let btnW = max(124, ceil(freeUpSpaceButton.fittingSize.width) + 6)
-        diskIcon.frame = NSRect(x: pad, y: pad, width: 16, height: headerH)
-        freeUpSpaceButton.frame = NSRect(x: width - pad - btnW, y: pad, width: btnW, height: headerH)
-        diskTitleLabel.frame = NSRect(x: pad + 22, y: pad, width: max(80, freeUpSpaceButton.frame.minX - (pad + 22) - 8), height: headerH)
+        let btnH = max(DesignTokens.scaledDimension(26), ceil(freeUpSpaceButton.fittingSize.height))
+        let headerH = max(btnH, ceil(diskTitleLabel.fittingSize.height))
+        let iconW = DesignTokens.scaledDimension(16)
+        let btnW = max(DesignTokens.scaledDimension(124), ceil(freeUpSpaceButton.fittingSize.width) + 6)
+        diskIcon.frame = NSRect(x: pad, y: pad, width: iconW, height: headerH)
+        freeUpSpaceButton.frame = NSRect(x: width - pad - btnW, y: pad + floor((headerH - btnH) / 2), width: btnW, height: btnH)
+        let titleX = pad + iconW + 6
+        diskTitleLabel.frame = NSRect(x: titleX, y: pad, width: max(80, freeUpSpaceButton.frame.minX - titleX - 8), height: headerH)
 
         let barY = pad + headerH + 10
         let barW = max(40, width - pad * 2)
@@ -670,9 +828,10 @@ public final class AboutThisMacView: NSView {
         diskBarFill.frame = NSRect(x: 0, y: 0, width: fillW, height: barH)
 
         var y = barY + barH + 10
-        let rowH: CGFloat = 22
+        let rowH = DesignTokens.scaledRowHeight(22)
         for row in diskRows {
             row.frame = NSRect(x: pad, y: y, width: barW, height: rowH)
+            row.needsLayout = true
             y += rowH + 4
         }
         return y + 8
@@ -680,8 +839,8 @@ public final class AboutThisMacView: NSView {
 
     private func measureSectionCardHeight(rowCount: Int) -> CGFloat {
         let pad: CGFloat = 14
-        let headerH: CGFloat = 22
-        let rowH: CGFloat = 22
+        let headerH = DesignTokens.scaledRowHeight(22)
+        let rowH = DesignTokens.scaledRowHeight(22)
         let rowsH = CGFloat(max(1, rowCount)) * (rowH + 4)
         return pad + headerH + 8 + rowsH + 8
     }
@@ -693,11 +852,14 @@ public final class AboutThisMacView: NSView {
     ) {
         let pad: CGFloat = 14
         let innerW = max(40, card.bounds.width - pad * 2)
-        header.frame = NSRect(x: pad, y: pad, width: innerW, height: 22)
-        var y = pad + 22 + 8
-        let rowH: CGFloat = 22
+        let headerH = DesignTokens.scaledRowHeight(22)
+        header.frame = NSRect(x: pad, y: pad, width: innerW, height: headerH)
+        header.needsLayout = true
+        var y = pad + headerH + 8
+        let rowH = DesignTokens.scaledRowHeight(22)
         for row in rows {
             row.frame = NSRect(x: pad, y: y, width: innerW, height: rowH)
+            row.needsLayout = true
             y += rowH + 4
         }
     }
@@ -729,6 +891,13 @@ private final class AboutMacCardView: NSView {
 
     required init?(coder: NSCoder) {
         fatalError("init(coder:) has not been implemented")
+    }
+
+    func configureAccessibility(title: String) {
+        setAccessibilityElement(true)
+        setAccessibilityRole(.group)
+        setAccessibilityTitle(title)
+        setAccessibilityLabel(title)
     }
 
     func applyTheme(_ newTheme: ResolvedTheme) {
@@ -774,6 +943,7 @@ private final class AboutMacSectionHeaderView: NSView {
 
     func applyTheme(_ theme: ResolvedTheme, typographyTier: TypographyTier) {
         let scale = DesignTokens.typography(for: typographyTier)
+        iconView.pointSize = DesignTokens.scaledDimension(13)
         iconView.tintColor = theme.accent
         titleLabel.font = scale.panelTitleFont
         titleLabel.textColor = theme.inkPrimary
@@ -782,8 +952,10 @@ private final class AboutMacSectionHeaderView: NSView {
     override func layout() {
         super.layout()
         let h = bounds.height
-        iconView.frame = NSRect(x: 0, y: 0, width: 16, height: h)
-        titleLabel.frame = NSRect(x: 22, y: 0, width: max(20, bounds.width - 22), height: h)
+        let iconW = DesignTokens.scaledDimension(16)
+        iconView.frame = NSRect(x: 0, y: 0, width: iconW, height: h)
+        let titleX = iconW + 6
+        titleLabel.frame = NSRect(x: titleX, y: 0, width: max(20, bounds.width - titleX), height: h)
     }
 }
 
@@ -793,6 +965,9 @@ private final class AboutMacKeyValueRowView: NSView {
     private let valueLabel = NSTextField.gotooOpticallyCenteredLabel("", font: DesignTokens.fontMonoDigits(11.5))
     private let tone: RowValueTone
 
+    var keyLabelForTesting: NSTextField { keyLabel }
+    var valueLabelForTesting: NSTextField { valueLabel }
+
     init(label: String, value: String, tone: RowValueTone) {
         self.tone = tone
         super.init(frame: .zero)
@@ -801,6 +976,7 @@ private final class AboutMacKeyValueRowView: NSView {
         valueLabel.stringValue = value
         valueLabel.alignment = .right
         valueLabel.lineBreakMode = .byTruncatingTail
+        GotooAccessibilityHelpers.associateLabel(keyLabel, with: valueLabel, fallbackLabel: label)
         addSubview(keyLabel)
         addSubview(valueLabel)
     }

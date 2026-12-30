@@ -2658,6 +2658,9 @@ public enum GotooKeyViewLoop {
         if view is NSCollectionView {
             return true
         }
+        if view is NSScroller {
+            return false
+        }
         if let control = view as? NSControl {
             return control.isEnabled && (control.canBecomeKeyView || control.acceptsFirstResponder)
         }

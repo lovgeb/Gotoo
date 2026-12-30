@@ -1194,7 +1194,7 @@ public final class SidebarView: NSView, NSTextFieldDelegate {
 
         let macRowCompact = usesCompactSearchChrome
         macStatusRow.isCompactMode = macRowCompact
-        let macRowH = macRowCompact ? SidebarMacRowView.compactHeight : SidebarMacRowView.expandedHeight
+        let macRowH = macStatusRow.preferredHeight
         let macRowY = footerH + 2
         let macRowPadX: CGFloat = macRowCompact ? 4 : DesignTokens.sidebarPillInset
         macStatusRow.frame = NSRect(
