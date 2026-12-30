@@ -1718,7 +1718,7 @@ public enum SearchService {
             String?,
             TailscaleDialRoute?,
             Int,
-            @Sendable () -> Bool
+            @escaping @Sendable () -> Bool
         ) async -> Data?
 
     public static let remoteContentSearchMaxBytes: Int = SearchContentSnippetExtractor.maxTextBytes
