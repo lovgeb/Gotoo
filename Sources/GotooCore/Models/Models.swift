@@ -941,6 +941,10 @@ public enum CloudLocationURL {
             ?? URL(fileURLWithPath: "/")
     }
 
+    public static func isCloudURL(_ url: URL) -> Bool {
+        url.scheme?.lowercased() == scheme
+    }
+
     public static func parse(_ url: URL) -> (provider: CloudProviderKind, accountID: UUID, remoteID: String)? {
         guard url.scheme?.lowercased() == scheme,
             let host = url.host?.lowercased(),
