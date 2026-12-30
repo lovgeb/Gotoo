@@ -208,7 +208,9 @@ public enum InWindowPeekPolicy {
 
 /// Native in-window Peek overlay view mounted over `MainWindowController`'s window content view.
 @MainActor
-public final class InWindowPeekOverlayView: NSView {
+public final class InWindowPeekOverlayView: NSView, TextScaleResponsive {
+
+    public var announcementService: AccessibilityAnnouncementService = .shared
 
     public var disableLiveQuickLookView: Bool = false {
         didSet {
@@ -442,6 +444,23 @@ public final class InWindowPeekOverlayView: NSView {
     internal var stepNextButtonForTesting: GotooPillButton { stepNextBtn }
     internal var counterLabelForTesting: NSTextField { counterLabel }
     internal var bottomBarViewForTesting: NSView { bottomBar }
+    internal var markdownSourceButtonForTesting: GotooPillButton { markdownSourceBtn }
+    internal var topBarViewForTesting: NSView { topBar }
+    internal var titleLabelForTesting: NSTextField { titleLabel }
+    internal var folderNameLabelForTesting: NSTextField { folderNameLabel }
+    internal var folderCountLabelForTesting: NSTextField { folderCountLabel }
+    internal var folderPathLabelForTesting: NSTextField { folderPathLabel }
+    internal var placeholderTitleLabelForTesting: NSTextField { placeholderTitleLabel }
+    internal var placeholderSubtitleLabelForTesting: NSTextField { placeholderSubtitleLabel }
+    internal var placeholderActionButtonForTesting: GotooPillButton { placeholderActionBtn }
+    internal var infoHeaderLabelForTesting: NSTextField { infoHeaderLabel }
+    internal var infoRowsForTesting: [NSView] { allInfoRows }
+    internal var infoRowLabelsForTesting: [(key: NSTextField, value: NSTextField)] {
+        allInfoRows.map { ($0.keyLabelView, $0.valueLabelView) }
+    }
+    internal var topDividerViewForTesting: NSView { topDivider }
+    internal var bottomDividerViewForTesting: NSView { bottomDivider }
+    internal var infoDividerViewForTesting: NSView { infoDivider }
     internal var infoValuesForTesting: [String: String] {
         [
             "kind": kindRow.valueText,
@@ -476,6 +495,12 @@ public final class InWindowPeekOverlayView: NSView {
 
     private func setup() {
         wantsLayer = true
+        setAccessibilityElement(true)
+        setAccessibilityRole(.sheet)
+        setAccessibilitySubrole(.dialog)
+        setAccessibilityModal(true)
+        setAccessibilityTitleUIElement(titleLabel)
+        setAccessibilityLabel(GotooL10n.text("peek.overlay.a11y.label", defaultValue: "Quick Look Preview"))
 
         mainCard.cornerRadius = DesignTokens.radiusCard
         mainCard.showsShadow = true
@@ -485,6 +510,9 @@ public final class InWindowPeekOverlayView: NSView {
 
         // Top bar
         configureActionButton(markdownSourceBtn, action: #selector(actToggleMarkdownSource), horizontalPadding: 8)
+        markdownSourceBtn.setAccessibilityLabel(
+            GotooL10n.text("markdown.peek.tooltip.toggleSource", defaultValue: "Toggle Markdown Source")
+        )
         configureActionButton(markdownEditBtn, action: #selector(actEditMarkdown), horizontalPadding: 9)
         configureActionButton(openBtn, action: #selector(actOpen), horizontalPadding: 8)
         configureActionButton(openWithBtn, action: #selector(actOpenWith), horizontalPadding: 8)
@@ -596,6 +624,40 @@ public final class InWindowPeekOverlayView: NSView {
         button.action = action
     }
 
+    // MARK: - Key-View Loop & Announcements
+
+    @discardableResult
+    public func rebuildKeyViewLoop() -> [NSView] {
+        let loop = GotooKeyViewLoop.rebuild(
+            in: window,
+            orderedRoots: [self],
+            preferredInitialFirstResponder: self
+        )
+        if let firstControl = loop.first, firstControl !== self {
+            self.nextKeyView = firstControl
+        }
+        if let win = window,
+            let currentFR = win.firstResponder as? NSView,
+            currentFR.isDescendant(of: self),
+            currentFR !== self
+        {
+            let isDisabledControl = (currentFR as? NSControl)?.isEnabled == false
+            if currentFR.isHiddenOrHasHiddenAncestor || isDisabledControl {
+                win.makeFirstResponder(self)
+            }
+        }
+        return loop
+    }
+
+    private func postAnnouncement(_ message: String, priority: NSAccessibilityPriorityLevel = .medium) {
+        announcementService.announce(
+            message,
+            priority: priority,
+            channel: .inWindowPeek,
+            element: window ?? self
+        )
+    }
+
     // MARK: - Tooltips
 
     public func refreshTooltips() {
@@ -678,6 +740,18 @@ public final class InWindowPeekOverlayView: NSView {
         }
         refreshTooltips()
         needsLayout = true
+        rebuildKeyViewLoop()
+
+        let counterText = counterLabel.stringValue
+        let baseMessage = counterText.isEmpty ? entry.name : "\(entry.name), \(counterText)"
+        if !deferPresentationForCloudProbe,
+            initialKind.isNonDownloadingPlaceholder,
+            !placeholderTitleLabel.stringValue.isEmpty
+        {
+            postAnnouncement("\(baseMessage). \(placeholderTitleLabel.stringValue)")
+        } else {
+            postAnnouncement(baseMessage)
+        }
     }
 
     private func applyActionButtonStates(for entry: FileEntry, contentKind: InWindowPeekContentKind) {
@@ -796,6 +870,7 @@ public final class InWindowPeekOverlayView: NSView {
                     self.loadedPermissionsEntryID = nil
                 }
                 self.needsLayout = true
+                self.rebuildKeyViewLoop()
                 return
             }
 
@@ -805,6 +880,7 @@ public final class InWindowPeekOverlayView: NSView {
                     self.loadPOSIXPermissionsIfNeeded()
                 }
                 self.needsLayout = true
+                self.rebuildKeyViewLoop()
             }
         }
     }
@@ -821,6 +897,12 @@ public final class InWindowPeekOverlayView: NSView {
             cancelPermissionsTask()
         }
         needsLayout = true
+        rebuildKeyViewLoop()
+        postAnnouncement(
+            visible
+                ? GotooL10n.text("peek.a11y.infoDrawerShown", defaultValue: "Information drawer shown")
+                : GotooL10n.text("peek.a11y.infoDrawerHidden", defaultValue: "Information drawer hidden")
+        )
     }
 
     public func toggleInfoDrawer() {
@@ -828,9 +910,17 @@ public final class InWindowPeekOverlayView: NSView {
     }
 
     public func setShowingMarkdownSource(_ showSource: Bool) {
+        let changed = isShowingMarkdownSource != showSource
         isShowingMarkdownSource = showSource
         markdownSourceBtn.isToggledOn = showSource
         renderMarkdownContent()
+        if changed {
+            postAnnouncement(
+                showSource
+                    ? GotooL10n.text("markdown.peek.a11y.showingSource", defaultValue: "Showing Markdown source")
+                    : GotooL10n.text("markdown.peek.a11y.showingPreview", defaultValue: "Showing Markdown preview")
+            )
+        }
     }
 
     public func toggleMarkdownSource() {
@@ -852,32 +942,40 @@ public final class InWindowPeekOverlayView: NSView {
         markdownEditBtn.isHidden = true
         switch state {
         case .downloading:
+            let title = GotooL10n.text("peek.placeholder.remote.downloading.title", defaultValue: "Downloading preview…")
             showPlaceholder(
                 symbol: "arrow.down.circle",
-                title: GotooL10n.text("peek.placeholder.remote.downloading.title", defaultValue: "Downloading preview…"),
+                title: title,
                 subtitle: entry.name,
                 actionTitle: nil
             )
+            postAnnouncement("\(title) \(entry.name)", priority: .medium)
         case .oversized(let limitMB):
             let fmt = GotooL10n.text(
                 "peek.placeholder.remote.oversized.titleFormat",
                 defaultValue: "Exceeds %lld MB Quick Look auto-download limit. Open to download manually."
             )
+            let title = String(format: fmt, limitMB)
             showPlaceholder(
                 symbol: "icloud.and.arrow.down",
-                title: String(format: fmt, limitMB),
+                title: title,
                 subtitle: entry.name,
                 actionTitle: GotooL10n.text("peek.action.open", defaultValue: "Open")
             )
+            postAnnouncement(title, priority: .medium)
         case .failed(let message):
+            let title = GotooL10n.text("peek.placeholder.remote.failed.title", defaultValue: "Quick Look download failed")
             showPlaceholder(
                 symbol: "exclamationmark.triangle",
-                title: GotooL10n.text("peek.placeholder.remote.failed.title", defaultValue: "Quick Look download failed"),
+                title: title,
                 subtitle: message.isEmpty ? entry.name : message,
                 actionTitle: GotooL10n.text("peek.action.open", defaultValue: "Open")
             )
+            let spoken = message.isEmpty ? title : "\(title): \(message)"
+            postAnnouncement(spoken, priority: .high)
         }
         needsLayout = true
+        rebuildKeyViewLoop()
     }
 
     private func showPlaceholder(symbol: String, title: String, subtitle: String, actionTitle: String?) {
@@ -931,8 +1029,11 @@ public final class InWindowPeekOverlayView: NSView {
                 let formatted = String(format: format, Int64(count))
                 self.folderCountLabel.stringValue = formatted
                 self.sizeRow.setValue(formatted)
+                self.postAnnouncement("\(entry.name), \(formatted)", priority: .medium)
             } else {
-                self.folderCountLabel.stringValue = GotooL10n.text("peek.folder.itemCount.unavailable", defaultValue: "Items unavailable")
+                let unavailable = GotooL10n.text("peek.folder.itemCount.unavailable", defaultValue: "Items unavailable")
+                self.folderCountLabel.stringValue = unavailable
+                self.postAnnouncement("\(entry.name), \(unavailable)", priority: .medium)
             }
         }
     }
@@ -1168,6 +1269,45 @@ public final class InWindowPeekOverlayView: NSView {
 
     // MARK: - Layout
 
+    private static func lineHeightFloor(
+        for label: NSTextField,
+        fallbackFont: NSFont,
+        extraPadding: CGFloat = 2
+    ) -> CGFloat {
+        let font = label.font ?? fallbackFont
+        return ceil(font.ascender - font.descender) + extraPadding
+    }
+
+    private var trailingTopBarButtons: [GotooPillButton] {
+        [
+            closeBtn,
+            infoBtn,
+            revealBtn,
+            addToHubBtn,
+            shareBtn,
+            openWithBtn,
+            openBtn,
+            markdownEditBtn,
+            markdownSourceBtn,
+        ]
+    }
+
+    private func scaledTopBarButtonHeight() -> CGFloat {
+        let baseH = DesignTokens.scaledDimension(24)
+        let intrinsicMax =
+            trailingTopBarButtons
+            .filter { !$0.isHidden }
+            .map { ceil($0.intrinsicContentSize.height) }
+            .max() ?? baseH
+        return max(baseH, intrinsicMax)
+    }
+
+    private func scaledBottomBarButtonHeight() -> CGFloat {
+        let baseH = DesignTokens.scaledDimension(24)
+        let intrinsicMax = ceil(max(stepPrevBtn.intrinsicContentSize.height, stepNextBtn.intrinsicContentSize.height))
+        return max(baseH, intrinsicMax)
+    }
+
     public override func layout() {
         super.layout()
         let b = bounds
@@ -1187,8 +1327,12 @@ public final class InWindowPeekOverlayView: NSView {
         let cardBounds = mainCard.contentContainer.bounds
         let cw = cardBounds.width
         let ch = cardBounds.height
-        let topH: CGFloat = 40
-        let bottomH: CGFloat = 36
+        let topBtnH = scaledTopBarButtonHeight()
+        let titleFloor = Self.lineHeightFloor(for: titleLabel, fallbackFont: DesignTokens.fontTitle(13.0), extraPadding: 8)
+        let topH = max(DesignTokens.scaledDimension(40), max(titleFloor, topBtnH + 12))
+        let bottomBtnH = scaledBottomBarButtonHeight()
+        let counterFloor = Self.lineHeightFloor(for: counterLabel, fallbackFont: DesignTokens.fontMonoDigits(12.0), extraPadding: 8)
+        let bottomH = max(DesignTokens.scaledDimension(36), max(counterFloor, bottomBtnH + 12))
         let hairline: CGFloat = DesignTokens.strokeHairline
 
         topBar.frame = NSRect(x: 0, y: ch - topH, width: cw, height: topH)
@@ -1196,8 +1340,8 @@ public final class InWindowPeekOverlayView: NSView {
         bottomBar.frame = NSRect(x: 0, y: 0, width: cw, height: bottomH)
         bottomDivider.frame = NSRect(x: 0, y: bottomH, width: cw, height: hairline)
 
-        layoutTopBar(width: cw, height: topH)
-        layoutBottomBar(width: cw, height: bottomH)
+        layoutTopBar(width: cw, height: topH, buttonHeight: topBtnH)
+        layoutBottomBar(width: cw, height: bottomH, buttonHeight: bottomBtnH)
 
         let bodyY = bottomH + hairline
         let bodyH = max(0, ch - topH - hairline - bottomH - hairline)
@@ -1218,7 +1362,7 @@ public final class InWindowPeekOverlayView: NSView {
         layoutContentHost()
     }
 
-    private func layoutTopBar(width: CGFloat, height: CGFloat) {
+    private func layoutTopBar(width: CGFloat, height: CGFloat, buttonHeight: CGFloat) {
         let shouldCollapse = InWindowPeekPolicy.shouldCollapseActionBar(cardWidth: width)
         if isActionBarCompactIconOnly != shouldCollapse {
             isActionBarCompactIconOnly = shouldCollapse
@@ -1238,26 +1382,14 @@ public final class InWindowPeekOverlayView: NSView {
             btn.compactIconOnly = shouldCollapse
         }
 
-        let btnH: CGFloat = 24
+        let btnH = buttonHeight
         let btnY = round((height - btnH) / 2)
         let gap: CGFloat = 6
         var cursorX = width - 12
 
-        let trailingButtons: [GotooPillButton] = [
-            closeBtn,
-            infoBtn,
-            revealBtn,
-            addToHubBtn,
-            shareBtn,
-            openWithBtn,
-            openBtn,
-            markdownEditBtn,
-            markdownSourceBtn,
-        ]
-
-        for btn in trailingButtons where !btn.isHidden {
+        for btn in trailingTopBarButtons where !btn.isHidden {
             let intrinsic = btn.intrinsicContentSize
-            let btnW = max(DesignTokens.minPointerTargetSize, ceil(intrinsic.width))
+            let btnW = max(DesignTokens.minPointerTargetSize, max(btnH, ceil(intrinsic.width)))
             cursorX -= btnW
             btn.frame = NSRect(x: cursorX, y: btnY, width: btnW, height: btnH)
             cursorX -= gap
@@ -1268,12 +1400,16 @@ public final class InWindowPeekOverlayView: NSView {
         titleLabel.frame = NSRect(x: titleX, y: 0, width: titleW, height: height)
     }
 
-    private func layoutBottomBar(width: CGFloat, height: CGFloat) {
-        let btnW: CGFloat = 28
-        let btnH: CGFloat = 24
+    private func layoutBottomBar(width: CGFloat, height: CGFloat, buttonHeight: CGFloat) {
+        let btnH = buttonHeight
+        let btnW = max(DesignTokens.scaledDimension(28), btnH)
         let btnY = round((height - btnH) / 2)
-        let counterW: CGFloat = 96
         let gap: CGFloat = 10
+        let counterFont = counterLabel.font ?? DesignTokens.fontMonoDigits(12.0)
+        let counterTextW = ceil((counterLabel.stringValue as NSString).size(withAttributes: [.font: counterFont]).width) + 12
+        let desiredCounterW = max(DesignTokens.scaledDimension(96), counterTextW)
+        let maxAvailableCounterW = max(48, width - (btnW + gap) * 2 - 24)
+        let counterW = min(desiredCounterW, maxAvailableCounterW)
         let totalW = btnW + gap + counterW + gap + btnW
         let startX = round((width - totalW) / 2)
 
@@ -1293,47 +1429,83 @@ public final class InWindowPeekOverlayView: NSView {
 
         folderSummaryView.frame = b
         let iconSize: CGFloat = 84
-        let folderBlockH: CGFloat = iconSize + 12 + 24 + 6 + 20 + 6 + 18
+        let folderPathH = max(
+            DesignTokens.scaledDimension(18),
+            Self.lineHeightFloor(for: folderPathLabel, fallbackFont: DesignTokens.fontSmall(11.0))
+        )
+        let folderCountH = max(
+            DesignTokens.scaledDimension(20),
+            Self.lineHeightFloor(for: folderCountLabel, fallbackFont: DesignTokens.fontBody(12.5))
+        )
+        let folderNameH = max(
+            DesignTokens.scaledDimension(24),
+            Self.lineHeightFloor(for: folderNameLabel, fallbackFont: DesignTokens.fontTitle(16.0))
+        )
+        let folderGap: CGFloat = 6
+        let folderIconGap: CGFloat = 12
+        let folderBlockH = iconSize + folderIconGap + folderNameH + folderGap + folderCountH + folderGap + folderPathH
         let folderBaseY = round((b.height - folderBlockH) / 2)
         let textW = max(160, b.width - 48)
         let textX = round((b.width - textW) / 2)
-        folderPathLabel.frame = NSRect(x: textX, y: folderBaseY, width: textW, height: 18)
-        folderCountLabel.frame = NSRect(x: textX, y: folderBaseY + 24, width: textW, height: 20)
-        folderNameLabel.frame = NSRect(x: textX, y: folderBaseY + 50, width: textW, height: 24)
+        var folderY = folderBaseY
+        folderPathLabel.frame = NSRect(x: textX, y: folderY, width: textW, height: folderPathH)
+        folderY += folderPathH + folderGap
+        folderCountLabel.frame = NSRect(x: textX, y: folderY, width: textW, height: folderCountH)
+        folderY += folderCountH + folderGap
+        folderNameLabel.frame = NSRect(x: textX, y: folderY, width: textW, height: folderNameH)
+        folderY += folderNameH + folderIconGap
         folderIconView.frame = NSRect(
             x: round((b.width - iconSize) / 2),
-            y: folderBaseY + 86,
+            y: folderY,
             width: iconSize,
             height: iconSize
         )
 
         placeholderView.frame = b
         let showAction = !placeholderActionBtn.isHidden
-        let actionH: CGFloat = showAction ? 28 : 0
+        let actionH: CGFloat =
+            showAction
+            ? max(DesignTokens.scaledDimension(28), ceil(placeholderActionBtn.intrinsicContentSize.height))
+            : 0
         let actionGap: CGFloat = showAction ? 14 : 0
-        let phBlockH: CGFloat = 44 + 12 + 22 + 6 + 18 + actionGap + actionH
+        let phSubtitleH = max(
+            DesignTokens.scaledDimension(18),
+            Self.lineHeightFloor(for: placeholderSubtitleLabel, fallbackFont: DesignTokens.fontSmall(11.5))
+        )
+        let phTitleH = max(
+            DesignTokens.scaledDimension(22),
+            Self.lineHeightFloor(for: placeholderTitleLabel, fallbackFont: DesignTokens.fontTitle(14.0))
+        )
+        let phTextGap: CGFloat = 6
+        let phSymbolGap: CGFloat = 12
+        let phSymbolH: CGFloat = 44
+        let phBlockH: CGFloat = phSymbolH + phSymbolGap + phTitleH + phTextGap + phSubtitleH + actionGap + actionH
         var phY = round((b.height - phBlockH) / 2)
         if showAction {
-            let btnW = max(96, ceil(placeholderActionBtn.intrinsicContentSize.width))
+            let btnW = max(DesignTokens.scaledDimension(96), ceil(placeholderActionBtn.intrinsicContentSize.width))
             placeholderActionBtn.frame = NSRect(x: round((b.width - btnW) / 2), y: phY, width: btnW, height: actionH)
             phY += actionH + actionGap
         }
-        placeholderSubtitleLabel.frame = NSRect(x: textX, y: phY, width: textW, height: 18)
-        phY += 24
-        placeholderTitleLabel.frame = NSRect(x: textX, y: phY, width: textW, height: 22)
-        phY += 34
-        placeholderSymbolView.frame = NSRect(x: round((b.width - 48) / 2), y: phY, width: 48, height: 44)
+        placeholderSubtitleLabel.frame = NSRect(x: textX, y: phY, width: textW, height: phSubtitleH)
+        phY += phSubtitleH + phTextGap
+        placeholderTitleLabel.frame = NSRect(x: textX, y: phY, width: textW, height: phTitleH)
+        phY += phTitleH + phSymbolGap
+        placeholderSymbolView.frame = NSRect(x: round((b.width - 48) / 2), y: phY, width: 48, height: phSymbolH)
     }
 
     private func layoutInfoDrawer(width: CGFloat, minHeight: CGFloat) {
         let padX: CGFloat = 14
         let contentW = max(120, width - padX * 2)
         var y: CGFloat = 12
-        infoHeaderLabel.frame = NSRect(x: padX, y: y, width: contentW, height: 20)
-        y += 28
+        let headerH = max(
+            DesignTokens.scaledDimension(20),
+            Self.lineHeightFloor(for: infoHeaderLabel, fallbackFont: DesignTokens.fontSection(12.0))
+        )
+        infoHeaderLabel.frame = NSRect(x: padX, y: y, width: contentW, height: headerH)
+        y += headerH + 8
 
+        let rowH = PeekInfoRowView.preferredRowHeight
         for row in allInfoRows {
-            let rowH: CGFloat = 38
             row.frame = NSRect(x: padX, y: y, width: contentW, height: rowH)
             y += rowH + 6
         }
@@ -1341,7 +1513,47 @@ public final class InWindowPeekOverlayView: NSView {
         infoDrawerDoc.frame = NSRect(x: 0, y: 0, width: width, height: max(minHeight, y + 12))
     }
 
-    // MARK: - Theme
+    // MARK: - Text Scale & Theme
+
+    public func applyTextScale() {
+        titleLabel.font = DesignTokens.fontTitle(13.0)
+        counterLabel.font = DesignTokens.fontMonoDigits(12.0)
+
+        folderNameLabel.font = DesignTokens.fontTitle(16.0)
+        folderCountLabel.font = DesignTokens.fontBody(12.5)
+        folderPathLabel.font = DesignTokens.fontSmall(11.0)
+
+        placeholderTitleLabel.font = DesignTokens.fontTitle(14.0)
+        placeholderSubtitleLabel.font = DesignTokens.fontSmall(11.5)
+
+        infoHeaderLabel.font = DesignTokens.fontSection(12.0)
+        for row in allInfoRows {
+            row.applyTextScale()
+        }
+
+        for btn in [
+            markdownSourceBtn,
+            markdownEditBtn,
+            openBtn,
+            openWithBtn,
+            shareBtn,
+            addToHubBtn,
+            revealBtn,
+            infoBtn,
+            closeBtn,
+            placeholderActionBtn,
+            stepPrevBtn,
+            stepNextBtn,
+        ] {
+            btn.invalidateIntrinsicContentSize()
+            btn.needsDisplay = true
+        }
+
+        if !markdownScrollView.isHidden {
+            renderMarkdownContent()
+        }
+        needsLayout = true
+    }
 
     public func applyTheme() {
         let theme = AppState.shared.resolvedTheme
@@ -1377,9 +1589,6 @@ public final class InWindowPeekOverlayView: NSView {
             .underlineStyle: NSUnderlineStyle.single.rawValue,
             .cursor: NSCursor.pointingHand,
         ]
-        if !markdownScrollView.isHidden {
-            renderMarkdownContent()
-        }
 
         quickLookSurface.applyTheme()
 
@@ -1398,6 +1607,8 @@ public final class InWindowPeekOverlayView: NSView {
         ] {
             btn.applyTheme()
         }
+
+        applyTextScale()
     }
 
     // MARK: - Mouse & Keyboard Handling
@@ -1598,11 +1809,29 @@ public final class InWindowPeekOverlayView: NSView {
 }
 
 @MainActor
-private final class PeekInfoRowView: NSView {
+private final class PeekInfoRowView: NSView, TextScaleResponsive {
     private let keyLabel: NSTextField
     private let valueLabel: NSTextField
 
     var valueText: String { valueLabel.stringValue }
+    var keyLabelView: NSTextField { keyLabel }
+    var valueLabelView: NSTextField { valueLabel }
+
+    static var keyLabelHeight: CGFloat {
+        let font = DesignTokens.fontSmall(10.5)
+        return max(DesignTokens.scaledDimension(16), ceil(font.ascender - font.descender) + 2)
+    }
+
+    static var valueLabelHeight: CGFloat {
+        let font = DesignTokens.fontMonoDigits(11.5)
+        return max(DesignTokens.scaledDimension(18), ceil(font.ascender - font.descender) + 2)
+    }
+
+    static var rowGap: CGFloat { 2 }
+
+    static var preferredRowHeight: CGFloat {
+        max(DesignTokens.scaledDimension(38), keyLabelHeight + rowGap + valueLabelHeight + 2)
+    }
 
     init(key: String) {
         keyLabel = NSTextField.gotooOpticallyCenteredLabel(
@@ -1617,6 +1846,7 @@ private final class PeekInfoRowView: NSView {
         )
         valueLabel.isSelectable = true
         super.init(frame: .zero)
+        GotooAccessibilityHelpers.associateLabel(keyLabel, with: valueLabel)
         addSubview(keyLabel)
         addSubview(valueLabel)
         applyTheme()
@@ -1632,8 +1862,16 @@ private final class PeekInfoRowView: NSView {
     override func layout() {
         super.layout()
         let w = bounds.width
-        keyLabel.frame = NSRect(x: 0, y: 20, width: w, height: 16)
-        valueLabel.frame = NSRect(x: 0, y: 0, width: w, height: 18)
+        let keyH = Self.keyLabelHeight
+        let valueH = Self.valueLabelHeight
+        valueLabel.frame = NSRect(x: 0, y: 0, width: w, height: valueH)
+        keyLabel.frame = NSRect(x: 0, y: valueH + Self.rowGap, width: w, height: keyH)
+    }
+
+    func applyTextScale() {
+        keyLabel.font = DesignTokens.fontSmall(10.5)
+        valueLabel.font = DesignTokens.fontMonoDigits(11.5)
+        needsLayout = true
     }
 
     func applyTheme() {
@@ -1650,6 +1888,12 @@ public final class InWindowPeekOverlayController {
     public private(set) var overlayView: InWindowPeekOverlayView?
     public private(set) var entries: [FileEntry] = []
     public private(set) var currentIndex: Int = 0
+
+    public var announcementService: AccessibilityAnnouncementService = .shared {
+        didSet {
+            overlayView?.announcementService = announcementService
+        }
+    }
 
     public var disableLiveQuickLookView: Bool = false {
         didSet {
@@ -1695,6 +1939,7 @@ public final class InWindowPeekOverlayController {
         currentIndex = resolved.initialIndex
 
         let view = ensureOverlayView()
+        view.announcementService = announcementService
         view.disableLiveQuickLookView = disableLiveQuickLookView
         view.materializedLocalURLProvider = materializedLocalURLProvider
         view.frame = hostView.bounds
@@ -1707,11 +1952,13 @@ public final class InWindowPeekOverlayController {
         view.display(entry: entries[currentIndex], index: currentIndex, total: entries.count)
         view.needsLayout = true
         view.layoutSubtreeIfNeeded()
+        view.rebuildKeyViewLoop()
         hostView.window?.makeFirstResponder(view)
     }
 
     public func dismiss() {
         guard let view = overlayView, view.superview != nil else { return }
+        announcementService.cancelPending(for: .inWindowPeek)
         view.cancelAllBackgroundTasks()
         view.inlineQuickLookSurfaceForTesting.clear()
         view.removeFromSuperview()
@@ -1756,6 +2003,10 @@ public final class InWindowPeekOverlayController {
 
     public func applyTheme() {
         overlayView?.applyTheme()
+    }
+
+    public func applyTextScale() {
+        overlayView?.applyTextScale()
     }
 
     private func ensureOverlayView() -> InWindowPeekOverlayView {

@@ -36615,6 +36615,54 @@
         }
       }
     },
+    "peek.a11y.infoDrawerHidden": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Information drawer hidden"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "已收起信息抽屉"
+          }
+        }
+      }
+    },
+    "peek.a11y.infoDrawerShown": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Information drawer shown"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "已展开信息抽屉"
+          }
+        }
+      }
+    },
+    "peek.overlay.a11y.label": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Quick Look Preview"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "快速查看预览"
+          }
+        }
+      }
+    },
     "peek.info.availability": {
       "localizations": {
         "en": {

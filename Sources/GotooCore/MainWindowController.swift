@@ -584,6 +584,10 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
     /// 按确定性逻辑阅读顺序重建主窗口键视图循环（侧栏开关 → 工作区切换 → 侧栏[+ 活跃筛选栏] → 工具栏 → 标签栏 → 工作区窗格 → 右侧栏 → 暂存架 → 底部 AI 面板 → 状态栏）。
     public func rebuildKeyViewLoop() {
         guard let window else { return }
+        if isInWindowPeekVisible, let overlay = inWindowPeekController.overlayView {
+            overlay.rebuildKeyViewLoop()
+            return
+        }
         var orderedRoots: [NSView] = [
             sidebarZoomButton,
             workspaceSwitcher,
@@ -8076,6 +8080,7 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
             if self.isPeekRemoteDownloadActive {
                 self.cancelRemoteQuickLookDownload()
             }
+            self.rebuildKeyViewLoop()
             if let browserView = self.workspaceGrid.activePaneView(for: self.state.activeTab)?.browserView {
                 self.window?.makeFirstResponder(browserView)
             }
