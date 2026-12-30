@@ -1639,6 +1639,15 @@ struct GotooTests {
     }
 
     @MainActor
+    private final class BinaryToggleActionTarget: NSObject {
+        var senders: [AnyObject] = []
+
+        @objc func handleToggle(_ sender: AnyObject) {
+            senders.append(sender)
+        }
+    }
+
+    @MainActor
     @Test("Gotoo UI primitives support all styles, dynamic titles, cards, and theme updates cleanly")
     func gotooUIPrimitivesAndSecondaryWindows() throws {
         // Ensure AppKit is initialized in headless test runner
@@ -1679,14 +1688,52 @@ struct GotooTests {
         searchField.applyTheme()
         #expect(searchField.stringValue == "test")
 
-        var toggledVal: Bool?
-        let toggle = GotooToggleSwitch(isOn: false) { toggledVal = $0 }
+        let spaceEvent = try #require(
+            NSEvent.keyEvent(
+                with: .keyDown,
+                location: .zero,
+                modifierFlags: [],
+                timestamp: 0,
+                windowNumber: 0,
+                context: nil,
+                characters: " ",
+                charactersIgnoringModifiers: " ",
+                isARepeat: false,
+                keyCode: 49
+            ))
+        let toggleActionTarget = BinaryToggleActionTarget()
+
+        var toggleCallbacks: [Bool] = []
+        let toggle = GotooToggleSwitch(isOn: false) { toggleCallbacks.append($0) }
+        toggle.target = toggleActionTarget
+        toggle.action = #selector(BinaryToggleActionTarget.handleToggle(_:))
         toggle.layoutSubtreeIfNeeded()
         toggle.isOn = true
         toggle.applyTheme()
         #expect(toggle.intrinsicContentSize == NSSize(width: 36, height: 24))
         #expect(toggle.isOn)
-        #expect(toggledVal == nil)
+        #expect(toggleCallbacks.isEmpty)
+        #expect(toggleActionTarget.senders.isEmpty)
+
+        #expect(toggle.accessibilityPerformPress())
+        #expect(!toggle.isOn)
+        #expect(toggleCallbacks == [false])
+        #expect(toggleActionTarget.senders.count == 1)
+        #expect(toggleActionTarget.senders.last === toggle)
+
+        toggle.keyDown(with: spaceEvent)
+        #expect(toggle.isOn)
+        #expect(toggleCallbacks == [false, true])
+        #expect(toggleActionTarget.senders.count == 2)
+        #expect(toggleActionTarget.senders.last === toggle)
+
+        toggle.isEnabled = false
+        #expect(!toggle.accessibilityPerformPress())
+        toggle.keyDown(with: spaceEvent)
+        #expect(toggle.isOn)
+        #expect(toggleCallbacks == [false, true])
+        #expect(toggleActionTarget.senders.count == 2)
+        toggle.isEnabled = true
 
         let textField = GotooCapsuleTextField(secure: false, frame: NSRect(x: 0, y: 0, width: 240, height: 28))
         textField.stringValue = "http://localhost:11434/v1"
@@ -1702,12 +1749,38 @@ struct GotooTests {
         pop.selectItem(withTitle: "选项 C")
         #expect(pop.indexOfSelectedItem == 2)
 
-        let checkbox = GotooCheckBox(title: "包含子目录", isChecked: true)
+        let checkboxActionTarget = BinaryToggleActionTarget()
+        var checkboxCallbacks: [Bool] = []
+        let checkbox = GotooCheckBox(title: "包含子目录", isChecked: true) { checkboxCallbacks.append($0) }
+        checkbox.target = checkboxActionTarget
+        checkbox.action = #selector(BinaryToggleActionTarget.handleToggle(_:))
         #expect(checkbox.isChecked)
         #expect(checkbox.intrinsicContentSize.width > 60)
         checkbox.isChecked = false
         checkbox.applyTheme()
         #expect(!checkbox.isChecked)
+        #expect(checkboxCallbacks.isEmpty)
+        #expect(checkboxActionTarget.senders.isEmpty)
+
+        #expect(checkbox.accessibilityPerformPress())
+        #expect(checkbox.isChecked)
+        #expect(checkboxCallbacks == [true])
+        #expect(checkboxActionTarget.senders.count == 1)
+        #expect(checkboxActionTarget.senders.last === checkbox)
+
+        checkbox.keyDown(with: spaceEvent)
+        #expect(!checkbox.isChecked)
+        #expect(checkboxCallbacks == [true, false])
+        #expect(checkboxActionTarget.senders.count == 2)
+        #expect(checkboxActionTarget.senders.last === checkbox)
+
+        checkbox.isEnabled = false
+        #expect(!checkbox.accessibilityPerformPress())
+        checkbox.keyDown(with: spaceEvent)
+        #expect(!checkbox.isChecked)
+        #expect(checkboxCallbacks == [true, false])
+        #expect(checkboxActionTarget.senders.count == 2)
+        checkbox.isEnabled = true
 
         let statusBadge = GotooStatusBadge(frame: NSRect(x: 0, y: 0, width: 90, height: 20))
         statusBadge.configure(text: "✓ 匹配 SHA-256", tint: .systemGreen)
@@ -7126,14 +7199,28 @@ struct GotooTests {
         #expect(toggle.isAccessibilityElement())
         #expect(toggle.accessibilityRole() == .checkBox)
         #expect(toggle.accessibilitySubrole() == .switch)
+        #expect(toggle.accessibilityValue() as? Int == 1)
         #expect(toggle.acceptsFirstResponder)
         #expect(toggle.intrinsicContentSize.width >= 20 && toggle.intrinsicContentSize.height >= 20)
+        #expect(toggle.accessibilityPerformPress())
+        #expect(!toggle.isOn)
+        #expect(toggle.accessibilityValue() as? Int == 0)
+        toggle.isEnabled = false
+        #expect(!toggle.accessibilityPerformPress())
+        #expect(!toggle.isOn)
 
         let checkbox = GotooCheckBox(title: "确认", isChecked: false)
         #expect(checkbox.isAccessibilityElement())
         #expect(checkbox.accessibilityRole() == .checkBox)
         #expect(checkbox.accessibilityLabel() == "确认")
+        #expect(checkbox.accessibilityValue() as? Int == 0)
         #expect(checkbox.acceptsFirstResponder)
+        #expect(checkbox.accessibilityPerformPress())
+        #expect(checkbox.isChecked)
+        #expect(checkbox.accessibilityValue() as? Int == 1)
+        checkbox.isEnabled = false
+        #expect(!checkbox.accessibilityPerformPress())
+        #expect(checkbox.isChecked)
         let untitledCheckbox = GotooCheckBox()
         #expect(untitledCheckbox.intrinsicContentSize.width >= 20 && untitledCheckbox.intrinsicContentSize.height >= 20)
 
