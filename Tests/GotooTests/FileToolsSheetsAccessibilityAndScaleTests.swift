@@ -412,4 +412,158 @@ struct FileToolsSheetsScaleAccessibilityTests {
             )
         }
     }
+
+    // MARK: - 7. FileHashWindowController Batch Mode Scaling, Wrapping & Compact Screen Clamping
+
+    @MainActor
+    private func assertNoIntersectingFrames(_ views: [(name: String, view: NSView)], context: String) {
+        let visible = views.filter { !$0.view.isHiddenOrHasHiddenAncestor }
+        for idx in 0..<visible.count {
+            for nextIdx in (idx + 1)..<visible.count {
+                let first = visible[idx]
+                let second = visible[nextIdx]
+                let intersects = first.view.frame.intersects(second.view.frame)
+                #expect(
+                    !intersects,
+                    "\(context): \(first.name) (\(first.view.frame)) overlaps \(second.name) (\(second.view.frame))"
+                )
+            }
+        }
+    }
+
+    @MainActor
+    @Test("FileHashWindowController batch mode scales across 100%, 150%, and 200% without clipping or overlap")
+    func batchHashWindowControllerScalingAndWrapping() throws {
+        _ = NSApplication.shared
+        let prevScale = AppState.shared.settings.textScale
+        defer { AppState.shared.applyTextScale(prevScale) }
+
+        let dir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("gotoo-batch-scale-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+        try Data("alpha".utf8).write(to: dir.appendingPathComponent("alpha.txt"))
+        try Data("beta".utf8).write(to: dir.appendingPathComponent("beta.txt"))
+
+        AppState.shared.applyTextScale(1.0)
+        let wc = FileHashWindowController(urls: [dir])
+        defer {
+            wc.close()
+            wc.window?.orderOut(nil)
+        }
+        #expect(wc.isBatchMode)
+
+        let compactScreen = NSRect(x: 0, y: 0, width: 1280, height: 768)
+        wc.visibleScreenFrameOverrideForTesting = compactScreen
+
+        let win = try #require(wc.window)
+        let content = try #require(win.contentView)
+        let table = wc.batchTableViewForTesting
+        let sizeCol = try #require(table.tableColumn(withIdentifier: NSUserInterfaceItemIdentifier("batchHash.size")))
+        let statusCol = try #require(table.tableColumn(withIdentifier: NSUserInterfaceItemIdentifier("batchHash.status")))
+
+        let sizeMaxAt100 = sizeCol.maxWidth
+        let statusMaxAt100 = statusCol.maxWidth
+
+        let toolbarControls: [(name: String, view: NSView)] = [
+            ("algorithmLabel", wc.algorithmLabelForTesting),
+            ("algorithmPopUp", wc.algorithmPopUpForTesting),
+            ("mismatchesOnlyCheck", wc.mismatchesOnlyCheckForTesting),
+            ("importManifestBtn", wc.importManifestBtnForTesting),
+            ("exportManifestBtn", wc.exportManifestBtnForTesting),
+        ]
+        let footerControls: [(name: String, view: NSView)] = [
+            ("operationBar", wc.operationBarForTesting),
+            ("closeBtn", wc.closeBtnForTesting),
+            ("copyAllBtn", wc.copyAllBtnForTesting),
+        ]
+
+        for scale: CGFloat in [1.0, 1.5, 2.0] {
+            AppState.shared.applyTextScale(scale)
+            content.layoutSubtreeIfNeeded()
+            let label = "BatchHash @\(Int(scale * 100))%"
+
+            #expect(content.bounds.width <= compactScreen.width - 48 + 0.5)
+            #expect(content.bounds.height <= compactScreen.height - 48 + 0.5)
+            assertVisibleLabelsDoNotClipVertically(in: content, context: label)
+            assertNoIntersectingFrames(toolbarControls, context: "\(label) toolbar")
+            assertNoIntersectingFrames(footerControls, context: "\(label) footer")
+
+            let scrollView = try #require(table.enclosingScrollView)
+            #expect(scrollView.frame.height > 0, "\(label): table scroll view must remain visible")
+            for btn in [wc.closeBtnForTesting, wc.copyAllBtnForTesting] {
+                #expect(btn.frame.minY >= 0)
+                #expect(btn.frame.maxX <= content.bounds.width + 0.5)
+                #expect(btn.frame.height >= DesignTokens.minPointerTargetSize)
+            }
+
+            // Resize to minimum window size and verify no clipping or overlap
+            win.setContentSize(win.minSize)
+            wc.windowDidResize(Notification(name: NSWindow.didResizeNotification, object: win))
+            content.layoutSubtreeIfNeeded()
+            assertVisibleLabelsDoNotClipVertically(in: content, context: "\(label) minSize")
+            assertNoIntersectingFrames(toolbarControls, context: "\(label) minSize toolbar")
+            assertNoIntersectingFrames(footerControls, context: "\(label) minSize footer")
+        }
+
+        // At 200% scale, column bounds scale up and key-view loop stays closed
+        #expect(sizeCol.maxWidth > sizeMaxAt100)
+        #expect(statusCol.maxWidth > statusMaxAt100)
+
+        GotooKeyboardNavigation.fullKeyboardAccessOverrideForTesting = true
+        defer { GotooKeyboardNavigation.fullKeyboardAccessOverrideForTesting = nil }
+        wc.rebuildKeyViewLoop()
+        let loop = walkKeyViewLoop(in: win)
+        #expect(loop.closed)
+    }
+
+    @MainActor
+    @Test("FileHashWindowController batch table cells refresh fonts immediately when text scale changes")
+    func batchTableCellsRefreshFontsOnTextScaleChange() async throws {
+        _ = NSApplication.shared
+        let prevScale = AppState.shared.settings.textScale
+        defer { AppState.shared.applyTextScale(prevScale) }
+
+        let dir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("gotoo-batch-cells-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+        try Data("hello world".utf8).write(to: dir.appendingPathComponent("sample.bin"))
+
+        AppState.shared.applyTextScale(1.0)
+        let wc = FileHashWindowController(urls: [dir])
+        defer {
+            wc.close()
+            wc.window?.orderOut(nil)
+        }
+
+        for _ in 0..<50 {
+            if !wc.hasActiveHashTaskForTesting { break }
+            try await Task.sleep(for: .milliseconds(20))
+        }
+        try #require(!wc.displayedBatchRows.isEmpty)
+
+        let table = wc.batchTableViewForTesting
+        let pathCol = try #require(table.tableColumn(withIdentifier: NSUserInterfaceItemIdentifier("batchHash.path")))
+        let sizeCol = try #require(table.tableColumn(withIdentifier: NSUserInterfaceItemIdentifier("batchHash.size")))
+        let digestCol = try #require(table.tableColumn(withIdentifier: NSUserInterfaceItemIdentifier("batchHash.digest")))
+
+        let pathCell100 = try #require(wc.tableView(table, viewFor: pathCol, row: 0) as? NSTableCellView)
+        let sizeCell100 = try #require(wc.tableView(table, viewFor: sizeCol, row: 0) as? NSTableCellView)
+        let digestCell100 = try #require(wc.tableView(table, viewFor: digestCol, row: 0) as? NSTableCellView)
+
+        let pathSize100 = try #require(pathCell100.textField?.font?.pointSize)
+        let sizeSize100 = try #require(sizeCell100.textField?.font?.pointSize)
+        let digestSize100 = try #require(digestCell100.textField?.font?.pointSize)
+
+        AppState.shared.applyTextScale(2.0)
+
+        let pathCell200 = try #require(wc.tableView(table, viewFor: pathCol, row: 0) as? NSTableCellView)
+        let sizeCell200 = try #require(wc.tableView(table, viewFor: sizeCol, row: 0) as? NSTableCellView)
+        let digestCell200 = try #require(wc.tableView(table, viewFor: digestCol, row: 0) as? NSTableCellView)
+
+        #expect((pathCell200.textField?.font?.pointSize ?? 0) > pathSize100)
+        #expect((sizeCell200.textField?.font?.pointSize ?? 0) > sizeSize100)
+        #expect((digestCell200.textField?.font?.pointSize ?? 0) > digestSize100)
+    }
 }

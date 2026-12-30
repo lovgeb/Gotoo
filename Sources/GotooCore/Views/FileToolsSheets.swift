@@ -139,6 +139,9 @@ public final class FileHashWindowController:
     )
     private let batchScrollView = NSScrollView(frame: .zero)
     private let batchTableView = NSTableView(frame: .zero)
+    private let selectedDetailLabel = NSTextField(wrappingLabelWithString: "")
+
+    internal var visibleScreenFrameOverrideForTesting: NSRect?
 
     private var appliedExtraFooterHeight: CGFloat = 0
     private var hashTask: Task<Void, Never>?
@@ -263,6 +266,7 @@ public final class FileHashWindowController:
 
         if isBatchMode {
             algorithmLabel.textColor = theme.inkSecondary
+            selectedDetailLabel.textColor = theme.danger
             algorithmPopUp.applyTheme()
             mismatchesOnlyCheck.needsDisplay = true
             batchTableView.backgroundColor = .clear
@@ -283,9 +287,28 @@ public final class FileHashWindowController:
     public func applyTextScale() {
         operationBar.applyTextScale()
         if isBatchMode {
-            algorithmPopUp.applyTheme()
+            let titleFont = DesignTokens.fontMedium(13)
+            let secondaryFont = DesignTokens.fontSmall(11.5)
+            let detailFont = DesignTokens.fontSmall(11)
+            let buttonFont = DesignTokens.fontMedium(11)
+
+            fileNameLabel.font = titleFont
+            statusLabel.font = secondaryFont
+            algorithmLabel.font = secondaryFont
+            selectedDetailLabel.font = detailFont
+            closeBtn.font = buttonFont
+            copyAllBtn.font = buttonFont
+            importManifestBtn.font = buttonFont
+            exportManifestBtn.font = buttonFont
+
+            algorithmPopUp.applyTextScale()
+            mismatchesOnlyCheck.applyTextScale()
             DesignTokens.configureScaledRowHeight(28, for: batchTableView)
-            layoutBatchUI()
+            updateBatchTableColumnWidths()
+            batchTableView.reloadData()
+            updateSelectedRowDetail(relayout: false)
+            layoutBatchUI(resizeWindowToFit: true)
+            rebuildKeyViewLoop()
             return
         }
 
@@ -332,7 +355,7 @@ public final class FileHashWindowController:
 
     public func windowDidResize(_ notification: Notification) {
         if isBatchMode {
-            layoutBatchUI()
+            layoutBatchUI(resizeWindowToFit: false)
         }
     }
 
@@ -509,6 +532,17 @@ public final class FileHashWindowController:
         batchScrollView.borderType = .noBorder
         resultCard.addSubview(batchScrollView)
 
+        selectedDetailLabel.isEditable = false
+        selectedDetailLabel.isSelectable = false
+        selectedDetailLabel.isBordered = false
+        selectedDetailLabel.drawsBackground = false
+        selectedDetailLabel.font = DesignTokens.fontSmall(11)
+        selectedDetailLabel.textColor = theme.danger
+        selectedDetailLabel.lineBreakMode = .byWordWrapping
+        selectedDetailLabel.maximumNumberOfLines = 3
+        selectedDetailLabel.isHidden = true
+        content.addSubview(selectedDetailLabel)
+
         footerDivider.lineColor = theme.hairline.scalingAlpha(by: theme.isDark ? 1.05 : 0.75)
         content.addSubview(footerDivider)
 
@@ -530,7 +564,7 @@ public final class FileHashWindowController:
         copyAllBtn.action = #selector(copyAllHashes)
         content.addSubview(copyAllBtn)
 
-        layoutBatchUI()
+        layoutBatchUI(resizeWindowToFit: true)
     }
 
     private func configureBatchTableView() {
@@ -548,7 +582,7 @@ public final class FileHashWindowController:
         sizeCol.resizingMask = .userResizingMask
 
         let digestCol = NSTableColumn(identifier: BatchColumnID.digest)
-        digestCol.title = GotooL10n.text("fileTools.hash.batch.col.digest", defaultValue: "Digest")
+        digestCol.title = batchDigestColumnTitle(for: selectedAlgorithm)
         digestCol.width = 340
         digestCol.minWidth = 160
         digestCol.resizingMask = [.autoresizingMask, .userResizingMask]
@@ -564,6 +598,7 @@ public final class FileHashWindowController:
         batchTableView.addTableColumn(sizeCol)
         batchTableView.addTableColumn(digestCol)
         batchTableView.addTableColumn(statusCol)
+        updateBatchTableColumnWidths()
         batchTableView.headerView = NSTableHeaderView()
         batchTableView.columnAutoresizingStyle = .uniformColumnAutoresizingStyle
         batchTableView.backgroundColor = .clear
@@ -578,41 +613,253 @@ public final class FileHashWindowController:
         batchTableView.delegate = self
     }
 
-    private func layoutBatchUI() {
-        guard let content = window?.contentView else { return }
-        let width = content.bounds.width
-        let height = content.bounds.height
-        let margin: CGFloat = 16
+    private func batchDigestColumnTitle(for algorithm: ChecksumAlgorithm) -> String {
+        let baseTitle = GotooL10n.text("fileTools.hash.batch.col.digest", defaultValue: "Digest")
+        return "\(baseTitle) (\(algorithm.displayName))"
+    }
 
-        let footerBottom: CGFloat = 14
-        let footerTop: CGFloat = 8
-        let barHeight = operationBar.preferredHeight()
+    private func updateDigestColumnHeader() {
+        if let digestCol = batchTableView.tableColumn(withIdentifier: BatchColumnID.digest) {
+            digestCol.title = batchDigestColumnTitle(for: selectedAlgorithm)
+            batchTableView.headerView?.needsDisplay = true
+        }
+    }
+
+    private func updateBatchTableColumnWidths() {
+        if let sizeCol = batchTableView.tableColumn(withIdentifier: BatchColumnID.size) {
+            let minW = GotooScaledSheetLayout.textHeight(60)
+            let maxW = GotooScaledSheetLayout.textHeight(120)
+            sizeCol.minWidth = minW
+            sizeCol.maxWidth = maxW
+            sizeCol.width = max(minW, min(maxW, GotooScaledSheetLayout.textHeight(76)))
+        }
+        if let statusCol = batchTableView.tableColumn(withIdentifier: BatchColumnID.status) {
+            let minW = GotooScaledSheetLayout.textHeight(96)
+            let maxW = GotooScaledSheetLayout.textHeight(160)
+            statusCol.minWidth = minW
+            statusCol.maxWidth = maxW
+            statusCol.width = max(minW, min(maxW, GotooScaledSheetLayout.textHeight(120)))
+        }
+    }
+
+    private func scaledAlgorithmPopUpWidth() -> CGFloat {
+        let font = DesignTokens.fontSmall(12)
+        let widestTitle =
+            ChecksumAlgorithm.allCases
+            .map { ceil(($0.displayName as NSString).size(withAttributes: [.font: font]).width) }
+            .max() ?? 0
+        let paddedWidth = widestTitle + GotooScaledSheetLayout.textHeight(36)
+        return max(GotooScaledSheetLayout.textHeight(104), paddedWidth)
+    }
+
+    private func layoutBatchUI(resizeWindowToFit: Bool = false) {
+        guard let win = window, let content = win.contentView else { return }
+        let margin: CGFloat = 16
+        let controlGap: CGFloat = 8
+        let clusterGap: CGFloat = 12
+
+        let titleFont = fileNameLabel.font ?? DesignTokens.fontMedium(13)
+        let statusFont = statusLabel.font ?? DesignTokens.fontSmall(11.5)
+        let algoFont = algorithmLabel.font ?? DesignTokens.fontSmall(11.5)
+        let detailFont = selectedDetailLabel.font ?? DesignTokens.fontSmall(11)
+
+        let headerTopPad = GotooScaledSheetLayout.rowSpacing(12)
+        let headerGap = GotooScaledSheetLayout.rowSpacing(2)
+        let headerTitleH = GotooScaledSheetLayout.singleLineHeight(
+            for: titleFont,
+            minimum: GotooScaledSheetLayout.textHeight(17)
+        )
+        let headerStatusH = GotooScaledSheetLayout.singleLineHeight(
+            for: statusFont,
+            minimum: GotooScaledSheetLayout.textHeight(15)
+        )
+        let headerBlockH = headerTitleH + headerGap + headerStatusH
+        let iconSize = min(headerBlockH, GotooScaledSheetLayout.textHeight(22))
+
+        let toolbarGapFromHeader = GotooScaledSheetLayout.rowSpacing(8)
+        let toolbarRowGap = GotooScaledSheetLayout.rowSpacing(8)
+        let algoLabelH = GotooScaledSheetLayout.singleLineHeight(
+            for: algoFont,
+            minimum: GotooScaledSheetLayout.textHeight(16)
+        )
+        let toolbarControlH = max(
+            GotooScaledSheetLayout.controlHeight(28),
+            max(
+                max(ceil(algorithmPopUp.intrinsicContentSize.height), ceil(mismatchesOnlyCheck.intrinsicContentSize.height)),
+                max(
+                    max(ceil(importManifestBtn.intrinsicContentSize.height), ceil(exportManifestBtn.intrinsicContentSize.height)),
+                    algoLabelH
+                )
+            )
+        )
+
+        let algoLabelW = max(
+            GotooScaledSheetLayout.textHeight(56),
+            ceil(algorithmLabel.intrinsicContentSize.width) + 6
+        )
+        let popUpW = scaledAlgorithmPopUpWidth()
+        let checkW = max(
+            GotooScaledSheetLayout.textHeight(116),
+            ceil(mismatchesOnlyCheck.intrinsicContentSize.width) + 6
+        )
+        let importW = GotooScaledSheetLayout.buttonWidth(for: importManifestBtn, minimum: 124, extraPadding: 10)
+        let exportW = GotooScaledSheetLayout.buttonWidth(for: exportManifestBtn, minimum: 124, extraPadding: 10)
+
+        let leftClusterW = algoLabelW + 6 + popUpW + clusterGap + checkW
+        let rightClusterW = importW + controlGap + exportW
+
+        let footerBottom = GotooScaledSheetLayout.rowSpacing(12)
+        let footerTop = GotooScaledSheetLayout.rowSpacing(8)
+        let copyAllW = GotooScaledSheetLayout.buttonWidth(for: copyAllBtn, minimum: 114, extraPadding: 10)
+        let closeW = GotooScaledSheetLayout.buttonWidth(for: closeBtn, minimum: 72, extraPadding: 10)
+        let barHeight = max(
+            GotooScaledSheetLayout.controlHeight(28),
+            max(
+                operationBar.preferredHeight(),
+                max(ceil(copyAllBtn.intrinsicContentSize.height), ceil(closeBtn.intrinsicContentSize.height))
+            )
+        )
         let footerHeight = footerBottom + barHeight + footerTop
 
-        fileIconView.frame = NSRect(x: 18, y: height - 44, width: 22, height: 22)
-        fileNameLabel.frame = NSRect(x: 48, y: height - 34, width: max(120, width - 66), height: 17)
-        statusLabel.frame = NSRect(x: 48, y: height - 51, width: max(120, width - 66), height: 15)
+        let sectionGap = GotooScaledSheetLayout.rowSpacing(10)
+        let minToolbarW = margin * 2 + max(leftClusterW, rightClusterW)
+        let minFooterW = margin * 2 + GotooScaledSheetLayout.textHeight(120) + 10 + closeW + controlGap + copyAllW
+        let rawMinW = max(720, max(minToolbarW, minFooterW))
+        let twoRowToolbarH = toolbarControlH * 2 + toolbarRowGap
+        let minTableH = GotooScaledSheetLayout.textHeight(120)
+        let rawMinH = max(
+            420,
+            headerTopPad + headerBlockH + toolbarGapFromHeader + twoRowToolbarH + sectionGap + minTableH + sectionGap + footerHeight
+        )
 
-        let toolbarHeight = max(28, ceil(algorithmPopUp.intrinsicContentSize.height))
-        let toolbarY = height - 58 - toolbarHeight
-        let algoLabelWidth = max(56, ceil(algorithmLabel.intrinsicContentSize.width) + 4)
-        algorithmLabel.frame = NSRect(x: margin, y: toolbarY, width: algoLabelWidth, height: toolbarHeight)
+        let visibleFrame = visibleScreenFrameOverrideForTesting ?? win.screen?.visibleFrame
+        let clampedMinSize: NSSize
+        if let visibleFrame, visibleFrame.width > 0, visibleFrame.height > 0 {
+            clampedMinSize = NSSize(
+                width: min(rawMinW, max(520, floor(visibleFrame.width - 48))),
+                height: min(rawMinH, max(360, floor(visibleFrame.height - 48)))
+            )
+        } else {
+            clampedMinSize = NSSize(width: rawMinW, height: rawMinH)
+        }
+        win.minSize = clampedMinSize
 
-        let popUpWidth: CGFloat = 104
-        algorithmPopUp.frame = NSRect(x: algorithmLabel.frame.maxX + 6, y: toolbarY, width: popUpWidth, height: toolbarHeight)
+        if resizeWindowToFit {
+            let desiredSize = NSSize(
+                width: max(860, max(GotooScaledSheetLayout.textHeight(860), clampedMinSize.width)),
+                height: max(540, max(GotooScaledSheetLayout.textHeight(540), clampedMinSize.height))
+            )
+            let bounded: NSSize
+            if let overrideFrame = visibleScreenFrameOverrideForTesting {
+                bounded = GotooScaledSheetLayout.boundedSheetSize(
+                    desired: desiredSize,
+                    minSize: clampedMinSize,
+                    screenVisibleFrame: overrideFrame
+                )
+            } else {
+                bounded = GotooScaledSheetLayout.boundedSheetSize(
+                    desired: desiredSize,
+                    minSize: clampedMinSize,
+                    for: win
+                )
+            }
+            GotooScaledSheetLayout.applyContentSize(bounded, to: win)
+        }
 
-        let checkWidth = max(116, ceil(mismatchesOnlyCheck.intrinsicContentSize.width) + 6)
-        mismatchesOnlyCheck.frame = NSRect(x: algorithmPopUp.frame.maxX + 12, y: toolbarY, width: checkWidth, height: toolbarHeight)
+        let width = content.bounds.width
+        let height = content.bounds.height
 
-        let exportWidth = max(124, ceil(exportManifestBtn.intrinsicContentSize.width))
-        exportManifestBtn.frame = NSRect(x: width - margin - exportWidth, y: toolbarY, width: exportWidth, height: toolbarHeight)
+        let headerTitleY = height - headerTopPad - headerTitleH
+        let headerStatusY = headerTitleY - headerGap - headerStatusH
+        let headerBottomY = headerStatusY
+        let iconY = headerBottomY + floor((headerBlockH - iconSize) / 2)
+        let headerTextX = margin + iconSize + 8
+        let headerTextW = max(120, width - headerTextX - margin)
 
-        let importWidth = max(124, ceil(importManifestBtn.intrinsicContentSize.width))
-        importManifestBtn.frame = NSRect(x: exportManifestBtn.frame.minX - 8 - importWidth, y: toolbarY, width: importWidth, height: toolbarHeight)
+        fileIconView.frame = NSRect(x: margin, y: iconY, width: iconSize, height: iconSize)
+        fileNameLabel.frame = NSRect(x: headerTextX, y: headerTitleY, width: headerTextW, height: headerTitleH)
+        statusLabel.frame = NSRect(x: headerTextX, y: headerStatusY, width: headerTextW, height: headerStatusH)
 
-        let cardBottom = footerHeight + 10
-        let cardTop = toolbarY - 10
-        let cardHeight = max(120, cardTop - cardBottom)
+        let availableToolbarW = max(200, width - margin * 2)
+        let wrapsToolbar = (leftClusterW + clusterGap + rightClusterW) > availableToolbarW
+        let toolbarRow1Y = headerBottomY - toolbarGapFromHeader - toolbarControlH
+
+        algorithmLabel.frame = NSRect(x: margin, y: toolbarRow1Y, width: algoLabelW, height: toolbarControlH)
+        algorithmPopUp.frame = NSRect(
+            x: algorithmLabel.frame.maxX + 6,
+            y: toolbarRow1Y,
+            width: popUpW,
+            height: toolbarControlH
+        )
+        let checkX = algorithmPopUp.frame.maxX + clusterGap
+        let maxCheckW = max(DesignTokens.minPointerTargetSize, width - margin - checkX)
+        mismatchesOnlyCheck.frame = NSRect(
+            x: checkX,
+            y: toolbarRow1Y,
+            width: min(checkW, maxCheckW),
+            height: toolbarControlH
+        )
+
+        let toolbarBottomY: CGFloat
+        if wrapsToolbar {
+            let toolbarRow2Y = toolbarRow1Y - toolbarRowGap - toolbarControlH
+            importManifestBtn.frame = NSRect(
+                x: margin,
+                y: toolbarRow2Y,
+                width: importW,
+                height: toolbarControlH
+            )
+            exportManifestBtn.frame = NSRect(
+                x: importManifestBtn.frame.maxX + controlGap,
+                y: toolbarRow2Y,
+                width: exportW,
+                height: toolbarControlH
+            )
+            toolbarBottomY = toolbarRow2Y
+        } else {
+            exportManifestBtn.frame = NSRect(
+                x: width - margin - exportW,
+                y: toolbarRow1Y,
+                width: exportW,
+                height: toolbarControlH
+            )
+            importManifestBtn.frame = NSRect(
+                x: exportManifestBtn.frame.minX - controlGap - importW,
+                y: toolbarRow1Y,
+                width: importW,
+                height: toolbarControlH
+            )
+            toolbarBottomY = toolbarRow1Y
+        }
+
+        let cardBottom: CGFloat
+        if !selectedDetailLabel.isHidden, !selectedDetailLabel.stringValue.isEmpty {
+            let detailGap = GotooScaledSheetLayout.rowSpacing(6)
+            let detailW = max(200, width - margin * 2)
+            let minDetailH = GotooScaledSheetLayout.singleLineHeight(
+                for: detailFont,
+                minimum: GotooScaledSheetLayout.textHeight(16)
+            )
+            let detailH = GotooScaledSheetLayout.wrappingTextHeight(
+                for: selectedDetailLabel.stringValue,
+                font: detailFont,
+                width: detailW,
+                minimum: minDetailH
+            )
+            selectedDetailLabel.frame = NSRect(
+                x: margin,
+                y: footerHeight + detailGap,
+                width: detailW,
+                height: detailH
+            )
+            cardBottom = selectedDetailLabel.frame.maxY + detailGap
+        } else {
+            selectedDetailLabel.frame = .zero
+            cardBottom = footerHeight + sectionGap
+        }
+
+        let cardTop = toolbarBottomY - sectionGap
+        let cardHeight = max(80, cardTop - cardBottom)
         resultCard.frame = NSRect(x: margin, y: cardBottom, width: max(200, width - margin * 2), height: cardHeight)
         batchScrollView.frame = NSRect(
             x: 1,
@@ -622,10 +869,8 @@ public final class FileHashWindowController:
         )
 
         footerDivider.frame = NSRect(x: 0, y: footerHeight, width: width, height: DesignTokens.strokeHairline)
-        let copyAllWidth = max(114, ceil(copyAllBtn.intrinsicContentSize.width))
-        let closeWidth = max(72, ceil(closeBtn.intrinsicContentSize.width))
-        copyAllBtn.frame = NSRect(x: width - margin - copyAllWidth, y: footerBottom, width: copyAllWidth, height: barHeight)
-        closeBtn.frame = NSRect(x: copyAllBtn.frame.minX - 8 - closeWidth, y: footerBottom, width: closeWidth, height: barHeight)
+        copyAllBtn.frame = NSRect(x: width - margin - copyAllW, y: footerBottom, width: copyAllW, height: barHeight)
+        closeBtn.frame = NSRect(x: copyAllBtn.frame.minX - controlGap - closeW, y: footerBottom, width: closeW, height: barHeight)
         operationBar.frame = NSRect(
             x: margin,
             y: footerBottom,
@@ -708,7 +953,15 @@ public final class FileHashWindowController:
         selectedAlgorithm = algorithm
         algorithmPopUp.selectCase(algorithm, in: ChecksumAlgorithm.allCases)
         if isBatchMode {
+            updateDigestColumnHeader()
             batchTableView.reloadData()
+            let algorithmTitle = GotooL10n.text("fileTools.hash.batch.algorithm", defaultValue: "Algorithm")
+            announcementService.announce(
+                "\(algorithmTitle): \(algorithm.displayName)",
+                priority: .medium,
+                channel: .fileTools,
+                element: window
+            )
         }
     }
 
@@ -717,12 +970,43 @@ public final class FileHashWindowController:
         mismatchesOnlyCheck.isChecked = enabled
         if isBatchMode {
             batchTableView.reloadData()
+            updateSelectedRowDetail(relayout: true)
+            if enabled {
+                let filterTitle = GotooL10n.text("fileTools.hash.batch.mismatchesOnly", defaultValue: "Mismatches Only")
+                let filteredCount = displayedBatchRows.count
+                let totalCount = batchRows.count
+                let theme = AppState.shared.resolvedTheme
+                statusLabel.textColor = filteredCount > 0 ? theme.danger : theme.inkTertiary
+                statusLabel.setAccessibleStatus(
+                    "\(filterTitle): \(filteredCount) / \(totalCount)",
+                    priority: .medium,
+                    channel: .fileTools,
+                    service: announcementService,
+                    element: window
+                )
+            } else {
+                updateBatchSummaryStatus(announce: true)
+            }
         }
     }
 
     internal var operationBarForTesting: ToolOperationBar { operationBar }
     internal var hasActiveHashTaskForTesting: Bool { hashTask != nil }
     internal var batchTableViewForTesting: NSTableView { batchTableView }
+    internal var fileNameLabelForTesting: NSTextField { fileNameLabel }
+    internal var statusLabelForTesting: NSTextField { statusLabel }
+    internal var selectedDetailLabelForTesting: NSTextField { selectedDetailLabel }
+    internal var algorithmLabelForTesting: NSTextField { algorithmLabel }
+    internal var algorithmPopUpForTesting: GotooPopUpButton { algorithmPopUp }
+    internal var mismatchesOnlyCheckForTesting: GotooCheckBox { mismatchesOnlyCheck }
+    internal var importManifestBtnForTesting: GotooPillButton { importManifestBtn }
+    internal var exportManifestBtnForTesting: GotooPillButton { exportManifestBtn }
+    internal var closeBtnForTesting: GotooPillButton { closeBtn }
+    internal var copyAllBtnForTesting: GotooPillButton { copyAllBtn }
+
+    internal func copyAllHashesForTesting() {
+        copyAllHashes()
+    }
 
     internal func applyHashResultForTesting(_ res: Result<FileHashResult, FileOpError>) {
         stopActiveHashTask()
@@ -941,6 +1225,7 @@ public final class FileHashWindowController:
             self.hashCancelToken = nil
             self.operationBar.stop(hide: true)
             self.batchTableView.reloadData()
+            self.updateSelectedRowDetail(relayout: true)
             self.updateBatchSummaryStatus(announce: true)
         }
     }
@@ -984,6 +1269,7 @@ public final class FileHashWindowController:
         guard !parsed.entries.isEmpty else {
             batchRows = []
             batchTableView.reloadData()
+            updateSelectedRowDetail(relayout: true)
             statusLabel.textColor = AppState.shared.resolvedTheme.inkTertiary
             statusLabel.setAccessibleStatus(
                 GotooL10n.text("fileTools.hash.batch.status.emptyManifest", defaultValue: "No checksum entries found in manifest."),
@@ -1185,6 +1471,7 @@ public final class FileHashWindowController:
             self.hashCancelToken = nil
             self.operationBar.stop(hide: true)
             self.batchTableView.reloadData()
+            self.updateSelectedRowDetail(relayout: true)
             self.updateBatchSummaryStatus(announce: true)
         }
     }
@@ -1369,10 +1656,12 @@ public final class FileHashWindowController:
             guard !report.isEmpty else { return }
             NSPasteboard.general.clearContents()
             NSPasteboard.general.setString(report, forType: .string)
-            AppState.shared.setStatus(
-                GotooL10n.text("fileTools.hash.batch.status.copiedReport", defaultValue: "Copied batch checksum report"),
-                severity: .success
+            let copiedMessage = GotooL10n.text(
+                "fileTools.hash.batch.status.copiedReport",
+                defaultValue: "Copied batch checksum report"
             )
+            AppState.shared.setStatus(copiedMessage, severity: .success)
+            announcementService.announce(copiedMessage, priority: .medium, channel: .fileTools, element: window)
             return
         }
 
@@ -1471,13 +1760,16 @@ public final class FileHashWindowController:
         guard let tf = cell.textField else { return cell }
         switch columnID {
         case BatchColumnID.path:
+            tf.font = DesignTokens.fontSmall(11.5)
             tf.stringValue = item.relativePath
             tf.textColor = theme.inkPrimary
             tf.toolTip = item.relativePath
         case BatchColumnID.size:
+            tf.font = DesignTokens.fontMonoDigits(11)
             tf.stringValue = item.byteCount.map { FileSizeFormatter.formatCompact($0) } ?? "—"
             tf.textColor = theme.inkSecondary
         case BatchColumnID.digest:
+            tf.font = DesignTokens.fontMonospace(10.5)
             let digest = item.digestText(for: selectedAlgorithm)
             tf.stringValue = digest
             tf.textColor = item.state == .mismatch ? theme.danger : theme.inkPrimary
@@ -1486,6 +1778,53 @@ public final class FileHashWindowController:
             break
         }
         return cell
+    }
+
+    public func tableViewSelectionDidChange(_ notification: Notification) {
+        updateSelectedRowDetail(relayout: true)
+    }
+
+    private func problemDetailText(for item: BatchHashRow) -> String? {
+        switch item.state {
+        case .mismatch:
+            guard let expected = item.expectedDigest, !expected.isEmpty else { return nil }
+            let expectedText = String(
+                format: GotooL10n.text("fileTools.hash.batch.state.mismatchTooltip", defaultValue: "Expected: %@"),
+                expected
+            )
+            return "\(item.relativePath) · \(expectedText)"
+        case .error(let reason):
+            let trimmed = reason.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !trimmed.isEmpty else { return nil }
+            return "\(item.relativePath) · \(trimmed)"
+        case .pending, .computed, .match, .missing:
+            return nil
+        }
+    }
+
+    private func updateSelectedRowDetail(relayout: Bool) {
+        let selectedRow = batchTableView.selectedRow
+        let detailText: String?
+        if let item = displayedBatchRows[safe: selectedRow] {
+            detailText = problemDetailText(for: item)
+        } else {
+            detailText = nil
+        }
+
+        let wasHidden = selectedDetailLabel.isHidden
+        let previousText = selectedDetailLabel.stringValue
+        if let detailText {
+            selectedDetailLabel.stringValue = detailText
+            selectedDetailLabel.textColor = AppState.shared.resolvedTheme.danger
+            selectedDetailLabel.isHidden = false
+        } else {
+            selectedDetailLabel.stringValue = ""
+            selectedDetailLabel.isHidden = true
+        }
+
+        if relayout && (wasHidden != selectedDetailLabel.isHidden || previousText != selectedDetailLabel.stringValue) {
+            layoutBatchUI(resizeWindowToFit: false)
+        }
     }
 
     private func configureStatusBadge(_ badge: GotooStatusBadge, for item: BatchHashRow) {
@@ -1514,19 +1853,22 @@ public final class FileHashWindowController:
                 style: .compact
             )
         case .mismatch:
+            let statusText = GotooL10n.text("fileTools.hash.batch.state.mismatch", defaultValue: "Mismatch")
             let tooltip = item.expectedDigest.map {
                 String(
                     format: GotooL10n.text("fileTools.hash.batch.state.mismatchTooltip", defaultValue: "Expected: %@"),
                     $0
                 )
             }
+            let accessibilityLabel = tooltip.map { "\(statusText), \($0)" } ?? statusText
             badge.configure(
-                text: GotooL10n.text("fileTools.hash.batch.state.mismatch", defaultValue: "Mismatch"),
+                text: statusText,
                 tone: .danger,
                 symbol: "xmark.circle.fill",
                 surface: .surfaceRaised,
                 style: .compact,
-                tooltip: tooltip
+                tooltip: tooltip,
+                accessibilityLabel: accessibilityLabel
             )
         case .missing:
             badge.configure(
@@ -1537,13 +1879,17 @@ public final class FileHashWindowController:
                 style: .compact
             )
         case .error(let reason):
+            let statusText = GotooL10n.text("fileTools.hash.batch.state.error", defaultValue: "Error")
+            let trimmedReason = reason.trimmingCharacters(in: .whitespacesAndNewlines)
+            let accessibilityLabel = trimmedReason.isEmpty ? statusText : "\(statusText): \(trimmedReason)"
             badge.configure(
-                text: GotooL10n.text("fileTools.hash.batch.state.error", defaultValue: "Error"),
+                text: statusText,
                 tone: .danger,
                 symbol: "exclamationmark.triangle.fill",
                 surface: .surfaceRaised,
                 style: .compact,
-                tooltip: reason
+                tooltip: reason,
+                accessibilityLabel: accessibilityLabel
             )
         }
     }

@@ -318,4 +318,172 @@ struct BatchHashingAndManifestTests {
             Issue.record("Expected exportManifest to succeed")
         }
     }
+
+    // MARK: - Batch Accessibility, Detail Caption, & VoiceOver Announcements
+
+    @MainActor
+    private final class BatchAnnouncementPoster: AccessibilityAnnouncementPosting {
+        var messages: [String] = []
+
+        func postAnnouncement(
+            _ message: String,
+            priority: NSAccessibilityPriorityLevel,
+            element: Any?
+        ) {
+            messages.append(message)
+        }
+    }
+
+    @MainActor
+    private final class BatchManualScheduler: AccessibilityAnnouncementScheduling {
+        private final class WorkItem: AccessibilityScheduledWork {
+            let fireAt: Date
+            let action: @MainActor @Sendable () -> Void
+            var isCancelled = false
+
+            init(fireAt: Date, action: @escaping @MainActor @Sendable () -> Void) {
+                self.fireAt = fireAt
+                self.action = action
+            }
+
+            func cancel() {
+                isCancelled = true
+            }
+        }
+
+        var now = Date(timeIntervalSince1970: 1_700_000_000)
+        private var items: [WorkItem] = []
+
+        func schedule(
+            after delay: TimeInterval,
+            action: @escaping @MainActor @Sendable () -> Void
+        ) -> AccessibilityScheduledWork {
+            let item = WorkItem(fireAt: now.addingTimeInterval(max(0, delay)), action: action)
+            items.append(item)
+            return item
+        }
+
+        func advance(by seconds: TimeInterval) {
+            let target = now.addingTimeInterval(max(0, seconds))
+            while true {
+                let due =
+                    items
+                    .filter { !$0.isCancelled && $0.fireAt <= target }
+                    .sorted { $0.fireAt < $1.fireAt }
+                guard let next = due.first else { break }
+                now = next.fireAt
+                next.isCancelled = true
+                next.action()
+            }
+            now = target
+            items.removeAll { $0.isCancelled }
+        }
+    }
+
+    @MainActor
+    @Test("Batch mode exposes accessible status badges, keyboard-readable detail caption, and .fileTools announcements")
+    func batchAccessibilityBadgesCaptionAndAnnouncements() async throws {
+        _ = NSApplication.shared
+        let root = try makeTempDirectory()
+        defer { try? FileManager.default.removeItem(at: root) }
+
+        let goodFile = root.appendingPathComponent("good.txt")
+        let badFile = root.appendingPathComponent("bad.txt")
+        try Data("hello".utf8).write(to: goodFile)
+        try Data("tampered".utf8).write(to: badFile)
+
+        let expectedBadDigest = String(repeating: "0", count: 64)
+        let manifestURL = root.appendingPathComponent("SHA256SUMS")
+        let manifestContent = """
+            2cf24dba5fb0a30e26e83b2ac5b9e29e1b161e5c1fa7425e73043362938b9824  good.txt
+            \(expectedBadDigest)  bad.txt
+            2cf24dba5fb0a30e26e83b2ac5b9e29e1b161e5c1fa7425e73043362938b9824  missing.txt
+            2cf24dba5fb0a30e26e83b2ac5b9e29e1b161e5c1fa7425e73043362938b9824  ../escape.txt
+            """
+        try manifestContent.write(to: manifestURL, atomically: true, encoding: .utf8)
+
+        let poster = BatchAnnouncementPoster()
+        let scheduler = BatchManualScheduler()
+        let service = AccessibilityAnnouncementService(
+            poster: poster,
+            scheduler: scheduler,
+            nowProvider: { scheduler.now }
+        )
+
+        let batchWC = FileHashWindowController(urls: [manifestURL])
+        batchWC.announcementService = service
+        defer { batchWC.window?.close() }
+
+        for _ in 0..<50 {
+            if !batchWC.hasActiveHashTaskForTesting { break }
+            try await Task.sleep(for: .milliseconds(20))
+        }
+        try #require(batchWC.batchRows.count == 4)
+
+        let table = batchWC.batchTableViewForTesting
+        let statusCol = try #require(table.tableColumn(withIdentifier: NSUserInterfaceItemIdentifier("batchHash.status")))
+        let digestCol = try #require(table.tableColumn(withIdentifier: NSUserInterfaceItemIdentifier("batchHash.digest")))
+
+        // Mismatch status badge exposes expected digest in accessibilityLabel
+        let mismatchCell = try #require(batchWC.tableView(table, viewFor: statusCol, row: 1))
+        let mismatchBadge = try #require(mismatchCell.subviews.compactMap { $0 as? GotooStatusBadge }.first)
+        let mismatchLabel = try #require(mismatchBadge.accessibilityLabel())
+        #expect(mismatchLabel.contains(expectedBadDigest))
+
+        // Error status badge exposes failure reason in accessibilityLabel
+        let errorCell = try #require(batchWC.tableView(table, viewFor: statusCol, row: 3))
+        let errorBadge = try #require(errorCell.subviews.compactMap { $0 as? GotooStatusBadge }.first)
+        let errorLabel = try #require(errorBadge.accessibilityLabel())
+        let expectedErrorReason: String
+        if case .error(let reason) = batchWC.batchRows[3].state {
+            expectedErrorReason = reason
+        } else {
+            Issue.record("Expected row 3 to be in error state")
+            return
+        }
+        #expect(errorLabel.contains(expectedErrorReason))
+
+        // Keyboard row selection updates non-hover detail caption
+        table.selectRowIndexes(IndexSet(integer: 0), byExtendingSelection: false)
+        batchWC.tableViewSelectionDidChange(Notification(name: NSTableView.selectionDidChangeNotification, object: table))
+        #expect(batchWC.selectedDetailLabelForTesting.isHidden)
+
+        table.selectRowIndexes(IndexSet(integer: 1), byExtendingSelection: false)
+        batchWC.tableViewSelectionDidChange(Notification(name: NSTableView.selectionDidChangeNotification, object: table))
+        #expect(!batchWC.selectedDetailLabelForTesting.isHidden)
+        #expect(batchWC.selectedDetailLabelForTesting.stringValue.contains(expectedBadDigest))
+
+        table.selectRowIndexes(IndexSet(integer: 3), byExtendingSelection: false)
+        batchWC.tableViewSelectionDidChange(Notification(name: NSTableView.selectionDidChangeNotification, object: table))
+        #expect(!batchWC.selectedDetailLabelForTesting.isHidden)
+        #expect(batchWC.selectedDetailLabelForTesting.stringValue.contains(expectedErrorReason))
+
+        // Clear any prior startup announcements before testing user actions
+        scheduler.advance(by: 2.0)
+        poster.messages.removeAll()
+
+        // Algorithm switch updates digest column header and announces on .fileTools
+        batchWC.setAlgorithm(.md5)
+        #expect(digestCol.title.contains("MD5"))
+        scheduler.advance(by: 2.0)
+        let algoAnnouncement = try #require(poster.messages.last)
+        #expect(algoAnnouncement.contains("MD5"))
+
+        // Mismatches-only filter refreshes statusLabel and announces filtered count
+        poster.messages.removeAll()
+        batchWC.setShowMismatchesOnly(true)
+        #expect(batchWC.statusLabelForTesting.stringValue.contains("3"))
+        #expect(batchWC.statusLabelForTesting.stringValue.contains("4"))
+        scheduler.advance(by: 2.0)
+        let filterAnnouncement = try #require(poster.messages.last)
+        #expect(filterAnnouncement.contains("3"))
+        #expect(filterAnnouncement.contains("4"))
+
+        // Copy report announces on .fileTools
+        poster.messages.removeAll()
+        batchWC.copyAllHashesForTesting()
+        scheduler.advance(by: 2.0)
+        let copyAnnouncement = try #require(poster.messages.last)
+        #expect(!copyAnnouncement.isEmpty)
+    }
 }
