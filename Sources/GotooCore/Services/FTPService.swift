@@ -998,7 +998,8 @@ public enum FTPService {
         remotePath: String,
         password: String? = nil,
         tailscaleRoute: TailscaleDialRoute? = nil,
-        maxDepth: Int = 32
+        maxDepth: Int = 32,
+        maxConcurrency: Int = NetworkService.defaultRemoteDirectorySizeConcurrency(for: .ftp)
     ) async -> Result<NetworkService.RemoteDirectorySizeResult, FileOpError> {
         let normalizedPath: String
         switch validateFTPRemotePath(remotePath) {
@@ -1009,6 +1010,7 @@ public enum FTPService {
         return await NetworkService.calculateDirectorySizeByTraversal(
             rootPath: normalizedPath,
             maxDepth: maxDepth,
+            maxConcurrency: maxConcurrency,
             listDirectory: { path in
                 await BlockingIOExecutor.run(qos: .userInitiated) {
                     listFTP(
