@@ -1056,87 +1056,15 @@ public final class GhostDiffWindowController: GotooAccessibleWindowController, G
 }
 
 @MainActor
-internal final class GhostDiffTableView: NSTableView {
+internal final class GhostDiffTableView: KeyboardFocusTableView {
     var onSpacePressed: ((Int) -> Void)?
-    private(set) var showsKeyboardFocusRing: Bool = false
 
-    var isKeyboardFocused: Bool {
-        showsKeyboardFocusRing && window?.isKeyWindow == true && window?.firstResponder === self
-    }
-
-    deinit {
-        NotificationCenter.default.removeObserver(self)
-    }
-
-    override func viewDidMoveToWindow() {
-        super.viewDidMoveToWindow()
-        NotificationCenter.default.removeObserver(self, name: NSWindow.didBecomeKeyNotification, object: nil)
-        NotificationCenter.default.removeObserver(self, name: NSWindow.didResignKeyNotification, object: nil)
-        if let win = window {
-            NotificationCenter.default.addObserver(
-                self,
-                selector: #selector(handleWindowKeyStateChanged),
-                name: NSWindow.didBecomeKeyNotification,
-                object: win
-            )
-            NotificationCenter.default.addObserver(
-                self,
-                selector: #selector(handleWindowKeyStateChanged),
-                name: NSWindow.didResignKeyNotification,
-                object: win
-            )
-        } else {
-            showsKeyboardFocusRing = false
-        }
-        invalidateVisibleRowFocusRings()
-    }
-
-    @objc private func handleWindowKeyStateChanged() {
-        invalidateVisibleRowFocusRings()
-    }
-
-    override func becomeFirstResponder() -> Bool {
-        let accepted = super.becomeFirstResponder()
-        if accepted {
-            showsKeyboardFocusRing = !isCurrentEventMouseClick()
-            invalidateVisibleRowFocusRings()
-        }
-        return accepted
-    }
-
-    override func resignFirstResponder() -> Bool {
-        let resigned = super.resignFirstResponder()
-        if resigned {
-            showsKeyboardFocusRing = false
-            invalidateVisibleRowFocusRings()
-        }
-        return resigned
-    }
-
-    override func mouseDown(with event: NSEvent) {
-        if showsKeyboardFocusRing {
-            showsKeyboardFocusRing = false
-            invalidateVisibleRowFocusRings()
-        }
-        super.mouseDown(with: event)
-    }
-
-    override func keyDown(with event: NSEvent) {
-        if !showsKeyboardFocusRing && window?.firstResponder === self {
-            showsKeyboardFocusRing = true
-            invalidateVisibleRowFocusRings()
-        }
+    override func handleKeyboardKeyDown(_ event: NSEvent) -> Bool {
         if event.keyCode == 49 && selectedRow >= 0 {
             onSpacePressed?(selectedRow)
-            return
+            return true
         }
-        super.keyDown(with: event)
-    }
-
-    func invalidateVisibleRowFocusRings() {
-        enumerateAvailableRowViews { rowView, _ in
-            rowView.needsDisplay = true
-        }
+        return false
     }
 }
 
@@ -1164,15 +1092,8 @@ extension GhostDiffWindowController: NSTableViewDataSource, NSTableViewDelegate 
 }
 
 @MainActor
-internal final class GhostDiffRowView: NSTableRowView {
+internal final class GhostDiffRowView: KeyboardFocusTableRowView {
     private var hovered = false
-
-    override var isSelected: Bool { didSet { needsDisplay = true } }
-
-    var shouldDrawKeyboardFocusRing: Bool {
-        guard isSelected, let tableView = superview as? GhostDiffTableView else { return false }
-        return tableView.isKeyboardFocused
-    }
 
     override func updateTrackingAreas() {
         super.updateTrackingAreas()
@@ -1196,23 +1117,15 @@ internal final class GhostDiffRowView: NSTableRowView {
         needsDisplay = true
     }
 
-    override func draw(_ dirtyRect: NSRect) {
-        let theme = AppState.shared.resolvedTheme
-        let rect = bounds.insetBy(dx: 4, dy: 2)
-        let path = NSBezierPath(roundedRect: rect, xRadius: DesignTokens.radiusRow, yRadius: DesignTokens.radiusRow)
+    override func pillFillColor(for theme: ResolvedTheme) -> NSColor? {
         if isSelected {
-            theme.rowSelected.setFill()
-            path.fill()
-        } else if hovered {
-            theme.rowHover.setFill()
-            path.fill()
+            return theme.rowSelected
         }
-        if shouldDrawKeyboardFocusRing {
-            GotooFocusableView.drawFocusRing(in: rect, cornerRadius: DesignTokens.radiusRow, lineWidth: 1.5)
+        if hovered {
+            return theme.rowHover
         }
+        return nil
     }
-
-    override func drawSelection(in dirtyRect: NSRect) {}
 }
 
 @MainActor
