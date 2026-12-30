@@ -537,33 +537,6 @@ public enum SSHHostKeyService {
         return .success(fingerprints)
     }
 
-    /// Removes the stale host key entry via `/usr/bin/ssh-keygen -R` and evicts matching ControlMaster sockets.
-    public static func removeKnownHostKey(
-        host: String,
-        port: Int,
-        knownHostsPath: String? = nil,
-        controlMasterPool: SSHControlMasterPool = .shared
-    ) async -> Result<Void, FileOpError> {
-        let removeResult = await runRemoveKnownHostKeyCommand(
-            host: host,
-            port: port,
-            knownHostsPath: knownHostsPath,
-            allowedBaseDirectory: nil
-        )
-        if case .failure(let err) = removeResult {
-            return .failure(err)
-        }
-
-        let evicted = controlMasterPool.evictSockets(forHost: host, port: port)
-        ProtocolTranscriptStore.shared.record(
-            protocolKind: .ssh,
-            direction: .status,
-            host: port == 22 ? host : "\(host):\(port)",
-            message: "Removed stale known_hosts key and evicted \(evicted) pooled control socket(s)."
-        )
-        return .success(())
-    }
-
     /// Atomically replaces a stale host key entry with user-verified fingerprints:
     /// validates fingerprints, snapshots existing `known_hosts` content, runs `ssh-keygen -R`,
     /// writes the verified key lines with `0o600` permissions, and evicts pooled sockets.

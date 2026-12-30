@@ -110,22 +110,6 @@ public enum SyncEndpointReference: Codable, Equatable, Hashable, Sendable {
             passwordLookup: { KeychainHelper.loadPassword(account: $0) }
         )
     }
-
-    public func resolveEndpointAsync(
-        snapshot: SyncEndpointResolutionSnapshot,
-        passwordLookup: @escaping @Sendable (String) -> String? = { KeychainHelper.loadPassword(account: $0) }
-    ) async -> (any SyncEndpoint)? {
-        let reference = self
-        return await Task.detached(priority: .userInitiated) {
-            reference.resolveEndpoint(
-                servers: snapshot.servers,
-                cloudAccounts: snapshot.cloudAccounts,
-                cloudService: snapshot.cloudService,
-                tailscaleStatus: snapshot.tailscaleStatus,
-                passwordLookup: passwordLookup
-            )
-        }.value
-    }
 }
 
 /// Immutable value snapshot captured on `@MainActor` so Keychain lookups and endpoint construction
@@ -680,35 +664,6 @@ public enum SyncPresetStore {
             return true
         }
         return result.wrote ? result.presets : nil
-    }
-
-    @discardableResult
-    public static func update(
-        id: UUID,
-        in url: URL = defaultFileURL,
-        touchUpdatedAt: Bool = true,
-        mutate: (inout SyncPreset) -> Void
-    ) -> SyncPreset? {
-        let result = mutateAndPersist(for: url) { all -> SyncPreset? in
-            guard let idx = all.firstIndex(where: { $0.id == id }) else { return nil }
-            mutate(&all[idx])
-            if touchUpdatedAt {
-                all[idx].updatedAt = Date()
-            }
-            return all[idx]
-        }
-        return result.wrote ? result.value : nil
-    }
-
-    @discardableResult
-    public static func updateOutcome(
-        id: UUID,
-        outcome: SyncletRunOutcome,
-        in url: URL = defaultFileURL
-    ) -> SyncPreset? {
-        update(id: id, in: url, touchUpdatedAt: false) { preset in
-            preset.lastRunOutcome = outcome
-        }
     }
 
     public static func delete(id: UUID, from url: URL = defaultFileURL) {
