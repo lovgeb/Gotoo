@@ -2268,7 +2268,7 @@ private final class FolderSyncRowCell: NSTableCellView, TextScaleResponsive {
 
 /// Modal sheet for saving or updating a Folder Sync preset / Synclet configuration.
 @MainActor
-public final class SaveSyncPresetSheetController: GotooAccessibleWindowController {
+public final class SaveSyncPresetSheetController: GotooAccessibleWindowController, GotooThemeable, TextScaleResponsive {
     private static let schedulePresets: [SyncletSchedule] = [
         .manual,
         .onLaunch,
@@ -2321,42 +2321,28 @@ public final class SaveSyncPresetSheetController: GotooAccessibleWindowControlle
         win.isReleasedWhenClosed = false
         super.init(window: win)
         buildUI(initial: initial)
+        registerForThemeUpdates()
+        applyTheme()
+        rebuildKeyViewLoop()
     }
 
     required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
 
     private func buildUI(initial: FolderSyncWindowController.SaveSyncPresetConfiguration) {
         guard let win = window, let content = win.contentView else { return }
-        let theme = AppState.shared.resolvedTheme
-        win.appearance = theme.appearance
         win.titlebarAppearsTransparent = true
-        win.backgroundColor = theme.windowBackground
         content.wantsLayer = true
-        content.layer?.backgroundColor = theme.windowBackground.cgColor
-
-        let pad: CGFloat = 20
-        let contentW = content.bounds.width - pad * 2
 
         titleLabel.stringValue = GotooL10n.text("folderSync.saveSheet.title", defaultValue: "Save Synclet Preset")
-        titleLabel.font = DesignTokens.fontTitle(14)
-        titleLabel.textColor = theme.inkPrimary
-        titleLabel.frame = NSRect(x: pad, y: content.bounds.height - 40, width: contentW, height: 22)
         content.addSubview(titleLabel)
 
         subtitleLabel.stringValue = GotooL10n.text(
             "folderSync.saveSheet.subtitle",
             defaultValue: "Only endpoint references are stored on disk; passwords are always resolved from Keychain."
         )
-        subtitleLabel.font = DesignTokens.fontSmall(11.5)
-        subtitleLabel.textColor = theme.inkSecondary
-        subtitleLabel.maximumNumberOfLines = 2
-        subtitleLabel.frame = NSRect(x: pad, y: content.bounds.height - 76, width: contentW, height: 32)
         content.addSubview(subtitleLabel)
 
         nameLabel.stringValue = GotooL10n.text("folderSync.saveSheet.nameLabel", defaultValue: "Name")
-        nameLabel.font = DesignTokens.fontSmall(12)
-        nameLabel.textColor = theme.inkSecondary
-        nameLabel.frame = NSRect(x: pad, y: content.bounds.height - 104, width: contentW, height: 18)
         content.addSubview(nameLabel)
 
         nameField.stringValue = initial.name
@@ -2364,9 +2350,6 @@ public final class SaveSyncPresetSheetController: GotooAccessibleWindowControlle
             "folderSync.saveSheet.namePlaceholder",
             defaultValue: "e.g. Deploy Site to Production"
         )
-        nameField.font = DesignTokens.fontBody(13)
-        nameField.frame = NSRect(x: pad, y: content.bounds.height - 138, width: contentW, height: 30)
-        nameField.applyTheme()
         nameField.onTextChanged = { [weak self] _ in
             self?.updateSaveEnabled()
         }
@@ -2377,67 +2360,245 @@ public final class SaveSyncPresetSheetController: GotooAccessibleWindowControlle
         content.addSubview(nameField)
 
         scheduleLabel.stringValue = GotooL10n.text("folderSync.saveSheet.scheduleLabel", defaultValue: "Schedule")
-        scheduleLabel.font = DesignTokens.fontSmall(12)
-        scheduleLabel.textColor = theme.inkSecondary
-        scheduleLabel.frame = NSRect(x: pad, y: content.bounds.height - 180, width: 88, height: 28)
         content.addSubview(scheduleLabel)
 
         let selectedScheduleIdx = scheduleOptions.firstIndex(of: initial.schedule) ?? 0
         schedulePopUp.setItems(scheduleOptions.map(\.localizedTitle), selectedIndex: selectedScheduleIdx)
-        schedulePopUp.frame = NSRect(x: pad + 92, y: content.bounds.height - 180, width: contentW - 92, height: 28)
         GotooAccessibilityHelpers.associateLabel(scheduleLabel, with: schedulePopUp)
         content.addSubview(schedulePopUp)
 
         pinSidebarSwitch.isOn = initial.showInSidebar
-        pinSidebarSwitch.frame = NSRect(x: pad, y: content.bounds.height - 214, width: 34, height: 20)
         content.addSubview(pinSidebarSwitch)
 
         pinSidebarLabel.stringValue = GotooL10n.text(
             "folderSync.saveSheet.pinSidebar",
             defaultValue: "Pin Synclet to Sidebar for one-click runs"
         )
-        pinSidebarLabel.font = DesignTokens.fontSmall(12)
-        pinSidebarLabel.textColor = theme.inkPrimary
-        pinSidebarLabel.frame = NSRect(x: pad + 42, y: content.bounds.height - 214, width: contentW - 42, height: 20)
         GotooAccessibilityHelpers.associateLabel(pinSidebarLabel, with: pinSidebarSwitch)
         content.addSubview(pinSidebarLabel)
 
         allowRemoteDeleteSwitch.isOn = initial.allowUnattendedRemoteDelete
-        allowRemoteDeleteSwitch.frame = NSRect(x: pad, y: content.bounds.height - 244, width: 34, height: 20)
         content.addSubview(allowRemoteDeleteSwitch)
 
         allowRemoteDeleteLabel.stringValue = GotooL10n.text(
             "folderSync.saveSheet.allowUnattendedRemoteDelete",
             defaultValue: "Allow unattended permanent remote deletions"
         )
-        allowRemoteDeleteLabel.font = DesignTokens.fontSmall(12)
-        allowRemoteDeleteLabel.textColor = theme.inkSecondary
-        allowRemoteDeleteLabel.frame = NSRect(x: pad + 42, y: content.bounds.height - 244, width: contentW - 42, height: 20)
         GotooAccessibilityHelpers.associateLabel(allowRemoteDeleteLabel, with: allowRemoteDeleteSwitch)
         content.addSubview(allowRemoteDeleteLabel)
 
         saveButton.target = self
         saveButton.action = #selector(saveAction)
         saveButton.keyEquivalent = "\r"
-        let saveW = max(84, ceil(saveButton.intrinsicContentSize.width) + 12)
-        saveButton.frame = NSRect(x: content.bounds.width - pad - saveW, y: 16, width: saveW, height: 28)
         content.addSubview(saveButton)
 
         cancelButton.target = self
         cancelButton.action = #selector(cancelAction)
         cancelButton.keyEquivalent = "\u{1b}"
-        let cancelW = max(76, ceil(cancelButton.intrinsicContentSize.width) + 12)
-        cancelButton.frame = NSRect(x: saveButton.frame.minX - 10 - cancelW, y: 16, width: cancelW, height: 28)
         content.addSubview(cancelButton)
 
         updateSaveEnabled()
-        rebuildKeyViewLoop()
+        applyTextScale()
 
         DispatchQueue.main.async { [weak self] in
             guard let self, let win = self.window else { return }
             win.makeFirstResponder(self.nameField.textField)
             self.nameField.textField.currentEditor()?.selectAll(nil)
         }
+    }
+
+    public func applyTheme() {
+        let theme = AppState.shared.resolvedTheme
+        window?.appearance = theme.appearance
+        window?.backgroundColor = theme.windowBackground
+        window?.contentView?.layer?.backgroundColor = theme.windowBackground.cgColor
+        titleLabel.textColor = theme.inkPrimary
+        subtitleLabel.textColor = theme.inkSecondary
+        nameLabel.textColor = theme.inkSecondary
+        nameField.applyTheme()
+        scheduleLabel.textColor = theme.inkSecondary
+        schedulePopUp.applyTheme()
+        pinSidebarSwitch.applyTheme()
+        pinSidebarLabel.textColor = theme.inkPrimary
+        allowRemoteDeleteSwitch.applyTheme()
+        allowRemoteDeleteLabel.textColor = theme.inkSecondary
+        cancelButton.needsDisplay = true
+        saveButton.needsDisplay = true
+        applyTextScale()
+    }
+
+    public func applyTextScale() {
+        guard let win = window, let content = win.contentView else { return }
+
+        let titleFont = DesignTokens.fontTitle(14)
+        let subtitleFont = DesignTokens.fontSmall(11.5)
+        let labelFont = DesignTokens.fontSmall(12)
+        let fieldFont = DesignTokens.fontBody(13)
+        let buttonFont = DesignTokens.fontMedium(12)
+
+        titleLabel.font = titleFont
+        subtitleLabel.font = subtitleFont
+        nameLabel.font = labelFont
+        nameField.font = fieldFont
+        nameField.applyTextScale()
+        scheduleLabel.font = labelFont
+        schedulePopUp.applyTextScale()
+        pinSidebarLabel.font = labelFont
+        allowRemoteDeleteLabel.font = labelFont
+        cancelButton.font = buttonFont
+        saveButton.font = buttonFont
+
+        let pad: CGFloat = 20
+        let topMargin = GotooScaledSheetLayout.rowSpacing(18)
+        let titleSubtitleGap = GotooScaledSheetLayout.rowSpacing(4)
+        let subtitleNameGap = GotooScaledSheetLayout.rowSpacing(10)
+        let nameFieldGap = GotooScaledSheetLayout.rowSpacing(4)
+        let fieldScheduleGap = GotooScaledSheetLayout.rowSpacing(14)
+        let schedulePinGap = GotooScaledSheetLayout.rowSpacing(12)
+        let toggleGap = GotooScaledSheetLayout.rowSpacing(8)
+        let toggleFooterGap = GotooScaledSheetLayout.rowSpacing(14)
+        let footerBottom = GotooScaledSheetLayout.rowSpacing(16)
+        let scheduleGap = GotooScaledSheetLayout.rowSpacing(6)
+        let switchGap = GotooScaledSheetLayout.rowSpacing(8)
+        let buttonGap = GotooScaledSheetLayout.rowSpacing(10)
+
+        let titleH = GotooScaledSheetLayout.singleLineHeight(
+            for: titleFont,
+            minimum: GotooScaledSheetLayout.textHeight(22)
+        )
+        let nameLabelH = GotooScaledSheetLayout.singleLineHeight(
+            for: labelFont,
+            minimum: GotooScaledSheetLayout.textHeight(18)
+        )
+        let nameFieldH = max(
+            GotooScaledSheetLayout.controlHeight(30),
+            GotooScaledSheetLayout.singleLineHeight(for: fieldFont, extraPadding: 8)
+        )
+        let scheduleRowH = max(
+            GotooScaledSheetLayout.controlHeight(28),
+            GotooScaledSheetLayout.singleLineHeight(for: labelFont, minimum: DesignTokens.minPointerTargetSize)
+        )
+        let toggleRowH = max(
+            GotooScaledSheetLayout.controlHeight(DesignTokens.minPointerTargetSize),
+            GotooScaledSheetLayout.singleLineHeight(for: labelFont, minimum: DesignTokens.minPointerTargetSize)
+        )
+        let btnH = max(
+            GotooScaledSheetLayout.controlHeight(28),
+            GotooScaledSheetLayout.singleLineHeight(for: buttonFont, minimum: DesignTokens.minPointerTargetSize)
+        )
+
+        let switchW = max(CGFloat(36), ceil(pinSidebarSwitch.intrinsicContentSize.width))
+        let scheduleLabelW = GotooScaledSheetLayout.labelWidth(for: [scheduleLabel], minimum: 88, padding: 6)
+        let schedulePopUpMinW = max(
+            GotooScaledSheetLayout.textHeight(220),
+            ceil(schedulePopUp.intrinsicContentSize.width) + 12
+        )
+        let maxToggleLabelW = max(
+            ceil(pinSidebarLabel.intrinsicContentSize.width),
+            ceil(allowRemoteDeleteLabel.intrinsicContentSize.width)
+        )
+        let saveW = GotooScaledSheetLayout.buttonWidth(for: saveButton, minimum: 84, extraPadding: 12)
+        let cancelW = GotooScaledSheetLayout.buttonWidth(for: cancelButton, minimum: 76, extraPadding: 12)
+
+        let scheduleRequiredW = pad * 2 + scheduleLabelW + scheduleGap + schedulePopUpMinW
+        let toggleRequiredW = pad * 2 + switchW + switchGap + maxToggleLabelW + 4
+        let footerRequiredW = pad * 2 + saveW + cancelW + buttonGap
+        let headerRequiredW =
+            pad * 2
+            + max(
+                ceil(titleLabel.intrinsicContentSize.width),
+                ceil(nameLabel.intrinsicContentSize.width)
+            )
+            + 4
+
+        let desiredW = max(
+            GotooScaledSheetLayout.textHeight(452),
+            max(max(scheduleRequiredW, toggleRequiredW), max(footerRequiredW, headerRequiredW))
+        )
+        let widthBounded = GotooScaledSheetLayout.boundedSheetSize(
+            desired: NSSize(width: desiredW, height: 292),
+            minSize: NSSize(width: 452, height: 292),
+            for: win
+        )
+        let previewContentW = max(180, widthBounded.width - pad * 2)
+        let subtitleH = GotooScaledSheetLayout.wrappingTextHeight(
+            for: subtitleLabel.stringValue,
+            font: subtitleFont,
+            width: previewContentW,
+            minimum: GotooScaledSheetLayout.singleLineHeight(for: subtitleFont)
+        )
+
+        let desiredH = max(
+            CGFloat(292),
+            topMargin
+                + titleH
+                + titleSubtitleGap
+                + subtitleH
+                + subtitleNameGap
+                + nameLabelH
+                + nameFieldGap
+                + nameFieldH
+                + fieldScheduleGap
+                + scheduleRowH
+                + schedulePinGap
+                + toggleRowH
+                + toggleGap
+                + toggleRowH
+                + toggleFooterGap
+                + btnH
+                + footerBottom
+        )
+        let bounded = GotooScaledSheetLayout.boundedSheetSize(
+            desired: NSSize(width: desiredW, height: desiredH),
+            minSize: NSSize(width: 452, height: 292),
+            for: win
+        )
+
+        GotooScaledSheetLayout.applyContentSize(bounded, to: win)
+
+        let width = content.bounds.width
+        let height = content.bounds.height
+        let contentW = max(180, width - pad * 2)
+
+        let titleY = height - topMargin - titleH
+        titleLabel.frame = NSRect(x: pad, y: titleY, width: contentW, height: titleH)
+
+        let subtitleY = titleY - titleSubtitleGap - subtitleH
+        subtitleLabel.frame = NSRect(x: pad, y: subtitleY, width: contentW, height: subtitleH)
+
+        let nameLabelY = subtitleY - subtitleNameGap - nameLabelH
+        nameLabel.frame = NSRect(x: pad, y: nameLabelY, width: contentW, height: nameLabelH)
+
+        let nameFieldY = nameLabelY - nameFieldGap - nameFieldH
+        nameField.frame = NSRect(x: pad, y: nameFieldY, width: contentW, height: nameFieldH)
+
+        let scheduleY = nameFieldY - fieldScheduleGap - scheduleRowH
+        let schedulePopUpX = pad + scheduleLabelW + scheduleGap
+        let schedulePopUpW = max(120, width - pad - schedulePopUpX)
+        scheduleLabel.frame = NSRect(x: pad, y: scheduleY, width: scheduleLabelW, height: scheduleRowH)
+        schedulePopUp.frame = NSRect(x: schedulePopUpX, y: scheduleY, width: schedulePopUpW, height: scheduleRowH)
+
+        let toggleLabelX = pad + switchW + switchGap
+        let toggleLabelW = max(120, width - pad - toggleLabelX)
+
+        let pinY = scheduleY - schedulePinGap - toggleRowH
+        pinSidebarSwitch.frame = NSRect(x: pad, y: pinY, width: switchW, height: toggleRowH)
+        pinSidebarLabel.frame = NSRect(x: toggleLabelX, y: pinY, width: toggleLabelW, height: toggleRowH)
+
+        let allowDeleteY = pinY - toggleGap - toggleRowH
+        allowRemoteDeleteSwitch.frame = NSRect(x: pad, y: allowDeleteY, width: switchW, height: toggleRowH)
+        allowRemoteDeleteLabel.frame = NSRect(x: toggleLabelX, y: allowDeleteY, width: toggleLabelW, height: toggleRowH)
+
+        saveButton.frame = NSRect(x: width - pad - saveW, y: footerBottom, width: saveW, height: btnH)
+        cancelButton.frame = NSRect(
+            x: saveButton.frame.minX - buttonGap - cancelW,
+            y: footerBottom,
+            width: cancelW,
+            height: btnH
+        )
+
+        content.needsLayout = true
+        content.needsDisplay = true
     }
 
     public override func preferredInitialFirstResponder() -> NSView? {
