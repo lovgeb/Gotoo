@@ -1779,7 +1779,7 @@ public final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate,
                 return true
             }
         case #selector(calcHash):
-            return sel.count == 1 && !sel[0].isDirectory && !sel[0].isRemote
+            return sel.contains(where: \.isHashableLocalItem)
         case #selector(convertImages):
             return sel.contains(where: \.isConvertibleMedia)
         case #selector(rotateImageLeft), #selector(rotateImageRight):
