@@ -180,6 +180,11 @@ public struct SearchQuery: Sendable {
     public let requiredResourceKeys: [URLResourceKey]
     private let evaluationRootGroup: SearchRuleGroup
     private let compiledRegexes: [String: NSRegularExpression]
+    private let resolvedTagAliases: [String: [String]]
+
+    internal var evaluationRootGroupForTesting: SearchRuleGroup {
+        evaluationRootGroup
+    }
 
     private static let imageExtensions: Set<String> = [
         "jpg", "jpeg", "png", "gif", "webp", "tiff", "tif", "heic", "heif", "bmp", "svg", "icns",
@@ -297,20 +302,24 @@ public struct SearchQuery: Sendable {
         self.rawQuery = rawQuery
         let parsed = Self.parse(rawQuery)
         let builtRoot = Self.ruleGroup(fromOrGroups: parsed)
+        let evaluationRoot = Self.sortedForEvaluation(builtRoot)
         self.orGroups = parsed
         self.rootGroup = builtRoot
-        self.evaluationRootGroup = Self.sortedForEvaluation(builtRoot)
+        self.evaluationRootGroup = evaluationRoot
         self.requiredResourceKeys = Self.computeRequiredResourceKeys(for: builtRoot)
-        self.compiledRegexes = Self.compileRegexes(in: builtRoot)
+        self.compiledRegexes = Self.compileRegexes(in: evaluationRoot)
+        self.resolvedTagAliases = Self.resolveTagAliases(in: evaluationRoot)
     }
 
     public init(ruleGroup: SearchRuleGroup, rawQuery: String? = nil) {
+        let evaluationRoot = Self.sortedForEvaluation(ruleGroup)
         self.rootGroup = ruleGroup
         self.rawQuery = rawQuery ?? Self.serializeGroup(ruleGroup)
         self.orGroups = Self.extractOrGroups(from: ruleGroup)
-        self.evaluationRootGroup = Self.sortedForEvaluation(ruleGroup)
+        self.evaluationRootGroup = evaluationRoot
         self.requiredResourceKeys = Self.computeRequiredResourceKeys(for: ruleGroup)
-        self.compiledRegexes = Self.compileRegexes(in: ruleGroup)
+        self.compiledRegexes = Self.compileRegexes(in: evaluationRoot)
+        self.resolvedTagAliases = Self.resolveTagAliases(in: evaluationRoot)
     }
 
     private static func ruleGroup(fromOrGroups groups: [[Term]]) -> SearchRuleGroup {
@@ -364,12 +373,14 @@ public struct SearchQuery: Sendable {
     }
 
     private static func sortedForEvaluation(_ group: SearchRuleGroup) -> SearchRuleGroup {
-        let sortedNodes = group.nodes.map { node -> SearchRuleNode in
+        let sortedNodes = group.nodes.compactMap { node -> SearchRuleNode? in
             switch node {
             case .term:
-                return node
+                return node.isEmpty ? nil : node
             case .group(let sub):
-                return .group(sortedForEvaluation(sub))
+                let prunedSub = sortedForEvaluation(sub)
+                guard !prunedSub.nodes.isEmpty else { return nil }
+                return .group(prunedSub)
             }
         }.sorted { evaluationCost(of: $0) < evaluationCost(of: $1) }
         return SearchRuleGroup(match: group.match, nodes: sortedNodes)
@@ -394,6 +405,18 @@ public struct SearchQuery: Sendable {
             }
         }
         return regexMap
+    }
+
+    private static func resolveTagAliases(in group: SearchRuleGroup) -> [String: [String]] {
+        var aliasMap: [String: [String]] = [:]
+        for term in group.allTerms() {
+            if case .tag(let needle, _) = term, aliasMap[needle] == nil,
+                let aliases = FileService.standardTagAliases(for: needle)
+            {
+                aliasMap[needle] = aliases
+            }
+        }
+        return aliasMap
     }
 
     private static func evaluationCost(of term: Term) -> Int {
@@ -491,181 +514,362 @@ public struct SearchQuery: Sendable {
         }
     }
 
+    /// Pre-compiled, immutable, `Sendable` evaluator for matching many candidates against a `SearchQuery`
+    /// using a single reference timestamp and calendar without per-candidate allocations or lookups.
+    public struct PreparedEvaluator: Sendable {
+        private enum CompiledDateComparison: Sendable {
+            case onOrAfter(Date)
+            case before(Date)
+            case after(Date)
+            case between(low: Date, high: Date)
+
+            init(_ comparison: DateComparison, now: Date, calendar: Calendar) {
+                switch comparison {
+                case .withinDays(let days):
+                    let clamped = max(1, days)
+                    let cutoff = calendar.date(byAdding: .day, value: -clamped, to: now) ?? now.addingTimeInterval(-Double(clamped) * 86400)
+                    self = .onOrAfter(cutoff)
+                case .before(let bound):
+                    self = .before(bound)
+                case .after(let bound):
+                    self = .after(bound)
+                case .between(let start, let end):
+                    self = .between(low: min(start, end), high: max(start, end))
+                }
+            }
+
+            func matches(_ date: Date) -> Bool {
+                switch self {
+                case .onOrAfter(let cutoff):
+                    return date >= cutoff
+                case .before(let bound):
+                    return date < bound
+                case .after(let bound):
+                    return date > bound
+                case .between(let low, let high):
+                    return date >= low && date <= high
+                }
+            }
+        }
+
+        private enum CompiledTerm: Sendable {
+            case text(String, negated: Bool)
+            case regex(NSRegularExpression?, negated: Bool)
+            case ext(String, negated: Bool)
+            case kind(KindFilter, negated: Bool)
+            case size(op: SizeOp, bytes: Int64, negated: Bool)
+            case modifiedDate(CompiledDateComparison, negated: Bool)
+            case createdDate(CompiledDateComparison, negated: Bool)
+            case name(op: NameMatchOp, value: String, negated: Bool)
+            case tag(needle: String, aliases: [String]?, negated: Bool)
+        }
+
+        private struct CompiledGroup: Sendable {
+            let match: SearchCompoundOperator
+            let nodes: [CompiledNode]
+        }
+
+        private enum CompiledNode: Sendable {
+            case term(CompiledTerm)
+            case group(CompiledGroup)
+        }
+
+        public let isEmpty: Bool
+        private let rootGroup: CompiledGroup
+
+        public init(query: SearchQuery, now: Date = Date(), calendar: Calendar = .current) {
+            let compiled = Self.compileGroup(
+                query.evaluationRootGroup,
+                compiledRegexes: query.compiledRegexes,
+                resolvedTagAliases: query.resolvedTagAliases,
+                now: now,
+                calendar: calendar
+            )
+            self.rootGroup = compiled
+            self.isEmpty = compiled.nodes.isEmpty
+        }
+
+        public func matches(_ entry: FileEntry) -> Bool {
+            matches(entry, supplementaryText: nil)
+        }
+
+        public func matches(_ entry: FileEntry, supplementaryText: String?) -> Bool {
+            guard !isEmpty else { return true }
+            return Self.matchesGroup(rootGroup, entry: entry, supplementaryText: supplementaryText)
+        }
+
+        internal func matches(_ candidate: Candidate, supplementaryText: String? = nil) -> Bool {
+            guard !isEmpty else { return true }
+            return Self.matchesGroup(rootGroup, candidate: candidate, supplementaryText: supplementaryText)
+        }
+
+        private static func compileGroup(
+            _ group: SearchRuleGroup,
+            compiledRegexes: [String: NSRegularExpression],
+            resolvedTagAliases: [String: [String]],
+            now: Date,
+            calendar: Calendar
+        ) -> CompiledGroup {
+            var compiledNodes: [CompiledNode] = []
+            compiledNodes.reserveCapacity(group.nodes.count)
+            for node in group.nodes {
+                switch node {
+                case .term(let term):
+                    compiledNodes.append(
+                        .term(
+                            compileTerm(
+                                term,
+                                compiledRegexes: compiledRegexes,
+                                resolvedTagAliases: resolvedTagAliases,
+                                now: now,
+                                calendar: calendar
+                            )
+                        )
+                    )
+                case .group(let sub):
+                    let compiledSub = compileGroup(
+                        sub,
+                        compiledRegexes: compiledRegexes,
+                        resolvedTagAliases: resolvedTagAliases,
+                        now: now,
+                        calendar: calendar
+                    )
+                    if !compiledSub.nodes.isEmpty {
+                        compiledNodes.append(.group(compiledSub))
+                    }
+                }
+            }
+            return CompiledGroup(match: group.match, nodes: compiledNodes)
+        }
+
+        private static func compileTerm(
+            _ term: Term,
+            compiledRegexes: [String: NSRegularExpression],
+            resolvedTagAliases: [String: [String]],
+            now: Date,
+            calendar: Calendar
+        ) -> CompiledTerm {
+            switch term {
+            case .text(let needle, let neg):
+                return .text(needle, negated: neg)
+            case .regex(let pattern, let neg):
+                return .regex(compiledRegexes[pattern], negated: neg)
+            case .ext(let ext, let neg):
+                return .ext(ext, negated: neg)
+            case .kind(let kind, let neg):
+                return .kind(kind, negated: neg)
+            case .size(let op, let bytes, let neg):
+                return .size(op: op, bytes: bytes, negated: neg)
+            case .modifiedWithinDays(let days, let neg):
+                return .modifiedDate(
+                    CompiledDateComparison(.withinDays(days), now: now, calendar: calendar),
+                    negated: neg
+                )
+            case .modifiedDate(let comparison, let neg):
+                return .modifiedDate(
+                    CompiledDateComparison(comparison, now: now, calendar: calendar),
+                    negated: neg
+                )
+            case .createdDate(let comparison, let neg):
+                return .createdDate(
+                    CompiledDateComparison(comparison, now: now, calendar: calendar),
+                    negated: neg
+                )
+            case .name(let op, let value, let neg):
+                return .name(op: op, value: value, negated: neg)
+            case .tag(let needle, let neg):
+                return .tag(needle: needle, aliases: resolvedTagAliases[needle], negated: neg)
+            }
+        }
+
+        private static func matchesGroup(_ group: CompiledGroup, entry: FileEntry, supplementaryText: String?) -> Bool {
+            guard !group.nodes.isEmpty else { return true }
+            switch group.match {
+            case .all:
+                return group.nodes.allSatisfy { matchesNode($0, entry: entry, supplementaryText: supplementaryText) }
+            case .any:
+                return group.nodes.contains { matchesNode($0, entry: entry, supplementaryText: supplementaryText) }
+            case .none:
+                return !group.nodes.contains { matchesNode($0, entry: entry, supplementaryText: supplementaryText) }
+            }
+        }
+
+        private static func matchesNode(_ node: CompiledNode, entry: FileEntry, supplementaryText: String?) -> Bool {
+            switch node {
+            case .term(let term):
+                return matchesTerm(term, entry: entry, supplementaryText: supplementaryText)
+            case .group(let sub):
+                return matchesGroup(sub, entry: entry, supplementaryText: supplementaryText)
+            }
+        }
+
+        private static func matchesGroup(_ group: CompiledGroup, candidate: Candidate, supplementaryText: String?) -> Bool {
+            guard !group.nodes.isEmpty else { return true }
+            switch group.match {
+            case .all:
+                return group.nodes.allSatisfy { matchesNode($0, candidate: candidate, supplementaryText: supplementaryText) }
+            case .any:
+                return group.nodes.contains { matchesNode($0, candidate: candidate, supplementaryText: supplementaryText) }
+            case .none:
+                return !group.nodes.contains { matchesNode($0, candidate: candidate, supplementaryText: supplementaryText) }
+            }
+        }
+
+        private static func matchesNode(_ node: CompiledNode, candidate: Candidate, supplementaryText: String?) -> Bool {
+            switch node {
+            case .term(let term):
+                return matchesTerm(term, candidate: candidate, supplementaryText: supplementaryText)
+            case .group(let sub):
+                return matchesGroup(sub, candidate: candidate, supplementaryText: supplementaryText)
+            }
+        }
+
+        private static func matchesTerm(_ term: CompiledTerm, entry: FileEntry, supplementaryText: String?) -> Bool {
+            switch term {
+            case .text(let needle, let neg):
+                let hit =
+                    entry.name.localizedCaseInsensitiveContains(needle)
+                    || entry.localizedKind.localizedCaseInsensitiveContains(needle)
+                    || (supplementaryText?.localizedCaseInsensitiveContains(needle) ?? false)
+                return neg ? !hit : hit
+
+            case .regex(let re, let neg):
+                guard let re else {
+                    return false
+                }
+                let range = NSRange(entry.name.startIndex..<entry.name.endIndex, in: entry.name)
+                let hit = re.firstMatch(in: entry.name, range: range) != nil
+                return neg ? !hit : hit
+
+            case .ext(let ext, let neg):
+                let hit = entry.fileExtension == ext
+                return neg ? !hit : hit
+
+            case .kind(let kind, let neg):
+                let hit = SearchQuery.matchesKind(
+                    kind,
+                    isDirectory: entry.isDirectory,
+                    fileExtension: entry.fileExtension,
+                    isImage: entry.isImage,
+                    isArchive: entry.isArchive
+                )
+                return neg ? !hit : hit
+
+            case .size(let op, let threshold, let neg):
+                guard let sz = entry.fileSize else { return false }
+                let hit: Bool
+                switch op {
+                case .greaterThan: hit = sz > threshold
+                case .lessThan: hit = sz < threshold
+                }
+                return neg ? !hit : hit
+
+            case .modifiedDate(let comparison, let neg):
+                guard let mod = entry.modificationDate else { return false }
+                let hit = comparison.matches(mod)
+                return neg ? !hit : hit
+
+            case .createdDate(let comparison, let neg):
+                guard let created = entry.creationDate else { return false }
+                let hit = comparison.matches(created)
+                return neg ? !hit : hit
+
+            case .name(let op, let value, let neg):
+                let hit = SearchQuery.matchesName(entry.name, op: op, value: value)
+                return neg ? !hit : hit
+
+            case .tag(let needle, let aliases, let neg):
+                let hit = matchesTag(entry.tagNames, needle: needle, aliases: aliases)
+                return neg ? !hit : hit
+            }
+        }
+
+        private static func matchesTerm(_ term: CompiledTerm, candidate: Candidate, supplementaryText: String?) -> Bool {
+            switch term {
+            case .text(let needle, let neg):
+                let hit =
+                    candidate.name.localizedCaseInsensitiveContains(needle)
+                    || candidate.localizedKind.localizedCaseInsensitiveContains(needle)
+                    || (supplementaryText?.localizedCaseInsensitiveContains(needle) ?? false)
+                return neg ? !hit : hit
+
+            case .regex(let re, let neg):
+                guard let re else {
+                    return false
+                }
+                let range = NSRange(candidate.name.startIndex..<candidate.name.endIndex, in: candidate.name)
+                let hit = re.firstMatch(in: candidate.name, range: range) != nil
+                return neg ? !hit : hit
+
+            case .ext(let ext, let neg):
+                let hit = candidate.fileExtension == ext
+                return neg ? !hit : hit
+
+            case .kind(let kind, let neg):
+                let hit = SearchQuery.matchesKind(
+                    kind,
+                    isDirectory: candidate.isDirectory,
+                    fileExtension: candidate.fileExtension,
+                    isImage: candidate.isImage,
+                    isArchive: candidate.isArchive
+                )
+                return neg ? !hit : hit
+
+            case .size(let op, let threshold, let neg):
+                guard let sz = candidate.fileSize else { return false }
+                let hit: Bool
+                switch op {
+                case .greaterThan: hit = sz > threshold
+                case .lessThan: hit = sz < threshold
+                }
+                return neg ? !hit : hit
+
+            case .modifiedDate(let comparison, let neg):
+                guard let mod = candidate.modificationDate else { return false }
+                let hit = comparison.matches(mod)
+                return neg ? !hit : hit
+
+            case .createdDate(let comparison, let neg):
+                guard let created = candidate.creationDate else { return false }
+                let hit = comparison.matches(created)
+                return neg ? !hit : hit
+
+            case .name(let op, let value, let neg):
+                let hit = SearchQuery.matchesName(candidate.name, op: op, value: value)
+                return neg ? !hit : hit
+
+            case .tag(let needle, let aliases, let neg):
+                let hit = matchesTag(candidate.tagNames, needle: needle, aliases: aliases)
+                return neg ? !hit : hit
+            }
+        }
+
+        private static func matchesTag(_ tagNames: [String], needle: String, aliases: [String]?) -> Bool {
+            if let aliases {
+                return tagNames.contains { tag in
+                    aliases.contains { tag.caseInsensitiveCompare($0) == .orderedSame }
+                }
+            }
+            return tagNames.contains { $0.localizedCaseInsensitiveContains(needle) }
+        }
+    }
+
+    public func prepared(now: Date = Date(), calendar: Calendar = .current) -> PreparedEvaluator {
+        PreparedEvaluator(query: self, now: now, calendar: calendar)
+    }
+
     public func matches(_ entry: FileEntry, now: Date = Date()) -> Bool {
         matches(entry, supplementaryText: nil, now: now)
     }
 
     public func matches(_ entry: FileEntry, supplementaryText: String?, now: Date = Date()) -> Bool {
         guard !isEmpty else { return true }
-        return matchesGroup(evaluationRootGroup, entry: entry, supplementaryText: supplementaryText, now: now)
+        return prepared(now: now).matches(entry, supplementaryText: supplementaryText)
     }
 
     internal func matches(_ candidate: Candidate, supplementaryText: String? = nil, now: Date = Date()) -> Bool {
         guard !isEmpty else { return true }
-        return matchesGroup(evaluationRootGroup, candidate: candidate, supplementaryText: supplementaryText, now: now)
-    }
-
-    private func matchesGroup(_ group: SearchRuleGroup, entry: FileEntry, supplementaryText: String?, now: Date) -> Bool {
-        let activeNodes = group.nodes.filter { !$0.isEmpty }
-        guard !activeNodes.isEmpty else { return true }
-        switch group.match {
-        case .all:
-            return activeNodes.allSatisfy { matchesNode($0, entry: entry, supplementaryText: supplementaryText, now: now) }
-        case .any:
-            return activeNodes.contains { matchesNode($0, entry: entry, supplementaryText: supplementaryText, now: now) }
-        case .none:
-            return !activeNodes.contains { matchesNode($0, entry: entry, supplementaryText: supplementaryText, now: now) }
-        }
-    }
-
-    private func matchesNode(_ node: SearchRuleNode, entry: FileEntry, supplementaryText: String?, now: Date) -> Bool {
-        switch node {
-        case .term(let term):
-            return matchesTerm(term, entry: entry, supplementaryText: supplementaryText, now: now)
-        case .group(let sub):
-            return matchesGroup(sub, entry: entry, supplementaryText: supplementaryText, now: now)
-        }
-    }
-
-    private func matchesGroup(_ group: SearchRuleGroup, candidate: Candidate, supplementaryText: String?, now: Date) -> Bool {
-        let activeNodes = group.nodes.filter { !$0.isEmpty }
-        guard !activeNodes.isEmpty else { return true }
-        switch group.match {
-        case .all:
-            return activeNodes.allSatisfy { matchesNode($0, candidate: candidate, supplementaryText: supplementaryText, now: now) }
-        case .any:
-            return activeNodes.contains { matchesNode($0, candidate: candidate, supplementaryText: supplementaryText, now: now) }
-        case .none:
-            return !activeNodes.contains { matchesNode($0, candidate: candidate, supplementaryText: supplementaryText, now: now) }
-        }
-    }
-
-    private func matchesNode(_ node: SearchRuleNode, candidate: Candidate, supplementaryText: String?, now: Date) -> Bool {
-        switch node {
-        case .term(let term):
-            return matchesTerm(term, candidate: candidate, supplementaryText: supplementaryText, now: now)
-        case .group(let sub):
-            return matchesGroup(sub, candidate: candidate, supplementaryText: supplementaryText, now: now)
-        }
-    }
-
-    private func matchesTerm(_ term: Term, entry: FileEntry, supplementaryText: String?, now: Date) -> Bool {
-        switch term {
-        case .text(let needle, let neg):
-            let hit =
-                entry.name.localizedCaseInsensitiveContains(needle)
-                || entry.localizedKind.localizedCaseInsensitiveContains(needle)
-                || (supplementaryText?.localizedCaseInsensitiveContains(needle) ?? false)
-            return neg ? !hit : hit
-
-        case .regex(let pattern, let neg):
-            guard let re = compiledRegexes[pattern] else {
-                return false
-            }
-            let range = NSRange(entry.name.startIndex..<entry.name.endIndex, in: entry.name)
-            let hit = re.firstMatch(in: entry.name, range: range) != nil
-            return neg ? !hit : hit
-
-        case .ext(let ext, let neg):
-            let hit = entry.fileExtension == ext
-            return neg ? !hit : hit
-
-        case .kind(let kind, let neg):
-            let hit = matchesKind(kind, isDirectory: entry.isDirectory, fileExtension: entry.fileExtension, isImage: entry.isImage, isArchive: entry.isArchive)
-            return neg ? !hit : hit
-
-        case .size(let op, let threshold, let neg):
-            guard let sz = entry.fileSize else { return false }
-            let hit: Bool
-            switch op {
-            case .greaterThan: hit = sz > threshold
-            case .lessThan: hit = sz < threshold
-            }
-            return neg ? !hit : hit
-
-        case .modifiedWithinDays(let days, let neg):
-            guard let mod = entry.modificationDate else { return false }
-            let hit = Self.matchesDate(mod, comparison: .withinDays(days), now: now)
-            return neg ? !hit : hit
-
-        case .modifiedDate(let comparison, let neg):
-            guard let mod = entry.modificationDate else { return false }
-            let hit = Self.matchesDate(mod, comparison: comparison, now: now)
-            return neg ? !hit : hit
-
-        case .createdDate(let comparison, let neg):
-            guard let created = entry.creationDate else { return false }
-            let hit = Self.matchesDate(created, comparison: comparison, now: now)
-            return neg ? !hit : hit
-
-        case .name(let op, let value, let neg):
-            let hit = Self.matchesName(entry.name, op: op, value: value)
-            return neg ? !hit : hit
-
-        case .tag(let t, let neg):
-            let hit = Self.matchesTagQuery(entry.tagNames, needle: t)
-            return neg ? !hit : hit
-        }
-    }
-
-    private func matchesTerm(_ term: Term, candidate: Candidate, supplementaryText: String?, now: Date) -> Bool {
-        switch term {
-        case .text(let needle, let neg):
-            let hit =
-                candidate.name.localizedCaseInsensitiveContains(needle)
-                || candidate.localizedKind.localizedCaseInsensitiveContains(needle)
-                || (supplementaryText?.localizedCaseInsensitiveContains(needle) ?? false)
-            return neg ? !hit : hit
-
-        case .regex(let pattern, let neg):
-            guard let re = compiledRegexes[pattern] else {
-                return false
-            }
-            let range = NSRange(candidate.name.startIndex..<candidate.name.endIndex, in: candidate.name)
-            let hit = re.firstMatch(in: candidate.name, range: range) != nil
-            return neg ? !hit : hit
-
-        case .ext(let ext, let neg):
-            let hit = candidate.fileExtension == ext
-            return neg ? !hit : hit
-
-        case .kind(let kind, let neg):
-            let hit = matchesKind(
-                kind, isDirectory: candidate.isDirectory, fileExtension: candidate.fileExtension, isImage: candidate.isImage, isArchive: candidate.isArchive)
-            return neg ? !hit : hit
-
-        case .size(let op, let threshold, let neg):
-            guard let sz = candidate.fileSize else { return false }
-            let hit: Bool
-            switch op {
-            case .greaterThan: hit = sz > threshold
-            case .lessThan: hit = sz < threshold
-            }
-            return neg ? !hit : hit
-
-        case .modifiedWithinDays(let days, let neg):
-            guard let mod = candidate.modificationDate else { return false }
-            let hit = Self.matchesDate(mod, comparison: .withinDays(days), now: now)
-            return neg ? !hit : hit
-
-        case .modifiedDate(let comparison, let neg):
-            guard let mod = candidate.modificationDate else { return false }
-            let hit = Self.matchesDate(mod, comparison: comparison, now: now)
-            return neg ? !hit : hit
-
-        case .createdDate(let comparison, let neg):
-            guard let created = candidate.creationDate else { return false }
-            let hit = Self.matchesDate(created, comparison: comparison, now: now)
-            return neg ? !hit : hit
-
-        case .name(let op, let value, let neg):
-            let hit = Self.matchesName(candidate.name, op: op, value: value)
-            return neg ? !hit : hit
-
-        case .tag(let t, let neg):
-            let hit = Self.matchesTagQuery(candidate.tagNames, needle: t)
-            return neg ? !hit : hit
-        }
+        return prepared(now: now).matches(candidate, supplementaryText: supplementaryText)
     }
 
     private static func matchesName(_ name: String, op: NameMatchOp, value: String) -> Bool {
@@ -682,33 +886,7 @@ public struct SearchQuery: Sendable {
         }
     }
 
-    private static func matchesDate(_ date: Date, comparison: DateComparison, now: Date) -> Bool {
-        switch comparison {
-        case .withinDays(let days):
-            let clamped = max(1, days)
-            let cutoff = Calendar.current.date(byAdding: .day, value: -clamped, to: now) ?? now.addingTimeInterval(-Double(clamped) * 86400)
-            return date >= cutoff
-        case .before(let bound):
-            return date < bound
-        case .after(let bound):
-            return date > bound
-        case .between(let start, let end):
-            let lo = min(start, end)
-            let hi = max(start, end)
-            return date >= lo && date <= hi
-        }
-    }
-
-    private static func matchesTagQuery(_ tagNames: [String], needle: String) -> Bool {
-        if let aliases = FileService.standardTagAliases(for: needle) {
-            return tagNames.contains { tag in
-                aliases.contains { tag.caseInsensitiveCompare($0) == .orderedSame }
-            }
-        }
-        return tagNames.contains { $0.localizedCaseInsensitiveContains(needle) }
-    }
-
-    private func matchesKind(
+    private static func matchesKind(
         _ kind: KindFilter,
         isDirectory: Bool,
         fileExtension ext: String,
@@ -1467,6 +1645,7 @@ public enum SearchService {
         let subdirPrefix = normalizedPrefix.isEmpty ? "" : "\(normalizedPrefix)/"
         let stdArchive = archiveURL.standardizedFileURL
         let isQueryEmpty = query.isEmpty
+        let evaluator = query.prepared(now: now)
         var visitedItemCount = 0
         var hydratedEntryCount = 0
         var results: [FileEntry] = []
@@ -1499,7 +1678,7 @@ public enum SearchService {
                 matched = true
             } else {
                 let candidate = SearchQuery.Candidate(archiveEntry: entry)
-                matched = query.matches(candidate, supplementaryText: entry.path, now: now)
+                matched = evaluator.matches(candidate, supplementaryText: entry.path)
             }
 
             if matched {
@@ -1608,6 +1787,7 @@ public enum SearchService {
         let standardKeySet = Set(FileService.standardResourceKeys)
         let isQueryEmpty = query.isEmpty
         let searchNow = Date()
+        let evaluator = query.prepared(now: searchNow)
         var visitedItemCount = 0
         var hydratedEntryCount = 0
         var reachedLimit = false
@@ -1651,7 +1831,7 @@ public enum SearchService {
                 } else {
                     let values = try? item.resourceValues(forKeys: prefetchKeySet)
                     let candidate = SearchQuery.Candidate(url: item, resourceValues: values)
-                    if query.matches(candidate, now: searchNow) {
+                    if evaluator.matches(candidate) {
                         results.append(FileService.makeEntry(for: item, keys: standardKeySet))
                         hydratedEntryCount += 1
                     }
@@ -1924,6 +2104,7 @@ public enum SearchService {
         var contentQueue: [(entry: FileEntry, remotePath: String)] = []
         var contentHeadIndex = 0
         let searchNow = Date()
+        let evaluator = query.prepared(now: searchNow)
         var firstError: FileOpError?
         var succeededAtLeastOnce = false
         var reachedLimit = false
@@ -1938,7 +2119,7 @@ public enum SearchService {
                     reachedLimit = true
                     break
                 }
-                if query.matches(entry, now: searchNow) {
+                if evaluator.matches(entry) {
                     results.append(entry)
                 } else if shouldInspectContent && isRemoteContentCandidate(entry) {
                     let entryPath = remotePathForEntry(entry, parentPath: dirPath)
@@ -2035,7 +2216,7 @@ public enum SearchService {
                                     }
                                     guard let data,
                                         let decoded = SearchContentSnippetExtractor.decodeTextData(data),
-                                        query.matches(nextFile.entry, supplementaryText: decoded, now: searchNow)
+                                        evaluator.matches(nextFile.entry, supplementaryText: decoded)
                                     else {
                                         return .content(entry: nextFile.entry, matched: false, snippet: nil)
                                     }

@@ -6940,8 +6940,8 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
                     guard self.directorySearchToken == token else { return }
                     switch res {
                     case .success(let items):
-                        let searchNow = Date()
-                        let filtered = items.filter { parsed.matches($0, now: searchNow) }
+                        let evaluator = parsed.prepared(now: Date())
+                        let filtered = items.filter { evaluator.matches($0) }
                         let activeP = self.state.tabs.flatMap(\.panes).first(where: { $0.id == pid })
                         let sorted = FileService.sortEntries(
                             filtered,
@@ -18505,7 +18505,9 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
         let ctrl = MatchSelectWindowController()
         ctrl.onApplySelection = { [weak self] query in
             guard let self, let pane = self.state.activePane else { return }
-            let matched = Set(pane.entries.filter { query.matches($0) }.map(\.url))
+            let matchNow = Date()
+            let evaluator = query.prepared(now: matchNow)
+            let matched = Set(pane.entries.filter { evaluator.matches($0) }.map(\.url))
             self.state.updatePane(id: pane.id) { $0.selection = matched }
             self.workspaceGrid.activePaneView(for: self.state.activeTab)?.browserView.selectURLs(matched)
             self.syncStatusBarOnly()
