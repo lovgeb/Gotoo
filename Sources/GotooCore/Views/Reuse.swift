@@ -9073,3 +9073,137 @@ internal final class FloatingPopoverPanelHost {
         }
     }
 }
+
+/// Shared themed slider cell supporting themed/accent-filled tracks, themed/system knobs, and optional keyboard focus rings.
+@MainActor
+internal final class GotooThemedSliderCell: NSSliderCell {
+    internal enum TrackStyle: Equatable, Sendable {
+        case themed
+        case accentFill
+    }
+
+    internal enum KnobStyle: Equatable, Sendable {
+        case themed
+        case system
+    }
+
+    internal let trackStyle: TrackStyle
+    internal let knobStyle: KnobStyle
+    internal let drawsCustomFocusRing: Bool
+
+    internal init(
+        trackStyle: TrackStyle = .themed,
+        knobStyle: KnobStyle = .themed,
+        drawsCustomFocusRing: Bool = false
+    ) {
+        self.trackStyle = trackStyle
+        self.knobStyle = knobStyle
+        self.drawsCustomFocusRing = drawsCustomFocusRing
+        super.init()
+    }
+
+    required init(coder: NSCoder) {
+        self.trackStyle = .themed
+        self.knobStyle = .themed
+        self.drawsCustomFocusRing = false
+        super.init(coder: coder)
+    }
+
+    internal var shouldDrawFocusRing: Bool {
+        guard drawsCustomFocusRing,
+            isEnabled,
+            let slider = controlView,
+            let window = slider.window,
+            window.isKeyWindow,
+            window.firstResponder === slider
+        else {
+            return false
+        }
+        return true
+    }
+
+    override func drawInterior(withFrame cellFrame: NSRect, in controlView: NSView) {
+        super.drawInterior(withFrame: cellFrame, in: controlView)
+        guard shouldDrawFocusRing else { return }
+        let focusRect = cellFrame.insetBy(dx: 1, dy: 1)
+        guard focusRect.width > 1, focusRect.height > 1 else { return }
+        let theme = AppState.shared.resolvedTheme
+        let radius = min(DesignTokens.radiusControl, focusRect.height / 2)
+        let focusPath = NSBezierPath(roundedRect: focusRect, xRadius: radius, yRadius: radius)
+        theme.accent.setStroke()
+        focusPath.lineWidth = 1.5
+        focusPath.stroke()
+    }
+
+    override func stopTracking(last lastPoint: NSPoint, current stopPoint: NSPoint, in controlView: NSView, mouseIsUp flag: Bool) {
+        super.stopTracking(last: lastPoint, current: stopPoint, in: controlView, mouseIsUp: flag)
+        if drawsCustomFocusRing {
+            controlView.needsDisplay = true
+        }
+    }
+
+    override func drawBar(inside rect: NSRect, flipped: Bool) {
+        let theme = AppState.shared.resolvedTheme
+        let barHeight: CGFloat = 4
+        let denom = max(1e-6, maxValue - minValue)
+        let fraction = max(0, min(1, CGFloat((doubleValue - minValue) / denom)))
+
+        switch trackStyle {
+        case .themed:
+            let barRect = NSRect(x: rect.minX, y: rect.midY - barHeight / 2, width: rect.width, height: barHeight)
+            let trackRadius = barRect.height / 2
+            let trackPath = NSBezierPath(roundedRect: barRect, xRadius: trackRadius, yRadius: trackRadius)
+            let trackColor = isEnabled ? theme.sliderTrack : theme.sliderTrackDisabled
+            trackColor.setFill()
+            trackPath.fill()
+
+            if fraction > 0.01 {
+                let fillRect = NSRect(x: barRect.minX, y: barRect.minY, width: max(4, barRect.width * fraction), height: barHeight)
+                let fillPath = NSBezierPath(roundedRect: fillRect, xRadius: trackRadius, yRadius: trackRadius)
+                let fillColor = isEnabled ? theme.accent : theme.inkTertiary.withAlphaComponent(0.35)
+                fillColor.setFill()
+                fillPath.fill()
+            }
+
+        case .accentFill:
+            let barRect = NSRect(x: rect.minX, y: floor(rect.midY - barHeight * 0.5), width: rect.width, height: barHeight)
+            let trackRadius = barRect.height / 2
+            let trackPath = NSBezierPath(roundedRect: barRect, xRadius: trackRadius, yRadius: trackRadius)
+            theme.controlPressed.setFill()
+            trackPath.fill()
+
+            let fillW = barRect.width * fraction
+            if fillW > 1 {
+                let fillRect = NSRect(x: barRect.minX, y: barRect.minY, width: fillW, height: barHeight)
+                let fillPath = NSBezierPath(roundedRect: fillRect, xRadius: trackRadius, yRadius: trackRadius)
+                (isEnabled ? theme.accent : theme.inkTertiary).setFill()
+                fillPath.fill()
+            }
+        }
+    }
+
+    override func drawKnob(_ knobRect: NSRect) {
+        switch knobStyle {
+        case .system:
+            super.drawKnob(knobRect)
+
+        case .themed:
+            let theme = AppState.shared.resolvedTheme
+            let side = min(knobRect.width, knobRect.height) - 3
+            let circle = NSRect(
+                x: knobRect.midX - side / 2,
+                y: knobRect.midY - side / 2,
+                width: side,
+                height: side
+            )
+            let path = NSBezierPath(ovalIn: circle)
+            let strokeW = theme.isIncreasedContrast ? DesignTokens.strokeRegular : DesignTokens.strokeHairline
+            let fillColor = isEnabled ? theme.sliderKnobFill : theme.sliderKnobFillDisabled
+            fillColor.setFill()
+            path.fill()
+            theme.sliderKnobStroke.setStroke()
+            path.lineWidth = strokeW
+            path.stroke()
+        }
+    }
+}

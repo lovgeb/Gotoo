@@ -401,7 +401,7 @@ public final class ViewOptionsPanelController: NSObject, NSWindowDelegate, Gotoo
         iconSizeValueLabel.font = DesignTokens.fontMonoDigits(11)
         iconSizeValueLabel.stringValue = initialExtentText
 
-        iconSizeSlider.cell = ViewOptionsSliderCell()
+        iconSizeSlider.cell = GotooThemedSliderCell(drawsCustomFocusRing: true)
         iconSizeSlider.focusRingType = .none
         iconSizeSlider.minValue = -2
         iconSizeSlider.maxValue = 4
@@ -797,89 +797,10 @@ public final class ViewOptionsPanelController: NSObject, NSWindowDelegate, Gotoo
     internal var iconSizeLabelForTesting: NSTextField { iconSizeLabel }
     internal var orderedColumnCheckBoxesForTesting: [GotooCheckBox] { columnCheckBoxes.map(\.checkBox) }
     internal var sliderDrawsFocusRingForTesting: Bool {
-        (iconSizeSlider.cell as? ViewOptionsSliderCell)?.shouldDrawFocusRing == true
+        (iconSizeSlider.cell as? GotooThemedSliderCell)?.shouldDrawFocusRing == true
     }
     internal var dividersForTesting: [BackgroundView] {
         [dividerAfterView, dividerAfterSort, dividerAfterIconSize, dividerAfterColumns, dividerBeforeFooter]
     }
     internal var rootChromeViewForTesting: BackgroundView { rootView }
-}
-
-@MainActor
-private final class ViewOptionsSliderCell: NSSliderCell {
-    var shouldDrawFocusRing: Bool {
-        guard isEnabled,
-            let slider = controlView,
-            let window = slider.window,
-            window.isKeyWindow,
-            window.firstResponder === slider
-        else {
-            return false
-        }
-        return true
-    }
-
-    override func drawInterior(withFrame cellFrame: NSRect, in controlView: NSView) {
-        super.drawInterior(withFrame: cellFrame, in: controlView)
-        guard shouldDrawFocusRing else { return }
-        let focusRect = cellFrame.insetBy(dx: 1, dy: 1)
-        guard focusRect.width > 1, focusRect.height > 1 else { return }
-        let theme = AppState.shared.resolvedTheme
-        let radius = min(DesignTokens.radiusControl, focusRect.height / 2)
-        let focusPath = NSBezierPath(roundedRect: focusRect, xRadius: radius, yRadius: radius)
-        theme.accent.setStroke()
-        focusPath.lineWidth = 1.5
-        focusPath.stroke()
-    }
-
-    override func stopTracking(last lastPoint: NSPoint, current stopPoint: NSPoint, in controlView: NSView, mouseIsUp flag: Bool) {
-        super.stopTracking(last: lastPoint, current: stopPoint, in: controlView, mouseIsUp: flag)
-        controlView.needsDisplay = true
-    }
-
-    override func drawBar(inside rect: NSRect, flipped: Bool) {
-        let theme = AppState.shared.resolvedTheme
-        let barRect = NSRect(x: rect.minX, y: rect.midY - 2, width: rect.width, height: 4)
-        let trackRadius = barRect.height / 2
-        let trackPath = NSBezierPath(roundedRect: barRect, xRadius: trackRadius, yRadius: trackRadius)
-        let trackColor = isEnabled ? theme.sliderTrack : theme.sliderTrackDisabled
-        trackColor.setFill()
-        trackPath.fill()
-
-        let denom = max(1e-6, maxValue - minValue)
-        let fraction = max(0, min(1, CGFloat((doubleValue - minValue) / denom)))
-        if fraction > 0.01 {
-            let fillRect = NSRect(x: barRect.minX, y: barRect.minY, width: max(4, barRect.width * fraction), height: 4)
-            let fillPath = NSBezierPath(roundedRect: fillRect, xRadius: trackRadius, yRadius: trackRadius)
-            let fillColor = isEnabled ? theme.accent : theme.inkTertiary.withAlphaComponent(0.35)
-            fillColor.setFill()
-            fillPath.fill()
-        }
-    }
-
-    override func drawKnob(_ knobRect: NSRect) {
-        let theme = AppState.shared.resolvedTheme
-        let side = min(knobRect.width, knobRect.height) - 3
-        let circle = NSRect(
-            x: knobRect.midX - side / 2,
-            y: knobRect.midY - side / 2,
-            width: side,
-            height: side
-        )
-        let path = NSBezierPath(ovalIn: circle)
-        let strokeW = theme.isIncreasedContrast ? DesignTokens.strokeRegular : DesignTokens.strokeHairline
-        if !isEnabled {
-            theme.sliderKnobFillDisabled.setFill()
-            path.fill()
-            theme.sliderKnobStroke.setStroke()
-            path.lineWidth = strokeW
-            path.stroke()
-        } else {
-            theme.sliderKnobFill.setFill()
-            path.fill()
-            theme.sliderKnobStroke.setStroke()
-            path.lineWidth = strokeW
-            path.stroke()
-        }
-    }
 }

@@ -121,7 +121,7 @@ public final class DedupeStudioWindowController: NSWindowController, GotooThemea
         thresholdLabel.stringValue = formatThresholdTitle(86)
         thresholdLabel.toolTip = "视觉相似度阈值：86%（越高越严格）"
 
-        thresholdSlider.cell = AccentFillSliderCell()
+        thresholdSlider.cell = GotooThemedSliderCell(trackStyle: .accentFill, knobStyle: .system)
         thresholdSlider.minValue = 75
         thresholdSlider.maxValue = 99
         thresholdSlider.doubleValue = 86
@@ -395,6 +395,7 @@ public final class DedupeStudioWindowController: NSWindowController, GotooThemea
     internal var tableViewForTesting: NSTableView { table }
     internal var emptyStateBoxForTesting: PanelEmptyOverlayView { emptyStateBox }
     internal var statusLabelForTesting: NSTextField { statusLabel }
+    internal var thresholdSliderForTesting: NSSlider { thresholdSlider }
 
     internal func triggerToggleTrashItemForTesting(rowIndex: Int, isChecked: Bool) {
         let probe = GotooCheckBox(title: "", isChecked: isChecked)
@@ -925,27 +926,5 @@ private final class DedupeItemCell: NSTableCellView {
             badge.configure(text: "相似 \(Int((item.similarity * 100).rounded()))%", tint: theme.inkSecondary)
         }
         needsLayout = true
-    }
-}
-
-@MainActor
-private final class AccentFillSliderCell: NSSliderCell {
-    override func drawBar(inside rect: NSRect, flipped: Bool) {
-        let theme = AppState.shared.resolvedTheme
-        let barH: CGFloat = 4
-        let barRect = NSRect(x: rect.minX, y: floor(rect.midY - barH * 0.5), width: rect.width, height: barH)
-        let trackPath = NSBezierPath(roundedRect: barRect, xRadius: barRect.height / 2, yRadius: barRect.height / 2)
-        theme.controlPressed.setFill()
-        trackPath.fill()
-
-        let span = max(0.0001, maxValue - minValue)
-        let ratio = CGFloat(max(0, min(1, (doubleValue - minValue) / span)))
-        let fillW = barRect.width * ratio
-        if fillW > 1 {
-            let fillRect = NSRect(x: barRect.minX, y: barRect.minY, width: fillW, height: barH)
-            let fillPath = NSBezierPath(roundedRect: fillRect, xRadius: fillRect.height / 2, yRadius: fillRect.height / 2)
-            (isEnabled ? theme.accent : theme.inkTertiary).setFill()
-            fillPath.fill()
-        }
     }
 }
