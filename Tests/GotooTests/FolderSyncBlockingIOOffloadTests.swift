@@ -107,7 +107,8 @@ struct FolderSyncBlockingIOOffloadTests {
             while enteredCount.withLock({ $0 }) < workerCount && ContinuousClock.now - waitStart < .seconds(3) {
                 try? await Task.sleep(for: .milliseconds(10))
             }
-            #expect(enteredCount.withLock({ $0 }) == workerCount)
+            let entered = enteredCount.withLock { $0 }
+            #expect(entered == workerCount)
 
             // Independent cooperative-pool work must complete promptly while all workers are blocked.
             let probeStart = ContinuousClock.now
@@ -128,7 +129,8 @@ struct FolderSyncBlockingIOOffloadTests {
 
             #expect(probeSum == 136)
             #expect(probeElapsed < .seconds(1))
-            #expect(timedOutWaiters.withLock({ $0 }) == 0)
+            let timedOut = timedOutWaiters.withLock { $0 }
+            #expect(timedOut == 0)
         }
     }
 
@@ -171,7 +173,8 @@ struct FolderSyncBlockingIOOffloadTests {
             while enteredCount.withLock({ $0 }) < workerCount && ContinuousClock.now - waitStart < .seconds(3) {
                 try? await Task.sleep(for: .milliseconds(10))
             }
-            #expect(enteredCount.withLock({ $0 }) == workerCount)
+            let entered = enteredCount.withLock { $0 }
+            #expect(entered == workerCount)
 
             let probeStart = ContinuousClock.now
             let probeResult = await Task { 21 * 2 }.value
@@ -182,7 +185,8 @@ struct FolderSyncBlockingIOOffloadTests {
 
             #expect(probeResult == 42)
             #expect(probeElapsed < .seconds(1))
-            #expect(timedOutWaiters.withLock({ $0 }) == 0)
+            let timedOut = timedOutWaiters.withLock { $0 }
+            #expect(timedOut == 0)
         }
     }
 
@@ -219,7 +223,8 @@ struct FolderSyncBlockingIOOffloadTests {
         while !processStarted.withLock({ $0 }) && ContinuousClock.now - waitStart < .seconds(3) {
             try? await Task.sleep(for: .milliseconds(15))
         }
-        #expect(processStarted.withLock({ $0 }))
+        let started = processStarted.withLock { $0 }
+        #expect(started)
 
         task.cancel()
         await task.value
@@ -304,7 +309,8 @@ struct FolderSyncBlockingIOOffloadTests {
             try? FileManager.default.removeItem(at: tempFile.deletingLastPathComponent())
             Issue.record("Expected cancelled FTP download to throw")
         } catch {
-            #expect(downloadSawCancel.withLock({ $0 }))
+            let sawCancel = downloadSawCancel.withLock { $0 }
+            #expect(sawCancel)
         }
 
         // 2. Upload cancellation
@@ -319,7 +325,8 @@ struct FolderSyncBlockingIOOffloadTests {
             try await uploadTask.value
             Issue.record("Expected cancelled FTP upload to throw")
         } catch {
-            #expect(uploadSawCancel.withLock({ $0 }))
+            let sawCancel = uploadSawCancel.withLock { $0 }
+            #expect(sawCancel)
         }
 
         // 3. Delete cancellation
@@ -334,7 +341,8 @@ struct FolderSyncBlockingIOOffloadTests {
             try await deleteTask.value
             Issue.record("Expected cancelled FTP delete to throw")
         } catch {
-            #expect(deleteSawCancel.withLock({ $0 }))
+            let sawCancel = deleteSawCancel.withLock { $0 }
+            #expect(sawCancel)
         }
     }
 
@@ -432,7 +440,8 @@ struct FolderSyncBlockingIOOffloadTests {
             while enteredCount.withLock({ $0 }) < workerCount && ContinuousClock.now - waitStart < .seconds(3) {
                 try? await Task.sleep(for: .milliseconds(5))
             }
-            #expect(enteredCount.withLock({ $0 }) == workerCount)
+            let entered = enteredCount.withLock { $0 }
+            #expect(entered == workerCount)
 
             var maxProbeLatency: Duration = .zero
             for _ in 0..<20 {
