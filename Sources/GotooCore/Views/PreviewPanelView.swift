@@ -11,6 +11,7 @@ public final class PreviewPanelView: NSView {
     public var onCompress: (([FileEntry]) -> Void)?
     public var onFindSimilar: ((FileEntry) -> Void)?
     public var onDownloadForPreview: ((FileEntry) -> Void)?
+    public var onCalculateRemoteDirectorySize: ((FileEntry) async -> Result<NetworkService.RemoteDirectorySizeResult, FileOpError>)?
     public var onOpenMarkdownEditor: ((URL) -> Void)?
     public var onShare: (([FileEntry], NSView) -> Void)?
     public var onQuickActions: (([FileEntry], NSView) -> Void)?
@@ -34,6 +35,8 @@ public final class PreviewPanelView: NSView {
     private var sizeToken = UUID()
     nonisolated(unsafe) private var sizeCancellationToken: CancellationToken?
     nonisolated(unsafe) private var sizeTask: Task<Void, Never>?
+    nonisolated(unsafe) private var remoteSizeTask: Task<Void, Never>?
+    private var isCalculatingRemoteSize = false
 
     private let panelCard = FramedPanelCardView(frame: .zero)
     private var cardContainer: NSView { panelCard.contentContainer }
@@ -50,6 +53,11 @@ public final class PreviewPanelView: NSView {
     private let lazyCloudIcon = NSImageView()
     private let lazyStatusLabel = NSTextField(wrappingLabelWithString: "")
     private let downloadPreviewBtn = GotooPillButton(title: "下载并预览 (≤ 8 MB)", symbol: "icloud.and.arrow.down", style: .accent)
+    private let calculateRemoteSizeBtn = GotooPillButton(
+        title: GotooL10n.text("preview.remoteSize.calculate", defaultValue: "Calculate Size"),
+        symbol: "arrow.clockwise",
+        style: .accent
+    )
     private let openWebLinkBtn = GotooPillButton(
         title: GotooL10n.text("preview.webLink.openInBrowser", defaultValue: "Open in Browser"),
         symbol: "safari",
@@ -234,6 +242,14 @@ public final class PreviewPanelView: NSView {
     internal var hashButtonForTesting: GotooPillButton { hashBtn }
     internal var similarButtonForTesting: GotooPillButton { similarBtn }
     public var isDownloadButtonCompactIconOnlyForTesting: Bool { downloadPreviewBtn.compactIconOnly }
+    public var isCalculateRemoteSizeButtonCompactIconOnlyForTesting: Bool { calculateRemoteSizeBtn.compactIconOnly }
+    public var isCalculateRemoteSizeButtonVisibleForTesting: Bool { !lazyPreviewBox.isHidden && !calculateRemoteSizeBtn.isHidden }
+    public var isCalculatingRemoteSizeForTesting: Bool { isCalculatingRemoteSize }
+    internal var calculateRemoteSizeButtonForTesting: GotooPillButton { calculateRemoteSizeBtn }
+    internal var sizeRowTextForTesting: String { sizeRow.valueText }
+    internal var lazyStatusTextForTesting: String { lazyStatusLabel.stringValue }
+    public func triggerCalculateRemoteSizeForTesting() { actCalculateRemoteSize() }
+    public func waitForRemoteSizeTaskForTesting() async { await remoteSizeTask?.value }
     public var isClearTagButtonCompactIconOnlyForTesting: Bool { clearTagBtn.compactIconOnly }
     public var isMarkdownPreviewActiveForTesting: Bool { activeMarkdownDocument != nil && !codeCard.isHidden }
     public var isMarkdownSourceModeForTesting: Bool { isShowingMarkdownSource }
@@ -370,6 +386,7 @@ public final class PreviewPanelView: NSView {
         NotificationCenter.default.removeObserver(self)
         sizeCancellationToken?.cancel()
         sizeTask?.cancel()
+        remoteSizeTask?.cancel()
     }
 
     private func setup() {
@@ -434,6 +451,16 @@ public final class PreviewPanelView: NSView {
         downloadPreviewBtn.action = #selector(actDownloadForPreview)
         downloadPreviewBtn.translatesAutoresizingMaskIntoConstraints = false
 
+        calculateRemoteSizeBtn.font = DesignTokens.fontSmall(11.5)
+        calculateRemoteSizeBtn.cornerRadius = DesignTokens.radiusControl
+        calculateRemoteSizeBtn.horizontalPadding = 12
+        calculateRemoteSizeBtn.verticalPadding = 5
+        calculateRemoteSizeBtn.toolTip = GotooL10n.text("preview.remoteSize.tooltip", defaultValue: "Calculate remote folder size")
+        calculateRemoteSizeBtn.target = self
+        calculateRemoteSizeBtn.action = #selector(actCalculateRemoteSize)
+        calculateRemoteSizeBtn.isHidden = true
+        calculateRemoteSizeBtn.translatesAutoresizingMaskIntoConstraints = false
+
         openWebLinkBtn.font = DesignTokens.fontSmall(11.5)
         openWebLinkBtn.cornerRadius = DesignTokens.radiusControl
         openWebLinkBtn.horizontalPadding = 12
@@ -447,6 +474,7 @@ public final class PreviewPanelView: NSView {
         lazyPreviewBox.addSubview(lazyCloudIcon)
         lazyPreviewBox.addSubview(lazyStatusLabel)
         lazyPreviewBox.addSubview(downloadPreviewBtn)
+        lazyPreviewBox.addSubview(calculateRemoteSizeBtn)
         lazyPreviewBox.addSubview(openWebLinkBtn)
         quickLookContainer.addSubview(lazyPreviewBox)
 
@@ -585,6 +613,8 @@ public final class PreviewPanelView: NSView {
 
             downloadPreviewBtn.topAnchor.constraint(equalTo: lazyStatusLabel.bottomAnchor, constant: 10),
             downloadPreviewBtn.centerXAnchor.constraint(equalTo: lazyPreviewBox.centerXAnchor),
+            calculateRemoteSizeBtn.topAnchor.constraint(equalTo: lazyStatusLabel.bottomAnchor, constant: 10),
+            calculateRemoteSizeBtn.centerXAnchor.constraint(equalTo: lazyPreviewBox.centerXAnchor),
             openWebLinkBtn.topAnchor.constraint(equalTo: lazyStatusLabel.bottomAnchor, constant: 10),
             openWebLinkBtn.centerXAnchor.constraint(equalTo: lazyPreviewBox.centerXAnchor),
 
@@ -899,6 +929,9 @@ public final class PreviewPanelView: NSView {
         downloadPreviewBtn.font = (tier == .standard) ? DesignTokens.fontSmall(11.5) : btnFont
         downloadPreviewBtn.symbolPointSize = (tier == .standard) ? 11.5 : 11.0
         downloadPreviewBtn.needsDisplay = true
+        calculateRemoteSizeBtn.font = (tier == .standard) ? DesignTokens.fontSmall(11.5) : btnFont
+        calculateRemoteSizeBtn.symbolPointSize = (tier == .standard) ? 11.5 : 11.0
+        calculateRemoteSizeBtn.needsDisplay = true
         openWebLinkBtn.font = (tier == .standard) ? DesignTokens.fontSmall(11.5) : btnFont
         openWebLinkBtn.symbolPointSize = (tier == .standard) ? 11.5 : 11.0
         openWebLinkBtn.needsDisplay = true
@@ -1328,6 +1361,8 @@ public final class PreviewPanelView: NSView {
 
             downloadPreviewBtn.compactIconOnly = true
             downloadPreviewBtn.horizontalPadding = 8
+            calculateRemoteSizeBtn.compactIconOnly = true
+            calculateRemoteSizeBtn.horizontalPadding = 8
             openWebLinkBtn.compactIconOnly = true
             openWebLinkBtn.horizontalPadding = 8
 
@@ -1348,6 +1383,8 @@ public final class PreviewPanelView: NSView {
 
             downloadPreviewBtn.compactIconOnly = false
             downloadPreviewBtn.horizontalPadding = 12
+            calculateRemoteSizeBtn.compactIconOnly = false
+            calculateRemoteSizeBtn.horizontalPadding = 12
             openWebLinkBtn.compactIconOnly = false
             openWebLinkBtn.horizontalPadding = 12
 
@@ -1364,6 +1401,8 @@ public final class PreviewPanelView: NSView {
         }
         downloadPreviewBtn.invalidateIntrinsicContentSize()
         downloadPreviewBtn.needsDisplay = true
+        calculateRemoteSizeBtn.invalidateIntrinsicContentSize()
+        calculateRemoteSizeBtn.needsDisplay = true
         for btn in [markdownSourceToggleBtn, markdownOutlineBtn, markdownEditBtn] {
             btn.invalidateIntrinsicContentSize()
             btn.needsDisplay = true
@@ -1437,7 +1476,7 @@ public final class PreviewPanelView: NSView {
         refreshTagButtonsAppearance(compact: isCompactInspector)
         tagTokenField.applyTheme()
         updateTagBarEnabled(!FileService.localFileURLs(from: currentEntries).isEmpty)
-        for btn in [downloadPreviewBtn, openWebLinkBtn, clearTagBtn, shareBtn, quickActionsBtn, hashBtn, similarBtn] {
+        for btn in [downloadPreviewBtn, calculateRemoteSizeBtn, openWebLinkBtn, clearTagBtn, shareBtn, quickActionsBtn, hashBtn, similarBtn] {
             btn.needsDisplay = true
         }
         needsDisplay = true
@@ -1455,6 +1494,7 @@ public final class PreviewPanelView: NSView {
             }
             sizeTask?.cancel()
             sizeTask = nil
+            cancelRemoteSizeCalculation()
             sizeToken = UUID()
             if hadInFlightBackgroundWork {
                 lastLoadedState = nil
@@ -1494,6 +1534,7 @@ public final class PreviewPanelView: NSView {
         }
         sizeTask?.cancel()
         sizeTask = nil
+        cancelRemoteSizeCalculation()
         let token = UUID()
         sizeToken = token
         currentEntries = entries
@@ -1570,7 +1611,7 @@ public final class PreviewPanelView: NSView {
         }
 
         let entry = entries[0]
-        if let scheme = entry.url.scheme?.lowercased(), scheme == "http" || scheme == "https" {
+        if !entry.isRemote, let scheme = entry.url.scheme?.lowercased(), scheme == "http" || scheme == "https" {
             let webTitle = entry.name.isEmpty ? (entry.url.host ?? entry.url.absoluteString) : entry.name
             titleLabel.stringValue = webTitle
             titleLabel.toolTip = webTitle
@@ -1610,6 +1651,7 @@ public final class PreviewPanelView: NSView {
                 lazyCloudIcon.image = NSImage(systemSymbolName: "globe", accessibilityDescription: nil)
                 lazyStatusLabel.stringValue = entry.url.host ?? entry.url.absoluteString
                 downloadPreviewBtn.isHidden = true
+                calculateRemoteSizeBtn.isHidden = true
                 openWebLinkBtn.isHidden = false
             }
             refreshAdaptiveVerticalLayout()
@@ -1678,17 +1720,28 @@ public final class PreviewPanelView: NSView {
             lazyPreviewBox.isHidden = false
             let maxPreviewBytes: Int64 = 8 * 1024 * 1024
             if entry.isDirectory {
+                let canCalculateRemoteSize =
+                    entry.isRemote
+                    && !entry.isArchiveMember
+                    && !CloudLocationURL.isCloudURL(entry.url)
                 lazyCloudIcon.image = NSImage(systemSymbolName: "icloud", accessibilityDescription: "云端文件夹")
-                lazyStatusLabel.stringValue = "云端文件夹，双击打开查看内容"
+                lazyStatusLabel.stringValue =
+                    canCalculateRemoteSize
+                    ? GotooL10n.text("preview.remoteSize.folderPrompt", defaultValue: "Remote folder — double-click to open")
+                    : "云端文件夹，双击打开查看内容"
                 downloadPreviewBtn.isHidden = true
+                calculateRemoteSizeBtn.isHidden = !canCalculateRemoteSize
+                syncCalculateRemoteSizeButtonState()
             } else if entry.isGoogleWorkspaceDoc || (entry.fileSize ?? 0) <= maxPreviewBytes {
                 lazyCloudIcon.image = NSImage(systemSymbolName: "icloud.and.arrow.down", accessibilityDescription: "云端文件")
                 lazyStatusLabel.stringValue = "未下载到本地，不自动下载以节省流量与空间"
                 downloadPreviewBtn.isHidden = false
+                calculateRemoteSizeBtn.isHidden = true
             } else {
                 lazyCloudIcon.image = NSImage(systemSymbolName: "exclamationmark.icloud", accessibilityDescription: "大文件")
                 lazyStatusLabel.stringValue = "文件较大，请双击或右键下载后查看"
                 downloadPreviewBtn.isHidden = true
+                calculateRemoteSizeBtn.isHidden = true
             }
             refreshAdaptiveVerticalLayout()
             return
@@ -2085,6 +2138,97 @@ public final class PreviewPanelView: NSView {
     @objc private func actHash() { if let first = currentEntries.first { onCalculateHash?(first) } }
     @objc private func actSimilar() { if let first = currentEntries.first { onFindSimilar?(first) } }
     @objc private func actDownloadForPreview() { if let first = currentEntries.first { onDownloadForPreview?(first) } }
+
+    private func cancelRemoteSizeCalculation() {
+        remoteSizeTask?.cancel()
+        remoteSizeTask = nil
+        if isCalculatingRemoteSize {
+            isCalculatingRemoteSize = false
+            syncCalculateRemoteSizeButtonState()
+        }
+    }
+
+    private func syncCalculateRemoteSizeButtonState() {
+        if isCalculatingRemoteSize {
+            calculateRemoteSizeBtn.title = GotooL10n.text("remoteSize.action.cancel", defaultValue: "Cancel")
+            calculateRemoteSizeBtn.symbolName = "xmark"
+            let cancelTip = GotooL10n.text("remoteSize.tooltip.cancel", defaultValue: "Cancel remote folder size calculation")
+            calculateRemoteSizeBtn.toolTip = cancelTip
+            calculateRemoteSizeBtn.setAccessibilityLabel(cancelTip)
+        } else {
+            calculateRemoteSizeBtn.title = GotooL10n.text("preview.remoteSize.calculate", defaultValue: "Calculate Size")
+            calculateRemoteSizeBtn.symbolName = "arrow.clockwise"
+            let calcTip = GotooL10n.text("preview.remoteSize.tooltip", defaultValue: "Calculate remote folder size")
+            calculateRemoteSizeBtn.toolTip = calcTip
+            calculateRemoteSizeBtn.setAccessibilityLabel(calcTip)
+        }
+        calculateRemoteSizeBtn.invalidateIntrinsicContentSize()
+        calculateRemoteSizeBtn.needsDisplay = true
+    }
+
+    @objc private func actCalculateRemoteSize() {
+        if isCalculatingRemoteSize {
+            cancelRemoteSizeCalculation()
+            sizeRow.setValue("—")
+            lazyStatusLabel.stringValue = GotooL10n.text(
+                "remoteSize.error.cancelled",
+                defaultValue: "Remote folder size calculation was cancelled"
+            )
+            return
+        }
+
+        guard let entry = currentEntries.first,
+            entry.isDirectory,
+            entry.isRemote,
+            !entry.isArchiveMember,
+            let calculator = onCalculateRemoteDirectorySize
+        else { return }
+
+        remoteSizeTask?.cancel()
+        isCalculatingRemoteSize = true
+        let token = sizeToken
+        let entryID = entry.id
+        sizeRow.setValue(GotooL10n.text("remoteSize.status.calculating", defaultValue: "Calculating…"))
+        lazyStatusLabel.stringValue = GotooL10n.text("preview.remoteSize.calculating", defaultValue: "Calculating remote folder size…")
+        syncCalculateRemoteSizeButtonState()
+
+        remoteSizeTask = Task { @MainActor [weak self] in
+            defer {
+                if let self, self.sizeToken == token {
+                    self.remoteSizeTask = nil
+                    self.isCalculatingRemoteSize = false
+                    self.syncCalculateRemoteSizeButtonState()
+                }
+            }
+            let result = await calculator(entry)
+            guard let self, !Task.isCancelled, self.sizeToken == token, self.currentEntries.first?.id == entryID else {
+                return
+            }
+            switch result {
+            case .success(let stats):
+                let formatted = FileSizeFormatter.formatSystem(stats.bytes)
+                if let itemCount = stats.itemCount {
+                    self.sizeRow.setValue(
+                        String(
+                            format: GotooL10n.text("preview.remoteSize.resultWithItems", defaultValue: "%@ (%d items)"),
+                            formatted,
+                            itemCount
+                        )
+                    )
+                } else {
+                    self.sizeRow.setValue(formatted)
+                }
+                self.lazyStatusLabel.stringValue = GotooL10n.text(
+                    "preview.remoteSize.folderPrompt",
+                    defaultValue: "Remote folder — double-click to open"
+                )
+            case .failure(let err):
+                self.sizeRow.setValue("—")
+                self.lazyStatusLabel.stringValue = err.message
+            }
+        }
+    }
+
     @objc private func actOpenWebLink() {
         guard let first = currentEntries.first,
             let scheme = first.url.scheme?.lowercased(),
