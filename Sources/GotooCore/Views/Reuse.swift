@@ -2705,6 +2705,48 @@ open class GotooAccessibleWindowController: NSWindowController {
         )
     }
 
+    @discardableResult
+    open func rebuildKeyViewLoopPreservingFirstResponder(
+        fallbackFirstResponder: NSView? = nil,
+        previousFirstResponder: NSResponder? = nil
+    ) -> [NSView] {
+        let activeResponder = previousFirstResponder ?? window?.firstResponder
+        let activeField: NSTextField? = {
+            if let editor = activeResponder as? NSTextView,
+                let delegateField = editor.delegate as? NSTextField
+            {
+                return delegateField
+            }
+            return activeResponder as? NSTextField
+        }()
+        let collected = rebuildKeyViewLoop()
+        guard let win = window else { return collected }
+        if let field = activeField,
+            !field.isHiddenOrHasHiddenAncestor,
+            collected.contains(where: { $0 === field })
+        {
+            if win.firstResponder !== activeResponder && win.firstResponder !== field {
+                win.makeFirstResponder(field)
+            }
+        } else if let view = activeResponder as? NSView,
+            !view.isHiddenOrHasHiddenAncestor,
+            collected.contains(where: { $0 === view })
+        {
+            if win.firstResponder !== view {
+                win.makeFirstResponder(view)
+            }
+        } else if let removedView = activeResponder as? NSView,
+            removedView !== win.contentView,
+            let fallback = fallbackFirstResponder,
+            !fallback.isHiddenOrHasHiddenAncestor,
+            collected.contains(where: { $0 === fallback }),
+            win.firstResponder !== fallback
+        {
+            win.makeFirstResponder(fallback)
+        }
+        return collected
+    }
+
     open override func showWindow(_ sender: Any?) {
         rebuildKeyViewLoop()
         super.showWindow(sender)

@@ -1137,4 +1137,122 @@ struct AccessibilityAnnouncementTests {
         h.scheduler.advance(by: 0.50)
         #expect(h.poster.posted.count == countBeforeCloseTest)
     }
+
+    // MARK: - 19. CompressOptionsWindowController
+
+    @MainActor
+    @Test("CompressOptionsWindowController validates inline, focuses invalid fields, and announces 7zz re-check outcomes")
+    func compressOptionsValidationAndAnnouncements() throws {
+        let h = makeHarness()
+
+        final class AvailabilityBox: @unchecked Sendable {
+            var available = false
+        }
+        let availability = AvailabilityBox()
+
+        let wc = CompressOptionsWindowController(
+            defaultName: "Archive",
+            sevenZZAvailabilityProvider: { availability.available }
+        )
+        wc.announcementService = h.service
+        defer {
+            wc.close()
+            wc.window?.orderOut(nil)
+        }
+        let win = try #require(wc.window)
+
+        var confirmedCount = 0
+        wc.onConfirmOptions = { _, _, _, _ in
+            confirmedCount += 1
+        }
+
+        // Init and theme updates stay silent
+        wc.applyTheme()
+        h.scheduler.advance(by: 0.50)
+        #expect(h.poster.posted.isEmpty)
+
+        // Switching to 7Z when 7zz is missing shows hint and announces at .high priority
+        wc.selectFormatForTesting(.sevenZ)
+        #expect(!wc.sevenZZHintLabel.isHidden)
+        #expect(h.poster.posted.count == 1)
+        #expect(h.poster.posted[0].priority == .high)
+        #expect(h.poster.posted[0].message.contains("brew install sevenzip"))
+
+        // Re-check while 7zz is still unavailable updates visible status text and posts .high announcement
+        h.clock.advance(by: 3.0)
+        wc.triggerRecheckSevenZZForTesting()
+        let expectedStillMissing = GotooL10n.text(
+            "fileTools.compress.sevenZZStillMissingStatus",
+            defaultValue: "7zz was not found. Install via Homebrew: brew install sevenzip"
+        )
+        #expect(wc.sevenZZHintLabel.stringValue == expectedStillMissing)
+        #expect(h.poster.posted.count == 2)
+        #expect(h.poster.posted[1].priority == .high)
+        #expect(h.poster.posted[1].message == expectedStillMissing)
+
+        // Re-check once 7zz becomes available announces availability at .medium priority
+        h.clock.advance(by: 3.0)
+        availability.available = true
+        wc.triggerRecheckSevenZZForTesting()
+        h.scheduler.advance(by: 0.25)
+        let expectedAvailable = GotooL10n.text(
+            "fileTools.compress.sevenZZAvailableStatus",
+            defaultValue: "7zz is now available."
+        )
+        #expect(wc.sevenZZHintLabel.isHidden)
+        #expect(h.poster.posted.count == 3)
+        #expect(h.poster.posted[2].priority == .medium)
+        #expect(h.poster.posted[2].message == expectedAvailable)
+
+        // Submitting with encryption enabled and empty password shows inline error, focuses passwordField, and announces at .high
+        h.clock.advance(by: 3.0)
+        wc.selectEncryptionForTesting(.aes256)
+        wc.triggerConfirmForTesting()
+        #expect(confirmedCount == 0)
+        #expect(wc.lastValidationError != nil)
+        #expect(!wc.validationErrorLabel.isHidden)
+        #expect(wc.passwordField.showsValidationError)
+        #expect(h.poster.posted.count == 4)
+        #expect(h.poster.posted[3].priority == .high)
+        #expect(
+            win.firstResponder === wc.passwordField.textField
+                || win.firstResponder === wc.passwordField.textField.currentEditor()
+        )
+
+        // Entering a password clears the password validation error
+        wc.passwordField.stringValue = "secret-pass"
+        wc.passwordField.onTextChanged?("secret-pass")
+        #expect(wc.lastValidationError == nil)
+        #expect(wc.validationErrorLabel.isHidden)
+        #expect(!wc.passwordField.showsValidationError)
+
+        // Submitting with Custom split volume and empty, non-numeric, < 1, or > 1_048_576 shows range guidance and focuses customSplitField
+        wc.selectSplitPresetForTesting(.custom)
+        for invalidValue in ["", "abc", "0", "1048577"] {
+            h.clock.advance(by: 3.0)
+            let countBefore = h.poster.posted.count
+            wc.customSplitField.stringValue = invalidValue
+            wc.customSplitField.onTextChanged?(invalidValue)
+            wc.triggerConfirmForTesting()
+            #expect(confirmedCount == 0)
+            #expect(!wc.validationErrorLabel.isHidden)
+            #expect(wc.validationErrorLabel.stringValue.contains("1,048,576"))
+            #expect(wc.lastValidationError == wc.validationErrorLabel.stringValue)
+            #expect(wc.customSplitField.showsValidationError)
+            #expect(h.poster.posted.count == countBefore + 1)
+            #expect(h.poster.posted.last?.priority == .high)
+            #expect(
+                win.firstResponder === wc.customSplitField.textField
+                    || win.firstResponder === wc.customSplitField.textField.currentEditor()
+            )
+        }
+
+        // Cancelling discards pending debounced .fileTools announcements
+        h.clock.advance(by: 3.0)
+        let countBeforeCancel = h.poster.posted.count
+        wc.triggerRecheckSevenZZForTesting()
+        wc.cancelOperation(nil)
+        h.scheduler.advance(by: 0.50)
+        #expect(h.poster.posted.count == countBeforeCancel)
+    }
 }
