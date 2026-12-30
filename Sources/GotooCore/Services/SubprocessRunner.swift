@@ -38,13 +38,13 @@ extension SubprocessRunner {
 
             switch mode {
             case .confirmPrompt:
-                if confirmStage == 0, deltaText.contains("Enter password:") {
+                if confirmStage == 0, Self.containsInitialConfirmPrompt(deltaText) {
                     scanOffset = output.count
                     confirmStage = 1
                     sentPasswordCount += 1
                     return .sendPassword
                 }
-                if confirmStage == 1, deltaText.contains("Verify password:") {
+                if confirmStage == 1, Self.containsVerifyConfirmPrompt(deltaText) {
                     scanOffset = output.count
                     confirmStage = 2
                     sentPasswordCount += 1
@@ -64,6 +64,36 @@ extension SubprocessRunner {
                 sentEOFCount += 1
                 return .sendEOF
             }
+        }
+
+        internal static func containsInitialConfirmPrompt(_ text: String) -> Bool {
+            let normalized =
+                text
+                .replacingOccurrences(of: "\r\n", with: "\n")
+                .replacingOccurrences(of: "\r", with: "\n")
+            for rawLine in normalized.split(separator: "\n", omittingEmptySubsequences: true) {
+                let line = rawLine.trimmingCharacters(in: .whitespaces).lowercased()
+                guard line.hasSuffix(":") else { continue }
+                if line.contains("enter password") {
+                    return true
+                }
+            }
+            return false
+        }
+
+        internal static func containsVerifyConfirmPrompt(_ text: String) -> Bool {
+            let normalized =
+                text
+                .replacingOccurrences(of: "\r\n", with: "\n")
+                .replacingOccurrences(of: "\r", with: "\n")
+            for rawLine in normalized.split(separator: "\n", omittingEmptySubsequences: true) {
+                let line = rawLine.trimmingCharacters(in: .whitespaces).lowercased()
+                guard line.hasSuffix(":") else { continue }
+                if line.contains("verify password") || line.contains("reenter") {
+                    return true
+                }
+            }
+            return false
         }
 
         internal static func containsSinglePasswordPrompt(_ text: String) -> Bool {
@@ -162,7 +192,13 @@ extension SubprocessRunner {
             .components(separatedBy: "\n")
             .map { line -> String in
                 var sanitized = line
-                for prompt in ["Enter password:", "Verify password:"] {
+                for prompt in [
+                    "Enter password (will not be echoed):",
+                    "Verify password (will not be echoed):",
+                    "Reenter password (will not be echoed):",
+                    "Enter password:",
+                    "Verify password:",
+                ] {
                     sanitized = sanitized.replacingOccurrences(of: prompt, with: "")
                 }
                 return sanitized.trimmingCharacters(in: .whitespaces)

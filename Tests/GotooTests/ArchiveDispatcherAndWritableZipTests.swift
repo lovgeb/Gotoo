@@ -80,6 +80,9 @@ struct ArchiveDispatcherAndWritableZipTests {
         ]
 
         for format in ArchiveFormat.allCases {
+            if format == .sevenZ && ArchiveBrowseService.availableSevenZZTool() == nil {
+                continue
+            }
             let archiveURL = root.appendingPathComponent("multi.\(format.fileExtension)")
             let compressRes = FileService.compress(entries, to: archiveURL, format: format)
             guard case .success = compressRes else {

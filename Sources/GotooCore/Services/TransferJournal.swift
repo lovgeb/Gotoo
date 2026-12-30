@@ -72,6 +72,7 @@ public enum PersistedConflictPolicy: String, Codable, Equatable, Hashable, Senda
 /// Serializable archive format with stable ASCII raw values.
 public enum PersistedArchiveFormat: String, Codable, Equatable, Hashable, Sendable {
     case zip
+    case sevenZ
     case tarGz
     case tarBz2
     case tarXz
@@ -79,6 +80,7 @@ public enum PersistedArchiveFormat: String, Codable, Equatable, Hashable, Sendab
     public init(format: ArchiveFormat) {
         switch format {
         case .zip: self = .zip
+        case .sevenZ: self = .sevenZ
         case .tarGz: self = .tarGz
         case .tarBz2: self = .tarBz2
         case .tarXz: self = .tarXz
@@ -88,6 +90,7 @@ public enum PersistedArchiveFormat: String, Codable, Equatable, Hashable, Sendab
     public var archiveFormat: ArchiveFormat {
         switch self {
         case .zip: return .zip
+        case .sevenZ: return .sevenZ
         case .tarGz: return .tarGz
         case .tarBz2: return .tarBz2
         case .tarXz: return .tarXz
@@ -114,6 +117,10 @@ public struct PersistedTransferSpec: Codable, Identifiable, Equatable, Sendable 
     public var conflictPolicy: PersistedConflictPolicy
     public var archiveFormat: PersistedArchiveFormat?
     public var archiveName: String?
+    public var archiveCompressionLevel: ArchiveCompressionLevel?
+    public var archiveEncryptionMethod: ArchiveEncryptionMethod?
+    public var archiveEncryptFileNames: Bool?
+    public var archiveSplitVolumeSizeMB: Int?
     public var excludePatterns: [String]
     public var remoteServerID: UUID?
     public var cloudAccountID: UUID?
@@ -138,6 +145,16 @@ public struct PersistedTransferSpec: Codable, Identifiable, Equatable, Sendable 
         remoteServerID != nil || cloudAccountID != nil || remoteTargetKind != nil
     }
 
+    public var resolvedArchiveCreationOptions: ArchiveCreationOptions {
+        ArchiveCreationOptions(
+            format: archiveFormat?.archiveFormat ?? .zip,
+            compressionLevel: archiveCompressionLevel ?? .normal,
+            encryptionMethod: archiveEncryptionMethod ?? .none,
+            encryptFileNames: archiveEncryptFileNames ?? false,
+            splitVolumeSizeMB: archiveSplitVolumeSizeMB
+        )
+    }
+
     public init(
         id: UUID = UUID(),
         kind: PersistedTransferKind,
@@ -147,6 +164,10 @@ public struct PersistedTransferSpec: Codable, Identifiable, Equatable, Sendable 
         conflictPolicy: PersistedConflictPolicy = .keepBoth,
         archiveFormat: PersistedArchiveFormat? = nil,
         archiveName: String? = nil,
+        archiveCompressionLevel: ArchiveCompressionLevel? = nil,
+        archiveEncryptionMethod: ArchiveEncryptionMethod? = nil,
+        archiveEncryptFileNames: Bool? = nil,
+        archiveSplitVolumeSizeMB: Int? = nil,
         excludePatterns: [String] = [],
         remoteServerID: UUID? = nil,
         cloudAccountID: UUID? = nil,
@@ -175,6 +196,14 @@ public struct PersistedTransferSpec: Codable, Identifiable, Equatable, Sendable 
         self.conflictPolicy = conflictPolicy
         self.archiveFormat = archiveFormat
         self.archiveName = archiveName
+        self.archiveCompressionLevel = archiveCompressionLevel
+        self.archiveEncryptionMethod = archiveEncryptionMethod
+        self.archiveEncryptFileNames = archiveEncryptFileNames
+        if let split = archiveSplitVolumeSizeMB, split > 0 {
+            self.archiveSplitVolumeSizeMB = split
+        } else {
+            self.archiveSplitVolumeSizeMB = nil
+        }
         self.excludePatterns = excludePatterns
         self.remoteServerID = remoteServerID
         self.cloudAccountID = cloudAccountID
@@ -206,6 +235,14 @@ public struct PersistedTransferSpec: Codable, Identifiable, Equatable, Sendable 
         conflictPolicy = try c.decodeIfPresent(PersistedConflictPolicy.self, forKey: .conflictPolicy) ?? .keepBoth
         archiveFormat = try c.decodeIfPresent(PersistedArchiveFormat.self, forKey: .archiveFormat)
         archiveName = try c.decodeIfPresent(String.self, forKey: .archiveName)
+        archiveCompressionLevel = try c.decodeIfPresent(ArchiveCompressionLevel.self, forKey: .archiveCompressionLevel)
+        archiveEncryptionMethod = try c.decodeIfPresent(ArchiveEncryptionMethod.self, forKey: .archiveEncryptionMethod)
+        archiveEncryptFileNames = try c.decodeIfPresent(Bool.self, forKey: .archiveEncryptFileNames)
+        if let split = try c.decodeIfPresent(Int.self, forKey: .archiveSplitVolumeSizeMB), split > 0 {
+            archiveSplitVolumeSizeMB = split
+        } else {
+            archiveSplitVolumeSizeMB = nil
+        }
         excludePatterns = try c.decodeIfPresent([String].self, forKey: .excludePatterns) ?? []
         remoteServerID = try c.decodeIfPresent(UUID.self, forKey: .remoteServerID)
         cloudAccountID = try c.decodeIfPresent(UUID.self, forKey: .cloudAccountID)

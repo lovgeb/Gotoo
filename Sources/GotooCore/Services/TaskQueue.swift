@@ -132,7 +132,7 @@ public final class TaskQueue {
             kind: Kind,
             destination: URL,
             conflictPolicy: ConflictPolicy,
-            archiveFormat: ArchiveFormat,
+            archiveOptions: ArchiveCreationOptions,
             archiveName: String?,
             excludePatterns: [String]?,
             password: String?
@@ -690,10 +690,35 @@ public final class TaskQueue {
         destination: URL,
         conflictPolicy: ConflictPolicy = .keepBoth,
         archiveFormat: ArchiveFormat = .zip,
+        archiveOptions: ArchiveCreationOptions? = nil,
         archiveName: String? = nil,
         excludePatterns: [String]? = nil,
         password: String? = nil
     ) -> TaskItem {
+        let hasArchivePassword = !(password?.isEmpty ?? true)
+        let effectiveOptions: ArchiveCreationOptions
+        if let archiveOptions {
+            effectiveOptions = archiveOptions
+        } else {
+            let inferredEncryption: ArchiveEncryptionMethod
+            if hasArchivePassword {
+                switch archiveFormat {
+                case .zip: inferredEncryption = .zipCrypto
+                case .sevenZ: inferredEncryption = .aes256
+                case .tarGz, .tarBz2, .tarXz: inferredEncryption = .none
+                }
+            } else {
+                inferredEncryption = .none
+            }
+            effectiveOptions = ArchiveCreationOptions(
+                format: archiveFormat,
+                compressionLevel: .normal,
+                encryptionMethod: inferredEncryption,
+                encryptFileNames: false,
+                splitVolumeSizeMB: nil
+            )
+        }
+        let isPasswordProtectedArchive = hasArchivePassword || (kind == .compress && effectiveOptions.isEncrypted)
         let title = "\(kind.rawValue) \(items.count) 项 → \(destination.lastPathComponent)"
         let urls = items.map(\.url)
         var seenDirs = Set<String>()
@@ -705,25 +730,24 @@ public final class TaskQueue {
                 sourceDirs.append(parent)
             }
         }
-        let hasArchivePassword = !(password?.isEmpty ?? true)
         let task = TaskItem(
             kind: kind,
             title: title,
             destination: destination,
             sourceDirectories: sourceDirs,
-            isSessionOnly: hasArchivePassword
+            isSessionOnly: isPasswordProtectedArchive
         )
         task.transferDescriptor = .localTransfer(
             items: items,
             kind: kind,
             destination: destination,
             conflictPolicy: conflictPolicy,
-            archiveFormat: archiveFormat,
+            archiveOptions: effectiveOptions,
             archiveName: archiveName,
             excludePatterns: excludePatterns,
             password: password
         )
-        if !hasArchivePassword {
+        if !isPasswordProtectedArchive {
             task.persistedSpec = PersistedTransferSpec(
                 id: task.id,
                 kind: PersistedTransferKind(kind: kind),
@@ -731,8 +755,12 @@ public final class TaskQueue {
                 sourcePaths: items.map(\.url.path),
                 destinationPath: destination.path,
                 conflictPolicy: PersistedConflictPolicy(policy: conflictPolicy),
-                archiveFormat: kind == .compress ? PersistedArchiveFormat(format: archiveFormat) : nil,
+                archiveFormat: kind == .compress ? PersistedArchiveFormat(format: effectiveOptions.format) : nil,
                 archiveName: archiveName,
+                archiveCompressionLevel: kind == .compress ? effectiveOptions.compressionLevel : nil,
+                archiveEncryptionMethod: kind == .compress ? effectiveOptions.encryptionMethod : nil,
+                archiveEncryptFileNames: kind == .compress ? effectiveOptions.encryptFileNames : nil,
+                archiveSplitVolumeSizeMB: kind == .compress ? effectiveOptions.splitVolumeSizeMB : nil,
                 excludePatterns: excludePatterns ?? [],
                 state: .waiting
             )
@@ -839,7 +867,7 @@ public final class TaskQueue {
             let kind,
             let destination,
             let conflictPolicy,
-            let archiveFormat,
+            let archiveOptions,
             let archiveName,
             let excludePatterns,
             let password
@@ -863,13 +891,13 @@ public final class TaskQueue {
                         return .failure(FileOpError(message: msg))
                     }
                     let baseName = archiveName ?? (items.count == 1 ? items[0].name : "GotooArchive")
-                    let ext = archiveFormat.fileExtension
+                    let ext = archiveOptions.format.fileExtension
                     let rawFileName = baseName.hasSuffix(".\(ext)") ? baseName : "\(baseName).\(ext)"
                     let archiveURL = FileService.uniqueTarget(destination, rawFileName)
                     let res = FileService.compress(
                         items,
                         to: archiveURL,
-                        format: archiveFormat,
+                        options: archiveOptions,
                         excludePatterns: excludePatterns,
                         password: password,
                         processHandler: { proc in
@@ -885,7 +913,9 @@ public final class TaskQueue {
                     )
                     if case .success = res {
                         let sourceRef = items.first?.url ?? destination
-                        taskItem.completedPairs = [(from: sourceRef, to: archiveURL)]
+                        let generated = FileService.generatedArchiveOutputURLs(for: archiveURL, options: archiveOptions)
+                        let outputs = generated.isEmpty ? [archiveURL] : generated
+                        taskItem.completedPairs = outputs.map { (from: sourceRef, to: $0) }
                     }
                     return res
                 case .extract:
@@ -1588,7 +1618,7 @@ public final class TaskQueue {
                 kind: spec.kind.taskKind,
                 destination: URL(fileURLWithPath: spec.destinationPath),
                 conflictPolicy: spec.conflictPolicy.conflictPolicy,
-                archiveFormat: spec.archiveFormat?.archiveFormat ?? .zip,
+                archiveOptions: spec.resolvedArchiveCreationOptions,
                 archiveName: spec.archiveName,
                 excludePatterns: spec.excludePatterns,
                 password: nil

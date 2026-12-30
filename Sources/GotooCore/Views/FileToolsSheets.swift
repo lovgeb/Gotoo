@@ -2034,28 +2034,133 @@ public final class SyncSelectWindowController: GotooAccessibleWindowController, 
 @MainActor
 public final class CompressOptionsWindowController: GotooAccessibleWindowController, GotooThemeable, TextScaleResponsive {
     public var onConfirm: ((_ name: String, _ format: ArchiveFormat, _ excludes: [String], _ password: String?) -> Void)?
+    public var onConfirmOptions: ((_ name: String, _ options: ArchiveCreationOptions, _ excludes: [String], _ password: String?) -> Void)?
+
+    internal enum SplitVolumePreset: Equatable, CaseIterable {
+        case off
+        case mb10
+        case mb100
+        case mb700
+        case mb4096
+        case custom
+
+        var megabytes: Int? {
+            switch self {
+            case .off: return nil
+            case .mb10: return 10
+            case .mb100: return 100
+            case .mb700: return 700
+            case .mb4096: return 4096
+            case .custom: return nil
+            }
+        }
+
+        var localizedTitle: String {
+            switch self {
+            case .off:
+                return GotooL10n.text("fileTools.compress.split.off", defaultValue: "Off (Single File)")
+            case .mb10:
+                return GotooL10n.text("fileTools.compress.split.10mb", defaultValue: "10 MB")
+            case .mb100:
+                return GotooL10n.text("fileTools.compress.split.100mb", defaultValue: "100 MB")
+            case .mb700:
+                return GotooL10n.text("fileTools.compress.split.700mb", defaultValue: "700 MB (CD)")
+            case .mb4096:
+                return GotooL10n.text("fileTools.compress.split.4096mb", defaultValue: "4096 MB (FAT32)")
+            case .custom:
+                return GotooL10n.text("fileTools.compress.split.custom", defaultValue: "Custom (MB)…")
+            }
+        }
+    }
+
+    private let sevenZZAvailabilityProvider: @Sendable () -> Bool
+    private var isSevenZZAvailable: Bool
+    private var currentEncryptionChoices: [ArchiveEncryptionMethod] = [.none, .aes256, .zipCrypto]
 
     private let formCard = GotooCardView(frame: .zero)
     private let nameField = GotooCapsuleTextField(frame: .zero)
-    private let formatPopUp = GotooPopUpButton(frame: .zero)
+    internal let formatPopUp = GotooPopUpButton(frame: .zero)
+    internal let levelPopUp = GotooPopUpButton(frame: .zero)
+    internal let encryptionPopUp = GotooPopUpButton(frame: .zero)
+    internal let passwordField = GotooCapsuleTextField(secure: true, frame: .zero)
+    internal let encryptFileNamesCheck = GotooCheckBox(
+        title: GotooL10n.text("fileTools.compress.encryptFileNames", defaultValue: "Encrypt file names (7Z header encryption)"),
+        isChecked: false
+    )
+    internal let splitPopUp = GotooPopUpButton(frame: .zero)
+    internal let customSplitField = GotooCapsuleTextField(frame: .zero)
+    private let customSplitUnitLabel = NSTextField.gotooOpticallyCenteredLabel(
+        GotooL10n.text("fileTools.compress.splitUnitMB", defaultValue: "MB"),
+        font: DesignTokens.fontSmall(11.5),
+        alignment: .left
+    )
     internal let ignoreMetaCheck = GotooCheckBox(
         title: GotooL10n.text("fileTools.compress.ignoreMeta", defaultValue: "Ignore .DS_Store / __MACOSX / .git"),
         isChecked: true
     )
-    private let passwordField = GotooCapsuleTextField(secure: true, frame: .zero)
+    internal let sevenZZHintLabel = NSTextField(
+        wrappingLabelWithString: GotooL10n.text(
+            "fileTools.compress.sevenZZMissingHint",
+            defaultValue: "7Z and AES-256 require 7zz. Install via Homebrew: brew install sevenzip"
+        )
+    )
+    internal let recheckSevenZZBtn = GotooPillButton(
+        title: GotooL10n.text("fileTools.compress.recheckSevenZZ", defaultValue: "Re-check"),
+        style: .neutral
+    )
     private let cancelBtn = GotooPillButton(
         title: GotooL10n.text("common.cancel", defaultValue: "Cancel"),
         style: .neutral
     )
-    private let okBtn = GotooPillButton(
+    internal let okBtn = GotooPillButton(
         title: GotooL10n.text("fileTools.compress.apply", defaultValue: "Compress"),
         style: .accent
     )
-    private var formLabels: [NSTextField] = []
 
-    public init(defaultName: String) {
+    private let nameLabel = NSTextField.gotooOpticallyCenteredLabel(
+        GotooL10n.text("fileTools.compress.label.name", defaultValue: "Archive Name"),
+        font: DesignTokens.fontSmall(11.5),
+        alignment: .right
+    )
+    private let formatLabel = NSTextField.gotooOpticallyCenteredLabel(
+        GotooL10n.text("fileTools.compress.label.format", defaultValue: "Format"),
+        font: DesignTokens.fontSmall(11.5),
+        alignment: .right
+    )
+    private let levelLabel = NSTextField.gotooOpticallyCenteredLabel(
+        GotooL10n.text("fileTools.compress.label.level", defaultValue: "Compression"),
+        font: DesignTokens.fontSmall(11.5),
+        alignment: .right
+    )
+    private let encryptionLabel = NSTextField.gotooOpticallyCenteredLabel(
+        GotooL10n.text("fileTools.compress.label.encryption", defaultValue: "Encryption"),
+        font: DesignTokens.fontSmall(11.5),
+        alignment: .right
+    )
+    private let passwordLabel = NSTextField.gotooOpticallyCenteredLabel(
+        GotooL10n.text("fileTools.compress.label.password", defaultValue: "Password"),
+        font: DesignTokens.fontSmall(11.5),
+        alignment: .right
+    )
+    private let splitLabel = NSTextField.gotooOpticallyCenteredLabel(
+        GotooL10n.text("fileTools.compress.label.split", defaultValue: "Split Volume"),
+        font: DesignTokens.fontSmall(11.5),
+        alignment: .right
+    )
+    private var formLabels: [NSTextField] {
+        [nameLabel, formatLabel, levelLabel, encryptionLabel, passwordLabel, splitLabel]
+    }
+
+    public init(
+        defaultName: String,
+        sevenZZAvailabilityProvider: (@Sendable () -> Bool)? = nil
+    ) {
+        let provider = sevenZZAvailabilityProvider ?? { ArchiveBrowseService.availableSevenZZTool() != nil }
+        self.sevenZZAvailabilityProvider = provider
+        self.isSevenZZAvailable = provider()
+
         let win = NSWindow(
-            contentRect: NSRect(x: 0, y: 0, width: 452, height: 248),
+            contentRect: NSRect(x: 0, y: 0, width: 472, height: 356),
             styleMask: [.titled, .closable],
             backing: .buffered,
             defer: false
@@ -2073,32 +2178,96 @@ public final class CompressOptionsWindowController: GotooAccessibleWindowControl
 
         content.addSubview(formCard)
 
-        let labelTitles: [String] = [
-            GotooL10n.text("fileTools.compress.label.name", defaultValue: "Archive Name"),
-            GotooL10n.text("fileTools.compress.label.format", defaultValue: "Format"),
-            GotooL10n.text("fileTools.compress.label.password", defaultValue: "Password"),
-        ]
-        for title in labelTitles {
-            let l = NSTextField.gotooOpticallyCenteredLabel(title, font: DesignTokens.fontSmall(11.5), alignment: .right)
-            l.textColor = theme.inkSecondary
-            formLabels.append(l)
-            content.addSubview(l)
+        for label in formLabels {
+            label.textColor = theme.inkSecondary
+            content.addSubview(label)
         }
 
         nameField.stringValue = defaultName
         formatPopUp.setCases(ArchiveFormat.allCases, selected: .zip, title: \.rawValue)
+        formatPopUp.onSelect = { [weak self] _, _ in
+            self?.handleFormatChanged()
+        }
+
+        levelPopUp.setCases(ArchiveCompressionLevel.allCases, selected: .normal, title: \.localizedTitle)
+
+        currentEncryptionChoices = ArchiveFormat.zip.supportedEncryptionMethods
+        encryptionPopUp.setCases(currentEncryptionChoices, selected: .none, title: \.localizedTitle)
+        encryptionPopUp.onSelect = { [weak self] _, _ in
+            self?.updateDynamicControls()
+        }
+
         passwordField.placeholderString = GotooL10n.text(
             "fileTools.compress.passwordPlaceholder",
             defaultValue: "Optional password (ZIP only)"
         )
+        passwordField.onTextChanged = { [weak self] _ in
+            self?.updateConfirmButtonState()
+        }
         passwordField.onSubmit = { [weak self] _ in self?.confirm() }
-        if formLabels.count >= 3 {
-            GotooAccessibilityHelpers.associateLabel(formLabels[0], with: nameField)
-            GotooAccessibilityHelpers.associateLabel(formLabels[1], with: formatPopUp)
-            GotooAccessibilityHelpers.associateLabel(formLabels[2], with: passwordField)
+
+        encryptFileNamesCheck.isHidden = true
+        encryptFileNamesCheck.toolTip = GotooL10n.text(
+            "fileTools.compress.encryptFileNamesTooltip",
+            defaultValue: "Hide file names inside encrypted 7Z archives (-mhe=on)"
+        )
+
+        splitPopUp.setCases(SplitVolumePreset.allCases, selected: .off, title: \.localizedTitle)
+        splitPopUp.onSelect = { [weak self] _, _ in
+            self?.updateDynamicControls()
         }
 
-        for v: NSView in [nameField, formatPopUp, ignoreMetaCheck, passwordField] { content.addSubview(v) }
+        customSplitField.placeholderString = "100"
+        customSplitField.isHidden = true
+        customSplitField.onTextChanged = { [weak self] _ in
+            self?.updateConfirmButtonState()
+        }
+        customSplitField.onSubmit = { [weak self] _ in self?.confirm() }
+        customSplitUnitLabel.textColor = theme.inkSecondary
+        customSplitUnitLabel.isHidden = true
+
+        sevenZZHintLabel.font = DesignTokens.fontSmall(11)
+        sevenZZHintLabel.textColor = theme.warning
+        sevenZZHintLabel.alignment = .left
+        sevenZZHintLabel.isHidden = true
+
+        recheckSevenZZBtn.target = self
+        recheckSevenZZBtn.action = #selector(recheckSevenZZ)
+        recheckSevenZZBtn.toolTip = GotooL10n.text(
+            "fileTools.compress.recheckSevenZZTooltip",
+            defaultValue: "Re-check whether 7zz is installed on this Mac"
+        )
+
+        GotooAccessibilityHelpers.associateLabel(nameLabel, with: nameField)
+        GotooAccessibilityHelpers.associateLabel(formatLabel, with: formatPopUp)
+        GotooAccessibilityHelpers.associateLabel(levelLabel, with: levelPopUp)
+        GotooAccessibilityHelpers.associateLabel(encryptionLabel, with: encryptionPopUp)
+        GotooAccessibilityHelpers.associateLabel(passwordLabel, with: passwordField)
+        GotooAccessibilityHelpers.associateLabel(splitLabel, with: splitPopUp)
+        GotooAccessibilityHelpers.associateLabel(
+            splitLabel,
+            with: customSplitField,
+            fallbackLabel: GotooL10n.text(
+                "fileTools.compress.splitCustomAccessibility",
+                defaultValue: "Custom Split Volume Size (MB)"
+            )
+        )
+
+        for v: NSView in [
+            nameField,
+            formatPopUp,
+            levelPopUp,
+            encryptionPopUp,
+            passwordField,
+            encryptFileNamesCheck,
+            splitPopUp,
+            customSplitField,
+            customSplitUnitLabel,
+            ignoreMetaCheck,
+            sevenZZHintLabel,
+        ] {
+            content.addSubview(v)
+        }
 
         cancelBtn.target = self
         cancelBtn.action = #selector(cancel)
@@ -2109,6 +2278,7 @@ public final class CompressOptionsWindowController: GotooAccessibleWindowControl
         content.addSubview(okBtn)
 
         registerForThemeUpdates()
+        updateDynamicControls(rebuildLoop: false)
         applyTheme()
         rebuildKeyViewLoop()
     }
@@ -2119,6 +2289,171 @@ public final class CompressOptionsWindowController: GotooAccessibleWindowControl
         nameField.textField
     }
 
+    internal var selectedFormat: ArchiveFormat {
+        formatPopUp.selectedCase(from: ArchiveFormat.allCases) ?? .zip
+    }
+
+    internal var selectedCompressionLevel: ArchiveCompressionLevel {
+        levelPopUp.selectedCase(from: ArchiveCompressionLevel.allCases) ?? .normal
+    }
+
+    internal var selectedEncryptionMethod: ArchiveEncryptionMethod {
+        encryptionPopUp.selectedCase(from: currentEncryptionChoices) ?? .none
+    }
+
+    internal var selectedSplitPreset: SplitVolumePreset {
+        splitPopUp.selectedCase(from: SplitVolumePreset.allCases) ?? .off
+    }
+
+    internal var resolvedSplitVolumeSizeMB: Int? {
+        guard selectedFormat.supportsSplitVolumes else { return nil }
+        switch selectedSplitPreset {
+        case .off:
+            return nil
+        case .mb10, .mb100, .mb700, .mb4096:
+            return selectedSplitPreset.megabytes
+        case .custom:
+            let trimmed = customSplitField.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard let parsed = Int(trimmed), parsed >= 1, parsed <= 1_048_576 else {
+                return nil
+            }
+            return parsed
+        }
+    }
+
+    internal var currentOptions: ArchiveCreationOptions {
+        let format = selectedFormat
+        let encryption = format.supportsEncryption ? selectedEncryptionMethod : .none
+        let encryptNames = format == .sevenZ && encryption == .aes256 && encryptFileNamesCheck.isChecked
+        return ArchiveCreationOptions(
+            format: format,
+            compressionLevel: selectedCompressionLevel,
+            encryptionMethod: encryption,
+            encryptFileNames: encryptNames,
+            splitVolumeSizeMB: resolvedSplitVolumeSizeMB
+        )
+    }
+
+    internal var needsSevenZZNotice: Bool {
+        let options = currentOptions
+        return options.requiresSevenZZ && !isSevenZZAvailable
+    }
+
+    internal func selectFormatForTesting(_ format: ArchiveFormat) {
+        formatPopUp.selectCase(format, in: ArchiveFormat.allCases)
+        handleFormatChanged()
+    }
+
+    internal func selectEncryptionForTesting(_ method: ArchiveEncryptionMethod) {
+        encryptionPopUp.selectCase(method, in: currentEncryptionChoices)
+        updateDynamicControls()
+    }
+
+    internal func selectCompressionLevelForTesting(_ level: ArchiveCompressionLevel) {
+        levelPopUp.selectCase(level, in: ArchiveCompressionLevel.allCases)
+    }
+
+    internal func selectSplitPresetForTesting(_ preset: SplitVolumePreset) {
+        splitPopUp.selectCase(preset, in: SplitVolumePreset.allCases)
+        updateDynamicControls()
+    }
+
+    internal func triggerRecheckSevenZZForTesting() {
+        recheckSevenZZ()
+    }
+
+    internal func triggerConfirmForTesting() {
+        confirm()
+    }
+
+    private func handleFormatChanged() {
+        let format = selectedFormat
+        let previousMethod = selectedEncryptionMethod
+        currentEncryptionChoices = format.supportedEncryptionMethods
+        let nextMethod: ArchiveEncryptionMethod
+        if currentEncryptionChoices.contains(previousMethod) {
+            nextMethod = previousMethod
+        } else {
+            nextMethod = .none
+        }
+        encryptionPopUp.setCases(currentEncryptionChoices, selected: nextMethod, title: \.localizedTitle)
+        updateDynamicControls()
+    }
+
+    private func updateDynamicControls(rebuildLoop: Bool = true) {
+        let format = selectedFormat
+        let encryption = selectedEncryptionMethod
+        let supportsEncryption = format.supportsEncryption
+        let encryptionActive = supportsEncryption && encryption != .none
+
+        encryptionPopUp.isEnabled = supportsEncryption
+        passwordField.isEnabled = encryptionActive
+        if !supportsEncryption {
+            passwordField.placeholderString = GotooL10n.text(
+                "fileTools.compress.passwordUnsupported",
+                defaultValue: "Not supported by TAR formats"
+            )
+        } else if encryptionActive {
+            passwordField.placeholderString = GotooL10n.text(
+                "fileTools.compress.passwordRequiredPlaceholder",
+                defaultValue: "Enter archive password"
+            )
+        } else {
+            passwordField.placeholderString = GotooL10n.text(
+                "fileTools.compress.passwordDisabledPlaceholder",
+                defaultValue: "Select an encryption method to set a password"
+            )
+        }
+
+        let showEncryptFileNames = format == .sevenZ && encryption == .aes256
+        encryptFileNamesCheck.isHidden = !showEncryptFileNames
+        encryptFileNamesCheck.isEnabled = showEncryptFileNames
+        if !showEncryptFileNames {
+            encryptFileNamesCheck.isChecked = false
+        }
+
+        let supportsSplit = format.supportsSplitVolumes
+        splitPopUp.isEnabled = supportsSplit
+        if !supportsSplit && selectedSplitPreset != .off {
+            splitPopUp.selectCase(.off, in: SplitVolumePreset.allCases)
+        }
+        let showCustomSplit = supportsSplit && selectedSplitPreset == .custom
+        customSplitField.isHidden = !showCustomSplit
+        customSplitField.isEnabled = showCustomSplit
+        customSplitUnitLabel.isHidden = !showCustomSplit
+
+        let showSevenZZHint = needsSevenZZNotice
+        sevenZZHintLabel.isHidden = !showSevenZZHint
+        if let content = window?.contentView {
+            if showSevenZZHint {
+                if recheckSevenZZBtn.superview == nil {
+                    content.addSubview(recheckSevenZZBtn)
+                }
+                recheckSevenZZBtn.isHidden = false
+            } else {
+                recheckSevenZZBtn.isHidden = true
+                if recheckSevenZZBtn.superview != nil {
+                    recheckSevenZZBtn.removeFromSuperview()
+                }
+            }
+        }
+
+        updateConfirmButtonState()
+        applyTextScale()
+        if rebuildLoop {
+            rebuildKeyViewLoop()
+        }
+    }
+
+    private func updateConfirmButtonState() {
+        let format = selectedFormat
+        let encryption = selectedEncryptionMethod
+        let missingSevenZZ = needsSevenZZNotice
+        let missingPassword = format.supportsEncryption && encryption != .none && passwordField.stringValue.isEmpty
+        let invalidCustomSplit = format.supportsSplitVolumes && selectedSplitPreset == .custom && resolvedSplitVolumeSizeMB == nil
+        okBtn.isEnabled = !missingSevenZZ && !missingPassword && !invalidCustomSplit
+    }
+
     public func applyTheme() {
         let theme = AppState.shared.resolvedTheme
         window?.appearance = theme.appearance
@@ -2127,11 +2462,19 @@ public final class CompressOptionsWindowController: GotooAccessibleWindowControl
         for label in formLabels {
             label.textColor = theme.inkSecondary
         }
+        customSplitUnitLabel.textColor = theme.inkSecondary
+        sevenZZHintLabel.textColor = theme.warning
         nameField.applyTheme()
         passwordField.applyTheme()
+        customSplitField.applyTheme()
         formCard.needsDisplay = true
         formatPopUp.needsDisplay = true
+        levelPopUp.needsDisplay = true
+        encryptionPopUp.needsDisplay = true
+        splitPopUp.needsDisplay = true
+        encryptFileNamesCheck.needsDisplay = true
         ignoreMetaCheck.needsDisplay = true
+        recheckSevenZZBtn.needsDisplay = true
         applyTextScale()
         window?.contentView?.subviews.forEach { $0.needsDisplay = true }
     }
@@ -2140,46 +2483,96 @@ public final class CompressOptionsWindowController: GotooAccessibleWindowControl
         guard let win = window, let content = win.contentView else { return }
 
         let labelFont = DesignTokens.fontSmall(11.5)
+        let hintFont = DesignTokens.fontSmall(11)
         let buttonFont = DesignTokens.fontMedium(11)
         for label in formLabels {
             label.font = labelFont
         }
+        customSplitUnitLabel.font = labelFont
+        sevenZZHintLabel.font = hintFont
         nameField.applyTextScale()
         passwordField.applyTextScale()
+        customSplitField.applyTextScale()
         formatPopUp.applyTextScale()
+        levelPopUp.applyTextScale()
+        encryptionPopUp.applyTextScale()
+        splitPopUp.applyTextScale()
+        encryptFileNamesCheck.applyTextScale()
         ignoreMetaCheck.applyTextScale()
+        recheckSevenZZBtn.font = buttonFont
         cancelBtn.font = buttonFont
         okBtn.font = buttonFont
 
         let fieldH = GotooScaledSheetLayout.controlHeight(26)
         let checkH = max(
             GotooScaledSheetLayout.controlHeight(DesignTokens.minPointerTargetSize),
-            ceil(ignoreMetaCheck.intrinsicContentSize.height)
+            max(
+                ceil(ignoreMetaCheck.intrinsicContentSize.height),
+                ceil(encryptFileNamesCheck.intrinsicContentSize.height)
+            )
         )
         let btnH = GotooScaledSheetLayout.controlHeight(28)
-        let rowGap = GotooScaledSheetLayout.rowSpacing(12)
+        let inlineBtnH = GotooScaledSheetLayout.controlHeight(DesignTokens.minPointerTargetSize)
+        let rowGap = GotooScaledSheetLayout.rowSpacing(10)
         let cardPad = GotooScaledSheetLayout.rowSpacing(16)
         let footerBottom = GotooScaledSheetLayout.rowSpacing(14)
         let footerGap = GotooScaledSheetLayout.rowSpacing(12)
         let footerHeight = footerBottom + btnH + footerGap
         let topMargin = GotooScaledSheetLayout.rowSpacing(18)
 
-        let labelW = GotooScaledSheetLayout.labelWidth(for: formLabels, minimum: 74, padding: 6)
+        let labelW = GotooScaledSheetLayout.labelWidth(for: formLabels, minimum: 86, padding: 6)
         let fieldX = 24 + labelW + 10
-        let checkW = ceil(ignoreMetaCheck.intrinsicContentSize.width) + 8
+        let checkW =
+            max(
+                ceil(ignoreMetaCheck.intrinsicContentSize.width),
+                ceil(encryptFileNamesCheck.intrinsicContentSize.width)
+            ) + 8
         let okW = GotooScaledSheetLayout.buttonWidth(for: okBtn, minimum: 84, extraPadding: 8)
         let cancelW = GotooScaledSheetLayout.buttonWidth(for: cancelBtn, minimum: 76, extraPadding: 8)
+        let recheckW = GotooScaledSheetLayout.buttonWidth(for: recheckSevenZZBtn, minimum: 78, extraPadding: 8)
 
-        let minFieldW = max(GotooScaledSheetLayout.textHeight(180), checkW)
+        let showEncryptFileNames = !encryptFileNamesCheck.isHidden
+        let showCustomSplit = !customSplitField.isHidden
+        let showSevenZZHint = !sevenZZHintLabel.isHidden
+
+        let minFieldW = max(GotooScaledSheetLayout.textHeight(210), checkW)
         let desiredW = max(
-            GotooScaledSheetLayout.textHeight(452),
+            GotooScaledSheetLayout.textHeight(472),
             max(fieldX + minFieldW + 28, okW + cancelW + 8 + 32)
         )
-        let cardH = cardPad + fieldH + rowGap + fieldH + rowGap + checkH + rowGap + fieldH + cardPad
-        let desiredH = max(248, footerHeight + cardH + topMargin)
+        let widthPreview = GotooScaledSheetLayout.boundedSheetSize(
+            desired: NSSize(width: desiredW, height: 356),
+            minSize: NSSize(width: 472, height: 356),
+            for: win
+        ).width
+        let previewFieldW = max(160, widthPreview - fieldX - 28)
+
+        var cardH = cardPad
+        // 6 base rows: Name, Format, Level, Encryption, Password, Split Volume
+        cardH += fieldH * 6 + rowGap * 5
+        if showEncryptFileNames {
+            cardH += rowGap + checkH
+        }
+        // Ignore metadata checkbox
+        cardH += rowGap + checkH
+        var hintRowH: CGFloat = 0
+        if showSevenZZHint {
+            let hintTextW = max(120, previewFieldW - recheckW - 10)
+            let hintTextH = GotooScaledSheetLayout.wrappingTextHeight(
+                for: sevenZZHintLabel.stringValue,
+                font: hintFont,
+                width: hintTextW,
+                minimum: GotooScaledSheetLayout.singleLineHeight(for: hintFont, minimum: 18)
+            )
+            hintRowH = max(inlineBtnH, hintTextH)
+            cardH += rowGap + hintRowH
+        }
+        cardH += cardPad
+
+        let desiredH = max(356, footerHeight + cardH + topMargin)
         let bounded = GotooScaledSheetLayout.boundedSheetSize(
             desired: NSSize(width: desiredW, height: desiredH),
-            minSize: NSSize(width: 452, height: 248),
+            minSize: NSSize(width: 472, height: 356),
             for: win
         )
 
@@ -2190,28 +2583,67 @@ public final class CompressOptionsWindowController: GotooAccessibleWindowControl
         let actualCardH = max(cardH, height - footerHeight - topMargin)
         formCard.frame = NSRect(x: 16, y: footerHeight, width: width - 32, height: actualCardH)
 
-        let fieldW = max(140, width - fieldX - 28)
+        let fieldW = max(160, width - fieldX - 28)
+        let popUpW = min(max(GotooScaledSheetLayout.textHeight(220), ceil(formatPopUp.intrinsicContentSize.width) + 8), fieldW)
         var y = formCard.frame.maxY - cardPad - fieldH
-        if formLabels.count >= 3 {
-            formLabels[0].frame = NSRect(x: 24, y: y, width: labelW, height: fieldH)
-        }
+
+        nameLabel.frame = NSRect(x: 24, y: y, width: labelW, height: fieldH)
         nameField.frame = NSRect(x: fieldX, y: y, width: fieldW, height: fieldH)
 
         y -= (rowGap + fieldH)
-        if formLabels.count >= 3 {
-            formLabels[1].frame = NSRect(x: 24, y: y, width: labelW, height: fieldH)
-        }
-        let formatW = min(max(GotooScaledSheetLayout.textHeight(210), ceil(formatPopUp.intrinsicContentSize.width) + 8), fieldW)
-        formatPopUp.frame = NSRect(x: fieldX, y: y, width: formatW, height: fieldH)
-
-        y -= (rowGap + checkH)
-        ignoreMetaCheck.frame = NSRect(x: fieldX, y: y, width: min(fieldW, max(fieldW, checkW)), height: checkH)
+        formatLabel.frame = NSRect(x: 24, y: y, width: labelW, height: fieldH)
+        formatPopUp.frame = NSRect(x: fieldX, y: y, width: popUpW, height: fieldH)
 
         y -= (rowGap + fieldH)
-        if formLabels.count >= 3 {
-            formLabels[2].frame = NSRect(x: 24, y: y, width: labelW, height: fieldH)
-        }
+        levelLabel.frame = NSRect(x: 24, y: y, width: labelW, height: fieldH)
+        levelPopUp.frame = NSRect(x: fieldX, y: y, width: popUpW, height: fieldH)
+
+        y -= (rowGap + fieldH)
+        encryptionLabel.frame = NSRect(x: 24, y: y, width: labelW, height: fieldH)
+        encryptionPopUp.frame = NSRect(x: fieldX, y: y, width: popUpW, height: fieldH)
+
+        y -= (rowGap + fieldH)
+        passwordLabel.frame = NSRect(x: 24, y: y, width: labelW, height: fieldH)
         passwordField.frame = NSRect(x: fieldX, y: y, width: fieldW, height: fieldH)
+
+        if showEncryptFileNames {
+            y -= (rowGap + checkH)
+            encryptFileNamesCheck.frame = NSRect(x: fieldX, y: y, width: fieldW, height: checkH)
+        } else {
+            encryptFileNamesCheck.frame = NSRect(x: fieldX, y: y, width: fieldW, height: checkH)
+        }
+
+        y -= (rowGap + fieldH)
+        splitLabel.frame = NSRect(x: 24, y: y, width: labelW, height: fieldH)
+        if showCustomSplit {
+            let unitW = max(26, ceil(customSplitUnitLabel.intrinsicContentSize.width) + 4)
+            let customW = GotooScaledSheetLayout.textHeight(76)
+            let splitPopW = max(120, fieldW - customW - unitW - 14)
+            splitPopUp.frame = NSRect(x: fieldX, y: y, width: splitPopW, height: fieldH)
+            customSplitField.frame = NSRect(x: splitPopUp.frame.maxX + 8, y: y, width: customW, height: fieldH)
+            customSplitUnitLabel.frame = NSRect(x: customSplitField.frame.maxX + 6, y: y, width: unitW, height: fieldH)
+        } else {
+            splitPopUp.frame = NSRect(x: fieldX, y: y, width: popUpW, height: fieldH)
+            customSplitField.frame = NSRect(x: fieldX, y: y, width: 76, height: fieldH)
+            customSplitUnitLabel.frame = NSRect(x: fieldX + 82, y: y, width: 26, height: fieldH)
+        }
+
+        y -= (rowGap + checkH)
+        ignoreMetaCheck.frame = NSRect(x: fieldX, y: y, width: fieldW, height: checkH)
+
+        if showSevenZZHint {
+            y -= (rowGap + hintRowH)
+            let hintW = max(120, fieldW - recheckW - 10)
+            sevenZZHintLabel.frame = NSRect(x: fieldX, y: y, width: hintW, height: hintRowH)
+            recheckSevenZZBtn.frame = NSRect(
+                x: fieldX + fieldW - recheckW,
+                y: y + floor((hintRowH - inlineBtnH) / 2),
+                width: recheckW,
+                height: inlineBtnH
+            )
+        } else {
+            sevenZZHintLabel.frame = NSRect(x: fieldX, y: y, width: fieldW, height: inlineBtnH)
+        }
 
         okBtn.frame = NSRect(x: width - okW - 16, y: footerBottom, width: okW, height: btnH)
         cancelBtn.frame = NSRect(x: okBtn.frame.minX - cancelW - 8, y: footerBottom, width: cancelW, height: btnH)
@@ -2220,14 +2652,23 @@ public final class CompressOptionsWindowController: GotooAccessibleWindowControl
         content.needsDisplay = true
     }
 
+    @objc private func recheckSevenZZ() {
+        ArchiveBrowseService.resetSevenZZToolCache()
+        isSevenZZAvailable = sevenZZAvailabilityProvider()
+        updateDynamicControls()
+    }
+
     public override func cancelOperation(_ sender: Any?) { window?.close() }
     @objc private func cancel() { window?.close() }
     @objc private func confirm() {
+        guard okBtn.isEnabled else { return }
         let name = nameField.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
-        let fmt = formatPopUp.selectedCase(from: ArchiveFormat.allCases) ?? .zip
+        let resolvedName = name.isEmpty ? "GotooArchive" : name
+        let options = currentOptions
         let excludes = ignoreMetaCheck.isChecked ? [".DS_Store", "__MACOSX", "*/.DS_Store", ".git", "*/.git/*"] : []
-        let pwd = passwordField.stringValue.isEmpty ? nil : passwordField.stringValue
-        onConfirm?(name.isEmpty ? "GotooArchive" : name, fmt, excludes, pwd)
+        let pwd = options.isEncrypted && !passwordField.stringValue.isEmpty ? passwordField.stringValue : nil
+        onConfirmOptions?(resolvedName, options, excludes, pwd)
+        onConfirm?(resolvedName, options.format, excludes, pwd)
         window?.close()
     }
 }
