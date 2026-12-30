@@ -1448,18 +1448,92 @@ public enum SettingsStore {
         return dir.appendingPathComponent("\(baseName).\(timestamp)-\(suffix).bak")
     }
 
+    private final class PendingAsyncWriteCoordinator: @unchecked Sendable {
+        private struct PendingWrite {
+            var url: URL
+            var settings: UserSettings
+        }
+
+        private let lock = NSLock()
+        private var pendingByURL: [URL: PendingWrite] = [:]
+        private var scheduledKeys: Set<URL> = []
+        private var writeObserver: (@Sendable (URL) -> Void)?
+
+        func enqueue(_ settings: UserSettings, to url: URL) -> Bool {
+            let key = url.standardizedFileURL
+            lock.lock()
+            defer { lock.unlock() }
+            pendingByURL[key] = PendingWrite(url: url, settings: settings)
+            return scheduledKeys.insert(key).inserted
+        }
+
+        func takePending(forKey key: URL) -> (url: URL, settings: UserSettings)? {
+            lock.lock()
+            defer { lock.unlock() }
+            guard let pending = pendingByURL.removeValue(forKey: key) else {
+                scheduledKeys.remove(key)
+                return nil
+            }
+            return (pending.url, pending.settings)
+        }
+
+        func discardPending(forKey key: URL) {
+            lock.lock()
+            defer { lock.unlock() }
+            pendingByURL.removeValue(forKey: key)
+        }
+
+        func setWriteObserver(_ observer: (@Sendable (URL) -> Void)?) {
+            lock.lock()
+            defer { lock.unlock() }
+            writeObserver = observer
+        }
+
+        func notifyWrite(url: URL) {
+            lock.lock()
+            let observer = writeObserver
+            lock.unlock()
+            observer?(url)
+        }
+    }
+
     private static let ioQueue = DispatchQueue(label: "com.gotoo.settings.io", qos: .utility)
+    private static let pendingAsyncWrites = PendingAsyncWriteCoordinator()
 
     @discardableResult
     public static func save(_ settings: UserSettings, to url: URL = defaultFileURL) -> Bool {
-        ioQueue.sync {
+        let key = url.standardizedFileURL
+        pendingAsyncWrites.discardPending(forKey: key)
+        return ioQueue.sync {
             saveLocked(settings, to: url)
         }
     }
 
     public static func saveAsync(_ settings: UserSettings, to url: URL = defaultFileURL) {
-        ioQueue.async {
-            _ = saveLocked(settings, to: url)
+        let key = url.standardizedFileURL
+        if pendingAsyncWrites.enqueue(settings, to: url) {
+            ioQueue.async {
+                drainPendingAsyncWrite(forKey: key)
+            }
+        }
+    }
+
+    /// Waits for any previously enqueued async writes on the settings serial queue to finish.
+    public static func flushPendingWrites() {
+        ioQueue.sync {}
+    }
+
+    internal static func enqueueOnIOQueueForTesting(_ work: @escaping @Sendable () -> Void) {
+        ioQueue.async(execute: work)
+    }
+
+    internal static func setWriteObserverForTesting(_ observer: (@Sendable (URL) -> Void)?) {
+        pendingAsyncWrites.setWriteObserver(observer)
+    }
+
+    private static func drainPendingAsyncWrite(forKey key: URL) {
+        while let pending = pendingAsyncWrites.takePending(forKey: key) {
+            _ = saveLocked(pending.settings, to: pending.url)
         }
     }
 
@@ -1471,6 +1545,7 @@ public enum SettingsStore {
             encoder.dateEncodingStrategy = .iso8601
             let data = try encoder.encode(settings)
             try data.write(to: url, options: .atomic)
+            pendingAsyncWrites.notifyWrite(url: url)
             return true
         } catch {
             return false

@@ -1798,6 +1798,7 @@ struct CloudAndDrivesTests {
         #expect(appState.settings.locationColors["volume-uuid:EXT-UUID-1"] == "#3B82F6")
         #expect(appState.sessionLocationColors["volume-uuid:EXT-UUID-1"] == nil)
         #expect(appState.locationColorHex(forLocationKey: "volume-uuid:EXT-UUID-1") == "#3B82F6")
+        appState.flushPendingSettingsSaveSync()
         let persisted = SettingsStore.load(from: settingsURL)
         #expect(persisted.locationColors["volume-uuid:EXT-UUID-1"] == "#3B82F6")
 

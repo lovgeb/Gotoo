@@ -20,7 +20,18 @@ public enum GotooLauncher {
 @MainActor
 public final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSMenuItemValidation {
 
-    private let state = AppState.shared
+    private let state: AppState
+
+    public override init() {
+        self.state = AppState.shared
+        super.init()
+    }
+
+    internal init(state: AppState) {
+        self.state = state
+        super.init()
+    }
+
     private var mainController: MainWindowController?
     private var welcomeController: WelcomeWindowController?
     private var protocolTranscriptController: ProtocolTranscriptWindowController?
@@ -269,6 +280,7 @@ public final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate,
         }
         menuBarController?.teardown()
         menuBarController = nil
+        state.flushPendingSettingsSaveSync()
         TaskQueue.shared.persistJournalSync()
         RemoteEditSessionWatcher.shared.stopAll()
         SyncletService.shared.stopScheduler()

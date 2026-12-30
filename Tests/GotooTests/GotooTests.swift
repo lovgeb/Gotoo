@@ -10850,6 +10850,7 @@ struct GotooTests {
         #expect(themeEmitCount == 1)
         #expect(state.settings.textScale == 1.5)
         #expect(abs(DesignTokens.activeTextScale - 1.5) < 0.001)
+        state.flushPendingSettingsSaveSync()
         #expect(SettingsStore.load(from: settingsFile).textScale == 1.5)
 
         state.zoomInTextScale()
