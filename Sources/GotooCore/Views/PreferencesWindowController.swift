@@ -616,6 +616,12 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
 
         if let id = snapshot.controlIdentifier, !id.rawValue.isEmpty {
             target = detailLoop.first(where: { $0.identifier == id && canReceiveRestoredFocus($0) })
+            if target == nil, let mcpClient = MCPClientStatusRowView.settingsClientKind(fromActionIdentifier: id) {
+                target = detailLoop.first(where: {
+                    MCPClientStatusRowView.settingsClientKind(fromActionIdentifier: $0.identifier) == mcpClient
+                        && canReceiveRestoredFocus($0)
+                })
+            }
         }
 
         if target == nil {
@@ -4494,7 +4500,6 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
             ),
         ]
 
-        let clientRowH = max(52, DesignTokens.scaledDimension(52))
         for client in SystemIntegrationService.MCPClientKind.allCases {
             let status =
                 mcpClientStatuses[client]
@@ -4507,15 +4512,20 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
                     configuredArgs: [],
                     expectedCommand: mcpExe
                 )
+            let mcpRowView = MCPClientStatusRowView(client: client, mode: .detailedSettings)
+            mcpRowView.update(status: status, isBusy: isMutatingMCPClientConfig)
+            mcpRowView.applyTheme(theme)
+            mcpRowView.onAction = { [weak self] targetClient, action in
+                Task { @MainActor [weak self] in
+                    await self?.performMCPClientAction(client: targetClient, action: action)
+                }
+            }
+            let clientRowH = mcpRowView.preferredHeight(forWidth: cardW)
             mcpRows.append(
-                .customView(height: clientRowH) { [weak self] rowView, rowWidth, rowTheme in
-                    self?.populateMCPClientRow(
-                        in: rowView,
-                        width: rowWidth,
-                        height: clientRowH,
-                        status: status,
-                        theme: rowTheme
-                    )
+                .customView(height: clientRowH) { rowView, rowWidth, _ in
+                    mcpRowView.frame = NSRect(x: 0, y: 0, width: rowWidth, height: clientRowH)
+                    rowView.addSubview(mcpRowView)
+                    mcpRowView.layoutSubtree()
                 }
             )
         }
@@ -9085,167 +9095,6 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
         }
     }
 
-    private func mcpClientStateBadgeSpec(
-        _ state: SystemIntegrationService.MCPClientConnectionState
-    ) -> (text: String, tone: SemanticChipTone) {
-        switch state {
-        case .connected:
-            return (
-                GotooL10n.text("prefs.ai.mcp.status.connected", defaultValue: "Connected"),
-                .success
-            )
-        case .pathOutdated:
-            return (
-                GotooL10n.text("prefs.ai.mcp.status.pathOutdated", defaultValue: "Path Outdated"),
-                .warning
-            )
-        case .installed:
-            return (
-                GotooL10n.text("prefs.ai.mcp.status.installed", defaultValue: "Installed"),
-                .accent
-            )
-        case .notInstalled:
-            return (
-                GotooL10n.text("prefs.ai.mcp.status.notInstalled", defaultValue: "Not Installed"),
-                .neutralSecondary
-            )
-        }
-    }
-
-    private func populateMCPClientRow(
-        in rowView: NSView,
-        width: CGFloat,
-        height: CGFloat,
-        status: SystemIntegrationService.MCPClientStatus,
-        theme: ResolvedTheme
-    ) {
-        let padX: CGFloat = 14
-        let btnH = max(24, DesignTokens.scaledDimension(24))
-        let btnY = max(2, floor((height - btnH) / 2))
-
-        var actionButtons: [GotooPillButton] = []
-        switch status.state {
-        case .notInstalled, .installed:
-            let installBtn = GotooPillButton(
-                title: GotooL10n.text("prefs.ai.mcp.btn.install", defaultValue: "Install"),
-                symbol: "plus.circle",
-                style: status.state == .installed ? .accent : .neutral
-            )
-            installBtn.controlSize = .small
-            installBtn.isEnabled = !isMutatingMCPClientConfig
-            installBtn.identifier = NSUserInterfaceItemIdentifier("mcp-action:install:\(status.client.rawValue)")
-            installBtn.setAccessibilityLabel("\(status.client.displayName) — \(installBtn.title)")
-            installBtn.target = self
-            installBtn.action = #selector(mcpClientActionClicked(_:))
-            actionButtons.append(installBtn)
-
-        case .pathOutdated:
-            let updateBtn = GotooPillButton(
-                title: GotooL10n.text("prefs.ai.mcp.btn.updatePath", defaultValue: "Update Path"),
-                symbol: "arrow.triangle.2.circlepath",
-                style: .accent
-            )
-            updateBtn.controlSize = .small
-            updateBtn.isEnabled = !isMutatingMCPClientConfig
-            updateBtn.identifier = NSUserInterfaceItemIdentifier("mcp-action:updatePath:\(status.client.rawValue)")
-            updateBtn.setAccessibilityLabel("\(status.client.displayName) — \(updateBtn.title)")
-            updateBtn.target = self
-            updateBtn.action = #selector(mcpClientActionClicked(_:))
-            actionButtons.append(updateBtn)
-
-            let uninstallBtn = GotooPillButton(
-                title: GotooL10n.text("prefs.ai.mcp.btn.uninstall", defaultValue: "Uninstall"),
-                symbol: "minus.circle",
-                style: .neutral
-            )
-            uninstallBtn.controlSize = .small
-            uninstallBtn.isEnabled = !isMutatingMCPClientConfig
-            uninstallBtn.identifier = NSUserInterfaceItemIdentifier("mcp-action:uninstall:\(status.client.rawValue)")
-            uninstallBtn.setAccessibilityLabel("\(status.client.displayName) — \(uninstallBtn.title)")
-            uninstallBtn.target = self
-            uninstallBtn.action = #selector(mcpClientActionClicked(_:))
-            actionButtons.append(uninstallBtn)
-
-        case .connected:
-            let uninstallBtn = GotooPillButton(
-                title: GotooL10n.text("prefs.ai.mcp.btn.uninstall", defaultValue: "Uninstall"),
-                symbol: "minus.circle",
-                style: .neutral
-            )
-            uninstallBtn.controlSize = .small
-            uninstallBtn.isEnabled = !isMutatingMCPClientConfig
-            uninstallBtn.identifier = NSUserInterfaceItemIdentifier("mcp-action:uninstall:\(status.client.rawValue)")
-            uninstallBtn.setAccessibilityLabel("\(status.client.displayName) — \(uninstallBtn.title)")
-            uninstallBtn.target = self
-            uninstallBtn.action = #selector(mcpClientActionClicked(_:))
-            actionButtons.append(uninstallBtn)
-        }
-
-        var rightCursor = width - padX
-        for btn in actionButtons.reversed() {
-            let bw = max(72, ceil(btn.intrinsicContentSize.width) + 14)
-            rightCursor -= bw
-            btn.frame = NSRect(x: rightCursor, y: btnY, width: bw, height: btnH)
-            rowView.addSubview(btn)
-            rightCursor -= 6
-        }
-
-        let badgeSpec = mcpClientStateBadgeSpec(status.state)
-        let badge = GotooStatusBadge(frame: .zero)
-        badge.configure(
-            text: badgeSpec.text,
-            tone: badgeSpec.tone,
-            surface: .surfaceRaised,
-            style: .compact,
-            showsDefaultHairline: false,
-            cornerRadius: 5
-        )
-        let badgeSize = badge.intrinsicContentSize
-        let badgeW = min(max(78, ceil(badgeSize.width)), 132)
-        let badgeH = max(DesignTokens.scaledDimension(20), ceil(badgeSize.height))
-        rightCursor -= badgeW
-        badge.frame = NSRect(x: rightCursor, y: max(2, floor((height - badgeH) / 2)), width: badgeW, height: badgeH)
-        rowView.addSubview(badge)
-        rightCursor -= 10
-
-        let textW = max(100, rightCursor - padX)
-        let titleH = DesignTokens.scaledDimension(18)
-        let subH = DesignTokens.scaledDimension(15)
-        let blockH = titleH + 2 + subH
-        let topY = max(4, floor((height - blockH) / 2))
-
-        let titleLbl = NSTextField.gotooOpticallyCenteredLabel(status.client.displayName)
-        titleLbl.font = DesignTokens.fontMedium(12.5)
-        titleLbl.textColor = theme.inkPrimary
-        titleLbl.lineBreakMode = .byTruncatingTail
-        titleLbl.frame = NSRect(x: padX, y: topY, width: textW, height: titleH)
-        rowView.addSubview(titleLbl)
-
-        let pathDisplay = (status.configURL.path as NSString).abbreviatingWithTildeInPath
-        let formatLabel = status.client.configFormat == .toml ? "TOML" : "JSON"
-        let subLbl = NSTextField.gotooOpticallyCenteredLabel("\(pathDisplay) · \(formatLabel)")
-        subLbl.font = DesignTokens.fontSmall(11)
-        subLbl.textColor = theme.inkSecondary
-        subLbl.lineBreakMode = .byTruncatingMiddle
-        subLbl.frame = NSRect(x: padX, y: topY + titleH + 2, width: textW, height: subH)
-        rowView.addSubview(subLbl)
-    }
-
-    @objc private func mcpClientActionClicked(_ sender: NSButton) {
-        guard let rawID = sender.identifier?.rawValue else { return }
-        let parts = rawID.split(separator: ":").map(String.init)
-        guard parts.count == 3,
-            parts[0] == "mcp-action",
-            let action = SystemIntegrationService.MCPConfigMutationAction(rawValue: parts[1]),
-            let client = SystemIntegrationService.MCPClientKind(rawValue: parts[2])
-        else {
-            return
-        }
-        Task { @MainActor [weak self] in
-            await self?.performMCPClientAction(client: client, action: action)
-        }
-    }
-
     internal func performMCPClientAction(
         client: SystemIntegrationService.MCPClientKind,
         action: SystemIntegrationService.MCPConfigMutationAction
@@ -9376,6 +9225,12 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
             mcpStatusLabel?.textColor = col
             serviceHubMCPStatusLabel?.stringValue = statusMessage
             serviceHubMCPStatusLabel?.textColor = col
+            announcementService.announce(
+                statusMessage,
+                priority: .medium,
+                channel: .aiActivity,
+                element: window
+            )
         } catch {
             let errorMessage = String(
                 format: GotooL10n.text("prefs.ai.mcp.status.mutationFailed", defaultValue: "✕ %@ MCP update failed: %@"),
@@ -9388,6 +9243,12 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
             serviceHubMCPStatusLabel?.stringValue = errorMessage
             serviceHubMCPStatusLabel?.textColor = col
             AppState.shared.setStatus(errorMessage, severity: .error)
+            announcementService.announce(
+                errorMessage,
+                priority: .high,
+                channel: .aiActivity,
+                element: window
+            )
         }
     }
 

@@ -125,116 +125,6 @@ public final class WelcomeWindowController: GotooAccessibleWindowController, NSW
         }
     }
 
-    private final class MCPClientRowView: NSView {
-        let client: SystemIntegrationService.MCPClientKind
-        let nameLabel = NSTextField.gotooOpticallyCenteredLabel()
-        let statusBadge = GotooStatusBadge(frame: .zero)
-        let actionButton: GotooPillButton
-        var currentAction: SystemIntegrationService.MCPConfigMutationAction = .install
-        var onAction: ((SystemIntegrationService.MCPClientKind, SystemIntegrationService.MCPConfigMutationAction) -> Void)?
-
-        init(client: SystemIntegrationService.MCPClientKind) {
-            self.client = client
-            self.actionButton = GotooPillButton(
-                title: GotooL10n.text("welcome.mcp.connectButton", defaultValue: "Connect"),
-                symbol: "link.badge.plus",
-                style: .accent
-            )
-            super.init(frame: .zero)
-            wantsLayer = true
-
-            nameLabel.stringValue = client.displayName
-            actionButton.controlSize = .small
-            actionButton.identifier = NSUserInterfaceItemIdentifier("welcome.mcp.action.\(client.rawValue)")
-            actionButton.target = self
-            actionButton.action = #selector(actionClicked)
-            addSubview(nameLabel)
-            addSubview(statusBadge)
-            addSubview(actionButton)
-        }
-
-        required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
-
-        override var isFlipped: Bool { true }
-
-        @objc private func actionClicked() {
-            onAction?(client, currentAction)
-        }
-
-        func update(status: SystemIntegrationService.MCPClientStatus, isBusy: Bool) {
-            let text: String
-            let tone: SemanticChipTone
-            switch status.state {
-            case .connected:
-                text = GotooL10n.text("prefs.ai.mcp.status.connected", defaultValue: "Connected")
-                tone = .success
-                actionButton.isHidden = true
-                actionButton.isEnabled = false
-            case .pathOutdated:
-                text = GotooL10n.text("prefs.ai.mcp.status.pathOutdated", defaultValue: "Path Outdated")
-                tone = .warning
-                currentAction = .updatePath
-                actionButton.title = GotooL10n.text("prefs.ai.mcp.btn.updatePath", defaultValue: "Update Path")
-                actionButton.symbolName = "arrow.triangle.2.circlepath"
-                actionButton.isHidden = false
-                actionButton.isEnabled = !isBusy
-            case .installed:
-                text = GotooL10n.text("prefs.ai.mcp.status.installed", defaultValue: "Installed")
-                tone = .accent
-                currentAction = .install
-                actionButton.title = GotooL10n.text("welcome.mcp.connectButton", defaultValue: "Connect")
-                actionButton.symbolName = "link.badge.plus"
-                actionButton.isHidden = false
-                actionButton.isEnabled = !isBusy
-            case .notInstalled:
-                text = GotooL10n.text("prefs.ai.mcp.status.notInstalled", defaultValue: "Not Installed")
-                tone = .neutralSecondary
-                currentAction = .install
-                actionButton.isHidden = true
-                actionButton.isEnabled = false
-            }
-            actionButton.setAccessibilityLabel("\(client.displayName) — \(actionButton.title)")
-            statusBadge.configure(
-                text: text,
-                tone: tone,
-                surface: .surfaceRaised,
-                style: .compact,
-                showsDefaultHairline: false,
-                cornerRadius: 5
-            )
-            layoutSubtree()
-        }
-
-        func layoutSubtree() {
-            let h = bounds.height
-            var rightCursor = bounds.width
-            if !actionButton.isHidden {
-                let btnH = min(h, max(24, DesignTokens.scaledDimension(24)))
-                let btnW = max(76, ceil(actionButton.intrinsicContentSize.width) + 14)
-                rightCursor -= btnW
-                actionButton.frame = NSRect(x: rightCursor, y: floor((h - btnH) / 2), width: btnW, height: btnH)
-                rightCursor -= 8
-            } else {
-                actionButton.frame = .zero
-            }
-
-            let badgeSize = statusBadge.intrinsicContentSize
-            let badgeW = min(max(78, ceil(badgeSize.width)), max(78, bounds.width * 0.40))
-            let badgeH = min(h, max(DesignTokens.scaledDimension(20), ceil(badgeSize.height)))
-            rightCursor -= badgeW
-            statusBadge.frame = NSRect(x: rightCursor, y: floor((h - badgeH) / 2), width: badgeW, height: badgeH)
-            nameLabel.frame = NSRect(x: 0, y: 0, width: max(60, rightCursor - 8), height: h)
-        }
-
-        func applyTheme(_ theme: ResolvedTheme) {
-            nameLabel.font = DesignTokens.fontMedium(12)
-            nameLabel.textColor = theme.inkPrimary
-            statusBadge.applyTheme()
-            actionButton.applyTheme()
-            layoutSubtree()
-        }
-    }
-
     private let state: AppState
     private let defaultFileManagerService: DefaultFileManagerService
     private let fullDiskAccessChecker: FullDiskAccessChecker
@@ -320,7 +210,7 @@ public final class WelcomeWindowController: GotooAccessibleWindowController, NSW
     private let mcpDescriptionLabel = NSTextField(wrappingLabelWithString: "")
     private let mcpEmptyOrLoadingLabel = NSTextField(wrappingLabelWithString: "")
     private let mcpFeedbackLabel = NSTextField(wrappingLabelWithString: "")
-    private var mcpClientRows: [MCPClientRowView] = []
+    private var mcpClientRows: [MCPClientStatusRowView] = []
     private let openMCPPrefsButton: GotooPillButton
 
     // Footer
@@ -348,8 +238,14 @@ public final class WelcomeWindowController: GotooAccessibleWindowController, NSW
         Dictionary(uniqueKeysWithValues: mcpClientRows.map { ($0.client, $0.statusBadge) })
     }
     internal var mcpClientActionButtonsForTesting: [SystemIntegrationService.MCPClientKind: GotooPillButton] {
-        Dictionary(uniqueKeysWithValues: mcpClientRows.map { ($0.client, $0.actionButton) })
+        Dictionary(
+            uniqueKeysWithValues: mcpClientRows.compactMap { row in
+                row.primaryActionButton.map { (row.client, $0) }
+            }
+        )
     }
+    internal var mcpClientRowsForTesting: [MCPClientStatusRowView] { mcpClientRows }
+    internal var mcpCardForTesting: NSView { mcpCard }
     internal var openMCPPrefsButtonForTesting: GotooPillButton { openMCPPrefsButton }
     internal var mcpFeedbackTextForTesting: String? { mcpFeedback }
 
@@ -535,8 +431,8 @@ public final class WelcomeWindowController: GotooAccessibleWindowController, NSW
             setDefaultFMButton,
             openAIPrefsButton,
         ]
-        for row in mcpClientRows where !row.actionButton.isHidden && row.actionButton.isEnabled {
-            roots.append(row.actionButton)
+        for row in mcpClientRows {
+            roots.append(contentsOf: row.focusableActionButtons)
         }
         roots.append(openMCPPrefsButton)
         roots.append(skipButton)
@@ -609,6 +505,7 @@ public final class WelcomeWindowController: GotooAccessibleWindowController, NSW
             self.updateMCPClientsUI()
             self.applyTheme()
             self.rebuildKeyViewLoop()
+            self.announceMCPClientDetectionSummary(detected)
         }
     }
 
@@ -1062,8 +959,8 @@ public final class WelcomeWindowController: GotooAccessibleWindowController, NSW
         } else {
             mcpEmptyOrLoadingLabel.isHidden = true
             mcpEmptyOrLoadingLabel.frame = .zero
-            let rowH = max(28, DesignTokens.scaledDimension(28))
             for row in mcpClientRows {
+                let rowH = row.preferredHeight(forWidth: innerW)
                 row.frame = NSRect(x: pad, y: cursorY, width: innerW, height: rowH)
                 row.layoutSubtree()
                 cursorY += rowH + 4
@@ -1083,7 +980,7 @@ public final class WelcomeWindowController: GotooAccessibleWindowController, NSW
         }
 
         let btnH = max(26, DesignTokens.scaledDimension(26))
-        let btnW = max(144, ceil(openMCPPrefsButton.intrinsicContentSize.width) + 18)
+        let btnW = min(innerW, max(144, ceil(openMCPPrefsButton.intrinsicContentSize.width) + 18))
         cursorY += 4
         openMCPPrefsButton.frame = NSRect(x: pad, y: cursorY, width: btnW, height: btnH)
 
@@ -1263,12 +1160,11 @@ public final class WelcomeWindowController: GotooAccessibleWindowController, NSW
     }
 
     private func updateMCPClientsUI() {
-        for row in mcpClientRows {
-            row.removeFromSuperview()
-        }
-        mcpClientRows.removeAll()
-
         if isDetectingMCPClients && mcpClientStatuses.isEmpty {
+            for row in mcpClientRows {
+                row.removeFromSuperview()
+            }
+            mcpClientRows.removeAll()
             mcpEmptyOrLoadingLabel.stringValue = GotooL10n.text(
                 "welcome.mcp.checking",
                 defaultValue: "Checking installed MCP clients…"
@@ -1278,6 +1174,10 @@ public final class WelcomeWindowController: GotooAccessibleWindowController, NSW
 
         let detected = mcpClientStatuses.filter { $0.state != .notInstalled }
         if detected.isEmpty {
+            for row in mcpClientRows {
+                row.removeFromSuperview()
+            }
+            mcpClientRows.removeAll()
             mcpEmptyOrLoadingLabel.stringValue = GotooL10n.text(
                 "welcome.mcp.noneDetected",
                 defaultValue: "No supported MCP clients detected yet. You can configure any client later in AI Preferences."
@@ -1286,8 +1186,21 @@ public final class WelcomeWindowController: GotooAccessibleWindowController, NSW
         }
 
         let theme = state.resolvedTheme
+        if mcpClientRows.map(\.client) == detected.map(\.client) {
+            for (row, status) in zip(mcpClientRows, detected) {
+                row.update(status: status, isBusy: isMutatingMCPClient)
+                row.applyTheme(theme)
+            }
+            return
+        }
+
+        for row in mcpClientRows {
+            row.removeFromSuperview()
+        }
+        mcpClientRows.removeAll()
+
         for status in detected {
-            let row = MCPClientRowView(client: status.client)
+            let row = MCPClientStatusRowView(client: status.client, mode: .compactOnboarding)
             row.update(status: status, isBusy: isMutatingMCPClient)
             row.applyTheme(theme)
             row.onAction = { [weak self] client, action in
@@ -1401,7 +1314,89 @@ public final class WelcomeWindowController: GotooAccessibleWindowController, NSW
 
         updateMCPClientsUI()
         applyTheme()
-        rebuildKeyViewLoop()
+        let loop = rebuildKeyViewLoop()
+        restoreMCPFocus(preferredClient: client, in: loop)
+
+        if !Task.isCancelled, let feedback = mcpFeedback, !feedback.isEmpty {
+            announcementService.announce(
+                feedback,
+                priority: mcpFeedbackIsError ? .high : .medium,
+                channel: .welcome,
+                element: window
+            )
+        }
+    }
+
+    private func restoreMCPFocus(
+        preferredClient: SystemIntegrationService.MCPClientKind,
+        in loop: [NSView]
+    ) {
+        guard let win = window, !loop.isEmpty else { return }
+
+        if let sameRow = mcpClientRows.first(where: { $0.client == preferredClient }),
+            let sameButton = sameRow.focusableActionButtons.first(where: { btn in
+                loop.contains(where: { $0 === btn })
+            })
+        {
+            _ = win.makeFirstResponder(sameButton)
+            return
+        }
+
+        if let currentIndex = mcpClientRows.firstIndex(where: { $0.client == preferredClient }) {
+            let followingRows = mcpClientRows[(currentIndex + 1)...]
+            for row in followingRows {
+                if let nextButton = row.focusableActionButtons.first(where: { btn in
+                    loop.contains(where: { $0 === btn })
+                }) {
+                    _ = win.makeFirstResponder(nextButton)
+                    return
+                }
+            }
+        }
+
+        for row in mcpClientRows {
+            if let fallbackButton = row.focusableActionButtons.first(where: { btn in
+                loop.contains(where: { $0 === btn })
+            }) {
+                _ = win.makeFirstResponder(fallbackButton)
+                return
+            }
+        }
+
+        if loop.contains(where: { $0 === openMCPPrefsButton }) {
+            _ = win.makeFirstResponder(openMCPPrefsButton)
+            return
+        }
+
+        if let first = loop.first {
+            _ = win.makeFirstResponder(first)
+        }
+    }
+
+    private func announceMCPClientDetectionSummary(_ detected: [SystemIntegrationService.MCPClientStatus]) {
+        let activeCount = detected.filter { $0.state != .notInstalled }.count
+        let summary: String
+        if activeCount > 0 {
+            summary = String(
+                format: GotooL10n.text(
+                    "welcome.a11y.mcpClientsDetected",
+                    defaultValue: "MCP client check complete: %lld detected."
+                ),
+                Int64(activeCount)
+            )
+        } else {
+            summary = GotooL10n.text(
+                "welcome.a11y.mcpClientsNone",
+                defaultValue: "MCP client check complete: no supported MCP clients detected."
+            )
+        }
+
+        announcementService.announce(
+            summary,
+            priority: .low,
+            channel: .welcome,
+            element: window
+        )
     }
 
     private func announceLocalRuntimeDetectionSummary(_ detected: [LocalModelRuntimeKind: LocalRuntimeStatus]) {

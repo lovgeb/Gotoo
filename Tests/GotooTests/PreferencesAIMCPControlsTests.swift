@@ -848,4 +848,173 @@ struct PreferencesAIMCPControlsTests {
         prefs.showPage(.plugins)
         #expect(prefs.buttonIsEnabledInBodyForTesting(title: GotooL10n.text("prefs.serviceHub.btn.openSpec", defaultValue: "Open Spec")) == true)
     }
+
+    @MainActor
+    private final class MockMCPAnnouncementPoster: AccessibilityAnnouncementPosting {
+        var posted: [(message: String, priority: NSAccessibilityPriorityLevel)] = []
+
+        func postAnnouncement(
+            _ message: String,
+            priority: NSAccessibilityPriorityLevel,
+            element: Any?
+        ) {
+            posted.append((message, priority))
+        }
+    }
+
+    @MainActor
+    private final class ImmediateMCPAnnouncementScheduler: AccessibilityAnnouncementScheduling {
+        private final class NoOpWork: AccessibilityScheduledWork {
+            func cancel() {}
+        }
+
+        func schedule(
+            after delay: TimeInterval,
+            action: @escaping @MainActor @Sendable () -> Void
+        ) -> AccessibilityScheduledWork {
+            action()
+            return NoOpWork()
+        }
+    }
+
+    @MainActor
+    private func collectSubviews(in root: NSView) -> [NSView] {
+        var result: [NSView] = [root]
+        for sub in root.subviews {
+            result.append(contentsOf: collectSubviews(in: sub))
+        }
+        return result
+    }
+
+    @Test("Preferences MCP rows preserve left-to-right Tab order, restore focus by client, announce mutations, label badges, and reflow at 200% scale")
+    @MainActor
+    func preferencesMCPRowsAccessibilityFocusAnnouncementsAnd200PercentScale() async throws {
+        GotooKeyboardNavigation.fullKeyboardAccessOverrideForTesting = true
+        let prevScale = DesignTokens.activeTextScale
+        let fakeHome = try makeTempDir()
+        defer {
+            AppState.shared.applyTextScale(prevScale)
+            GotooKeyboardNavigation.fullKeyboardAccessOverrideForTesting = nil
+            WindowSheetCoordinator.confirmHandlerForTesting = nil
+            try? FileManager.default.removeItem(at: fakeHome)
+        }
+
+        let appBinary = "/Applications/Gotoo.app/Contents/MacOS/Gotoo"
+        let staleBinary = "/Users/dev/Downloads/Gotoo.app/Contents/MacOS/Gotoo"
+        let fm = FileManager.default
+
+        // Seed Windsurf as .pathOutdated (two action buttons: Update Path + Uninstall)
+        let windsurfURL = SystemIntegrationService.mcpConfigFileURL(for: .windsurf, homeDirectory: fakeHome)
+        try fm.createDirectory(at: windsurfURL.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try Data(SystemIntegrationService.mcpConfigSnippet(for: .windsurf, executablePath: staleBinary).utf8).write(to: windsurfURL)
+
+        // Seed Claude Desktop as .connected
+        let claudeURL = SystemIntegrationService.mcpConfigFileURL(for: .claudeDesktop, homeDirectory: fakeHome)
+        try fm.createDirectory(at: claudeURL.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try Data(SystemIntegrationService.mcpConfigSnippet(for: .claudeDesktop, executablePath: appBinary).utf8).write(to: claudeURL)
+
+        // Seed Cursor as .installed
+        try fm.createDirectory(at: fakeHome.appendingPathComponent(".cursor", isDirectory: true), withIntermediateDirectories: true)
+
+        let poster = MockMCPAnnouncementPoster()
+        let announcementService = AccessibilityAnnouncementService(
+            poster: poster,
+            scheduler: ImmediateMCPAnnouncementScheduler(),
+            isLowPriorityEnabled: { true }
+        )
+
+        let prefs = PreferencesWindowController(restoreLastCategory: false)
+        defer { prefs.close() }
+        prefs.announcementService = announcementService
+        prefs.mcpClientHomeDirectoryForTesting = fakeHome
+        prefs.mcpClientExecutablePathForTesting = appBinary
+        prefs.mcpClientApplicationsDirectoriesForTesting = []
+        prefs.mcpClientCLISearchDirectoriesForTesting = []
+        prefs.mcpProbeRunnerForTesting = {
+            SystemIntegrationService.MCPProbeResult(
+                passed: true,
+                serverName: "gotoo-mcp",
+                toolCount: 3,
+                executablePath: appBinary,
+                isOutsideApplications: false,
+                detail: "gotoo-mcp · 3 tools"
+            )
+        }
+
+        prefs.showPage(.ai)
+        let win = try #require(prefs.window)
+        let detail = prefs.detailContainerForTesting
+
+        // 1. Left-to-right Tab order on .pathOutdated row: Update Path before Uninstall
+        let loop = GotooKeyViewLoop.focusableViews(in: detail)
+        let updateID = MCPClientStatusRowView.settingsActionIdentifier(action: .updatePath, client: .windsurf)
+        let uninstallID = MCPClientStatusRowView.settingsActionIdentifier(action: .uninstall, client: .windsurf)
+        let updateIndex = try #require(loop.firstIndex(where: { $0.identifier == updateID }))
+        let uninstallIndex = try #require(loop.firstIndex(where: { $0.identifier == uninstallID }))
+        #expect(updateIndex < uninstallIndex)
+
+        // 2. Client-scoped accessibilityLabel on every MCP status badge
+        let mcpRowsAt100 = collectSubviews(in: detail).compactMap { $0 as? MCPClientStatusRowView }
+        #expect(mcpRowsAt100.count == SystemIntegrationService.MCPClientKind.allCases.count)
+        for row in mcpRowsAt100 {
+            let badgeLabel = try #require(row.statusBadge.accessibilityLabel())
+            #expect(badgeLabel.contains(row.client.displayName))
+            #expect(badgeLabel.contains(row.statusBadge.text))
+        }
+
+        // 3. Non-overlapping, non-clipping frames at 100% and 200% text scale (no 132pt badge cap)
+        for scale in [1.0, 2.0] {
+            AppState.shared.applyTextScale(scale)
+            prefs.applyTheme()
+            prefs.showPage(.ai)
+            let rows = collectSubviews(in: detail).compactMap { $0 as? MCPClientStatusRowView }
+            #expect(rows.count == SystemIntegrationService.MCPClientKind.allCases.count)
+            for row in rows {
+                var rects: [NSRect] = [row.titleLabel.frame, row.statusBadge.frame]
+                if let sub = row.subtitleLabel {
+                    rects.append(sub.frame)
+                }
+                for btn in row.actionButtons where !btn.isHidden {
+                    rects.append(btn.frame)
+                }
+                for rect in rects {
+                    #expect(rect.minX >= -0.5)
+                    #expect(rect.maxX <= row.bounds.width + 0.5)
+                    #expect(rect.minY >= -1.0)
+                    #expect(rect.maxY <= row.bounds.height + 1.0)
+                }
+                let expectedBadgeW = min(row.bounds.width - 28, ceil(row.statusBadge.intrinsicContentSize.width))
+                #expect(row.statusBadge.frame.width >= expectedBadgeW - 1.0)
+                for i in 0..<rects.count {
+                    for j in (i + 1)..<rects.count {
+                        #expect(!rects[i].intersects(rects[j]), "Overlap at \(scale)x in Settings row \(row.client): \(rects[i]) vs \(rects[j])")
+                    }
+                }
+            }
+        }
+        AppState.shared.applyTextScale(1.0)
+        prefs.applyTheme()
+        prefs.showPage(.ai)
+
+        // 4. Activating Update Path keeps focus on Windsurf's remaining Uninstall button and announces .medium
+        let refreshedLoop = GotooKeyViewLoop.focusableViews(in: detail)
+        let windsurfUpdateBtn = try #require(refreshedLoop.first(where: { $0.identifier == updateID }))
+        #expect(win.makeFirstResponder(windsurfUpdateBtn))
+        WindowSheetCoordinator.confirmHandlerForTesting = { _, _, _, _, _, _ in true }
+
+        await prefs.performMCPClientAction(client: .windsurf, action: .updatePath)
+        let restoredResponder = try #require(win.firstResponder as? NSView)
+        #expect(restoredResponder.identifier == uninstallID)
+        #expect(poster.posted.last?.priority == .medium)
+        #expect(poster.posted.last?.message.contains("Windsurf") == true)
+
+        // 5. Mutation failure announces .high priority
+        let codexURL = SystemIntegrationService.mcpConfigFileURL(for: .codex, homeDirectory: fakeHome)
+        try fm.createDirectory(at: codexURL.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try Data([0xFF, 0xFE, 0x00, 0x80]).write(to: codexURL)
+
+        await prefs.performMCPClientAction(client: .codex, action: .install)
+        #expect(poster.posted.last?.priority == .high)
+        #expect(poster.posted.last?.message.contains("Codex") == true)
+    }
 }

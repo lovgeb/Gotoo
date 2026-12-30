@@ -551,12 +551,14 @@ struct WelcomeWindowControllerTests {
             fullDiskAccessChecker: { granted },
             openFullDiskAccessSettingsAction: { true },
             localRuntimeDetector: { mockStatuses },
-            announcementService: harness.service
+            announcementService: harness.service,
+            mcpClientDetector: { [] }
         )
         defer { controller.close() }
 
-        // 1. Local AI detection summary posts at .low priority after 0.15s debounce
+        // 1. Local AI and MCP detection summaries coalesce at .low priority after 0.15s debounce
         await controller.waitForLocalRuntimeDetectionForTesting()
+        await controller.waitForMCPClientDetectionForTesting()
         #expect(harness.poster.posted.isEmpty)
         harness.scheduler.advance(by: 0.20)
         #expect(harness.poster.posted.count == 1)
@@ -658,5 +660,152 @@ struct WelcomeWindowControllerTests {
         let chainContainsOpenAI = visited.contains(where: { $0 === openAIButton })
         #expect(chainContainsSetDefault == false)
         #expect(chainContainsOpenAI == true)
+    }
+
+    @Test("Welcome MCP rows announce detection and mutations, restore focus deterministically, expose badge labels, and reflow at 200% scale")
+    @MainActor
+    func mcpRowsFocusAnnouncementsLabelsAnd200PercentScaleLayout() async throws {
+        GotooKeyboardNavigation.fullKeyboardAccessOverrideForTesting = true
+        let prevScale = DesignTokens.activeTextScale
+        let tempDir = try makeTempDir()
+        defer {
+            AppState.shared.applyTextScale(prevScale)
+            GotooKeyboardNavigation.fullKeyboardAccessOverrideForTesting = nil
+            WindowSheetCoordinator.confirmHandlerForTesting = nil
+            try? FileManager.default.removeItem(at: tempDir)
+        }
+
+        let appBinary = "/Applications/Gotoo.app/Contents/MacOS/Gotoo"
+        let staleBinary = "/Users/dev/Downloads/Gotoo.app/Contents/MacOS/Gotoo"
+        let cursorStatus = SystemIntegrationService.MCPClientStatus(
+            client: .cursor,
+            state: .pathOutdated,
+            configURL: SystemIntegrationService.mcpConfigFileURL(for: .cursor, homeDirectory: tempDir),
+            configFileExists: true,
+            configuredCommand: staleBinary,
+            configuredArgs: ["--mcp-stdio"],
+            expectedCommand: appBinary
+        )
+        let codexStatus = SystemIntegrationService.MCPClientStatus(
+            client: .codex,
+            state: .installed,
+            configURL: SystemIntegrationService.mcpConfigFileURL(for: .codex, homeDirectory: tempDir),
+            configFileExists: false,
+            configuredCommand: nil,
+            configuredArgs: [],
+            expectedCommand: appBinary
+        )
+
+        var shouldFailMutation = false
+        let harness = makeAnnouncementHarness(lowPriorityEnabled: true)
+        let state = AppState(settingsURL: tempDir.appendingPathComponent("settings.json"), monitorVolumes: false)
+        let controller = WelcomeWindowController(
+            state: state,
+            defaultFileManagerService: DefaultFileManagerService(backend: MockDefaultFileManagerBackend()),
+            fullDiskAccessChecker: { true },
+            openFullDiskAccessSettingsAction: { true },
+            localRuntimeDetector: { [:] },
+            announcementService: harness.service,
+            mcpClientDetector: { [cursorStatus, codexStatus] },
+            mcpClientInstaller: { client, action in
+                if shouldFailMutation {
+                    throw NSError(
+                        domain: "MCPTestError",
+                        code: 1,
+                        userInfo: [NSLocalizedDescriptionKey: "Disk full"]
+                    )
+                }
+                let updated = SystemIntegrationService.MCPClientStatus(
+                    client: client,
+                    state: .connected,
+                    configURL: SystemIntegrationService.mcpConfigFileURL(for: client, homeDirectory: tempDir),
+                    configFileExists: true,
+                    configuredCommand: appBinary,
+                    configuredArgs: ["--mcp-stdio"],
+                    expectedCommand: appBinary
+                )
+                return SystemIntegrationService.MCPConfigMutationResult(
+                    client: client,
+                    action: action,
+                    configURL: updated.configURL,
+                    backupURL: nil,
+                    updatedStatus: updated
+                )
+            }
+        )
+        defer { controller.close() }
+
+        await controller.waitForLocalRuntimeDetectionForTesting()
+        await controller.waitForMCPClientDetectionForTesting()
+        harness.scheduler.advance(by: 0.20)
+
+        let detectedAnnouncementPosted = harness.poster.posted.contains(where: { $0.priority == .low && $0.message.contains("2") })
+        #expect(detectedAnnouncementPosted)
+
+        // Verify client-scoped badge accessibilityLabel values
+        for row in controller.mcpClientRowsForTesting {
+            let badgeLabel = try #require(row.statusBadge.accessibilityLabel())
+            #expect(badgeLabel.contains(row.client.displayName))
+            #expect(badgeLabel.contains(row.statusBadge.text))
+        }
+
+        // Verify non-overlapping, non-clipping frames at 100% and 200% text scale
+        let cardPad: CGFloat = 14
+        for scale in [1.0, 2.0] {
+            AppState.shared.applyTextScale(scale)
+            controller.applyTextScale()
+            let innerW = controller.mcpCardForTesting.bounds.width - cardPad * 2
+            #expect(controller.openMCPPrefsButtonForTesting.frame.width <= innerW + 0.5)
+
+            for row in controller.mcpClientRowsForTesting {
+                var rects: [NSRect] = [row.titleLabel.frame, row.statusBadge.frame]
+                for btn in row.actionButtons where !btn.isHidden {
+                    rects.append(btn.frame)
+                }
+                for rect in rects {
+                    #expect(rect.minX >= -0.5)
+                    #expect(rect.maxX <= row.bounds.width + 0.5)
+                    #expect(rect.minY >= -1.0)
+                    #expect(rect.maxY <= row.bounds.height + 1.0)
+                }
+                for i in 0..<rects.count {
+                    for j in (i + 1)..<rects.count {
+                        #expect(!rects[i].intersects(rects[j]), "Overlap at \(scale)x in Welcome row \(row.client): \(rects[i]) vs \(rects[j])")
+                    }
+                }
+            }
+        }
+        AppState.shared.applyTextScale(1.0)
+        controller.applyTextScale()
+
+        // Verify focus restoration + VoiceOver announcements on mutation success & failure
+        let win = try #require(controller.window)
+        WindowSheetCoordinator.confirmHandlerForTesting = { _, _, _, _, _, _ in true }
+
+        // 1. Mutation failure keeps focus on same client action button and announces .high immediately
+        shouldFailMutation = true
+        let cursorBtn = try #require(controller.mcpClientActionButtonsForTesting[.cursor])
+        _ = win.makeFirstResponder(cursorBtn)
+        await controller.triggerConnectMCPClientForTesting(.cursor, action: .updatePath)
+        #expect(win.firstResponder === controller.mcpClientActionButtonsForTesting[.cursor])
+        #expect(harness.poster.posted.last?.priority == .high)
+        #expect(harness.poster.posted.last?.message.contains("Cursor") == true)
+
+        // 2. Mutation success on first client (.cursor) moves focus to next client (.codex) and announces .medium
+        shouldFailMutation = false
+        let postedBeforeCursorSuccess = harness.poster.posted.count
+        await controller.triggerConnectMCPClientForTesting(.cursor, action: .updatePath)
+        #expect(win.firstResponder === controller.mcpClientActionButtonsForTesting[.codex])
+        harness.scheduler.advance(by: 0.20)
+        #expect(harness.poster.posted.count == postedBeforeCursorSuccess + 1)
+        #expect(harness.poster.posted.last?.priority == .medium)
+        #expect(harness.poster.posted.last?.message.contains("Cursor") == true)
+
+        // 3. Mutation success on last client (.codex) moves focus to openMCPPrefsButton
+        await controller.triggerConnectMCPClientForTesting(.codex, action: .install)
+        #expect(win.firstResponder === controller.openMCPPrefsButtonForTesting)
+        harness.scheduler.advance(by: 0.20)
+        #expect(harness.poster.posted.last?.priority == .medium)
+        #expect(harness.poster.posted.last?.message.contains("Codex") == true)
     }
 }

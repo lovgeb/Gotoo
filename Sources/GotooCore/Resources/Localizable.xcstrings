@@ -70701,6 +70701,38 @@
         }
       }
     },
+    "welcome.a11y.mcpClientsDetected": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "MCP client check complete: %lld detected."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "MCP 客户端检测完成：已检测到 %lld 个客户端。"
+          }
+        }
+      }
+    },
+    "welcome.a11y.mcpClientsNone": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "MCP client check complete: no supported MCP clients detected."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "MCP 客户端检测完成：暂未检测到受支持的 MCP 客户端。"
+          }
+        }
+      }
+    },
     "welcome.ai.description": {
       "localizations": {
         "en": {
