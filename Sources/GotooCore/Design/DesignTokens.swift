@@ -234,7 +234,6 @@ public struct TypographyScale: Equatable, Sendable {
     @MainActor public var heroTitleFont: NSFont { DesignTokens.fontTitle(heroTitleSize) }
     @MainActor public var panelTitleFont: NSFont { DesignTokens.fontTitle(panelTitleSize) }
     @MainActor public var bodyFont: NSFont { DesignTokens.fontBody(bodySize) }
-    @MainActor public var bodyMediumFont: NSFont { DesignTokens.fontMedium(bodySize) }
     @MainActor public var sidebarItemFont: NSFont { DesignTokens.fontBody(sidebarItemSize) }
     @MainActor public var controlFont: NSFont { DesignTokens.fontSmall(controlSize) }
     @MainActor public var controlMediumFont: NSFont { DesignTokens.fontMedium(controlSize) }
@@ -605,14 +604,8 @@ public enum DesignTokens {
         )
     }
 
-    // MARK: - 4px 间距刻度与可访问性最小点击目标
+    // MARK: - 可访问性最小点击目标
     public static let minPointerTarget: CGFloat = 24
-    public static let spacingXS: CGFloat = 4
-    public static let spacingS: CGFloat = 8
-    public static let spacingM: CGFloat = 12
-    public static let spacingL: CGFloat = 16
-    public static let spacingXL: CGFloat = 20
-    public static let spacingXXL: CGFloat = 24
 
     // MARK: - 统一边缘与内容导轨间距
     public static let windowEdgeMargin: CGFloat = 10
@@ -628,7 +621,6 @@ public enum DesignTokens {
     public static let radiusRow: CGFloat = 6
     public static let radiusPanel: CGFloat = 10
     public static let radiusCard: CGFloat = 12
-    public static let radiusLarge: CGFloat = 16.5
     public static let radiusPill: CGFloat = 999
 
     // MARK: - 描边与阴影
@@ -645,7 +637,6 @@ public enum DesignTokens {
         case ui
         case uiMonoDigits
         case monospace
-        case terminal
     }
 
     private struct FontSpec: Hashable {
@@ -709,7 +700,7 @@ public enum DesignTokens {
         if let hit = resolvedFontCache[spec] {
             return hit
         }
-        let effectiveSize = (role == .terminal) ? size : (size * activeTextScale)
+        let effectiveSize = size * activeTextScale
         let font: NSFont
         switch role {
         case .ui:
@@ -728,7 +719,7 @@ public enum DesignTokens {
                 monospacedFallback: false,
                 tabularDigits: true
             )
-        case .monospace, .terminal:
+        case .monospace:
             font = SystemFontCatalog.resolveFont(
                 familyName: activeTerminalFontFamily,
                 size: effectiveSize,
@@ -786,11 +777,6 @@ public enum DesignTokens {
     @MainActor
     public static func fontMonospace(_ size: CGFloat = 11.5, weight: NSFont.Weight = .regular) -> NSFont {
         vendedFont(role: .monospace, size: size, weight: weight)
-    }
-
-    @MainActor
-    public static func fontTerminal(_ size: CGFloat = 12.0, weight: NSFont.Weight = .regular) -> NSFont {
-        vendedFont(role: .terminal, size: size, weight: weight)
     }
 
     @MainActor

@@ -10785,7 +10785,6 @@ struct GotooTests {
         let baseSmall = DesignTokens.fontSmall()
         let baseMicro = DesignTokens.fontMicro()
         let baseMonoDigits = DesignTokens.fontMonoDigits()
-        let baseTerminal = DesignTokens.fontTerminal(12.0)
 
         #expect(DesignTokens.scaledTitleToolbarHeight == DesignTokens.titleToolbarHeight)
         #expect(DesignTokens.scaledTabBarHeight == DesignTokens.tabBarHeight)
@@ -10812,7 +10811,6 @@ struct GotooTests {
         #expect(abs(DesignTokens.fontSmall().pointSize - baseSmall.pointSize * 2.0) < 0.01)
         #expect(abs(DesignTokens.fontMicro().pointSize - baseMicro.pointSize * 2.0) < 0.01)
         #expect(abs(DesignTokens.fontMonoDigits().pointSize - baseMonoDigits.pointSize * 2.0) < 0.01)
-        #expect(abs(DesignTokens.fontTerminal(12.0).pointSize - baseTerminal.pointSize) < 0.01)
 
         #expect(DesignTokens.scaledTabBarHeight == 64)
         #expect(DesignTokens.scaledPaneHeaderHeight == 60)

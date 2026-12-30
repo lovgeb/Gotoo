@@ -285,8 +285,7 @@ struct ThemeableAndDesignTokensTests {
         #expect(DesignTokens.radiusControl < DesignTokens.radiusPanel)
         #expect(DesignTokens.radiusPanel == DesignTokens.paneCornerRadius)
         #expect(DesignTokens.radiusPanel < DesignTokens.radiusCard)
-        #expect(DesignTokens.radiusCard < DesignTokens.radiusLarge)
-        #expect(DesignTokens.radiusLarge < DesignTokens.radiusPill)
+        #expect(DesignTokens.radiusCard < DesignTokens.radiusPill)
     }
 
     @MainActor
