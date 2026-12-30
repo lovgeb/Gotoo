@@ -16218,8 +16218,27 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
                 }
             }
         case .touchDate:
-            if case .success = FileService.touchModificationDate(sel) {
+            let localTargets = sel.filter { !$0.isRemote && !$0.isArchiveMember && $0.url.isFileURL }
+            let result = FileService.setTimestamps(localTargets, creationDate: nil, modificationDate: Date())
+            if !result.applied.isEmpty {
+                let undoLabel =
+                    result.applied.count == 1
+                    ? String(
+                        format: GotooL10n.text("undo.label.touchDateSingle", defaultValue: "Touch Modified Date (%@)"),
+                        result.applied[0].url.lastPathComponent
+                    )
+                    : String(
+                        format: GotooL10n.text("undo.label.touchDateBatch", defaultValue: "Touch Modified Date (%d items)"),
+                        result.applied.count
+                    )
+                state.undoService.record(.timestampChanges(result.applied, label: undoLabel))
+            }
+            if let errMsg = result.errorMessage {
+                state.setStatus(errMsg, severity: .error)
+            } else if !result.applied.isEmpty {
                 state.setStatus("已更新修改时间", severity: .success)
+            }
+            if !result.applied.isEmpty {
                 refresh()
             }
         case .newFolder: newFolder()

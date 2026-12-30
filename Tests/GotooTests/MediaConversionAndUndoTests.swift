@@ -1300,6 +1300,106 @@ struct MediaConversionAndUndoTests {
         )
         #expect(!pdfConvertedContents.contains { $0.hasPrefix(".gotoo-convert-") })
     }
+
+    @Test("FileService.setTimestamps updates creation and modification dates and UndoService restores and redoes them cleanly")
+    func fileServiceSetTimestampsAndUndoRedo() throws {
+        let dir = try makeTempDir()
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        let fileA = dir.appendingPathComponent("alpha.txt")
+        let fileB = dir.appendingPathComponent("beta.txt")
+        try Data("alpha".utf8).write(to: fileA)
+        try Data("beta".utf8).write(to: fileB)
+
+        let fm = FileManager.default
+        let initialCreatedA = Date(timeIntervalSince1970: 1_678_439_700)
+        let initialModifiedA = Date(timeIntervalSince1970: 1_681_295_400)
+        let initialCreatedB = Date(timeIntervalSince1970: 1_705_759_200)
+        let initialModifiedB = Date(timeIntervalSince1970: 1_708_620_300)
+        try fm.setAttributes([.creationDate: initialCreatedA, .modificationDate: initialModifiedA], ofItemAtPath: fileA.path)
+        try fm.setAttributes([.creationDate: initialCreatedB, .modificationDate: initialModifiedB], ofItemAtPath: fileB.path)
+
+        let undoService = UndoService()
+
+        // 1. Single-item creation + modification update, then undo and redo
+        let updatedCreatedA = Date(timeIntervalSince1970: 1_715_000_000)
+        let updatedModifiedA = Date(timeIntervalSince1970: 1_720_000_000)
+        let singleResult = FileService.setTimestamps(
+            [fileA],
+            creationDate: updatedCreatedA,
+            modificationDate: updatedModifiedA
+        )
+        #expect(!singleResult.hasFailures)
+        #expect(singleResult.applied.count == 1)
+
+        let afterSingleAttrs = try fm.attributesOfItem(atPath: fileA.path)
+        let diskCreatedA = try #require(afterSingleAttrs[.creationDate] as? Date)
+        let diskModifiedA = try #require(afterSingleAttrs[.modificationDate] as? Date)
+        #expect(abs(diskCreatedA.timeIntervalSince(updatedCreatedA)) < 1.5)
+        #expect(abs(diskModifiedA.timeIntervalSince(updatedModifiedA)) < 1.5)
+
+        undoService.record(.timestampChanges(singleResult.applied, label: "Update Timestamps"))
+        if case .failure(let err) = undoService.undo() {
+            Issue.record("Undo timestampChanges failed: \(err.message)")
+        }
+        let undoneAttrs = try fm.attributesOfItem(atPath: fileA.path)
+        #expect(abs((try #require(undoneAttrs[.creationDate] as? Date)).timeIntervalSince(initialCreatedA)) < 1.5)
+        #expect(abs((try #require(undoneAttrs[.modificationDate] as? Date)).timeIntervalSince(initialModifiedA)) < 1.5)
+
+        if case .failure(let err) = undoService.redo() {
+            Issue.record("Redo timestampChanges failed: \(err.message)")
+        }
+        let redoneAttrs = try fm.attributesOfItem(atPath: fileA.path)
+        #expect(abs((try #require(redoneAttrs[.creationDate] as? Date)).timeIntervalSince(updatedCreatedA)) < 1.5)
+        #expect(abs((try #require(redoneAttrs[.modificationDate] as? Date)).timeIntervalSince(updatedModifiedA)) < 1.5)
+
+        // 2. Multi-item modification-only update leaves each file's creation date untouched
+        let sharedModified = Date(timeIntervalSince1970: 1_735_000_000)
+        let batchResult = FileService.setTimestamps(
+            [fileA, fileB],
+            creationDate: nil,
+            modificationDate: sharedModified
+        )
+        #expect(!batchResult.hasFailures)
+        #expect(batchResult.applied.count == 2)
+        #expect(batchResult.applied.allSatisfy { $0.previousCreationDate == nil && $0.updatedCreationDate == nil })
+
+        let batchAttrsA = try fm.attributesOfItem(atPath: fileA.path)
+        let batchAttrsB = try fm.attributesOfItem(atPath: fileB.path)
+        #expect(abs((try #require(batchAttrsA[.creationDate] as? Date)).timeIntervalSince(updatedCreatedA)) < 1.5)
+        #expect(abs((try #require(batchAttrsB[.creationDate] as? Date)).timeIntervalSince(initialCreatedB)) < 1.5)
+        #expect(abs((try #require(batchAttrsA[.modificationDate] as? Date)).timeIntervalSince(sharedModified)) < 1.5)
+        #expect(abs((try #require(batchAttrsB[.modificationDate] as? Date)).timeIntervalSince(sharedModified)) < 1.5)
+
+        // 3. Partial failure reports per-item error and omits failed item from applied undo records
+        let missingURL = dir.appendingPathComponent("does-not-exist.txt")
+        let partialTargetMod = Date(timeIntervalSince1970: 1_740_000_000)
+        let partialResult = FileService.setTimestamps(
+            [fileA, missingURL],
+            creationDate: nil,
+            modificationDate: partialTargetMod
+        )
+        #expect(partialResult.hasFailures)
+        #expect(partialResult.failures.count == 1)
+        #expect(partialResult.applied.count == 1)
+        #expect(partialResult.applied[0].url == fileA)
+
+        // 4. UndoService rolls back already-restored items if a later item in the same batch fails
+        let rollbackUndo = UndoService()
+        let failingRecord = FileService.TimestampChangeRecord(
+            url: missingURL,
+            previousCreationDate: nil,
+            previousModificationDate: initialModifiedB,
+            updatedCreationDate: nil,
+            updatedModificationDate: partialTargetMod
+        )
+        rollbackUndo.record(.timestampChanges([partialResult.applied[0], failingRecord], label: "Partial Batch"))
+        if case .success = rollbackUndo.undo() {
+            Issue.record("Expected undo to fail when a target file is missing")
+        }
+        let afterRollbackAttrsA = try fm.attributesOfItem(atPath: fileA.path)
+        #expect(abs((try #require(afterRollbackAttrsA[.modificationDate] as? Date)).timeIntervalSince(partialTargetMod)) < 1.5)
+    }
 }
 
 private final class TestLockedBox<Value>: @unchecked Sendable {

@@ -15,6 +15,7 @@ public final class UndoService: @unchecked Sendable {
             [(url: URL, previous: FolderAppearanceOverride?, updated: FolderAppearanceOverride?)],
             label: String
         )
+        case timestampChanges([FileService.TimestampChangeRecord], label: String)
         case composite([Action], label: String)
         case journalTransaction(id: UUID, label: String)
 
@@ -26,6 +27,7 @@ public final class UndoService: @unchecked Sendable {
                 .trashed(_, let l),
                 .tagChanges(_, let l),
                 .folderAppearanceChanges(_, let l),
+                .timestampChanges(_, let l),
                 .composite(_, let l),
                 .journalTransaction(_, let l):
                 return l
@@ -113,6 +115,8 @@ public final class UndoService: @unchecked Sendable {
                 )
             }
         case .folderAppearanceChanges:
+            return []
+        case .timestampChanges:
             return []
         case .composite(let steps, _):
             var result: [TransactionOpRecord] = []
@@ -306,6 +310,52 @@ public final class UndoService: @unchecked Sendable {
                     try? FolderAppearanceService.writeOverride(done.previous, for: done.url)
                 }
                 return .failure(FileOpError(message: error.localizedDescription))
+            }
+
+        case .timestampChanges(let changes, let label):
+            var applied: [FileService.TimestampChangeRecord] = []
+            do {
+                for change in changes {
+                    var attrs: [FileAttributeKey: Any] = [:]
+                    if let prevCreation = change.previousCreationDate {
+                        attrs[.creationDate] = prevCreation
+                    }
+                    if let prevModification = change.previousModificationDate {
+                        attrs[.modificationDate] = prevModification
+                    }
+                    if !attrs.isEmpty {
+                        try fm.setAttributes(attrs, ofItemAtPath: change.url.path)
+                    }
+                    applied.append(
+                        FileService.TimestampChangeRecord(
+                            url: change.url,
+                            previousCreationDate: change.updatedCreationDate,
+                            previousModificationDate: change.updatedModificationDate,
+                            updatedCreationDate: change.previousCreationDate,
+                            updatedModificationDate: change.previousModificationDate
+                        )
+                    )
+                }
+                return .success(.timestampChanges(applied, label: label))
+            } catch {
+                for done in applied.reversed() {
+                    var rollbackAttrs: [FileAttributeKey: Any] = [:]
+                    if let prevCreation = done.previousCreationDate {
+                        rollbackAttrs[.creationDate] = prevCreation
+                    }
+                    if let prevModification = done.previousModificationDate {
+                        rollbackAttrs[.modificationDate] = prevModification
+                    }
+                    if !rollbackAttrs.isEmpty {
+                        try? fm.setAttributes(rollbackAttrs, ofItemAtPath: done.url.path)
+                    }
+                }
+                return .failure(
+                    FileOpError.from(
+                        error,
+                        action: GotooL10n.text("undo.action.restoreTimestamps", defaultValue: "Restore timestamps")
+                    )
+                )
             }
 
         case .composite(let steps, let label):

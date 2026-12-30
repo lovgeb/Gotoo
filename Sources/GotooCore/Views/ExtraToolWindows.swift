@@ -145,6 +145,12 @@ public final class FileInfoWindowController: GotooAccessibleWindowController, Go
 
     private struct MetadataSnapshot: Sendable {
         let generation: UInt64
+        let creationDateUniform: Date?
+        let isMixedCreationDates: Bool
+        let fallbackCreationDate: Date?
+        let modificationDateUniform: Date?
+        let isMixedModificationDates: Bool
+        let fallbackModificationDate: Date?
         let commentUniform: String?
         let isMixedComments: Bool
         let permissionUniformMode: Int?
@@ -165,6 +171,11 @@ public final class FileInfoWindowController: GotooAccessibleWindowController, Go
 
     private struct TagWriteRefreshResult: Sendable {
         let report: FileService.FinderTagOperationReport
+        let refreshedEntries: [URL: FileEntry]
+    }
+
+    private struct TimestampWriteRefreshResult: Sendable {
+        let result: FileService.TimestampUpdateResult
         let refreshedEntries: [URL: FileEntry]
     }
 
@@ -191,6 +202,14 @@ public final class FileInfoWindowController: GotooAccessibleWindowController, Go
     public var isApplyEnclosedEnabled: Bool { applyEnclosedBtn.isEnabled }
     public var isPermissionsEditable: Bool { applyPermBtn.isEnabled }
     public var isCommentEditable: Bool { commentField.isEnabled }
+    public var isTimestampsEditable: Bool { applyTimestampsBtn.isEnabled }
+    public var isCreatedDatePickerEnabled: Bool { createdDatePicker.isEnabled }
+    public var isModifiedDatePickerEnabled: Bool { modifiedDatePicker.isEnabled }
+    public var displayedCreatedDate: Date { createdDatePicker.dateValue }
+    public var displayedModifiedDate: Date { modifiedDatePicker.dateValue }
+    public var isMixedCreationDatesForTesting: Bool { hasMixedCreationDates }
+    public var isMixedModificationDatesForTesting: Bool { hasMixedModificationDates }
+    public var timestampsHintTextForTesting: String { timestampsHintLabel.stringValue }
     public var displayedCommentText: String { commentField.stringValue }
     public var commentPlaceholderText: String { commentField.placeholderString ?? "" }
     public var displayedPermissionsText: String { permCodeLabel.stringValue }
@@ -229,8 +248,6 @@ public final class FileInfoWindowController: GotooAccessibleWindowController, Go
     private let sizeValLabel = NSTextField(labelWithString: "—")
     private let singleDimsKeyLabel = NSTextField(labelWithString: "")
     private let dimsValLabel = NSTextField(labelWithString: "—")
-    private let singleDatesKeyLabel = NSTextField(labelWithString: "日期")
-    private let datesValLabel = NSTextField(labelWithString: "")
     private let singleOwnerGroupKeyLabel = NSTextField(labelWithString: "")
     private let ownerGroupValLabel = NSTextField(labelWithString: "")
     private let singleOrigKeyLabel = NSTextField(labelWithString: "")
@@ -254,6 +271,24 @@ public final class FileInfoWindowController: GotooAccessibleWindowController, Go
 
     // Shared metadata card & controls
     private let metaCard = GotooCardView(frame: .zero)
+    private let timestampsTitleLabel = NSTextField(
+        labelWithString: GotooL10n.text("fileInfo.timestamps.title", defaultValue: "Timestamps")
+    )
+    private let timestampsHintLabel = NSTextField(labelWithString: "")
+    private let applyTimestampsBtn = GotooPillButton(
+        title: GotooL10n.text("fileInfo.timestamps.apply", defaultValue: "Apply Dates"),
+        style: .neutral
+    )
+    private let createdDateLabel = NSTextField(
+        labelWithString: GotooL10n.text("fileInfo.timestamps.created", defaultValue: "Created")
+    )
+    private let createdDatePicker = NSDatePicker(frame: .zero)
+    private let modifiedDateLabel = NSTextField(
+        labelWithString: GotooL10n.text("fileInfo.timestamps.modified", defaultValue: "Modified")
+    )
+    private let modifiedDatePicker = NSDatePicker(frame: .zero)
+    private let divTimestamps = HairlineView(frame: .zero)
+
     private let tagTitleLabel = NSTextField(labelWithString: "标签")
     private let clearTagBtn = GotooPillButton(title: "清除标签", style: .neutral)
     private var tagDotButtons: [(button: GotooHoverButton, name: String, color: NSColor)] = []
@@ -317,6 +352,13 @@ public final class FileInfoWindowController: GotooAccessibleWindowController, Go
     private var isWritingLock = false
     private var isWritingHideExtension = false
     private var isWritingTags = false
+    private var isWritingTimestamps = false
+    private var hasMixedCreationDates = false
+    private var hasMixedModificationDates = false
+    private var didEditCreationDate = false
+    private var didEditModificationDate = false
+    private var loadedCreationDate: Date?
+    private var loadedModificationDate: Date?
 
     nonisolated(unsafe) private var dirSizeTask: Task<Void, Never>?
     nonisolated(unsafe) private var metadataTask: Task<Void, Never>?
@@ -472,12 +514,12 @@ public final class FileInfoWindowController: GotooAccessibleWindowController, Go
 
         let baseHeight: CGFloat
         if isMulti {
-            baseHeight = 640
+            baseHeight = 746
         } else {
             let extraImage: CGFloat = primary.isImage ? 28 : 0
             let extraOrig: CGFloat = origText != nil ? 28 : 0
             let extraOwnerGroup: CGFloat = ownerGroupText != nil ? 28 : 0
-            baseHeight = 638 + extraImage + extraOrig + extraOwnerGroup
+            baseHeight = 722 + extraImage + extraOrig + extraOwnerGroup
         }
         let height = layout.dimension(baseHeight)
 
@@ -511,6 +553,9 @@ public final class FileInfoWindowController: GotooAccessibleWindowController, Go
         isWritingLock = false
         isWritingHideExtension = false
         isWritingTags = false
+        isWritingTimestamps = false
+        didEditCreationDate = false
+        didEditModificationDate = false
 
         if isInspectorMode {
             self.entries = newEntries
@@ -631,7 +676,6 @@ public final class FileInfoWindowController: GotooAccessibleWindowController, Go
 
         configureInfoRow(keyLabel: singleSizeKeyLabel, valLabel: sizeValLabel, in: infoCard.contentContainer)
         configureInfoRow(keyLabel: singleDimsKeyLabel, valLabel: dimsValLabel, in: infoCard.contentContainer)
-        configureInfoRow(keyLabel: singleDatesKeyLabel, valLabel: datesValLabel, in: infoCard.contentContainer)
         configureInfoRow(keyLabel: singleOwnerGroupKeyLabel, valLabel: ownerGroupValLabel, in: infoCard.contentContainer)
         configureInfoRow(keyLabel: singleOrigKeyLabel, valLabel: origValLabel, in: infoCard.contentContainer)
         configureInfoRow(keyLabel: singlePathKeyLabel, valLabel: pathValLabel, in: infoCard.contentContainer)
@@ -679,6 +723,53 @@ public final class FileInfoWindowController: GotooAccessibleWindowController, Go
         // 4. Shared metadata container
         metaCard.showsShadow = false
         metadataContainer.addSubview(metaCard)
+
+        func configureDatePicker(_ picker: NSDatePicker, action: Selector) {
+            picker.datePickerStyle = .textFieldAndStepper
+            picker.datePickerMode = .single
+            picker.datePickerElements = [.yearMonthDay, .hourMinuteSecond]
+            picker.font = DesignTokens.fontMonoDigits(11.5)
+            picker.calendar = Calendar(identifier: .gregorian)
+            picker.timeZone = .current
+            picker.isBordered = true
+            picker.isBezeled = true
+            picker.drawsBackground = true
+            picker.target = self
+            picker.action = action
+        }
+
+        timestampsTitleLabel.font = DesignTokens.fontSmall(12)
+        secondaryLabels.append(timestampsTitleLabel)
+        metadataContainer.addSubview(timestampsTitleLabel)
+
+        timestampsHintLabel.font = DesignTokens.fontSmall(11)
+        timestampsHintLabel.lineBreakMode = .byTruncatingTail
+        tertiaryLabels.append(timestampsHintLabel)
+        metadataContainer.addSubview(timestampsHintLabel)
+
+        applyTimestampsBtn.controlSize = .small
+        applyTimestampsBtn.target = self
+        applyTimestampsBtn.action = #selector(applyTimestamps)
+        metadataContainer.addSubview(applyTimestampsBtn)
+
+        createdDateLabel.font = DesignTokens.fontSmall(11.5)
+        secondaryLabels.append(createdDateLabel)
+        metadataContainer.addSubview(createdDateLabel)
+
+        configureDatePicker(createdDatePicker, action: #selector(createdDatePickerChanged(_:)))
+        GotooAccessibilityHelpers.associateLabel(createdDateLabel, with: createdDatePicker)
+        metadataContainer.addSubview(createdDatePicker)
+
+        modifiedDateLabel.font = DesignTokens.fontSmall(11.5)
+        secondaryLabels.append(modifiedDateLabel)
+        metadataContainer.addSubview(modifiedDateLabel)
+
+        configureDatePicker(modifiedDatePicker, action: #selector(modifiedDatePickerChanged(_:)))
+        GotooAccessibilityHelpers.associateLabel(modifiedDateLabel, with: modifiedDatePicker)
+        metadataContainer.addSubview(modifiedDatePicker)
+
+        sectionDividers.append(divTimestamps)
+        metadataContainer.addSubview(divTimestamps)
 
         tagTitleLabel.font = DesignTokens.fontSmall(12)
         secondaryLabels.append(tagTitleLabel)
@@ -862,7 +953,18 @@ public final class FileInfoWindowController: GotooAccessibleWindowController, Go
         }
         let octalW = max(layout.dimension(80), layout.targetWidth(80))
         let permRowMinW = leftX + roleW + layout.dimension(8) + chipW * 3 + chipGap * 2 + layout.dimension(12) + octalW + leftX
-        let desiredBaseW = max(layout.dimension(472), permRowMinW)
+        let dateLabelW = max(
+            layout.labelWidth(64),
+            ceil(createdDateLabel.intrinsicContentSize.width),
+            ceil(modifiedDateLabel.intrinsicContentSize.width)
+        )
+        let datePickerMinW = max(
+            layout.dimension(190),
+            ceil(createdDatePicker.intrinsicContentSize.width),
+            ceil(modifiedDatePicker.intrinsicContentSize.width)
+        )
+        let dateRowMinW = leftX + dateLabelW + layout.dimension(8) + datePickerMinW + leftX
+        let desiredBaseW = max(layout.dimension(472), permRowMinW, dateRowMinW)
 
         // Compute content height for empty / single / multi modes.
         let visibleFrame = win.screen?.visibleFrame ?? NSScreen.main?.visibleFrame
@@ -938,7 +1040,6 @@ public final class FileInfoWindowController: GotooAccessibleWindowController, Go
             let showOrig = resolvedOriginalText != nil
             var rows: [CGFloat] = [infoTextH]
             if showDims { rows.append(infoTextH) }
-            rows.append(infoTextH)
             if showOwner { rows.append(infoTextH) }
             if showOrig { rows.append(infoTextH) }
             rows.append(infoBtnRowH)
@@ -956,6 +1057,13 @@ public final class FileInfoWindowController: GotooAccessibleWindowController, Go
         let tagRow1H = max(dotSize, clearBtnH, layout.labelHeight(16))
         let tagTokenH = layout.targetHeight(24)
         let labelH = layout.labelHeight(16)
+        let timestampsHeaderH = max(layout.targetHeight(24), labelH)
+        let dateRowH = max(
+            layout.targetHeight(24),
+            ceil(createdDatePicker.intrinsicContentSize.height),
+            ceil(modifiedDatePicker.intrinsicContentSize.height)
+        )
+        let dateRowGap = layout.rowSpacing(6)
         let fieldRowH = max(layout.targetHeight(26), ceil(commentField.intrinsicContentSize.height))
         let popUpRowH = max(layout.targetHeight(26), ceil(openWithPopUp.intrinsicContentSize.height))
         let permHeaderH = max(layout.targetHeight(24), labelH)
@@ -970,12 +1078,14 @@ public final class FileInfoWindowController: GotooAccessibleWindowController, Go
         let innerGap = layout.rowSpacing(8)
         let dividerPad = layout.rowSpacing(10)
 
+        let timestampsBlockH = timestampsHeaderH + dateRowGap + dateRowH + dateRowGap + dateRowH
         let tagsBlockH = tagRow1H + innerGap + tagTokenH
         let commentBlockH = labelH + layout.rowSpacing(6) + fieldRowH
         let openWithBlockH = labelH + layout.rowSpacing(6) + popUpRowH
         let permBlockH = permHeaderH + innerGap + permGridH
         let metaCardH = ceil(
             cardPadTop
+                + timestampsBlockH + dividerPad + dividerH + dividerPad
                 + tagsBlockH + dividerPad + dividerH + dividerPad
                 + commentBlockH + dividerPad + dividerH + dividerPad
                 + openWithBlockH + dividerPad + dividerH + dividerPad
@@ -1092,10 +1202,6 @@ public final class FileInfoWindowController: GotooAccessibleWindowController, Go
                 rowTop -= infoTextH + infoRowGap
             }
 
-            singleDatesKeyLabel.frame = NSRect(x: innerPad, y: rowTop - infoTextH, width: keyW, height: infoTextH)
-            datesValLabel.frame = NSRect(x: valX, y: rowTop - infoTextH, width: max(60, cardW - valX - innerPad), height: infoTextH)
-            rowTop -= infoTextH + infoRowGap
-
             singleOwnerGroupKeyLabel.isHidden = !showOwner
             ownerGroupValLabel.isHidden = !showOwner
             singleOwnerGroupKeyLabel.stringValue = showOwner ? GotooL10n.text("fileInfo.ownerGroup", defaultValue: "Owner") : ""
@@ -1132,6 +1238,56 @@ public final class FileInfoWindowController: GotooAccessibleWindowController, Go
 
         var y = metaCardTop - cardPadTop
         let contentW = W - leftX * 2
+
+        // Timestamps section
+        y -= timestampsHeaderH
+        let applyTimestampsW = max(layout.dimension(84), ceil(applyTimestampsBtn.intrinsicContentSize.width))
+        let applyTimestampsH = layout.targetHeight(24)
+        applyTimestampsBtn.frame = NSRect(
+            x: W - leftX - applyTimestampsW,
+            y: y + floor((timestampsHeaderH - applyTimestampsH) / 2),
+            width: applyTimestampsW,
+            height: applyTimestampsH
+        )
+        let timestampsTitleW = max(layout.labelWidth(56), ceil(timestampsTitleLabel.intrinsicContentSize.width))
+        timestampsTitleLabel.frame = NSRect(
+            x: leftX,
+            y: y + floor((timestampsHeaderH - labelH) / 2),
+            width: timestampsTitleW,
+            height: labelH
+        )
+        let timestampsHintX = timestampsTitleLabel.frame.maxX + layout.dimension(8)
+        timestampsHintLabel.frame = NSRect(
+            x: timestampsHintX,
+            y: y + floor((timestampsHeaderH - labelH) / 2),
+            width: max(0, applyTimestampsBtn.frame.minX - layout.dimension(8) - timestampsHintX),
+            height: labelH
+        )
+
+        let pickerX = leftX + dateLabelW + layout.dimension(8)
+        let pickerW = max(layout.dimension(160), W - leftX - pickerX)
+
+        y -= dateRowGap + dateRowH
+        createdDateLabel.frame = NSRect(
+            x: leftX,
+            y: y + floor((dateRowH - labelH) / 2),
+            width: dateLabelW,
+            height: labelH
+        )
+        createdDatePicker.frame = NSRect(x: pickerX, y: y, width: pickerW, height: dateRowH)
+
+        y -= dateRowGap + dateRowH
+        modifiedDateLabel.frame = NSRect(
+            x: leftX,
+            y: y + floor((dateRowH - labelH) / 2),
+            width: dateLabelW,
+            height: labelH
+        )
+        modifiedDatePicker.frame = NSRect(x: pickerX, y: y, width: pickerW, height: dateRowH)
+
+        y -= dividerPad + dividerH
+        divTimestamps.frame = NSRect(x: leftX, y: y, width: contentW, height: dividerH)
+        y -= dividerPad
 
         // Finder tags section
         y -= tagRow1H
@@ -1274,9 +1430,19 @@ public final class FileInfoWindowController: GotooAccessibleWindowController, Go
             origValLabel.stringValue = ""
             ownerGroupValLabel.stringValue = ""
             pathValLabel.stringValue = ""
-            datesValLabel.stringValue = ""
             multiPathValLabel.stringValue = ""
             multiKindValLabel.stringValue = ""
+
+            hasMixedCreationDates = false
+            hasMixedModificationDates = false
+            didEditCreationDate = false
+            didEditModificationDate = false
+            loadedCreationDate = nil
+            loadedModificationDate = nil
+            timestampsHintLabel.stringValue = ""
+            createdDatePicker.isEnabled = false
+            modifiedDatePicker.isEnabled = false
+            applyTimestampsBtn.isEnabled = false
 
             commentField.stringValue = ""
             commentField.isEnabled = false
@@ -1348,7 +1514,6 @@ public final class FileInfoWindowController: GotooAccessibleWindowController, Go
         }
         sizeValLabel.stringValue = sizeText
         dimsValLabel.stringValue = "—"
-        datesValLabel.stringValue = "创建 \(current.formattedCreatedDate)  ·  修改 \(current.formattedDate)"
         ownerGroupValLabel.stringValue = ownerGroupDisplayText ?? ""
         origValLabel.stringValue = resolvedOriginalText ?? ""
         pathValLabel.stringValue = current.url.path
@@ -1405,6 +1570,14 @@ public final class FileInfoWindowController: GotooAccessibleWindowController, Go
         let localTargets = localEditableEntries
         let remoteTargets = remoteEditableCandidateEntries
         let isLocalEditable = !localTargets.isEmpty
+
+        // Timestamps (initialized from in-memory FileEntry, verified by background snapshot)
+        let timestampSourceEntries = isLocalEditable ? localTargets : entries
+        let summary = Self.summarizeTimestamps(
+            creationDates: timestampSourceEntries.map(\.creationDate),
+            modificationDates: timestampSourceEntries.map(\.modificationDate)
+        )
+        applyTimestampSummaryToUI(summary, isEditable: isLocalEditable)
 
         // Tags (in-memory on FileEntry)
         refreshTagUI()
@@ -1632,6 +1805,23 @@ public final class FileInfoWindowController: GotooAccessibleWindowController, Go
 
         let localItems = input.localItems
 
+        // 0. File creation and modification timestamps
+        var diskCreationDates: [Date?] = []
+        var diskModificationDates: [Date?] = []
+        diskCreationDates.reserveCapacity(localItems.count)
+        diskModificationDates.reserveCapacity(localItems.count)
+        let fm = FileManager.default
+        for item in localItems {
+            if Task.isCancelled { return nil }
+            let attrs = try? fm.attributesOfItem(atPath: item.url.path)
+            diskCreationDates.append(attrs?[.creationDate] as? Date)
+            diskModificationDates.append(attrs?[.modificationDate] as? Date)
+        }
+        let timestampSummary = summarizeTimestamps(
+            creationDates: diskCreationDates,
+            modificationDates: diskModificationDates
+        )
+
         // 1. Finder comments (short-circuit once mixed)
         var firstComment: String?
         var isMixedComments = false
@@ -1725,6 +1915,12 @@ public final class FileInfoWindowController: GotooAccessibleWindowController, Go
 
         return MetadataSnapshot(
             generation: input.generation,
+            creationDateUniform: timestampSummary.creationUniform,
+            isMixedCreationDates: timestampSummary.isMixedCreation,
+            fallbackCreationDate: timestampSummary.fallbackCreation,
+            modificationDateUniform: timestampSummary.modificationUniform,
+            isMixedModificationDates: timestampSummary.isMixedModification,
+            fallbackModificationDate: timestampSummary.fallbackModification,
             commentUniform: commentUniform,
             isMixedComments: isMixedComments,
             permissionUniformMode: permissionUniformMode,
@@ -1993,6 +2189,24 @@ public final class FileInfoWindowController: GotooAccessibleWindowController, Go
             }
         }
 
+        // Timestamps
+        if !isWritingTimestamps && !didEditCreationDate && !didEditModificationDate {
+            let hasLocal = !localEditableEntries.isEmpty
+            if hasLocal {
+                applyTimestampSummaryToUI(
+                    TimestampSummary(
+                        creationUniform: snapshot.creationDateUniform,
+                        isMixedCreation: snapshot.isMixedCreationDates,
+                        fallbackCreation: snapshot.fallbackCreationDate,
+                        modificationUniform: snapshot.modificationDateUniform,
+                        isMixedModification: snapshot.isMixedModificationDates,
+                        fallbackModification: snapshot.fallbackModificationDate
+                    ),
+                    isEditable: true
+                )
+            }
+        }
+
         // Finder comments
         if !isWritingComment {
             let hasLocal = !localEditableEntries.isEmpty
@@ -2111,7 +2325,6 @@ public final class FileInfoWindowController: GotooAccessibleWindowController, Go
             origValLabel,
             ownerGroupValLabel,
             pathValLabel,
-            datesValLabel,
             multiSizeValLabel,
             multiPathValLabel,
             multiKindValLabel,
@@ -2141,11 +2354,16 @@ public final class FileInfoWindowController: GotooAccessibleWindowController, Go
         commentField.applyTheme()
         permOctalField.applyTheme()
         openWithPopUp.applyTheme()
+        createdDatePicker.textColor = theme.inkPrimary
+        createdDatePicker.backgroundColor = theme.controlBg
+        modifiedDatePicker.textColor = theme.inkPrimary
+        modifiedDatePicker.backgroundColor = theme.controlBg
         infoCard.needsDisplay = true
         multiInfoCard.needsDisplay = true
         metaCard.needsDisplay = true
         lockedCheck.needsDisplay = true
         hideExtensionCheck.needsDisplay = true
+        applyTimestampsBtn.needsDisplay = true
         saveCommentBtn.needsDisplay = true
         changeAllBtn.needsDisplay = true
         applyEnclosedBtn.needsDisplay = true
@@ -2178,7 +2396,6 @@ public final class FileInfoWindowController: GotooAccessibleWindowController, Go
         for label in [
             singleSizeKeyLabel,
             singleDimsKeyLabel,
-            singleDatesKeyLabel,
             singleOwnerGroupKeyLabel,
             singleOrigKeyLabel,
             singlePathKeyLabel,
@@ -2191,7 +2408,6 @@ public final class FileInfoWindowController: GotooAccessibleWindowController, Go
         for label in [
             sizeValLabel,
             dimsValLabel,
-            datesValLabel,
             ownerGroupValLabel,
             origValLabel,
             pathValLabel,
@@ -2202,6 +2418,12 @@ public final class FileInfoWindowController: GotooAccessibleWindowController, Go
         ] {
             label.font = DesignTokens.fontMonoDigits(11.5)
         }
+        timestampsTitleLabel.font = DesignTokens.fontSmall(12)
+        timestampsHintLabel.font = DesignTokens.fontSmall(11)
+        createdDateLabel.font = DesignTokens.fontSmall(11.5)
+        modifiedDateLabel.font = DesignTokens.fontSmall(11.5)
+        createdDatePicker.font = DesignTokens.fontMonoDigits(11.5)
+        modifiedDatePicker.font = DesignTokens.fontMonoDigits(11.5)
         tagTitleLabel.font = DesignTokens.fontSmall(12)
         tagTokenField.font = DesignTokens.fontSmall(11.5)
         cmtTitleLabel.font = DesignTokens.fontSmall(11.5)
@@ -2231,6 +2453,7 @@ public final class FileInfoWindowController: GotooAccessibleWindowController, Go
         for btn in [
             copyPathBtn,
             copyAllBtn,
+            applyTimestampsBtn,
             clearTagBtn,
             saveCommentBtn,
             changeAllBtn,
@@ -2349,6 +2572,20 @@ public final class FileInfoWindowController: GotooAccessibleWindowController, Go
         saveComment()
     }
 
+    public func setCreatedDateForTesting(_ date: Date) {
+        createdDatePicker.dateValue = date
+        createdDatePickerChanged(createdDatePicker)
+    }
+
+    public func setModifiedDateForTesting(_ date: Date) {
+        modifiedDatePicker.dateValue = date
+        modifiedDatePickerChanged(modifiedDatePicker)
+    }
+
+    public func triggerApplyTimestampsForTesting() {
+        applyTimestamps()
+    }
+
     public func triggerHideExtensionForTesting(_ hidden: Bool) {
         hideExtensionCheck.isChecked = hidden
         applyHiddenExtension(hidden)
@@ -2366,6 +2603,11 @@ public final class FileInfoWindowController: GotooAccessibleWindowController, Go
 
     internal var copyPathButtonForTesting: GotooPillButton { copyPathBtn }
     internal var copyAllButtonForTesting: GotooPillButton { copyAllBtn }
+    internal var createdDateLabelForTesting: NSTextField { createdDateLabel }
+    internal var createdDatePickerForTesting: NSDatePicker { createdDatePicker }
+    internal var modifiedDateLabelForTesting: NSTextField { modifiedDateLabel }
+    internal var modifiedDatePickerForTesting: NSDatePicker { modifiedDatePicker }
+    internal var applyTimestampsButtonForTesting: GotooPillButton { applyTimestampsBtn }
     internal var tagTitleLabelForTesting: NSTextField { tagTitleLabel }
     internal var tagTokenFieldForTesting: FinderTagTokenField { tagTokenField }
     internal var tagDotButtonsForTesting: [GotooHoverButton] { tagDotButtons.map(\.button) }
@@ -2790,6 +3032,225 @@ public final class FileInfoWindowController: GotooAccessibleWindowController, Go
                     self.hideExtensionCheck.isChecked = !hidden
                     self.setStatusHint(err.inlineSummary, severity: .error)
                 }
+            }
+        }
+    }
+
+    private struct TimestampSummary: Sendable {
+        let creationUniform: Date?
+        let isMixedCreation: Bool
+        let fallbackCreation: Date?
+        let modificationUniform: Date?
+        let isMixedModification: Bool
+        let fallbackModification: Date?
+    }
+
+    nonisolated private static func summarizeTimestamps(
+        creationDates: [Date?],
+        modificationDates: [Date?]
+    ) -> TimestampSummary {
+        func summarize(_ dates: [Date?]) -> (uniform: Date?, isMixed: Bool, fallback: Date?) {
+            var firstDate: Date?
+            var firstSecond: Int64?
+            var hasMissing = false
+            var isMixed = false
+            for maybeDate in dates {
+                guard let date = maybeDate else {
+                    hasMissing = true
+                    if firstDate != nil {
+                        isMixed = true
+                    }
+                    continue
+                }
+                let sec = Int64(date.timeIntervalSince1970)
+                if let existingSecond = firstSecond {
+                    if existingSecond != sec {
+                        isMixed = true
+                    }
+                } else {
+                    firstDate = date
+                    firstSecond = sec
+                    if hasMissing {
+                        isMixed = true
+                    }
+                }
+            }
+            return (isMixed ? nil : firstDate, isMixed, firstDate)
+        }
+
+        let created = summarize(creationDates)
+        let modified = summarize(modificationDates)
+        return TimestampSummary(
+            creationUniform: created.uniform,
+            isMixedCreation: created.isMixed,
+            fallbackCreation: created.fallback,
+            modificationUniform: modified.uniform,
+            isMixedModification: modified.isMixed,
+            fallbackModification: modified.fallback
+        )
+    }
+
+    private func updateTimestampsHintLabel() {
+        let showMixedCreated = hasMixedCreationDates && !didEditCreationDate
+        let showMixedModified = hasMixedModificationDates && !didEditModificationDate
+        if showMixedCreated && showMixedModified {
+            timestampsHintLabel.stringValue = GotooL10n.text("fileInfo.timestamps.mixedBoth", defaultValue: "Multiple Values")
+        } else if showMixedCreated {
+            timestampsHintLabel.stringValue = GotooL10n.text("fileInfo.timestamps.mixedCreated", defaultValue: "Created: Multiple Values")
+        } else if showMixedModified {
+            timestampsHintLabel.stringValue = GotooL10n.text("fileInfo.timestamps.mixedModified", defaultValue: "Modified: Multiple Values")
+        } else {
+            timestampsHintLabel.stringValue = ""
+        }
+    }
+
+    private func applyTimestampSummaryToUI(_ summary: TimestampSummary, isEditable: Bool) {
+        let now = Date()
+        hasMixedCreationDates = summary.isMixedCreation
+        hasMixedModificationDates = summary.isMixedModification
+        didEditCreationDate = false
+        didEditModificationDate = false
+        loadedCreationDate = summary.creationUniform
+        loadedModificationDate = summary.modificationUniform
+        createdDatePicker.dateValue = summary.creationUniform ?? summary.fallbackCreation ?? now
+        modifiedDatePicker.dateValue = summary.modificationUniform ?? summary.fallbackModification ?? now
+        createdDatePicker.isEnabled = isEditable && !isWritingTimestamps
+        modifiedDatePicker.isEnabled = isEditable && !isWritingTimestamps
+        applyTimestampsBtn.isEnabled = isEditable && !isWritingTimestamps
+        updateTimestampsHintLabel()
+    }
+
+    @objc private func createdDatePickerChanged(_ sender: NSDatePicker) {
+        didEditCreationDate = true
+        updateTimestampsHintLabel()
+    }
+
+    @objc private func modifiedDatePickerChanged(_ sender: NSDatePicker) {
+        didEditModificationDate = true
+        updateTimestampsHintLabel()
+    }
+
+    @objc private func applyTimestamps() {
+        let localURLs = localEditableEntries.map(\.url)
+        guard !localURLs.isEmpty else { return }
+
+        let creationToApply: Date?
+        if hasMixedCreationDates {
+            creationToApply = didEditCreationDate ? createdDatePicker.dateValue : nil
+        } else if didEditCreationDate || loadedCreationDate == nil
+            || abs(createdDatePicker.dateValue.timeIntervalSince(loadedCreationDate ?? .distantPast)) >= 1.0
+        {
+            creationToApply = createdDatePicker.dateValue
+        } else {
+            creationToApply = nil
+        }
+
+        let modificationToApply: Date?
+        if hasMixedModificationDates {
+            modificationToApply = didEditModificationDate ? modifiedDatePicker.dateValue : nil
+        } else if didEditModificationDate || loadedModificationDate == nil
+            || abs(modifiedDatePicker.dateValue.timeIntervalSince(loadedModificationDate ?? .distantPast)) >= 1.0
+        {
+            modificationToApply = modifiedDatePicker.dateValue
+        } else {
+            modificationToApply = nil
+        }
+
+        guard creationToApply != nil || modificationToApply != nil else {
+            setStatusHint(
+                GotooL10n.text(
+                    "fileInfo.status.timestampsNoChanges",
+                    defaultValue: "Change Created or Modified date before applying."
+                ),
+                severity: .info
+            )
+            return
+        }
+
+        let generation = selectionGeneration
+        isWritingTimestamps = true
+        createdDatePicker.isEnabled = false
+        modifiedDatePicker.isEnabled = false
+        applyTimestampsBtn.isEnabled = false
+        setStatusHint(
+            GotooL10n.text("fileInfo.status.updatingTimestamps", defaultValue: "Updating timestamps…"),
+            severity: .info
+        )
+
+        trackWriteTask { [weak self] in
+            let outcome = await Task.detached(priority: .utility) { () -> TimestampWriteRefreshResult in
+                let result = FileService.setTimestamps(
+                    localURLs,
+                    creationDate: creationToApply,
+                    modificationDate: modificationToApply
+                )
+                let refreshed = Self.loadRefreshedLocalEntries(for: localURLs)
+                return TimestampWriteRefreshResult(result: result, refreshedEntries: refreshed)
+            }.value
+
+            guard let self else { return }
+            if !outcome.result.applied.isEmpty {
+                let undoLabel =
+                    outcome.result.applied.count == 1
+                    ? String(
+                        format: GotooL10n.text("undo.label.updateTimestampsSingle", defaultValue: "Update Timestamps (%@)"),
+                        outcome.result.applied[0].url.lastPathComponent
+                    )
+                    : String(
+                        format: GotooL10n.text("undo.label.updateTimestampsBatch", defaultValue: "Update Timestamps (%d items)"),
+                        outcome.result.applied.count
+                    )
+                AppState.shared.undoService.record(.timestampChanges(outcome.result.applied, label: undoLabel))
+            }
+
+            let isSameSelection = (self.selectionGeneration == generation)
+            if isSameSelection {
+                self.isWritingTimestamps = false
+                self.mergeRefreshedEntries(outcome.refreshedEntries)
+                let refreshedLocal = self.localEditableEntries
+                let refreshedSummary = Self.summarizeTimestamps(
+                    creationDates: refreshedLocal.map(\.creationDate),
+                    modificationDates: refreshedLocal.map(\.modificationDate)
+                )
+                self.applyTimestampSummaryToUI(refreshedSummary, isEditable: !refreshedLocal.isEmpty)
+
+                if outcome.result.hasFailures {
+                    let firstFailure = outcome.result.failures.first ?? ""
+                    let message: String
+                    if outcome.result.applied.isEmpty {
+                        message = firstFailure
+                    } else {
+                        message = String(
+                            format: GotooL10n.text(
+                                "fileInfo.status.timestampsPartialFailure",
+                                defaultValue: "Updated %d items; failed: %@"
+                            ),
+                            outcome.result.applied.count,
+                            firstFailure
+                        )
+                    }
+                    self.setStatusHint(message, severity: .error)
+                } else {
+                    let message: String
+                    if outcome.result.applied.count > 1 {
+                        message = String(
+                            format: GotooL10n.text(
+                                "fileInfo.status.timestampsUpdatedBatch",
+                                defaultValue: "Updated timestamps for %d items"
+                            ),
+                            outcome.result.applied.count
+                        )
+                    } else {
+                        message = GotooL10n.text(
+                            "fileInfo.status.timestampsUpdated",
+                            defaultValue: "Updated timestamps"
+                        )
+                    }
+                    self.setStatusHint(message, severity: .success)
+                }
+            }
+            if !outcome.result.applied.isEmpty {
+                self.onMetadataChanged?()
             }
         }
     }
