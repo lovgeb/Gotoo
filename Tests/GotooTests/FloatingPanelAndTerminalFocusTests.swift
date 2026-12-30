@@ -481,17 +481,18 @@ struct FloatingPanelAndTerminalFocusTests {
         }
         #expect(actualLocal.last?.nextKeyView === popover.searchFieldForTesting)
 
-        // Remote mode: disabled remoteScopeBtn and hidden local scope buttons are skipped, linking clearBtn directly to quickChipButtons
+        // Remote mode: disabled remoteScopeBtn and hidden local scope buttons are skipped, while enabled contentToggleBtn stays in the loop
         popover.updateState(query: "", scope: .remote, matchContent: false, searchBackend: .remote)
         #expect(popover.remoteScopeButtonForTesting.isHidden == false)
         #expect(popover.remoteScopeButtonForTesting.isEnabled == false)
         #expect(popover.folderScopeButtonForTesting.isHidden == true)
         #expect(popover.spotlightScopeButtonForTesting.isHidden == true)
-        #expect(popover.contentToggleButtonForTesting.isHidden == true)
+        #expect(popover.contentToggleButtonForTesting.isHidden == false)
 
         var expectedRemote: [NSView] = [
             popover.searchFieldForTesting,
             popover.clearButtonForTesting,
+            popover.contentToggleButtonForTesting,
         ]
         expectedRemote.append(contentsOf: popover.quickChipButtonsForTesting)
         let actualRemote = traverseKeyViewLoop(startingAt: popover.searchFieldForTesting, count: expectedRemote.count)
@@ -499,8 +500,28 @@ struct FloatingPanelAndTerminalFocusTests {
         for (actual, expected) in zip(actualRemote, expectedRemote) {
             #expect(actual === expected)
         }
-        #expect(popover.clearButtonForTesting.nextKeyView === popover.quickChipButtonsForTesting.first)
+        #expect(popover.clearButtonForTesting.nextKeyView === popover.contentToggleButtonForTesting)
+        #expect(popover.contentToggleButtonForTesting.nextKeyView === popover.quickChipButtonsForTesting.first)
         #expect(actualRemote.last?.nextKeyView === popover.searchFieldForTesting)
+
+        // Cloud mode: disabled remoteScopeBtn and hidden contentToggleBtn are skipped, linking clearBtn directly to quickChipButtons
+        popover.updateState(query: "", scope: .remote, matchContent: false, searchBackend: .cloud)
+        #expect(popover.remoteScopeButtonForTesting.isHidden == false)
+        #expect(popover.remoteScopeButtonForTesting.isEnabled == false)
+        #expect(popover.contentToggleButtonForTesting.isHidden == true)
+
+        var expectedCloud: [NSView] = [
+            popover.searchFieldForTesting,
+            popover.clearButtonForTesting,
+        ]
+        expectedCloud.append(contentsOf: popover.quickChipButtonsForTesting)
+        let actualCloud = traverseKeyViewLoop(startingAt: popover.searchFieldForTesting, count: expectedCloud.count)
+        #expect(actualCloud.count == expectedCloud.count)
+        for (actual, expected) in zip(actualCloud, expectedCloud) {
+            #expect(actual === expected)
+        }
+        #expect(popover.clearButtonForTesting.nextKeyView === popover.quickChipButtonsForTesting.first)
+        #expect(actualCloud.last?.nextKeyView === popover.searchFieldForTesting)
 
         // Switching back to local mode restores all scope buttons in the loop
         popover.updateState(query: "", scope: .currentFolder, matchContent: false, searchBackend: .local)

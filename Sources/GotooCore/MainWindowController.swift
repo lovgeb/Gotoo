@@ -2436,21 +2436,22 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
             guard let self else { return }
             self.state.setActivePane(id: pid)
             let pane = self.state.activeTab?.panes.first(where: { $0.id == pid })
+            let effectiveMatchContent = (pane?.searchBackend.allowsMatchContent ?? true) ? matchContent : false
             let currentQuery = pane?.searchQuery ?? ""
             let scope = pane?.searchScope ?? .currentFolder
             let hasQuery = !currentQuery.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
             let keepVisible =
-                matchContent
+                effectiveMatchContent
                 || hasQuery
                 || (pane?.activeSmartFolderID != nil)
                 || self.isSearchInputFocused
                 || self.isResponderInCompositeSearchRegion(self.window?.firstResponder)
             self.state.updatePane(id: pid) { p in
-                p.searchMatchContent = matchContent
+                p.searchMatchContent = effectiveMatchContent
                 p.isSearchFilterBarVisible = keepVisible
             }
             if hasQuery {
-                self.performSearch(query: currentQuery, scope: scope, matchContent: matchContent, paneID: pid)
+                self.performSearch(query: currentQuery, scope: scope, matchContent: effectiveMatchContent, paneID: pid)
             } else {
                 self.syncWorkspace()
             }
@@ -6566,21 +6567,22 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
     private func handleSearchMatchContentChangedFromBar(_ matchContent: Bool) {
         guard let pane = state.activePane else { return }
         let pid = pane.id
+        let effectiveMatchContent = pane.searchBackend.allowsMatchContent ? matchContent : false
         let currentQuery = pane.searchQuery
         let scope = pane.searchScope
         let hasQuery = !currentQuery.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
         let keepVisible =
-            matchContent
+            effectiveMatchContent
             || hasQuery
             || (pane.activeSmartFolderID != nil)
             || isSearchInputFocused
             || isResponderInCompositeSearchRegion(window?.firstResponder)
         state.updatePane(id: pid) { p in
-            p.searchMatchContent = matchContent
+            p.searchMatchContent = effectiveMatchContent
             p.isSearchFilterBarVisible = keepVisible
         }
         if hasQuery {
-            performSearch(query: currentQuery, scope: scope, matchContent: matchContent, paneID: pid)
+            performSearch(query: currentQuery, scope: scope, matchContent: effectiveMatchContent, paneID: pid)
         } else {
             syncWorkspace()
             syncToolbarAndStatus()
@@ -6799,7 +6801,8 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
         }
         let trimmed = rawTrimmed.isEmpty ? parsed.serializedQueryString() : rawTrimmed
         let effectiveScope = pane.searchBackend.normalizedScope(scope)
-        let effectiveMatchContent = matchContent ?? pane.searchMatchContent
+        let requestedMatchContent = matchContent ?? pane.searchMatchContent
+        let effectiveMatchContent = pane.searchBackend.allowsMatchContent ? requestedMatchContent : false
 
         if trimmed.isEmpty && parsed.isEmpty {
             let keepFilterBar = (pid == state.activePane?.id && isSearchInputFocused) || effectiveMatchContent
@@ -6872,6 +6875,13 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
         if let cloudID = pane.activeCloudAccountID {
             let cloudQuery = parsed.cloudSearchQuery
             let cloudFolderID = pane.cloudFolderID
+            let fallbackNotice: String? =
+                requestedMatchContent
+                ? GotooL10n.text(
+                    "cloud.search.fallback.content",
+                    defaultValue: "Full-text content search is not supported on cloud drives yet; matched by name and metadata"
+                )
+                : nil
             let token = UUID()
             directorySearchToken = token
             directorySearchCancellation?.cancel()
@@ -6934,7 +6944,22 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
                         }
                         self.syncWorkspace()
                         self.syncToolbarAndStatus()
-                        self.state.setStatus("云端搜索「\(trimmed)」命中 \(sorted.count) 项", severity: .info)
+                        if let fallbackNotice {
+                            self.state.setStatus(
+                                String(
+                                    format: GotooL10n.text(
+                                        "cloud.search.status.resultsWithNoticeFormat",
+                                        defaultValue: "Cloud search \"%@\" matched %lld items (%@)"
+                                    ),
+                                    trimmed,
+                                    Int64(sorted.count),
+                                    fallbackNotice
+                                ),
+                                severity: .info
+                            )
+                        } else {
+                            self.state.setStatus("云端搜索「\(trimmed)」命中 \(sorted.count) 项", severity: .info)
+                        }
                     case .failure(let err):
                         self.state.updatePane(id: pid) { p in
                             p.loadState = .failed(
@@ -6986,6 +7011,7 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
                     tailscaleRoute: tailscaleRoute,
                     maxDepth: activeDepth,
                     limit: activeLimit,
+                    matchContent: effectiveMatchContent,
                     isCancelled: { cancelToken.isCancelled }
                 )
                 await MainActor.run { [weak self] in
@@ -7000,7 +7026,10 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
                             ascending: activeP?.sortAscending ?? self.state.settings.defaultSortAscending,
                             folderPlacement: self.state.settings.folderPlacement
                         )
-                        self.state.updatePane(id: pid) { $0.entries = sorted }
+                        self.state.updatePane(id: pid) { p in
+                            p.entries = sorted
+                            p.searchSnippets = page.contentSnippets
+                        }
                         self.syncWorkspace()
                         self.syncToolbarAndStatus()
                         self.applySearchResultStatus(
@@ -7831,6 +7860,7 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
                 scopePath: initialScopePath,
                 matchContent: pane.searchMatchContent,
                 isRemoteBackend: isRemote,
+                searchBackend: pane.searchBackend,
                 in: self.window
             )
             guard case .save(let draft) = decision else { return }

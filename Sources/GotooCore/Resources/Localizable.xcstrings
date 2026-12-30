@@ -6910,6 +6910,38 @@
         }
       }
     },
+    "cloud.search.fallback.content": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Full-text content search is not supported on cloud drives yet; matched by name and metadata"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "云盘暂不支持文件内容搜索，已按文件名与元数据匹配"
+          }
+        }
+      }
+    },
+    "cloud.search.status.resultsWithNoticeFormat": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Cloud search \"%@\" matched %lld items (%@)"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "云端搜索「%@」命中 %lld 项（%@）"
+          }
+        }
+      }
+    },
     "columns.preview.meta.dimensions": {
       "localizations": {
         "en": {

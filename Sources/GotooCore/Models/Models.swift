@@ -693,7 +693,7 @@ public enum PaneSearchBackend: String, Equatable, Hashable, Sendable {
     }
 
     public var allowsMatchContent: Bool {
-        self == .local
+        self == .local || self == .remote
     }
 
     public func normalizedScope(_ scope: SearchScope) -> SearchScope {
