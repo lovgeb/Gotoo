@@ -9506,6 +9506,7 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
             let config: ServerConnectionConfig
             let password: String?
             let tailscaleRoute: TailscaleDialRoute?
+            let targetName: String
         }
 
         let resolvedItems: [DownloadItem] = sources.compactMap { source in
@@ -9513,7 +9514,15 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
             let entry = resolveRemoteEntry(for: source)
             let pwd = KeychainHelper.loadPassword(account: cfg.id.uuidString)
             let route = TailscaleService.resolveDialRoute(forHost: cfg.host, snapshot: state.tailscaleStatus)
-            return DownloadItem(source: source, entry: entry, config: cfg, password: pwd, tailscaleRoute: route)
+            let targetName = sanitizedLocalDownloadFilename(entry.name)
+            return DownloadItem(
+                source: source,
+                entry: entry,
+                config: cfg,
+                password: pwd,
+                tailscaleRoute: route,
+                targetName: targetName
+            )
         }
         guard !resolvedItems.isEmpty else {
             state.setStatus(
@@ -9523,20 +9532,23 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
             return
         }
 
+        let targetNames = resolvedItems.map(\.targetName)
         let policyOption = state.settings.defaultConflictPolicy
         Task { @MainActor [weak self] in
             guard let self else { return }
-            let existingByName = self.localExistingEntriesByName(in: destination)
+            let probe = await self.localExistingEntriesByName(in: destination, forNames: targetNames)
             guard
                 let planned = await RemoteTransferConflictPlanner.resolveAsync(
                     in: self.window,
                     items: resolvedItems,
-                    nameForItem: { [weak self] item in
-                        self?.sanitizedLocalDownloadFilename(item.entry.name) ?? item.source.filename
-                    },
+                    nameForItem: { $0.targetName },
                     entryForItem: { $0.entry },
-                    existingByName: existingByName,
-                    policyOption: policyOption
+                    existingByName: probe.existingByName,
+                    policyOption: policyOption,
+                    caseInsensitiveNames: probe.isCaseInsensitiveVolume,
+                    nameExists: { name in
+                        await FileService.itemExists(named: name, in: destination)
+                    }
                 )
             else {
                 self.state.setStatus(
@@ -10836,29 +10848,35 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
             let source: CloudPasteSource
             let entry: FileEntry
             let account: CloudDriveAccount
+            let targetName: String
         }
 
         let resolved: [CloudDownloadCandidate] = sources.compactMap { source in
             guard let account = state.cloudAccount(id: source.accountID) else { return nil }
-            return CloudDownloadCandidate(source: source, entry: resolveCloudEntry(for: source), account: account)
+            let entry = resolveCloudEntry(for: source)
+            let rawName = state.cloudDriveService.resolvedDownloadFilename(account: account, entry: entry)
+            let targetName = sanitizedLocalDownloadFilename(rawName)
+            return CloudDownloadCandidate(source: source, entry: entry, account: account, targetName: targetName)
         }
         guard !resolved.isEmpty else { return }
+        let targetNames = resolved.map(\.targetName)
         let service = state.cloudDriveService
         let policyOption = state.settings.defaultConflictPolicy
         Task { @MainActor [weak self] in
             guard let self else { return }
-            let existingByName = self.localExistingEntriesByName(in: destination)
+            let probe = await self.localExistingEntriesByName(in: destination, forNames: targetNames)
             guard
                 let planned = await RemoteTransferConflictPlanner.resolveAsync(
                     in: self.window,
                     items: resolved,
-                    nameForItem: { [weak self] item in
-                        let raw = self?.state.cloudDriveService.resolvedDownloadFilename(account: item.account, entry: item.entry) ?? item.entry.name
-                        return self?.sanitizedLocalDownloadFilename(raw) ?? item.entry.name
-                    },
+                    nameForItem: { $0.targetName },
                     entryForItem: { $0.entry },
-                    existingByName: existingByName,
-                    policyOption: policyOption
+                    existingByName: probe.existingByName,
+                    policyOption: policyOption,
+                    caseInsensitiveNames: probe.isCaseInsensitiveVolume,
+                    nameExists: { name in
+                        await FileService.itemExists(named: name, in: destination)
+                    }
                 )
             else {
                 self.state.setStatus(
@@ -14819,17 +14837,11 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
         }
     }
 
-    private func localExistingEntriesByName(in directory: URL) -> [String: FileEntry] {
-        let fm = FileManager.default
-        guard let urls = try? fm.contentsOfDirectory(at: directory, includingPropertiesForKeys: nil, options: []) else {
-            return [:]
-        }
-        var map: [String: FileEntry] = [:]
-        map.reserveCapacity(urls.count)
-        for url in urls {
-            map[url.lastPathComponent] = FileService.makeEntry(for: url)
-        }
-        return map
+    private func localExistingEntriesByName(
+        in directory: URL,
+        forNames targetNames: [String]
+    ) async -> FileService.LocalConflictProbeResult {
+        await FileService.probeExistingEntries(in: directory, forNames: targetNames)
     }
 
     private func downloadRemoteEntry(entries overrideEntries: [FileEntry]? = nil) {
@@ -14848,17 +14860,22 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
                 guard let rawDestURL = await WindowSheetCoordinator.presentSavePanel(panel, in: hostWindow) else { return }
                 guard let self else { return }
                 let destDir = rawDestURL.deletingLastPathComponent()
-                let existingByName = self.localExistingEntriesByName(in: destDir)
+                let targetName = rawDestURL.lastPathComponent
+                let probe = await self.localExistingEntriesByName(in: destDir, forNames: [targetName])
                 let supportsResume = (cfg.kind == .sftp || cfg.kind == .ftp)
                 guard
                     let planned = await RemoteTransferConflictPlanner.resolveAsync(
                         in: self.window,
                         items: [entry],
-                        nameForItem: { _ in rawDestURL.lastPathComponent },
+                        nameForItem: { _ in targetName },
                         entryForItem: { $0 },
-                        existingByName: existingByName,
+                        existingByName: probe.existingByName,
                         policyOption: policyOption,
-                        allowResume: supportsResume
+                        allowResume: supportsResume,
+                        caseInsensitiveNames: probe.isCaseInsensitiveVolume,
+                        nameExists: { name in
+                            await FileService.itemExists(named: name, in: destDir)
+                        }
                     )
                 else {
                     self.state.setStatus("已取消下载", severity: .info)
@@ -20746,21 +20763,34 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
         guard !entries.isEmpty else { return }
         let hasDirectories = entries.contains(where: \.isDirectory)
         if !hasDirectories {
+            struct CloudEntryDownloadItem: Sendable {
+                let entry: FileEntry
+                let targetName: String
+            }
+            let downloadItems = entries.map { entry in
+                let rawName = state.cloudDriveService.resolvedDownloadFilename(account: account, entry: entry)
+                return CloudEntryDownloadItem(
+                    entry: entry,
+                    targetName: sanitizedLocalDownloadFilename(rawName)
+                )
+            }
+            let targetNames = downloadItems.map(\.targetName)
             let policyOption = state.settings.defaultConflictPolicy
             Task { @MainActor [weak self] in
                 guard let self else { return }
-                let existingByName = self.localExistingEntriesByName(in: destination)
+                let probe = await self.localExistingEntriesByName(in: destination, forNames: targetNames)
                 guard
                     let planned = await RemoteTransferConflictPlanner.resolveAsync(
                         in: self.window,
-                        items: entries,
-                        nameForItem: { [weak self] entry in
-                            let rawName = self?.state.cloudDriveService.resolvedDownloadFilename(account: account, entry: entry) ?? entry.name
-                            return self?.sanitizedLocalDownloadFilename(rawName) ?? entry.name
-                        },
-                        entryForItem: { $0 },
-                        existingByName: existingByName,
-                        policyOption: policyOption
+                        items: downloadItems,
+                        nameForItem: { $0.targetName },
+                        entryForItem: { $0.entry },
+                        existingByName: probe.existingByName,
+                        policyOption: policyOption,
+                        caseInsensitiveNames: probe.isCaseInsensitiveVolume,
+                        nameExists: { name in
+                            await FileService.itemExists(named: name, in: destination)
+                        }
                     )
                 else {
                     self.state.setStatus("已取消云端下载", severity: .info)
@@ -20772,7 +20802,7 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
                     guard localTarget.deletingLastPathComponent().standardizedFileURL == destination.standardizedFileURL else {
                         continue
                     }
-                    self.state.cloudDriveService.downloadWithTaskQueue(account: account, entry: plan.item, to: localTarget)
+                    self.state.cloudDriveService.downloadWithTaskQueue(account: account, entry: plan.item.entry, to: localTarget)
                     count += 1
                 }
                 if count > 0 {

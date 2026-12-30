@@ -2246,6 +2246,110 @@ public enum FileService {
 
     // MARK: - 统计 / 流式传输 / 冲突检测 / 权限 / 备注 / 文本预览 / 哈希 / Finder 标签 / 路径复制
 
+    public struct LocalConflictProbeResult: Sendable {
+        public let existingByName: [String: FileEntry]
+        public let isCaseInsensitiveVolume: Bool
+
+        public init(existingByName: [String: FileEntry], isCaseInsensitiveVolume: Bool) {
+            self.existingByName = existingByName
+            self.isCaseInsensitiveVolume = isCaseInsensitiveVolume
+        }
+    }
+
+    public static func isCaseInsensitiveVolume(at directory: URL) -> Bool {
+        #if os(macOS)
+            if let values = try? directory.resourceValues(forKeys: [.volumeSupportsCaseSensitiveNamesKey]),
+                let supportsCaseSensitive = values.volumeSupportsCaseSensitiveNames
+            {
+                return !supportsCaseSensitive
+            }
+            return true
+        #else
+            return false
+        #endif
+    }
+
+    private static func isStrictlyContainedOrDirectSymlink(
+        _ candidate: URL,
+        in directory: URL,
+        name: String,
+        fm: FileManager
+    ) -> Bool {
+        guard isValidItemName(name) else { return false }
+        if isStrictlyContained(candidate, in: directory) {
+            return true
+        }
+        // A direct symlink child (including a broken symlink) whose target points outside
+        // `directory` fails `isStrictlyContained` because canonicalization resolves the target.
+        // Verify via `lstat` that the symlink entry itself is a direct child of `directory`.
+        var st = stat()
+        guard lstat(candidate.path, &st) == 0, (st.st_mode & S_IFMT) == S_IFLNK else {
+            return false
+        }
+        let resolvedDir = canonicalizedPathPreservingMissingTail(directory, fm: fm).path
+        let resolvedParent = canonicalizedPathPreservingMissingTail(candidate.deletingLastPathComponent(), fm: fm).path
+        return resolvedParent == resolvedDir
+    }
+
+    public static func probeExistingEntries(
+        in directory: URL,
+        forNames targetNames: [String]
+    ) async -> LocalConflictProbeResult {
+        await probeExistingEntriesInternal(in: directory, forNames: targetNames, onWorkerStart: nil)
+    }
+
+    internal static func probeExistingEntriesForTesting(
+        in directory: URL,
+        forNames targetNames: [String],
+        onWorkerStart: (@Sendable () -> Void)? = nil
+    ) async -> LocalConflictProbeResult {
+        await probeExistingEntriesInternal(in: directory, forNames: targetNames, onWorkerStart: onWorkerStart)
+    }
+
+    private static func probeExistingEntriesInternal(
+        in directory: URL,
+        forNames targetNames: [String],
+        onWorkerStart: (@Sendable () -> Void)?
+    ) async -> LocalConflictProbeResult {
+        guard !targetNames.isEmpty else {
+            return LocalConflictProbeResult(existingByName: [:], isCaseInsensitiveVolume: false)
+        }
+        return await BlockingIOExecutor.run(qos: .userInitiated) {
+            onWorkerStart?()
+            let fm = FileManager.default
+            let caseInsensitive = isCaseInsensitiveVolume(at: directory)
+            var map: [String: FileEntry] = [:]
+            var seen: Set<String> = []
+            seen.reserveCapacity(targetNames.count)
+            for name in targetNames {
+                guard seen.insert(name).inserted else { continue }
+                guard isValidItemName(name) else { continue }
+                let candidate = directory.appendingPathComponent(name, isDirectory: false)
+                guard isStrictlyContainedOrDirectSymlink(candidate, in: directory, name: name, fm: fm) else {
+                    continue
+                }
+                guard itemExistsAtPath(candidate.path, fm: fm) else { continue }
+                map[name] = makeEntry(for: candidate)
+            }
+            return LocalConflictProbeResult(
+                existingByName: map,
+                isCaseInsensitiveVolume: caseInsensitive
+            )
+        }
+    }
+
+    public static func itemExists(named name: String, in directory: URL) async -> Bool {
+        guard isValidItemName(name) else { return false }
+        return await BlockingIOExecutor.run(qos: .userInitiated) {
+            let fm = FileManager.default
+            let candidate = directory.appendingPathComponent(name, isDirectory: false)
+            guard isStrictlyContainedOrDirectSymlink(candidate, in: directory, name: name, fm: fm) else {
+                return false
+            }
+            return itemExistsAtPath(candidate.path, fm: fm)
+        }
+    }
+
     public static func detectConflicts(sources: [URL], destination: URL) -> [(source: URL, existing: URL)] {
         let fm = FileManager.default
         let destStd = destination.standardizedFileURL.path.lowercased()
