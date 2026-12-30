@@ -312,21 +312,39 @@ public enum FTPService {
         return .success(commands)
     }
 
-    public static func buildBatchUploadArguments(
+    private struct BatchTransferArgumentEntry: Sendable {
+        let index: Int
+        let remotePath: String
+        let localPath: String
+        let resumeExisting: Bool
+    }
+
+    private struct ParsedBatchTransferMarker: Sendable {
+        let index: Int
+        let exitCode: Int
+        let transferredBytes: Int64
+        let errorMessage: String
+    }
+
+    private static func buildBatchTransferArguments(
         config: ServerConnectionConfig,
-        items: [(index: Int, item: FTPUploadItem)],
-        resume: Bool = true,
-        authConfigPath: String? = nil,
-        tailscaleRoute: TailscaleDialRoute? = nil,
-        bandwidthLimitKBps: Int? = nil
+        entries: [BatchTransferArgumentEntry],
+        resume: Bool,
+        authConfigPath: String?,
+        tailscaleRoute: TailscaleDialRoute?,
+        bandwidthLimitKBps: Int?,
+        createRemoteDirs: Bool,
+        transferFlag: String,
+        markerPrefix: String,
+        sizeVariable: String
     ) -> Result<[String], FileOpError> {
-        guard !items.isEmpty else {
+        guard !entries.isEmpty else {
             return .success([])
         }
         var args: [String] = []
-        for (offset, entry) in items.enumerated() {
+        for (offset, entry) in entries.enumerated() {
             let normalizedPath: String
-            switch validateFTPRemotePath(entry.item.remotePath) {
+            switch validateFTPRemotePath(entry.remotePath) {
             case .success(let valid): normalizedPath = valid
             case .failure(let err): return .failure(err)
             }
@@ -339,18 +357,20 @@ public enum FTPService {
                 args.append("--next")
             }
             args.append(contentsOf: commonCurlBaseArguments(config: config, authConfigPath: authConfigPath, tailscaleRoute: tailscaleRoute))
-            args.append("--ftp-create-dirs")
+            if createRemoteDirs {
+                args.append("--ftp-create-dirs")
+            }
             if let limitKBps = bandwidthLimitKBps, limitKBps > 0 {
                 args.append(contentsOf: ["--limit-rate", "\(limitKBps)K"])
             }
-            if resume || entry.item.resumeExisting {
+            if resume || entry.resumeExisting {
                 args.append(contentsOf: ["-C", "-"])
             }
             args.append(contentsOf: [
-                "-T",
-                entry.item.localURL.path,
+                transferFlag,
+                entry.localPath,
                 "--write-out",
-                "\(batchUploadMarkerPrefix)\(entry.index):%{exitcode}:%{size_upload}:%{errormsg}\n",
+                "\(markerPrefix)\(entry.index):%{exitcode}:%{\(sizeVariable)}:%{errormsg}\n",
                 "--url",
                 targetURL.absoluteString,
             ])
@@ -358,10 +378,10 @@ public enum FTPService {
         return .success(args)
     }
 
-    public static func parseBatchUploadMarkerLine(_ line: String) -> BatchUploadItemStatus? {
+    private static func parseBatchTransferMarkerLine(_ line: String, prefix: String) -> ParsedBatchTransferMarker? {
         let trimmed = line.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard trimmed.hasPrefix(batchUploadMarkerPrefix) else { return nil }
-        let payload = trimmed.dropFirst(batchUploadMarkerPrefix.count)
+        guard trimmed.hasPrefix(prefix) else { return nil }
+        let payload = trimmed.dropFirst(prefix.count)
         let parts = payload.split(separator: ":", maxSplits: 3, omittingEmptySubsequences: false)
         guard parts.count >= 3,
             let index = Int(parts[0]),
@@ -369,20 +389,62 @@ public enum FTPService {
         else {
             return nil
         }
-        let uploadedBytes: Int64
+        let transferredBytes: Int64
         if let direct = Int64(parts[2]) {
-            uploadedBytes = max(0, direct)
+            transferredBytes = max(0, direct)
         } else if let asDouble = Double(parts[2]) {
-            uploadedBytes = max(0, Int64(asDouble))
+            transferredBytes = max(0, Int64(asDouble))
         } else {
             return nil
         }
         let errMsg = parts.count >= 4 ? String(parts[3]).trimmingCharacters(in: .whitespacesAndNewlines) : ""
-        return BatchUploadItemStatus(
+        return ParsedBatchTransferMarker(
             index: index,
             exitCode: exitCode,
-            bytesUploaded: uploadedBytes,
+            transferredBytes: transferredBytes,
             errorMessage: errMsg
+        )
+    }
+
+    public static func buildBatchUploadArguments(
+        config: ServerConnectionConfig,
+        items: [(index: Int, item: FTPUploadItem)],
+        resume: Bool = true,
+        authConfigPath: String? = nil,
+        tailscaleRoute: TailscaleDialRoute? = nil,
+        bandwidthLimitKBps: Int? = nil
+    ) -> Result<[String], FileOpError> {
+        let entries = items.map {
+            BatchTransferArgumentEntry(
+                index: $0.index,
+                remotePath: $0.item.remotePath,
+                localPath: $0.item.localURL.path,
+                resumeExisting: $0.item.resumeExisting
+            )
+        }
+        return buildBatchTransferArguments(
+            config: config,
+            entries: entries,
+            resume: resume,
+            authConfigPath: authConfigPath,
+            tailscaleRoute: tailscaleRoute,
+            bandwidthLimitKBps: bandwidthLimitKBps,
+            createRemoteDirs: true,
+            transferFlag: "-T",
+            markerPrefix: batchUploadMarkerPrefix,
+            sizeVariable: "size_upload"
+        )
+    }
+
+    public static func parseBatchUploadMarkerLine(_ line: String) -> BatchUploadItemStatus? {
+        guard let parsed = parseBatchTransferMarkerLine(line, prefix: batchUploadMarkerPrefix) else {
+            return nil
+        }
+        return BatchUploadItemStatus(
+            index: parsed.index,
+            exitCode: parsed.exitCode,
+            bytesUploaded: parsed.transferredBytes,
+            errorMessage: parsed.errorMessage
         )
     }
 
@@ -394,68 +456,37 @@ public enum FTPService {
         tailscaleRoute: TailscaleDialRoute? = nil,
         bandwidthLimitKBps: Int? = nil
     ) -> Result<[String], FileOpError> {
-        guard !items.isEmpty else {
-            return .success([])
+        let entries = items.map {
+            BatchTransferArgumentEntry(
+                index: $0.index,
+                remotePath: $0.item.remotePath,
+                localPath: $0.item.localURL.path,
+                resumeExisting: $0.item.resumeExisting
+            )
         }
-        var args: [String] = []
-        for (offset, entry) in items.enumerated() {
-            let normalizedPath: String
-            switch validateFTPRemotePath(entry.item.remotePath) {
-            case .success(let valid): normalizedPath = valid
-            case .failure(let err): return .failure(err)
-            }
-            guard let targetURL = buildFTPURL(config: config, remotePath: normalizedPath, ensureTrailingSlash: false) else {
-                return .failure(
-                    FileOpError(message: GotooL10n.text("ftp.error.invalidServerAddress", defaultValue: "Invalid FTP server address or port"))
-                )
-            }
-            if offset > 0 {
-                args.append("--next")
-            }
-            args.append(contentsOf: commonCurlBaseArguments(config: config, authConfigPath: authConfigPath, tailscaleRoute: tailscaleRoute))
-            if let limitKBps = bandwidthLimitKBps, limitKBps > 0 {
-                args.append(contentsOf: ["--limit-rate", "\(limitKBps)K"])
-            }
-            if resume || entry.item.resumeExisting {
-                args.append(contentsOf: ["-C", "-"])
-            }
-            args.append(contentsOf: [
-                "-o",
-                entry.item.localURL.path,
-                "--write-out",
-                "\(batchDownloadMarkerPrefix)\(entry.index):%{exitcode}:%{size_download}:%{errormsg}\n",
-                "--url",
-                targetURL.absoluteString,
-            ])
-        }
-        return .success(args)
+        return buildBatchTransferArguments(
+            config: config,
+            entries: entries,
+            resume: resume,
+            authConfigPath: authConfigPath,
+            tailscaleRoute: tailscaleRoute,
+            bandwidthLimitKBps: bandwidthLimitKBps,
+            createRemoteDirs: false,
+            transferFlag: "-o",
+            markerPrefix: batchDownloadMarkerPrefix,
+            sizeVariable: "size_download"
+        )
     }
 
     public static func parseBatchDownloadMarkerLine(_ line: String) -> BatchDownloadItemStatus? {
-        let trimmed = line.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard trimmed.hasPrefix(batchDownloadMarkerPrefix) else { return nil }
-        let payload = trimmed.dropFirst(batchDownloadMarkerPrefix.count)
-        let parts = payload.split(separator: ":", maxSplits: 3, omittingEmptySubsequences: false)
-        guard parts.count >= 3,
-            let index = Int(parts[0]),
-            let exitCode = Int(parts[1])
-        else {
+        guard let parsed = parseBatchTransferMarkerLine(line, prefix: batchDownloadMarkerPrefix) else {
             return nil
         }
-        let downloadedBytes: Int64
-        if let direct = Int64(parts[2]) {
-            downloadedBytes = max(0, direct)
-        } else if let asDouble = Double(parts[2]) {
-            downloadedBytes = max(0, Int64(asDouble))
-        } else {
-            return nil
-        }
-        let errMsg = parts.count >= 4 ? String(parts[3]).trimmingCharacters(in: .whitespacesAndNewlines) : ""
         return BatchDownloadItemStatus(
-            index: index,
-            exitCode: exitCode,
-            bytesDownloaded: downloadedBytes,
-            errorMessage: errMsg
+            index: parsed.index,
+            exitCode: parsed.exitCode,
+            bytesDownloaded: parsed.transferredBytes,
+            errorMessage: parsed.errorMessage
         )
     }
 
@@ -702,32 +733,11 @@ public enum FTPService {
             return .failure(FileOpError(message: "无效的 FTP 服务器地址或端口"))
         }
 
-        var args: [String] = [
-            "--fail",
-            "--show-error",
-            "--connect-timeout",
-            "15",
-        ]
-
-        if config.useTLS {
-            if config.port != 990 {
-                args.append("--ssl-reqd")
-            }
-            if config.allowInsecureTLS {
-                args.append("--insecure")
-            }
-        }
-
-        if let route = tailscaleRoute,
-            let socksHost = route.socksProxyHost,
-            let socksPort = route.socksProxyPort
-        {
-            args.append(contentsOf: ["--socks5-hostname", "\(socksHost):\(socksPort)"])
-        }
-
-        if let authConfigPath, !authConfigPath.isEmpty {
-            args.append(contentsOf: ["-K", authConfigPath])
-        }
+        var args = commonCurlBaseArguments(
+            config: config,
+            authConfigPath: authConfigPath,
+            tailscaleRoute: tailscaleRoute
+        )
 
         switch operation {
         case .list:
@@ -2510,22 +2520,28 @@ public enum FTPService {
             .replacingOccurrences(of: "\"", with: "\\\"")
     }
 
-    private static func runCurlCommand(
+    private struct PreparedCurlCommand: Sendable {
+        let authDirURL: URL?
+        let arguments: [String]
+        let hostLabel: String
+        let opSummary: String
+
+        func cleanupAuthDirectory() {
+            if let authDirURL {
+                try? FileManager.default.removeItem(at: authDirURL)
+            }
+        }
+    }
+
+    private static func prepareCurlCommand(
         config: ServerConnectionConfig,
         remotePath: String,
         operation: CurlOperation,
         password: String?,
         tailscaleRoute: TailscaleDialRoute?,
-        timeoutSeconds: TimeInterval,
-        existingAuthConfigPath: String? = nil,
-        onProcessCreated: (@Sendable (Process) -> Void)? = nil
-    ) -> Result<String, FileOpError> {
+        existingAuthConfigPath: String?
+    ) -> Result<PreparedCurlCommand, FileOpError> {
         let authFile = existingAuthConfigPath == nil ? writeAuthConfigFile(username: config.username, password: password) : nil
-        defer {
-            if let dir = authFile?.dirURL {
-                try? FileManager.default.removeItem(at: dir)
-            }
-        }
         let effectiveAuthPath = existingAuthConfigPath ?? authFile?.configPath
 
         let args: [String]
@@ -2536,8 +2552,13 @@ public enum FTPService {
             authConfigPath: effectiveAuthPath,
             tailscaleRoute: tailscaleRoute
         ) {
-        case .success(let built): args = built
-        case .failure(let err): return .failure(err)
+        case .success(let built):
+            args = built
+        case .failure(let err):
+            if let dir = authFile?.dirURL {
+                try? FileManager.default.removeItem(at: dir)
+            }
+            return .failure(err)
         }
 
         let hostLabel = config.port == 21 ? config.host : "\(config.host):\(config.port)"
@@ -2548,23 +2569,68 @@ public enum FTPService {
             host: hostLabel,
             message: opSummary
         )
-        let res = runRawCurlProcess(arguments: args, timeoutSeconds: timeoutSeconds, onProcessCreated: onProcessCreated)
-        switch res {
+        return .success(
+            PreparedCurlCommand(
+                authDirURL: authFile?.dirURL,
+                arguments: args,
+                hostLabel: hostLabel,
+                opSummary: opSummary
+            )
+        )
+    }
+
+    private static func recordCurlCommandResult(
+        _ result: Result<String, FileOpError>,
+        prepared: PreparedCurlCommand
+    ) {
+        switch result {
         case .success(let output):
             ProtocolTranscriptStore.shared.record(
                 protocolKind: .ftp,
                 direction: .response,
-                host: hostLabel,
-                message: "OK (\(output.utf8.count) bytes) \(opSummary)"
+                host: prepared.hostLabel,
+                message: "OK (\(output.utf8.count) bytes) \(prepared.opSummary)"
             )
         case .failure(let err):
             ProtocolTranscriptStore.shared.record(
                 protocolKind: .ftp,
                 direction: .error,
-                host: hostLabel,
+                host: prepared.hostLabel,
                 message: err.message
             )
         }
+    }
+
+    private static func runCurlCommand(
+        config: ServerConnectionConfig,
+        remotePath: String,
+        operation: CurlOperation,
+        password: String?,
+        tailscaleRoute: TailscaleDialRoute?,
+        timeoutSeconds: TimeInterval,
+        existingAuthConfigPath: String? = nil,
+        onProcessCreated: (@Sendable (Process) -> Void)? = nil
+    ) -> Result<String, FileOpError> {
+        let prepared: PreparedCurlCommand
+        switch prepareCurlCommand(
+            config: config,
+            remotePath: remotePath,
+            operation: operation,
+            password: password,
+            tailscaleRoute: tailscaleRoute,
+            existingAuthConfigPath: existingAuthConfigPath
+        ) {
+        case .success(let value): prepared = value
+        case .failure(let err): return .failure(err)
+        }
+        defer { prepared.cleanupAuthDirectory() }
+
+        let res = runRawCurlProcess(
+            arguments: prepared.arguments,
+            timeoutSeconds: timeoutSeconds,
+            onProcessCreated: onProcessCreated
+        )
+        recordCurlCommandResult(res, prepared: prepared)
         return res
     }
 
@@ -2636,55 +2702,26 @@ public enum FTPService {
         existingAuthConfigPath: String? = nil,
         cancellationMessage: String? = nil
     ) async -> Result<String, FileOpError> {
-        let authFile = existingAuthConfigPath == nil ? writeAuthConfigFile(username: config.username, password: password) : nil
-        defer {
-            if let dir = authFile?.dirURL {
-                try? FileManager.default.removeItem(at: dir)
-            }
-        }
-        let effectiveAuthPath = existingAuthConfigPath ?? authFile?.configPath
-
-        let args: [String]
-        switch buildCurlFTPArguments(
+        let prepared: PreparedCurlCommand
+        switch prepareCurlCommand(
             config: config,
             remotePath: remotePath,
             operation: operation,
-            authConfigPath: effectiveAuthPath,
-            tailscaleRoute: tailscaleRoute
+            password: password,
+            tailscaleRoute: tailscaleRoute,
+            existingAuthConfigPath: existingAuthConfigPath
         ) {
-        case .success(let built): args = built
+        case .success(let value): prepared = value
         case .failure(let err): return .failure(err)
         }
+        defer { prepared.cleanupAuthDirectory() }
 
-        let hostLabel = config.port == 21 ? config.host : "\(config.host):\(config.port)"
-        let opSummary = "\(operation) \(remotePath)"
-        ProtocolTranscriptStore.shared.record(
-            protocolKind: .ftp,
-            direction: .command,
-            host: hostLabel,
-            message: opSummary
-        )
         let res = await runRawCurlProcessAsync(
-            arguments: args,
+            arguments: prepared.arguments,
             timeoutSeconds: timeoutSeconds,
             cancellationMessage: cancellationMessage
         )
-        switch res {
-        case .success(let output):
-            ProtocolTranscriptStore.shared.record(
-                protocolKind: .ftp,
-                direction: .response,
-                host: hostLabel,
-                message: "OK (\(output.utf8.count) bytes) \(opSummary)"
-            )
-        case .failure(let err):
-            ProtocolTranscriptStore.shared.record(
-                protocolKind: .ftp,
-                direction: .error,
-                host: hostLabel,
-                message: err.message
-            )
-        }
+        recordCurlCommandResult(res, prepared: prepared)
         return res
     }
 
