@@ -1455,17 +1455,26 @@ public final class CloudDriveService {
         var foldersCreated = 0
         var filesEnqueued = 0
 
-        for fileURL in snapshot.rootFiles {
-            if Task.isCancelled || isCancelled() {
+        if !snapshot.rootFiles.isEmpty {
+            var wasCancelled = false
+            taskQueue.performBatchUpdates {
+                for fileURL in snapshot.rootFiles {
+                    if Task.isCancelled || isCancelled() {
+                        wasCancelled = true
+                        break
+                    }
+                    uploadWithTaskQueue(
+                        account: account,
+                        localURL: fileURL,
+                        parentFolderID: rootTargetID,
+                        taskQueue: taskQueue
+                    )
+                    filesEnqueued += 1
+                }
+            }
+            if wasCancelled {
                 return .failure(FileOpError(message: Self.uploadCancelledMessage))
             }
-            uploadWithTaskQueue(
-                account: account,
-                localURL: fileURL,
-                parentFolderID: rootTargetID,
-                taskQueue: taskQueue
-            )
-            filesEnqueued += 1
         }
 
         var remoteIDByNodeID: [Int: String] = [:]
@@ -1539,18 +1548,27 @@ public final class CloudDriveService {
                         }
                         remoteIDByNodeID[spec.nodeID] = createdID
                         foldersCreated += 1
-                        for fileURL in spec.directFiles {
-                            if Task.isCancelled || isCancelled() {
+                        if !spec.directFiles.isEmpty {
+                            var wasCancelled = false
+                            taskQueue.performBatchUpdates {
+                                for fileURL in spec.directFiles {
+                                    if Task.isCancelled || isCancelled() {
+                                        wasCancelled = true
+                                        break
+                                    }
+                                    uploadWithTaskQueue(
+                                        account: account,
+                                        localURL: fileURL,
+                                        parentFolderID: createdID,
+                                        taskQueue: taskQueue
+                                    )
+                                    filesEnqueued += 1
+                                }
+                            }
+                            if wasCancelled {
                                 group.cancelAll()
                                 return FileOpError(message: Self.uploadCancelledMessage)
                             }
-                            uploadWithTaskQueue(
-                                account: account,
-                                localURL: fileURL,
-                                parentFolderID: createdID,
-                                taskQueue: taskQueue
-                            )
-                            filesEnqueued += 1
                         }
                     }
                 }

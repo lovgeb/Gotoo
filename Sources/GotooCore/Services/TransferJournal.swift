@@ -309,24 +309,102 @@ public enum TransferJournalStore {
         SettingsStore.defaultDirectory.appendingPathComponent("transfer-queue.json")
     }
 
+    private final class CoalescedWriteState: @unchecked Sendable {
+        private struct PendingSnapshot {
+            let url: URL
+            let entries: [PersistedTransferSpec]
+        }
+
+        private let lock = NSLock()
+        private var pendingByPath: [String: PendingSnapshot] = [:]
+        private var scheduledPaths: Set<String> = []
+        private var writeCountByPath: [String: Int] = [:]
+
+        func enqueue(entries: [PersistedTransferSpec], for url: URL) -> (pathKey: String, shouldSchedule: Bool) {
+            let key = url.standardizedFileURL.path
+            return lock.withLock {
+                pendingByPath[key] = PendingSnapshot(url: url, entries: entries)
+                let inserted = scheduledPaths.insert(key).inserted
+                return (key, inserted)
+            }
+        }
+
+        func takePending(for pathKey: String) -> (url: URL, entries: [PersistedTransferSpec])? {
+            lock.withLock {
+                if let snapshot = pendingByPath.removeValue(forKey: pathKey) {
+                    return (snapshot.url, snapshot.entries)
+                }
+                scheduledPaths.remove(pathKey)
+                return nil
+            }
+        }
+
+        func clearPending(for url: URL) {
+            let key = url.standardizedFileURL.path
+            lock.withLock {
+                pendingByPath[key] = nil
+            }
+        }
+
+        func recordDiskWrite(for url: URL) {
+            let key = url.standardizedFileURL.path
+            lock.withLock {
+                writeCountByPath[key, default: 0] += 1
+            }
+        }
+
+        func diskWriteCount(for url: URL) -> Int {
+            let key = url.standardizedFileURL.path
+            return lock.withLock {
+                writeCountByPath[key, default: 0]
+            }
+        }
+
+        func resetDiskWriteCount(for url: URL) {
+            let key = url.standardizedFileURL.path
+            lock.withLock {
+                writeCountByPath[key] = nil
+            }
+        }
+    }
+
     private static let ioQueue = DispatchQueue(label: "com.gotoo.transfer-journal.io", qos: .utility)
+    private static let coalescedState = CoalescedWriteState()
 
     public static func saveAsync(_ entries: [PersistedTransferSpec], to url: URL = defaultFileURL) {
+        let (pathKey, shouldSchedule) = coalescedState.enqueue(entries: entries, for: url)
+        guard shouldSchedule else { return }
         ioQueue.async {
-            _ = saveLocked(entries, to: url)
+            drainCoalesced(pathKey: pathKey)
         }
     }
 
     @discardableResult
     public static func saveSync(_ entries: [PersistedTransferSpec], to url: URL = defaultFileURL) -> Bool {
-        ioQueue.sync {
-            saveLocked(entries, to: url)
+        coalescedState.clearPending(for: url)
+        return ioQueue.sync {
+            coalescedState.clearPending(for: url)
+            return saveLocked(entries, to: url)
         }
     }
 
     /// Waits for any previously enqueued async writes on the journal serial queue to finish.
     public static func flushPendingWrites() {
         ioQueue.sync {}
+    }
+
+    public static func diskWriteCountForTesting(for url: URL) -> Int {
+        coalescedState.diskWriteCount(for: url)
+    }
+
+    public static func resetDiskWriteCountForTesting(for url: URL) {
+        coalescedState.resetDiskWriteCount(for: url)
+    }
+
+    private static func drainCoalesced(pathKey: String) {
+        while let snapshot = coalescedState.takePending(for: pathKey) {
+            _ = saveLocked(snapshot.entries, to: snapshot.url)
+        }
     }
 
     private static func saveLocked(_ entries: [PersistedTransferSpec], to url: URL) -> Bool {
@@ -338,6 +416,7 @@ public enum TransferJournalStore {
             let envelope = TransferJournalEnvelope(updatedAt: Date(), entries: entries)
             let data = try encoder.encode(envelope)
             try data.write(to: url, options: .atomic)
+            coalescedState.recordDiskWrite(for: url)
             return true
         } catch {
             return false
