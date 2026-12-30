@@ -1952,6 +1952,101 @@ public struct ResolvedTheme: Sendable {
             borderWidth: borderWidth
         )
     }
+
+    /// Semantic diff palette guaranteeing WCAG 2.2 >= 4.5:1 contrast (7.0:1 in increased contrast mode)
+    /// for line numbers and diff markers over base and tinted diff row surfaces across all themes.
+    public var diffColors: DiffThemeColors {
+        let surface = surfaceBackground
+        let removedBg = danger.withAlphaComponent(isDark ? 0.14 : 0.10)
+        let addedBg = success.withAlphaComponent(isDark ? 0.14 : 0.10)
+        let emptyBg = sidebarBackground.withAlphaComponent(0.55)
+        let removedHighlight = danger.withAlphaComponent(isDark ? 0.25 : 0.22)
+        let addedHighlight = success.withAlphaComponent(isDark ? 0.25 : 0.22)
+
+        let effectiveAdded = addedBg.composited(over: surface)
+        let effectiveRemoved = removedBg.composited(over: surface)
+        let minimumRatio: Double = isIncreasedContrast ? 7.0 : 4.5
+        let extremeTarget =
+            isDark
+            ? NSColor(srgbRed: 1, green: 1, blue: 1, alpha: 1)
+            : NSColor(srgbRed: 0, green: 0, blue: 0, alpha: 1)
+
+        func ensureContrast(_ color: NSColor, over background: NSColor) -> NSColor {
+            var resolved = color.blendedToEnsureContrast(
+                over: background,
+                minimumRatio: minimumRatio,
+                target: inkPrimary
+            )
+            if resolved.wcagContrastRatio(over: background) < minimumRatio {
+                resolved = resolved.blendedToEnsureContrast(
+                    over: background,
+                    minimumRatio: minimumRatio,
+                    target: extremeTarget
+                )
+            }
+            return resolved
+        }
+
+        let baseLineNumber = ensureContrast(inkSecondary, over: surface)
+        let addedLineNumber = ensureContrast(inkSecondary, over: effectiveAdded)
+        let removedLineNumber = ensureContrast(inkSecondary, over: effectiveRemoved)
+        let addedMarker = ensureContrast(success, over: effectiveAdded)
+        let removedMarker = ensureContrast(danger, over: effectiveRemoved)
+
+        return DiffThemeColors(
+            lineNumber: baseLineNumber,
+            lineNumberOnAdded: addedLineNumber,
+            lineNumberOnRemoved: removedLineNumber,
+            addedBackground: addedBg,
+            removedBackground: removedBg,
+            emptyBackground: emptyBg,
+            addedHighlight: addedHighlight,
+            removedHighlight: removedHighlight,
+            addedMarker: addedMarker,
+            removedMarker: removedMarker,
+            unchangedMarker: baseLineNumber
+        )
+    }
+}
+
+public struct DiffThemeColors: Sendable {
+    public let lineNumber: NSColor
+    public let lineNumberOnAdded: NSColor
+    public let lineNumberOnRemoved: NSColor
+    public let addedBackground: NSColor
+    public let removedBackground: NSColor
+    public let emptyBackground: NSColor
+    public let addedHighlight: NSColor
+    public let removedHighlight: NSColor
+    public let addedMarker: NSColor
+    public let removedMarker: NSColor
+    public let unchangedMarker: NSColor
+
+    public init(
+        lineNumber: NSColor,
+        lineNumberOnAdded: NSColor,
+        lineNumberOnRemoved: NSColor,
+        addedBackground: NSColor,
+        removedBackground: NSColor,
+        emptyBackground: NSColor,
+        addedHighlight: NSColor,
+        removedHighlight: NSColor,
+        addedMarker: NSColor,
+        removedMarker: NSColor,
+        unchangedMarker: NSColor
+    ) {
+        self.lineNumber = lineNumber
+        self.lineNumberOnAdded = lineNumberOnAdded
+        self.lineNumberOnRemoved = lineNumberOnRemoved
+        self.addedBackground = addedBackground
+        self.removedBackground = removedBackground
+        self.emptyBackground = emptyBackground
+        self.addedHighlight = addedHighlight
+        self.removedHighlight = removedHighlight
+        self.addedMarker = addedMarker
+        self.removedMarker = removedMarker
+        self.unchangedMarker = unchangedMarker
+    }
 }
 
 public enum SemanticChipTone: Sendable, CaseIterable {

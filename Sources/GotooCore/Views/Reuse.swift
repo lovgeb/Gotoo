@@ -2641,7 +2641,7 @@ public enum GotooKeyViewLoop {
             return focusable.isKeyboardFocusable
         }
         if let seg = view as? GotooSegmentedPill {
-            return seg.segmentCount > 0
+            return seg.isEnabled && seg.segmentCount > 0
         }
         if let pop = view as? GotooPopUpButton {
             return !pop.items.isEmpty
@@ -2709,6 +2709,132 @@ open class GotooAccessibleWindowController: NSWindowController {
         rebuildKeyViewLoop()
         super.showWindow(sender)
     }
+}
+
+/// Shared keyboard-focusable NSTableView that draws visible focus rings only during keyboard navigation (WCAG 2.2 SC 2.4.7).
+@MainActor
+open class GotooAccessibleTableView: NSTableView {
+    public var onSpacePressed: ((Int) -> Void)?
+    public private(set) var showsKeyboardFocusRing: Bool = false
+
+    public var isKeyboardFocused: Bool {
+        showsKeyboardFocusRing && window?.isKeyWindow == true && window?.firstResponder === self
+    }
+
+    deinit {
+        NotificationCenter.default.removeObserver(self)
+    }
+
+    open override func viewDidMoveToWindow() {
+        super.viewDidMoveToWindow()
+        NotificationCenter.default.removeObserver(self, name: NSWindow.didBecomeKeyNotification, object: nil)
+        NotificationCenter.default.removeObserver(self, name: NSWindow.didResignKeyNotification, object: nil)
+        if let win = window {
+            NotificationCenter.default.addObserver(
+                self,
+                selector: #selector(handleWindowKeyStateChanged),
+                name: NSWindow.didBecomeKeyNotification,
+                object: win
+            )
+            NotificationCenter.default.addObserver(
+                self,
+                selector: #selector(handleWindowKeyStateChanged),
+                name: NSWindow.didResignKeyNotification,
+                object: win
+            )
+        } else {
+            showsKeyboardFocusRing = false
+        }
+        invalidateVisibleRowFocusRings()
+    }
+
+    @objc private func handleWindowKeyStateChanged() {
+        invalidateVisibleRowFocusRings()
+    }
+
+    open override func becomeFirstResponder() -> Bool {
+        let accepted = super.becomeFirstResponder()
+        if accepted {
+            showsKeyboardFocusRing = !isCurrentEventMouseClick()
+            if showsKeyboardFocusRing && selectedRow < 0 && numberOfRows > 0 {
+                selectRowIndexes(IndexSet(integer: 0), byExtendingSelection: false)
+            }
+            invalidateVisibleRowFocusRings()
+        }
+        return accepted
+    }
+
+    open override func resignFirstResponder() -> Bool {
+        let resigned = super.resignFirstResponder()
+        if resigned {
+            showsKeyboardFocusRing = false
+            invalidateVisibleRowFocusRings()
+        }
+        return resigned
+    }
+
+    open override func mouseDown(with event: NSEvent) {
+        if showsKeyboardFocusRing {
+            showsKeyboardFocusRing = false
+            invalidateVisibleRowFocusRings()
+        }
+        super.mouseDown(with: event)
+    }
+
+    open override func keyDown(with event: NSEvent) {
+        if !showsKeyboardFocusRing && window?.firstResponder === self {
+            showsKeyboardFocusRing = true
+            invalidateVisibleRowFocusRings()
+        }
+        if event.keyCode == 49 && selectedRow >= 0, let onSpacePressed {
+            onSpacePressed(selectedRow)
+            return
+        }
+        super.keyDown(with: event)
+    }
+
+    open override func selectRowIndexes(_ indexes: IndexSet, byExtendingSelection extend: Bool) {
+        super.selectRowIndexes(indexes, byExtendingSelection: extend)
+        invalidateVisibleRowFocusRings()
+    }
+
+    public func invalidateVisibleRowFocusRings() {
+        enumerateAvailableRowViews { rowView, _ in
+            rowView.needsDisplay = true
+        }
+    }
+}
+
+/// Shared NSTableRowView paired with `GotooAccessibleTableView` that draws a 1.5pt `theme.accent` keyboard focus ring.
+@MainActor
+open class GotooAccessibleTableRowView: NSTableRowView {
+    public var focusRingCornerRadius: CGFloat = DesignTokens.radiusRow
+    public var focusRingInset: NSSize = NSSize(width: 2, height: 1)
+    public var drawsSelectionBackground: Bool = false
+
+    open override var isSelected: Bool {
+        didSet { needsDisplay = true }
+    }
+
+    public var shouldDrawKeyboardFocusRing: Bool {
+        guard isSelected, let tableView = superview as? GotooAccessibleTableView else { return false }
+        return tableView.isKeyboardFocused
+    }
+
+    open override func draw(_ dirtyRect: NSRect) {
+        let rect = bounds.insetBy(dx: focusRingInset.width, dy: focusRingInset.height)
+        if drawsSelectionBackground && isSelected {
+            let theme = AppState.shared.resolvedTheme
+            let path = NSBezierPath(roundedRect: rect, xRadius: focusRingCornerRadius, yRadius: focusRingCornerRadius)
+            theme.rowSelected.setFill()
+            path.fill()
+        }
+        if shouldDrawKeyboardFocusRing {
+            GotooFocusableView.drawFocusRing(in: rect, cornerRadius: focusRingCornerRadius, lineWidth: 1.5)
+        }
+    }
+
+    open override func drawSelection(in dirtyRect: NSRect) {}
 }
 
 /// 模态表单与辅助 Sheet 共享的文本缩放布局计算器（WCAG 2.2 SC 1.4.4 / SC 2.5.8）。
@@ -6412,6 +6538,134 @@ public enum GotooAccessibilityHelpers {
                 tableView.setAccessibilityHelp(trimmedHelp)
             }
         }
+    }
+
+    /// Formats a spoken change-position label for diff hunk navigation (e.g. "Change 1 of 2").
+    public static func diffHunkPositionLabel(currentIndex: Int, totalCount: Int) -> String {
+        guard totalCount > 0 else {
+            return GotooL10n.text("fileDiff.a11y.noChanges", defaultValue: "No changes")
+        }
+        let clampedIndex = min(max(0, currentIndex), totalCount - 1)
+        return String(
+            format: GotooL10n.text("fileDiff.a11y.hunkPosition", defaultValue: "Change %d of %d"),
+            clampedIndex + 1,
+            totalCount
+        )
+    }
+
+    /// Formats a semantic VoiceOver label for a side-by-side diff row.
+    public static func diffSideBySideRowLabel(
+        kind: FileDiffService.SideBySideRowKind,
+        leftLineNumber: Int?,
+        rightLineNumber: Int?,
+        leftText: String?,
+        rightText: String?,
+        isActiveHunk: Bool
+    ) -> String {
+        let kindLabel: String
+        switch kind {
+        case .unchanged:
+            kindLabel = GotooL10n.text("fileDiff.a11y.kind.unchanged", defaultValue: "Unchanged")
+        case .added:
+            kindLabel = GotooL10n.text("fileDiff.a11y.kind.added", defaultValue: "Added")
+        case .removed:
+            kindLabel = GotooL10n.text("fileDiff.a11y.kind.removed", defaultValue: "Removed")
+        case .modified:
+            kindLabel = GotooL10n.text("fileDiff.a11y.kind.modified", defaultValue: "Modified")
+        }
+
+        var parts: [String] = [kindLabel]
+        if isActiveHunk {
+            parts.append(GotooL10n.text("fileDiff.a11y.activeChange", defaultValue: "Active change"))
+        }
+
+        let leftSide = formatDiffSideSegment(
+            sideLabel: GotooL10n.text("fileDiff.a11y.side.left", defaultValue: "Left"),
+            lineNumber: leftLineNumber,
+            text: leftText
+        )
+        let rightSide = formatDiffSideSegment(
+            sideLabel: GotooL10n.text("fileDiff.a11y.side.right", defaultValue: "Right"),
+            lineNumber: rightLineNumber,
+            text: rightText
+        )
+        if let leftSide {
+            parts.append(leftSide)
+        }
+        if let rightSide {
+            parts.append(rightSide)
+        }
+        return parts.joined(separator: ", ")
+    }
+
+    /// Formats a semantic VoiceOver label for a unified diff row.
+    public static func diffUnifiedRowLabel(
+        kind: FileDiffService.UnifiedRowKind,
+        leftLineNumber: Int?,
+        rightLineNumber: Int?,
+        text: String,
+        isActiveHunk: Bool
+    ) -> String {
+        let kindLabel: String
+        switch kind {
+        case .context:
+            kindLabel = GotooL10n.text("fileDiff.a11y.kind.unchanged", defaultValue: "Unchanged")
+        case .added:
+            kindLabel = GotooL10n.text("fileDiff.a11y.kind.added", defaultValue: "Added")
+        case .removed:
+            kindLabel = GotooL10n.text("fileDiff.a11y.kind.removed", defaultValue: "Removed")
+        }
+
+        var parts: [String] = [kindLabel]
+        if isActiveHunk {
+            parts.append(GotooL10n.text("fileDiff.a11y.activeChange", defaultValue: "Active change"))
+        }
+        if let leftLineNumber {
+            parts.append(
+                String(
+                    format: GotooL10n.text("fileDiff.a11y.leftLineNumber", defaultValue: "Left line %d"),
+                    leftLineNumber
+                )
+            )
+        }
+        if let rightLineNumber {
+            parts.append(
+                String(
+                    format: GotooL10n.text("fileDiff.a11y.rightLineNumber", defaultValue: "Right line %d"),
+                    rightLineNumber
+                )
+            )
+        }
+        let trimmedText = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        if trimmedText.isEmpty {
+            parts.append(GotooL10n.text("fileDiff.a11y.emptyLine", defaultValue: "Empty line"))
+        } else {
+            parts.append(trimmedText)
+        }
+        return parts.joined(separator: ", ")
+    }
+
+    private static func formatDiffSideSegment(sideLabel: String, lineNumber: Int?, text: String?) -> String? {
+        guard lineNumber != nil || text != nil else { return nil }
+        var pieces: [String] = []
+        if let lineNumber {
+            pieces.append(
+                String(
+                    format: GotooL10n.text("fileDiff.a11y.sideLineNumber", defaultValue: "%@ line %d"),
+                    sideLabel,
+                    lineNumber
+                )
+            )
+        } else {
+            pieces.append(sideLabel)
+        }
+        let trimmed = (text ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        if trimmed.isEmpty {
+            pieces.append(GotooL10n.text("fileDiff.a11y.emptyLine", defaultValue: "Empty line"))
+        } else {
+            pieces.append(trimmed)
+        }
+        return pieces.joined(separator: ": ")
     }
 
     /// 格式化侧栏条目无障碍名称：当条目处于隐藏或不可用状态时附加可读状态后缀。

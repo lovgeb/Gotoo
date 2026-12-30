@@ -21312,6 +21312,38 @@
         }
       }
     },
+    "fileDiff.a11y.activeChange": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Active change"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "当前变更"
+          }
+        }
+      }
+    },
+    "fileDiff.a11y.emptyLine": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Empty line"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "空行"
+          }
+        }
+      }
+    },
     "fileDiff.a11y.hunkPosition": {
       "localizations": {
         "en": {
@@ -21360,6 +21392,86 @@
         }
       }
     },
+    "fileDiff.a11y.kind.added": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Added"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "新增"
+          }
+        }
+      }
+    },
+    "fileDiff.a11y.kind.modified": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Modified"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "修改"
+          }
+        }
+      }
+    },
+    "fileDiff.a11y.kind.removed": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Removed"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "删除"
+          }
+        }
+      }
+    },
+    "fileDiff.a11y.kind.unchanged": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Unchanged"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "未变更"
+          }
+        }
+      }
+    },
+    "fileDiff.a11y.leftLineNumber": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Left line %d"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "左侧第 %d 行"
+          }
+        }
+      }
+    },
     "fileDiff.a11y.modeChanged": {
       "localizations": {
         "en": {
@@ -21376,6 +21488,22 @@
         }
       }
     },
+    "fileDiff.a11y.noChanges": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "No changes"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "无变更"
+          }
+        }
+      }
+    },
     "fileDiff.a11y.readySummary": {
       "localizations": {
         "en": {
@@ -21388,6 +21516,70 @@
           "stringUnit": {
             "state": "translated",
             "value": "对比完成：共 %d 处差异，新增 %d 行，删除 %d 行"
+          }
+        }
+      }
+    },
+    "fileDiff.a11y.rightLineNumber": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Right line %d"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "右侧第 %d 行"
+          }
+        }
+      }
+    },
+    "fileDiff.a11y.side.left": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Left"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "左侧"
+          }
+        }
+      }
+    },
+    "fileDiff.a11y.side.right": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Right"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "右侧"
+          }
+        }
+      }
+    },
+    "fileDiff.a11y.sideLineNumber": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%@ line %d"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%@第 %d 行"
           }
         }
       }
@@ -21436,6 +21628,22 @@
           "stringUnit": {
             "state": "translated",
             "value": "差异视图模式"
+          }
+        }
+      }
+    },
+    "fileDiff.action.dismiss": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Dismiss"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "关闭"
           }
         }
       }
@@ -21788,6 +21996,22 @@
           "stringUnit": {
             "state": "translated",
             "value": "+%d  -%d  •  %d 处差异"
+          }
+        }
+      }
+    },
+    "fileDiff.tooltip.dismissError": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Dismiss error banner"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "关闭错误提示横幅"
           }
         }
       }

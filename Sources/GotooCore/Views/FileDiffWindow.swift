@@ -77,6 +77,8 @@ public final class FileDiffWindowController:
         case unified = 1
     }
 
+    public typealias ExternalToolLauncher = @MainActor (DiffToolInvocation) -> Result<String, DiffToolError>
+
     public let leftURL: URL
     public let rightURL: URL
     public let leftDisplayName: String
@@ -93,6 +95,7 @@ public final class FileDiffWindowController:
 
     private let diffOptions: FileDiffService.Options
     private let externalInvocation: DiffToolInvocation?
+    private let externalToolLauncher: ExternalToolLauncher
     private var diffTask: Task<Void, Never>?
     private var didFireCloseCallback = false
 
@@ -126,7 +129,7 @@ public final class FileDiffWindowController:
     private let hunkIndexLabel = NSTextField.gotooOpticallyCenteredLabel(
         "0 / 0",
         font: DesignTokens.fontMonoDigits(11.0),
-        lineBreakMode: .byClipping
+        lineBreakMode: .byTruncatingTail
     )
     private let nextHunkBtn = GotooPillButton(
         title: "",
@@ -142,6 +145,20 @@ public final class FileDiffWindowController:
         tooltip: GotooL10n.text("fileDiff.tooltip.openExternal", defaultValue: "Open in External Diff Tool")
     )
     private let headerDivider = HairlineView(frame: .zero)
+
+    private let externalToolErrorBanner = BackgroundView(frame: .zero)
+    private let externalToolErrorIcon = GotooCenteredSymbolView(
+        symbol: "exclamationmark.triangle.fill",
+        pointSize: 14,
+        weight: .medium
+    )
+    private let externalToolErrorLabel = NSTextField(wrappingLabelWithString: "")
+    private let externalToolErrorDismissBtn = GotooPillButton(
+        title: GotooL10n.text("fileDiff.action.dismiss", defaultValue: "Dismiss"),
+        symbol: "xmark",
+        style: .neutral,
+        tooltip: GotooL10n.text("fileDiff.tooltip.dismissError", defaultValue: "Dismiss error banner")
+    )
 
     private let pathHeaderBar = BackgroundView(frame: .zero)
     private let leftPathLabel = NSTextField.gotooOpticallyCenteredLabel(
@@ -164,7 +181,8 @@ public final class FileDiffWindowController:
 
     private let contentContainer = NSView(frame: .zero)
     private let diffScroll = GotooScrollView(frame: .zero)
-    private let diffTableView = NSTableView(frame: .zero)
+    private let diffTableView = GotooAccessibleTableView(frame: .zero)
+    private var diffColumn: NSTableColumn?
 
     private let loadingContainer = BackgroundView(frame: .zero)
     private let loadingIndicator = NSProgressIndicator(frame: .zero)
@@ -175,6 +193,8 @@ public final class FileDiffWindowController:
     )
 
     private let binarySummaryContainer = BackgroundView(frame: .zero)
+    private let binarySummaryScroll = GotooScrollView(frame: .zero)
+    private let binarySummaryDocView = FlippedView(frame: .zero)
     private let binarySummaryCard = BackgroundView(frame: .zero)
     private let binaryIconView = GotooCenteredSymbolView(symbol: "doc.zipper", pointSize: 24, weight: .medium)
     private let binaryTitleLabel = NSTextField(wrappingLabelWithString: "")
@@ -195,6 +215,8 @@ public final class FileDiffWindowController:
     private let binaryCardDivider = HairlineView(frame: .zero)
 
     private let errorContainer = BackgroundView(frame: .zero)
+    private let errorScroll = GotooScrollView(frame: .zero)
+    private let errorDocView = FlippedView(frame: .zero)
     private let errorCard = BackgroundView(frame: .zero)
     private let errorIconView = GotooCenteredSymbolView(
         symbol: "exclamationmark.triangle.fill",
@@ -220,15 +242,33 @@ public final class FileDiffWindowController:
     private var nextHunkHeightConstraint: NSLayoutConstraint?
     private var externalToolHeightConstraint: NSLayoutConstraint?
     private var errorRetryHeightConstraint: NSLayoutConstraint?
+    private var externalToolErrorDismissHeightConstraint: NSLayoutConstraint?
+    private var hunkIndexWidthConstraint: NSLayoutConstraint?
+    private var pathHeaderTopToHeaderDividerConstraint: NSLayoutConstraint?
+    private var pathHeaderTopToBannerConstraint: NSLayoutConstraint?
 
     public var isTextDiffVisibleForTesting: Bool { !diffScroll.isHidden }
     public var isBinarySummaryVisibleForTesting: Bool { !binarySummaryContainer.isHidden }
     public var isErrorVisibleForTesting: Bool { !errorContainer.isHidden }
     public var isExternalToolButtonVisibleForTesting: Bool { !externalToolBtn.isHidden }
+    public var isExternalToolErrorBannerVisibleForTesting: Bool { !externalToolErrorBanner.isHidden }
+    public var externalToolErrorTextForTesting: String { externalToolErrorLabel.stringValue }
     public var tableRowCountForTesting: Int { diffTableView.numberOfRows }
     public var statsTextForTesting: String { statsLabel.stringValue }
     public var hunkIndexTextForTesting: String { hunkIndexLabel.stringValue }
+    public var hunkIndexAccessibilityLabelForTesting: String? { hunkIndexLabel.accessibilityLabel() }
     public var binaryOffsetTextForTesting: String { binaryOffsetLabel.stringValue }
+
+    internal var diffTableViewForTesting: GotooAccessibleTableView { diffTableView }
+    internal var diffScrollForTesting: GotooScrollView { diffScroll }
+    internal var ignoreWhitespaceButtonForTesting: GotooPillButton { ignoreWhitespaceBtn }
+    internal var prevHunkButtonForTesting: GotooPillButton { prevHunkBtn }
+    internal var nextHunkButtonForTesting: GotooPillButton { nextHunkBtn }
+    internal var errorRetryButtonForTesting: GotooPillButton { errorRetryBtn }
+    internal var modeSegmentedForTesting: GotooSegmentedPill { modeSegmented }
+    internal var binarySummaryContainerForTesting: NSView { binarySummaryContainer }
+    internal var errorContainerForTesting: NSView { errorContainer }
+    internal var externalToolErrorDismissButtonForTesting: GotooPillButton { externalToolErrorDismissBtn }
 
     public init(
         leftURL: URL,
@@ -238,6 +278,7 @@ public final class FileDiffWindowController:
         initialMode: ViewMode = .sideBySide,
         options: FileDiffService.Options = FileDiffService.Options(),
         externalInvocation: DiffToolInvocation? = nil,
+        externalToolLauncher: @escaping ExternalToolLauncher = { DiffToolService.launchExternal($0) },
         announcementService: AccessibilityAnnouncementService = .shared,
         autoLoad: Bool = true
     ) {
@@ -249,6 +290,7 @@ public final class FileDiffWindowController:
         self.ignoreWhitespace = options.ignoreWhitespace
         self.diffOptions = options
         self.externalInvocation = externalInvocation
+        self.externalToolLauncher = externalToolLauncher
         self.announcementService = announcementService
 
         let window = FileDiffWindow(
@@ -314,6 +356,33 @@ public final class FileDiffWindowController:
         fireCloseCallbackIfNeeded()
     }
 
+    public func windowDidResize(_ notification: Notification) {
+        updateDiffColumnWidth()
+    }
+
+    public override func keyViewLoopRoots() -> [NSView] {
+        [headerBar, externalToolErrorBanner, contentContainer]
+    }
+
+    public override func preferredInitialFirstResponder() -> NSView? {
+        if !errorContainer.isHidden, errorRetryBtn.isEnabled {
+            return errorRetryBtn
+        }
+        if !diffScroll.isHidden, diffTableView.isEnabled {
+            return diffTableView
+        }
+        if !externalToolErrorBanner.isHidden, externalToolErrorDismissBtn.isEnabled {
+            return externalToolErrorDismissBtn
+        }
+        if modeSegmented.isEnabled {
+            return modeSegmented
+        }
+        if !externalToolBtn.isHidden, externalToolBtn.isEnabled {
+            return externalToolBtn
+        }
+        return nil
+    }
+
     private func fireCloseCallbackIfNeeded() {
         guard !didFireCloseCallback else { return }
         didFireCloseCallback = true
@@ -332,12 +401,14 @@ public final class FileDiffWindowController:
         let card = mainCard.contentContainer
         headerBar.translatesAutoresizingMaskIntoConstraints = false
         headerDivider.translatesAutoresizingMaskIntoConstraints = false
+        externalToolErrorBanner.translatesAutoresizingMaskIntoConstraints = false
         pathHeaderBar.translatesAutoresizingMaskIntoConstraints = false
         pathHeaderDivider.translatesAutoresizingMaskIntoConstraints = false
         contentContainer.translatesAutoresizingMaskIntoConstraints = false
 
         card.addSubview(headerBar)
         card.addSubview(headerDivider)
+        card.addSubview(externalToolErrorBanner)
         card.addSubview(pathHeaderBar)
         card.addSubview(pathHeaderDivider)
         card.addSubview(contentContainer)
@@ -378,7 +449,8 @@ public final class FileDiffWindowController:
         ignoreWhitespaceBtn.target = self
         ignoreWhitespaceBtn.action = #selector(actToggleIgnoreWhitespace)
         ignoreWhitespaceBtn.translatesAutoresizingMaskIntoConstraints = false
-        ignoreWhitespaceBtn.setAccessibilityLabel(
+        ignoreWhitespaceBtn.setAccessibilityLabel(ignoreWhitespaceBtn.title)
+        ignoreWhitespaceBtn.setAccessibilityHelp(
             GotooL10n.text("fileDiff.tooltip.ignoreWhitespace", defaultValue: "Ignore Whitespace (⌥W)")
         )
 
@@ -393,6 +465,9 @@ public final class FileDiffWindowController:
 
         hunkIndexLabel.alignment = .center
         hunkIndexLabel.translatesAutoresizingMaskIntoConstraints = false
+        hunkIndexLabel.setAccessibilityLabel(
+            GotooAccessibilityHelpers.diffHunkPositionLabel(currentIndex: 0, totalCount: 0)
+        )
 
         nextHunkBtn.horizontalPadding = 6
         nextHunkBtn.verticalPadding = 4
@@ -436,6 +511,27 @@ public final class FileDiffWindowController:
         headerBar.addSubview(modeSegmented)
         headerBar.addSubview(rightControls)
 
+        // Dismissible inline external tool launch error banner (WCAG 2.2 SC 3.3.1)
+        externalToolErrorBanner.isHidden = true
+        externalToolErrorBanner.cornerRadius = DesignTokens.radiusControl
+        externalToolErrorBanner.borderWidth = DesignTokens.strokeRegular
+        externalToolErrorIcon.translatesAutoresizingMaskIntoConstraints = false
+        externalToolErrorIcon.setAccessibilityElement(false)
+        externalToolErrorLabel.font = DesignTokens.fontSmall(11.5)
+        externalToolErrorLabel.isSelectable = true
+        externalToolErrorLabel.maximumNumberOfLines = 0
+        externalToolErrorLabel.translatesAutoresizingMaskIntoConstraints = false
+        externalToolErrorLabel.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+        externalToolErrorDismissBtn.horizontalPadding = 8
+        externalToolErrorDismissBtn.verticalPadding = 3
+        externalToolErrorDismissBtn.target = self
+        externalToolErrorDismissBtn.action = #selector(actDismissExternalToolError)
+        externalToolErrorDismissBtn.translatesAutoresizingMaskIntoConstraints = false
+        externalToolErrorDismissBtn.setAccessibilityLabel(externalToolErrorDismissBtn.title)
+        externalToolErrorBanner.addSubview(externalToolErrorIcon)
+        externalToolErrorBanner.addSubview(externalToolErrorLabel)
+        externalToolErrorBanner.addSubview(externalToolErrorDismissBtn)
+
         // Path header bar
         pathHeaderBar.cornerRadius = DesignTokens.radiusNone
         pathHeaderBar.borderWidth = 0
@@ -456,9 +552,11 @@ public final class FileDiffWindowController:
         pathHeaderBar.addSubview(unifiedPathLabel)
 
         // Virtualized diff table
-        let diffColumn = NSTableColumn(identifier: NSUserInterfaceItemIdentifier("diffRow"))
-        diffColumn.resizingMask = .autoresizingMask
-        diffTableView.addTableColumn(diffColumn)
+        let column = NSTableColumn(identifier: NSUserInterfaceItemIdentifier("diffRow"))
+        column.resizingMask = .userResizingMask
+        diffColumn = column
+        diffTableView.addTableColumn(column)
+        diffTableView.columnAutoresizingStyle = .noColumnAutoresizing
         diffTableView.headerView = nil
         diffTableView.rowHeight = DesignTokens.scaledRowHeight(20)
         diffTableView.intercellSpacing = NSSize(width: 0, height: 0)
@@ -478,7 +576,8 @@ public final class FileDiffWindowController:
 
         diffScroll.documentView = diffTableView
         diffScroll.hasVerticalScroller = true
-        diffScroll.hasHorizontalScroller = false
+        diffScroll.hasHorizontalScroller = true
+        diffScroll.autohidesScrollers = true
         diffScroll.drawsBackground = true
         diffScroll.borderType = .noBorder
         diffScroll.translatesAutoresizingMaskIntoConstraints = false
@@ -555,7 +654,17 @@ public final class FileDiffWindowController:
         binaryStack.setCustomSpacing(14, after: binaryCardDivider)
         binaryStack.translatesAutoresizingMaskIntoConstraints = false
         binarySummaryCard.addSubview(binaryStack)
-        binarySummaryContainer.addSubview(binarySummaryCard)
+
+        binarySummaryDocView.translatesAutoresizingMaskIntoConstraints = false
+        binarySummaryDocView.addSubview(binarySummaryCard)
+        binarySummaryScroll.documentView = binarySummaryDocView
+        binarySummaryScroll.hasVerticalScroller = true
+        binarySummaryScroll.hasHorizontalScroller = false
+        binarySummaryScroll.autohidesScrollers = true
+        binarySummaryScroll.drawsBackground = true
+        binarySummaryScroll.borderType = .noBorder
+        binarySummaryScroll.translatesAutoresizingMaskIntoConstraints = false
+        binarySummaryContainer.addSubview(binarySummaryScroll)
 
         // Error container
         errorContainer.isHidden = true
@@ -586,29 +695,60 @@ public final class FileDiffWindowController:
         errorStack.setCustomSpacing(14, after: errorDetailLabel)
         errorStack.translatesAutoresizingMaskIntoConstraints = false
         errorCard.addSubview(errorStack)
-        errorContainer.addSubview(errorCard)
+
+        errorDocView.translatesAutoresizingMaskIntoConstraints = false
+        errorDocView.addSubview(errorCard)
+        errorScroll.documentView = errorDocView
+        errorScroll.hasVerticalScroller = true
+        errorScroll.hasHorizontalScroller = false
+        errorScroll.autohidesScrollers = true
+        errorScroll.drawsBackground = true
+        errorScroll.borderType = .noBorder
+        errorScroll.translatesAutoresizingMaskIntoConstraints = false
+        errorContainer.addSubview(errorScroll)
 
         contentContainer.addSubview(diffScroll)
         contentContainer.addSubview(loadingContainer)
         contentContainer.addSubview(binarySummaryContainer)
         contentContainer.addSubview(errorContainer)
 
-        let headerH = headerBar.heightAnchor.constraint(equalToConstant: DesignTokens.scaledDimension(44))
+        let headerH = headerBar.heightAnchor.constraint(equalToConstant: GotooScaledSheetLayout.controlHeight(44))
         headerBarHeightConstraint = headerH
-        let pathH = pathHeaderBar.heightAnchor.constraint(equalToConstant: DesignTokens.scaledDimension(26))
+        let pathH = pathHeaderBar.heightAnchor.constraint(equalToConstant: GotooScaledSheetLayout.textHeight(26))
         pathHeaderHeightConstraint = pathH
-        let modeH = modeSegmented.heightAnchor.constraint(equalToConstant: DesignTokens.scaledDimension(28))
+        let modeH = modeSegmented.heightAnchor.constraint(equalToConstant: GotooScaledSheetLayout.controlHeight(28))
         modeSegmentedHeightConstraint = modeH
-        let ignoreH = ignoreWhitespaceBtn.heightAnchor.constraint(equalToConstant: DesignTokens.scaledDimension(26))
+        let ignoreH = ignoreWhitespaceBtn.heightAnchor.constraint(equalToConstant: GotooScaledSheetLayout.controlHeight(26))
         ignoreWhitespaceHeightConstraint = ignoreH
-        let prevH = prevHunkBtn.heightAnchor.constraint(equalToConstant: DesignTokens.scaledDimension(26))
+        let prevH = prevHunkBtn.heightAnchor.constraint(equalToConstant: GotooScaledSheetLayout.controlHeight(26))
         prevHunkHeightConstraint = prevH
-        let nextH = nextHunkBtn.heightAnchor.constraint(equalToConstant: DesignTokens.scaledDimension(26))
+        let nextH = nextHunkBtn.heightAnchor.constraint(equalToConstant: GotooScaledSheetLayout.controlHeight(26))
         nextHunkHeightConstraint = nextH
-        let extH = externalToolBtn.heightAnchor.constraint(equalToConstant: DesignTokens.scaledDimension(26))
+        let extH = externalToolBtn.heightAnchor.constraint(equalToConstant: GotooScaledSheetLayout.controlHeight(26))
         externalToolHeightConstraint = extH
-        let retryH = errorRetryBtn.heightAnchor.constraint(equalToConstant: DesignTokens.scaledDimension(28))
+        let retryH = errorRetryBtn.heightAnchor.constraint(equalToConstant: GotooScaledSheetLayout.controlHeight(28))
         errorRetryHeightConstraint = retryH
+        let dismissH = externalToolErrorDismissBtn.heightAnchor.constraint(equalToConstant: GotooScaledSheetLayout.controlHeight(24))
+        externalToolErrorDismissHeightConstraint = dismissH
+        let hunkW = hunkIndexLabel.widthAnchor.constraint(
+            greaterThanOrEqualToConstant: GotooScaledSheetLayout.labelWidth(for: [hunkIndexLabel], minimum: 42)
+        )
+        hunkIndexWidthConstraint = hunkW
+
+        let modeCenterX = modeSegmented.centerXAnchor.constraint(equalTo: headerBar.centerXAnchor)
+        modeCenterX.priority = .defaultLow
+
+        let pathTopToHeader = pathHeaderBar.topAnchor.constraint(equalTo: headerDivider.bottomAnchor)
+        pathHeaderTopToHeaderDividerConstraint = pathTopToHeader
+        let pathTopToBanner = pathHeaderBar.topAnchor.constraint(equalTo: externalToolErrorBanner.bottomAnchor, constant: 6)
+        pathHeaderTopToBannerConstraint = pathTopToBanner
+
+        let binaryMinWidth = binarySummaryCard.widthAnchor.constraint(greaterThanOrEqualToConstant: 520)
+        binaryMinWidth.priority = .defaultHigh
+        let binaryCenterY = binarySummaryCard.centerYAnchor.constraint(equalTo: binarySummaryDocView.centerYAnchor)
+        binaryCenterY.priority = .defaultLow
+        let errorCenterY = errorCard.centerYAnchor.constraint(equalTo: errorDocView.centerYAnchor, constant: -8)
+        errorCenterY.priority = .defaultLow
 
         NSLayoutConstraint.activate([
             mainCard.topAnchor.constraint(equalTo: contentView.topAnchor, constant: 10),
@@ -627,9 +767,10 @@ public final class FileDiffWindowController:
 
             statsLabel.leadingAnchor.constraint(equalTo: titleLabel.trailingAnchor, constant: 8),
             statsLabel.centerYAnchor.constraint(equalTo: headerBar.centerYAnchor),
-            statsLabel.trailingAnchor.constraint(lessThanOrEqualTo: modeSegmented.leadingAnchor, constant: -12),
+            statsLabel.trailingAnchor.constraint(lessThanOrEqualTo: modeSegmented.leadingAnchor, constant: -10),
 
-            modeSegmented.centerXAnchor.constraint(equalTo: headerBar.centerXAnchor),
+            modeCenterX,
+            modeSegmented.leadingAnchor.constraint(greaterThanOrEqualTo: headerBar.leadingAnchor, constant: 12),
             modeSegmented.centerYAnchor.constraint(equalTo: headerBar.centerYAnchor),
             modeH,
 
@@ -641,14 +782,32 @@ public final class FileDiffWindowController:
             prevH,
             nextH,
             extH,
-            hunkIndexLabel.widthAnchor.constraint(greaterThanOrEqualToConstant: 42),
+            hunkW,
 
             headerDivider.topAnchor.constraint(equalTo: headerBar.bottomAnchor),
             headerDivider.leadingAnchor.constraint(equalTo: card.leadingAnchor),
             headerDivider.trailingAnchor.constraint(equalTo: card.trailingAnchor),
             headerDivider.heightAnchor.constraint(equalToConstant: DesignTokens.strokeHairline),
 
-            pathHeaderBar.topAnchor.constraint(equalTo: headerDivider.bottomAnchor),
+            externalToolErrorBanner.topAnchor.constraint(equalTo: headerDivider.bottomAnchor, constant: 6),
+            externalToolErrorBanner.leadingAnchor.constraint(equalTo: card.leadingAnchor, constant: 10),
+            externalToolErrorBanner.trailingAnchor.constraint(equalTo: card.trailingAnchor, constant: -10),
+
+            externalToolErrorIcon.leadingAnchor.constraint(equalTo: externalToolErrorBanner.leadingAnchor, constant: 10),
+            externalToolErrorIcon.centerYAnchor.constraint(equalTo: externalToolErrorBanner.centerYAnchor),
+            externalToolErrorIcon.widthAnchor.constraint(equalToConstant: 18),
+            externalToolErrorIcon.heightAnchor.constraint(equalToConstant: 18),
+
+            externalToolErrorLabel.leadingAnchor.constraint(equalTo: externalToolErrorIcon.trailingAnchor, constant: 8),
+            externalToolErrorLabel.topAnchor.constraint(equalTo: externalToolErrorBanner.topAnchor, constant: 8),
+            externalToolErrorLabel.bottomAnchor.constraint(equalTo: externalToolErrorBanner.bottomAnchor, constant: -8),
+            externalToolErrorLabel.trailingAnchor.constraint(lessThanOrEqualTo: externalToolErrorDismissBtn.leadingAnchor, constant: -10),
+
+            externalToolErrorDismissBtn.trailingAnchor.constraint(equalTo: externalToolErrorBanner.trailingAnchor, constant: -10),
+            externalToolErrorDismissBtn.centerYAnchor.constraint(equalTo: externalToolErrorBanner.centerYAnchor),
+            dismissH,
+
+            pathTopToHeader,
             pathHeaderBar.leadingAnchor.constraint(equalTo: card.leadingAnchor),
             pathHeaderBar.trailingAnchor.constraint(equalTo: card.trailingAnchor),
             pathH,
@@ -701,12 +860,24 @@ public final class FileDiffWindowController:
             binarySummaryContainer.trailingAnchor.constraint(equalTo: contentContainer.trailingAnchor),
             binarySummaryContainer.bottomAnchor.constraint(equalTo: contentContainer.bottomAnchor),
 
-            binarySummaryCard.centerXAnchor.constraint(equalTo: binarySummaryContainer.centerXAnchor),
-            binarySummaryCard.centerYAnchor.constraint(equalTo: binarySummaryContainer.centerYAnchor),
-            binarySummaryCard.leadingAnchor.constraint(greaterThanOrEqualTo: binarySummaryContainer.leadingAnchor, constant: 24),
-            binarySummaryCard.trailingAnchor.constraint(lessThanOrEqualTo: binarySummaryContainer.trailingAnchor, constant: -24),
+            binarySummaryScroll.topAnchor.constraint(equalTo: binarySummaryContainer.topAnchor),
+            binarySummaryScroll.leadingAnchor.constraint(equalTo: binarySummaryContainer.leadingAnchor),
+            binarySummaryScroll.trailingAnchor.constraint(equalTo: binarySummaryContainer.trailingAnchor),
+            binarySummaryScroll.bottomAnchor.constraint(equalTo: binarySummaryContainer.bottomAnchor),
+
+            binarySummaryDocView.topAnchor.constraint(equalTo: binarySummaryScroll.contentView.topAnchor),
+            binarySummaryDocView.leadingAnchor.constraint(equalTo: binarySummaryScroll.contentView.leadingAnchor),
+            binarySummaryDocView.trailingAnchor.constraint(equalTo: binarySummaryScroll.contentView.trailingAnchor),
+            binarySummaryDocView.heightAnchor.constraint(greaterThanOrEqualTo: binarySummaryScroll.contentView.heightAnchor),
+
+            binarySummaryCard.centerXAnchor.constraint(equalTo: binarySummaryDocView.centerXAnchor),
+            binaryCenterY,
+            binarySummaryCard.topAnchor.constraint(greaterThanOrEqualTo: binarySummaryDocView.topAnchor, constant: 20),
+            binarySummaryCard.bottomAnchor.constraint(lessThanOrEqualTo: binarySummaryDocView.bottomAnchor, constant: -20),
+            binarySummaryCard.leadingAnchor.constraint(greaterThanOrEqualTo: binarySummaryDocView.leadingAnchor, constant: 24),
+            binarySummaryCard.trailingAnchor.constraint(lessThanOrEqualTo: binarySummaryDocView.trailingAnchor, constant: -24),
             binarySummaryCard.widthAnchor.constraint(lessThanOrEqualToConstant: 700),
-            binarySummaryCard.widthAnchor.constraint(greaterThanOrEqualToConstant: 520),
+            binaryMinWidth,
 
             binaryIconView.widthAnchor.constraint(equalToConstant: 32),
             binaryIconView.heightAnchor.constraint(equalToConstant: 32),
@@ -724,10 +895,22 @@ public final class FileDiffWindowController:
             errorContainer.trailingAnchor.constraint(equalTo: contentContainer.trailingAnchor),
             errorContainer.bottomAnchor.constraint(equalTo: contentContainer.bottomAnchor),
 
-            errorCard.centerXAnchor.constraint(equalTo: errorContainer.centerXAnchor),
-            errorCard.centerYAnchor.constraint(equalTo: errorContainer.centerYAnchor, constant: -8),
-            errorCard.leadingAnchor.constraint(greaterThanOrEqualTo: errorContainer.leadingAnchor, constant: 24),
-            errorCard.trailingAnchor.constraint(lessThanOrEqualTo: errorContainer.trailingAnchor, constant: -24),
+            errorScroll.topAnchor.constraint(equalTo: errorContainer.topAnchor),
+            errorScroll.leadingAnchor.constraint(equalTo: errorContainer.leadingAnchor),
+            errorScroll.trailingAnchor.constraint(equalTo: errorContainer.trailingAnchor),
+            errorScroll.bottomAnchor.constraint(equalTo: errorContainer.bottomAnchor),
+
+            errorDocView.topAnchor.constraint(equalTo: errorScroll.contentView.topAnchor),
+            errorDocView.leadingAnchor.constraint(equalTo: errorScroll.contentView.leadingAnchor),
+            errorDocView.trailingAnchor.constraint(equalTo: errorScroll.contentView.trailingAnchor),
+            errorDocView.heightAnchor.constraint(greaterThanOrEqualTo: errorScroll.contentView.heightAnchor),
+
+            errorCard.centerXAnchor.constraint(equalTo: errorDocView.centerXAnchor),
+            errorCenterY,
+            errorCard.topAnchor.constraint(greaterThanOrEqualTo: errorDocView.topAnchor, constant: 20),
+            errorCard.bottomAnchor.constraint(lessThanOrEqualTo: errorDocView.bottomAnchor, constant: -20),
+            errorCard.leadingAnchor.constraint(greaterThanOrEqualTo: errorDocView.leadingAnchor, constant: 24),
+            errorCard.trailingAnchor.constraint(lessThanOrEqualTo: errorDocView.trailingAnchor, constant: -24),
             errorCard.widthAnchor.constraint(lessThanOrEqualToConstant: 440),
 
             errorIconView.widthAnchor.constraint(equalToConstant: 32),
@@ -781,6 +964,7 @@ public final class FileDiffWindowController:
             diffScroll.isHidden = false
             modeSegmented.isEnabled = true
             ignoreWhitespaceBtn.isEnabled = true
+            updateDiffColumnWidth()
             diffTableView.reloadData()
             updateHunkNavigationControls()
             updateStatsHeader(for: document)
@@ -803,9 +987,10 @@ public final class FileDiffWindowController:
             }
         }
         applyTheme()
+        rebuildKeyViewLoop()
     }
 
-    private func showLoadingState() {
+    internal func showLoadingState() {
         diffScroll.isHidden = true
         binarySummaryContainer.isHidden = true
         errorContainer.isHidden = true
@@ -814,10 +999,14 @@ public final class FileDiffWindowController:
         prevHunkBtn.isEnabled = false
         nextHunkBtn.isEnabled = false
         hunkIndexLabel.stringValue = "0 / 0"
+        hunkIndexLabel.setAccessibilityLabel(
+            GotooAccessibilityHelpers.diffHunkPositionLabel(currentIndex: 0, totalCount: 0)
+        )
         statsLabel.stringValue = GotooL10n.text("fileDiff.status.loading", defaultValue: "Comparing files…")
+        rebuildKeyViewLoop()
     }
 
-    private func showErrorState(_ message: String) {
+    internal func showErrorState(_ message: String) {
         diffResult = nil
         loadErrorMessage = message
         loadingIndicator.stopAnimation(nil)
@@ -834,6 +1023,7 @@ public final class FileDiffWindowController:
             channel: .fileDiff,
             element: window
         )
+        rebuildKeyViewLoop()
     }
 
     // MARK: - Actions & Navigation
@@ -843,6 +1033,7 @@ public final class FileDiffWindowController:
         viewMode = mode
         modeSegmented.selectedIndex = mode.rawValue
         updatePathHeaderVisibility()
+        updateDiffColumnWidth()
         diffTableView.reloadData()
         if case .text(let doc) = diffResult, !doc.hunks.isEmpty {
             scrollToHunk(at: min(currentHunkIndex, doc.hunks.count - 1), announce: false)
@@ -860,6 +1051,7 @@ public final class FileDiffWindowController:
             channel: .fileDiff,
             element: window
         )
+        rebuildKeyViewLoop()
     }
 
     public func toggleIgnoreWhitespace() {
@@ -936,9 +1128,19 @@ public final class FileDiffWindowController:
 
     @objc
     private func actOpenInExternalTool() {
+        openInExternalTool()
+    }
+
+    @objc
+    private func actDismissExternalToolError() {
+        hideExternalToolErrorBanner()
+    }
+
+    public func openInExternalTool() {
         guard let invocation = externalInvocation else { return }
-        switch DiffToolService.launchExternal(invocation) {
+        switch externalToolLauncher(invocation) {
         case .success(let toolName):
+            hideExternalToolErrorBanner()
             onExternalToolLaunched?(toolName)
             announcementService.announce(
                 String(
@@ -950,6 +1152,7 @@ public final class FileDiffWindowController:
                 element: window
             )
         case .failure(let error):
+            showExternalToolErrorBanner(error.localizedDescription)
             announcementService.announce(
                 error.localizedDescription,
                 priority: .high,
@@ -959,7 +1162,59 @@ public final class FileDiffWindowController:
         }
     }
 
+    private func showExternalToolErrorBanner(_ message: String) {
+        externalToolErrorLabel.stringValue = message
+        externalToolErrorBanner.isHidden = false
+        pathHeaderTopToHeaderDividerConstraint?.isActive = false
+        pathHeaderTopToBannerConstraint?.isActive = true
+        mainCard.contentContainer.needsLayout = true
+        rebuildKeyViewLoop()
+    }
+
+    public func hideExternalToolErrorBanner() {
+        guard !externalToolErrorBanner.isHidden else { return }
+        externalToolErrorBanner.isHidden = true
+        externalToolErrorLabel.stringValue = ""
+        pathHeaderTopToBannerConstraint?.isActive = false
+        pathHeaderTopToHeaderDividerConstraint?.isActive = true
+        mainCard.contentContainer.needsLayout = true
+        rebuildKeyViewLoop()
+    }
+
     // MARK: - Formatting & Helpers
+
+    private func updateDiffColumnWidth() {
+        guard let diffColumn else { return }
+        let fallbackWidth = max(400, (window?.contentView?.bounds.width ?? 1080) - 20)
+        let visibleWidth = diffScroll.contentSize.width > 0 ? diffScroll.contentSize.width : fallbackWidth
+        var requiredWidth = visibleWidth
+
+        if case .text(let document) = diffResult {
+            let codeFont = DesignTokens.fontMonospace(11.5)
+            let charAdvance = max(6, ceil(("W" as NSString).size(withAttributes: [.font: codeFont]).width))
+            if viewMode == .sideBySide {
+                let maxSideChars = document.sideBySideRows.reduce(0) { partial, row in
+                    max(partial, max(row.leftText?.count ?? 0, row.rightText?.count ?? 0))
+                }
+                let gutterW = SideBySideDiffRowCell.scaledGutterWidth()
+                let markerW = SideBySideDiffRowCell.scaledMarkerWidth()
+                let sideWidth = gutterW + markerW + 20 + ceil(CGFloat(maxSideChars) * charAdvance)
+                requiredWidth = max(visibleWidth, sideWidth * 2 + DesignTokens.strokeHairline)
+            } else {
+                let maxChars = document.unifiedRows.reduce(0) { partial, row in
+                    max(partial, row.text.count)
+                }
+                let gutterW = UnifiedDiffRowCell.scaledGutterWidth()
+                let markerW = UnifiedDiffRowCell.scaledMarkerWidth()
+                requiredWidth = max(visibleWidth, gutterW * 2 + markerW + 28 + ceil(CGFloat(maxChars) * charAdvance))
+            }
+        }
+
+        diffColumn.width = requiredWidth
+        if abs(diffTableView.frame.width - requiredWidth) > 0.5 {
+            diffTableView.setFrameSize(NSSize(width: requiredWidth, height: diffTableView.frame.height))
+        }
+    }
 
     private func updatePathHeaderVisibility() {
         let isSideBySide = (viewMode == .sideBySide)
@@ -974,11 +1229,22 @@ public final class FileDiffWindowController:
             prevHunkBtn.isEnabled = false
             nextHunkBtn.isEnabled = false
             hunkIndexLabel.stringValue = "0 / 0"
+            hunkIndexLabel.setAccessibilityLabel(
+                GotooAccessibilityHelpers.diffHunkPositionLabel(currentIndex: 0, totalCount: 0)
+            )
+            hunkIndexWidthConstraint?.constant = GotooScaledSheetLayout.labelWidth(for: [hunkIndexLabel], minimum: 42)
             return
         }
         prevHunkBtn.isEnabled = true
         nextHunkBtn.isEnabled = true
         hunkIndexLabel.stringValue = "\(currentHunkIndex + 1) / \(doc.hunks.count)"
+        hunkIndexLabel.setAccessibilityLabel(
+            GotooAccessibilityHelpers.diffHunkPositionLabel(
+                currentIndex: currentHunkIndex,
+                totalCount: doc.hunks.count
+            )
+        )
+        hunkIndexWidthConstraint?.constant = GotooScaledSheetLayout.labelWidth(for: [hunkIndexLabel], minimum: 42)
     }
 
     private func updateStatsHeader(for document: FileDiffService.TextDiffDocument) {
@@ -1146,6 +1412,13 @@ public final class FileDiffWindowController:
         statsLabel.textColor = theme.inkSecondary
         hunkIndexLabel.textColor = theme.inkSecondary
 
+        externalToolErrorBanner.backgroundColor = theme.danger.withAlphaComponent(theme.isDark ? 0.16 : 0.10)
+        externalToolErrorBanner.borderWidth = DesignTokens.strokeRegular
+        externalToolErrorBanner.borderColor = theme.danger.withAlphaComponent(theme.isDark ? 0.55 : 0.45)
+        externalToolErrorIcon.tintColor = theme.danger
+        externalToolErrorLabel.textColor = theme.inkPrimary
+        externalToolErrorDismissBtn.applyTheme()
+
         pathHeaderBar.backgroundColor = theme.sidebarBackground
         leftPathLabel.textColor = theme.inkSecondary
         rightPathLabel.textColor = theme.inkSecondary
@@ -1158,6 +1431,8 @@ public final class FileDiffWindowController:
         loadingLabel.textColor = theme.inkSecondary
 
         binarySummaryContainer.backgroundColor = theme.surfaceBackground
+        binarySummaryScroll.backgroundColor = theme.surfaceBackground
+        binarySummaryScroll.applyThemeToScrollers()
         binarySummaryCard.backgroundColor = theme.surfaceRaised
         binarySummaryCard.borderWidth = theme.isIncreasedContrast ? DesignTokens.strokeRegular : DesignTokens.strokeHairline
         binarySummaryCard.borderColor = theme.isIncreasedContrast ? theme.strokeStrong : theme.hairline
@@ -1175,6 +1450,8 @@ public final class FileDiffWindowController:
         binaryRightDetail.textColor = theme.inkSecondary
 
         errorContainer.backgroundColor = theme.surfaceBackground
+        errorScroll.backgroundColor = theme.surfaceBackground
+        errorScroll.applyThemeToScrollers()
         errorCard.backgroundColor = theme.surfaceRaised
         errorCard.borderColor = theme.danger.withAlphaComponent(theme.isDark ? 0.45 : 0.35)
         errorIconView.tintColor = theme.danger
@@ -1195,6 +1472,7 @@ public final class FileDiffWindowController:
         titleLabel.font = DesignTokens.fontTitle(13.5)
         statsLabel.font = DesignTokens.fontMicro(10.5)
         hunkIndexLabel.font = DesignTokens.fontMonoDigits(11.0)
+        externalToolErrorLabel.font = DesignTokens.fontSmall(11.5)
         leftPathLabel.font = DesignTokens.fontSmall(11.0)
         rightPathLabel.font = DesignTokens.fontSmall(11.0)
         unifiedPathLabel.font = DesignTokens.fontSmall(11.0)
@@ -1209,17 +1487,20 @@ public final class FileDiffWindowController:
         errorTitleLabel.font = DesignTokens.fontTitle(13.5)
         errorDetailLabel.font = DesignTokens.fontSmall(12.0)
 
-        headerBarHeightConstraint?.constant = DesignTokens.scaledDimension(44)
-        pathHeaderHeightConstraint?.constant = DesignTokens.scaledDimension(26)
-        modeSegmentedHeightConstraint?.constant = DesignTokens.scaledDimension(28)
-        ignoreWhitespaceHeightConstraint?.constant = DesignTokens.scaledDimension(26)
-        prevHunkHeightConstraint?.constant = DesignTokens.scaledDimension(26)
-        nextHunkHeightConstraint?.constant = DesignTokens.scaledDimension(26)
-        externalToolHeightConstraint?.constant = DesignTokens.scaledDimension(26)
-        errorRetryHeightConstraint?.constant = DesignTokens.scaledDimension(28)
+        headerBarHeightConstraint?.constant = GotooScaledSheetLayout.controlHeight(44)
+        pathHeaderHeightConstraint?.constant = GotooScaledSheetLayout.textHeight(26)
+        modeSegmentedHeightConstraint?.constant = GotooScaledSheetLayout.controlHeight(28)
+        ignoreWhitespaceHeightConstraint?.constant = GotooScaledSheetLayout.controlHeight(26)
+        prevHunkHeightConstraint?.constant = GotooScaledSheetLayout.controlHeight(26)
+        nextHunkHeightConstraint?.constant = GotooScaledSheetLayout.controlHeight(26)
+        externalToolHeightConstraint?.constant = GotooScaledSheetLayout.controlHeight(26)
+        errorRetryHeightConstraint?.constant = GotooScaledSheetLayout.controlHeight(28)
+        externalToolErrorDismissHeightConstraint?.constant = GotooScaledSheetLayout.controlHeight(24)
+        hunkIndexWidthConstraint?.constant = GotooScaledSheetLayout.labelWidth(for: [hunkIndexLabel], minimum: 42)
 
         diffTableView.rowHeight = DesignTokens.scaledRowHeight(20)
         modeSegmented.applyTextScale()
+        updateDiffColumnWidth()
         diffTableView.reloadData()
     }
 
@@ -1228,6 +1509,10 @@ public final class FileDiffWindowController:
     public func numberOfRows(in tableView: NSTableView) -> Int {
         guard case .text(let document) = diffResult else { return 0 }
         return viewMode == .sideBySide ? document.sideBySideRows.count : document.unifiedRows.count
+    }
+
+    public func tableView(_ tableView: NSTableView, rowViewForRow row: Int) -> NSTableRowView? {
+        Reuse.row(tableView, GotooAccessibleTableRowView.self)
     }
 
     public func tableView(_ tableView: NSTableView, viewFor tableColumn: NSTableColumn?, row: Int) -> NSView? {
@@ -1251,7 +1536,7 @@ public final class FileDiffWindowController:
 }
 
 @MainActor
-private enum DiffAttributedTextBuilder {
+internal enum DiffAttributedTextBuilder {
     static func build(
         text: String,
         highlights: [FileDiffService.IntraLineSpan],
@@ -1268,33 +1553,50 @@ private enum DiffAttributedTextBuilder {
             ]
         )
         let utf16Count = (text as NSString).length
+        let underlineStyle =
+            differentiateWithoutColor
+            ? NSUnderlineStyle.thick.rawValue
+            : NSUnderlineStyle.single.rawValue
+        let underlineColor =
+            differentiateWithoutColor
+            ? baseColor
+            : baseColor.withAlphaComponent(0.55)
         for span in highlights {
             let range = span.nsRange
             guard range.location >= 0, range.location + range.length <= utf16Count, range.length > 0 else {
                 continue
             }
             attr.addAttribute(.backgroundColor, value: highlightColor, range: range)
-            if differentiateWithoutColor {
-                attr.addAttribute(.underlineStyle, value: NSUnderlineStyle.single.rawValue, range: range)
-            }
+            attr.addAttribute(.underlineStyle, value: underlineStyle, range: range)
+            attr.addAttribute(.underlineColor, value: underlineColor, range: range)
         }
         return attr
     }
 }
 
 @MainActor
-private final class SideBySideDiffRowCell: NSTableCellView {
+internal final class SideBySideDiffRowCell: NSTableCellView {
+    static func scaledGutterWidth(textScale: CGFloat? = nil) -> CGFloat {
+        let scale = DesignTokens.clampedTextScale(textScale ?? DesignTokens.activeTextScale)
+        return DesignTokens.scaledDimension(44, for: scale)
+    }
+
+    static func scaledMarkerWidth(textScale: CGFloat? = nil) -> CGFloat {
+        let scale = DesignTokens.clampedTextScale(textScale ?? DesignTokens.activeTextScale)
+        return DesignTokens.scaledDimension(18, for: scale)
+    }
+
     private let activeHunkBar = BackgroundView(frame: .zero)
     private let leftBg = BackgroundView(frame: .zero)
     private let rightBg = BackgroundView(frame: .zero)
     private let centerDivider = HairlineView(frame: .zero)
 
-    private let leftLineLabel = NSTextField.gotooOpticallyCenteredLabel("", font: DesignTokens.fontMonoDigits(10.5), lineBreakMode: .byClipping)
-    private let leftMarkerLabel = NSTextField.gotooOpticallyCenteredLabel("", font: DesignTokens.fontMonospace(11.0), lineBreakMode: .byClipping)
+    private let leftLineLabel = NSTextField.gotooOpticallyCenteredLabel("", font: DesignTokens.fontMonoDigits(10.5), lineBreakMode: .byTruncatingTail)
+    private let leftMarkerLabel = NSTextField.gotooOpticallyCenteredLabel("", font: DesignTokens.fontMonospace(11.0), lineBreakMode: .byTruncatingTail)
     private let leftCodeLabel = NSTextField.gotooOpticallyCenteredLabel("", font: DesignTokens.fontMonospace(11.5), lineBreakMode: .byTruncatingTail)
 
-    private let rightLineLabel = NSTextField.gotooOpticallyCenteredLabel("", font: DesignTokens.fontMonoDigits(10.5), lineBreakMode: .byClipping)
-    private let rightMarkerLabel = NSTextField.gotooOpticallyCenteredLabel("", font: DesignTokens.fontMonospace(11.0), lineBreakMode: .byClipping)
+    private let rightLineLabel = NSTextField.gotooOpticallyCenteredLabel("", font: DesignTokens.fontMonoDigits(10.5), lineBreakMode: .byTruncatingTail)
+    private let rightMarkerLabel = NSTextField.gotooOpticallyCenteredLabel("", font: DesignTokens.fontMonospace(11.0), lineBreakMode: .byTruncatingTail)
     private let rightCodeLabel = NSTextField.gotooOpticallyCenteredLabel("", font: DesignTokens.fontMonospace(11.5), lineBreakMode: .byTruncatingTail)
 
     override init(frame frameRect: NSRect) {
@@ -1304,19 +1606,29 @@ private final class SideBySideDiffRowCell: NSTableCellView {
         leftMarkerLabel.alignment = .center
         rightMarkerLabel.alignment = .center
 
-        addSubview(leftBg)
-        addSubview(rightBg)
-        addSubview(activeHunkBar)
-        addSubview(centerDivider)
-        addSubview(leftLineLabel)
-        addSubview(leftMarkerLabel)
-        addSubview(leftCodeLabel)
-        addSubview(rightLineLabel)
-        addSubview(rightMarkerLabel)
-        addSubview(rightCodeLabel)
+        let subviewsToAdd: [NSView] = [
+            leftBg,
+            rightBg,
+            activeHunkBar,
+            centerDivider,
+            leftLineLabel,
+            leftMarkerLabel,
+            leftCodeLabel,
+            rightLineLabel,
+            rightMarkerLabel,
+            rightCodeLabel,
+        ]
+        for subview in subviewsToAdd {
+            subview.setAccessibilityElement(false)
+            addSubview(subview)
+        }
     }
 
     required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
+
+    override func isAccessibilityElement() -> Bool { true }
+
+    override func accessibilityRole() -> NSAccessibility.Role? { .cell }
 
     override func layout() {
         super.layout()
@@ -1325,8 +1637,8 @@ private final class SideBySideDiffRowCell: NSTableCellView {
         let dividerW = DesignTokens.strokeHairline
         let rightStart = halfW + dividerW
         let rightW = max(0, bounds.width - rightStart)
-        let gutterW: CGFloat = 44
-        let markerW: CGFloat = 18
+        let gutterW = Self.scaledGutterWidth()
+        let markerW = Self.scaledMarkerWidth()
 
         leftBg.frame = NSRect(x: 0, y: 0, width: halfW, height: h)
         centerDivider.frame = NSRect(x: halfW, y: 0, width: dividerW, height: h)
@@ -1345,20 +1657,15 @@ private final class SideBySideDiffRowCell: NSTableCellView {
     }
 
     func configure(row: FileDiffService.SideBySideRow, isActiveHunk: Bool, theme: ResolvedTheme) {
+        let diffPalette = theme.diffColors
         centerDivider.lineColor = theme.hairline
         activeHunkBar.backgroundColor = isActiveHunk ? theme.accent : .clear
         activeHunkBar.isHidden = !isActiveHunk
 
-        let removedBg = theme.danger.withAlphaComponent(theme.isDark ? 0.17 : 0.11)
-        let addedBg = theme.success.withAlphaComponent(theme.isDark ? 0.17 : 0.11)
-        let emptyBg = theme.sidebarBackground.withAlphaComponent(0.55)
-        let removedHighlight = theme.danger.withAlphaComponent(theme.isDark ? 0.36 : 0.25)
-        let addedHighlight = theme.success.withAlphaComponent(theme.isDark ? 0.36 : 0.25)
-
         leftLineLabel.font = DesignTokens.fontMonoDigits(10.5)
         rightLineLabel.font = DesignTokens.fontMonoDigits(10.5)
-        leftLineLabel.textColor = theme.inkTertiary
-        rightLineLabel.textColor = theme.inkTertiary
+        leftMarkerLabel.font = DesignTokens.fontMonospace(11.0)
+        rightMarkerLabel.font = DesignTokens.fontMonospace(11.0)
 
         leftLineLabel.stringValue = row.leftLineNumber.map(String.init) ?? ""
         rightLineLabel.stringValue = row.rightLineNumber.map(String.init) ?? ""
@@ -1372,31 +1679,39 @@ private final class SideBySideDiffRowCell: NSTableCellView {
         case .unchanged:
             leftBg.backgroundColor = .clear
             rightBg.backgroundColor = .clear
+            leftLineLabel.textColor = diffPalette.lineNumber
+            rightLineLabel.textColor = diffPalette.lineNumber
             markerTextLeft = ""
             markerTextRight = ""
-            markerColorLeft = theme.inkTertiary
-            markerColorRight = theme.inkTertiary
+            markerColorLeft = diffPalette.unchangedMarker
+            markerColorRight = diffPalette.unchangedMarker
         case .removed:
-            leftBg.backgroundColor = removedBg
-            rightBg.backgroundColor = emptyBg
+            leftBg.backgroundColor = diffPalette.removedBackground
+            rightBg.backgroundColor = diffPalette.emptyBackground
+            leftLineLabel.textColor = diffPalette.lineNumberOnRemoved
+            rightLineLabel.textColor = diffPalette.lineNumber
             markerTextLeft = "-"
             markerTextRight = ""
-            markerColorLeft = theme.danger
-            markerColorRight = theme.inkTertiary
+            markerColorLeft = diffPalette.removedMarker
+            markerColorRight = diffPalette.unchangedMarker
         case .added:
-            leftBg.backgroundColor = emptyBg
-            rightBg.backgroundColor = addedBg
+            leftBg.backgroundColor = diffPalette.emptyBackground
+            rightBg.backgroundColor = diffPalette.addedBackground
+            leftLineLabel.textColor = diffPalette.lineNumber
+            rightLineLabel.textColor = diffPalette.lineNumberOnAdded
             markerTextLeft = ""
             markerTextRight = "+"
-            markerColorLeft = theme.inkTertiary
-            markerColorRight = theme.success
+            markerColorLeft = diffPalette.unchangedMarker
+            markerColorRight = diffPalette.addedMarker
         case .modified:
-            leftBg.backgroundColor = removedBg
-            rightBg.backgroundColor = addedBg
+            leftBg.backgroundColor = diffPalette.removedBackground
+            rightBg.backgroundColor = diffPalette.addedBackground
+            leftLineLabel.textColor = diffPalette.lineNumberOnRemoved
+            rightLineLabel.textColor = diffPalette.lineNumberOnAdded
             markerTextLeft = "~"
             markerTextRight = "~"
-            markerColorLeft = theme.danger
-            markerColorRight = theme.success
+            markerColorLeft = diffPalette.removedMarker
+            markerColorRight = diffPalette.addedMarker
         }
 
         leftMarkerLabel.stringValue = markerTextLeft
@@ -1409,7 +1724,7 @@ private final class SideBySideDiffRowCell: NSTableCellView {
                 text: leftText,
                 highlights: row.leftHighlights,
                 baseColor: theme.inkPrimary,
-                highlightColor: removedHighlight,
+                highlightColor: diffPalette.removedHighlight,
                 differentiateWithoutColor: theme.differentiateWithoutColor
             )
         } else {
@@ -1421,24 +1736,45 @@ private final class SideBySideDiffRowCell: NSTableCellView {
                 text: rightText,
                 highlights: row.rightHighlights,
                 baseColor: theme.inkPrimary,
-                highlightColor: addedHighlight,
+                highlightColor: diffPalette.addedHighlight,
                 differentiateWithoutColor: theme.differentiateWithoutColor
             )
         } else {
             rightCodeLabel.stringValue = ""
         }
 
+        setAccessibilityLabel(
+            GotooAccessibilityHelpers.diffSideBySideRowLabel(
+                kind: row.kind,
+                leftLineNumber: row.leftLineNumber,
+                rightLineNumber: row.rightLineNumber,
+                leftText: row.leftText,
+                rightText: row.rightText,
+                isActiveHunk: isActiveHunk
+            )
+        )
+
         needsLayout = true
     }
 }
 
 @MainActor
-private final class UnifiedDiffRowCell: NSTableCellView {
+internal final class UnifiedDiffRowCell: NSTableCellView {
+    static func scaledGutterWidth(textScale: CGFloat? = nil) -> CGFloat {
+        let scale = DesignTokens.clampedTextScale(textScale ?? DesignTokens.activeTextScale)
+        return DesignTokens.scaledDimension(44, for: scale)
+    }
+
+    static func scaledMarkerWidth(textScale: CGFloat? = nil) -> CGFloat {
+        let scale = DesignTokens.clampedTextScale(textScale ?? DesignTokens.activeTextScale)
+        return DesignTokens.scaledDimension(20, for: scale)
+    }
+
     private let rowBg = BackgroundView(frame: .zero)
     private let activeHunkBar = BackgroundView(frame: .zero)
-    private let leftLineLabel = NSTextField.gotooOpticallyCenteredLabel("", font: DesignTokens.fontMonoDigits(10.5), lineBreakMode: .byClipping)
-    private let rightLineLabel = NSTextField.gotooOpticallyCenteredLabel("", font: DesignTokens.fontMonoDigits(10.5), lineBreakMode: .byClipping)
-    private let markerLabel = NSTextField.gotooOpticallyCenteredLabel("", font: DesignTokens.fontMonospace(11.0), lineBreakMode: .byClipping)
+    private let leftLineLabel = NSTextField.gotooOpticallyCenteredLabel("", font: DesignTokens.fontMonoDigits(10.5), lineBreakMode: .byTruncatingTail)
+    private let rightLineLabel = NSTextField.gotooOpticallyCenteredLabel("", font: DesignTokens.fontMonoDigits(10.5), lineBreakMode: .byTruncatingTail)
+    private let markerLabel = NSTextField.gotooOpticallyCenteredLabel("", font: DesignTokens.fontMonospace(11.0), lineBreakMode: .byTruncatingTail)
     private let codeLabel = NSTextField.gotooOpticallyCenteredLabel("", font: DesignTokens.fontMonospace(11.5), lineBreakMode: .byTruncatingTail)
 
     override init(frame frameRect: NSRect) {
@@ -1447,21 +1783,31 @@ private final class UnifiedDiffRowCell: NSTableCellView {
         rightLineLabel.alignment = .right
         markerLabel.alignment = .center
 
-        addSubview(rowBg)
-        addSubview(activeHunkBar)
-        addSubview(leftLineLabel)
-        addSubview(rightLineLabel)
-        addSubview(markerLabel)
-        addSubview(codeLabel)
+        let subviewsToAdd: [NSView] = [
+            rowBg,
+            activeHunkBar,
+            leftLineLabel,
+            rightLineLabel,
+            markerLabel,
+            codeLabel,
+        ]
+        for subview in subviewsToAdd {
+            subview.setAccessibilityElement(false)
+            addSubview(subview)
+        }
     }
 
     required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
 
+    override func isAccessibilityElement() -> Bool { true }
+
+    override func accessibilityRole() -> NSAccessibility.Role? { .cell }
+
     override func layout() {
         super.layout()
         let h = bounds.height
-        let gutterW: CGFloat = 44
-        let markerW: CGFloat = 20
+        let gutterW = Self.scaledGutterWidth()
+        let markerW = Self.scaledMarkerWidth()
 
         rowBg.frame = bounds
         activeHunkBar.frame = NSRect(x: 0, y: 0, width: 2.5, height: h)
@@ -1473,13 +1819,13 @@ private final class UnifiedDiffRowCell: NSTableCellView {
     }
 
     func configure(row: FileDiffService.UnifiedDiffRow, isActiveHunk: Bool, theme: ResolvedTheme) {
+        let diffPalette = theme.diffColors
         activeHunkBar.backgroundColor = isActiveHunk ? theme.accent : .clear
         activeHunkBar.isHidden = !isActiveHunk
 
         leftLineLabel.font = DesignTokens.fontMonoDigits(10.5)
         rightLineLabel.font = DesignTokens.fontMonoDigits(10.5)
-        leftLineLabel.textColor = theme.inkTertiary
-        rightLineLabel.textColor = theme.inkTertiary
+        markerLabel.font = DesignTokens.fontMonospace(11.0)
         leftLineLabel.stringValue = row.leftLineNumber.map(String.init) ?? ""
         rightLineLabel.stringValue = row.rightLineNumber.map(String.init) ?? ""
 
@@ -1487,19 +1833,25 @@ private final class UnifiedDiffRowCell: NSTableCellView {
         switch row.kind {
         case .context:
             rowBg.backgroundColor = .clear
+            leftLineLabel.textColor = diffPalette.lineNumber
+            rightLineLabel.textColor = diffPalette.lineNumber
             markerLabel.stringValue = " "
-            markerLabel.textColor = theme.inkTertiary
+            markerLabel.textColor = diffPalette.unchangedMarker
             highlightColor = .clear
         case .removed:
-            rowBg.backgroundColor = theme.danger.withAlphaComponent(theme.isDark ? 0.17 : 0.11)
+            rowBg.backgroundColor = diffPalette.removedBackground
+            leftLineLabel.textColor = diffPalette.lineNumberOnRemoved
+            rightLineLabel.textColor = diffPalette.lineNumberOnRemoved
             markerLabel.stringValue = "-"
-            markerLabel.textColor = theme.danger
-            highlightColor = theme.danger.withAlphaComponent(theme.isDark ? 0.36 : 0.25)
+            markerLabel.textColor = diffPalette.removedMarker
+            highlightColor = diffPalette.removedHighlight
         case .added:
-            rowBg.backgroundColor = theme.success.withAlphaComponent(theme.isDark ? 0.17 : 0.11)
+            rowBg.backgroundColor = diffPalette.addedBackground
+            leftLineLabel.textColor = diffPalette.lineNumberOnAdded
+            rightLineLabel.textColor = diffPalette.lineNumberOnAdded
             markerLabel.stringValue = "+"
-            markerLabel.textColor = theme.success
-            highlightColor = theme.success.withAlphaComponent(theme.isDark ? 0.36 : 0.25)
+            markerLabel.textColor = diffPalette.addedMarker
+            highlightColor = diffPalette.addedHighlight
         }
 
         codeLabel.attributedStringValue = DiffAttributedTextBuilder.build(
@@ -1508,6 +1860,15 @@ private final class UnifiedDiffRowCell: NSTableCellView {
             baseColor: theme.inkPrimary,
             highlightColor: highlightColor,
             differentiateWithoutColor: theme.differentiateWithoutColor
+        )
+        setAccessibilityLabel(
+            GotooAccessibilityHelpers.diffUnifiedRowLabel(
+                kind: row.kind,
+                leftLineNumber: row.leftLineNumber,
+                rightLineNumber: row.rightLineNumber,
+                text: row.text,
+                isActiveHunk: isActiveHunk
+            )
         )
         needsLayout = true
     }
