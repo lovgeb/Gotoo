@@ -9,6 +9,7 @@ INSTALL=0
 ALLOW_MISSING_TSNET=0
 APP_VERSION="${GOTOO_VERSION:-}"
 BUILD_NUMBER="${GOTOO_BUILD_NUMBER:-${GOTOO_BUILD_VERSION:-}}"
+TARGET_ARCH="${GOTOO_ARCH:-}"
 REQUIRE_TSNET="${GOTOO_REQUIRE_TSNET:-0}"
 HARDENED_RUNTIME="${GOTOO_HARDENED_RUNTIME:-0}"
 KEYCHAIN_PATH="${GOTOO_KEYCHAIN_PATH:-}"
@@ -28,7 +29,7 @@ cleanup() {
 trap cleanup EXIT
 
 usage() {
-  echo "用法: $0 [release|debug] [--install] [--allow-missing-tsnet] [--version <ver>] [--build-number <num>]"
+  echo "用法: $0 [release|debug] [--install] [--allow-missing-tsnet] [--version <ver>] [--build-number <num>] [--arch <arm64|x86_64>]"
 }
 
 while [ $# -gt 0 ]; do
@@ -73,6 +74,23 @@ while [ $# -gt 0 ]; do
         exit 1
       fi
       ;;
+    --arch)
+      if [ $# -lt 2 ] || [ -z "$2" ]; then
+        echo "错误: --arch 需要提供目标架构参数 (arm64|x86_64)" >&2
+        usage >&2
+        exit 1
+      fi
+      TARGET_ARCH="$2"
+      shift
+      ;;
+    --arch=*)
+      TARGET_ARCH="${1#*=}"
+      if [ -z "$TARGET_ARCH" ]; then
+        echo "错误: --arch 需要提供目标架构参数 (arm64|x86_64)" >&2
+        usage >&2
+        exit 1
+      fi
+      ;;
     -h|--help)
       usage
       exit 0
@@ -81,7 +99,7 @@ while [ $# -gt 0 ]; do
       CONFIG="$1"
       ;;
     *)
-      echo "未知参数: $1 (支持: release | debug | --install | --allow-missing-tsnet | --version <ver> | --build-number <num>)" >&2
+      echo "未知参数: $1 (支持: release | debug | --install | --allow-missing-tsnet | --version <ver> | --build-number <num> | --arch <arm64|x86_64>)" >&2
       exit 1
       ;;
   esac
@@ -101,12 +119,36 @@ if [[ ! "$APP_VERSION" =~ $VERSION_REGEX ]] || [[ ! "$BUILD_NUMBER" =~ $VERSION_
   exit 1
 fi
 
-echo "==> 构建 ($CONFIG, 版本 $APP_VERSION)"
-cd "$ROOT"
-swift build -c "$CONFIG"
+GO_ARCH=""
+if [ -n "$TARGET_ARCH" ]; then
+  case "$TARGET_ARCH" in
+    arm64)
+      GO_ARCH="arm64"
+      ;;
+    x86_64)
+      GO_ARCH="amd64"
+      ;;
+    *)
+      echo "错误: 不支持的目标架构 '$TARGET_ARCH' (仅支持 arm64 或 x86_64)" >&2
+      usage >&2
+      exit 1
+      ;;
+  esac
+fi
 
-BIN="$ROOT/.build/$CONFIG/Gotoo"
-[ -f "$BIN" ] || { echo "构建产物缺失: $BIN"; exit 1; }
+SWIFT_BUILD_ARGS=(-c "$CONFIG")
+if [ -n "$TARGET_ARCH" ]; then
+  SWIFT_BUILD_ARGS+=(--arch "$TARGET_ARCH")
+  echo "==> 构建 ($CONFIG, 架构 $TARGET_ARCH, 版本 $APP_VERSION)"
+else
+  echo "==> 构建 ($CONFIG, 版本 $APP_VERSION)"
+fi
+cd "$ROOT"
+swift build "${SWIFT_BUILD_ARGS[@]}"
+
+BIN_DIR="$(swift build "${SWIFT_BUILD_ARGS[@]}" --show-bin-path)"
+BIN="$BIN_DIR/Gotoo"
+[ -f "$BIN" ] || { echo "构建产物缺失: $BIN" >&2; exit 1; }
 
 echo "==> 组装 bundle"
 rm -rf "$APP"
@@ -117,7 +159,6 @@ if [ -f "$ROOT/docs/plugin-architecture-spec.md" ]; then
   cp "$ROOT/docs/plugin-architecture-spec.md" "$APP/Contents/Resources/plugin-architecture-spec.md"
 fi
 
-BIN_DIR="$(dirname "$BIN")"
 for res_bundle in Gotoo_GotooCore.bundle Gotoo_GotooAI.bundle; do
   if [ -d "$BIN_DIR/$res_bundle" ]; then
     cp -R "$BIN_DIR/$res_bundle" "$APP/Contents/Resources/$res_bundle"
@@ -153,7 +194,11 @@ if [ -n "$GO_BIN" ] && [ -f "$TSNET_DIR/go.mod" ]; then
   echo "==> 编译内置 Tailscale 服务 (gotoo-tsnet)"
   (
     cd "$TSNET_DIR"
-    GOPROXY="${GOPROXY:-https://proxy.golang.org,https://goproxy.cn,direct}" "$GO_BIN" build -ldflags="-s -w" -o "$TSNET_BIN" .
+    if [ -n "$GO_ARCH" ]; then
+      GOOS=darwin GOARCH="$GO_ARCH" GOPROXY="${GOPROXY:-https://proxy.golang.org,https://goproxy.cn,direct}" "$GO_BIN" build -ldflags="-s -w" -o "$TSNET_BIN" .
+    else
+      GOPROXY="${GOPROXY:-https://proxy.golang.org,https://goproxy.cn,direct}" "$GO_BIN" build -ldflags="-s -w" -o "$TSNET_BIN" .
+    fi
   )
   chmod +x "$TSNET_BIN"
   mkdir -p "$ROOT/.build"

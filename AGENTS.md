@@ -134,6 +134,9 @@ shellcheck scripts/build-app.sh
 ```bash
 # Build release .app bundle into dist/Gotoo.app (manual/local workflow, not run in CI)
 ./scripts/build-app.sh release
+
+# Cross-compile release .app bundle for a specific target architecture (arm64 or x86_64; also supports GOTOO_ARCH)
+./scripts/build-app.sh release --arch arm64
 ```
 
 ### 5. Localization
@@ -230,6 +233,7 @@ The canonical required status checks for `main` (GitHub repository ruleset `2944
 - **Match exact context names**: Ruleset `29447647` must reference the exact GitHub Actions job `name:` values (`ci-gate` and `lint-gate`).
 - **Keep gates in sync with workflow edits**: When adding, renaming, or adding path filters to jobs in `.github/workflows/ci.yml` or `.github/workflows/lint.yml`, update `ci-gate` or `lint-gate` in the same pull request so branch protection requires no ruleset changes.
 - **Ruleset rollout order**: Require `lint-gate` in ruleset `29447647` immediately (Phase 1); add `ci-gate` to `required_status_checks` (Phase 2) once `Swift (Build & Test)` passes reliably on `main` and pull requests.
+- **macOS runner pool override (`SWIFT_MACOS_RUNNER`)**: `.github/workflows/ci.yml` (`Swift (Build & Test)`) and `.github/workflows/release.yml` (`Build & Package (arm64)`) default to `macos-26-intel` (with explicit `--arch arm64` cross-compilation for releases). Maintainers can set the optional GitHub Actions repository variable `SWIFT_MACOS_RUNNER` (for example, to `macos-26`) to switch Swift CI and release jobs to another macOS runner image without editing workflow files.
 
 ### Ruleset Update & Verification Commands (`scripts/verify-main-ruleset.sh`)
 

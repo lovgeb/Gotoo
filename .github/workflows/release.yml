@@ -132,15 +132,14 @@ jobs:
   build:
     name: Build & Package (${{ matrix.arch }})
     needs: [validate, ci, lint]
-    runs-on: ${{ matrix.runner }}
+    runs-on: ${{ vars.SWIFT_MACOS_RUNNER || 'macos-26-intel' }}
     timeout-minutes: 45
     strategy:
       fail-fast: false
       matrix:
         include:
           - arch: arm64
-            runner: macos-26
-          # Note: macos-26 runners are Apple Silicon (arm64) only.
+          # Cross-compiled on macos-26-intel by default; set SWIFT_MACOS_RUNNER=macos-26 to build natively on arm64 runners.
     outputs:
       signing_mode: ${{ steps.signing_config.outputs.signing_mode }}
       notarized: ${{ steps.signing_config.outputs.notarized }}
@@ -277,6 +276,7 @@ jobs:
         shell: bash
         env:
           VERSION: ${{ needs.validate.outputs.version }}
+          ARCH: ${{ matrix.arch }}
           SIGNING_MODE: ${{ steps.signing_config.outputs.signing_mode }}
           APPLE_SIGNING_IDENTITY: ${{ secrets.APPLE_SIGNING_IDENTITY }}
           GOTOO_GOOGLE_OAUTH_CLIENT_ID: ${{ secrets.GOTOO_GOOGLE_OAUTH_CLIENT_ID }}
@@ -291,19 +291,28 @@ jobs:
             GOTOO_REQUIRE_TSNET=1 \
             GOTOO_SIGN_IDENTITY="$APPLE_SIGNING_IDENTITY" \
             GOTOO_HARDENED_RUNTIME=1 \
-            ./scripts/build-app.sh release
+            ./scripts/build-app.sh release --arch "$ARCH"
           else
             GOTOO_VERSION="$VERSION" \
             GOTOO_BUILD_VERSION="$VERSION" \
             GOTOO_REQUIRE_TSNET=1 \
             GOTOO_SIGN_IDENTITY="-" \
-            ./scripts/build-app.sh release
+            ./scripts/build-app.sh release --arch "$ARCH"
           fi
 
           if [ ! -x "dist/Gotoo.app/Contents/Helpers/gotoo-tsnet" ]; then
             echo "::error::Missing bundled helper dist/Gotoo.app/Contents/Helpers/gotoo-tsnet"
             exit 1
           fi
+
+          for bin in "dist/Gotoo.app/Contents/MacOS/Gotoo" "dist/Gotoo.app/Contents/Helpers/gotoo-tsnet"; do
+            BIN_ARCHS="$(lipo -archs "$bin")"
+            echo "Verified architectures for ${bin}: ${BIN_ARCHS}"
+            if ! printf '%s\n' "$BIN_ARCHS" | tr ' ' '\n' | grep -Fxq "$ARCH"; then
+              echo "::error::Binary '${bin}' does not contain required '${ARCH}' slice (found: '${BIN_ARCHS}')"
+              exit 1
+            fi
+          done
 
           SHORT_VER="$(/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' dist/Gotoo.app/Contents/Info.plist)"
           BUNDLE_VER="$(/usr/libexec/PlistBuddy -c 'Print :CFBundleVersion' dist/Gotoo.app/Contents/Info.plist)"
