@@ -3,6 +3,7 @@ import Foundation
 
 public enum DiffToolPreset: String, CaseIterable, Codable, Sendable {
     case auto
+    case builtIn
     case kaleidoscope
     case beyondCompare
     case fileMerge
@@ -15,6 +16,8 @@ public enum DiffToolPreset: String, CaseIterable, Codable, Sendable {
         switch self {
         case .auto:
             return GotooL10n.text("enum.diffToolPreset.auto", defaultValue: "Auto-Detect")
+        case .builtIn:
+            return GotooL10n.text("enum.diffToolPreset.builtIn", defaultValue: "Built-in Diff Viewer")
         case .kaleidoscope:
             return GotooL10n.text("enum.diffToolPreset.kaleidoscope", defaultValue: "Kaleidoscope (ksdiff)")
         case .beyondCompare:
@@ -62,6 +65,11 @@ public struct DiffToolInvocation: Equatable, Sendable {
         self.arguments = arguments
         self.toolName = toolName
     }
+}
+
+public enum DiffToolResolution: Equatable, Sendable {
+    case external(DiffToolInvocation)
+    case builtIn(left: URL, right: URL)
 }
 
 public enum DiffToolError: Error, LocalizedError, Equatable, Sendable {
@@ -425,25 +433,65 @@ public enum DiffToolService {
         )
     }
 
-    public static func launch(
+    public static func resolveComparison(
         left: URL,
         right: URL,
         configuredTool: String,
-        customCommand: String
-    ) -> Result<String, DiffToolError> {
-        let invocation: DiffToolInvocation
+        customCommand: String,
+        isExecutable: (String) -> Bool = { FileManager.default.isExecutableFile(atPath: $0) }
+    ) -> Result<DiffToolResolution, DiffToolError> {
+        guard left.isFileURL else {
+            return .failure(.unsupportedNonLocalFile(left.lastPathComponent))
+        }
+        guard right.isFileURL else {
+            return .failure(.unsupportedNonLocalFile(right.lastPathComponent))
+        }
+
+        let trimmedTool = configuredTool.trimmingCharacters(in: .whitespacesAndNewlines)
+        if trimmedTool == DiffToolPreset.builtIn.rawValue {
+            return .success(.builtIn(left: left, right: right))
+        }
+
         switch resolveInvocation(
             left: left,
             right: right,
             configuredTool: configuredTool,
-            customCommand: customCommand
+            customCommand: customCommand,
+            isExecutable: isExecutable
         ) {
-        case .success(let resolved):
-            invocation = resolved
+        case .success(let invocation):
+            return .success(.external(invocation))
+        case .failure(.notConfiguredOrInstalled):
+            if trimmedTool.isEmpty || trimmedTool == DiffToolPreset.auto.rawValue {
+                return .success(.builtIn(left: left, right: right))
+            }
+            return .failure(.notConfiguredOrInstalled)
         case .failure(let error):
             return .failure(error)
         }
+    }
 
+    public static func firstAvailableExternalInvocation(
+        left: URL,
+        right: URL,
+        customCommand: String = "",
+        isExecutable: (String) -> Bool = { FileManager.default.isExecutableFile(atPath: $0) }
+    ) -> DiffToolInvocation? {
+        switch resolveInvocation(
+            left: left,
+            right: right,
+            configuredTool: DiffToolPreset.auto.rawValue,
+            customCommand: customCommand,
+            isExecutable: isExecutable
+        ) {
+        case .success(let invocation):
+            return invocation
+        case .failure:
+            return nil
+        }
+    }
+
+    public static func launchExternal(_ invocation: DiffToolInvocation) -> Result<String, DiffToolError> {
         let process = Process()
         process.executableURL = invocation.executableURL
         process.arguments = invocation.arguments
@@ -454,6 +502,25 @@ public enum DiffToolService {
             return .success(invocation.toolName)
         } catch {
             return .failure(.launchFailed(error.localizedDescription))
+        }
+    }
+
+    public static func launch(
+        left: URL,
+        right: URL,
+        configuredTool: String,
+        customCommand: String
+    ) -> Result<String, DiffToolError> {
+        switch resolveInvocation(
+            left: left,
+            right: right,
+            configuredTool: configuredTool,
+            customCommand: customCommand
+        ) {
+        case .success(let invocation):
+            return launchExternal(invocation)
+        case .failure(let error):
+            return .failure(error)
         }
     }
 

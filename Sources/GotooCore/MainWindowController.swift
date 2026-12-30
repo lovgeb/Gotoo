@@ -143,6 +143,8 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
     private var folderSyncWindow: FolderSyncWindowController?
     private var archiveInspectorWindow: ArchiveInspectorWindowController?
     private var markdownEditorWindow: MarkdownEditorWindowController?
+    private var fileDiffWindows: [FileDiffWindowController] = []
+    public var currentFileDiffWindow: FileDiffWindowController? { fileDiffWindows.last }
     private lazy var inWindowPeekController: InWindowPeekOverlayController = makeInWindowPeekController()
     private var compressWindow: CompressOptionsWindowController?
     private var serverWindow: ConnectServerWindowController?
@@ -3049,6 +3051,8 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
                     self.archiveInspectorWindow = nil
                 } else if self.markdownEditorWindow?.window.map(ObjectIdentifier.init) == closedObjectID {
                     self.markdownEditorWindow = nil
+                } else if let idx = self.fileDiffWindows.firstIndex(where: { $0.window.map(ObjectIdentifier.init) == closedObjectID }) {
+                    self.fileDiffWindows.remove(at: idx)
                 }
             }
         }
@@ -16804,20 +16808,27 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
 
     private func launchExternalDiff(left: URL, right: URL) {
         let settings = state.settings
-        switch DiffToolService.launch(
+        switch DiffToolService.resolveComparison(
             left: left,
             right: right,
             configuredTool: settings.diffToolPreset,
             customCommand: settings.customDiffToolCommand
         ) {
-        case .success(let toolName):
-            state.setStatus(
-                String(
-                    format: GotooL10n.text("diffTool.status.launched", defaultValue: "Opened comparison in %@"),
-                    toolName
-                ),
-                severity: .success
-            )
+        case .success(.external(let invocation)):
+            switch DiffToolService.launchExternal(invocation) {
+            case .success(let toolName):
+                state.setStatus(
+                    String(
+                        format: GotooL10n.text("diffTool.status.launched", defaultValue: "Opened comparison in %@"),
+                        toolName
+                    ),
+                    severity: .success
+                )
+            case .failure(let error):
+                state.setStatus(error.localizedDescription, severity: .error)
+            }
+        case .success(.builtIn(let leftURL, let rightURL)):
+            openBuiltInDiffWindow(left: leftURL, right: rightURL)
         case .failure(.notConfiguredOrInstalled):
             DiffToolService.presentMissingToolAlert(window: window) { [weak self] in
                 self?.showPreferences(page: .general)
@@ -16825,6 +16836,47 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
         case .failure(let error):
             state.setStatus(error.localizedDescription, severity: .error)
         }
+    }
+
+    public func openBuiltInDiffWindow(left: URL, right: URL) {
+        let standardizedLeft = left.standardizedFileURL
+        let standardizedRight = right.standardizedFileURL
+        if let existing = fileDiffWindows.first(where: {
+            $0.leftURL == standardizedLeft && $0.rightURL == standardizedRight
+        }) {
+            existing.showWindow(nil)
+            existing.window?.makeKeyAndOrderFront(nil)
+            return
+        }
+        let externalInvocation = DiffToolService.firstAvailableExternalInvocation(
+            left: standardizedLeft,
+            right: standardizedRight,
+            customCommand: state.settings.customDiffToolCommand
+        )
+        let ctrl = FileDiffWindowController(
+            leftURL: standardizedLeft,
+            rightURL: standardizedRight,
+            externalInvocation: externalInvocation
+        )
+        ctrl.onExternalToolLaunched = { [weak self] toolName in
+            self?.state.setStatus(
+                String(
+                    format: GotooL10n.text("diffTool.status.launched", defaultValue: "Opened comparison in %@"),
+                    toolName
+                ),
+                severity: .success
+            )
+        }
+        fileDiffWindows.append(ctrl)
+        ctrl.showWindow(nil)
+        ctrl.window?.makeKeyAndOrderFront(nil)
+        state.setStatus(
+            String(
+                format: GotooL10n.text("diffTool.status.launched", defaultValue: "Opened comparison in %@"),
+                DiffToolPreset.builtIn.localizedTitle
+            ),
+            severity: .success
+        )
     }
 
     public func newFileFromTemplate(id: UUID) {
