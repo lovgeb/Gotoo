@@ -124,3 +124,117 @@ test("ai-agents UI tracks bridge rejections via Promise.allSettled with per-sect
   assert.match(css, /\.count-pill\.is-error/, "must style error count pill");
   assert.match(css, /\.error-note/, "must style inline error note");
 });
+
+function assertLabelInName(visibleLabel, accessibleName, context) {
+  const normalizedVisible = visibleLabel.trim().toLowerCase();
+  const normalizedAccessible = accessibleName.trim().toLowerCase();
+  assert.ok(
+    normalizedAccessible.includes(normalizedVisible),
+    `${context}: accessible name "${accessibleName}" must contain visible label "${visibleLabel}"`
+  );
+  assert.ok(
+    normalizedAccessible.startsWith(normalizedVisible),
+    `${context}: accessible name "${accessibleName}" should start with visible label "${visibleLabel}"`
+  );
+}
+
+test("built-in plugins satisfy WCAG 2.2 SC 2.5.3 Label in Name across en and zh-Hans locales", async () => {
+  const pkgI18nMod = await import(path.join(BUILTIN_DIR, "dev-packages/ui/i18n.js"));
+  const pkgI18n = pkgI18nMod.default || pkgI18nMod;
+  const agentsI18nMod = await import(path.join(BUILTIN_DIR, "ai-agents/ui/i18n.js"));
+  const agentsI18n = agentsI18nMod.default || agentsI18nMod;
+  const calcI18nMod = await import(path.join(BUILTIN_DIR, "soulver-calculator/ui/i18n.js"));
+  const calcI18n = calcI18nMod.default || calcI18nMod;
+
+  for (const locale of ["en", "zh-Hans"]) {
+    pkgI18n.setLocale(locale);
+    assertLabelInName(pkgI18n.t("sort.size"), pkgI18n.t("sort.ariaLabel.size"), `dev-packages #sort-btn size (${locale})`);
+    assertLabelInName(pkgI18n.t("sort.name"), pkgI18n.t("sort.ariaLabel.name"), `dev-packages #sort-btn name (${locale})`);
+    assertLabelInName(pkgI18n.t("refresh.label"), pkgI18n.t("refresh.ariaLabel"), `dev-packages #refresh-btn (${locale})`);
+    assertLabelInName(pkgI18n.t("action.retry"), pkgI18n.t("action.retryTitle"), `dev-packages .retry-btn (${locale})`);
+    assertLabelInName(
+      pkgI18n.t("pkg.copyUninstall"),
+      pkgI18n.t("pkg.copyUninstallTitle", { command: "brew uninstall jq" }),
+      `dev-packages .row-action-btn (${locale})`
+    );
+
+    agentsI18n.setLocale(locale);
+    assertLabelInName(
+      agentsI18n.t("action.copySetup.label"),
+      agentsI18n.t("action.copySetup.ariaLabel"),
+      `ai-agents #copy-setup-btn (${locale})`
+    );
+    assertLabelInName(
+      agentsI18n.t("action.refresh.label"),
+      agentsI18n.t("action.refresh.ariaLabel"),
+      `ai-agents #refresh-btn (${locale})`
+    );
+    assertLabelInName(agentsI18n.t("action.retry"), agentsI18n.t("action.retryTitle"), `ai-agents .retry-btn (${locale})`);
+    assertLabelInName(
+      agentsI18n.t("localhost.copyUrl"),
+      agentsI18n.t("localhost.copyUrlTitle", { url: "http://localhost:3000" }),
+      `ai-agents localhost copyUrl (${locale})`
+    );
+    assertLabelInName(
+      agentsI18n.t("localhost.stop"),
+      agentsI18n.t("localhost.stopTitle", { name: "node", port: 3000 }),
+      `ai-agents localhost stop (${locale})`
+    );
+
+    calcI18n.setLocale(locale);
+    assertLabelInName(
+      calcI18n.t("toolbar.save.label"),
+      calcI18n.t("toolbar.save.ariaLabel"),
+      `soulver-calculator #btn-save (${locale})`
+    );
+    assertLabelInName(
+      calcI18n.t("total.label.sum"),
+      calcI18n.t("total.modeBtn.ariaLabel", { mode: calcI18n.t("total.label.sum") }),
+      `soulver-calculator #total-mode-btn (${locale})`
+    );
+    assertLabelInName(
+      "42",
+      calcI18n.t("total.valueBtn.ariaLabel", { value: "42", mode: calcI18n.t("total.label.sum") }),
+      `soulver-calculator #total-value-btn (${locale})`
+    );
+  }
+
+  pkgI18n.setLocale("en");
+  agentsI18n.setLocale("en");
+  calcI18n.setLocale("en");
+
+  const pkgHtml = fs.readFileSync(path.join(BUILTIN_DIR, "dev-packages/ui/index.html"), "utf8");
+  const pkgJs = fs.readFileSync(path.join(BUILTIN_DIR, "dev-packages/ui/app.js"), "utf8");
+  const agentsHtml = fs.readFileSync(path.join(BUILTIN_DIR, "ai-agents/ui/index.html"), "utf8");
+
+  assert.match(pkgHtml, /id="sort-btn"[\s\S]*?aria-label="Size\b/);
+  assert.match(pkgHtml, /id="refresh-btn"[\s\S]*?aria-label="Refresh\b/);
+  assert.match(pkgJs, /sortBtn\.setAttribute\(\s*"aria-label"/, "must sync #sort-btn aria-label when toggling sort mode");
+  assert.match(agentsHtml, /id="copy-setup-btn"[\s\S]*?aria-label="Copy Setup\b/);
+});
+
+test("built-in plugin stylesheets enforce 24px target minimums, fluid text scaling, and prefers-reduced-motion", () => {
+  const pkgCss = fs.readFileSync(path.join(BUILTIN_DIR, "dev-packages/ui/style.css"), "utf8");
+  const agentsCss = fs.readFileSync(path.join(BUILTIN_DIR, "ai-agents/ui/style.css"), "utf8");
+  const calcCss = fs.readFileSync(path.join(BUILTIN_DIR, "soulver-calculator/ui/style.css"), "utf8");
+
+  for (const [name, css] of [
+    ["dev-packages", pkgCss],
+    ["ai-agents", agentsCss],
+    ["soulver-calculator", calcCss]
+  ]) {
+    assert.match(css, /var\(--gotoo-target-min,\s*24px\)/, `${name} must use --gotoo-target-min with 24px standalone fallback`);
+    assert.match(css, /@media\s*\(prefers-reduced-motion:\s*reduce\)/, `${name} must honor prefers-reduced-motion`);
+    assert.match(css, /:root\[data-gotoo-reduce-motion="true"\]/, `${name} must honor data-gotoo-reduce-motion`);
+  }
+
+  assert.doesNotMatch(pkgCss, /\.row-action-btn\s*\{[^}]*\bheight:\s*22px;/, "dev-packages .row-action-btn must not fix 22px height");
+  assert.doesNotMatch(pkgCss, /\.tier-icon-only\s+\.row-action-btn\s*\{[^}]*\bwidth:\s*22px;/, "dev-packages icon-only .row-action-btn must not fix 22px width");
+  assert.doesNotMatch(agentsCss, /\.mini-btn\s*\{[^}]*\bheight:\s*22px;/, "ai-agents .mini-btn must not fix 22px height");
+  assert.doesNotMatch(agentsCss, /\.tier-icon-only\s+\.mini-btn\.has-icon\s*\{[^}]*\bwidth:\s*22px;/, "ai-agents icon-only .mini-btn must not fix 22px width");
+
+  assert.match(calcCss, /--calc-font-size:\s*calc\(13\.5px \* var\(--calc-text-scale\)\);/, "must preserve calculator editor font-size token");
+  assert.match(calcCss, /--calc-line-height:\s*calc\(26px \* var\(--calc-text-scale\)\);/, "must preserve calculator editor line-height token");
+  assert.doesNotMatch(calcCss, /\.toolbar\s*\{[^}]*\bheight:\s*36px;/, "calculator .toolbar must use fluid min-height instead of fixed 36px height");
+  assert.doesNotMatch(calcCss, /\.menu-item\s*\{[^}]*\bheight:\s*26px;/, "calculator .menu-item must use fluid min-height instead of fixed 26px height");
+});

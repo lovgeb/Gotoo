@@ -131,14 +131,15 @@ body {
 .search-input {
   width: 100%;
   min-width: 0;
-  height: 26px;
-  padding: 0 7px 0 24px;
+  min-height: var(--gotoo-control-min-height, max(24px, calc(26px * var(--pkg-text-scale))));
+  padding: 3px 7px 3px 24px;
   border-radius: 6px;
   border: var(--pkg-border-width) solid var(--pkg-border);
   background: var(--pkg-surface-raised);
   color: var(--pkg-ink-primary);
   font-family: var(--pkg-font-ui);
   font-size: calc(11.5px * var(--pkg-text-scale));
+  line-height: 1.25;
   outline: none;
 }
 
@@ -155,14 +156,16 @@ body {
   align-items: center;
   justify-content: center;
   gap: 4px;
-  height: 26px;
-  padding: 0 7px;
+  min-width: var(--gotoo-target-min, 24px);
+  min-height: var(--gotoo-control-min-height, max(24px, calc(26px * var(--pkg-text-scale))));
+  padding: 3px 7px;
   border-radius: 6px;
   border: var(--pkg-border-width) solid var(--pkg-border);
   background: var(--pkg-control-bg);
   color: var(--pkg-ink-primary);
   font-family: var(--pkg-font-ui);
-  font-size: calc(11px * var(--pkg-text-scale));
+  font-size: var(--gotoo-font-size-sm, calc(11px * var(--pkg-text-scale)));
+  line-height: 1.2;
   font-weight: 500;
   cursor: pointer;
   flex-shrink: 0;
@@ -202,7 +205,8 @@ body {
 }
 
 .app-shell.tier-icon-only .tool-btn {
-  width: 26px;
+  width: auto;
+  min-width: var(--gotoo-control-min-height, max(24px, calc(26px * var(--pkg-text-scale))));
   padding: 0;
 }
 
@@ -239,15 +243,19 @@ body {
 .chip-btn {
   display: inline-flex;
   align-items: center;
+  justify-content: center;
   gap: 4px;
   max-width: 100%;
-  padding: 3px 7px;
+  min-width: var(--gotoo-target-min, 24px);
+  min-height: var(--gotoo-target-min, 24px);
+  padding: 3px 8px;
   border-radius: 999px;
   border: var(--pkg-border-width) solid var(--pkg-border);
   background: var(--pkg-control-bg);
   color: var(--pkg-ink-secondary);
   font-family: var(--pkg-font-ui);
   font-size: calc(10.5px * var(--pkg-text-scale));
+  line-height: 1.2;
   cursor: pointer;
   white-space: nowrap;
   overflow: hidden;
@@ -288,8 +296,9 @@ body {
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  width: 13px;
-  height: 13px;
+  min-width: calc(13px * var(--pkg-text-scale));
+  height: calc(13px * var(--pkg-text-scale));
+  padding: 0 2px;
   border-radius: 999px;
   background: var(--pkg-danger);
   color: var(--pkg-accent-fg);
@@ -419,15 +428,18 @@ body {
 .row-action-btn {
   display: inline-flex;
   align-items: center;
+  justify-content: center;
   gap: 4px;
-  height: 22px;
-  padding: 0 6px;
+  min-width: var(--gotoo-target-min, 24px);
+  min-height: var(--gotoo-target-min, 24px);
+  padding: 2px 7px;
   border-radius: 5px;
   border: var(--pkg-border-width) solid var(--pkg-border);
   background: var(--pkg-control-bg);
   color: var(--pkg-ink-primary);
   font-family: var(--pkg-font-ui);
-  font-size: calc(10px * var(--pkg-text-scale));
+  font-size: var(--gotoo-font-size-xs, calc(10px * var(--pkg-text-scale)));
+  line-height: 1.2;
   cursor: pointer;
   flex-shrink: 0;
 }
@@ -438,7 +450,8 @@ body {
 }
 
 .app-shell.tier-icon-only .row-action-btn {
-  width: 22px;
+  width: auto;
+  min-width: var(--gotoo-target-min, 24px);
   padding: 0;
   justify-content: center;
 }
@@ -446,13 +459,16 @@ body {
 .path-btn {
   display: block;
   width: 100%;
+  min-width: var(--gotoo-target-min, 24px);
+  min-height: var(--gotoo-target-min, 24px);
   text-align: left;
-  padding: 0;
+  padding: 4px 0;
   border: none;
   background: transparent;
   color: var(--pkg-ink-tertiary);
   font-family: var(--pkg-font-mono);
   font-size: calc(9.5px * var(--pkg-text-scale));
+  line-height: 1.3;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
@@ -520,14 +536,16 @@ body {
   align-items: center;
   justify-content: center;
   gap: 4px;
-  height: 24px;
-  padding: 0 7px;
+  min-width: var(--gotoo-target-min, 24px);
+  min-height: var(--gotoo-target-min, 24px);
+  padding: 2px 7px;
   border-radius: 5px;
   border: var(--pkg-border-width) solid color-mix(in srgb, var(--pkg-danger) 40%, transparent);
   background: var(--pkg-surface-raised);
   color: var(--pkg-danger);
   font-family: var(--pkg-font-ui);
-  font-size: calc(10px * var(--pkg-text-scale));
+  font-size: var(--gotoo-font-size-xs, calc(10px * var(--pkg-text-scale)));
+  line-height: 1.2;
   font-weight: 500;
   cursor: pointer;
   flex-shrink: 0;
@@ -539,7 +557,8 @@ body {
 }
 
 .app-shell.tier-icon-only .retry-btn {
-  width: 24px;
+  width: auto;
+  min-width: var(--gotoo-target-min, 24px);
   padding: 0;
 }
 
@@ -564,7 +583,7 @@ body {
   position: absolute;
   left: 8px;
   right: 8px;
-  bottom: 32px;
+  bottom: calc(32px * var(--pkg-text-scale));
   padding: 6px 9px;
   border-radius: 7px;
   background: var(--pkg-surface-raised);
@@ -583,7 +602,18 @@ body {
   color: var(--pkg-danger);
 }
 
-:root[data-gotoo-reduce-motion="true"] * {
+:root[data-gotoo-reduce-motion="true"] *,
+:root[data-gotoo-reduce-motion="true"] *::before,
+:root[data-gotoo-reduce-motion="true"] *::after {
   transition: none !important;
   animation: none !important;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    transition: none !important;
+    animation: none !important;
+  }
 }

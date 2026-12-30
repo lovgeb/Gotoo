@@ -21,7 +21,7 @@
   --calc-gutter-width: calc(20px * var(--calc-text-scale));
   --calc-answer-width: clamp(78px, 34%, calc(112px * var(--calc-text-scale)));
   --calc-sheet-pad-top: 10px;
-  --calc-sheet-pad-bottom: 64px;
+  --calc-sheet-pad-bottom: calc(64px * var(--calc-text-scale));
 
   /* Light semantic palette (Soulver 4 refined + Gotoo ResolvedTheme) */
   --calc-canvas: var(--gotoo-canvas, #ffffff);
@@ -329,15 +329,15 @@ button:focus-visible {
   --calc-gutter-width: 0px;
 }
 
-/* ---- Top minimal save toolbar (36px) ---- */
+/* ---- Top minimal save toolbar (fluid >= 36px) ---- */
 .toolbar {
-  flex: 0 0 36px;
-  height: 36px;
+  flex: 0 0 auto;
+  min-height: max(36px, calc(36px * var(--calc-text-scale)));
   display: flex;
   align-items: center;
   justify-content: space-between;
   gap: 6px;
-  padding: 0 8px;
+  padding: 4px 8px;
   background: var(--calc-toolbar-bg);
   border-bottom: 1px solid var(--calc-toolbar-border);
   z-index: 15;
@@ -356,12 +356,13 @@ button:focus-visible {
   align-items: center;
   gap: 4px;
   max-width: 100%;
-  min-width: 0;
-  height: 24px;
-  padding: 0 7px;
+  min-width: var(--gotoo-target-min, 24px);
+  min-height: var(--gotoo-target-min, 24px);
+  padding: 3px 7px;
   border-radius: 6px;
-  font-size: 11.5px;
+  font-size: calc(11.5px * var(--calc-text-scale));
   font-weight: 500;
+  line-height: 1.2;
   color: var(--calc-ink-secondary);
   background: transparent;
   transition: background-color 120ms ease, color 120ms ease;
@@ -387,13 +388,14 @@ button:focus-visible {
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
-  line-height: 1;
+  line-height: 1.2;
 }
 
 .filename-preview {
   min-width: 0;
   flex: 0 1 auto;
-  font-size: 11px;
+  font-size: var(--gotoo-font-size-sm, calc(11px * var(--calc-text-scale)));
+  line-height: 1.2;
   color: var(--calc-ink-tertiary);
   overflow: hidden;
   text-overflow: ellipsis;
@@ -419,12 +421,13 @@ button:focus-visible {
   align-items: center;
   gap: 5px;
   max-width: 100%;
-  min-width: 0;
-  height: 24px;
-  padding: 0 7px;
+  min-width: var(--gotoo-target-min, 24px);
+  min-height: var(--gotoo-target-min, 24px);
+  padding: 3px 7px;
   border-radius: 6px;
-  font-size: 11.5px;
+  font-size: calc(11.5px * var(--calc-text-scale));
   font-weight: 500;
+  line-height: 1.2;
   color: var(--calc-ink-primary);
   background: var(--calc-file-pill-bg);
   border: 1px solid var(--calc-file-pill-border);
@@ -493,22 +496,22 @@ button:focus-visible {
 
 .file-readonly-tag {
   flex: 0 0 auto;
-  padding: 1.5px 4px;
+  padding: 2px 5px;
   border-radius: 4px;
-  font-size: 9.5px;
+  font-size: calc(9.5px * var(--calc-text-scale));
   font-weight: 500;
-  line-height: 1;
+  line-height: 1.2;
   color: var(--calc-ink-secondary);
   background: var(--calc-hover-bg);
 }
 
 .app-shell.tier-compact .toolbar {
-  padding: 0 6px;
+  padding: 4px 6px;
   gap: 4px;
 }
 
 .app-shell.tier-compact .file-pill {
-  padding: 0 5px;
+  padding: 3px 5px;
   gap: 4px;
 }
 
@@ -522,7 +525,7 @@ button:focus-visible {
 }
 
 .app-shell.tier-compact .save-btn {
-  padding: 0 7px;
+  padding: 3px 7px;
 }
 
 .app-shell.tier-icon-only {
@@ -536,12 +539,13 @@ button:focus-visible {
 }
 
 .app-shell.tier-icon-only .toolbar {
-  padding: 0 6px;
+  padding: 4px 6px;
   gap: 4px;
 }
 
 .app-shell.tier-icon-only .folder-pill {
-  width: 24px;
+  width: auto;
+  min-width: var(--gotoo-target-min, 24px);
   padding: 0;
   justify-content: center;
   gap: 0;
@@ -553,8 +557,8 @@ button:focus-visible {
 }
 
 .app-shell.tier-icon-only .file-pill {
-  min-width: 24px;
-  padding: 0 5px;
+  min-width: var(--gotoo-target-min, 24px);
+  padding: 3px 5px;
   justify-content: center;
   gap: 3px;
 }
@@ -565,7 +569,8 @@ button:focus-visible {
 }
 
 .app-shell.tier-icon-only .save-btn {
-  width: 24px;
+  width: auto;
+  min-width: var(--gotoo-target-min, 24px);
   padding: 0;
   gap: 0;
 }
@@ -585,8 +590,9 @@ button:focus-visible {
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  width: 24px;
-  height: 24px;
+  min-width: var(--gotoo-target-min, 24px);
+  min-height: var(--gotoo-target-min, 24px);
+  padding: 4px;
   border-radius: 6px;
   color: var(--calc-ink-secondary);
   transition: background-color 120ms ease, color 120ms ease;
@@ -609,11 +615,13 @@ button:focus-visible {
   align-items: center;
   justify-content: center;
   gap: 4px;
-  height: 24px;
-  padding: 0 9px;
+  min-width: var(--gotoo-target-min, 24px);
+  min-height: var(--gotoo-target-min, 24px);
+  padding: 3px 9px;
   border-radius: 6px;
-  font-size: 11.5px;
+  font-size: calc(11.5px * var(--calc-text-scale));
   font-weight: 500;
+  line-height: 1.2;
   color: var(--calc-accent-text);
   background: var(--calc-accent-soft);
   transition: background-color 120ms ease, transform 80ms ease;
@@ -654,7 +662,7 @@ button:focus-visible {
   flex-direction: column;
   gap: 5px;
   padding: 8px 10px;
-  font-size: 11.5px;
+  font-size: calc(11.5px * var(--calc-text-scale));
   background: var(--calc-surface-raised);
   border-bottom: 1px solid var(--calc-toolbar-border);
   color: var(--calc-ink-primary);
@@ -681,8 +689,9 @@ button:focus-visible {
 }
 
 .status-banner-title {
-  font-size: 11.5px;
+  font-size: calc(11.5px * var(--calc-text-scale));
   font-weight: 600;
+  line-height: 1.3;
   color: var(--calc-ink-primary);
   min-width: 0;
   overflow: hidden;
@@ -699,7 +708,7 @@ button:focus-visible {
 }
 
 .status-banner-detail {
-  font-size: 11px;
+  font-size: var(--gotoo-font-size-sm, calc(11px * var(--calc-text-scale)));
   line-height: 1.4;
   color: var(--calc-ink-secondary);
   overflow-wrap: anywhere;
@@ -717,12 +726,13 @@ button:focus-visible {
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  min-width: 24px;
-  min-height: 24px;
-  padding: 0 8px;
+  min-width: var(--gotoo-target-min, 24px);
+  min-height: var(--gotoo-target-min, 24px);
+  padding: 3px 8px;
   border-radius: 5px;
-  font-size: 11px;
+  font-size: var(--gotoo-font-size-sm, calc(11px * var(--calc-text-scale)));
   font-weight: 500;
+  line-height: 1.2;
   color: var(--calc-ink-primary);
   background: var(--calc-hover-bg);
   transition: background-color 120ms ease, color 120ms ease;
@@ -757,7 +767,8 @@ button:focus-visible {
   align-items: center;
   gap: 8px;
   padding: 6px 10px;
-  font-size: 11.5px;
+  font-size: calc(11.5px * var(--calc-text-scale));
+  line-height: 1.3;
   background: var(--calc-surface-raised);
   border-bottom: 1px solid var(--calc-toolbar-border);
   color: var(--calc-ink-primary);
@@ -785,12 +796,13 @@ button:focus-visible {
   align-items: center;
   justify-content: center;
   flex: 0 0 auto;
-  min-width: 24px;
-  min-height: 24px;
-  font-size: 11.5px;
+  min-width: var(--gotoo-target-min, 24px);
+  min-height: var(--gotoo-target-min, 24px);
+  font-size: calc(11.5px * var(--calc-text-scale));
   font-weight: 500;
+  line-height: 1.2;
   color: var(--calc-accent-text);
-  padding: 2px 6px;
+  padding: 3px 6px;
   border-radius: 5px;
   background: var(--calc-accent-soft);
   transition: background-color 120ms ease;
@@ -802,15 +814,14 @@ button:focus-visible {
 
 .toast-close {
   flex: 0 0 auto;
-  width: 24px;
-  height: 24px;
-  min-width: 24px;
-  min-height: 24px;
+  min-width: var(--gotoo-target-min, 24px);
+  min-height: var(--gotoo-target-min, 24px);
+  padding: 2px 5px;
   display: inline-flex;
   align-items: center;
   justify-content: center;
   border-radius: 4px;
-  font-size: 14px;
+  font-size: calc(14px * var(--calc-text-scale));
   line-height: 1;
   color: var(--calc-ink-tertiary);
 }
@@ -1170,7 +1181,7 @@ button.answer-line:focus-visible {
   align-items: center;
   gap: 6px;
   max-width: calc(100% - 20px);
-  min-height: 32px;
+  min-height: max(32px, calc(32px * var(--calc-text-scale)));
   padding: 4px 11px 4px 8px;
   border-radius: 10px;
   background: var(--calc-pill-bg);
@@ -1188,12 +1199,13 @@ button.answer-line:focus-visible {
   align-items: center;
   justify-content: center;
   gap: 2px;
-  min-width: 24px;
-  min-height: 24px;
-  padding: 0 4px;
+  min-width: var(--gotoo-target-min, 24px);
+  min-height: var(--gotoo-target-min, 24px);
+  padding: 2px 4px;
   border-radius: 5px;
-  font-size: 11.5px;
+  font-size: calc(11.5px * var(--calc-text-scale));
   font-weight: 400;
+  line-height: 1.2;
   color: var(--calc-pill-label);
   transition: background-color 120ms ease, color 120ms ease;
   flex: 0 0 auto;
@@ -1208,7 +1220,7 @@ button.answer-line:focus-visible {
 .total-mode-symbol {
   display: none;
   font-weight: 600;
-  font-size: 12px;
+  font-size: var(--gotoo-font-size-md, calc(12px * var(--calc-text-scale)));
   line-height: 1;
 }
 
@@ -1218,7 +1230,7 @@ button.answer-line:focus-visible {
   max-width: calc(100% - 16px);
   gap: 4px;
   padding: 3px 8px 3px 6px;
-  min-height: 30px;
+  min-height: max(30px, calc(30px * var(--calc-text-scale)));
 }
 
 .app-shell.tier-icon-only #total-mode-label {
@@ -1231,7 +1243,7 @@ button.answer-line:focus-visible {
 
 .app-shell.tier-icon-only .more-popover {
   right: 6px;
-  width: min(212px, calc(100% - 12px));
+  width: min(calc(212px * var(--calc-text-scale)), calc(100% - 12px));
   min-width: 0;
 }
 
@@ -1252,13 +1264,14 @@ button.answer-line:focus-visible {
   align-items: center;
   justify-content: center;
   flex: 0 1 auto;
-  min-width: 24px;
+  min-width: var(--gotoo-target-min, 24px);
   max-width: 100%;
-  min-height: 24px;
-  padding: 0 2px;
+  min-height: var(--gotoo-target-min, 24px);
+  padding: 2px 3px;
   border-radius: 5px;
-  font-size: 13.5px;
+  font-size: calc(13.5px * var(--calc-text-scale));
   font-weight: 500;
+  line-height: 1.2;
   font-variant-numeric: tabular-nums;
   color: var(--calc-pill-value);
   transition: color 120ms ease, opacity 120ms ease;
@@ -1275,8 +1288,9 @@ button.answer-line:focus-visible {
 }
 
 .copied-badge {
-  font-size: 11px;
+  font-size: var(--gotoo-font-size-sm, calc(11px * var(--calc-text-scale)));
   font-weight: 500;
+  line-height: 1.2;
   color: var(--calc-success);
   white-space: nowrap;
 }
@@ -1304,15 +1318,20 @@ button.answer-line:focus-visible {
 }
 
 .more-popover {
-  top: 38px;
+  top: calc(max(36px, calc(36px * var(--calc-text-scale))) + 2px);
   right: 8px;
-  width: 212px;
+  width: min(calc(212px * var(--calc-text-scale)), calc(100% - 16px));
+  max-height: calc(100% - max(36px, calc(36px * var(--calc-text-scale))) - 12px);
+  overflow-y: auto;
 }
 
 .total-popover {
   right: 10px;
-  bottom: 48px;
-  min-width: 170px;
+  bottom: calc(max(32px, calc(32px * var(--calc-text-scale))) + 16px);
+  min-width: min(170px, calc(100% - 20px));
+  max-width: calc(100% - 20px);
+  max-height: calc(100% - max(32px, calc(32px * var(--calc-text-scale))) - 26px);
+  overflow-y: auto;
 }
 
 .menu-item {
@@ -1320,10 +1339,12 @@ button.answer-line:focus-visible {
   display: flex;
   align-items: center;
   gap: 6px;
-  height: 26px;
-  padding: 0 8px 0 6px;
+  min-width: var(--gotoo-target-min, 24px);
+  min-height: var(--gotoo-control-min-height, max(24px, calc(26px * var(--calc-text-scale))));
+  padding: 3px 8px 3px 6px;
   border-radius: 6px;
-  font-size: 12px;
+  font-size: var(--gotoo-font-size-md, calc(12px * var(--calc-text-scale)));
+  line-height: 1.25;
   color: var(--calc-ink-primary);
   text-align: left;
   transition: background-color 80ms ease;
@@ -1343,9 +1364,9 @@ button.answer-line:focus-visible {
 }
 
 .menu-check {
-  flex: 0 0 13px;
-  width: 13px;
-  font-size: 11px;
+  flex: 0 0 calc(13px * var(--calc-text-scale));
+  width: calc(13px * var(--calc-text-scale));
+  font-size: var(--gotoo-font-size-sm, calc(11px * var(--calc-text-scale)));
   font-weight: 600;
   color: var(--calc-accent);
   text-align: center;
@@ -1363,7 +1384,7 @@ button.answer-line:focus-visible {
 .menu-meta {
   flex: 0 0 auto;
   margin-left: 8px;
-  font-size: 11px;
+  font-size: var(--gotoo-font-size-sm, calc(11px * var(--calc-text-scale)));
   font-variant-numeric: tabular-nums;
   color: var(--calc-ink-tertiary);
 }
@@ -1378,7 +1399,8 @@ button.answer-line:focus-visible {
   margin-top: 3px;
   padding: 4px 8px 2px;
   border-top: 1px solid var(--calc-toolbar-border);
-  font-size: 10px;
+  font-size: var(--gotoo-font-size-xs, calc(10px * var(--calc-text-scale)));
+  line-height: 1.3;
   color: var(--calc-ink-tertiary);
   text-align: center;
   letter-spacing: 0.01em;

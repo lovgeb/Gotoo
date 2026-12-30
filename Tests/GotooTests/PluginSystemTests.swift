@@ -3999,4 +3999,45 @@ struct PluginSystemTests {
         host.focusWebView()
         #expect(window.firstResponder === reloadBtn)
     }
+
+    @MainActor
+    @Test("PluginBridgeHandler bootstrap script injects shared accessibility tokens and reduced-motion base stylesheet")
+    func bootstrapScriptInjectsSharedAccessibilityBaseStylesheet() throws {
+        let workspace = try Self.makeTempWorkspace(prefix: "gotoo-a11y-bootstrap-test")
+        defer { try? FileManager.default.removeItem(at: workspace) }
+
+        let pluginDir = workspace.appendingPathComponent("minimal-plugin", isDirectory: true)
+        try Self.writePluginFixture(
+            at: pluginDir,
+            id: "com.gotoo.a11y.minimal",
+            name: "Minimal Plugin",
+            permissions: []
+        )
+        let manifest = try PluginManifest.loadAndValidate(from: pluginDir).get()
+        let plugin = LoadedPlugin(manifest: manifest, rootURL: pluginDir, source: .installed, isEnabled: true)
+        let hostContext = MockPluginHostContext()
+        let bridge = PluginBridgeHandler(
+            plugin: plugin,
+            hostContext: hostContext,
+            pluginDataDirectory: workspace.appendingPathComponent("data/minimal", isDirectory: true)
+        )
+
+        #expect(PluginBridgeHandler.accessibilityBaseStyleID == "gotoo-plugin-a11y-base")
+
+        let baseCSS = PluginBridgeHandler.accessibilityBaseCSS
+        #expect(baseCSS.contains("--gotoo-target-min: 24px;"))
+        #expect(baseCSS.contains("--gotoo-control-min-height: max(24px, calc(26px * var(--gotoo-text-scale, 1)));"))
+        #expect(baseCSS.contains("--gotoo-font-size-xs: calc(10px * var(--gotoo-text-scale, 1));"))
+        #expect(baseCSS.contains("--gotoo-font-size-sm: calc(11px * var(--gotoo-text-scale, 1));"))
+        #expect(baseCSS.contains("--gotoo-font-size-md: calc(12px * var(--gotoo-text-scale, 1));"))
+        #expect(baseCSS.contains(":where("))
+        #expect(baseCSS.contains(":root[data-gotoo-reduce-motion=\"true\"]"))
+        #expect(baseCSS.contains("@media (prefers-reduced-motion: reduce)"))
+
+        let bootstrapJS = bridge.makeBootstrapScriptSource()
+        #expect(bootstrapJS.contains("gotoo-plugin-a11y-base"))
+        #expect(bootstrapJS.contains("ensureAccessibilityBaseStylesheet()"))
+        #expect(bootstrapJS.contains("--gotoo-target-min: 24px;"))
+        #expect(bootstrapJS.contains("@media (prefers-reduced-motion: reduce)"))
+    }
 }
