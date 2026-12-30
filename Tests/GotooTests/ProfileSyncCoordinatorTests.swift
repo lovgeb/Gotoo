@@ -435,12 +435,12 @@ struct ProfileSyncCoordinatorTests {
 
     // MARK: - 6. Preferences Catalog Indexing
 
-    @Test("PreferencesCatalog indexes Cross-Mac Folder Sync under Locations")
+    @Test("PreferenceSearchIndex indexes Cross-Mac Folder Sync under Locations")
     func preferencesCatalogIndexesProfileSync() {
-        let icloudMatches = PreferencesCatalog.search("iCloud")
+        let icloudMatches = PreferenceSearchIndex.search("iCloud")
         #expect(icloudMatches.contains(where: { $0.pageID == .locations && $0.keywords.contains("icloud") }))
 
-        let syncthingMatches = PreferencesCatalog.search("syncthing")
+        let syncthingMatches = PreferenceSearchIndex.search("syncthing")
         #expect(syncthingMatches.contains(where: { $0.pageID == .locations }))
     }
 }
