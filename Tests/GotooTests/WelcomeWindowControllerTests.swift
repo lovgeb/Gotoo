@@ -311,6 +311,7 @@ struct WelcomeWindowControllerTests {
             }
 
             #expect(state.settings.hasCompletedPermissionOnboarding == true)
+            state.flushPendingSettingsSaveSync()
             let reloaded = SettingsStore.load(from: settingsURL)
             #expect(reloaded.hasCompletedPermissionOnboarding == true)
         }

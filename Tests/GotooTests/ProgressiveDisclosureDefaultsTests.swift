@@ -153,6 +153,7 @@ struct ProgressiveDisclosureDefaultsTests {
         #expect(tailscaleCalls.count == 1)
         #expect(state.settings.showTailscaleInSidebar == true)
 
+        state.flushPendingSettingsSaveSync()
         let persisted = SettingsStore.load(from: dir.appendingPathComponent("settings.json"))
         #expect(persisted.showRemoteLocations == true)
         #expect(persisted.showSSHConfigHosts == true)
@@ -219,6 +220,7 @@ struct ProgressiveDisclosureDefaultsTests {
         #expect(sshCalls.count >= 1)
         #expect(tailscaleCalls.count >= 1)
 
+        state.flushPendingSettingsSaveSync()
         let saved = SettingsStore.load(from: settingsURL)
         #expect(saved.showCloudLocations == true)
         #expect(saved.showRemoteLocations == true)

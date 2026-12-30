@@ -405,7 +405,9 @@ public final class AppState {
     private var lastFinderFavoritesModDate: Date?
     private var lastFinderFavoritesRefresh: Date?
     private var recentSidebarRebuildScheduled = false
+    private static let settingsSaveDebounceInterval: TimeInterval = 0.25
     private var deferredSettingsSaveWork: DispatchWorkItem?
+    private var hasDirtySettingsSave = false
     nonisolated(unsafe) public private(set) weak var sharedParent: AppState?
     nonisolated(unsafe) private var parentObserverID: UUID?
     nonisolated(unsafe) private var workspaceObservers: [any NSObjectProtocol] = []
@@ -1647,9 +1649,7 @@ public final class AppState {
         TransferSkipRuleEngine.configureGlobal(enabled: settings.transferSkipRulesEnabled, rules: settings.transferSkipRules)
         settings.toolbarActionIDs = ToolbarActionID.deduplicated(settings.toolbarActionIDs)
         SSHHostKeyService.isPromptOnUnknownHostKeyEnabled = settings.sshPromptOnUnknownHostKey
-        deferredSettingsSaveWork?.cancel()
-        deferredSettingsSaveWork = nil
-        SettingsStore.save(settings, to: settingsURL)
+        scheduleDeferredSettingsSave()
         if settings.autoInstallAppPackages != prevAutoInstall
             || settings.autoEjectAfterAppInstall != prevAutoEject
             || settings.autoStashNewItems != prevAutoStash
@@ -1853,7 +1853,7 @@ public final class AppState {
         }
         if let preset { settings.themePreset = preset }
         if let appearance { settings.appearanceMode = appearance }
-        SettingsStore.save(settings, to: settingsURL)
+        scheduleDeferredSettingsSave()
         syncThemeAndAppAppearance()
         emit(.theme)
     }
@@ -1902,7 +1902,7 @@ public final class AppState {
             return
         }
         settings.density = density
-        SettingsStore.save(settings, to: settingsURL)
+        scheduleDeferredSettingsSave()
         emit(.theme)
     }
 
@@ -1913,7 +1913,7 @@ public final class AppState {
         }
         let clamped = UserSettings.clampTextScale(scale)
         settings.textScale = clamped
-        SettingsStore.save(settings, to: settingsURL)
+        scheduleDeferredSettingsSave()
         DesignTokens.configureTextScale(CGFloat(clamped))
         emit(.theme)
     }
@@ -1938,7 +1938,7 @@ public final class AppState {
             return
         }
         settings.motionSpeed = speed
-        SettingsStore.save(settings, to: settingsURL)
+        scheduleDeferredSettingsSave()
         emit(.terminalSettings)
     }
 
@@ -1949,7 +1949,7 @@ public final class AppState {
         }
         let trimmed = familyName.trimmingCharacters(in: .whitespacesAndNewlines)
         settings.uiFontFamily = trimmed
-        SettingsStore.save(settings, to: settingsURL)
+        scheduleDeferredSettingsSave()
         DesignTokens.configureFonts(
             uiFontFamily: settings.uiFontFamily,
             terminalFontFamily: settings.terminalFontFamily
@@ -1964,7 +1964,7 @@ public final class AppState {
         }
         let trimmed = familyName.trimmingCharacters(in: .whitespacesAndNewlines)
         settings.terminalFontFamily = trimmed
-        SettingsStore.save(settings, to: settingsURL)
+        scheduleDeferredSettingsSave()
         DesignTokens.configureFonts(
             uiFontFamily: settings.uiFontFamily,
             terminalFontFamily: settings.terminalFontFamily
@@ -1981,7 +1981,7 @@ public final class AppState {
         var sanitized = SettingsStore.sanitizeImportedSettings(newSettings)
         sanitized.textScale = UserSettings.clampTextScale(sanitized.textScale)
         settings = sanitized
-        SettingsStore.save(settings, to: settingsURL)
+        scheduleDeferredSettingsSave()
         TaskQueue.shared.maxConcurrent = sanitized.maxConcurrentTasks
         TaskQueue.shared.uploadBandwidthLimitKBps = max(0, sanitized.uploadBandwidthLimitKBps)
         TaskQueue.shared.downloadBandwidthLimitKBps = max(0, sanitized.downloadBandwidthLimitKBps)
@@ -2007,7 +2007,7 @@ public final class AppState {
             return
         }
         settings.showHiddenFiles.toggle()
-        SettingsStore.save(settings, to: settingsURL)
+        scheduleDeferredSettingsSave()
         emit(.layout)
         setStatus(settings.showHiddenFiles ? "已显示隐藏文件" : "已隐藏点文件", severity: .info)
     }
@@ -4784,19 +4784,40 @@ public final class AppState {
         scheduleDeferredSettingsSave()
     }
 
+    /// Cancels any pending debounced settings save, synchronously persists dirty settings if needed,
+    /// and drains `SettingsStore`'s serial I/O queue before returning.
+    @discardableResult
+    public func flushPendingSettingsSaveSync() -> Bool {
+        if let sharedParent {
+            return sharedParent.flushPendingSettingsSaveSync()
+        }
+        deferredSettingsSaveWork?.cancel()
+        deferredSettingsSaveWork = nil
+        var wrote = true
+        if hasDirtySettingsSave {
+            hasDirtySettingsSave = false
+            wrote = SettingsStore.save(settings, to: settingsURL)
+        }
+        SettingsStore.flushPendingWrites()
+        return wrote
+    }
+
     private func scheduleDeferredSettingsSave() {
+        hasDirtySettingsSave = true
         deferredSettingsSaveWork?.cancel()
         let work = DispatchWorkItem { [weak self] in
             MainActor.assumeIsolated {
                 guard let self else { return }
                 self.deferredSettingsSaveWork = nil
+                guard self.hasDirtySettingsSave else { return }
+                self.hasDirtySettingsSave = false
                 let snapshot = self.settings
                 let url = self.settingsURL
                 SettingsStore.saveAsync(snapshot, to: url)
             }
         }
         deferredSettingsSaveWork = work
-        DispatchQueue.main.asyncAfter(deadline: .now() + 0.25, execute: work)
+        DispatchQueue.main.asyncAfter(deadline: .now() + Self.settingsSaveDebounceInterval, execute: work)
     }
 
     // MARK: - 暂存架 (Stash Shelf)
