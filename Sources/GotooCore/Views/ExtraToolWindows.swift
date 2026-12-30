@@ -3896,6 +3896,7 @@ public final class ConvertAndShrinkWindowController: GotooAccessibleWindowContro
         // Scaled row and control metrics shared across all four settings cards.
         let sectionTitleH = layout.labelHeight(16)
         let rowLabelW = layout.labelWidth(96, maxWidth: floor(cardContentW * 0.34))
+        let controlX = leftX + rowLabelW + layout.dimension(8)
         let popUpH = max(layout.targetHeight(26), ceil(formatPopUp.intrinsicContentSize.height))
         let segH = max(layout.targetHeight(26), ceil(pdfModeSegmented.intrinsicContentSize.height))
         let sliderH = layout.targetHeight(24)
