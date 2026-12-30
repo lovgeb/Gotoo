@@ -493,8 +493,15 @@
   }
 
   function renderAll() {
+    const isSizeSort = state.sortBy === "size";
     if (els.sortLabel) {
-      els.sortLabel.textContent = state.sortBy === "size" ? t("sort.size") : t("sort.name");
+      els.sortLabel.textContent = isSizeSort ? t("sort.size") : t("sort.name");
+    }
+    if (els.sortBtn) {
+      els.sortBtn.setAttribute(
+        "aria-label",
+        isSizeSort ? t("sort.ariaLabel.size") : t("sort.ariaLabel.name")
+      );
     }
     renderSummary();
     renderManagerChips();

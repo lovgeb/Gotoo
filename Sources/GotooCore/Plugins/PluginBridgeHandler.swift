@@ -413,12 +413,48 @@ public final class PluginBridgeHandler: NSObject, WKScriptMessageHandlerWithRepl
         return "\"\(cleaned)\", \(fallback)"
     }
 
+    public static let accessibilityBaseStyleID = "gotoo-plugin-a11y-base"
+
+    public static let accessibilityBaseCSS = """
+        :root {
+          --gotoo-target-min: 24px;
+          --gotoo-control-min-height: max(24px, calc(26px * var(--gotoo-text-scale, 1)));
+          --gotoo-font-size-xs: calc(10px * var(--gotoo-text-scale, 1));
+          --gotoo-font-size-sm: calc(11px * var(--gotoo-text-scale, 1));
+          --gotoo-font-size-md: calc(12px * var(--gotoo-text-scale, 1));
+        }
+        :where(button, [role="button"], [role="menuitem"], [role="menuitemcheckbox"], [role="menuitemradio"]) {
+          min-width: var(--gotoo-target-min);
+          min-height: var(--gotoo-target-min);
+        }
+        :where(:root[data-gotoo-reduce-motion="true"] *, :root[data-gotoo-reduce-motion="true"] *::before, :root[data-gotoo-reduce-motion="true"] *::after) {
+          animation-duration: 0.01ms !important;
+          animation-iteration-count: 1 !important;
+          transition-duration: 0.01ms !important;
+          transition: none !important;
+          animation: none !important;
+          scroll-behavior: auto !important;
+        }
+        @media (prefers-reduced-motion: reduce) {
+          :where(*, *::before, *::after) {
+            animation-duration: 0.01ms !important;
+            animation-iteration-count: 1 !important;
+            transition-duration: 0.01ms !important;
+            transition: none !important;
+            animation: none !important;
+            scroll-behavior: auto !important;
+          }
+        }
+        """
+
     /// 构造注入 `.atDocumentStart` 的冻结 `window.gotoo` Bridge 与初始 `--gotoo-*` CSS 变量脚本。
     public func makeBootstrapScriptSource() -> String {
         let pluginIDLiteral = Self.jsonLiteral(plugin.id)
         let versionLiteral = Self.jsonLiteral(plugin.manifest.version)
         let channelLiteral = Self.jsonLiteral(Self.channelName)
         let initialLocaleLiteral = Self.jsonLiteral(currentLocale)
+        let a11yStyleIDLiteral = Self.jsonLiteral(Self.accessibilityBaseStyleID)
+        let a11yBaseCSSLiteral = Self.jsonLiteral(Self.accessibilityBaseCSS)
         let initialThemeLiteral: String
         if hasEffectivePermission(.themeRead) {
             initialThemeLiteral = Self.jsonObjectLiteral(currentThemePayload()) ?? "null"
@@ -434,6 +470,8 @@ public final class PluginBridgeHandler: NSObject, WKScriptMessageHandlerWithRepl
               const CHANNEL = \(channelLiteral);
               const CAN_READ_THEME = \(hasThemePermission);
               const CAN_READ_WORKSPACE = \(hasWorkspaceMetaPermission);
+              const A11Y_STYLE_ID = \(a11yStyleIDLiteral);
+              const A11Y_BASE_CSS = \(a11yBaseCSSLiteral);
               const themeListeners = new Set();
               const localeListeners = new Set();
               const selectionListeners = new Set();
@@ -441,6 +479,23 @@ public final class PluginBridgeHandler: NSObject, WKScriptMessageHandlerWithRepl
               let lifecycleHandlers = { flushDirty: null, saveDirty: null, discardDirty: null };
               let currentLocale = \(initialLocaleLiteral);
               let lastOpenedFile = null;
+
+              function ensureAccessibilityBaseStylesheet() {
+                if (!document || typeof document.createElement !== "function") { return; }
+                let styleEl = typeof document.getElementById === "function" ? document.getElementById(A11Y_STYLE_ID) : null;
+                if (!styleEl) {
+                  styleEl = document.createElement("style");
+                  styleEl.id = A11Y_STYLE_ID;
+                  styleEl.textContent = A11Y_BASE_CSS;
+                }
+                const target = document.head || document.documentElement;
+                if (!target) { return; }
+                if (document.head && styleEl.parentNode !== document.head) {
+                  document.head.insertBefore(styleEl, document.head.firstChild);
+                } else if (!styleEl.parentNode) {
+                  target.appendChild(styleEl);
+                }
+              }
 
               function normalizeLocale(raw) {
                 if (typeof raw !== "string") { return "en"; }
@@ -461,9 +516,11 @@ public final class PluginBridgeHandler: NSObject, WKScriptMessageHandlerWithRepl
                 }
               }
 
+              ensureAccessibilityBaseStylesheet();
               applyLocaleDOM(currentLocale);
               if (document && typeof document.addEventListener === "function") {
                 document.addEventListener("DOMContentLoaded", function() {
+                  ensureAccessibilityBaseStylesheet();
                   applyLocaleDOM(currentLocale);
                 }, { once: true });
               }
