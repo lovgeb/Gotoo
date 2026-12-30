@@ -249,7 +249,13 @@ public enum PathBarCommandRouter {
 
         // If the user typed an absolute or home-relative argument, complete directly without MainActor hop.
         if rawArg.hasPrefix("/") || rawArg.hasPrefix("~") {
-            guard let completedPath = completeAbsoluteOrHomePathPrefix(rawArg) else { return nil }
+            guard
+                let completedPath = completeAbsoluteOrHomePathPrefix(
+                    rawArg,
+                    includeHiddenFiles: false,
+                    allowDotPrefixedHiddenFiles: false
+                )
+            else { return nil }
             return "\(commandToken) \(completedPath)"
         }
 
@@ -377,7 +383,11 @@ public enum PathBarCommandRouter {
         return nil
     }
 
-    private static func completeAbsoluteOrHomePathPrefix(_ input: String) -> String? {
+    internal static func completeAbsoluteOrHomePathPrefix(
+        _ input: String,
+        includeHiddenFiles: Bool = false,
+        allowDotPrefixedHiddenFiles: Bool = false
+    ) -> String? {
         let trimmed = input.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return nil }
         let hadTilde = trimmed.hasPrefix("~")
@@ -395,16 +405,21 @@ public enum PathBarCommandRouter {
             prefix = url.lastPathComponent
         }
 
+        let allowHidden = includeHiddenFiles || (allowDotPrefixedHiddenFiles && prefix.hasPrefix("."))
+        let enumerationOptions: FileManager.DirectoryEnumerationOptions = allowHidden ? [] : [.skipsHiddenFiles]
+
         let candidates =
             (try? fm.contentsOfDirectory(
                 at: searchDir,
                 includingPropertiesForKeys: [.isDirectoryKey],
-                options: [.skipsHiddenFiles]
+                options: enumerationOptions
             ))?.filter { url in
                 let isDir = (try? url.resourceValues(forKeys: [.isDirectoryKey]).isDirectory) ?? false
                 guard isDir else { return false }
+                let name = url.lastPathComponent
+                if !allowHidden && name.hasPrefix(".") { return false }
                 if prefix.isEmpty { return true }
-                return url.lastPathComponent.lowercased().hasPrefix(prefix.lowercased())
+                return name.lowercased().hasPrefix(prefix.lowercased())
             }.sorted { $0.lastPathComponent.localizedStandardCompare($1.lastPathComponent) == .orderedAscending } ?? []
 
         guard !candidates.isEmpty else { return nil }

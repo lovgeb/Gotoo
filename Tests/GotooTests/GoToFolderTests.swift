@@ -300,6 +300,35 @@ struct GoToFolderTests {
         #expect(completed == dir.appendingPathComponent(".config").path + "/")
     }
 
+    @MainActor
+    @Test("PathBarView.completePathPrefix respects includeHiddenFiles for hidden directories")
+    func pathBarIncludeHiddenFilesCompletion() throws {
+        let dir = try makeTempDirectory(prefix: "gotoo-pathbar-hidden")
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        try FileManager.default.createDirectory(at: dir.appendingPathComponent(".secret"), withIntermediateDirectories: true)
+
+        let skipped = PathBarView.completePathPrefix(dir.path + "/", includeHiddenFiles: false)
+        #expect(skipped == nil)
+
+        let included = PathBarView.completePathPrefix(dir.path + "/", includeHiddenFiles: true)
+        #expect(included == dir.appendingPathComponent(".secret").path + "/")
+    }
+
+    @MainActor
+    @Test("PathBarView.completePathPrefix preserves tilde re-contraction for home-relative paths")
+    func pathBarTildeRecontractionCompletion() throws {
+        let uniqueName = "gotoo-tilde-test-\(UUID().uuidString)"
+        let homeDir = FileManager.default.homeDirectoryForCurrentUser
+        let homeTempDir = homeDir.appendingPathComponent(uniqueName, isDirectory: true)
+        try FileManager.default.createDirectory(at: homeTempDir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: homeTempDir) }
+
+        let partial = String(uniqueName.dropLast(4))
+        let completed = PathBarView.completePathPrefix("~/\(partial)")
+        #expect(completed == "~/\(uniqueName)/")
+    }
+
     // MARK: - 7. GoToFolderPanel UI, Keyboard Navigation, Validation, & VoiceOver
 
     @Test("GoToFolderPanel supports dotfile Tab completion, Return navigation, Cmd+Return new tab, invalid path hint, and VoiceOver")
