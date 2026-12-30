@@ -116,7 +116,6 @@ public final class GotooIntentRouter {
 
 // MARK: - AppEntity for SavedWorkspace
 
-@available(macOS 14.0, *)
 public struct WorkspaceAppEntity: AppEntity, Hashable, Sendable {
 
     public static let typeDisplayRepresentation: TypeDisplayRepresentation = TypeDisplayRepresentation(name: "Workspace")
@@ -151,7 +150,6 @@ public struct WorkspaceAppEntity: AppEntity, Hashable, Sendable {
     }
 }
 
-@available(macOS 14.0, *)
 public struct WorkspaceAppEntityQuery: EntityStringQuery, Sendable {
 
     public init() {}
@@ -187,7 +185,6 @@ public struct WorkspaceAppEntityQuery: EntityStringQuery, Sendable {
 
 // MARK: - Five Non-Destructive AppIntents
 
-@available(macOS 14.0, *)
 public struct OpenWorkspaceIntent: AppIntent {
 
     public static let title: LocalizedStringResource = "Open Workspace"
@@ -215,7 +212,6 @@ public struct OpenWorkspaceIntent: AppIntent {
     }
 }
 
-@available(macOS 14.0, *)
 public struct OpenFolderIntent: AppIntent {
 
     public static let title: LocalizedStringResource = "Open Folder"
@@ -249,7 +245,6 @@ public struct OpenFolderIntent: AppIntent {
     }
 }
 
-@available(macOS 14.0, *)
 public struct NewWorkspaceIntent: AppIntent {
 
     public static let title: LocalizedStringResource = "New Workspace"
@@ -280,7 +275,6 @@ public struct NewWorkspaceIntent: AppIntent {
     }
 }
 
-@available(macOS 14.0, *)
 public struct AddFilesToStashIntent: AppIntent {
 
     public static let title: LocalizedStringResource = "Add Files to Stash"
@@ -313,7 +307,6 @@ public struct AddFilesToStashIntent: AppIntent {
     }
 }
 
-@available(macOS 14.0, *)
 public struct OpenDedupeStudioIntent: AppIntent {
 
     public static let title: LocalizedStringResource = "Open Dedupe Studio"
@@ -360,7 +353,6 @@ public struct OpenDedupeStudioIntent: AppIntent {
 
 // MARK: - AppShortcutsProvider
 
-@available(macOS 14.0, *)
 public struct GotooAppShortcutsProvider: AppShortcutsProvider {
 
     public static var appShortcuts: [AppShortcut] {
