@@ -1534,14 +1534,9 @@ struct TabDragAndFreeLayoutTests {
 
         let paneA = makePane(path: "/tmp")
         let paneB = makePane(path: "/tmp")
+        let tab = WindowTab(layout: .vertical, panes: [paneA, paneB], activePaneID: paneA.id)
         let grid = WorkspaceGridView(frame: NSRect(x: 0, y: 0, width: 800, height: 480))
-        grid.configure(
-            panes: [paneA, paneB],
-            layout: .vertical,
-            activePaneID: paneA.id,
-            maximizedPaneID: nil,
-            syncOn: false
-        )
+        grid.sync(tab: tab, alwaysShowHeaders: true, hasSidebar: false, hasPreview: false)
         grid.layoutSubtreeIfNeeded()
 
         let paneViewA = try #require(grid.paneViews[paneA.id])
