@@ -782,13 +782,9 @@ public final class ViewOptionsPanelController: NSObject, NSWindowDelegate, Gotoo
     internal var sortKeyPopUpForTesting: GotooPopUpButton { sortKeyPopUp }
     internal var sortOrderPopUpForTesting: GotooPopUpButton { sortOrderPopUp }
     internal var iconSizeSliderForTesting: NSSlider { iconSizeSlider }
-    internal var columnCheckBoxesForTesting: [String: GotooCheckBox] {
-        Dictionary(uniqueKeysWithValues: columnCheckBoxes.map { ($0.id, $0.checkBox) })
-    }
     internal var calculateAllSizesCheckBoxForTesting: GotooCheckBox { calculateAllSizesCheckBox }
     internal var useAsDefaultsButtonForTesting: GotooPillButton { useAsDefaultsButton }
     internal var resetFolderButtonForTesting: GotooPillButton { resetFolderButton }
-    internal var folderSubtitleLabelForTesting: NSTextField { folderBadgeLabel }
     internal var searchNoticeLabelForTesting: NSTextField { searchNoticeLabel }
     internal var viewModeLabelForTesting: NSTextField { viewModeLabel }
     internal var groupByLabelForTesting: NSTextField { groupByLabel }

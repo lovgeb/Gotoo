@@ -233,7 +233,6 @@ public final class WelcomeWindowController: GotooAccessibleWindowController, NSW
     internal var fdaOpenSettingsButtonForTesting: GotooPillButton { fdaOpenSettingsButton }
     internal var setDefaultFMButtonForTesting: GotooPillButton { setDefaultFMButton }
     internal var openAIPrefsButtonForTesting: GotooPillButton { openAIPrefsButton }
-    internal var mcpClientStatusesForTesting: [SystemIntegrationService.MCPClientStatus] { mcpClientStatuses }
     internal var mcpClientBadgesForTesting: [SystemIntegrationService.MCPClientKind: GotooStatusBadge] {
         Dictionary(uniqueKeysWithValues: mcpClientRows.map { ($0.client, $0.statusBadge) })
     }
@@ -247,7 +246,6 @@ public final class WelcomeWindowController: GotooAccessibleWindowController, NSW
     internal var mcpClientRowsForTesting: [MCPClientStatusRowView] { mcpClientRows }
     internal var mcpCardForTesting: NSView { mcpCard }
     internal var openMCPPrefsButtonForTesting: GotooPillButton { openMCPPrefsButton }
-    internal var mcpFeedbackTextForTesting: String? { mcpFeedback }
 
     internal func triggerOpenFullDiskAccessSettingsForTesting() {
         openFullDiskAccessSettingsClicked()

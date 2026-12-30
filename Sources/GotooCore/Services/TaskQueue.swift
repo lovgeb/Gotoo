@@ -641,8 +641,6 @@ public final class TaskQueue {
         self.journalURL = journalURL
     }
 
-    public var hasPendingAutoRetryForTesting: Bool { !pendingRetryTasks.isEmpty }
-
     public func hasPendingAutoRetry(for taskID: UUID) -> Bool {
         pendingRetryTasks[taskID] != nil
     }
@@ -2391,7 +2389,6 @@ public final class TaskListWindowController: GotooAccessibleWindowController, Go
     public var tableRowHeightForTesting: CGFloat { table.rowHeight }
     public var isCopyFeedbackVisibleForTesting: Bool { !copyFeedbackLabel.isHidden }
     public var copyFeedbackTextForTesting: String { copyFeedbackLabel.stringValue }
-    public var summaryTextForTesting: String { summaryLabel.stringValue }
     public var tableColumnTitlesForTesting: [String] { table.tableColumns.map(\.title) }
     public var footerButtonTitlesForTesting: [String] {
         [exportLogsButton, retryFailedButton, pauseAllButton, stopAllButton, clearButton].map(\.title)

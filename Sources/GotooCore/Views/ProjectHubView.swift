@@ -28,7 +28,6 @@ public final class ProjectHubView: NSView, NSTextFieldDelegate, GotooThemeable {
 
     public var mountedVolumeSnapshotsOverrideForTesting: [ProjectHubMountedVolumeSnapshot]?
     public var displayedItemsForTesting: [ProjectHubItem] { displayedItems }
-    public var activityItemsForTesting: [ProjectHubActivityItem] { activityItems }
     public var isActivityRailDockedForTesting: Bool { isActivityRailDocked }
     public var isActivityToggleButtonVisibleForTesting: Bool { !activityToggleBtn.isHidden }
     public var activeFolderWatcherCountForTesting: Int { folderWatchers.count }
@@ -43,9 +42,6 @@ public final class ProjectHubView: NSView, NSTextFieldDelegate, GotooThemeable {
     }
     internal var pinnedChipViewsForTesting: [ProjectHubPinnedChipView] {
         pinnedChipViews
-    }
-    internal var activityRowViewsForTesting: [ProjectHubActivityRowView] {
-        activityRailView.rowViewsForTesting
     }
 
     private var displayedItems: [ProjectHubItem] = []
@@ -1071,8 +1067,6 @@ internal final class ProjectHubActivityRailView: NSView, GotooThemeable {
     private var rowViews: [ProjectHubActivityRowView] = []
     private let emptyLabel = NSTextField.gotooOpticallyCenteredLabel("", font: DesignTokens.fontSmall(11.5), alignment: .center)
 
-    internal var rowViewsForTesting: [ProjectHubActivityRowView] { rowViews }
-
     override var isFlipped: Bool { true }
 
     override init(frame frameRect: NSRect) {
@@ -1389,7 +1383,6 @@ internal final class ProjectHubItemCardView: GotooFocusableView, GotooThemeable 
     internal var subtitleLabelForTesting: NSTextField { subtitleLabel }
     internal var offlineBadgeLabelForTesting: NSTextField { offlineBadgeLabel }
     internal var locateButtonForTesting: GotooPillButton { locateBtn }
-    internal var pinButtonForTesting: GotooHoverButton { pinBtn }
     internal var starButtonForTesting: GotooHoverButton { starBtn }
     internal var removeButtonForTesting: GotooHoverButton { removeBtn }
     internal var availabilityForTesting: ProjectHubItemAvailability { availability }

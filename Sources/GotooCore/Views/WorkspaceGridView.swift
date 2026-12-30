@@ -49,10 +49,6 @@ public final class PaneTopDragHandleView: GotooFocusableView {
         currentPillRect
     }
 
-    internal var pillColorForTesting: NSColor {
-        currentPillColor
-    }
-
     internal var pillBorderWidthForTesting: CGFloat {
         pillLayer.borderWidth
     }

@@ -9300,12 +9300,6 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
         }
     }
 
-    internal func waitForMCPStatusRefreshForTesting() async {
-        if let task = mcpStatusRefreshTask {
-            await task.value
-        }
-    }
-
     internal func performMCPClientAction(
         client: SystemIntegrationService.MCPClientKind,
         action: SystemIntegrationService.MCPConfigMutationAction

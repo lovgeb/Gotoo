@@ -2839,11 +2839,6 @@ public final class FileInfoWindowController: GotooAccessibleWindowController, NS
         applyHiddenExtension(hidden)
     }
 
-    public func triggerLockForTesting(_ locked: Bool) {
-        lockedCheck.isChecked = locked
-        applyLockState(locked)
-    }
-
     public func triggerApplyTagForTesting(_ tagName: String) {
         guard let pair = tagDotButtons.first(where: { $0.name == tagName }) else { return }
         applyTag(pair.button)
@@ -2868,10 +2863,6 @@ public final class FileInfoWindowController: GotooAccessibleWindowController, NS
 
     internal func triggerCopyPathForTesting() {
         copyPath()
-    }
-
-    internal func triggerCopyAllPathsForTesting() {
-        copyAllPaths()
     }
 
     public func triggerClearTagForTesting() {

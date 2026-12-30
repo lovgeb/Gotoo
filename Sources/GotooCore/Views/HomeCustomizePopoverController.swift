@@ -172,9 +172,7 @@ public final class HomeCustomizePopoverController: NSViewController, TextScaleRe
     private let resetButton = GotooPillButton(title: "", symbol: "arrow.counterclockwise", style: .ghost)
 
     internal var recentsSwitchForTesting: GotooToggleSwitch { recentsSwitch }
-    internal var downloadsSwitchForTesting: GotooToggleSwitch { downloadsSwitch }
     internal var diskSwitchForTesting: GotooToggleSwitch { diskSwitch }
-    internal var pinnedSwitchForTesting: GotooToggleSwitch { pinnedSwitch }
     internal var choosePinnedFolderButtonForTesting: GotooPillButton { choosePinnedFolderButton }
     internal var noneBackgroundButtonForTesting: GotooPillButton { noneBackgroundButton }
     internal var customImageButtonForTesting: GotooPillButton { customImageButton }
@@ -188,7 +186,6 @@ public final class HomeCustomizePopoverController: NSViewController, TextScaleRe
     internal var rowLabelsForTesting: [NSTextField] {
         [recentsRowLabel, downloadsRowLabel, diskRowLabel, pinnedRowLabel]
     }
-    internal var pinnedFolderValueLabelForTesting: NSTextField { pinnedFolderValueLabel }
     internal var blurTitleLabelForTesting: NSTextField { blurTitleLabel }
     internal var blurValueLabelForTesting: NSTextField { blurValueLabel }
     internal var tintTitleLabelForTesting: NSTextField { tintTitleLabel }

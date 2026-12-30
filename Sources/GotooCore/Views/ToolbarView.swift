@@ -1045,7 +1045,6 @@ public final class ToolbarView: NSView {
     internal var viewModeCompactButtonForTesting: IconToolButton { viewModeCompactBtn }
     internal var visibleActionIDsForTesting: [ToolbarActionID] { currentVisibleActionIDs }
     internal var overflowActionIDsForTesting: [ToolbarActionID] { currentOverflowActionIDs }
-    internal var currentLayoutTierForTesting: Int { currentLayoutTier }
     internal func buttonForTesting(_ action: ToolbarActionID) -> IconToolButton { actionButton(for: action) }
     internal func makeContextMenuForTesting() -> NSMenu { makeToolbarContextMenu() }
 

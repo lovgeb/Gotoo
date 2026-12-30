@@ -282,7 +282,6 @@ public final class SmartCleanWindowController: NSWindowController, GotooThemeabl
     public var tableForTesting: NSTableView { table }
     internal var smartCleanTableForTesting: SmartCleanTableView { table }
     internal var titleLabelForTesting: NSTextField { titleLabel }
-    internal var volumeSummaryLabelForTesting: NSTextField { volumeSummaryLabel }
     internal var statusLabelForTesting: NSTextField { statusLabel }
     internal var emptyStateBoxForTesting: PanelEmptyOverlayView { emptyStateBox }
 
@@ -1445,7 +1444,6 @@ internal final class SmartCleanCategoryCell: NSTableCellView {
     internal var expandButtonForTesting: GotooPillButton { expandBtn }
     internal var checkBoxForTesting: GotooCheckBox { checkBox }
     internal var titleLabelForTesting: NSTextField { titleLabel }
-    internal var countLabelForTesting: NSTextField { countLabel }
     internal var sizeLabelForTesting: NSTextField { sizeLabel }
 
     override init(frame frameRect: NSRect) {
@@ -1595,8 +1593,6 @@ internal final class SmartCleanItemCell: NSTableCellView {
     internal var sizeLabelForTesting: NSTextField { sizeLabel }
     internal var quickLookButtonForTesting: GotooPillButton { quickLookButton }
     internal var revealButtonForTesting: GotooPillButton { revealButton }
-    internal var uninstallButtonForTesting: GotooPillButton { uninstallButton }
-    internal var isShowingHeldApartWarningForTesting: Bool { !heldApartIcon.isHidden }
 
     override init(frame frameRect: NSRect) {
         super.init(frame: frameRect)

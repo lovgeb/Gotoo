@@ -88,7 +88,6 @@ public final class FolderSymbolPickerSheetController: GotooAccessibleWindowContr
     internal var cancelButtonForTesting: GotooPillButton { cancelButton }
     internal var applyButtonForTesting: GotooPillButton { applyButton }
     internal var titleLabelForTesting: NSTextField { titleLabel }
-    internal var reasonLabelForTesting: NSTextField { reasonLabel }
     internal var previewCardForTesting: BackgroundView { previewCard }
 
     internal func setSearchQueryForTesting(_ query: String) {
