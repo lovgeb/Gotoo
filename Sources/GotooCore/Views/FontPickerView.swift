@@ -8,7 +8,7 @@ public enum FontPickerMode: Sendable {
 // MARK: - 字体选择器按钮（与 GotooPopUpButton 统一视觉与光学居中规范）
 
 @MainActor
-public final class GotooFontPickerButton: NSView {
+public final class GotooFontPickerButton: NSView, TextScaleResponsive {
 
     public let mode: FontPickerMode
     public var isEnabled: Bool = true {
@@ -44,12 +44,39 @@ public final class GotooFontPickerButton: NSView {
     required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
 
     public override var intrinsicContentSize: NSSize {
-        NSSize(width: 220, height: 26)
+        let font = resolvedLabelFont()
+        let lineH = ceil(font.ascender - font.descender)
+        let h: CGFloat =
+            DesignTokens.activeTextScale <= 1.0
+            ? 26
+            : max(DesignTokens.scaledDimension(26), lineH + 10)
+        return NSSize(width: 220, height: h)
     }
 
     public func applyTheme() {
+        invalidateIntrinsicContentSize()
         activePopover?.applyTheme()
+        needsLayout = true
         needsDisplay = true
+    }
+
+    public func applyTextScale() {
+        invalidateIntrinsicContentSize()
+        activePopover?.applyTextScale()
+        needsLayout = true
+        needsDisplay = true
+    }
+
+    internal func resolvedLabelFont() -> NSFont {
+        if selectedFamily.isEmpty || !SystemFontCatalog.isFamilyInstalled(selectedFamily) {
+            return DesignTokens.fontSmall(12)
+        }
+        return SystemFontCatalog.resolveFont(
+            familyName: selectedFamily,
+            size: 12 * DesignTokens.activeTextScale,
+            weight: .regular,
+            monospacedFallback: mode == .terminal
+        )
     }
 
     public func closePopover() {
@@ -182,25 +209,17 @@ public final class GotooFontPickerButton: NSView {
 
         let scale = GotooTextMetrics.resolvedBackingScale(fallback: window?.backingScaleFactor ?? 2.0)
         let title = SystemFontCatalog.displayTitle(for: selectedFamily, isTerminal: mode == .terminal)
-        let labelFont: NSFont = {
-            if selectedFamily.isEmpty || !SystemFontCatalog.isFamilyInstalled(selectedFamily) {
-                return DesignTokens.fontSmall(12)
-            }
-            return SystemFontCatalog.resolveFont(
-                familyName: selectedFamily,
-                size: 12,
-                weight: .regular,
-                monospacedFallback: mode == .terminal
-            )
-        }()
+        let labelFont = resolvedLabelFont()
         let attrs: [NSAttributedString.Key: Any] = [
             .font: labelFont,
             .foregroundColor: theme.inkPrimary,
         ]
+        let chevronPointSize = min(16, DesignTokens.scaledDimension(10))
+        let chevronWidth = max(14, DesignTokens.scaledDimension(14))
         let textMidY = GotooTextMetrics.drawOpticallyCenteredText(
             title,
             attributes: attrs,
-            in: NSRect(x: 10, y: 0, width: max(20, bounds.width - 32), height: bounds.height),
+            in: NSRect(x: 10, y: 0, width: max(20, bounds.width - chevronWidth - 18), height: bounds.height),
             isFlipped: false,
             backingScale: scale,
             centerByInkContent: true
@@ -208,10 +227,10 @@ public final class GotooFontPickerButton: NSView {
 
         GotooSymbolMetrics.drawCenteredSymbol(
             "chevron.up.chevron.down",
-            pointSize: 10,
+            pointSize: chevronPointSize,
             weight: .medium,
             tint: theme.inkSecondary,
-            in: NSRect(x: bounds.width - 22, y: textMidY - bounds.height / 2, width: 14, height: bounds.height),
+            in: NSRect(x: bounds.width - chevronWidth - 8, y: textMidY - bounds.height / 2, width: chevronWidth, height: bounds.height),
             backingScale: scale,
             isFlipped: false
         )
@@ -227,15 +246,17 @@ public final class FontPickerPopoverController: NSViewController, NSWindowDelega
 
     public var onSelectFont: ((String) -> Void)?
     public var onClosed: (() -> Void)?
+    public var announcementService: AccessibilityAnnouncementService = .shared
 
     public let mode: FontPickerMode
     public private(set) var selectedFamily: String
     public private(set) var monospaceOnly: Bool
 
     private let panelHost = FloatingPopoverPanelHost()
+    private weak var anchorView: NSView?
 
-    private let panelWidth: CGFloat = 320
-    private let panelHeight: CGFloat = 368
+    private let basePanelWidth: CGFloat = 320
+    private let basePanelHeight: CGFloat = 368
 
     private let searchField = GotooCapsuleSearchField(frame: .zero)
     private let filterPill = GotooSegmentedPill(titles: ["等宽字体", "全部字体"])
@@ -256,6 +277,9 @@ public final class FontPickerPopoverController: NSViewController, NSWindowDelega
     public var panelForTesting: NSPanel? { panelHost.panel }
     public var filteredOptionsForTesting: [SystemFontOption] { filteredOptions }
     public var highlightedIndexForTesting: Int { highlightedIndex }
+    internal var filterPillForTesting: GotooSegmentedPill { filterPill }
+    internal var countLabelForTesting: NSTextField { countLabel }
+    internal var tableViewForTesting: NSTableView { tableView }
 
     public init(mode: FontPickerMode, selectedFamily: String = "") {
         self.mode = mode
@@ -277,7 +301,8 @@ public final class FontPickerPopoverController: NSViewController, NSWindowDelega
     required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
 
     public override func loadView() {
-        let surface = FloatingPopoverSurfaceView(frame: NSRect(x: 0, y: 0, width: panelWidth, height: panelHeight))
+        let initialSize = effectivePanelSize()
+        let surface = FloatingPopoverSurfaceView(frame: NSRect(origin: .zero, size: initialSize))
         surface.onDidLayout = { [weak self] in
             self?.layoutContent()
         }
@@ -288,14 +313,15 @@ public final class FontPickerPopoverController: NSViewController, NSWindowDelega
         super.viewDidLoad()
         setupViews()
         registerForThemeUpdates()
-        reloadOptions(forceRefresh: true)
+        reloadOptions(forceRefresh: true, announce: false)
         applyTheme()
     }
 
     private func setupViews() {
         searchField.placeholderString = "搜索系统已安装字体（中/英文）…"
         searchField.onTextChanged = { [weak self] query in
-            self?.applySearchQuery(query)
+            guard let self else { return }
+            self.applySearchQuery(query, announce: self.isShown)
         }
         view.addSubview(searchField)
 
@@ -314,7 +340,7 @@ public final class FontPickerPopoverController: NSViewController, NSWindowDelega
         view.addSubview(topHairline)
 
         let col = NSTableColumn(identifier: NSUserInterfaceItemIdentifier("font"))
-        col.width = panelWidth - 20
+        col.width = basePanelWidth - 20
         tableView.addTableColumn(col)
         tableView.headerView = nil
         tableView.style = .plain
@@ -349,38 +375,74 @@ public final class FontPickerPopoverController: NSViewController, NSWindowDelega
         layoutContent()
     }
 
+    private func availableVisibleScreenFrame() -> NSRect? {
+        if let anchorWin = anchorView?.window {
+            return (anchorWin.screen ?? NSScreen.main)?.visibleFrame
+        }
+        return (panelHost.panel?.screen ?? NSScreen.main)?.visibleFrame
+    }
+
+    private func effectivePanelSize() -> NSSize {
+        let pad: CGFloat = 12
+        let scaledW = DesignTokens.scaledDimension(basePanelWidth)
+        let scaledH = DesignTokens.scaledDimension(basePanelHeight)
+        let minRequiredW: CGFloat =
+            mode == .terminal
+            ? max(scaledW, ceil(filterPill.intrinsicContentSize.width) + pad * 2)
+            : scaledW
+        guard let visibleFrame = availableVisibleScreenFrame() else {
+            return NSSize(width: minRequiredW, height: scaledH)
+        }
+        let maxW = max(basePanelWidth, floor(visibleFrame.width - 16))
+        let maxH = max(basePanelHeight, floor(visibleFrame.height - 16))
+        return NSSize(width: min(minRequiredW, maxW), height: min(scaledH, maxH))
+    }
+
     private func layoutContent() {
         let W = view.bounds.width
         let H = view.bounds.height
         let pad: CGFloat = 12
+        let innerW = max(120, W - pad * 2)
         var curTop = H - pad
 
         let searchH = searchField.intrinsicContentSize.height
-        searchField.frame = NSRect(x: pad, y: curTop - searchH, width: W - pad * 2, height: searchH)
+        searchField.frame = NSRect(x: pad, y: curTop - searchH, width: innerW, height: searchH)
         curTop -= searchH + 8
 
-        let countH = DesignTokens.scaledDimension(15)
+        let countH = max(DesignTokens.scaledDimension(15), ceil(countLabel.intrinsicContentSize.height))
         if mode == .terminal {
-            let pillW: CGFloat = 152
-            let pillH = DesignTokens.scaledDimension(24)
+            let pillIntrinsic = filterPill.intrinsicContentSize
+            let pillW = min(innerW, max(DesignTokens.scaledDimension(152), ceil(pillIntrinsic.width)))
+            let pillH = max(DesignTokens.scaledDimension(24), ceil(pillIntrinsic.height))
+            let minInlineCountW = max(DesignTokens.scaledDimension(72), ceil(countLabel.intrinsicContentSize.width))
+            let remainingW = innerW - pillW - 8
             filterPill.isHidden = false
             filterPill.frame = NSRect(x: pad, y: curTop - pillH, width: pillW, height: pillH)
-            let countY = curTop - pillH + floor((pillH - countH) / 2)
-            countLabel.frame = NSRect(x: pad + pillW + 8, y: countY, width: W - pad * 2 - pillW - 8, height: countH)
-            curTop -= pillH + 8
+            if remainingW >= minInlineCountW {
+                countLabel.alignment = .right
+                let countY = curTop - pillH + floor((pillH - countH) / 2)
+                countLabel.frame = NSRect(x: pad + pillW + 8, y: countY, width: remainingW, height: countH)
+                curTop -= pillH + 8
+            } else {
+                countLabel.alignment = .left
+                curTop -= pillH + 6
+                countLabel.frame = NSRect(x: pad, y: curTop - countH, width: innerW, height: countH)
+                curTop -= countH + 8
+            }
         } else {
             filterPill.isHidden = true
-            countLabel.frame = NSRect(x: pad, y: curTop - countH, width: W - pad * 2, height: countH)
+            countLabel.alignment = .right
+            countLabel.frame = NSRect(x: pad, y: curTop - countH, width: innerW, height: countH)
             curTop -= countH + 6
         }
 
-        topHairline.frame = NSRect(x: pad, y: curTop - 1, width: W - pad * 2, height: 1)
+        topHairline.frame = NSRect(x: pad, y: curTop - 1, width: innerW, height: 1)
         curTop -= 5
 
-        let footerH = DesignTokens.scaledDimension(24)
-        let footerHintH = DesignTokens.scaledDimension(14)
-        bottomHairline.frame = NSRect(x: pad, y: footerH, width: W - pad * 2, height: 1)
-        footerHintsLabel.frame = NSRect(x: pad, y: floor((footerH - footerHintH) / 2), width: W - pad * 2, height: footerHintH)
+        let footerHintH = max(DesignTokens.scaledDimension(14), ceil(footerHintsLabel.intrinsicContentSize.height))
+        let footerH = max(DesignTokens.scaledDimension(24), footerHintH + 8)
+        bottomHairline.frame = NSRect(x: pad, y: footerH, width: innerW, height: 1)
+        footerHintsLabel.frame = NSRect(x: pad, y: floor((footerH - footerHintH) / 2), width: innerW, height: footerHintH)
 
         let listBottom = footerH + 4
         let listHeight = max(80, curTop - listBottom)
@@ -388,19 +450,22 @@ public final class FontPickerPopoverController: NSViewController, NSWindowDelega
         if let col = tableView.tableColumns.first {
             col.width = max(120, W - 24)
         }
-        let emptyH = DesignTokens.scaledDimension(18)
-        emptyLabel.frame = NSRect(x: pad, y: listBottom + floor((listHeight - emptyH) / 2), width: W - pad * 2, height: emptyH)
+        let emptyH = max(DesignTokens.scaledDimension(18), ceil(emptyLabel.intrinsicContentSize.height))
+        emptyLabel.frame = NSRect(x: pad, y: listBottom + floor((listHeight - emptyH) / 2), width: innerW, height: emptyH)
     }
 
     public func present(from positioningView: NSView) {
         _ = view  // 触发 viewDidLoad
-        reloadOptions(forceRefresh: false)
+        anchorView = positioningView
+        reloadOptions(forceRefresh: false, announce: false)
         let p = ensurePanel()
         p.appearance = AppState.shared.resolvedTheme.appearance
         applyTheme()
+        let size = effectivePanelSize()
+        preferredContentSize = size
         panelHost.positionBelowAnchor(
             positioningView,
-            size: NSSize(width: panelWidth, height: panelHeight),
+            size: size,
             alignment: .trailing
         )
         panelHost.present(
@@ -416,6 +481,7 @@ public final class FontPickerPopoverController: NSViewController, NSWindowDelega
     }
 
     internal func closePopover(reason: FloatingPopoverPanelHost.DismissReason) {
+        announcementService.cancelPending(for: .fontPicker)
         guard panelHost.dismiss(reason: reason) else { return }
         onClosed?()
     }
@@ -426,7 +492,7 @@ public final class FontPickerPopoverController: NSViewController, NSWindowDelega
 
     private func ensurePanel() -> FloatingPopoverPanel {
         panelHost.ensurePanel(
-            initialSize: NSSize(width: panelWidth, height: panelHeight),
+            initialSize: effectivePanelSize(),
             contentView: view,
             delegate: self
         ) { [weak self] p in
@@ -450,6 +516,13 @@ public final class FontPickerPopoverController: NSViewController, NSWindowDelega
         if tableView.numberOfRows > 0 {
             tableView.noteHeightOfRows(withIndexesChanged: IndexSet(integersIn: 0..<tableView.numberOfRows))
         }
+        let newSize = effectivePanelSize()
+        preferredContentSize = newSize
+        if panelHost.isShown {
+            panelHost.resizeBelowAnchor(anchorView, newSize: newSize)
+        } else {
+            view.frame = NSRect(origin: .zero, size: newSize)
+        }
         layoutContent()
         tableView.reloadData()
     }
@@ -471,7 +544,7 @@ public final class FontPickerPopoverController: NSViewController, NSWindowDelega
     public func applySearchQueryForTesting(_ query: String) {
         _ = view
         searchField.stringValue = query
-        applySearchQuery(query)
+        applySearchQuery(query, announce: isShown)
     }
 
     public func setMonospaceOnlyForTesting(_ monoOnly: Bool) {
@@ -488,20 +561,20 @@ public final class FontPickerPopoverController: NSViewController, NSWindowDelega
         guard mode == .terminal else { return }
         monospaceOnly = monoOnly
         filterPill.selectedIndex = monoOnly ? 0 : 1
-        reloadOptions(forceRefresh: false)
+        reloadOptions(forceRefresh: false, announce: isShown)
     }
 
-    private func reloadOptions(forceRefresh: Bool) {
+    private func reloadOptions(forceRefresh: Bool, announce: Bool = false) {
         switch mode {
         case .ui:
             allOptions = SystemFontCatalog.uiFontOptions(forceRefresh: forceRefresh)
         case .terminal:
             allOptions = SystemFontCatalog.terminalFontOptions(monospaceOnly: monospaceOnly, forceRefresh: forceRefresh)
         }
-        applySearchQuery(currentQuery)
+        applySearchQuery(currentQuery, announce: announce)
     }
 
-    private func applySearchQuery(_ query: String) {
+    private func applySearchQuery(_ query: String, announce: Bool = true) {
         currentQuery = query
         filteredOptions = SystemFontCatalog.filter(allOptions, query: query)
         emptyLabel.isHidden = !filteredOptions.isEmpty
@@ -522,6 +595,75 @@ public final class FontPickerPopoverController: NSViewController, NSWindowDelega
         }
         tableView.reloadData()
         scrollHighlightedIntoView()
+
+        if announce && isShown {
+            announceSearchResults(totalInstalled: totalInstalled)
+        }
+    }
+
+    private func announceSearchResults(totalInstalled: Int) {
+        let trimmedQuery = currentQuery.trimmingCharacters(in: .whitespacesAndNewlines)
+        let message: String
+        if filteredOptions.isEmpty {
+            if trimmedQuery.isEmpty {
+                message = GotooL10n.text(
+                    "fontPicker.announce.empty",
+                    defaultValue: "No matching system fonts found"
+                )
+            } else {
+                let format = GotooL10n.text(
+                    "fontPicker.announce.noMatchFormat",
+                    defaultValue: "No fonts found matching \"%@\""
+                )
+                message = String(format: format, trimmedQuery)
+            }
+        } else if trimmedQuery.isEmpty {
+            let format = GotooL10n.text(
+                "fontPicker.announce.totalCountFormat",
+                defaultValue: "%d system fonts available"
+            )
+            message = String(format: format, totalInstalled)
+        } else if filteredOptions.count == 1 {
+            message = GotooL10n.text(
+                "fontPicker.announce.singleResult",
+                defaultValue: "1 font found"
+            )
+        } else {
+            let format = GotooL10n.text(
+                "fontPicker.announce.resultsCountFormat",
+                defaultValue: "%d fonts found"
+            )
+            message = String(format: format, filteredOptions.count)
+        }
+        announcementService.announce(
+            message,
+            priority: .medium,
+            channel: .fontPicker,
+            element: panelHost.panel ?? view
+        )
+    }
+
+    private func announceHighlightedOption() {
+        guard isShown, let option = filteredOptions[safe: highlightedIndex] else { return }
+        let isSelected = option.familyName.caseInsensitiveCompare(selectedFamily) == .orderedSame
+        let positionFormat = GotooL10n.text(
+            "fontPicker.announce.positionFormat",
+            defaultValue: "%d of %d"
+        )
+        let positionText = String(format: positionFormat, highlightedIndex + 1, filteredOptions.count)
+        let message: String
+        if isSelected {
+            let selectedText = GotooL10n.text("fontPicker.row.selectedState", defaultValue: "Selected")
+            message = "\(option.displayName), \(selectedText), \(positionText)"
+        } else {
+            message = "\(option.displayName), \(positionText)"
+        }
+        announcementService.announce(
+            message,
+            priority: .medium,
+            channel: .fontPicker,
+            element: panelHost.panel ?? view
+        )
     }
 
     private func scrollHighlightedIntoView() {
@@ -537,15 +679,23 @@ public final class FontPickerPopoverController: NSViewController, NSWindowDelega
         switch event.keyCode {
         case 125:  // Down
             guard !filteredOptions.isEmpty else { return true }
+            let previousIndex = highlightedIndex
             highlightedIndex = min(filteredOptions.count - 1, max(0, highlightedIndex + 1))
             updateVisibleRowHighlights()
             scrollHighlightedIntoView()
+            if highlightedIndex != previousIndex {
+                announceHighlightedOption()
+            }
             return true
         case 126:  // Up
             guard !filteredOptions.isEmpty else { return true }
+            let previousIndex = highlightedIndex
             highlightedIndex = max(0, highlightedIndex - 1)
             updateVisibleRowHighlights()
             scrollHighlightedIntoView()
+            if highlightedIndex != previousIndex {
+                announceHighlightedOption()
+            }
             return true
         case 36, 76:  // Return / Keypad Enter
             confirmSelection(at: highlightedIndex)
@@ -604,6 +754,9 @@ public final class FontPickerPopoverController: NSViewController, NSWindowDelega
             showMonoBadge: showMonoBadge,
             isTerminal: mode == .terminal
         )
+        cell.onActivate = { [weak self] in
+            self?.confirmSelection(at: row)
+        }
         return cell
     }
 }
@@ -611,7 +764,9 @@ public final class FontPickerPopoverController: NSViewController, NSWindowDelega
 // MARK: - 内部字体列表行视图
 
 @MainActor
-private final class FontOptionRowCell: NSView {
+internal final class FontOptionRowCell: NSView {
+
+    var onActivate: (() -> Void)?
 
     private let checkIcon = GotooCenteredSymbolView(symbol: "checkmark", pointSize: 10.5, weight: .semibold, accessibilityLabel: "已选中")
     private let titleLabel = NSTextField(labelWithString: "")
@@ -768,6 +923,35 @@ private final class FontOptionRowCell: NSView {
         titleLabel.frame = NSRect(x: titleX, y: 0, width: titleW, height: H)
     }
 
+    override func isAccessibilityElement() -> Bool { true }
+
+    override func accessibilityRole() -> NSAccessibility.Role? { .button }
+
+    override func accessibilityLabel() -> String? {
+        guard !titleLabel.stringValue.isEmpty else { return nil }
+        var parts: [String] = [titleLabel.stringValue]
+        if !secondaryLabel.isHidden, !secondaryLabel.stringValue.isEmpty {
+            parts.append(secondaryLabel.stringValue)
+        }
+        if showsMonoBadge {
+            parts.append(GotooL10n.text("fontPicker.row.monospaceBadge", defaultValue: "Monospace"))
+        }
+        if isSelectedOption {
+            parts.append(GotooL10n.text("fontPicker.row.selectedState", defaultValue: "Selected"))
+        }
+        return parts.joined(separator: ", ")
+    }
+
+    override func isAccessibilitySelected() -> Bool { isSelectedOption }
+
+    override func accessibilityPerformPress() -> Bool {
+        guard let onActivate else { return false }
+        onActivate()
+        return true
+    }
+
+    override func accessibilityChildren() -> [Any]? { nil }
+
     override func draw(_ dirtyRect: NSRect) {
         let theme = AppState.shared.resolvedTheme
         let pill = bounds.insetBy(dx: 4, dy: 2)
@@ -786,12 +970,32 @@ private final class FontOptionRowCell: NSView {
 @MainActor
 public final class GotooFontPreviewStripView: NSView {
 
-    public var mode: FontPickerMode
+    public var mode: FontPickerMode {
+        didSet {
+            guard mode != oldValue else { return }
+            needsDisplay = true
+            NSAccessibility.post(element: self, notification: .valueChanged)
+        }
+    }
     public var familyName: String {
-        didSet { needsDisplay = true }
+        didSet {
+            guard familyName != oldValue else { return }
+            needsDisplay = true
+            NSAccessibility.post(element: self, notification: .valueChanged)
+        }
     }
     public var fontSize: CGFloat {
-        didSet { needsDisplay = true }
+        didSet {
+            guard fontSize != oldValue else { return }
+            needsDisplay = true
+            NSAccessibility.post(element: self, notification: .valueChanged)
+        }
+    }
+
+    private var sampleText: String {
+        mode == .terminal
+            ? "$ ls -la ~/Gotoo  # 0O 1lI 中文等宽对齐"
+            : "Gotoo 文件管理 · AaBbCc 0123456789 清晰排版"
     }
 
     public init(mode: FontPickerMode, familyName: String, fontSize: CGFloat, frame: NSRect = .zero) {
@@ -804,6 +1008,21 @@ public final class GotooFontPreviewStripView: NSView {
     }
 
     required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
+
+    public override func isAccessibilityElement() -> Bool { true }
+
+    public override func accessibilityRole() -> NSAccessibility.Role? { .staticText }
+
+    public override func accessibilityLabel() -> String? {
+        mode == .terminal
+            ? GotooL10n.text("fontPicker.preview.terminalLabel", defaultValue: "Terminal Font Preview")
+            : GotooL10n.text("fontPicker.preview.uiLabel", defaultValue: "Interface Font Preview")
+    }
+
+    public override func accessibilityValue() -> Any? {
+        let fontTitle = SystemFontCatalog.displayTitle(for: familyName, isTerminal: mode == .terminal)
+        return "\(fontTitle), \(Int(fontSize.rounded())) pt, \(sampleText)"
+    }
 
     public override func draw(_ dirtyRect: NSRect) {
         let theme = AppState.shared.resolvedTheme
@@ -833,10 +1052,6 @@ public final class GotooFontPreviewStripView: NSView {
             backingScale: scale
         )
 
-        let sampleText =
-            mode == .terminal
-            ? "$ ls -la ~/Gotoo  # 0O 1lI 中文等宽对齐"
-            : "Gotoo 文件管理 · AaBbCc 0123456789 清晰排版"
         let sampleFont = SystemFontCatalog.resolveFont(
             familyName: familyName,
             size: min(14, max(11, fontSize)),

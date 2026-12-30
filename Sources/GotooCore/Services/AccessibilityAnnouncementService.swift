@@ -141,6 +141,7 @@ public enum AccessibilityAnnouncementChannel: String, CaseIterable, Hashable, Se
     case folderNote
     case fileDiff
     case fileGallery
+    case fontPicker
 
     /// 各通道默认防抖时间间隔（秒）。
     public var defaultDebounceInterval: TimeInterval {
@@ -181,6 +182,7 @@ public enum AccessibilityAnnouncementChannel: String, CaseIterable, Hashable, Se
         case .folderNote: return 0.15
         case .fileDiff: return 0.15
         case .fileGallery: return 0.15
+        case .fontPicker: return 0.20
         }
     }
 }

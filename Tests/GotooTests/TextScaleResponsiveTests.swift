@@ -436,4 +436,80 @@ struct TextScaleResponsiveTests {
         #expect(diffTable.rowHeight == 54)
         #expect(firstRow100.frame.height == 36)
     }
+
+    @MainActor
+    @Test("GotooFontPickerButton and FontPickerPopoverController scale cleanly at 200% without clipping filterPill")
+    func fontPickerButtonAndPopover200PercentScaling() throws {
+        _ = NSApplication.shared
+        let prevScale = AppState.shared.settings.textScale
+        defer { AppState.shared.applyTextScale(prevScale) }
+
+        AppState.shared.applyTextScale(1.0)
+
+        let hostWindow = NSWindow(
+            contentRect: NSRect(x: 100, y: 100, width: 900, height: 680),
+            styleMask: [.titled, .closable, .resizable],
+            backing: .buffered,
+            defer: false
+        )
+        hostWindow.contentView = NSView(frame: NSRect(x: 0, y: 0, width: 900, height: 680))
+        hostWindow.orderFront(nil)
+        defer { hostWindow.orderOut(nil) }
+
+        let installedFamily = SystemFontCatalog.installedFontOptions().first?.familyName ?? ""
+        let button = GotooFontPickerButton(mode: .terminal, selectedFamily: installedFamily, frame: NSRect(x: 200, y: 580, width: 220, height: 26))
+        hostWindow.contentView?.addSubview(button)
+
+        let responsiveButton: any TextScaleResponsive = button
+        _ = responsiveButton
+
+        #expect(button.intrinsicContentSize.height == 26)
+        #expect(button.resolvedLabelFont().pointSize == 12)
+
+        let popover = FontPickerPopoverController(mode: .terminal, selectedFamily: installedFamily)
+        defer { popover.closePopover() }
+        popover.present(from: anchorView(for: button))
+        let panel = try #require(popover.panelForTesting)
+        popover.view.layoutSubtreeIfNeeded()
+
+        let size100 = panel.frame.size
+        #expect(size100.width >= 320)
+        #expect(size100.height >= 368)
+        #expect(popover.filterPillForTesting.frame.width >= popover.filterPillForTesting.intrinsicContentSize.width - 1)
+        #expect(!popover.filterPillForTesting.frame.intersects(popover.countLabelForTesting.frame))
+
+        // Live switch to 200% text scale
+        AppState.shared.applyTextScale(2.0)
+        if let content = hostWindow.contentView {
+            DesignTokens.refreshFonts(in: content)
+        }
+        popover.view.layoutSubtreeIfNeeded()
+
+        #expect(button.intrinsicContentSize.height >= 52)
+        #expect(button.resolvedLabelFont().pointSize == 24)
+
+        let size200 = panel.frame.size
+        #expect(size200.width > size100.width)
+        #expect(size200.height > size100.height)
+        #expect(popover.filterPillForTesting.frame.width >= popover.filterPillForTesting.intrinsicContentSize.width - 1)
+        #expect(popover.filterPillForTesting.frame.height >= popover.filterPillForTesting.intrinsicContentSize.height - 1)
+        #expect(!popover.filterPillForTesting.frame.intersects(popover.countLabelForTesting.frame))
+
+        // Restore to 100%
+        AppState.shared.applyTextScale(1.0)
+        if let content = hostWindow.contentView {
+            DesignTokens.refreshFonts(in: content)
+        }
+        popover.view.layoutSubtreeIfNeeded()
+
+        #expect(button.intrinsicContentSize.height == 26)
+        #expect(button.resolvedLabelFont().pointSize == 12)
+        #expect(panel.frame.width == size100.width)
+        #expect(panel.frame.height == size100.height)
+    }
+
+    @MainActor
+    private func anchorView(for button: GotooFontPickerButton) -> NSView {
+        button
+    }
 }
