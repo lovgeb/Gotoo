@@ -2,7 +2,7 @@ import AppKit
 
 /// Compact clickable chip showing the first line of a local folder's note beside the path bar.
 @MainActor
-public final class FolderNoteChipButton: GotooFocusableView {
+public final class FolderNoteChipButton: GotooFocusableView, TextScaleResponsive {
 
     public var onClick: (() -> Void)?
 
@@ -11,6 +11,7 @@ public final class FolderNoteChipButton: GotooFocusableView {
 
     private var isHovered = false
     private var trackingArea: NSTrackingArea?
+    private let progressColorBadge = GotooStatusBadge(frame: .zero)
 
     public override var isFlipped: Bool { false }
     public override var isKeyboardFocusable: Bool { !isHidden && note != nil }
@@ -59,6 +60,42 @@ public final class FolderNoteChipButton: GotooFocusableView {
         needsDisplay = true
     }
 
+    public func applyTextScale() {
+        invalidateIntrinsicContentSize()
+        needsLayout = true
+        needsDisplay = true
+    }
+
+    public func resolvedProgressPillColors(for theme: ResolvedTheme? = nil) -> SemanticChipColors {
+        let resolvedTheme = theme ?? AppState.shared.resolvedTheme
+        let progressText = note?.progressBadgeText ?? "0/0"
+        let allDone = (note?.completedCount ?? 0) == (note?.totalCount ?? 0) && (note?.totalCount ?? 0) > 0
+        if let tint = note?.color {
+            progressColorBadge.configure(
+                text: progressText,
+                tint: tint.dotColor(for: resolvedTheme),
+                opaqueSurface: true
+            )
+        } else if allDone {
+            progressColorBadge.configure(
+                text: progressText,
+                tone: .success,
+                surface: .surfaceRaised,
+                style: .micro,
+                showsDefaultHairline: false
+            )
+        } else {
+            progressColorBadge.configure(
+                text: progressText,
+                tone: .neutralSecondary,
+                surface: .surfaceRaised,
+                style: .micro,
+                showsDefaultHairline: false
+            )
+        }
+        return progressColorBadge.resolvedColors(for: resolvedTheme)
+    }
+
     public func idealWidth(maxWidth: CGFloat) -> CGFloat {
         let clampedMax = max(0, floor(maxWidth))
         guard clampedMax > 0, let note, !note.isEmpty else { return 0 }
@@ -73,11 +110,11 @@ public final class FolderNoteChipButton: GotooFocusableView {
             let pillSize = progressPillSize(for: progressText)
             progressReserve = 5 + pillSize.width
             trailingPad = 5
-            upperCap = min(clampedMax, 248)
+            upperCap = min(clampedMax, DesignTokens.scaledDimension(248))
         } else {
             progressReserve = 0
             trailingPad = 8
-            upperCap = min(clampedMax, 210)
+            upperCap = min(clampedMax, DesignTokens.scaledDimension(210))
         }
         let desired = leadingChrome + measured + progressReserve + trailingPad
         let minWidth = min(upperCap, max(54, leadingChrome + progressReserve + trailingPad + (progressReserve > 0 ? 16 : 0)))
@@ -93,9 +130,13 @@ public final class FolderNoteChipButton: GotooFocusableView {
     }
 
     private func progressPillSize(for text: String) -> NSSize {
-        let measured = ceil((text as NSString).size(withAttributes: [.font: progressFont()]).width)
-        let height: CGFloat = typographyTier == .standard ? 14 : 13
-        return NSSize(width: measured + 8, height: height)
+        let font = progressFont()
+        let measured = ceil((text as NSString).size(withAttributes: [.font: font]).width)
+        let baseHeight: CGFloat = typographyTier == .standard ? 14 : 13
+        let fontLineHeight = ceil(font.ascender - font.descender + font.leading)
+        let height = max(DesignTokens.scaledDimension(baseHeight), fontLineHeight + 2)
+        let horizontalPad = DesignTokens.scaledDimension(8)
+        return NSSize(width: measured + horizontalPad, height: height)
     }
 
     public func progressPillFrame(in rect: NSRect) -> NSRect {
@@ -299,32 +340,24 @@ public final class FolderNoteChipButton: GotooFocusableView {
                 let countRect = NSRect(x: pillX, y: pillY, width: pillW, height: pillH)
                 lastProgressPillFrameForTesting = countRect
 
-                let allDone = note.completedCount == note.totalCount && note.totalCount > 0
-                let countFill: NSColor
-                let countInk: NSColor
-                if let tint = note.color {
-                    let dot = tint.dotColor(for: theme)
-                    countFill = dot.withAlphaComponent(theme.isDark ? 0.24 : 0.15)
-                    countInk = dot
-                } else if allDone {
-                    countFill = theme.success.withAlphaComponent(theme.isDark ? 0.24 : 0.15)
-                    countInk = theme.success
-                } else {
-                    countFill = theme.inkPrimary.withAlphaComponent(theme.isDark ? 0.12 : 0.08)
-                    countInk = theme.inkSecondary
-                }
+                let pillColors = resolvedProgressPillColors(for: theme)
 
                 let countPath = NSBezierPath(
                     roundedRect: countRect,
                     xRadius: countRect.height * 0.5,
                     yRadius: countRect.height * 0.5
                 )
-                countFill.setFill()
+                pillColors.background.setFill()
                 countPath.fill()
+                if theme.isIncreasedContrast, let border = pillColors.border, pillColors.borderWidth > 0 {
+                    border.setStroke()
+                    countPath.lineWidth = pillColors.borderWidth
+                    countPath.stroke()
+                }
 
                 let countAttrs: [NSAttributedString.Key: Any] = [
                     .font: progressFont(),
-                    .foregroundColor: countInk,
+                    .foregroundColor: pillColors.foreground,
                 ]
                 GotooTextMetrics.drawOpticallyCenteredText(
                     progressText,
@@ -352,11 +385,16 @@ private final class FlippedChecklistDocumentView: NSView {
 }
 
 @MainActor
-private final class FolderNoteChecklistRowView: NSView, NSTextFieldDelegate {
+private final class FolderNoteChecklistRowView: NSView, NSTextFieldDelegate, TextScaleResponsive {
     let itemID: UUID
     private let checkBox = GotooCheckBox(title: "", isChecked: false)
     private let textField = NSTextField(frame: .zero)
     private let removeButton = GotooHoverButton(frame: .zero)
+    private var rowHeightConstraint: NSLayoutConstraint?
+
+    var checkBoxView: GotooCheckBox { checkBox }
+    var textFieldView: NSTextField { textField }
+    var removeButtonView: GotooHoverButton { removeButton }
 
     var onToggle: ((Bool) -> Void)?
     var onTextChange: ((String) -> Void)?
@@ -364,18 +402,18 @@ private final class FolderNoteChecklistRowView: NSView, NSTextFieldDelegate {
     var onSaveShortcut: (() -> Void)?
     var onCancelShortcut: (() -> Void)?
 
+    static func resolvedRowHeight() -> CGFloat {
+        let font = DesignTokens.fontSmall(12)
+        let lineHeight = ceil(font.ascender - font.descender + font.leading)
+        return max(DesignTokens.scaledDimension(26), DesignTokens.minPointerTarget + 2, lineHeight + 8)
+    }
+
     init(item: FolderNoteChecklistItem, theme: ResolvedTheme) {
         self.itemID = item.id
         super.init(frame: .zero)
         translatesAutoresizingMaskIntoConstraints = false
 
         checkBox.isChecked = item.isDone
-        checkBox.setAccessibilityLabel(
-            String(
-                format: GotooL10n.text("folderNote.popover.itemCheckA11y", defaultValue: "Toggle checklist item %@"),
-                item.trimmedText
-            )
-        )
         checkBox.onToggle = { [weak self] checked in
             self?.applyDoneStyle(checked, theme: AppState.shared.resolvedTheme)
             self?.onToggle?(checked)
@@ -393,7 +431,7 @@ private final class FolderNoteChecklistRowView: NSView, NSTextFieldDelegate {
         textField.font = DesignTokens.fontSmall(12)
         textField.isBordered = false
         textField.drawsBackground = false
-        textField.focusRingType = .none
+        textField.focusRingType = .default
         textField.delegate = self
         textField.setAccessibilityLabel(
             GotooL10n.text("folderNote.popover.itemTextA11y", defaultValue: "Checklist item text")
@@ -405,21 +443,22 @@ private final class FolderNoteChecklistRowView: NSView, NSTextFieldDelegate {
         removeButton.isBordered = false
         removeButton.imagePosition = .imageOnly
         removeButton.title = ""
-        removeButton.minimumTargetSize = NSSize(width: 20, height: 20)
+        removeButton.minimumTargetSize = NSSize(width: DesignTokens.minPointerTarget, height: DesignTokens.minPointerTarget)
         if let img = GotooSymbolMetrics.configuredImage("xmark", pointSize: 9.5, weight: .medium, accessibilityDescription: removeLabel) {
             img.isTemplate = true
             removeButton.image = img
         }
         removeButton.contentTintColor = theme.inkTertiary
-        removeButton.toolTip = removeLabel
-        removeButton.setAccessibilityLabel(removeLabel)
         removeButton.target = self
         removeButton.action = #selector(handleRemove)
         removeButton.translatesAutoresizingMaskIntoConstraints = false
         addSubview(removeButton)
 
+        let heightConstraint = heightAnchor.constraint(equalToConstant: Self.resolvedRowHeight())
+        rowHeightConstraint = heightConstraint
+
         NSLayoutConstraint.activate([
-            heightAnchor.constraint(equalToConstant: 26),
+            heightConstraint,
 
             checkBox.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 4),
             checkBox.centerYAnchor.constraint(equalTo: centerYAnchor),
@@ -433,15 +472,48 @@ private final class FolderNoteChecklistRowView: NSView, NSTextFieldDelegate {
 
             removeButton.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -4),
             removeButton.centerYAnchor.constraint(equalTo: centerYAnchor),
-            removeButton.widthAnchor.constraint(equalToConstant: 20),
-            removeButton.heightAnchor.constraint(equalToConstant: 20),
+            removeButton.widthAnchor.constraint(equalToConstant: DesignTokens.minPointerTarget),
+            removeButton.heightAnchor.constraint(equalToConstant: DesignTokens.minPointerTarget),
         ])
 
+        updateControlAccessibilityLabels(for: item.text)
         applyDoneStyle(item.isDone, theme: theme)
     }
 
     required init?(coder: NSCoder) {
         fatalError("init(coder:) has not been implemented")
+    }
+
+    func applyTextScale() {
+        textField.font = DesignTokens.fontSmall(12)
+        rowHeightConstraint?.constant = Self.resolvedRowHeight()
+        invalidateIntrinsicContentSize()
+        needsLayout = true
+    }
+
+    func updateControlAccessibilityLabels(for text: String) {
+        let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        if trimmed.isEmpty {
+            checkBox.setAccessibilityLabel(
+                GotooL10n.text("folderNote.popover.itemCheckEmptyA11y", defaultValue: "Toggle checklist item")
+            )
+            let removeLabel = GotooL10n.text("folderNote.popover.removeItemA11y", defaultValue: "Remove checklist item")
+            removeButton.toolTip = removeLabel
+            removeButton.setAccessibilityLabel(removeLabel)
+        } else {
+            checkBox.setAccessibilityLabel(
+                String(
+                    format: GotooL10n.text("folderNote.popover.itemCheckA11y", defaultValue: "Toggle checklist item %@"),
+                    trimmed
+                )
+            )
+            let removeLabel = String(
+                format: GotooL10n.text("folderNote.popover.removeItemWithTextA11y", defaultValue: "Remove checklist item %@"),
+                trimmed
+            )
+            removeButton.toolTip = removeLabel
+            removeButton.setAccessibilityLabel(removeLabel)
+        }
     }
 
     private func applyDoneStyle(_ isDone: Bool, theme: ResolvedTheme) {
@@ -453,7 +525,9 @@ private final class FolderNoteChecklistRowView: NSView, NSTextFieldDelegate {
     }
 
     func controlTextDidChange(_ obj: Notification) {
-        onTextChange?(textField.stringValue)
+        let updated = textField.stringValue
+        updateControlAccessibilityLabels(for: updated)
+        onTextChange?(updated)
     }
 
     func control(_ control: NSControl, textView: NSTextView, doCommandBy commandSelector: Selector) -> Bool {
@@ -473,10 +547,14 @@ private final class FolderNoteChecklistRowView: NSView, NSTextFieldDelegate {
 
 /// Lightweight AppKit popover controller for viewing and editing a local folder's note, checklist, and color.
 @MainActor
-public final class FolderNotePopoverController: NSViewController, NSTextViewDelegate, NSTextFieldDelegate {
+public final class FolderNotePopoverController: NSViewController, NSTextViewDelegate, NSTextFieldDelegate, TextScaleResponsive {
+
+    private static let basePopoverSize = NSSize(width: 320, height: 274)
 
     public var onSave: ((FolderNote?) -> Void)?
     public var onRequestClose: (() -> Void)?
+    public var announcementService: AccessibilityAnnouncementService = .shared
+    public var screenVisibleFrameOverrideForTesting: NSRect?
 
     private enum Mode: Int {
         case note = 0
@@ -488,6 +566,12 @@ public final class FolderNotePopoverController: NSViewController, NSTextViewDele
     private let initialNote: FolderNote?
     private var mode: Mode
     private var checklistItems: [FolderNoteChecklistItem]
+
+    private var titleHeightConstraint: NSLayoutConstraint?
+    private var folderNameHeightConstraint: NSLayoutConstraint?
+    private var scrollViewHeightConstraint: NSLayoutConstraint?
+    private var emptyChecklistHeightConstraint: NSLayoutConstraint?
+    private var addDividerBottomConstraint: NSLayoutConstraint?
 
     private let titleLabel = NSTextField.gotooOpticallyCenteredLabel("", font: DesignTokens.fontMedium(12.5))
     private let folderNameLabel = NSTextField.gotooOpticallyCenteredLabel(
@@ -528,6 +612,19 @@ public final class FolderNotePopoverController: NSViewController, NSTextViewDele
 
     public var activeModeIndexForTesting: Int { mode.rawValue }
     public var checklistItemsForTesting: [FolderNoteChecklistItem] { checklistItems }
+    public var addItemButtonForTesting: GotooHoverButton { addItemButton }
+    public var addItemFieldForTesting: NSTextField { addItemField }
+    public var colorButtonsForTesting: [(button: GotooHoverButton, color: TabTintColor?)] { colorButtons }
+    public var scrollViewForTesting: NSScrollView { scrollView }
+    public var checklistContainerForTesting: NSView { checklistContainer }
+    public var saveButtonForTesting: GotooPillButton { saveButton }
+    public var checklistRowControlsForTesting: [(checkBox: GotooCheckBox, textField: NSTextField, removeButton: GotooHoverButton)] {
+        checklistRowViews.map { ($0.checkBoxView, $0.textFieldView, $0.removeButtonView) }
+    }
+
+    private var checklistRowViews: [FolderNoteChecklistRowView] {
+        checklistStack.arrangedSubviews.compactMap { $0 as? FolderNoteChecklistRowView }
+    }
 
     public init(folderURL: URL, note: FolderNote?) {
         self.folderURL = folderURL
@@ -545,7 +642,8 @@ public final class FolderNotePopoverController: NSViewController, NSTextViewDele
     }
 
     public override func loadView() {
-        let root = NSView(frame: NSRect(x: 0, y: 0, width: 320, height: 274))
+        let initialSize = resolvedPopoverSize()
+        let root = NSView(frame: NSRect(origin: .zero, size: initialSize))
         root.wantsLayer = true
         self.view = root
 
@@ -568,7 +666,7 @@ public final class FolderNotePopoverController: NSViewController, NSTextViewDele
         modeSwitch.selectedIndex = mode.rawValue
         modeSwitch.onSelect = { [weak self] idx in
             guard let self, let nextMode = Mode(rawValue: idx) else { return }
-            self.setMode(nextMode, focusEditor: true)
+            self.setMode(nextMode, focusEditor: true, announce: true)
         }
         modeSwitch.translatesAutoresizingMaskIntoConstraints = false
         root.addSubview(modeSwitch)
@@ -667,7 +765,7 @@ public final class FolderNotePopoverController: NSViewController, NSTextViewDele
         addItemField.textColor = theme.inkPrimary
         addItemField.isBordered = false
         addItemField.drawsBackground = false
-        addItemField.focusRingType = .none
+        addItemField.focusRingType = .default
         addItemField.delegate = self
         addItemField.setAccessibilityLabel(
             GotooL10n.text("folderNote.popover.addItemA11y", defaultValue: "Add checklist item")
@@ -679,7 +777,7 @@ public final class FolderNotePopoverController: NSViewController, NSTextViewDele
         addItemButton.isBordered = false
         addItemButton.imagePosition = .imageOnly
         addItemButton.title = ""
-        addItemButton.minimumTargetSize = NSSize(width: 22, height: 22)
+        addItemButton.minimumTargetSize = NSSize(width: DesignTokens.minPointerTarget, height: DesignTokens.minPointerTarget)
         if let plusImg = GotooSymbolMetrics.configuredImage("plus", pointSize: 10.5, weight: .semibold, accessibilityDescription: addA11y) {
             plusImg.isTemplate = true
             addItemButton.image = plusImg
@@ -727,15 +825,30 @@ public final class FolderNotePopoverController: NSViewController, NSTextViewDele
         root.addSubview(saveButton)
 
         let dividerHeight = theme.isIncreasedContrast ? DesignTokens.strokeRegular : DesignTokens.strokeHairline
+        let titleHeight = titleLabel.heightAnchor.constraint(equalToConstant: DesignTokens.scaledDimension(18))
+        let folderNameHeight = folderNameLabel.heightAnchor.constraint(equalToConstant: DesignTokens.scaledDimension(18))
+        let scrollHeight = scrollView.heightAnchor.constraint(equalToConstant: DesignTokens.scaledDimension(112))
+        scrollHeight.priority = .defaultHigh
+        let emptyHeight = emptyChecklistLabel.heightAnchor.constraint(equalToConstant: DesignTokens.scaledDimension(18))
+        let dividerBottom = addDivider.bottomAnchor.constraint(
+            equalTo: checklistContainer.bottomAnchor,
+            constant: -max(DesignTokens.scaledDimension(28), DesignTokens.minPointerTarget + 4)
+        )
+        titleHeightConstraint = titleHeight
+        folderNameHeightConstraint = folderNameHeight
+        scrollViewHeightConstraint = scrollHeight
+        emptyChecklistHeightConstraint = emptyHeight
+        addDividerBottomConstraint = dividerBottom
+
         NSLayoutConstraint.activate([
             titleLabel.topAnchor.constraint(equalTo: root.topAnchor, constant: 12),
             titleLabel.leadingAnchor.constraint(equalTo: root.leadingAnchor, constant: 14),
-            titleLabel.heightAnchor.constraint(equalToConstant: 18),
+            titleHeight,
 
             folderNameLabel.centerYAnchor.constraint(equalTo: titleLabel.centerYAnchor),
             folderNameLabel.leadingAnchor.constraint(equalTo: titleLabel.trailingAnchor, constant: 6),
             folderNameLabel.trailingAnchor.constraint(lessThanOrEqualTo: root.trailingAnchor, constant: -14),
-            folderNameLabel.heightAnchor.constraint(equalToConstant: 18),
+            folderNameHeight,
 
             modeSwitch.topAnchor.constraint(equalTo: titleLabel.bottomAnchor, constant: 8),
             modeSwitch.leadingAnchor.constraint(equalTo: root.leadingAnchor, constant: 14),
@@ -748,7 +861,8 @@ public final class FolderNotePopoverController: NSViewController, NSTextViewDele
             scrollView.topAnchor.constraint(equalTo: colorStack.bottomAnchor, constant: 8),
             scrollView.leadingAnchor.constraint(equalTo: root.leadingAnchor, constant: 14),
             scrollView.trailingAnchor.constraint(equalTo: root.trailingAnchor, constant: -14),
-            scrollView.heightAnchor.constraint(equalToConstant: 112),
+            scrollHeight,
+            scrollView.heightAnchor.constraint(greaterThanOrEqualToConstant: 64),
 
             checklistContainer.topAnchor.constraint(equalTo: scrollView.topAnchor),
             checklistContainer.leadingAnchor.constraint(equalTo: scrollView.leadingAnchor),
@@ -772,11 +886,11 @@ public final class FolderNotePopoverController: NSViewController, NSTextViewDele
             emptyChecklistLabel.centerYAnchor.constraint(equalTo: checklistScrollView.centerYAnchor),
             emptyChecklistLabel.leadingAnchor.constraint(equalTo: checklistContainer.leadingAnchor, constant: 10),
             emptyChecklistLabel.trailingAnchor.constraint(equalTo: checklistContainer.trailingAnchor, constant: -10),
-            emptyChecklistLabel.heightAnchor.constraint(equalToConstant: 18),
+            emptyHeight,
 
             addDivider.leadingAnchor.constraint(equalTo: checklistContainer.leadingAnchor),
             addDivider.trailingAnchor.constraint(equalTo: checklistContainer.trailingAnchor),
-            addDivider.bottomAnchor.constraint(equalTo: checklistContainer.bottomAnchor, constant: -28),
+            dividerBottom,
             addDivider.heightAnchor.constraint(equalToConstant: dividerHeight),
 
             addItemField.topAnchor.constraint(equalTo: addDivider.bottomAnchor),
@@ -786,8 +900,8 @@ public final class FolderNotePopoverController: NSViewController, NSTextViewDele
 
             addItemButton.trailingAnchor.constraint(equalTo: checklistContainer.trailingAnchor, constant: -4),
             addItemButton.centerYAnchor.constraint(equalTo: addItemField.centerYAnchor),
-            addItemButton.widthAnchor.constraint(equalToConstant: 22),
-            addItemButton.heightAnchor.constraint(equalToConstant: 22),
+            addItemButton.widthAnchor.constraint(equalToConstant: DesignTokens.minPointerTarget),
+            addItemButton.heightAnchor.constraint(equalToConstant: DesignTokens.minPointerTarget),
 
             clearButton.topAnchor.constraint(equalTo: scrollView.bottomAnchor, constant: 10),
             clearButton.leadingAnchor.constraint(equalTo: root.leadingAnchor, constant: 14),
@@ -802,19 +916,90 @@ public final class FolderNotePopoverController: NSViewController, NSTextViewDele
 
         refreshColorSelection()
         rebuildChecklistRows()
-        setMode(mode, focusEditor: false)
+        setMode(mode, focusEditor: false, announce: false)
+        applyTextScale()
+        rebuildKeyViewLoop()
     }
 
     public override func viewDidAppear() {
         super.viewDidAppear()
+        rebuildKeyViewLoop()
         focusActiveEditor()
+    }
+
+    public func resolvedPopoverSize(for anchorView: NSView? = nil) -> NSSize {
+        let targetW = DesignTokens.scaledDimension(Self.basePopoverSize.width)
+        let targetH = DesignTokens.scaledDimension(Self.basePopoverSize.height)
+        let visibleFrame =
+            screenVisibleFrameOverrideForTesting
+            ?? anchorView?.window?.screen?.visibleFrame
+            ?? (isViewLoaded ? view.window?.screen?.visibleFrame : nil)
+            ?? NSScreen.main?.visibleFrame
+        guard let visibleFrame, visibleFrame.width > 0, visibleFrame.height > 0 else {
+            return NSSize(width: targetW, height: targetH)
+        }
+        let margin: CGFloat = 24
+        let maxW = max(240, floor(visibleFrame.width - margin))
+        let maxH = max(220, floor(visibleFrame.height - margin))
+        return NSSize(width: min(targetW, maxW), height: min(targetH, maxH))
+    }
+
+    public func applyTextScale() {
+        let titleFont = DesignTokens.fontMedium(12.5)
+        let folderFont = DesignTokens.fontSmall(11)
+        let editorFont = DesignTokens.fontSmall(12)
+        let emptyFont = DesignTokens.fontSmall(11.5)
+        let actionFont = DesignTokens.fontSmall(11)
+
+        titleLabel.font = titleFont
+        folderNameLabel.font = folderFont
+        textView.font = editorFont
+        emptyChecklistLabel.font = emptyFont
+        addItemField.font = editorFont
+        clearButton.font = actionFont
+        cancelButton.font = actionFont
+        saveButton.font = actionFont
+        modeSwitch.applyTextScale()
+
+        let titleH = max(DesignTokens.scaledDimension(18), ceil(titleFont.ascender - titleFont.descender + titleFont.leading) + 2)
+        let folderH = max(DesignTokens.scaledDimension(18), ceil(folderFont.ascender - folderFont.descender + folderFont.leading) + 2)
+        let emptyH = max(DesignTokens.scaledDimension(18), ceil(emptyFont.ascender - emptyFont.descender + emptyFont.leading) + 2)
+        let addRowH = max(
+            DesignTokens.scaledDimension(28),
+            DesignTokens.minPointerTarget + 4,
+            ceil(editorFont.ascender - editorFont.descender + editorFont.leading) + 8
+        )
+
+        titleHeightConstraint?.constant = titleH
+        folderNameHeightConstraint?.constant = folderH
+        emptyChecklistHeightConstraint?.constant = emptyH
+        addDividerBottomConstraint?.constant = -addRowH
+
+        for row in checklistRowViews {
+            row.applyTextScale()
+        }
+
+        let targetSize = resolvedPopoverSize()
+        let modeH = max(DesignTokens.minPointerTarget, ceil(modeSwitch.intrinsicContentSize.height))
+        let buttonH = max(DesignTokens.minPointerTarget, ceil(saveButton.intrinsicContentSize.height))
+        let fixedVerticalChrome = 12 + titleH + 8 + modeH + 8 + DesignTokens.minPointerTarget + 8 + 10 + buttonH + 12
+        let desiredScrollH = DesignTokens.scaledDimension(112)
+        let clampedScrollH = min(desiredScrollH, max(64, floor(targetSize.height - fixedVerticalChrome)))
+        scrollViewHeightConstraint?.constant = clampedScrollH
+
+        preferredContentSize = targetSize
+        if isViewLoaded {
+            view.frame.size = targetSize
+            view.needsLayout = true
+            view.layoutSubtreeIfNeeded()
+        }
     }
 
     public func selectModeForTesting(_ index: Int) {
         guard let nextMode = Mode(rawValue: index) else { return }
         _ = view
         modeSwitch.selectedIndex = nextMode.rawValue
-        setMode(nextMode, focusEditor: false)
+        setMode(nextMode, focusEditor: false, announce: true)
     }
 
     public func addChecklistItemForTesting(_ text: String) {
@@ -827,14 +1012,32 @@ public final class FolderNotePopoverController: NSViewController, NSTextViewDele
         guard checklistItems.indices.contains(index) else { return }
         _ = view
         checklistItems[index].isDone.toggle()
+        announceChecklistToggle(item: checklistItems[index])
         rebuildChecklistRows()
     }
 
     public func removeChecklistItemForTesting(at index: Int) {
-        guard checklistItems.indices.contains(index) else { return }
         _ = view
-        checklistItems.remove(at: index)
-        rebuildChecklistRows()
+        removeChecklistItem(at: index, restoreFocus: false)
+    }
+
+    public func removeChecklistItemWithFocusForTesting(at index: Int) {
+        _ = view
+        removeChecklistItem(at: index, restoreFocus: true)
+    }
+
+    public func editChecklistItemTextForTesting(at index: Int, text: String) {
+        _ = view
+        let rows = checklistRowViews
+        guard rows.indices.contains(index) else { return }
+        let row = rows[index]
+        row.textFieldView.stringValue = text
+        row.controlTextDidChange(Notification(name: NSControl.textDidChangeNotification, object: row.textFieldView))
+    }
+
+    public func clearNoteForTesting() {
+        _ = view
+        handleRemoveClicked()
     }
 
     public func commitSaveForTesting() {
@@ -842,10 +1045,36 @@ public final class FolderNotePopoverController: NSViewController, NSTextViewDele
         handleSaveClicked()
     }
 
-    private func setMode(_ nextMode: Mode, focusEditor: Bool) {
+    @discardableResult
+    public func rebuildKeyViewLoopForTesting() -> [NSView] {
+        _ = view
+        return rebuildKeyViewLoop()
+    }
+
+    @discardableResult
+    private func rebuildKeyViewLoop(preferredInitialFirstResponder: NSView? = nil) -> [NSView] {
+        guard isViewLoaded else { return [] }
+        let preferred = preferredInitialFirstResponder ?? (mode == .note ? textView : addItemField)
+        return GotooKeyViewLoop.rebuild(
+            in: view.window,
+            orderedRoots: [view],
+            preferredInitialFirstResponder: preferred
+        )
+    }
+
+    private func setMode(_ nextMode: Mode, focusEditor: Bool, announce: Bool = false) {
+        let didChange = mode != nextMode
         mode = nextMode
         scrollView.isHidden = (mode != .note)
         checklistContainer.isHidden = (mode != .checklist)
+        rebuildKeyViewLoop()
+        if announce && didChange {
+            let message =
+                nextMode == .note
+                ? GotooL10n.text("folderNote.popover.announceModeNote", defaultValue: "Switched to Note mode")
+                : GotooL10n.text("folderNote.popover.announceModeChecklist", defaultValue: "Switched to Checklist mode")
+            announcementService.announce(message, priority: .medium, channel: .folderNote, element: view.window)
+        }
         if focusEditor {
             focusActiveEditor()
         }
@@ -857,6 +1086,57 @@ public final class FolderNotePopoverController: NSViewController, NSTextViewDele
             view.window?.makeFirstResponder(textView)
         case .checklist:
             view.window?.makeFirstResponder(addItemField)
+        }
+    }
+
+    private func announceChecklistToggle(item: FolderNoteChecklistItem) {
+        let trimmed = item.trimmedText
+        let message: String
+        if trimmed.isEmpty {
+            message =
+                item.isDone
+                ? GotooL10n.text("folderNote.popover.announceToggledDoneGeneric", defaultValue: "Marked checklist item as completed")
+                : GotooL10n.text("folderNote.popover.announceToggledUndoneGeneric", defaultValue: "Marked checklist item as incomplete")
+        } else if item.isDone {
+            message = String(
+                format: GotooL10n.text("folderNote.popover.announceToggledDone", defaultValue: "Marked %@ as completed"),
+                trimmed
+            )
+        } else {
+            message = String(
+                format: GotooL10n.text("folderNote.popover.announceToggledUndone", defaultValue: "Marked %@ as incomplete"),
+                trimmed
+            )
+        }
+        announcementService.announce(message, priority: .medium, channel: .folderNote, element: view.window)
+    }
+
+    private func removeChecklistItem(at idx: Int, restoreFocus: Bool) {
+        guard checklistItems.indices.contains(idx) else { return }
+        let removedText = checklistItems[idx].trimmedText
+        checklistItems.remove(at: idx)
+        rebuildChecklistRows()
+
+        let message: String
+        if removedText.isEmpty {
+            message = GotooL10n.text("folderNote.popover.announceRemovedGeneric", defaultValue: "Removed checklist item")
+        } else {
+            message = String(
+                format: GotooL10n.text("folderNote.popover.announceRemoved", defaultValue: "Removed checklist item %@"),
+                removedText
+            )
+        }
+        announcementService.announce(message, priority: .medium, channel: .folderNote, element: view.window)
+
+        if restoreFocus, let win = view.window {
+            let rows = checklistRowViews
+            if rows.indices.contains(idx) {
+                win.makeFirstResponder(rows[idx].checkBoxView)
+            } else if idx > 0, rows.indices.contains(idx - 1) {
+                win.makeFirstResponder(rows[idx - 1].checkBoxView)
+            } else {
+                win.makeFirstResponder(addItemField)
+            }
         }
     }
 
@@ -874,6 +1154,7 @@ public final class FolderNotePopoverController: NSViewController, NSTextViewDele
             row.onToggle = { [weak self] isDone in
                 guard let self, let idx = self.checklistItems.firstIndex(where: { $0.id == itemID }) else { return }
                 self.checklistItems[idx].isDone = isDone
+                self.announceChecklistToggle(item: self.checklistItems[idx])
             }
             row.onTextChange = { [weak self] updatedText in
                 guard let self, let idx = self.checklistItems.firstIndex(where: { $0.id == itemID }) else { return }
@@ -881,8 +1162,7 @@ public final class FolderNotePopoverController: NSViewController, NSTextViewDele
             }
             row.onRemove = { [weak self] in
                 guard let self, let idx = self.checklistItems.firstIndex(where: { $0.id == itemID }) else { return }
-                self.checklistItems.remove(at: idx)
-                self.rebuildChecklistRows()
+                self.removeChecklistItem(at: idx, restoreFocus: true)
             }
             row.onSaveShortcut = { [weak self] in
                 self?.handleSaveClicked()
@@ -893,6 +1173,7 @@ public final class FolderNotePopoverController: NSViewController, NSTextViewDele
             checklistStack.addArrangedSubview(row)
             row.widthAnchor.constraint(equalTo: checklistStack.widthAnchor).isActive = true
         }
+        rebuildKeyViewLoop()
     }
 
     @objc private func handleAddItemClicked() {
@@ -905,10 +1186,33 @@ public final class FolderNotePopoverController: NSViewController, NSTextViewDele
         checklistItems.append(FolderNoteChecklistItem(text: trimmed, isDone: false))
         addItemField.stringValue = ""
         rebuildChecklistRows()
+        announcementService.announce(
+            String(
+                format: GotooL10n.text("folderNote.popover.announceAdded", defaultValue: "Added checklist item %@"),
+                trimmed
+            ),
+            priority: .medium,
+            channel: .folderNote,
+            element: view.window
+        )
         checklistDocumentView.layoutSubtreeIfNeeded()
         if let lastRow = checklistStack.arrangedSubviews.last {
             checklistDocumentView.scrollToVisible(lastRow.frame)
         }
+    }
+
+    private func swatchSymbolImage(for color: TabTintColor?, isSelected: Bool, label: String) -> NSImage? {
+        let symbolName: String
+        if color != nil {
+            symbolName = isSelected ? "checkmark.circle.fill" : "circle.fill"
+        } else {
+            symbolName = isSelected ? "checkmark.circle" : "circle.slash"
+        }
+        guard let img = NSImage(systemSymbolName: symbolName, accessibilityDescription: label) else { return nil }
+        let cfg = NSImage.SymbolConfiguration(pointSize: 12, weight: .medium)
+        let configured = img.withSymbolConfiguration(cfg) ?? img
+        configured.isTemplate = true
+        return configured
     }
 
     private func makeColorButton(color: TabTintColor?, theme: ResolvedTheme) -> GotooHoverButton {
@@ -920,24 +1224,14 @@ public final class FolderNotePopoverController: NSViewController, NSTextViewDele
 
         if let color {
             let label = color.localizedName
-            if let img = NSImage(systemSymbolName: "circle.fill", accessibilityDescription: label) {
-                let cfg = NSImage.SymbolConfiguration(pointSize: 12, weight: .medium)
-                let configured = img.withSymbolConfiguration(cfg) ?? img
-                configured.isTemplate = true
-                btn.image = configured
-            }
+            btn.image = swatchSymbolImage(for: color, isSelected: false, label: label)
             btn.contentTintColor = color.dotColor(for: theme)
             btn.tagRingColor = color.dotColor(for: theme)
             btn.toolTip = label
             btn.setAccessibilityLabel(label)
         } else {
             let label = GotooL10n.text("tabBar.contextMenu.tabColorNone", defaultValue: "None")
-            if let img = NSImage(systemSymbolName: "circle.slash", accessibilityDescription: label) {
-                let cfg = NSImage.SymbolConfiguration(pointSize: 12, weight: .medium)
-                let configured = img.withSymbolConfiguration(cfg) ?? img
-                configured.isTemplate = true
-                btn.image = configured
-            }
+            btn.image = swatchSymbolImage(for: nil, isSelected: false, label: label)
             btn.contentTintColor = theme.inkTertiary
             btn.tagRingColor = theme.inkSecondary
             btn.toolTip = label
@@ -947,8 +1241,14 @@ public final class FolderNotePopoverController: NSViewController, NSTextViewDele
     }
 
     private func refreshColorSelection() {
+        let selectedText = GotooL10n.text("folderNote.popover.swatchSelected", defaultValue: "Selected")
+        let unselectedText = GotooL10n.text("folderNote.popover.swatchUnselected", defaultValue: "Not selected")
         for item in colorButtons {
-            item.button.tagSelectionState = (item.color == selectedColor) ? .on : .off
+            let isSelected = item.color == selectedColor
+            let label = item.color?.localizedName ?? GotooL10n.text("tabBar.contextMenu.tabColorNone", defaultValue: "None")
+            item.button.tagSelectionState = isSelected ? .on : .off
+            item.button.image = swatchSymbolImage(for: item.color, isSelected: isSelected, label: label)
+            item.button.setAccessibilityValue(isSelected ? selectedText : unselectedText)
         }
     }
 
@@ -959,6 +1259,12 @@ public final class FolderNotePopoverController: NSViewController, NSTextViewDele
     }
 
     @objc private func handleRemoveClicked() {
+        announcementService.announce(
+            GotooL10n.text("folderNote.popover.announceCleared", defaultValue: "Folder note cleared"),
+            priority: .medium,
+            channel: .folderNote,
+            element: view.window
+        )
         onSave?(nil)
         onRequestClose?()
     }
@@ -975,6 +1281,11 @@ public final class FolderNotePopoverController: NSViewController, NSTextViewDele
         }
         let cleanedChecklist = checklistItems.filter { !$0.isEmpty }
         let note = FolderNote(text: textView.string, color: selectedColor, checklist: cleanedChecklist)
+        let message =
+            note.isEmpty
+            ? GotooL10n.text("folderNote.popover.announceCleared", defaultValue: "Folder note cleared")
+            : GotooL10n.text("folderNote.popover.announceSaved", defaultValue: "Folder note saved")
+        announcementService.announce(message, priority: .medium, channel: .folderNote, element: view.window)
         onSave?(note.isEmpty ? nil : note)
         onRequestClose?()
     }
