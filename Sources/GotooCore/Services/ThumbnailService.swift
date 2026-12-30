@@ -9,15 +9,53 @@ public final class ThumbnailService {
 
     public static let shared = ThumbnailService()
 
+    public static let defaultFileIconCountLimit = 1024
+    public static let defaultFileIconTotalCostLimit = 32 * 1024 * 1024
+
     private let cache = NSCache<NSString, NSImage>()
     private let iconCache = NSCache<NSString, NSImage>()
+    private let fileIconCache = NSCache<NSString, NSImage>()
+    private var fileIconKeysByPath: [String: Set<String>] = [:]
     private var folderAppearanceMemoryCache: [String: FolderResolvedAppearance] = [:]
     private var pendingCallbacks: [String: [@MainActor (NSImage) -> Void]] = [:]
+    private let fileIconProvider: @MainActor (String) -> NSImage
+    private let typeIconProvider: @MainActor (UTType) -> NSImage
 
-    private init() {
+    internal init(
+        fileIconProvider: @escaping @MainActor (String) -> NSImage = { NSWorkspace.shared.icon(forFile: $0) },
+        typeIconProvider: @escaping @MainActor (UTType) -> NSImage = { NSWorkspace.shared.icon(for: $0) },
+        fileIconCountLimit: Int = ThumbnailService.defaultFileIconCountLimit,
+        fileIconTotalCostLimit: Int = ThumbnailService.defaultFileIconTotalCostLimit
+    ) {
+        self.fileIconProvider = fileIconProvider
+        self.typeIconProvider = typeIconProvider
         cache.countLimit = 400
         cache.totalCostLimit = 96 * 1024 * 1024
         iconCache.countLimit = 512
+        fileIconCache.countLimit = max(1, fileIconCountLimit)
+        fileIconCache.totalCostLimit = max(1, fileIconTotalCostLimit)
+    }
+
+    internal var fileIconCountLimit: Int { fileIconCache.countLimit }
+    internal var fileIconTotalCostLimit: Int { fileIconCache.totalCostLimit }
+
+    /// Builds a deterministic cache key for local packages and extensionless files using precomputed `FileEntry` fields.
+    internal static func fileIconCacheKey(for entry: FileEntry, size: CGFloat) -> String {
+        let mtimeMs: Int64
+        if let modificationDate = entry.modificationDate {
+            mtimeMs = Int64((modificationDate.timeIntervalSince1970 * 1000).rounded())
+        } else {
+            mtimeMs = -1
+        }
+        let fileSize = entry.fileSize ?? -1
+        return "file:\(entry.id)#\(Int(size))#\(mtimeMs)#\(fileSize)"
+    }
+
+    /// Estimates the memory cost in bytes for a cached icon at `@2x` Retina resolution.
+    internal static func estimatedIconCost(for size: CGFloat) -> Int {
+        let sidePoints = min(4096, max(1, Int(size.rounded())))
+        let sidePixels = sidePoints * 2
+        return sidePixels * sidePixels * 4
     }
 
     /// Stores a resolved folder appearance in main-actor memory for zero-I/O synchronous lookup during scrolling.
@@ -38,11 +76,46 @@ public final class ThumbnailService {
             folderAppearanceMemoryCache.removeValue(forKey: url.standardizedFileURL.path)
         }
         iconCache.removeAllObjects()
+        fileIconCache.removeAllObjects()
+        fileIconKeysByPath.removeAll()
     }
 
     public func clearFolderAppearanceCache() {
         folderAppearanceMemoryCache.removeAll()
         iconCache.removeAllObjects()
+        fileIconCache.removeAllObjects()
+        fileIconKeysByPath.removeAll()
+    }
+
+    /// Invalidates cached per-file icons for specific local file or package URLs without clearing unrelated entries.
+    public func invalidateFileIcons(for urls: [URL]) {
+        for url in urls {
+            let path = url.standardizedFileURL.path
+            if let keys = fileIconKeysByPath.removeValue(forKey: path) {
+                for key in keys {
+                    fileIconCache.removeObject(forKey: key as NSString)
+                }
+            }
+        }
+    }
+
+    private func recordFileIconKey(_ key: String, forPath path: String) {
+        if fileIconKeysByPath.count >= 2048 {
+            pruneEvictedFileIconKeys()
+        }
+        fileIconKeysByPath[path, default: []].insert(key)
+    }
+
+    private func pruneEvictedFileIconKeys() {
+        var pruned: [String: Set<String>] = [:]
+        pruned.reserveCapacity(min(fileIconKeysByPath.count, fileIconCache.countLimit))
+        for (path, keys) in fileIconKeysByPath {
+            let liveKeys = keys.filter { fileIconCache.object(forKey: $0 as NSString) != nil }
+            if !liveKeys.isEmpty {
+                pruned[path] = liveKeys
+            }
+        }
+        fileIconKeysByPath = pruned
     }
 
     public func immediateIcon(for entry: FileEntry, size: CGFloat, appearance: FolderResolvedAppearance? = nil) -> NSImage {
@@ -53,7 +126,7 @@ public final class ThumbnailService {
                     return cached
                 }
                 if let ut = UTType(filenameExtension: entry.fileExtension) {
-                    let img = NSWorkspace.shared.icon(for: ut)
+                    let img = typeIconProvider(ut)
                     let copy = (img.copy() as? NSImage) ?? img
                     copy.size = NSSize(width: size, height: size)
                     iconCache.setObject(copy, forKey: iconKey)
@@ -83,23 +156,36 @@ public final class ThumbnailService {
             iconKey = nil
         }
 
-        if let iconKey, let cached = iconCache.object(forKey: iconKey) {
+        if let iconKey {
+            if let cached = iconCache.object(forKey: iconKey) {
+                return cached
+            }
+
+            let img: NSImage
+            if (iconKey as String).hasPrefix("ext:"), let ut = UTType(filenameExtension: entry.fileExtension) {
+                img = typeIconProvider(ut)
+            } else if entry.isDirectory && !entry.isPackage {
+                img = typeIconProvider(.folder)
+            } else {
+                img = fileIconProvider(entry.url.path)
+            }
+            let copy = (img.copy() as? NSImage) ?? img
+            copy.size = NSSize(width: size, height: size)
+            iconCache.setObject(copy, forKey: iconKey)
+            return copy
+        }
+
+        let fileKeyStr = Self.fileIconCacheKey(for: entry, size: size)
+        let fileKey = fileKeyStr as NSString
+        if let cached = fileIconCache.object(forKey: fileKey) {
             return cached
         }
 
-        let img: NSImage
-        if let iconKey, (iconKey as String).hasPrefix("ext:"), let ut = UTType(filenameExtension: entry.fileExtension) {
-            img = NSWorkspace.shared.icon(for: ut)
-        } else if entry.isDirectory && !entry.isPackage {
-            img = NSWorkspace.shared.icon(for: .folder)
-        } else {
-            img = NSWorkspace.shared.icon(forFile: entry.url.path)
-        }
+        let img = fileIconProvider(entry.url.path)
         let copy = (img.copy() as? NSImage) ?? img
         copy.size = NSSize(width: size, height: size)
-        if let iconKey {
-            iconCache.setObject(copy, forKey: iconKey)
-        }
+        fileIconCache.setObject(copy, forKey: fileKey, cost: Self.estimatedIconCost(for: size))
+        recordFileIconKey(fileKeyStr, forPath: entry.id)
         return copy
     }
 
@@ -114,7 +200,7 @@ public final class ThumbnailService {
             if let cached = iconCache.object(forKey: specialKey) {
                 return cached
             }
-            let native = NSWorkspace.shared.icon(forFile: entry.url.path)
+            let native = fileIconProvider(entry.url.path)
             let copy = (native.copy() as? NSImage) ?? native
             copy.size = NSSize(width: size, height: size)
             iconCache.setObject(copy, forKey: specialKey)
@@ -126,7 +212,7 @@ public final class ThumbnailService {
             return cached
         }
 
-        let baseFolder = NSWorkspace.shared.icon(for: .folder)
+        let baseFolder = typeIconProvider(.folder)
         let rendered = Self.renderFolderIcon(size: size, baseFolderImage: baseFolder, appearance: appearance, isDark: isDark)
         iconCache.setObject(rendered, forKey: compositeKey)
         return rendered
