@@ -675,6 +675,7 @@ public enum FTPService {
         case download(localPath: String, resume: Bool)
         case upload(localPath: String, resume: Bool)
         case quote([String])
+        case readPrefix(maxBytes: Int)
     }
 
     public static func buildCurlFTPArguments(
@@ -758,6 +759,11 @@ public enum FTPService {
             }
             let baseURL = buildFTPURL(config: config, remotePath: "/", ensureTrailingSlash: true) ?? targetURL
             args.append(contentsOf: ["--", baseURL.absoluteString])
+        case .readPrefix(let maxBytes):
+            guard maxBytes > 0 else {
+                return .failure(FileOpError(message: "FTP prefix byte limit must be positive"))
+            }
+            args.append(contentsOf: ["--silent", "--range", "0-\(maxBytes - 1)", "--", targetURL.absoluteString])
         }
 
         return .success(args)
@@ -981,6 +987,99 @@ public enum FTPService {
         return res.map { output in
             parseFTPListing(output, config: config, parentPath: normalizedPath)
         }
+    }
+
+    /// Streams up to `maxBytes` of an FTP/FTPS file directly into memory using `curl --range`
+    /// and byte-capped stdout reading without creating temporary payload files or invoking `FileQuarantine`.
+    public static func readFTPPrefix(
+        config: ServerConnectionConfig,
+        remotePath: String,
+        maxBytes: Int,
+        password: String? = nil,
+        tailscaleRoute: TailscaleDialRoute? = nil,
+        timeoutSeconds: TimeInterval = 15,
+        isCancelled: @escaping @Sendable () -> Bool = { false }
+    ) async -> Result<Data, FileOpError> {
+        await readFTPPrefixUsingExecutable(
+            config: config,
+            remotePath: remotePath,
+            maxBytes: maxBytes,
+            password: password,
+            tailscaleRoute: tailscaleRoute,
+            timeoutSeconds: timeoutSeconds,
+            executableURL: URL(fileURLWithPath: curlExecutablePath),
+            isCancelled: isCancelled
+        )
+    }
+
+    internal static func readFTPPrefixUsingExecutable(
+        config: ServerConnectionConfig,
+        remotePath: String,
+        maxBytes: Int,
+        password: String? = nil,
+        tailscaleRoute: TailscaleDialRoute? = nil,
+        timeoutSeconds: TimeInterval = 15,
+        executableURL: URL,
+        isCancelled: @escaping @Sendable () -> Bool = { false }
+    ) async -> Result<Data, FileOpError> {
+        guard maxBytes > 0 else {
+            return .success(Data())
+        }
+        let cancelMessage = GotooL10n.text("ftp.error.taskCancelled", defaultValue: "Task cancelled")
+        guard !isCancelled(), !Task.isCancelled else {
+            return .failure(FileOpError(message: cancelMessage))
+        }
+
+        let authFile = writeAuthConfigFile(username: config.username, password: password)
+        defer {
+            if let dir = authFile?.dirURL {
+                try? FileManager.default.removeItem(at: dir)
+            }
+        }
+
+        let args: [String]
+        switch buildCurlFTPArguments(
+            config: config,
+            remotePath: remotePath,
+            operation: .readPrefix(maxBytes: maxBytes),
+            authConfigPath: authFile?.configPath,
+            tailscaleRoute: tailscaleRoute
+        ) {
+        case .success(let built): args = built
+        case .failure(let err): return .failure(err)
+        }
+
+        let result = await AsyncProcessRunner.runCancellable(
+            executableURL: executableURL,
+            arguments: args,
+            captureStdout: true,
+            captureStderr: true,
+            useNullStdin: true,
+            maxStdoutBytes: maxBytes,
+            timeoutSeconds: max(0.05, timeoutSeconds),
+            terminationGraceSeconds: 0.5,
+            isCancelled: isCancelled
+        )
+
+        if let launchError = result.launchError {
+            return .failure(mapRawCurlLaunchError(launchError))
+        }
+        if result.cancelled || isCancelled() || Task.isCancelled {
+            return .failure(FileOpError(message: cancelMessage))
+        }
+        if result.truncatedStdout {
+            let bounded = result.stdout.count > maxBytes ? Data(result.stdout.prefix(maxBytes)) : result.stdout
+            return .success(bounded)
+        }
+        if result.timedOut {
+            return .failure(FileOpError(message: "FTP prefix read timed out"))
+        }
+        if result.terminationStatus != 0 {
+            let errText = String(data: result.stderr, encoding: .utf8) ?? ""
+            return .failure(FileOpError(message: friendlyFTPErrorMessage(from: errText, fallback: "FTP prefix read failed")))
+        }
+        let bounded = result.stdout.count > maxBytes ? Data(result.stdout.prefix(maxBytes)) : result.stdout
+        return .success(bounded)
     }
 
     public static func calculateFTPDirectorySize(

@@ -1,4 +1,5 @@
 import Foundation
+import os
 
 /// Logical combinator for a compound search rule group (matching macOS Finder All / Any / None groups).
 public enum SearchCompoundOperator: String, CaseIterable, Codable, Equatable, Hashable, Sendable {
@@ -1767,8 +1768,139 @@ public enum SearchService {
         }
     }
 
-    /// Reads up to `maxBytes` of a remote file for bounded content search, using HTTP Range headers for WebDAV
-    /// and a self-cleaning temporary file download for SFTP / FTP.
+    internal final class SFTPPrefixSearchSessionState: Sendable {
+        private let sftpOnlyHosts = OSAllocatedUnfairLock(initialState: Set<String>())
+
+        func isSFTPOnlyHost(_ key: String) -> Bool {
+            sftpOnlyHosts.withLock { $0.contains(key) }
+        }
+
+        func markSFTPOnlyHost(_ key: String) {
+            sftpOnlyHosts.withLock { _ = $0.insert(key) }
+        }
+    }
+
+    @TaskLocal
+    internal static var activeRemoteContentSearchSession: SFTPPrefixSearchSessionState?
+
+    internal static func sftpHostSessionKey(for config: ServerConnectionConfig) -> String {
+        "\(config.id.uuidString)|\(config.host.lowercased()):\(config.port)|\(config.username)"
+    }
+
+    internal typealias SFTPPrefixReader =
+        @Sendable (
+            ServerConnectionConfig,
+            String,
+            Int,
+            String?,
+            TailscaleDialRoute?,
+            @escaping @Sendable () -> Bool
+        ) async -> Result<Data, NetworkService.SFTPPrefixReadError>
+
+    internal typealias SFTPDownloadPrefixFallback =
+        @Sendable (
+            ServerConnectionConfig,
+            String,
+            String?,
+            TailscaleDialRoute?,
+            Int,
+            @escaping @Sendable () -> Bool
+        ) async -> Data?
+
+    internal static func downloadSFTPPrefixFallback(
+        config: ServerConnectionConfig,
+        remotePath: String,
+        password: String?,
+        tailscaleRoute: TailscaleDialRoute?,
+        maxBytes: Int,
+        isCancelled: @escaping @Sendable () -> Bool
+    ) async -> Data? {
+        let tempDir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("gotoo-remote-search-\(UUID().uuidString)", isDirectory: true)
+        let tempFile = tempDir.appendingPathComponent("payload.bin", isDirectory: false)
+        return await withCheckedContinuation { continuation in
+            DispatchQueue.global(qos: .userInitiated).async {
+                defer { try? FileManager.default.removeItem(at: tempDir) }
+                guard !isCancelled() else {
+                    continuation.resume(returning: nil)
+                    return
+                }
+                do {
+                    try FileManager.default.createDirectory(at: tempDir, withIntermediateDirectories: true)
+                } catch {
+                    continuation.resume(returning: nil)
+                    return
+                }
+                let downloadResult = NetworkService.downloadSFTP(
+                    config: config,
+                    remotePath: remotePath,
+                    to: tempFile,
+                    isDirectory: false,
+                    password: password,
+                    tailscaleRoute: tailscaleRoute,
+                    inactivityTimeout: 15,
+                    isCancelled: isCancelled
+                )
+                guard case .success = downloadResult, !isCancelled() else {
+                    continuation.resume(returning: nil)
+                    return
+                }
+                guard let handle = try? FileHandle(forReadingFrom: tempFile) else {
+                    continuation.resume(returning: nil)
+                    return
+                }
+                defer { try? handle.close() }
+                let data = try? handle.read(upToCount: maxBytes)
+                continuation.resume(returning: data)
+            }
+        }
+    }
+
+    internal static func readSFTPPrefixWithSessionFallback(
+        config: ServerConnectionConfig,
+        remotePath: String,
+        password: String?,
+        tailscaleRoute: TailscaleDialRoute?,
+        maxBytes: Int,
+        isCancelled: @escaping @Sendable () -> Bool,
+        sessionState: SFTPPrefixSearchSessionState? = nil,
+        readPrefix: SFTPPrefixReader = { cfg, path, limit, pwd, route, cancel in
+            await NetworkService.readSFTPPrefix(
+                config: cfg,
+                remotePath: path,
+                maxBytes: limit,
+                password: pwd,
+                tailscaleRoute: route,
+                timeoutSeconds: 15,
+                isCancelled: cancel
+            )
+        },
+        downloadFallback: SFTPDownloadPrefixFallback = downloadSFTPPrefixFallback
+    ) async -> Data? {
+        guard maxBytes > 0, !isCancelled(), !Task.isCancelled else { return nil }
+        let effectiveSession = sessionState ?? activeRemoteContentSearchSession
+        let hostKey = sftpHostSessionKey(for: config)
+
+        if effectiveSession?.isSFTPOnlyHost(hostKey) == true {
+            return await downloadFallback(config, remotePath, password, tailscaleRoute, maxBytes, isCancelled)
+        }
+
+        switch await readPrefix(config, remotePath, maxBytes, password, tailscaleRoute, isCancelled) {
+        case .success(let data):
+            guard !isCancelled(), !Task.isCancelled, !data.isEmpty else { return nil }
+            return data.count > maxBytes ? Data(data.prefix(maxBytes)) : data
+        case .failure(.shellUnavailable):
+            effectiveSession?.markSFTPOnlyHost(hostKey)
+            guard !isCancelled(), !Task.isCancelled else { return nil }
+            return await downloadFallback(config, remotePath, password, tailscaleRoute, maxBytes, isCancelled)
+        case .failure(.cancelled), .failure(.failed):
+            return nil
+        }
+    }
+
+    /// Reads up to `maxBytes` of a remote file for bounded content search, streaming directly into memory
+    /// via HTTP Range headers for WebDAV, `curl --range` for FTP/FTPS, and SSH `head -c` (with session-cached
+    /// SFTP-only fallback to `NetworkService.downloadSFTP`) for SFTP.
     public static func defaultRemoteFileContentReader(
         config: ServerConnectionConfig,
         remotePath: String,
@@ -1811,59 +1943,29 @@ public enum SearchService {
                 return nil
             }
 
-        case .sftp, .ftp:
-            let tempDir = FileManager.default.temporaryDirectory
-                .appendingPathComponent("gotoo-remote-search-\(UUID().uuidString)", isDirectory: true)
-            let tempFile = tempDir.appendingPathComponent("payload.bin", isDirectory: false)
-            return await withCheckedContinuation { continuation in
-                DispatchQueue.global(qos: .userInitiated).async {
-                    defer { try? FileManager.default.removeItem(at: tempDir) }
-                    guard !isCancelled() else {
-                        continuation.resume(returning: nil)
-                        return
-                    }
-                    do {
-                        try FileManager.default.createDirectory(at: tempDir, withIntermediateDirectories: true)
-                    } catch {
-                        continuation.resume(returning: nil)
-                        return
-                    }
-                    let downloadResult: OpResult
-                    if config.kind == .sftp {
-                        downloadResult = NetworkService.downloadSFTP(
-                            config: config,
-                            remotePath: remotePath,
-                            to: tempFile,
-                            isDirectory: false,
-                            password: password,
-                            tailscaleRoute: tailscaleRoute,
-                            inactivityTimeout: 15,
-                            isCancelled: isCancelled
-                        )
-                    } else {
-                        downloadResult = NetworkService.downloadFTP(
-                            config: config,
-                            remotePath: remotePath,
-                            to: tempFile,
-                            password: password,
-                            tailscaleRoute: tailscaleRoute,
-                            inactivityTimeout: 15,
-                            isCancelled: isCancelled
-                        )
-                    }
-                    guard case .success = downloadResult, !isCancelled() else {
-                        continuation.resume(returning: nil)
-                        return
-                    }
-                    guard let handle = try? FileHandle(forReadingFrom: tempFile) else {
-                        continuation.resume(returning: nil)
-                        return
-                    }
-                    defer { try? handle.close() }
-                    let data = try? handle.read(upToCount: maxBytes)
-                    continuation.resume(returning: data)
-                }
-            }
+        case .sftp:
+            return await readSFTPPrefixWithSessionFallback(
+                config: config,
+                remotePath: remotePath,
+                password: password,
+                tailscaleRoute: tailscaleRoute,
+                maxBytes: maxBytes,
+                isCancelled: isCancelled
+            )
+
+        case .ftp:
+            let result = await NetworkService.readFTPPrefix(
+                config: config,
+                remotePath: remotePath,
+                maxBytes: maxBytes,
+                password: password,
+                tailscaleRoute: tailscaleRoute,
+                timeoutSeconds: 15,
+                isCancelled: isCancelled
+            )
+            guard !isCancelled(), !Task.isCancelled else { return nil }
+            guard case .success(let data) = result, !data.isEmpty else { return nil }
+            return data.count > maxBytes ? Data(data.prefix(maxBytes)) : data
 
         case .ssh, .smb:
             return nil
@@ -1911,6 +2013,39 @@ public enum SearchService {
         isCancelled: @Sendable @escaping () -> Bool,
         listDirectory: @escaping RemoteDirectoryLister = defaultRemoteDirectoryLister,
         readRemoteFilePrefix: @escaping RemoteFileContentReader = defaultRemoteFileContentReader
+    ) async -> Result<SearchResultPage, FileOpError> {
+        let sessionState = activeRemoteContentSearchSession ?? SFTPPrefixSearchSessionState()
+        return await $activeRemoteContentSearchSession.withValue(sessionState) {
+            await searchRemoteDirectoryPageWithSession(
+                config: config,
+                rootPath: rootPath,
+                query: query,
+                password: password,
+                tailscaleRoute: tailscaleRoute,
+                maxDepth: maxDepth,
+                limit: limit,
+                maxConcurrency: maxConcurrency,
+                matchContent: matchContent,
+                isCancelled: isCancelled,
+                listDirectory: listDirectory,
+                readRemoteFilePrefix: readRemoteFilePrefix
+            )
+        }
+    }
+
+    private static func searchRemoteDirectoryPageWithSession(
+        config: ServerConnectionConfig,
+        rootPath: String,
+        query: SearchQuery,
+        password: String?,
+        tailscaleRoute: TailscaleDialRoute?,
+        maxDepth: Int,
+        limit: Int,
+        maxConcurrency: Int?,
+        matchContent: Bool,
+        isCancelled: @Sendable @escaping () -> Bool,
+        listDirectory: @escaping RemoteDirectoryLister,
+        readRemoteFilePrefix: @escaping RemoteFileContentReader
     ) async -> Result<SearchResultPage, FileOpError> {
         let normalizedRoot = normalizeRemotePath(rootPath)
         let workerLimit = max(1, maxConcurrency ?? defaultRemoteSearchConcurrency(for: config.kind))
