@@ -1,6 +1,7 @@
 import AppKit
 import Foundation
 import Testing
+import os
 @testable import GotooCore
 
 @Suite("Utility Windows Accessibility & Scaling Tests", .serialized)
@@ -151,7 +152,7 @@ struct UtilityWindowsAccessibilityTests {
         )
         #expect(clamped.contentSize.width <= smallScreen.width)
         #expect(clamped.contentSize.height <= smallScreen.height)
-        #expect(clamped.needsVerticalScroll)
+        #expect(clamped.requiresVerticalScroll)
     }
 
     // MARK: - 2. FileInfoWindowController
@@ -408,9 +409,9 @@ struct UtilityWindowsAccessibilityTests {
         wc.announcementService = harness.service
         defer { wc.window?.close() }
 
-        var runnerInvocations = 0
+        let runnerInvocations = OSAllocatedUnfairLock(initialState: 0)
         wc.batchRunnerForTesting = { _, _, _, _ in
-            runnerInvocations += 1
+            runnerInvocations.withLock { $0 += 1 }
             return MediaConversionBatchResult(
                 createdURLs: [img],
                 trashedOriginals: [],
@@ -426,7 +427,7 @@ struct UtilityWindowsAccessibilityTests {
         // 1. Non-numeric input rejected
         wc.setMaxDimensionTextForTesting("abc")
         wc.startConvertForTesting()
-        #expect(runnerInvocations == 0)
+        #expect(runnerInvocations.withLock { $0 } == 0)
         #expect(wc.maxDimFieldForTesting.stringValue == "abc")
         #expect(wc.isMaxDimValidationErrorForTesting)
         #expect(!wc.progressTextForTesting.isEmpty)
@@ -437,7 +438,7 @@ struct UtilityWindowsAccessibilityTests {
         harness.clock.advance(by: 5)
         wc.setMaxDimensionTextForTesting("8")
         wc.startConvertForTesting()
-        #expect(runnerInvocations == 0)
+        #expect(runnerInvocations.withLock { $0 } == 0)
         #expect(wc.maxDimFieldForTesting.stringValue == "8")
         #expect(wc.isMaxDimValidationErrorForTesting)
         let secondAlert = try #require(harness.poster.posted.last)
@@ -448,10 +449,10 @@ struct UtilityWindowsAccessibilityTests {
         wc.setMaxDimensionTextForTesting("1024")
         #expect(!wc.isMaxDimValidationErrorForTesting)
         wc.startConvertForTesting()
-        for _ in 0..<200 where runnerInvocations == 0 || wc.isConvertingForTesting {
+        for _ in 0..<200 where runnerInvocations.withLock({ $0 }) == 0 || wc.isConvertingForTesting {
             try await Task.sleep(for: .milliseconds(5))
         }
-        #expect(runnerInvocations == 1)
+        #expect(runnerInvocations.withLock { $0 } == 1)
         #expect(!wc.isMaxDimValidationErrorForTesting)
     }
 
