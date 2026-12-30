@@ -1489,6 +1489,8 @@ public final class StatusBarView: NSView {
         let pathExtraPad = min(1, btnY)
         let pathY = btnY - pathExtraPad
         let pathH = itemH + pathExtraPad * 2
+        let noteChipH: CGFloat = h >= DesignTokens.minPointerTarget ? min(h, max(pathH, DesignTokens.minPointerTarget)) : pathH
+        let noteChipY: CGFloat = floor((h - noteChipH) / 2)
         let iconBtnW: CGFloat = max(24, ceil(24 * DesignTokens.activeTextScale))
         let aiGap: CGFloat = 4
 
@@ -1604,7 +1606,7 @@ public final class StatusBarView: NSView {
                         pathBarView.isHidden = false
                         pathBarView.frame = NSRect(x: leftEdge, y: pathY, width: idealPathW, height: pathH)
                         folderNoteChip.isHidden = false
-                        folderNoteChip.frame = NSRect(x: pathBarView.frame.maxX + noteGap, y: pathY, width: idealNoteW, height: pathH)
+                        folderNoteChip.frame = NSRect(x: pathBarView.frame.maxX + noteGap, y: noteChipY, width: idealNoteW, height: noteChipH)
                         return
                     } else if availW >= 96 + noteGap + minNoteW {
                         let noteAllocW = min(idealNoteW, max(minNoteW, floor((availW - noteGap) * 0.36)))
@@ -1613,7 +1615,7 @@ public final class StatusBarView: NSView {
                             pathBarView.isHidden = false
                             pathBarView.frame = NSRect(x: leftEdge, y: pathY, width: pathAllocW, height: pathH)
                             folderNoteChip.isHidden = false
-                            folderNoteChip.frame = NSRect(x: pathBarView.frame.maxX + noteGap, y: pathY, width: noteAllocW, height: pathH)
+                            folderNoteChip.frame = NSRect(x: pathBarView.frame.maxX + noteGap, y: noteChipY, width: noteAllocW, height: noteChipH)
                             return
                         }
                     }
@@ -1651,7 +1653,7 @@ public final class StatusBarView: NSView {
                     pathBarView.isHidden = false
                     pathBarView.frame = NSRect(x: leftEdge, y: pathY, width: idealPathW, height: pathH)
                     folderNoteChip.isHidden = false
-                    folderNoteChip.frame = NSRect(x: pathBarView.frame.maxX + noteGap, y: pathY, width: idealNoteW, height: pathH)
+                    folderNoteChip.frame = NSRect(x: pathBarView.frame.maxX + noteGap, y: noteChipY, width: idealNoteW, height: noteChipH)
                     let msgX = folderNoteChip.frame.maxX + 8
                     layoutStatusMessage(msgX: msgX, msgMaxW: contentMaxX - msgX, btnY: btnY)
                     return

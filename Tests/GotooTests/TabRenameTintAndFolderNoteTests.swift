@@ -815,4 +815,321 @@ struct TabRenameTintAndFolderNoteTests {
             #expect(closeProxy.accessibilityFrame().size == NSSize(width: DesignTokens.minPointerTarget, height: DesignTokens.minPointerTarget))
         }
     }
+
+    @MainActor
+    private final class RecordingAnnouncementPoster: AccessibilityAnnouncementPosting {
+        var delivered: [(message: String, priority: NSAccessibilityPriorityLevel)] = []
+
+        func postAnnouncement(
+            _ message: String,
+            priority: NSAccessibilityPriorityLevel,
+            element: Any?
+        ) {
+            delivered.append((message, priority))
+        }
+    }
+
+    @MainActor
+    private final class ImmediateAnnouncementScheduler: AccessibilityAnnouncementScheduling {
+        private final class NoOpWork: AccessibilityScheduledWork {
+            func cancel() {}
+        }
+
+        func schedule(
+            after delay: TimeInterval,
+            action: @escaping @MainActor @Sendable () -> Void
+        ) -> AccessibilityScheduledWork {
+            action()
+            return NoOpWork()
+        }
+    }
+
+    @Test("Folder note controls enforce 24x24 pt minimum targets, visible focus rings, and hairline unfocused borders")
+    func folderNotePointerTargetsFocusRingsAndHairlineBorders() throws {
+        let fm = FileManager.default
+        let dir = fm.temporaryDirectory.appendingPathComponent("gotoo-note-a11y-targets-\(UUID().uuidString)", isDirectory: true)
+        try fm.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? fm.removeItem(at: dir) }
+
+        let note = FolderNote(
+            text: "Release readiness",
+            color: .blue,
+            checklist: [FolderNoteChecklistItem(text: "Sign app", isDone: false)]
+        )
+        _ = FileService.writeFolderNote(note, for: dir)
+
+        // 1. PathBarView sizes folderNoteChip to at least 24 pt when bar height permits
+        let pathBar = PathBarView(frame: NSRect(x: 0, y: 0, width: 520, height: 28))
+        pathBar.setURL(dir)
+        pathBar.layoutSubtreeIfNeeded()
+        #expect(pathBar.isShowingFolderNoteChip)
+        #expect(pathBar.folderNoteChipForTesting.frame.height >= DesignTokens.minPointerTarget)
+        #expect(pathBar.folderNoteChipForTesting.frame.width >= DesignTokens.minPointerTarget)
+
+        // 2. StatusBarView preserves at least 24 pt height for folderNoteChip
+        let statusBar = StatusBarView(frame: NSRect(x: 0, y: 0, width: 960, height: DesignTokens.statusBarHeight))
+        statusBar.update(pane: PaneState(currentURL: dir), statusText: "", activeTasks: 0, totalTasks: 0)
+        statusBar.layoutSubtreeIfNeeded()
+        #expect(!statusBar.folderNoteChipForTesting.isHidden)
+        #expect(statusBar.visibleFolderNoteChipFrame.height >= DesignTokens.minPointerTarget)
+        #expect(statusBar.visibleFolderNoteChipFrame.width >= DesignTokens.minPointerTarget)
+
+        // 3. Popover removeButton and addItemButton enforce 24x24 pt targets and visible focus rings
+        let controller = FolderNotePopoverController(folderURL: dir, note: note)
+        _ = controller.view
+        controller.selectModeForTesting(1)
+        controller.view.layoutSubtreeIfNeeded()
+
+        let addBtn = controller.addItemButtonForTesting
+        #expect(addBtn.minimumTargetSize == NSSize(width: DesignTokens.minPointerTarget, height: DesignTokens.minPointerTarget))
+        #expect(addBtn.frame.width >= DesignTokens.minPointerTarget)
+        #expect(addBtn.frame.height >= DesignTokens.minPointerTarget)
+        #expect(controller.addItemFieldForTesting.focusRingType == .default)
+
+        let row = try #require(controller.checklistRowControlsForTesting.first)
+        #expect(row.removeButton.minimumTargetSize == NSSize(width: DesignTokens.minPointerTarget, height: DesignTokens.minPointerTarget))
+        #expect(row.removeButton.frame.width >= DesignTokens.minPointerTarget)
+        #expect(row.removeButton.frame.height >= DesignTokens.minPointerTarget)
+        #expect(row.textField.focusRingType == .default)
+
+        // 4. Unfocused borders keep hairline stroke in default contrast mode (Guardrail #5)
+        if !AppState.shared.resolvedTheme.isIncreasedContrast {
+            #expect(controller.scrollViewForTesting.layer?.borderWidth == DesignTokens.strokeHairline)
+            #expect(controller.checklistContainerForTesting.layer?.borderWidth == DesignTokens.strokeHairline)
+        }
+    }
+
+    @Test("FolderNotePopoverController rebuilds key-view loop, hands off focus on row delete, and restores focus on popover close")
+    func folderNoteKeyViewLoopRowDeleteFocusAndPopoverCloseRestoration() throws {
+        GotooKeyboardNavigation.fullKeyboardAccessOverrideForTesting = true
+        defer { GotooKeyboardNavigation.fullKeyboardAccessOverrideForTesting = nil }
+
+        let window = NSWindow(
+            contentRect: NSRect(x: 0, y: 0, width: 420, height: 340),
+            styleMask: [.titled],
+            backing: .buffered,
+            defer: false
+        )
+        let note = FolderNote(
+            text: "",
+            color: .green,
+            checklist: [
+                FolderNoteChecklistItem(text: "First task", isDone: false),
+                FolderNoteChecklistItem(text: "Second task", isDone: false),
+                FolderNoteChecklistItem(text: "Third task", isDone: false),
+            ]
+        )
+        let controller = FolderNotePopoverController(folderURL: URL(fileURLWithPath: "/tmp"), note: note)
+        window.contentView?.addSubview(controller.view)
+        controller.view.layoutSubtreeIfNeeded()
+
+        // Checklist mode key-view loop includes checklist controls and addItemField in order
+        let checklistLoop = controller.rebuildKeyViewLoopForTesting()
+        #expect(!checklistLoop.isEmpty)
+        let initialRows = controller.checklistRowControlsForTesting
+        #expect(initialRows.count == 3)
+        let firstCheckIdx = try #require(checklistLoop.firstIndex(where: { $0 === initialRows[0].checkBox }))
+        let firstFieldIdx = try #require(checklistLoop.firstIndex(where: { $0 === initialRows[0].textField }))
+        let firstRemoveIdx = try #require(checklistLoop.firstIndex(where: { $0 === initialRows[0].removeButton }))
+        let addFieldIdx = try #require(checklistLoop.firstIndex(where: { $0 === controller.addItemFieldForTesting }))
+        #expect(firstCheckIdx < firstFieldIdx)
+        #expect(firstFieldIdx < firstRemoveIdx)
+        #expect(firstRemoveIdx < addFieldIdx)
+
+        // Deleting first row moves first responder to the next row (now index 0: "Second task")
+        controller.removeChecklistItemWithFocusForTesting(at: 0)
+        let afterFirstDelete = controller.checklistRowControlsForTesting
+        #expect(afterFirstDelete.count == 2)
+        #expect(window.firstResponder === afterFirstDelete[0].checkBox)
+
+        // Deleting last remaining item at tail moves first responder to previous row
+        controller.removeChecklistItemWithFocusForTesting(at: 1)
+        let afterTailDelete = controller.checklistRowControlsForTesting
+        #expect(afterTailDelete.count == 1)
+        #expect(window.firstResponder === afterTailDelete[0].checkBox)
+
+        // Deleting final row moves first responder to addItemField (or its active field editor)
+        controller.removeChecklistItemWithFocusForTesting(at: 0)
+        #expect(controller.checklistRowControlsForTesting.isEmpty)
+        let focusedAddField =
+            (window.firstResponder === controller.addItemFieldForTesting)
+            || ((window.firstResponder as? NSTextView)?.delegate as? NSTextField === controller.addItemFieldForTesting)
+        #expect(focusedAddField)
+
+        // Switching to Note mode rebuilds loop and excludes hidden checklist controls
+        controller.selectModeForTesting(0)
+        let noteLoop = controller.rebuildKeyViewLoopForTesting()
+        let containsAddField = noteLoop.contains(where: { $0 === controller.addItemFieldForTesting })
+        #expect(!containsAddField)
+
+        // MainWindowController popover close focus restoration (visible anchor vs hidden/detached fallback)
+        let wc = MainWindowController()
+        let mainWin = try #require(wc.window)
+        let visibleAnchor = FolderNoteChipButton(frame: NSRect(x: 10, y: 10, width: 120, height: 24))
+        visibleAnchor.configure(note: note)
+        mainWin.contentView?.addSubview(visibleAnchor)
+        let otherView = GotooFocusableView(frame: NSRect(x: 150, y: 10, width: 80, height: 24))
+        mainWin.contentView?.addSubview(otherView)
+        #expect(mainWin.makeFirstResponder(otherView))
+
+        wc.restoreFocusAfterFolderNotePopoverClose(anchorView: visibleAnchor)
+        #expect(mainWin.firstResponder === visibleAnchor)
+
+        // Hidden anchor falls back away from hidden view
+        visibleAnchor.isHidden = true
+        #expect(mainWin.makeFirstResponder(otherView))
+        wc.restoreFocusAfterFolderNotePopoverClose(anchorView: visibleAnchor)
+        #expect(mainWin.firstResponder !== visibleAnchor)
+
+        // Detached anchor falls back cleanly without crashing
+        let detachedAnchor = FolderNoteChipButton(frame: NSRect(x: 0, y: 0, width: 100, height: 24))
+        detachedAnchor.configure(note: note)
+        wc.restoreFocusAfterFolderNotePopoverClose(anchorView: detachedAnchor)
+        #expect(mainWin.firstResponder !== detachedAnchor)
+    }
+
+    @Test("FolderNotePopoverController exposes swatch accessibilityValue, non-color indicator, dynamic row labels, and status announcements")
+    func folderNoteSwatchesDynamicRowLabelsAndAnnouncements() throws {
+        let poster = RecordingAnnouncementPoster()
+        let scheduler = ImmediateAnnouncementScheduler()
+        let service = AccessibilityAnnouncementService(
+            poster: poster,
+            scheduler: scheduler,
+            deduplicationWindow: 0
+        )
+
+        let note = FolderNote(
+            text: "Deploy steps",
+            color: .purple,
+            checklist: [FolderNoteChecklistItem(text: "Run smoke suite", isDone: false)]
+        )
+        let controller = FolderNotePopoverController(folderURL: URL(fileURLWithPath: "/tmp"), note: note)
+        controller.announcementService = service
+        _ = controller.view
+
+        // 1. Tint swatches expose localized accessibilityValue and distinct selected image
+        let selectedValue = GotooL10n.text("folderNote.popover.swatchSelected", defaultValue: "Selected")
+        let unselectedValue = GotooL10n.text("folderNote.popover.swatchUnselected", defaultValue: "Not selected")
+        let swatches = controller.colorButtonsForTesting
+        #expect(swatches.count == TabTintColor.allCases.count + 1)
+        for swatch in swatches {
+            if swatch.color == .purple {
+                #expect(swatch.button.tagSelectionState == .on)
+                #expect(swatch.button.accessibilityValue() as? String == selectedValue)
+                #expect(swatch.button.image != nil)
+            } else {
+                #expect(swatch.button.tagSelectionState == .off)
+                #expect(swatch.button.accessibilityValue() as? String == unselectedValue)
+            }
+        }
+
+        // 2. Checklist row checkBox and removeButton include item text and update dynamically on edit (with empty fallback)
+        controller.selectModeForTesting(1)
+        let row = try #require(controller.checklistRowControlsForTesting.first)
+        #expect(row.checkBox.accessibilityLabel()?.contains("Run smoke suite") == true)
+        #expect(row.removeButton.accessibilityLabel()?.contains("Run smoke suite") == true)
+
+        controller.editChecklistItemTextForTesting(at: 0, text: "Verify notarization")
+        #expect(row.checkBox.accessibilityLabel()?.contains("Verify notarization") == true)
+        #expect(row.removeButton.accessibilityLabel()?.contains("Verify notarization") == true)
+
+        controller.editChecklistItemTextForTesting(at: 0, text: "   ")
+        #expect(row.checkBox.accessibilityLabel() == GotooL10n.text("folderNote.popover.itemCheckEmptyA11y", defaultValue: "Toggle checklist item"))
+        #expect(row.removeButton.accessibilityLabel() == GotooL10n.text("folderNote.popover.removeItemA11y", defaultValue: "Remove checklist item"))
+
+        // 3. Status announcements fire with .medium priority on mode switch, add, toggle, remove, save, and clear
+        poster.delivered.removeAll()
+        controller.addChecklistItemForTesting("Tag release")
+        controller.toggleChecklistItemForTesting(at: 1)
+        controller.removeChecklistItemForTesting(at: 1)
+        controller.selectModeForTesting(0)
+        controller.commitSaveForTesting()
+        controller.clearNoteForTesting()
+
+        #expect(poster.delivered.count == 6)
+        let allMedium = poster.delivered.allSatisfy { $0.priority == .medium }
+        #expect(allMedium)
+        #expect(poster.delivered[0].message.contains("Tag release"))
+        #expect(poster.delivered[1].message.contains("Tag release"))
+        #expect(poster.delivered[2].message.contains("Tag release"))
+        #expect(poster.delivered[3].message == GotooL10n.text("folderNote.popover.announceModeNote", defaultValue: "Switched to Note mode"))
+        #expect(poster.delivered[4].message == GotooL10n.text("folderNote.popover.announceSaved", defaultValue: "Folder note saved"))
+        #expect(poster.delivered[5].message == GotooL10n.text("folderNote.popover.announceCleared", defaultValue: "Folder note cleared"))
+    }
+
+    @Test("FolderNoteChipButton progress pill meets WCAG 4.5:1 (standard) and 7.0:1 (increased contrast) across all tints and themes")
+    func folderNoteChipProgressPillWCAGContrast() {
+        let chip = FolderNoteChipButton(frame: NSRect(x: 0, y: 0, width: 180, height: 24))
+        let colors: [TabTintColor?] = [nil] + TabTintColor.allCases.map { Optional($0) }
+
+        for color in colors {
+            for allDone in [false, true] {
+                let item = FolderNoteChecklistItem(text: "Ship", isDone: allDone)
+                chip.configure(note: FolderNote(text: "Release", color: color, checklist: [item]))
+
+                for isDark in [false, true] {
+                    let stdTheme = ResolvedTheme.resolve(preset: .classic, isDark: isDark, increasedContrast: false)
+                    let stdColors = chip.resolvedProgressPillColors(for: stdTheme)
+                    let stdBg = stdColors.background.composited(over: stdTheme.surfaceRaised)
+                    #expect(
+                        stdColors.foreground.wcagContrastRatio(over: stdBg) >= 4.5,
+                        "Standard contrast < 4.5 (color=\(String(describing: color)), allDone=\(allDone), dark=\(isDark))"
+                    )
+
+                    let hcTheme = ResolvedTheme.resolve(preset: .classic, isDark: isDark, increasedContrast: true)
+                    let hcColors = chip.resolvedProgressPillColors(for: hcTheme)
+                    let hcBg = hcColors.background.composited(over: hcTheme.surfaceRaised)
+                    #expect(
+                        hcColors.foreground.wcagContrastRatio(over: hcBg) >= 7.0,
+                        "Increased contrast < 7.0 (color=\(String(describing: color)), allDone=\(allDone), dark=\(isDark))"
+                    )
+                }
+            }
+        }
+    }
+
+    @Test("FolderNoteChipButton and FolderNotePopoverController conform to TextScaleResponsive and scale to 200% with screen clamping")
+    func folderNote200PercentTextScalingAndCompactScreenClamping() {
+        let prevScale = DesignTokens.activeTextScale
+        defer { AppState.shared.applyTextScale(prevScale) }
+
+        let note = FolderNote(
+            text: "Release checklist",
+            color: .orange,
+            checklist: [FolderNoteChecklistItem(text: "Verify signatures", isDone: false)]
+        )
+
+        AppState.shared.applyTextScale(1.0)
+        let chip = FolderNoteChipButton(frame: NSRect(x: 0, y: 0, width: 180, height: 24))
+        chip.configure(note: note)
+        let pill1x = chip.progressPillFrame(in: NSRect(x: 0, y: 0, width: 240, height: 48))
+
+        let popover = FolderNotePopoverController(folderURL: URL(fileURLWithPath: "/tmp"), note: note)
+        popover.screenVisibleFrameOverrideForTesting = NSRect(x: 0, y: 0, width: 1440, height: 900)
+        _ = popover.view
+        let size1x = popover.preferredContentSize
+
+        AppState.shared.applyTextScale(2.0)
+        chip.applyTextScale()
+        popover.applyTextScale()
+
+        let pill2x = chip.progressPillFrame(in: NSRect(x: 0, y: 0, width: 320, height: 48))
+        #expect(pill2x.height > pill1x.height)
+        #expect(pill2x.width > pill1x.width)
+
+        let size2x = popover.preferredContentSize
+        #expect(size2x.width > size1x.width)
+        #expect(size2x.height > size1x.height)
+
+        // Compact screen clamps preferredContentSize and keeps footer Save button inside bounds without clipping
+        let compactFrame = NSRect(x: 0, y: 0, width: 420, height: 360)
+        popover.screenVisibleFrameOverrideForTesting = compactFrame
+        popover.applyTextScale()
+        #expect(popover.preferredContentSize.width <= compactFrame.width - 24)
+        #expect(popover.preferredContentSize.height <= compactFrame.height - 24)
+        popover.view.layoutSubtreeIfNeeded()
+        #expect(popover.saveButtonForTesting.frame.minY >= 0)
+        #expect(popover.saveButtonForTesting.frame.maxY <= popover.view.bounds.maxY)
+        #expect(popover.saveButtonForTesting.frame.maxX <= popover.view.bounds.maxX)
+    }
 }

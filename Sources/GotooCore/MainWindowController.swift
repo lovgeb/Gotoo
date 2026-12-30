@@ -48,6 +48,21 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
     public let quickActionsBarPanel = QuickActionsBarPanel()
     private var tagEditorPopover: NSPopover?
     private var folderNotePopover: NSPopover?
+    private var folderNotePopoverDelegate: FolderNotePopoverDelegate?
+
+    @MainActor
+    internal final class FolderNotePopoverDelegate: NSObject, NSPopoverDelegate {
+        private let onDidClose: (NSPopover) -> Void
+
+        init(onDidClose: @escaping (NSPopover) -> Void) {
+            self.onDidClose = onDidClose
+        }
+
+        func popoverDidClose(_ notification: Notification) {
+            guard let popover = notification.object as? NSPopover else { return }
+            onDidClose(popover)
+        }
+    }
     private struct ContentSearchSnippetContext {
         let searchToken: UUID
         let terms: [String]
@@ -3241,6 +3256,11 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
         if let wsView = workspacePopover?.view {
             DesignTokens.refreshFonts(in: wsView)
             workspacePopover?.applyTextScale()
+        }
+        if let notePopoverVC = folderNotePopover?.contentViewController as? FolderNotePopoverController {
+            DesignTokens.refreshFonts(in: notePopoverVC.view)
+            notePopoverVC.applyTextScale()
+            folderNotePopover?.contentSize = notePopoverVC.preferredContentSize
         }
         GotooTooltipController.shared.refreshThemeIfVisible()
         layoutWindowSubtree()
@@ -8359,6 +8379,17 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
         popover.behavior = .transient
         popover.animates = true
         popover.contentViewController = controller
+        popover.contentSize = controller.resolvedPopoverSize(for: anchorView)
+
+        let popoverDelegate = FolderNotePopoverDelegate { [weak self, weak anchorView] closingPopover in
+            guard let self else { return }
+            if self.folderNotePopover === closingPopover {
+                self.folderNotePopover = nil
+                self.folderNotePopoverDelegate = nil
+            }
+            self.restoreFocusAfterFolderNotePopoverClose(anchorView: anchorView)
+        }
+        popover.delegate = popoverDelegate
 
         controller.onSave = { [weak self] updatedNote in
             guard let self else { return }
@@ -8376,6 +8407,7 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
             popover?.performClose(nil)
         }
         folderNotePopover = popover
+        folderNotePopoverDelegate = popoverDelegate
 
         let preferredEdge: NSRectEdge = (anchorView === workspaceContainer) ? .minY : .maxY
         let anchorRect: NSRect
@@ -8391,6 +8423,26 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
             anchorRect = anchorView.bounds
         }
         popover.show(relativeTo: anchorRect, of: anchorView, preferredEdge: preferredEdge)
+    }
+
+    internal var folderNotePopoverForTesting: NSPopover? { folderNotePopover }
+
+    internal func restoreFocusAfterFolderNotePopoverClose(anchorView: NSView?) {
+        if let anchorView,
+            anchorView !== workspaceContainer,
+            !anchorView.isHiddenOrHasHiddenAncestor,
+            let targetWindow = anchorView.window,
+            anchorView.acceptsFirstResponder,
+            targetWindow.makeFirstResponder(anchorView)
+        {
+            return
+        }
+        if focusActiveFileBrowserPane() {
+            return
+        }
+        if let targetWindow = window, let contentView = targetWindow.contentView {
+            _ = targetWindow.makeFirstResponder(contentView)
+        }
     }
 
     public func closePaneTabsToRight(of paneTabID: UUID, inPane paneID: UUID) {

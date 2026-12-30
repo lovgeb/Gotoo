@@ -23861,6 +23861,182 @@
         }
       }
     },
+    "folderNote.popover.announceAdded": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Added checklist item %@"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "已添加待办项 %@"
+          }
+        }
+      }
+    },
+    "folderNote.popover.announceCleared": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Folder note cleared"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "文件夹备注已清除"
+          }
+        }
+      }
+    },
+    "folderNote.popover.announceModeChecklist": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Switched to Checklist mode"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "已切换到清单模式"
+          }
+        }
+      }
+    },
+    "folderNote.popover.announceModeNote": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Switched to Note mode"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "已切换到备注模式"
+          }
+        }
+      }
+    },
+    "folderNote.popover.announceRemoved": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Removed checklist item %@"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "已删除待办项 %@"
+          }
+        }
+      }
+    },
+    "folderNote.popover.announceRemovedGeneric": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Removed checklist item"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "已删除待办项"
+          }
+        }
+      }
+    },
+    "folderNote.popover.announceSaved": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Folder note saved"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "文件夹备注已保存"
+          }
+        }
+      }
+    },
+    "folderNote.popover.announceToggledDone": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Marked %@ as completed"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "已将 %@ 标记为完成"
+          }
+        }
+      }
+    },
+    "folderNote.popover.announceToggledDoneGeneric": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Marked checklist item as completed"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "已将待办项标记为完成"
+          }
+        }
+      }
+    },
+    "folderNote.popover.announceToggledUndone": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Marked %@ as incomplete"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "已将 %@ 标记为未完成"
+          }
+        }
+      }
+    },
+    "folderNote.popover.announceToggledUndoneGeneric": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Marked checklist item as incomplete"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "已将待办项标记为未完成"
+          }
+        }
+      }
+    },
     "folderNote.popover.cancel": {
       "localizations": {
         "en": {
@@ -23921,6 +24097,22 @@
           "stringUnit": {
             "state": "translated",
             "value": "切换待办项 %@"
+          }
+        }
+      }
+    },
+    "folderNote.popover.itemCheckEmptyA11y": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Toggle checklist item"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "切换待办项"
           }
         }
       }
@@ -24005,6 +24197,22 @@
         }
       }
     },
+    "folderNote.popover.removeItemWithTextA11y": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Remove checklist item %@"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "删除待办项 %@"
+          }
+        }
+      }
+    },
     "folderNote.popover.save": {
       "localizations": {
         "en": {
@@ -24033,6 +24241,38 @@
           "stringUnit": {
             "state": "translated",
             "value": "保存文件夹备注 (⌘↩)"
+          }
+        }
+      }
+    },
+    "folderNote.popover.swatchSelected": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Selected"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "已选"
+          }
+        }
+      }
+    },
+    "folderNote.popover.swatchUnselected": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Not selected"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "未选"
           }
         }
       }

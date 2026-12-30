@@ -974,7 +974,13 @@ public final class PathBarView: GotooFocusableView, NSTextFieldDelegate {
             let maxChipW = min(180, max(0, bounds.width - 140))
             let chipW = folderNoteChip.idealWidth(maxWidth: maxChipW)
             if chipW >= 54 {
-                let chipH = min(20, max(16, bounds.height - 6))
+                let preferredChipH = max(DesignTokens.minPointerTarget, DesignTokens.scaledDimension(24))
+                let chipH: CGFloat
+                if bounds.height >= DesignTokens.minPointerTarget {
+                    chipH = min(bounds.height, max(DesignTokens.minPointerTarget, min(preferredChipH, bounds.height - 2)))
+                } else {
+                    chipH = max(16, bounds.height)
+                }
                 let chipX = max(56, maxX - chipW)
                 folderNoteChip.isHidden = false
                 folderNoteChip.frame = NSRect(x: chipX, y: floor((bounds.height - chipH) / 2), width: chipW, height: chipH)
