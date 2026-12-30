@@ -418,15 +418,53 @@ public final class FileHashWindowController: GotooAccessibleWindowController, NS
 // MARK: - 2. 按条件选择窗口 (⌥⌘F)
 
 @MainActor
-public final class MatchSelectWindowController: GotooAccessibleWindowController, GotooThemeable {
+public final class MatchSelectWindowController: GotooAccessibleWindowController, GotooThemeable, TextScaleResponsive {
 
     public var onApplySelection: ((SearchQuery) -> Void)?
     private let formCard = GotooCardView(frame: .zero)
+    private let hintLabel: NSTextField
     private let queryField = GotooCapsuleTextField(frame: .zero)
+    private let kindLabel: NSTextField
     private let kindPopUp = GotooPopUpButton(frame: .zero)
+    private let cancelBtn: GotooPillButton
+    private let okBtn: GotooPillButton
     private var secondaryLabels: [NSTextField] = []
 
+    private var formCardTopConstraint: NSLayoutConstraint?
+    private var formCardBottomConstraint: NSLayoutConstraint?
+    private var hintTopConstraint: NSLayoutConstraint?
+    private var queryFieldTopConstraint: NSLayoutConstraint?
+    private var queryFieldHeightConstraint: NSLayoutConstraint?
+    private var kindPopUpTopConstraint: NSLayoutConstraint?
+    private var kindPopUpHeightConstraint: NSLayoutConstraint?
+    private var kindPopUpMinWidthConstraint: NSLayoutConstraint?
+    private var okBtnBottomConstraint: NSLayoutConstraint?
+    private var okBtnHeightConstraint: NSLayoutConstraint?
+    private var okBtnMinWidthConstraint: NSLayoutConstraint?
+    private var cancelBtnHeightConstraint: NSLayoutConstraint?
+    private var cancelBtnMinWidthConstraint: NSLayoutConstraint?
+
     public init() {
+        self.hintLabel = NSTextField(
+            wrappingLabelWithString: GotooL10n.text(
+                "fileTools.matchSelect.syntaxHint",
+                defaultValue: "Syntax: ext:swift  -exclude  /regex/  size:>1MB  modified:7d"
+            )
+        )
+        self.kindLabel = NSTextField.gotooOpticallyCenteredLabel(
+            GotooL10n.text("fileTools.matchSelect.quickType", defaultValue: "Quick Type"),
+            font: DesignTokens.fontSmall(11.5),
+            alignment: .left
+        )
+        self.cancelBtn = GotooPillButton(
+            title: GotooL10n.text("common.cancel", defaultValue: "Cancel"),
+            style: .neutral
+        )
+        self.okBtn = GotooPillButton(
+            title: GotooL10n.text("fileTools.matchSelect.apply", defaultValue: "Select Matches"),
+            style: .accent
+        )
+
         let win = NSWindow(
             contentRect: NSRect(x: 0, y: 0, width: 468, height: 210),
             styleMask: [.titled, .closable],
@@ -459,7 +497,96 @@ public final class MatchSelectWindowController: GotooAccessibleWindowController,
         queryField.applyTheme()
         formCard.needsDisplay = true
         kindPopUp.needsDisplay = true
+        applyTextScale()
         window?.contentView?.subviews.forEach { $0.needsDisplay = true }
+    }
+
+    public func applyTextScale() {
+        guard let win = window, let content = win.contentView else { return }
+
+        let hintFont = DesignTokens.fontSmall(11)
+        let labelFont = DesignTokens.fontSmall(11.5)
+        let buttonFont = DesignTokens.fontMedium(11)
+
+        hintLabel.font = hintFont
+        kindLabel.font = labelFont
+        queryField.font = DesignTokens.fontBody(13)
+        queryField.applyTextScale()
+        kindPopUp.applyTextScale()
+        cancelBtn.font = buttonFont
+        okBtn.font = buttonFont
+
+        let fieldH = GotooScaledSheetLayout.controlHeight(28)
+        let popUpH = GotooScaledSheetLayout.controlHeight(26)
+        let btnH = GotooScaledSheetLayout.controlHeight(28)
+        let cardTop = GotooScaledSheetLayout.rowSpacing(18)
+        let cardPad = GotooScaledSheetLayout.rowSpacing(12)
+        let rowGap = GotooScaledSheetLayout.rowSpacing(12)
+        let sectionGap = GotooScaledSheetLayout.rowSpacing(16)
+        let footerBottom = GotooScaledSheetLayout.rowSpacing(14)
+        let footerGap = GotooScaledSheetLayout.rowSpacing(12)
+        let footerHeight = footerBottom + btnH + footerGap
+
+        let okMinW = GotooScaledSheetLayout.buttonWidth(for: okBtn, minimum: 84, extraPadding: 8)
+        let cancelMinW = GotooScaledSheetLayout.buttonWidth(for: cancelBtn, minimum: 76, extraPadding: 8)
+        let kindLblW = ceil(kindLabel.intrinsicContentSize.width)
+        let desiredPopMinW = max(
+            GotooScaledSheetLayout.textHeight(224),
+            ceil(kindPopUp.intrinsicContentSize.width)
+        )
+        let desiredW = max(
+            GotooScaledSheetLayout.textHeight(468),
+            max(
+                32 + 24 + kindLblW + 10 + desiredPopMinW,
+                32 + cancelMinW + 8 + okMinW
+            )
+        )
+        let widthBounded = GotooScaledSheetLayout.boundedSheetSize(
+            desired: NSSize(width: desiredW, height: 210),
+            minSize: NSSize(width: 468, height: 210),
+            for: win
+        )
+        let innerCardW = max(160, widthBounded.width - 32 - 24)
+        hintLabel.preferredMaxLayoutWidth = innerCardW
+        let hintH = GotooScaledSheetLayout.wrappingTextHeight(
+            for: hintLabel.stringValue,
+            font: hintFont,
+            width: innerCardW,
+            minimum: GotooScaledSheetLayout.singleLineHeight(for: hintFont, minimum: 16)
+        )
+        let kindRowH = max(popUpH, GotooScaledSheetLayout.singleLineHeight(for: labelFont, minimum: 18))
+        let desiredH = max(
+            210,
+            cardTop + cardPad + hintH + rowGap + fieldH + sectionGap + kindRowH + cardPad + footerHeight
+        )
+        let bounded = GotooScaledSheetLayout.boundedSheetSize(
+            desired: NSSize(width: desiredW, height: desiredH),
+            minSize: NSSize(width: 468, height: 210),
+            for: win
+        )
+
+        let availablePopW = max(120, bounded.width - 32 - 24 - kindLblW - 10)
+        formCardTopConstraint?.constant = cardTop
+        formCardBottomConstraint?.constant = -footerHeight
+        hintTopConstraint?.constant = cardPad
+        queryFieldTopConstraint?.constant = rowGap
+        queryFieldHeightConstraint?.constant = fieldH
+        kindPopUpTopConstraint?.constant = sectionGap
+        kindPopUpHeightConstraint?.constant = popUpH
+        kindPopUpMinWidthConstraint?.constant = min(desiredPopMinW, availablePopW)
+        okBtnBottomConstraint?.constant = -footerBottom
+        okBtnHeightConstraint?.constant = btnH
+        okBtnMinWidthConstraint?.constant = okMinW
+        cancelBtnHeightConstraint?.constant = btnH
+        cancelBtnMinWidthConstraint?.constant = cancelMinW
+
+        GotooScaledSheetLayout.applyContentSize(bounded, to: win)
+        hintLabel.preferredMaxLayoutWidth = max(160, content.bounds.width - 32 - 24)
+        hintLabel.invalidateIntrinsicContentSize()
+        kindLabel.invalidateIntrinsicContentSize()
+        content.needsLayout = true
+        content.layoutSubtreeIfNeeded()
+        content.needsDisplay = true
     }
 
     private func buildUI() {
@@ -474,18 +601,12 @@ public final class MatchSelectWindowController: GotooAccessibleWindowController,
         formCard.translatesAutoresizingMaskIntoConstraints = false
         content.addSubview(formCard)
 
-        let hint = NSTextField.gotooOpticallyCenteredLabel(
-            GotooL10n.text(
-                "fileTools.matchSelect.syntaxHint",
-                defaultValue: "Syntax: ext:swift  -exclude  /regex/  size:>1MB  modified:7d"
-            ),
-            font: DesignTokens.fontSmall(11),
-            alignment: .left
-        )
-        hint.textColor = theme.inkSecondary
-        hint.translatesAutoresizingMaskIntoConstraints = false
-        secondaryLabels.append(hint)
-        content.addSubview(hint)
+        hintLabel.font = DesignTokens.fontSmall(11)
+        hintLabel.textColor = theme.inkSecondary
+        hintLabel.alignment = .left
+        hintLabel.translatesAutoresizingMaskIntoConstraints = false
+        secondaryLabels.append(hintLabel)
+        content.addSubview(hintLabel)
 
         queryField.placeholderString = GotooL10n.text(
             "fileTools.matchSelect.queryPlaceholder",
@@ -494,20 +615,15 @@ public final class MatchSelectWindowController: GotooAccessibleWindowController,
         queryField.font = DesignTokens.fontBody(13)
         queryField.translatesAutoresizingMaskIntoConstraints = false
         queryField.onSubmit = { [weak self] _ in self?.apply() }
-        GotooAccessibilityHelpers.associateLabel(hint, with: queryField, fallbackLabel: "匹配条件")
+        GotooAccessibilityHelpers.associateLabel(hintLabel, with: queryField, fallbackLabel: "匹配条件")
         content.addSubview(queryField)
 
-        let kindLbl = NSTextField.gotooOpticallyCenteredLabel(
-            GotooL10n.text("fileTools.matchSelect.quickType", defaultValue: "Quick Type"),
-            font: DesignTokens.fontSmall(11.5),
-            alignment: .left
-        )
-        kindLbl.textColor = theme.inkSecondary
-        kindLbl.translatesAutoresizingMaskIntoConstraints = false
-        kindLbl.setContentHuggingPriority(.required, for: .horizontal)
-        kindLbl.setContentCompressionResistancePriority(.required, for: .horizontal)
-        secondaryLabels.append(kindLbl)
-        content.addSubview(kindLbl)
+        kindLabel.textColor = theme.inkSecondary
+        kindLabel.translatesAutoresizingMaskIntoConstraints = false
+        kindLabel.setContentHuggingPriority(.required, for: .horizontal)
+        kindLabel.setContentCompressionResistancePriority(.required, for: .horizontal)
+        secondaryLabels.append(kindLabel)
+        content.addSubview(kindLabel)
 
         kindPopUp.setItems(
             [
@@ -521,13 +637,9 @@ public final class MatchSelectWindowController: GotooAccessibleWindowController,
             selectedIndex: 0
         )
         kindPopUp.translatesAutoresizingMaskIntoConstraints = false
-        GotooAccessibilityHelpers.associateLabel(kindLbl, with: kindPopUp)
+        GotooAccessibilityHelpers.associateLabel(kindLabel, with: kindPopUp)
         content.addSubview(kindPopUp)
 
-        let cancelBtn = GotooPillButton(
-            title: GotooL10n.text("common.cancel", defaultValue: "Cancel"),
-            style: .neutral
-        )
         cancelBtn.target = self
         cancelBtn.action = #selector(cancel)
         cancelBtn.translatesAutoresizingMaskIntoConstraints = false
@@ -535,10 +647,6 @@ public final class MatchSelectWindowController: GotooAccessibleWindowController,
         cancelBtn.setContentCompressionResistancePriority(.required, for: .horizontal)
         content.addSubview(cancelBtn)
 
-        let okBtn = GotooPillButton(
-            title: GotooL10n.text("fileTools.matchSelect.apply", defaultValue: "Select Matches"),
-            style: .accent
-        )
         okBtn.target = self
         okBtn.action = #selector(apply)
         okBtn.keyEquivalent = "\r"
@@ -547,39 +655,67 @@ public final class MatchSelectWindowController: GotooAccessibleWindowController,
         okBtn.setContentCompressionResistancePriority(.required, for: .horizontal)
         content.addSubview(okBtn)
 
+        let cardTop = formCard.topAnchor.constraint(equalTo: content.topAnchor, constant: 18)
+        let cardBottom = formCard.bottomAnchor.constraint(equalTo: content.bottomAnchor, constant: -54)
+        let hintTop = hintLabel.topAnchor.constraint(equalTo: formCard.topAnchor, constant: 12)
+        let queryTop = queryField.topAnchor.constraint(equalTo: hintLabel.bottomAnchor, constant: 12)
+        let queryH = queryField.heightAnchor.constraint(equalToConstant: 28)
+        let popTop = kindPopUp.topAnchor.constraint(equalTo: queryField.bottomAnchor, constant: 16)
+        let popMinW = kindPopUp.widthAnchor.constraint(greaterThanOrEqualToConstant: 224)
+        let popH = kindPopUp.heightAnchor.constraint(equalToConstant: 26)
+        let okBottom = okBtn.bottomAnchor.constraint(equalTo: content.bottomAnchor, constant: -14)
+        let okH = okBtn.heightAnchor.constraint(equalToConstant: 28)
+        let okMinW = okBtn.widthAnchor.constraint(greaterThanOrEqualToConstant: 84)
+        let cancelH = cancelBtn.heightAnchor.constraint(equalToConstant: 28)
+        let cancelMinW = cancelBtn.widthAnchor.constraint(greaterThanOrEqualToConstant: 76)
+
+        formCardTopConstraint = cardTop
+        formCardBottomConstraint = cardBottom
+        hintTopConstraint = hintTop
+        queryFieldTopConstraint = queryTop
+        queryFieldHeightConstraint = queryH
+        kindPopUpTopConstraint = popTop
+        kindPopUpMinWidthConstraint = popMinW
+        kindPopUpHeightConstraint = popH
+        okBtnBottomConstraint = okBottom
+        okBtnHeightConstraint = okH
+        okBtnMinWidthConstraint = okMinW
+        cancelBtnHeightConstraint = cancelH
+        cancelBtnMinWidthConstraint = cancelMinW
+
         NSLayoutConstraint.activate([
             formCard.leadingAnchor.constraint(equalTo: content.leadingAnchor, constant: 16),
             formCard.trailingAnchor.constraint(equalTo: content.trailingAnchor, constant: -16),
-            formCard.topAnchor.constraint(equalTo: content.topAnchor, constant: 18),
-            formCard.bottomAnchor.constraint(equalTo: content.bottomAnchor, constant: -54),
+            cardTop,
+            cardBottom,
 
-            hint.leadingAnchor.constraint(equalTo: formCard.leadingAnchor, constant: 12),
-            hint.trailingAnchor.constraint(equalTo: formCard.trailingAnchor, constant: -12),
-            hint.topAnchor.constraint(equalTo: formCard.topAnchor, constant: 12),
+            hintLabel.leadingAnchor.constraint(equalTo: formCard.leadingAnchor, constant: 12),
+            hintLabel.trailingAnchor.constraint(equalTo: formCard.trailingAnchor, constant: -12),
+            hintTop,
 
             queryField.leadingAnchor.constraint(equalTo: formCard.leadingAnchor, constant: 12),
             queryField.trailingAnchor.constraint(equalTo: formCard.trailingAnchor, constant: -12),
-            queryField.topAnchor.constraint(equalTo: hint.bottomAnchor, constant: 12),
-            queryField.heightAnchor.constraint(equalToConstant: 28),
+            queryTop,
+            queryH,
 
-            kindLbl.leadingAnchor.constraint(equalTo: formCard.leadingAnchor, constant: 12),
-            kindLbl.centerYAnchor.constraint(equalTo: kindPopUp.centerYAnchor),
+            kindLabel.leadingAnchor.constraint(equalTo: formCard.leadingAnchor, constant: 12),
+            kindLabel.centerYAnchor.constraint(equalTo: kindPopUp.centerYAnchor),
 
-            kindPopUp.leadingAnchor.constraint(equalTo: kindLbl.trailingAnchor, constant: 10),
+            kindPopUp.leadingAnchor.constraint(equalTo: kindLabel.trailingAnchor, constant: 10),
             kindPopUp.trailingAnchor.constraint(lessThanOrEqualTo: formCard.trailingAnchor, constant: -12),
-            kindPopUp.topAnchor.constraint(equalTo: queryField.bottomAnchor, constant: 16),
-            kindPopUp.widthAnchor.constraint(greaterThanOrEqualToConstant: 224),
-            kindPopUp.heightAnchor.constraint(equalToConstant: 26),
+            popTop,
+            popMinW,
+            popH,
 
             okBtn.trailingAnchor.constraint(equalTo: content.trailingAnchor, constant: -16),
-            okBtn.bottomAnchor.constraint(equalTo: content.bottomAnchor, constant: -14),
-            okBtn.heightAnchor.constraint(equalToConstant: 28),
-            okBtn.widthAnchor.constraint(greaterThanOrEqualToConstant: 84),
+            okBottom,
+            okH,
+            okMinW,
 
             cancelBtn.trailingAnchor.constraint(equalTo: okBtn.leadingAnchor, constant: -8),
             cancelBtn.centerYAnchor.constraint(equalTo: okBtn.centerYAnchor),
-            cancelBtn.heightAnchor.constraint(equalToConstant: 28),
-            cancelBtn.widthAnchor.constraint(greaterThanOrEqualToConstant: 76),
+            cancelH,
+            cancelMinW,
         ])
         content.layoutSubtreeIfNeeded()
     }
@@ -606,15 +742,24 @@ public final class MatchSelectWindowController: GotooAccessibleWindowController,
 // MARK: - 3. 双窗格同步选择窗口
 
 @MainActor
-public final class SyncSelectWindowController: GotooAccessibleWindowController, GotooThemeable {
+public final class SyncSelectWindowController: GotooAccessibleWindowController, GotooThemeable, TextScaleResponsive {
     public var onSelectCriterion: ((SyncCompareCriterion) -> Void)?
     private let formCard = GotooCardView(frame: .zero)
-    private let descLabel = NSTextField.gotooOpticallyCenteredLabel(
-        "对比前两个窗格中的文件与文件夹并自动选中差异项：",
-        font: DesignTokens.fontSmall(11.5),
-        alignment: .left
+    private let descLabel = NSTextField(
+        wrappingLabelWithString: GotooL10n.text(
+            "fileTools.syncSelect.description",
+            defaultValue: "Compare the first two panes and select matching items:"
+        )
     )
     private let criterionPopUp = GotooPopUpButton(frame: .zero)
+    private let cancelBtn = GotooPillButton(
+        title: GotooL10n.text("common.cancel", defaultValue: "Cancel"),
+        style: .neutral
+    )
+    private let applyBtn = GotooPillButton(
+        title: GotooL10n.text("fileTools.syncSelect.apply", defaultValue: "Compare"),
+        style: .accent
+    )
 
     public init() {
         let win = NSWindow(
@@ -634,41 +779,22 @@ public final class SyncSelectWindowController: GotooAccessibleWindowController, 
         content.wantsLayer = true
         content.layer?.backgroundColor = theme.windowBackground.cgColor
 
-        let W = content.bounds.width
-        formCard.frame = NSRect(x: 16, y: 54, width: W - 32, height: 92)
         content.addSubview(formCard)
 
-        descLabel.stringValue = GotooL10n.text(
-            "fileTools.syncSelect.description",
-            defaultValue: "Compare the first two panes and select matching items:"
-        )
         descLabel.font = DesignTokens.fontSmall(11.5)
         descLabel.textColor = theme.inkSecondary
-        descLabel.frame = NSRect(x: 28, y: 116, width: W - 56, height: 18)
+        descLabel.alignment = .left
         content.addSubview(descLabel)
 
         criterionPopUp.setCases(SyncCompareCriterion.allCases, selected: .onlyInLeft, title: \.localizedTitle)
-        criterionPopUp.frame = NSRect(x: 28, y: 72, width: W - 56, height: 28)
         GotooAccessibilityHelpers.associateLabel(descLabel, with: criterionPopUp)
         content.addSubview(criterionPopUp)
 
-        let cancelBtn = GotooPillButton(
-            title: GotooL10n.text("common.cancel", defaultValue: "Cancel"),
-            style: .neutral
-        )
         cancelBtn.target = self
         cancelBtn.action = #selector(cancel)
-        let applyBtn = GotooPillButton(
-            title: GotooL10n.text("fileTools.syncSelect.apply", defaultValue: "Compare"),
-            style: .accent
-        )
         applyBtn.target = self
         applyBtn.action = #selector(apply)
         applyBtn.keyEquivalent = "\r"
-        let applyW = max(84, ceil(applyBtn.intrinsicContentSize.width) + 8)
-        let cancelW = max(76, ceil(cancelBtn.intrinsicContentSize.width) + 8)
-        applyBtn.frame = NSRect(x: W - applyW - 16, y: 14, width: applyW, height: 28)
-        cancelBtn.frame = NSRect(x: applyBtn.frame.minX - cancelW - 8, y: 14, width: cancelW, height: 28)
         content.addSubview(cancelBtn)
         content.addSubview(applyBtn)
 
@@ -687,7 +813,76 @@ public final class SyncSelectWindowController: GotooAccessibleWindowController, 
         descLabel.textColor = theme.inkSecondary
         formCard.needsDisplay = true
         criterionPopUp.needsDisplay = true
+        applyTextScale()
         window?.contentView?.subviews.forEach { $0.needsDisplay = true }
+    }
+
+    public func applyTextScale() {
+        guard let win = window, let content = win.contentView else { return }
+
+        let descFont = DesignTokens.fontSmall(11.5)
+        let buttonFont = DesignTokens.fontMedium(11)
+        descLabel.font = descFont
+        criterionPopUp.applyTextScale()
+        cancelBtn.font = buttonFont
+        applyBtn.font = buttonFont
+
+        let popUpH = GotooScaledSheetLayout.controlHeight(28)
+        let btnH = GotooScaledSheetLayout.controlHeight(28)
+        let footerBottom = GotooScaledSheetLayout.rowSpacing(14)
+        let footerGap = GotooScaledSheetLayout.rowSpacing(12)
+        let footerHeight = footerBottom + btnH + footerGap
+        let cardPad = GotooScaledSheetLayout.rowSpacing(14)
+        let rowGap = GotooScaledSheetLayout.rowSpacing(12)
+        let topMargin = GotooScaledSheetLayout.rowSpacing(18)
+
+        let applyW = GotooScaledSheetLayout.buttonWidth(for: applyBtn, minimum: 84, extraPadding: 8)
+        let cancelW = GotooScaledSheetLayout.buttonWidth(for: cancelBtn, minimum: 76, extraPadding: 8)
+        let desiredW = max(
+            GotooScaledSheetLayout.textHeight(392),
+            max(
+                applyW + cancelW + 8 + 32,
+                ceil(criterionPopUp.intrinsicContentSize.width) + 56
+            )
+        )
+        let widthBounded = GotooScaledSheetLayout.boundedSheetSize(
+            desired: NSSize(width: desiredW, height: 164),
+            minSize: NSSize(width: 392, height: 164),
+            for: win
+        )
+        let innerW = max(180, widthBounded.width - 56)
+        let descH = GotooScaledSheetLayout.wrappingTextHeight(
+            for: descLabel.stringValue,
+            font: descFont,
+            width: innerW,
+            minimum: GotooScaledSheetLayout.singleLineHeight(for: descFont, minimum: 18)
+        )
+        let cardH = max(92, cardPad + descH + rowGap + popUpH + cardPad)
+        let desiredH = max(164, footerHeight + cardH + topMargin)
+        let bounded = GotooScaledSheetLayout.boundedSheetSize(
+            desired: NSSize(width: desiredW, height: desiredH),
+            minSize: NSSize(width: 392, height: 164),
+            for: win
+        )
+
+        GotooScaledSheetLayout.applyContentSize(bounded, to: win)
+
+        let width = content.bounds.width
+        let height = content.bounds.height
+        let actualCardH = max(popUpH + descH + rowGap + cardPad, height - footerHeight - topMargin)
+        formCard.frame = NSRect(x: 16, y: footerHeight, width: width - 32, height: actualCardH)
+
+        let contentW = max(160, width - 56)
+        let popY = formCard.frame.minY + cardPad
+        criterionPopUp.frame = NSRect(x: 28, y: popY, width: contentW, height: popUpH)
+        let descY = criterionPopUp.frame.maxY + rowGap
+        descLabel.frame = NSRect(x: 28, y: descY, width: contentW, height: descH)
+
+        applyBtn.frame = NSRect(x: width - applyW - 16, y: footerBottom, width: applyW, height: btnH)
+        cancelBtn.frame = NSRect(x: applyBtn.frame.minX - cancelW - 8, y: footerBottom, width: cancelW, height: btnH)
+
+        content.needsLayout = true
+        content.needsDisplay = true
     }
 
     public override func cancelOperation(_ sender: Any?) { window?.close() }
@@ -703,17 +898,25 @@ public final class SyncSelectWindowController: GotooAccessibleWindowController, 
 // MARK: - 4. 压缩选项窗口
 
 @MainActor
-public final class CompressOptionsWindowController: GotooAccessibleWindowController, GotooThemeable {
+public final class CompressOptionsWindowController: GotooAccessibleWindowController, GotooThemeable, TextScaleResponsive {
     public var onConfirm: ((_ name: String, _ format: ArchiveFormat, _ excludes: [String], _ password: String?) -> Void)?
 
     private let formCard = GotooCardView(frame: .zero)
     private let nameField = GotooCapsuleTextField(frame: .zero)
     private let formatPopUp = GotooPopUpButton(frame: .zero)
-    private let ignoreMetaCheck = GotooCheckBox(
+    internal let ignoreMetaCheck = GotooCheckBox(
         title: GotooL10n.text("fileTools.compress.ignoreMeta", defaultValue: "Ignore .DS_Store / __MACOSX / .git"),
         isChecked: true
     )
     private let passwordField = GotooCapsuleTextField(secure: true, frame: .zero)
+    private let cancelBtn = GotooPillButton(
+        title: GotooL10n.text("common.cancel", defaultValue: "Cancel"),
+        style: .neutral
+    )
+    private let okBtn = GotooPillButton(
+        title: GotooL10n.text("fileTools.compress.apply", defaultValue: "Compress"),
+        style: .accent
+    )
     private var formLabels: [NSTextField] = []
 
     public init(defaultName: String) {
@@ -734,68 +937,40 @@ public final class CompressOptionsWindowController: GotooAccessibleWindowControl
         content.wantsLayer = true
         content.layer?.backgroundColor = theme.windowBackground.cgColor
 
-        let W = content.bounds.width
-        formCard.frame = NSRect(x: 16, y: 54, width: W - 32, height: 176)
         content.addSubview(formCard)
 
-        let labelSpecs: [(String, CGFloat)] = [
-            (GotooL10n.text("fileTools.compress.label.name", defaultValue: "Archive Name"), 188),
-            (GotooL10n.text("fileTools.compress.label.format", defaultValue: "Format"), 150),
-            (GotooL10n.text("fileTools.compress.label.password", defaultValue: "Password"), 72),
+        let labelTitles: [String] = [
+            GotooL10n.text("fileTools.compress.label.name", defaultValue: "Archive Name"),
+            GotooL10n.text("fileTools.compress.label.format", defaultValue: "Format"),
+            GotooL10n.text("fileTools.compress.label.password", defaultValue: "Password"),
         ]
-        var labelViews: [NSTextField] = []
-        var maxLabelW: CGFloat = 74
-        for (title, _) in labelSpecs {
+        for title in labelTitles {
             let l = NSTextField.gotooOpticallyCenteredLabel(title, font: DesignTokens.fontSmall(11.5), alignment: .right)
             l.textColor = theme.inkSecondary
-            maxLabelW = max(maxLabelW, ceil(l.intrinsicContentSize.width) + 4)
-            labelViews.append(l)
-        }
-        let fieldX = 24 + maxLabelW + 10
-        let fieldW = max(180, W - fieldX - 28)
-        for (idx, (_, y)) in labelSpecs.enumerated() {
-            let l = labelViews[idx]
-            l.frame = NSRect(x: 24, y: y, width: maxLabelW, height: 26)
             formLabels.append(l)
             content.addSubview(l)
         }
 
         nameField.stringValue = defaultName
-        nameField.frame = NSRect(x: fieldX, y: 188, width: fieldW, height: 26)
         formatPopUp.setCases(ArchiveFormat.allCases, selected: .zip, title: \.rawValue)
-        formatPopUp.frame = NSRect(x: fieldX, y: 150, width: min(210, fieldW), height: 26)
-        ignoreMetaCheck.frame = NSRect(x: fieldX, y: 114, width: max(fieldW, ceil(ignoreMetaCheck.intrinsicContentSize.width) + 8), height: 20)
         passwordField.placeholderString = GotooL10n.text(
             "fileTools.compress.passwordPlaceholder",
             defaultValue: "Optional password (ZIP only)"
         )
-        passwordField.frame = NSRect(x: fieldX, y: 72, width: fieldW, height: 26)
         passwordField.onSubmit = { [weak self] _ in self?.confirm() }
-        if labelViews.count >= 3 {
-            GotooAccessibilityHelpers.associateLabel(labelViews[0], with: nameField)
-            GotooAccessibilityHelpers.associateLabel(labelViews[1], with: formatPopUp)
-            GotooAccessibilityHelpers.associateLabel(labelViews[2], with: passwordField)
+        if formLabels.count >= 3 {
+            GotooAccessibilityHelpers.associateLabel(formLabels[0], with: nameField)
+            GotooAccessibilityHelpers.associateLabel(formLabels[1], with: formatPopUp)
+            GotooAccessibilityHelpers.associateLabel(formLabels[2], with: passwordField)
         }
 
         for v: NSView in [nameField, formatPopUp, ignoreMetaCheck, passwordField] { content.addSubview(v) }
 
-        let cancelBtn = GotooPillButton(
-            title: GotooL10n.text("common.cancel", defaultValue: "Cancel"),
-            style: .neutral
-        )
         cancelBtn.target = self
         cancelBtn.action = #selector(cancel)
-        let okBtn = GotooPillButton(
-            title: GotooL10n.text("fileTools.compress.apply", defaultValue: "Compress"),
-            style: .accent
-        )
         okBtn.target = self
         okBtn.action = #selector(confirm)
         okBtn.keyEquivalent = "\r"
-        let okW = max(84, ceil(okBtn.intrinsicContentSize.width) + 8)
-        let cancelW = max(76, ceil(cancelBtn.intrinsicContentSize.width) + 8)
-        okBtn.frame = NSRect(x: W - okW - 16, y: 14, width: okW, height: 28)
-        cancelBtn.frame = NSRect(x: okBtn.frame.minX - cancelW - 8, y: 14, width: cancelW, height: 28)
         content.addSubview(cancelBtn)
         content.addSubview(okBtn)
 
@@ -823,7 +998,92 @@ public final class CompressOptionsWindowController: GotooAccessibleWindowControl
         formCard.needsDisplay = true
         formatPopUp.needsDisplay = true
         ignoreMetaCheck.needsDisplay = true
+        applyTextScale()
         window?.contentView?.subviews.forEach { $0.needsDisplay = true }
+    }
+
+    public func applyTextScale() {
+        guard let win = window, let content = win.contentView else { return }
+
+        let labelFont = DesignTokens.fontSmall(11.5)
+        let buttonFont = DesignTokens.fontMedium(11)
+        for label in formLabels {
+            label.font = labelFont
+        }
+        nameField.applyTextScale()
+        passwordField.applyTextScale()
+        formatPopUp.applyTextScale()
+        ignoreMetaCheck.applyTextScale()
+        cancelBtn.font = buttonFont
+        okBtn.font = buttonFont
+
+        let fieldH = GotooScaledSheetLayout.controlHeight(26)
+        let checkH = max(
+            GotooScaledSheetLayout.controlHeight(DesignTokens.minPointerTargetSize),
+            ceil(ignoreMetaCheck.intrinsicContentSize.height)
+        )
+        let btnH = GotooScaledSheetLayout.controlHeight(28)
+        let rowGap = GotooScaledSheetLayout.rowSpacing(12)
+        let cardPad = GotooScaledSheetLayout.rowSpacing(16)
+        let footerBottom = GotooScaledSheetLayout.rowSpacing(14)
+        let footerGap = GotooScaledSheetLayout.rowSpacing(12)
+        let footerHeight = footerBottom + btnH + footerGap
+        let topMargin = GotooScaledSheetLayout.rowSpacing(18)
+
+        let labelW = GotooScaledSheetLayout.labelWidth(for: formLabels, minimum: 74, padding: 6)
+        let fieldX = 24 + labelW + 10
+        let checkW = ceil(ignoreMetaCheck.intrinsicContentSize.width) + 8
+        let okW = GotooScaledSheetLayout.buttonWidth(for: okBtn, minimum: 84, extraPadding: 8)
+        let cancelW = GotooScaledSheetLayout.buttonWidth(for: cancelBtn, minimum: 76, extraPadding: 8)
+
+        let minFieldW = max(GotooScaledSheetLayout.textHeight(180), checkW)
+        let desiredW = max(
+            GotooScaledSheetLayout.textHeight(452),
+            max(fieldX + minFieldW + 28, okW + cancelW + 8 + 32)
+        )
+        let cardH = cardPad + fieldH + rowGap + fieldH + rowGap + checkH + rowGap + fieldH + cardPad
+        let desiredH = max(248, footerHeight + cardH + topMargin)
+        let bounded = GotooScaledSheetLayout.boundedSheetSize(
+            desired: NSSize(width: desiredW, height: desiredH),
+            minSize: NSSize(width: 452, height: 248),
+            for: win
+        )
+
+        GotooScaledSheetLayout.applyContentSize(bounded, to: win)
+
+        let width = content.bounds.width
+        let height = content.bounds.height
+        let actualCardH = max(cardH, height - footerHeight - topMargin)
+        formCard.frame = NSRect(x: 16, y: footerHeight, width: width - 32, height: actualCardH)
+
+        let fieldW = max(140, width - fieldX - 28)
+        var y = formCard.frame.maxY - cardPad - fieldH
+        if formLabels.count >= 3 {
+            formLabels[0].frame = NSRect(x: 24, y: y, width: labelW, height: fieldH)
+        }
+        nameField.frame = NSRect(x: fieldX, y: y, width: fieldW, height: fieldH)
+
+        y -= (rowGap + fieldH)
+        if formLabels.count >= 3 {
+            formLabels[1].frame = NSRect(x: 24, y: y, width: labelW, height: fieldH)
+        }
+        let formatW = min(max(GotooScaledSheetLayout.textHeight(210), ceil(formatPopUp.intrinsicContentSize.width) + 8), fieldW)
+        formatPopUp.frame = NSRect(x: fieldX, y: y, width: formatW, height: fieldH)
+
+        y -= (rowGap + checkH)
+        ignoreMetaCheck.frame = NSRect(x: fieldX, y: y, width: min(fieldW, max(fieldW, checkW)), height: checkH)
+
+        y -= (rowGap + fieldH)
+        if formLabels.count >= 3 {
+            formLabels[2].frame = NSRect(x: 24, y: y, width: labelW, height: fieldH)
+        }
+        passwordField.frame = NSRect(x: fieldX, y: y, width: fieldW, height: fieldH)
+
+        okBtn.frame = NSRect(x: width - okW - 16, y: footerBottom, width: okW, height: btnH)
+        cancelBtn.frame = NSRect(x: okBtn.frame.minX - cancelW - 8, y: footerBottom, width: cancelW, height: btnH)
+
+        content.needsLayout = true
+        content.needsDisplay = true
     }
 
     public override func cancelOperation(_ sender: Any?) { window?.close() }
@@ -841,13 +1101,15 @@ public final class CompressOptionsWindowController: GotooAccessibleWindowControl
 // MARK: - 5. 连接远程服务器窗口 (⇧⌘K)
 
 @MainActor
-public final class ConnectServerWindowController: GotooAccessibleWindowController, NSWindowDelegate, GotooThemeable {
+public final class ConnectServerWindowController: GotooAccessibleWindowController, NSWindowDelegate, GotooThemeable, TextScaleResponsive {
 
     public var onConnect: ((ServerConnectionConfig, String?) -> Void)?
     public var onOpenTailscaleSettings: (() -> Void)?
     public var onUserDidMove: (() -> Void)?
 
     private let formCard = GotooCardView(frame: .zero)
+    private let formScrollView = NSScrollView(frame: .zero)
+    private let formDocumentView = FlippedView(frame: .zero)
     private let savedPopUp = GotooPopUpButton(frame: .zero)
     private let deleteServerBtn = GotooPillButton(title: "删除", style: .neutral)
     private let tailscalePopUp = GotooPopUpButton(frame: .zero)
@@ -874,14 +1136,14 @@ public final class ConnectServerWindowController: GotooAccessibleWindowControlle
         alignment: .right
     )
     private let skipCustomField = GotooCapsuleTextField(frame: .zero)
-    private let tlsCheck = GotooCheckBox(title: "使用 TLS / HTTPS", isChecked: true)
+    internal let tlsCheck = GotooCheckBox(title: "使用 TLS / HTTPS", isChecked: true)
     let allowInsecureTLSCheck = GotooCheckBox(title: "允许自签名证书", isChecked: false)
-    private let tsSSHCheck = GotooCheckBox(title: "使用 Tailscale SSH", isChecked: false)
+    internal let tsSSHCheck = GotooCheckBox(title: "使用 Tailscale SSH", isChecked: false)
 
     private let sshKeyLabel = NSTextField.gotooOpticallyCenteredLabel("SSH 私钥", font: DesignTokens.fontSmall(11.5), alignment: .right)
     private let sshKeyPopUp = GotooPopUpButton(frame: .zero)
     private let sshPermLabel = NSTextField.gotooOpticallyCenteredLabel("", font: DesignTokens.fontSmall(10.5), alignment: .left)
-    private let sshFixPermBtn = GotooPillButton(title: "修复权限", style: .accent)
+    internal let sshFixPermBtn = GotooPillButton(title: "修复权限", style: .accent)
     let statusLabel = NSTextField.gotooOpticallyCenteredLabel("", font: DesignTokens.fontSmall(11), alignment: .left)
     let testConnectionBtn = GotooPillButton(title: "测试连接", style: .neutral, tooltip: "探测服务器连通性与认证状态")
     let importBookmarksBtn = GotooPillButton(
@@ -893,6 +1155,8 @@ public final class ConnectServerWindowController: GotooAccessibleWindowControlle
             defaultValue: "Import bookmarks from FileZilla, Cyberduck, Transmit, ForkLift, or ~/.ssh/config"
         )
     )
+    private let cancelBtn = GotooPillButton(title: "取消", style: .neutral)
+    private let connectBtn = GotooPillButton(title: "连接", style: .accent)
     public var announcementService: AccessibilityAnnouncementService = .shared
     public private(set) var lastValidationError: String?
 
@@ -908,9 +1172,14 @@ public final class ConnectServerWindowController: GotooAccessibleWindowControlle
     private var isTestingConnection = false
     private var headerTitleLabel: NSTextField?
     private var headerSubLabel: NSTextField?
+    private var primaryRowLabels: [NSTextField] = []
+    private var portLabel: NSTextField?
     private var formLabels: [NSTextField] = []
     private let savedDivider = HairlineView(frame: .zero)
     private let footerDivider = HairlineView(frame: .zero)
+    internal var visibleScreenFrameOverrideForTesting: NSRect?
+    internal var formScrollViewForTesting: NSScrollView { formScrollView }
+    internal var hostTextFieldForTesting: NSTextField { hostField.textField }
     public let viewTranscriptBtn = GotooPillButton(
         title: GotooL10n.text("connectServer.button.viewTranscript", defaultValue: "View Transcript"),
         symbol: "doc.text.magnifyingglass",
@@ -940,6 +1209,10 @@ public final class ConnectServerWindowController: GotooAccessibleWindowControlle
 
     required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
 
+    public override func preferredInitialFirstResponder() -> NSView? {
+        hostField.textField
+    }
+
     public func applyTheme() {
         let theme = AppState.shared.resolvedTheme
         window?.appearance = theme.appearance
@@ -967,7 +1240,293 @@ public final class ConnectServerWindowController: GotooAccessibleWindowControlle
         } else {
             refreshLocalityStatusHint(announce: false)
         }
+        applyTextScale()
         window?.contentView?.subviews.forEach { $0.needsDisplay = true }
+    }
+
+    public func applyTextScale() {
+        guard let win = window, let content = win.contentView else { return }
+
+        let titleFont = DesignTokens.fontTitle(15)
+        let subFont = DesignTokens.fontSmall(11)
+        let labelFont = DesignTokens.fontSmall(11.5)
+        let permFont = DesignTokens.fontSmall(10.5)
+        let statusFont = DesignTokens.fontSmall(11)
+        let smallBtnFont = DesignTokens.fontSmall(11.5)
+        let miniBtnFont = DesignTokens.fontMicro(10)
+        let footerBtnFont = DesignTokens.fontMedium(11)
+
+        headerTitleLabel?.font = titleFont
+        headerSubLabel?.font = subFont
+        for label in formLabels {
+            label.font = labelFont
+        }
+        sshKeyLabel.font = labelFont
+        proxyJumpLabel.font = labelFont
+        skipModeLabel.font = labelFont
+        skipCustomLabel.font = labelFont
+        sshPermLabel.font = permFont
+        statusLabel.font = statusFont
+
+        deleteServerBtn.font = smallBtnFont
+        tailscaleSettingsBtn.font = smallBtnFont
+        sshFixPermBtn.font = miniBtnFont
+        viewTranscriptBtn.font = footerBtnFont
+        testConnectionBtn.font = footerBtnFont
+        importBookmarksBtn.font = footerBtnFont
+        cancelBtn.font = footerBtnFont
+        connectBtn.font = footerBtnFont
+
+        for field in [nameField, groupField, hostField, portField, userField, passField, pathField, proxyJumpField, skipCustomField] {
+            field.applyTextScale()
+        }
+        for popUp in [savedPopUp, tailscalePopUp, kindPopUp, sshKeyPopUp, skipModePopUp] {
+            popUp.applyTextScale()
+        }
+        for check in [tlsCheck, allowInsecureTLSCheck, tsSSHCheck] {
+            check.applyTextScale()
+        }
+
+        let fieldH = GotooScaledSheetLayout.controlHeight(26)
+        let checkH = max(
+            GotooScaledSheetLayout.controlHeight(DesignTokens.minPointerTargetSize),
+            max(
+                ceil(tlsCheck.intrinsicContentSize.height),
+                max(
+                    ceil(tsSSHCheck.intrinsicContentSize.height),
+                    ceil(allowInsecureTLSCheck.intrinsicContentSize.height)
+                )
+            )
+        )
+        let inlineBtnH = max(
+            GotooScaledSheetLayout.controlHeight(DesignTokens.minPointerTargetSize),
+            max(
+                ceil(sshFixPermBtn.intrinsicContentSize.height),
+                ceil(viewTranscriptBtn.intrinsicContentSize.height)
+            )
+        )
+        let permLabelH = GotooScaledSheetLayout.singleLineHeight(for: permFont, minimum: GotooScaledSheetLayout.textHeight(18))
+        let statusLabelH = GotooScaledSheetLayout.singleLineHeight(for: statusFont, minimum: GotooScaledSheetLayout.textHeight(18))
+        let permRowH = max(inlineBtnH, permLabelH)
+        let statusRowH = max(inlineBtnH, statusLabelH)
+        let kindRowH = max(fieldH, checkH)
+        let sshRowH = max(fieldH, checkH)
+        let btnH = GotooScaledSheetLayout.controlHeight(28)
+
+        let rowGap = GotooScaledSheetLayout.rowSpacing(10)
+        let smallGap = GotooScaledSheetLayout.rowSpacing(6)
+        let dividerGap = GotooScaledSheetLayout.rowSpacing(10)
+        let docPadV = GotooScaledSheetLayout.rowSpacing(12)
+        let footerBottom = GotooScaledSheetLayout.rowSpacing(11)
+        let footerTop = GotooScaledSheetLayout.rowSpacing(11)
+        let footerHeight = footerBottom + btnH + footerTop
+
+        let leftLabels = primaryRowLabels + [sshKeyLabel, proxyJumpLabel, skipModeLabel, skipCustomLabel]
+        let labelW = GotooScaledSheetLayout.labelWidth(for: leftLabels, minimum: 76, padding: 6)
+        let docPadL: CGFloat = 12
+        let docPadR: CGFloat = 14
+        let labelGap: CGFloat = 8
+        let fieldX = docPadL + labelW + labelGap
+
+        let sideActionW = max(
+            GotooScaledSheetLayout.buttonWidth(for: deleteServerBtn, minimum: 88, extraPadding: 8),
+            GotooScaledSheetLayout.buttonWidth(for: tailscaleSettingsBtn, minimum: 88, extraPadding: 8)
+        )
+        let fixBtnW = GotooScaledSheetLayout.buttonWidth(for: sshFixPermBtn, minimum: 88, extraPadding: 8)
+        let transcriptBtnW = GotooScaledSheetLayout.buttonWidth(for: viewTranscriptBtn, minimum: 120, extraPadding: 8)
+        let testW = GotooScaledSheetLayout.buttonWidth(for: testConnectionBtn, minimum: 92, extraPadding: 10)
+        let importW = GotooScaledSheetLayout.buttonWidth(for: importBookmarksBtn, minimum: 136, extraPadding: 10)
+        let cancelW = GotooScaledSheetLayout.buttonWidth(for: cancelBtn, minimum: 82, extraPadding: 10)
+        let connectW = GotooScaledSheetLayout.buttonWidth(for: connectBtn, minimum: 84, extraPadding: 10)
+        let footerRequiredW = 16 + testW + 8 + importW + 16 + cancelW + 8 + connectW + 16
+
+        let tlsW = max(ceil(tlsCheck.intrinsicContentSize.width), ceil(tsSSHCheck.intrinsicContentSize.width)) + 6
+        let allowInsecureW = ceil(allowInsecureTLSCheck.intrinsicContentSize.width) + 6
+        let portLblW = portLabel.map { ceil($0.intrinsicContentSize.width) + 4 } ?? GotooScaledSheetLayout.textHeight(32)
+        let portFieldW = GotooScaledSheetLayout.textHeight(64)
+
+        let kindMinW = GotooScaledSheetLayout.textHeight(180) + 10 + tlsW
+        let hostMinW = GotooScaledSheetLayout.textHeight(180) + 8 + portLblW + 6 + portFieldW
+        let savedMinW = GotooScaledSheetLayout.textHeight(200) + 10 + sideActionW
+        let minFieldW = max(allowInsecureW, max(kindMinW, max(hostMinW, savedMinW)))
+        let formRequiredW = 32 + fieldX + minFieldW + docPadR + 14
+        let desiredW = max(GotooScaledSheetLayout.textHeight(516), max(footerRequiredW, formRequiredW))
+
+        let visibleFrame = visibleScreenFrameOverrideForTesting ?? win.screen?.visibleFrame
+        let widthBounded = GotooScaledSheetLayout.boundedSheetSize(
+            desired: NSSize(width: desiredW, height: 654),
+            minSize: NSSize(width: 516, height: 420),
+            screenVisibleFrame: visibleFrame
+        )
+        let headerInnerW = max(180, widthBounded.width - 40)
+        let headerTitleH = GotooScaledSheetLayout.singleLineHeight(for: titleFont, minimum: GotooScaledSheetLayout.textHeight(20))
+        let headerSubH = GotooScaledSheetLayout.wrappingTextHeight(
+            for: headerSubLabel?.stringValue ?? "",
+            font: subFont,
+            width: headerInnerW,
+            minimum: GotooScaledSheetLayout.singleLineHeight(for: subFont, minimum: 15)
+        )
+        let headerTopPad: CGFloat = 10
+        let headerGap: CGFloat = 2
+        let headerBottomPad: CGFloat = 10
+        let headerAreaH = headerTopPad + headerTitleH + headerGap + headerSubH + headerBottomPad
+
+        let docH =
+            docPadV
+            + fieldH + rowGap  // saved
+            + fieldH + dividerGap + 1 + dividerGap  // tailscale + divider
+            + fieldH + rowGap  // name
+            + fieldH + rowGap  // group
+            + kindRowH + rowGap  // protocol + tls / tsSSH
+            + fieldH + rowGap  // host + port
+            + fieldH + rowGap  // user
+            + fieldH + rowGap  // pass
+            + fieldH + rowGap  // path
+            + sshRowH + smallGap  // sshKey / allowInsecureTLS
+            + permRowH + rowGap  // sshPerm + fixBtn
+            + fieldH + rowGap  // proxyJump
+            + fieldH + rowGap  // skipMode
+            + fieldH + smallGap  // skipCustom
+            + statusRowH  // status + transcriptBtn
+            + docPadV
+
+        let desiredH = max(654, headerAreaH + docH + 10 + footerHeight)
+        let bounded = GotooScaledSheetLayout.boundedSheetSize(
+            desired: NSSize(width: desiredW, height: desiredH),
+            minSize: NSSize(width: 516, height: 420),
+            screenVisibleFrame: visibleFrame
+        )
+
+        GotooScaledSheetLayout.applyContentSize(bounded, to: win)
+
+        let width = content.bounds.width
+        let height = content.bounds.height
+
+        let titleY = height - headerTopPad - headerTitleH
+        headerTitleLabel?.frame = NSRect(x: 20, y: titleY, width: width - 40, height: headerTitleH)
+        let subY = titleY - headerGap - headerSubH
+        headerSubLabel?.frame = NSRect(x: 20, y: subY, width: width - 40, height: headerSubH)
+
+        footerDivider.frame = NSRect(x: 0, y: footerHeight, width: width, height: DesignTokens.strokeHairline)
+        testConnectionBtn.frame = NSRect(x: 16, y: footerBottom, width: testW, height: btnH)
+        importBookmarksBtn.frame = NSRect(x: testConnectionBtn.frame.maxX + 8, y: footerBottom, width: importW, height: btnH)
+        connectBtn.frame = NSRect(x: width - 16 - connectW, y: footerBottom, width: connectW, height: btnH)
+        cancelBtn.frame = NSRect(x: connectBtn.frame.minX - 8 - cancelW, y: footerBottom, width: cancelW, height: btnH)
+
+        let cardBottomY = footerHeight + 8
+        let cardTopY = subY - headerBottomPad
+        let cardH = max(120, cardTopY - cardBottomY)
+        formCard.frame = NSRect(x: 16, y: cardBottomY, width: width - 32, height: cardH)
+        formScrollView.frame = formCard.frame.insetBy(dx: 1, dy: 1)
+
+        let docW = max(240, formScrollView.contentSize.width)
+        let finalDocH = max(docH, formScrollView.contentSize.height)
+        formDocumentView.frame = NSRect(x: 0, y: 0, width: docW, height: finalDocH)
+
+        let fieldW = max(160, docW - fieldX - docPadR)
+        var y = docPadV
+
+        func placePrimaryRow(index: Int, control: NSView, controlWidth: CGFloat, rowHeight: CGFloat = fieldH) {
+            let controlY = y + floor((rowHeight - fieldH) / 2)
+            if let lbl = primaryRowLabels[safe: index] {
+                lbl.frame = NSRect(x: docPadL, y: controlY, width: labelW, height: fieldH)
+            }
+            control.frame = NSRect(x: fieldX, y: controlY, width: controlWidth, height: fieldH)
+        }
+
+        // 0. Saved config + delete
+        let savedPopW = max(120, fieldW - sideActionW - 10)
+        placePrimaryRow(index: 0, control: savedPopUp, controlWidth: savedPopW)
+        deleteServerBtn.frame = NSRect(x: fieldX + fieldW - sideActionW, y: y, width: sideActionW, height: fieldH)
+        y += fieldH + rowGap
+
+        // 1. Tailscale + settings
+        placePrimaryRow(index: 1, control: tailscalePopUp, controlWidth: savedPopW)
+        tailscaleSettingsBtn.frame = NSRect(x: fieldX + fieldW - sideActionW, y: y, width: sideActionW, height: fieldH)
+        y += fieldH + dividerGap
+
+        savedDivider.frame = NSRect(x: docPadL, y: y, width: max(40, docW - docPadL - docPadR), height: DesignTokens.strokeHairline)
+        y += 1 + dividerGap
+
+        // 2. Name
+        placePrimaryRow(index: 2, control: nameField, controlWidth: fieldW)
+        y += fieldH + rowGap
+
+        // 3. Group
+        placePrimaryRow(index: 3, control: groupField, controlWidth: fieldW)
+        y += fieldH + rowGap
+
+        // 4. Protocol + TLS / Tailscale SSH checkboxes
+        let effectiveTlsW = min(tlsW, max(110, fieldW - 120))
+        let kindPopW = max(110, fieldW - effectiveTlsW - 10)
+        placePrimaryRow(index: 4, control: kindPopUp, controlWidth: kindPopW, rowHeight: kindRowH)
+        let checkY = y + floor((kindRowH - checkH) / 2)
+        let checkX = fieldX + kindPopW + 10
+        tlsCheck.frame = NSRect(x: checkX, y: checkY, width: effectiveTlsW, height: checkH)
+        tsSSHCheck.frame = NSRect(x: checkX, y: checkY, width: effectiveTlsW, height: checkH)
+        y += kindRowH + rowGap
+
+        // 5. Host + Port
+        let hostW = max(110, fieldW - portLblW - portFieldW - 14)
+        placePrimaryRow(index: 5, control: hostField, controlWidth: hostW)
+        let portLblX = fieldX + hostW + 8
+        portLabel?.frame = NSRect(x: portLblX, y: y, width: portLblW, height: fieldH)
+        portField.frame = NSRect(x: portLblX + portLblW + 6, y: y, width: portFieldW, height: fieldH)
+        y += fieldH + rowGap
+
+        // 6. Username
+        placePrimaryRow(index: 6, control: userField, controlWidth: fieldW)
+        y += fieldH + rowGap
+
+        // 7. Password
+        placePrimaryRow(index: 7, control: passField, controlWidth: fieldW)
+        y += fieldH + rowGap
+
+        // 8. Base path
+        placePrimaryRow(index: 8, control: pathField, controlWidth: fieldW)
+        y += fieldH + rowGap
+
+        // 9. SSH key / Allow insecure TLS
+        let sshControlY = y + floor((sshRowH - fieldH) / 2)
+        sshKeyLabel.frame = NSRect(x: docPadL, y: sshControlY, width: labelW, height: fieldH)
+        sshKeyPopUp.frame = NSRect(x: fieldX, y: sshControlY, width: fieldW, height: fieldH)
+        let allowY = y + floor((sshRowH - checkH) / 2)
+        allowInsecureTLSCheck.frame = NSRect(x: fieldX, y: allowY, width: min(fieldW, max(allowInsecureW, 180)), height: checkH)
+        y += sshRowH + smallGap
+
+        // 10. SSH permissions status + fix button
+        let permLabelW = max(100, fieldW - fixBtnW - 10)
+        sshPermLabel.frame = NSRect(x: fieldX, y: y + floor((permRowH - permLabelH) / 2), width: permLabelW, height: permLabelH)
+        sshFixPermBtn.frame = NSRect(x: fieldX + fieldW - fixBtnW, y: y + floor((permRowH - inlineBtnH) / 2), width: fixBtnW, height: inlineBtnH)
+        y += permRowH + rowGap
+
+        // 11. ProxyJump
+        proxyJumpLabel.frame = NSRect(x: docPadL, y: y, width: labelW, height: fieldH)
+        proxyJumpField.frame = NSRect(x: fieldX, y: y, width: fieldW, height: fieldH)
+        y += fieldH + rowGap
+
+        // 12. Skip mode
+        skipModeLabel.frame = NSRect(x: docPadL, y: y, width: labelW, height: fieldH)
+        skipModePopUp.frame = NSRect(x: fieldX, y: y, width: fieldW, height: fieldH)
+        y += fieldH + rowGap
+
+        // 13. Extra skip
+        skipCustomLabel.frame = NSRect(x: docPadL, y: y, width: labelW, height: fieldH)
+        skipCustomField.frame = NSRect(x: fieldX, y: y, width: fieldW, height: fieldH)
+        y += fieldH + smallGap
+
+        // 14. Status + View Transcript button
+        let statusLabelW = max(100, fieldW - transcriptBtnW - 10)
+        statusLabel.frame = NSRect(x: fieldX, y: y + floor((statusRowH - statusLabelH) / 2), width: statusLabelW, height: statusLabelH)
+        viewTranscriptBtn.frame = NSRect(
+            x: fieldX + fieldW - transcriptBtnW,
+            y: y + floor((statusRowH - inlineBtnH) / 2),
+            width: transcriptBtnW,
+            height: inlineBtnH
+        )
+
+        content.needsLayout = true
+        content.needsDisplay = true
     }
 
     public func windowDidMove(_ notification: Notification) {
@@ -987,28 +1546,30 @@ public final class ConnectServerWindowController: GotooAccessibleWindowControlle
         content.wantsLayer = true
         content.layer?.backgroundColor = theme.windowBackground.cgColor
 
-        let W = content.bounds.width
-        let H = content.bounds.height
-
         let headerTitle = NSTextField.gotooOpticallyCenteredLabel("连接远程服务器", font: DesignTokens.fontTitle(15), alignment: .left)
         headerTitle.textColor = theme.inkPrimary
-        headerTitle.frame = NSRect(x: 20, y: H - 30, width: W - 40, height: 20)
-        headerTitle.autoresizingMask = [.width, .minYMargin]
         headerTitleLabel = headerTitle
         content.addSubview(headerTitle)
 
-        let headerSub = NSTextField.gotooOpticallyCenteredLabel(
-            "支持 WebDAV / SFTP / SSH / SMB / FTP 与 Tailscale 节点，密码与密钥安全存储", font: DesignTokens.fontSmall(11), alignment: .left)
+        let headerSub = NSTextField(
+            wrappingLabelWithString: "支持 WebDAV / SFTP / SSH / SMB / FTP 与 Tailscale 节点，密码与密钥安全存储"
+        )
+        headerSub.font = DesignTokens.fontSmall(11)
         headerSub.textColor = theme.inkTertiary
-        headerSub.frame = NSRect(x: 20, y: H - 48, width: W - 40, height: 15)
-        headerSub.autoresizingMask = [.width, .minYMargin]
+        headerSub.alignment = .left
         headerSubLabel = headerSub
         content.addSubview(headerSub)
 
         formCard.showsShadow = false
-        formCard.frame = NSRect(x: 16, y: 58, width: W - 32, height: H - 116)
-        formCard.autoresizingMask = [.width, .height]
         content.addSubview(formCard)
+
+        formScrollView.drawsBackground = false
+        formScrollView.borderType = .noBorder
+        formScrollView.hasVerticalScroller = true
+        formScrollView.hasHorizontalScroller = false
+        formScrollView.autohidesScrollers = true
+        formScrollView.documentView = formDocumentView
+        content.addSubview(formScrollView)
 
         savedPopUp.onSelect = { [weak self] _, _ in self?.pickSaved() }
         tailscalePopUp.onSelect = { [weak self] _, _ in self?.pickTailscaleNode() }
@@ -1056,153 +1617,141 @@ public final class ConnectServerWindowController: GotooAccessibleWindowControlle
         portField.onTextChanged = { [weak self] _ in self?.refreshLocalityStatusHint() }
         proxyJumpField.onTextChanged = { [weak self] _ in self?.refreshLocalityStatusHint() }
 
-        savedDivider.frame = NSRect(x: 28, y: 502, width: W - 56, height: 0.5)
         savedDivider.lineColor = theme.hairline.scalingAlpha(by: theme.isDark ? 1.05 : 0.75)
-        savedDivider.autoresizingMask = [.width, .minYMargin]
-        content.addSubview(savedDivider)
+        formDocumentView.addSubview(savedDivider)
 
-        let rows: [(String, NSView, CGFloat, CGFloat)] = [
-            ("已存配置", savedPopUp, 550, W - 234),
-            ("Tailscale", tailscalePopUp, 514, W - 234),
-            ("连接名称", nameField, 464, W - 138),
-            (GotooL10n.text("connectServer.groupLabel", defaultValue: "Group"), groupField, 428, W - 138),
-            ("协议", kindPopUp, 392, 232),
-            ("主机地址", hostField, 356, W - 246),
-            ("用户名", userField, 320, W - 138),
-            ("密码", passField, 284, W - 138),
-            ("根路径", pathField, 248, W - 138),
+        let rows: [(String, NSView)] = [
+            ("已存配置", savedPopUp),
+            ("Tailscale", tailscalePopUp),
+            ("连接名称", nameField),
+            (GotooL10n.text("connectServer.groupLabel", defaultValue: "Group"), groupField),
+            ("协议", kindPopUp),
+            ("主机地址", hostField),
+            ("用户名", userField),
+            ("密码", passField),
+            ("根路径", pathField),
         ]
-        for (title, control, y, w) in rows {
+        primaryRowLabels.removeAll()
+        for (title, control) in rows {
             let l = NSTextField.gotooOpticallyCenteredLabel(title, font: DesignTokens.fontSmall(11.5), alignment: .right)
             l.textColor = theme.inkSecondary
-            l.frame = NSRect(x: 24, y: y, width: 76, height: 26)
-            l.autoresizingMask = [.minYMargin]
+            primaryRowLabels.append(l)
             formLabels.append(l)
-            content.addSubview(l)
+            formDocumentView.addSubview(l)
 
-            control.frame = NSRect(x: 108, y: y, width: w, height: 26)
-            control.autoresizingMask = [.minYMargin]
             GotooAccessibilityHelpers.associateLabel(l, with: control, fallbackLabel: title)
-            content.addSubview(control)
+            formDocumentView.addSubview(control)
         }
 
         let portLbl = NSTextField.gotooOpticallyCenteredLabel("端口", font: DesignTokens.fontSmall(11.5), alignment: .right)
         portLbl.textColor = theme.inkSecondary
-        portLbl.frame = NSRect(x: W - 132, y: 356, width: 32, height: 26)
-        portLbl.autoresizingMask = [.minYMargin]
+        portLabel = portLbl
         formLabels.append(portLbl)
-        content.addSubview(portLbl)
+        formDocumentView.addSubview(portLbl)
 
-        portField.frame = NSRect(x: W - 94, y: 356, width: 64, height: 26)
-        portField.autoresizingMask = [.minYMargin]
         GotooAccessibilityHelpers.associateLabel(portLbl, with: portField)
-        content.addSubview(portField)
+        formDocumentView.addSubview(portField)
 
-        deleteServerBtn.frame = NSRect(x: W - 118, y: 550, width: 88, height: 26)
-        deleteServerBtn.autoresizingMask = [.minYMargin]
-        content.addSubview(deleteServerBtn)
+        formDocumentView.addSubview(deleteServerBtn)
+        formDocumentView.addSubview(tailscaleSettingsBtn)
 
-        tailscaleSettingsBtn.frame = NSRect(x: W - 118, y: 514, width: 88, height: 26)
-        tailscaleSettingsBtn.autoresizingMask = [.minYMargin]
-        content.addSubview(tailscaleSettingsBtn)
+        formDocumentView.addSubview(tlsCheck)
 
-        tlsCheck.frame = NSRect(x: 348, y: 395, width: max(128, W - 368), height: 20)
-        tlsCheck.autoresizingMask = [.minYMargin]
-        content.addSubview(tlsCheck)
-
-        tsSSHCheck.frame = NSRect(x: 348, y: 395, width: max(128, W - 368), height: 20)
-        tsSSHCheck.autoresizingMask = [.minYMargin]
         tsSSHCheck.isHidden = true
-        content.addSubview(tsSSHCheck)
+        formDocumentView.addSubview(tsSSHCheck)
 
         sshKeyLabel.textColor = theme.inkSecondary
-        sshKeyLabel.frame = NSRect(x: 24, y: 212, width: 76, height: 26)
-        sshKeyLabel.autoresizingMask = [.minYMargin]
-        content.addSubview(sshKeyLabel)
-        sshKeyPopUp.frame = NSRect(x: 108, y: 212, width: W - 138, height: 26)
-        sshKeyPopUp.autoresizingMask = [.minYMargin]
+        formDocumentView.addSubview(sshKeyLabel)
         GotooAccessibilityHelpers.associateLabel(sshKeyLabel, with: sshKeyPopUp)
-        content.addSubview(sshKeyPopUp)
+        formDocumentView.addSubview(sshKeyPopUp)
 
-        allowInsecureTLSCheck.frame = NSRect(x: 108, y: 215, width: 180, height: 20)
-        allowInsecureTLSCheck.autoresizingMask = [.minYMargin]
         allowInsecureTLSCheck.isHidden = true
-        content.addSubview(allowInsecureTLSCheck)
+        formDocumentView.addSubview(allowInsecureTLSCheck)
 
-        sshPermLabel.frame = NSRect(x: 108, y: 188, width: W - 234, height: 18)
-        sshPermLabel.autoresizingMask = [.minYMargin]
-        sshFixPermBtn.frame = NSRect(x: W - 118, y: 186, width: 88, height: 22)
-        sshFixPermBtn.autoresizingMask = [.minYMargin]
-        content.addSubview(sshPermLabel)
-        content.addSubview(sshFixPermBtn)
+        formDocumentView.addSubview(sshPermLabel)
+        formDocumentView.addSubview(sshFixPermBtn)
 
         proxyJumpLabel.textColor = theme.inkSecondary
-        proxyJumpLabel.frame = NSRect(x: 24, y: 152, width: 76, height: 26)
-        proxyJumpLabel.autoresizingMask = [.minYMargin]
-        content.addSubview(proxyJumpLabel)
-        proxyJumpField.frame = NSRect(x: 108, y: 152, width: W - 138, height: 26)
-        proxyJumpField.autoresizingMask = [.minYMargin]
+        formDocumentView.addSubview(proxyJumpLabel)
         GotooAccessibilityHelpers.associateLabel(proxyJumpLabel, with: proxyJumpField)
-        content.addSubview(proxyJumpField)
+        formDocumentView.addSubview(proxyJumpField)
 
         skipModeLabel.textColor = theme.inkSecondary
-        skipModeLabel.frame = NSRect(x: 24, y: 116, width: 76, height: 26)
-        skipModeLabel.autoresizingMask = [.minYMargin]
-        content.addSubview(skipModeLabel)
-        skipModePopUp.frame = NSRect(x: 108, y: 116, width: W - 138, height: 26)
-        skipModePopUp.autoresizingMask = [.minYMargin]
+        formDocumentView.addSubview(skipModeLabel)
         GotooAccessibilityHelpers.associateLabel(skipModeLabel, with: skipModePopUp)
-        content.addSubview(skipModePopUp)
+        formDocumentView.addSubview(skipModePopUp)
 
         skipCustomLabel.textColor = theme.inkSecondary
-        skipCustomLabel.frame = NSRect(x: 24, y: 80, width: 76, height: 26)
-        skipCustomLabel.autoresizingMask = [.minYMargin]
-        content.addSubview(skipCustomLabel)
-        skipCustomField.frame = NSRect(x: 108, y: 80, width: W - 138, height: 26)
-        skipCustomField.autoresizingMask = [.minYMargin]
+        formDocumentView.addSubview(skipCustomLabel)
         GotooAccessibilityHelpers.associateLabel(skipCustomLabel, with: skipCustomField)
-        content.addSubview(skipCustomField)
+        formDocumentView.addSubview(skipCustomField)
 
         statusLabel.textColor = theme.inkSecondary
         statusLabel.lineBreakMode = .byTruncatingTail
-        statusLabel.frame = NSRect(x: 108, y: 59, width: W - 260, height: 18)
-        statusLabel.autoresizingMask = [.minYMargin]
         statusLabel.isHidden = true
-        content.addSubview(statusLabel)
+        formDocumentView.addSubview(statusLabel)
 
         viewTranscriptBtn.target = self
         viewTranscriptBtn.action = #selector(viewTranscriptClicked)
-        viewTranscriptBtn.frame = NSRect(x: W - 144, y: 56, width: 120, height: 22)
-        viewTranscriptBtn.autoresizingMask = [.minYMargin]
         viewTranscriptBtn.isHidden = true
-        content.addSubview(viewTranscriptBtn)
+        formDocumentView.addSubview(viewTranscriptBtn)
 
-        footerDivider.frame = NSRect(x: 0, y: 50, width: W, height: 0.5)
         footerDivider.lineColor = theme.hairline.scalingAlpha(by: theme.isDark ? 1.05 : 0.75)
-        footerDivider.autoresizingMask = [.width, .maxYMargin]
         content.addSubview(footerDivider)
 
         testConnectionBtn.target = self
         testConnectionBtn.action = #selector(testConnectionClicked)
-        testConnectionBtn.frame = NSRect(x: 16, y: 11, width: 92, height: 28)
 
         importBookmarksBtn.target = self
         importBookmarksBtn.action = #selector(openImportBookmarksClicked)
-        importBookmarksBtn.frame = NSRect(x: 116, y: 11, width: 136, height: 28)
 
-        let cancelBtn = GotooPillButton(title: "取消", style: .neutral)
         cancelBtn.target = self
         cancelBtn.action = #selector(cancel)
-        cancelBtn.frame = NSRect(x: W - 190, y: 11, width: 82, height: 28)
-        let connectBtn = GotooPillButton(title: "连接", style: .accent)
         connectBtn.target = self
         connectBtn.action = #selector(connect)
         connectBtn.keyEquivalent = "\r"
-        connectBtn.frame = NSRect(x: W - 100, y: 11, width: 84, height: 28)
         content.addSubview(testConnectionBtn)
         content.addSubview(importBookmarksBtn)
         content.addSubview(cancelBtn)
         content.addSubview(connectBtn)
+    }
+
+    internal func setSSHKeyPathForTesting(_ path: String?) {
+        selectedSSHKeyPath = path
+        updateSSHPermissionBadge(announce: false)
+    }
+
+    internal func showStatusForTesting(_ message: String, isError: Bool) {
+        let theme = AppState.shared.resolvedTheme
+        showStatus(message, color: isError ? theme.danger : theme.inkSecondary, isError: isError)
+    }
+
+    private func rebuildKeyViewLoopPreservingFirstResponder() {
+        let activeResponder = window?.firstResponder
+        let activeField: NSTextField? = {
+            if let editor = activeResponder as? NSTextView,
+                let delegateField = editor.delegate as? NSTextField
+            {
+                return delegateField
+            }
+            return activeResponder as? NSTextField
+        }()
+        let collected = rebuildKeyViewLoop()
+        guard let win = window else { return }
+        if let field = activeField,
+            !field.isHiddenOrHasHiddenAncestor,
+            collected.contains(where: { $0 === field })
+        {
+            if win.firstResponder !== activeResponder && win.firstResponder !== field {
+                win.makeFirstResponder(field)
+            }
+        } else if let view = activeResponder as? NSView,
+            !view.isHiddenOrHasHiddenAncestor,
+            collected.contains(where: { $0 === view }),
+            win.firstResponder !== view
+        {
+            win.makeFirstResponder(view)
+        }
     }
 
     public func selectProtocol(_ kind: ServerProtocolKind) {
@@ -1376,6 +1925,18 @@ public final class ConnectServerWindowController: GotooAccessibleWindowControlle
 
     private func updateSSHPermissionBadge(announce: Bool = true) {
         let theme = AppState.shared.resolvedTheme
+        let wasHidden = sshFixPermBtn.isHidden
+        defer {
+            if sshFixPermBtn.isHidden != wasHidden {
+                rebuildKeyViewLoopPreservingFirstResponder()
+            }
+        }
+        let kind = kindPopUp.selectedCase(from: ServerProtocolKind.allCases) ?? .webdav
+        let usesSSH = (kind == .sftp || kind == .ssh)
+        guard usesSSH else {
+            sshFixPermBtn.isHidden = true
+            return
+        }
         guard let keyPath = selectedSSHKeyPath, !keyPath.isEmpty else {
             sshPermLabel.stringValue = "可选从 ~/.ssh/ 选择 id_ed25519 / id_rsa 等私钥"
             sshPermLabel.textColor = theme.inkTertiary
@@ -1428,7 +1989,7 @@ public final class ConnectServerWindowController: GotooAccessibleWindowControlle
             updateSSHPermissionBadge(announce: announce)
         }
         refreshLocalityStatusHint(announce: announce)
-        rebuildKeyViewLoop()
+        rebuildKeyViewLoopPreservingFirstResponder()
     }
 
     private func refreshLocalityStatusHint(announce: Bool = true) {
@@ -1484,7 +2045,11 @@ public final class ConnectServerWindowController: GotooAccessibleWindowControlle
         statusLabel.toolTip = message
         statusLabel.textColor = color
         statusLabel.isHidden = false
+        let wasHidden = viewTranscriptBtn.isHidden
         viewTranscriptBtn.isHidden = !isError
+        if viewTranscriptBtn.isHidden != wasHidden {
+            rebuildKeyViewLoopPreservingFirstResponder()
+        }
     }
 
     @objc private func viewTranscriptClicked() {
@@ -1776,7 +2341,7 @@ public final class ConnectServerWindowController: GotooAccessibleWindowControlle
 // MARK: - SSH 快速连接弹窗（支持 user@host[:port]、Tailscale 节点与 ~/.ssh/config）
 
 @MainActor
-public final class SSHQuickConnectWindowController: GotooAccessibleWindowController, NSWindowDelegate, GotooThemeable {
+public final class SSHQuickConnectWindowController: GotooAccessibleWindowController, NSWindowDelegate, GotooThemeable, TextScaleResponsive {
 
     public var onConnectEmbedded: ((SSHLaunchTarget, String?) -> Void)?
     public var onConnectExternal: ((SSHProcessSpec) -> Void)?
@@ -1803,6 +2368,7 @@ public final class SSHQuickConnectWindowController: GotooAccessibleWindowControl
     private var selectedPresetDefaultKeyPath: String?
     private var headerTitleLabel: NSTextField?
     private var headerSubLabel: NSTextField?
+    private var portLabel: NSTextField?
 
     public init() {
         let win = NSWindow(
@@ -1849,6 +2415,143 @@ public final class SSHQuickConnectWindowController: GotooAccessibleWindowControl
         cancelBtn.needsDisplay = true
         extBtn.needsDisplay = true
         embBtn.needsDisplay = true
+        applyTextScale()
+    }
+
+    public func applyTextScale() {
+        guard let win = window, let content = win.contentView else { return }
+
+        let titleFont = DesignTokens.fontTitle(15)
+        let subFont = DesignTokens.fontSmall(11)
+        let labelFont = DesignTokens.fontSmall(11.5)
+        let errorFont = DesignTokens.fontSmall(11)
+        let buttonFont = DesignTokens.fontMedium(11)
+
+        headerTitleLabel?.font = titleFont
+        headerSubLabel?.font = subFont
+        for row in formRowViews {
+            row.label.font = labelFont
+        }
+        errorLabel.font = errorFont
+        for field in [targetField, portField, jumpField, remotePathField] {
+            field.applyTextScale()
+        }
+        presetPopUp.applyTextScale()
+        keyPopUp.applyTextScale()
+        tsSSHCheck.applyTextScale()
+        cancelBtn.font = buttonFont
+        extBtn.font = buttonFont
+        embBtn.font = buttonFont
+
+        let fieldH = GotooScaledSheetLayout.controlHeight(26)
+        let checkH = max(
+            GotooScaledSheetLayout.controlHeight(DesignTokens.minPointerTargetSize),
+            ceil(tsSSHCheck.intrinsicContentSize.height)
+        )
+        let btnH = GotooScaledSheetLayout.controlHeight(28)
+        let errorH = max(btnH, GotooScaledSheetLayout.singleLineHeight(for: errorFont, minimum: 20))
+        let rowGap = GotooScaledSheetLayout.rowSpacing(10)
+        let cardPadV = GotooScaledSheetLayout.rowSpacing(12)
+        let footerBottom = GotooScaledSheetLayout.rowSpacing(14)
+        let footerGap = GotooScaledSheetLayout.rowSpacing(10)
+        let footerHeight = footerBottom + max(btnH, errorH) + footerGap
+
+        let leftRowLabels = Array(formRowViews.prefix(5).map(\.label))
+        let labelW = GotooScaledSheetLayout.labelWidth(for: leftRowLabels, minimum: 76, padding: 6)
+        let fieldX = 24 + labelW + 8
+        let portLblW = portLabel.map { ceil($0.intrinsicContentSize.width) + 4 } ?? GotooScaledSheetLayout.textHeight(32)
+        let portFieldW = GotooScaledSheetLayout.textHeight(64)
+        let checkW = ceil(tsSSHCheck.intrinsicContentSize.width) + 8
+
+        let cancelW = GotooScaledSheetLayout.buttonWidth(for: cancelBtn, minimum: 74, extraPadding: 8)
+        let extW = GotooScaledSheetLayout.buttonWidth(for: extBtn, minimum: 92, extraPadding: 8)
+        let embW = GotooScaledSheetLayout.buttonWidth(for: embBtn, minimum: 102, extraPadding: 8)
+        let buttonsTotalW = cancelW + 8 + extW + 8 + embW
+        let minErrorW = GotooScaledSheetLayout.textHeight(100)
+        let footerRequiredW = 16 + minErrorW + 12 + buttonsTotalW + 16
+
+        let targetRowMinW = GotooScaledSheetLayout.textHeight(160) + 8 + portLblW + 6 + portFieldW
+        let formRequiredW = fieldX + max(checkW, targetRowMinW) + 28
+        let desiredW = max(GotooScaledSheetLayout.textHeight(472), max(footerRequiredW, formRequiredW))
+
+        let widthBounded = GotooScaledSheetLayout.boundedSheetSize(
+            desired: NSSize(width: desiredW, height: 344),
+            minSize: NSSize(width: 472, height: 344),
+            for: win
+        )
+        let headerInnerW = max(180, widthBounded.width - 40)
+        let titleH = GotooScaledSheetLayout.singleLineHeight(for: titleFont, minimum: GotooScaledSheetLayout.textHeight(20))
+        let subH = GotooScaledSheetLayout.wrappingTextHeight(
+            for: headerSubLabel?.stringValue ?? "",
+            font: subFont,
+            width: headerInnerW,
+            minimum: GotooScaledSheetLayout.singleLineHeight(for: subFont, minimum: 16)
+        )
+        let headerTopPad: CGFloat = 10
+        let headerGap: CGFloat = 2
+        let headerBottomPad: CGFloat = 10
+        let headerAreaH = headerTopPad + titleH + headerGap + subH + headerBottomPad
+
+        let cardContentH = cardPadV + 5 * fieldH + 4 * rowGap + rowGap + checkH + cardPadV
+        let desiredH = max(344, headerAreaH + cardContentH + footerHeight)
+        let bounded = GotooScaledSheetLayout.boundedSheetSize(
+            desired: NSSize(width: desiredW, height: desiredH),
+            minSize: NSSize(width: 472, height: 344),
+            for: win
+        )
+
+        GotooScaledSheetLayout.applyContentSize(bounded, to: win)
+
+        let width = content.bounds.width
+        let height = content.bounds.height
+
+        let titleY = height - headerTopPad - titleH
+        headerTitleLabel?.frame = NSRect(x: 20, y: titleY, width: width - 40, height: titleH)
+        let subY = titleY - headerGap - subH
+        headerSubLabel?.frame = NSRect(x: 20, y: subY, width: width - 40, height: subH)
+
+        let cardBottomY = footerHeight
+        let cardTopY = subY - headerBottomPad
+        let actualCardH = max(cardContentH, cardTopY - cardBottomY)
+        card.frame = NSRect(x: 16, y: cardBottomY, width: width - 32, height: actualCardH)
+
+        let fieldW = max(160, width - fieldX - 28)
+        let targetW = max(100, fieldW - portLblW - portFieldW - 14)
+
+        var y = card.frame.maxY - cardPadV - fieldH
+        let primaryRows: [(Int, CGFloat)] = [
+            (0, fieldW),
+            (1, targetW),
+            (2, fieldW),
+            (3, fieldW),
+            (4, fieldW),
+        ]
+        for (idx, rowW) in primaryRows {
+            if let pair = formRowViews[safe: idx] {
+                pair.label.frame = NSRect(x: 24, y: y, width: labelW, height: fieldH)
+                pair.control.frame = NSRect(x: fieldX, y: y, width: rowW, height: fieldH)
+            }
+            if idx == 1 {
+                let portLblX = fieldX + targetW + 8
+                portLabel?.frame = NSRect(x: portLblX, y: y, width: portLblW, height: fieldH)
+                portField.frame = NSRect(x: portLblX + portLblW + 6, y: y, width: portFieldW, height: fieldH)
+            }
+            if idx < 4 {
+                y -= (rowGap + fieldH)
+            }
+        }
+
+        let checkY = y - rowGap - checkH
+        tsSSHCheck.frame = NSRect(x: fieldX, y: checkY, width: min(fieldW, max(checkW, 220)), height: checkH)
+
+        embBtn.frame = NSRect(x: width - 16 - embW, y: footerBottom, width: embW, height: btnH)
+        extBtn.frame = NSRect(x: embBtn.frame.minX - 8 - extW, y: footerBottom, width: extW, height: btnH)
+        cancelBtn.frame = NSRect(x: extBtn.frame.minX - 8 - cancelW, y: footerBottom, width: cancelW, height: btnH)
+        let errW = max(60, cancelBtn.frame.minX - 12 - 16)
+        errorLabel.frame = NSRect(x: 16, y: footerBottom + floor((btnH - errorH) / 2), width: errW, height: errorH)
+
+        content.needsLayout = true
+        content.needsDisplay = true
     }
 
     private func buildUI() {
@@ -1860,23 +2563,20 @@ public final class SSHQuickConnectWindowController: GotooAccessibleWindowControl
         content.wantsLayer = true
         content.layer?.backgroundColor = theme.windowBackground.cgColor
 
-        let W = content.bounds.width
-        let H = content.bounds.height
-
         let title = NSTextField.gotooOpticallyCenteredLabel("SSH 快速连接", font: DesignTokens.fontTitle(15), alignment: .left)
         title.textColor = theme.inkPrimary
-        title.frame = NSRect(x: 20, y: H - 30, width: W - 40, height: 20)
         headerTitleLabel = title
         content.addSubview(title)
 
-        let sub = NSTextField.gotooOpticallyCenteredLabel(
-            "输入 user@host[:port]，或直接选择 Tailscale / ~/.ssh/config 主机", font: DesignTokens.fontSmall(11), alignment: .left)
+        let sub = NSTextField(
+            wrappingLabelWithString: "输入 user@host[:port]，或直接选择 Tailscale / ~/.ssh/config 主机"
+        )
+        sub.font = DesignTokens.fontSmall(11)
         sub.textColor = theme.inkTertiary
-        sub.frame = NSRect(x: 20, y: H - 48, width: W - 40, height: 16)
+        sub.alignment = .left
         headerSubLabel = sub
         content.addSubview(sub)
 
-        card.frame = NSRect(x: 16, y: 52, width: W - 32, height: H - 110)
         content.addSubview(card)
 
         presetPopUp.onSelect = { [weak self] _, _ in self?.presetPicked() }
@@ -1886,24 +2586,22 @@ public final class SSHQuickConnectWindowController: GotooAccessibleWindowControl
         remotePathField.placeholderString = "可选初始远程目录，例如：~/workspace"
 
         formRowViews.removeAll()
-        let rows: [(String, NSView, CGFloat, CGFloat)] = [
-            ("快速选择", presetPopUp, 246, W - 138),
-            ("连接目标", targetField, 210, W - 246),
-            ("SSH 私钥", keyPopUp, 174, W - 138),
-            ("跳板机", jumpField, 138, W - 138),
-            ("初始路径", remotePathField, 102, W - 138),
+        let rows: [(String, NSView)] = [
+            ("快速选择", presetPopUp),
+            ("连接目标", targetField),
+            ("SSH 私钥", keyPopUp),
+            ("跳板机", jumpField),
+            ("初始路径", remotePathField),
         ]
-        for (labelText, control, y, w) in rows {
+        for (labelText, control) in rows {
             let l = NSTextField.gotooOpticallyCenteredLabel(
                 labelText,
                 font: DesignTokens.fontSmall(11.5),
                 alignment: .right
             )
             l.textColor = theme.inkSecondary
-            l.frame = NSRect(x: 24, y: y, width: 76, height: 26)
             content.addSubview(l)
 
-            control.frame = NSRect(x: 108, y: y, width: w, height: 26)
             GotooAccessibilityHelpers.associateLabel(l, with: control, fallbackLabel: labelText)
             content.addSubview(control)
             formRowViews.append((label: l, control: control))
@@ -1915,37 +2613,31 @@ public final class SSHQuickConnectWindowController: GotooAccessibleWindowControl
             alignment: .right
         )
         portLbl.textColor = theme.inkSecondary
-        portLbl.frame = NSRect(x: W - 132, y: 210, width: 32, height: 26)
+        portLabel = portLbl
         content.addSubview(portLbl)
 
-        portField.frame = NSRect(x: W - 94, y: 210, width: 64, height: 26)
         GotooAccessibilityHelpers.associateLabel(portLbl, with: portField)
         content.addSubview(portField)
         formRowViews.append((label: portLbl, control: portField))
 
-        tsSSHCheck.frame = NSRect(x: 108, y: 68, width: 220, height: 20)
         content.addSubview(tsSSHCheck)
 
         errorLabel.textColor = theme.danger
         errorLabel.isHidden = true
-        errorLabel.frame = NSRect(x: 16, y: 14, width: max(60, W - 322), height: 28)
         content.addSubview(errorLabel)
 
         cancelBtn.target = self
         cancelBtn.action = #selector(cancel)
         cancelBtn.toolTip = "取消 (Esc)"
-        cancelBtn.frame = NSRect(x: W - 300, y: 14, width: 74, height: 28)
 
         extBtn.target = self
         extBtn.action = #selector(connectExternal)
         extBtn.toolTip = "在外部终端打开 SSH"
-        extBtn.frame = NSRect(x: W - 218, y: 14, width: 92, height: 28)
 
         embBtn.target = self
         embBtn.action = #selector(connectEmbedded)
         embBtn.keyEquivalent = "\r"
         embBtn.toolTip = "在内置终端连接 (↵)"
-        embBtn.frame = NSRect(x: W - 118, y: 14, width: 102, height: 28)
 
         content.addSubview(cancelBtn)
         content.addSubview(extBtn)
@@ -2225,7 +2917,7 @@ public final class SSHQuickConnectWindowController: GotooAccessibleWindowControl
 // MARK: - 9. 加密归档密码输入表
 
 @MainActor
-public final class ArchivePasswordPromptSheetController: GotooAccessibleWindowController, NSWindowDelegate, GotooThemeable {
+public final class ArchivePasswordPromptSheetController: GotooAccessibleWindowController, NSWindowDelegate, GotooThemeable, TextScaleResponsive {
 
     internal static var testPasswordProvider: (@MainActor (_ archiveName: String, _ isRetry: Bool) -> String?)?
 
@@ -2381,32 +3073,20 @@ public final class ArchivePasswordPromptSheetController: GotooAccessibleWindowCo
         content.wantsLayer = true
         content.layer?.backgroundColor = theme.windowBackground.cgColor
 
-        let w = content.bounds.width
-        let h = content.bounds.height
-
         formCard.showsShadow = false
-        formCard.frame = NSRect(x: 16, y: 54, width: w - 32, height: h - 70)
         content.addSubview(formCard)
 
-        titleLabel.frame = NSRect(x: 28, y: h - 46, width: w - 56, height: 18)
         content.addSubview(titleLabel)
 
         subtitleLabel.font = DesignTokens.fontSmall(11.5)
-        subtitleLabel.frame = NSRect(x: 28, y: h - 84, width: w - 56, height: 34)
         content.addSubview(subtitleLabel)
 
-        let labelW = max(64, ceil(passwordLabel.intrinsicContentSize.width) + 4)
-        let fieldX = 28 + labelW + 10
-        let fieldW = max(180, w - fieldX - 28)
-
-        passwordLabel.frame = NSRect(x: 28, y: 86, width: labelW, height: 26)
         content.addSubview(passwordLabel)
 
         passwordField.placeholderString = GotooL10n.text(
             "archive.password.placeholder",
             defaultValue: "Enter archive password"
         )
-        passwordField.frame = NSRect(x: fieldX, y: 86, width: fieldW, height: 26)
         passwordField.onTextChanged = { [weak self] _ in
             self?.clearError()
         }
@@ -2416,11 +3096,9 @@ public final class ArchivePasswordPromptSheetController: GotooAccessibleWindowCo
         GotooAccessibilityHelpers.associateLabel(passwordLabel, with: passwordField)
         content.addSubview(passwordField)
 
-        errorLabel.frame = NSRect(x: fieldX, y: 62, width: fieldW, height: 18)
         errorLabel.isHidden = true
         content.addSubview(errorLabel)
 
-        footerDivider.frame = NSRect(x: 0, y: 46, width: w, height: 0.5)
         content.addSubview(footerDivider)
 
         cancelBtn.target = self
@@ -2429,10 +3107,6 @@ public final class ArchivePasswordPromptSheetController: GotooAccessibleWindowCo
         confirmBtn.action = #selector(confirmClicked)
         confirmBtn.keyEquivalent = "\r"
 
-        let okW = max(84, ceil(confirmBtn.intrinsicContentSize.width) + 10)
-        let cancelW = max(76, ceil(cancelBtn.intrinsicContentSize.width) + 10)
-        confirmBtn.frame = NSRect(x: w - okW - 16, y: 10, width: okW, height: 28)
-        cancelBtn.frame = NSRect(x: confirmBtn.frame.minX - cancelW - 8, y: 10, width: cancelW, height: 28)
         content.addSubview(cancelBtn)
         content.addSubview(confirmBtn)
     }
@@ -2451,6 +3125,102 @@ public final class ArchivePasswordPromptSheetController: GotooAccessibleWindowCo
         formCard.needsDisplay = true
         cancelBtn.needsDisplay = true
         confirmBtn.needsDisplay = true
+        applyTextScale()
+    }
+
+    public func applyTextScale() {
+        guard let win = window, let content = win.contentView else { return }
+
+        let titleFont = DesignTokens.fontSection(13)
+        let subtitleFont = DesignTokens.fontSmall(11.5)
+        let labelFont = DesignTokens.fontSmall(11.5)
+        let errorFont = DesignTokens.fontSmall(11)
+        let buttonFont = DesignTokens.fontMedium(11)
+
+        titleLabel.font = titleFont
+        subtitleLabel.font = subtitleFont
+        passwordLabel.font = labelFont
+        passwordField.applyTextScale()
+        errorLabel.font = errorFont
+        cancelBtn.font = buttonFont
+        confirmBtn.font = buttonFont
+
+        let titleH = GotooScaledSheetLayout.singleLineHeight(for: titleFont, minimum: GotooScaledSheetLayout.textHeight(18))
+        let fieldH = GotooScaledSheetLayout.controlHeight(26)
+        let errorH = GotooScaledSheetLayout.singleLineHeight(for: errorFont, minimum: GotooScaledSheetLayout.textHeight(18))
+        let btnH = GotooScaledSheetLayout.controlHeight(28)
+
+        let footerBottom = GotooScaledSheetLayout.rowSpacing(10)
+        let footerTop = GotooScaledSheetLayout.rowSpacing(8)
+        let footerHeight = footerBottom + btnH + footerTop
+        let cardGapBottom = GotooScaledSheetLayout.rowSpacing(8)
+        let cardTopMargin = GotooScaledSheetLayout.rowSpacing(16)
+        let cardPadTop = GotooScaledSheetLayout.rowSpacing(12)
+        let cardPadBottom = GotooScaledSheetLayout.rowSpacing(8)
+        let titleSubGap = GotooScaledSheetLayout.rowSpacing(4)
+        let subFieldGap = GotooScaledSheetLayout.rowSpacing(10)
+        let fieldErrorGap = GotooScaledSheetLayout.rowSpacing(6)
+
+        let labelW = GotooScaledSheetLayout.labelWidth(for: [passwordLabel], minimum: 64, padding: 6)
+        let fieldX = 28 + labelW + 10
+        let okW = GotooScaledSheetLayout.buttonWidth(for: confirmBtn, minimum: 84, extraPadding: 10)
+        let cancelW = GotooScaledSheetLayout.buttonWidth(for: cancelBtn, minimum: 76, extraPadding: 10)
+
+        let desiredW = max(
+            GotooScaledSheetLayout.textHeight(420),
+            max(fieldX + GotooScaledSheetLayout.textHeight(180) + 28, okW + cancelW + 8 + 32)
+        )
+        let widthBounded = GotooScaledSheetLayout.boundedSheetSize(
+            desired: NSSize(width: desiredW, height: 204),
+            minSize: NSSize(width: 420, height: 204),
+            for: win
+        )
+        let innerW = max(180, widthBounded.width - 56)
+        let subtitleH = GotooScaledSheetLayout.wrappingTextHeight(
+            for: subtitleLabel.stringValue,
+            font: subtitleFont,
+            width: innerW,
+            minimum: GotooScaledSheetLayout.textHeight(34)
+        )
+        let cardH = cardPadTop + titleH + titleSubGap + subtitleH + subFieldGap + fieldH + fieldErrorGap + errorH + cardPadBottom
+        let desiredH = max(204, footerHeight + cardGapBottom + cardH + cardTopMargin)
+        let bounded = GotooScaledSheetLayout.boundedSheetSize(
+            desired: NSSize(width: desiredW, height: desiredH),
+            minSize: NSSize(width: 420, height: 204),
+            for: win
+        )
+
+        GotooScaledSheetLayout.applyContentSize(bounded, to: win)
+
+        let width = content.bounds.width
+        let height = content.bounds.height
+
+        footerDivider.frame = NSRect(x: 0, y: footerHeight, width: width, height: DesignTokens.strokeHairline)
+        confirmBtn.frame = NSRect(x: width - okW - 16, y: footerBottom, width: okW, height: btnH)
+        cancelBtn.frame = NSRect(x: confirmBtn.frame.minX - cancelW - 8, y: footerBottom, width: cancelW, height: btnH)
+
+        let cardBottomY = footerHeight + cardGapBottom
+        let actualCardH = max(cardH, height - cardBottomY - cardTopMargin)
+        formCard.frame = NSRect(x: 16, y: cardBottomY, width: width - 32, height: actualCardH)
+
+        let contentW = max(160, width - 56)
+        let fieldW = max(140, width - fieldX - 28)
+
+        let titleY = formCard.frame.maxY - cardPadTop - titleH
+        titleLabel.frame = NSRect(x: 28, y: titleY, width: contentW, height: titleH)
+
+        let subtitleY = titleY - titleSubGap - subtitleH
+        subtitleLabel.frame = NSRect(x: 28, y: subtitleY, width: contentW, height: subtitleH)
+
+        let fieldY = subtitleY - subFieldGap - fieldH
+        passwordLabel.frame = NSRect(x: 28, y: fieldY, width: labelW, height: fieldH)
+        passwordField.frame = NSRect(x: fieldX, y: fieldY, width: fieldW, height: fieldH)
+
+        let errorY = fieldY - fieldErrorGap - errorH
+        errorLabel.frame = NSRect(x: fieldX, y: errorY, width: fieldW, height: errorH)
+
+        content.needsLayout = true
+        content.needsDisplay = true
     }
 
     private func showError(_ message: String, announce: Bool) {
