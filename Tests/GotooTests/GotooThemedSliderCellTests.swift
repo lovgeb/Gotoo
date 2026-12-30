@@ -50,6 +50,7 @@ struct GotooThemedSliderCellTests {
             backing: .buffered,
             defer: false
         )
+        win.isReleasedWhenClosed = false
         defer { win.close() }
 
         let content = NSView(frame: NSRect(x: 0, y: 0, width: 240, height: 120))
@@ -107,14 +108,16 @@ struct GotooThemedSliderCellTests {
         let imgURL = dir.appendingPathComponent("sample.png")
         try Data([0x89, 0x50, 0x4E, 0x47]).write(to: imgURL)
         let convertWC = ConvertAndShrinkWindowController(entries: [FileEntry(url: imgURL, isDirectory: false)])
-        defer { convertWC.window?.close() }
+        convertWC.window?.isReleasedWhenClosed = false
+        defer { convertWC.close() }
         let qualityCell = try #require(convertWC.qualitySliderForTesting.cell as? GotooThemedSliderCell)
         #expect(qualityCell.trackStyle == .themed)
         #expect(qualityCell.knobStyle == .themed)
         #expect(qualityCell.drawsCustomFocusRing == false)
 
         let dedupeWC = DedupeStudioWindowController(directory: dir, precomputedGroups: [], embedded: true)
-        defer { dedupeWC.window?.close() }
+        dedupeWC.window?.isReleasedWhenClosed = false
+        defer { dedupeWC.close() }
         let thresholdCell = try #require(dedupeWC.thresholdSliderForTesting.cell as? GotooThemedSliderCell)
         #expect(thresholdCell.trackStyle == .accentFill)
         #expect(thresholdCell.knobStyle == .system)
