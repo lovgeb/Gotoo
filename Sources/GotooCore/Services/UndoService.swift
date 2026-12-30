@@ -35,28 +35,90 @@ public final class UndoService: @unchecked Sendable {
         }
     }
 
+    public enum InFlightOperation: Equatable, Sendable {
+        case undo
+        case redo
+    }
+
     private let lock = NSLock()
     private var undoStack: [Action] = []
     private var redoStack: [Action] = []
+    private var pendingRecords: [Action] = []
+    private var activeOperation: InFlightOperation?
+    private var operationWaiters: [(operation: InFlightOperation, continuation: CheckedContinuation<Void, Never>)] = []
+    private var _onBeforeExecuteIO: (@Sendable () -> Void)?
     private let maxCount = 30
     public var journal: TransactionJournal?
+
+    internal var onBeforeExecuteIO: (@Sendable () -> Void)? {
+        get { lock.withLock { _onBeforeExecuteIO } }
+        set { lock.withLock { _onBeforeExecuteIO = newValue } }
+    }
 
     public init(journal: TransactionJournal? = nil) {
         self.journal = journal
     }
 
-    public var canUndo: Bool { lock.withLock { !undoStack.isEmpty } }
-    public var canRedo: Bool { lock.withLock { !redoStack.isEmpty } }
-    public var nextUndoTitle: String? { lock.withLock { undoStack.last?.label } }
+    public var inFlightOperation: InFlightOperation? { lock.withLock { activeOperation } }
+    public var isOperationInFlight: Bool { lock.withLock { activeOperation != nil } }
+    public var canUndo: Bool { lock.withLock { activeOperation == nil && !undoStack.isEmpty } }
+    public var canRedo: Bool { lock.withLock { activeOperation == nil && !redoStack.isEmpty } }
+    public var nextUndoTitle: String? { lock.withLock { pendingRecords.last?.label ?? undoStack.last?.label } }
     public var nextRedoTitle: String? { lock.withLock { redoStack.last?.label } }
+
+    private func appendRecordLocked(_ action: Action) {
+        undoStack.append(action)
+        if undoStack.count > maxCount {
+            undoStack.removeFirst()
+        }
+        redoStack.removeAll()
+    }
+
+    private func flushPendingRecordsLocked() {
+        guard !pendingRecords.isEmpty else { return }
+        for action in pendingRecords {
+            appendRecordLocked(action)
+        }
+        pendingRecords.removeAll()
+    }
+
+    private func acquireOperationSlot(_ operation: InFlightOperation) async {
+        await withCheckedContinuation { (continuation: CheckedContinuation<Void, Never>) in
+            let shouldResumeImmediately: Bool = lock.withLock {
+                if activeOperation == nil {
+                    activeOperation = operation
+                    return true
+                }
+                operationWaiters.append((operation: operation, continuation: continuation))
+                return false
+            }
+            if shouldResumeImmediately {
+                continuation.resume()
+            }
+        }
+    }
+
+    private func releaseOperationSlot() {
+        let nextWaiter: CheckedContinuation<Void, Never>? = lock.withLock {
+            flushPendingRecordsLocked()
+            if !operationWaiters.isEmpty {
+                let next = operationWaiters.removeFirst()
+                activeOperation = next.operation
+                return next.continuation
+            }
+            activeOperation = nil
+            return nil
+        }
+        nextWaiter?.resume()
+    }
 
     public func record(_ action: Action) {
         let journalCopy: TransactionJournal? = lock.withLock {
-            undoStack.append(action)
-            if undoStack.count > maxCount {
-                undoStack.removeFirst()
+            if activeOperation != nil {
+                pendingRecords.append(action)
+            } else {
+                appendRecordLocked(action)
             }
-            redoStack.removeAll()
             return journal
         }
 
@@ -134,8 +196,21 @@ public final class UndoService: @unchecked Sendable {
     }
 
     public func undo() -> Result<String, FileOpError> {
-        let snapshot: (action: Action?, journal: TransactionJournal?) = lock.withLock {
-            (undoStack.last, journal)
+        let snapshot: (isBusy: Bool, action: Action?, journal: TransactionJournal?) = lock.withLock {
+            if activeOperation != nil {
+                return (true, nil, nil)
+            }
+            return (false, undoStack.last, journal)
+        }
+        if snapshot.isBusy {
+            return .failure(
+                FileOpError(
+                    message: GotooL10n.text(
+                        "undo.status.inProgress",
+                        defaultValue: "An undo or redo operation is already in progress."
+                    )
+                )
+            )
         }
         guard let action = snapshot.action else {
             return .failure(FileOpError(message: "没有可撤销的操作"))
@@ -179,7 +254,23 @@ public final class UndoService: @unchecked Sendable {
     }
 
     public func redo() -> Result<String, FileOpError> {
-        guard let action = lock.withLock({ redoStack.last }) else {
+        let snapshot: (isBusy: Bool, action: Action?) = lock.withLock {
+            if activeOperation != nil {
+                return (true, nil)
+            }
+            return (false, redoStack.last)
+        }
+        if snapshot.isBusy {
+            return .failure(
+                FileOpError(
+                    message: GotooL10n.text(
+                        "undo.status.inProgress",
+                        defaultValue: "An undo or redo operation is already in progress."
+                    )
+                )
+            )
+        }
+        guard let action = snapshot.action else {
             return .failure(FileOpError(message: "没有可重做的操作"))
         }
         switch applyInverse(of: action, preserveNonEmptyWrapperDirectories: false) {
@@ -189,6 +280,109 @@ public final class UndoService: @unchecked Sendable {
                 undoStack.append(undoAction)
             }
             return .success("已重做：\(action.label)")
+        case .failure(let err):
+            return .failure(err)
+        }
+    }
+
+    public func undoAsync() async -> Result<String, FileOpError> {
+        await acquireOperationSlot(.undo)
+        defer { releaseOperationSlot() }
+
+        let snapshot: (action: Action?, journal: TransactionJournal?, beforeIO: (@Sendable () -> Void)?) = lock.withLock {
+            (undoStack.last, journal, _onBeforeExecuteIO)
+        }
+        guard let action = snapshot.action else {
+            return .failure(
+                FileOpError(
+                    message: GotooL10n.text("undo.status.nothingToUndo", defaultValue: "Nothing to undo")
+                )
+            )
+        }
+        if case .journalTransaction(let txID, let label) = action {
+            guard let journalCopy = snapshot.journal else {
+                return .failure(
+                    FileOpError(
+                        message: GotooL10n.text(
+                            "undo.journalRollback.unavailable",
+                            defaultValue: "Transaction journal is unavailable for rollback."
+                        )
+                    )
+                )
+            }
+            let beforeIO = snapshot.beforeIO
+            let rollbackResult = await BlockingIOExecutor.run(qos: .userInitiated) {
+                beforeIO?()
+                return journalCopy.rollback(transactionID: txID)
+            }
+            switch rollbackResult {
+            case .success:
+                lock.withLock {
+                    _ = undoStack.popLast()
+                }
+                return .success(
+                    String(
+                        format: GotooL10n.text("undo.journalRollback.succeeded", defaultValue: "Undid: %@"),
+                        label
+                    )
+                )
+            case .failure(let err):
+                return .failure(FileOpError(message: err.message))
+            }
+        }
+        let beforeIO = snapshot.beforeIO
+        let inverseResult = await BlockingIOExecutor.run(qos: .userInitiated) {
+            beforeIO?()
+            return self.applyInverse(of: action, preserveNonEmptyWrapperDirectories: true)
+        }
+        switch inverseResult {
+        case .success(let redoAction):
+            lock.withLock {
+                _ = undoStack.popLast()
+                redoStack.append(redoAction)
+            }
+            return .success(
+                String(
+                    format: GotooL10n.text("undo.journalRollback.succeeded", defaultValue: "Undid: %@"),
+                    action.label
+                )
+            )
+        case .failure(let err):
+            return .failure(err)
+        }
+    }
+
+    public func redoAsync() async -> Result<String, FileOpError> {
+        await acquireOperationSlot(.redo)
+        defer { releaseOperationSlot() }
+
+        let snapshot: (action: Action?, beforeIO: (@Sendable () -> Void)?) = lock.withLock {
+            (redoStack.last, _onBeforeExecuteIO)
+        }
+        guard let action = snapshot.action else {
+            return .failure(
+                FileOpError(
+                    message: GotooL10n.text("undo.status.nothingToRedo", defaultValue: "Nothing to redo")
+                )
+            )
+        }
+        let beforeIO = snapshot.beforeIO
+        let inverseResult = await BlockingIOExecutor.run(qos: .userInitiated) {
+            beforeIO?()
+            return self.applyInverse(of: action, preserveNonEmptyWrapperDirectories: false)
+        }
+        switch inverseResult {
+        case .success(let undoAction):
+            lock.withLock {
+                _ = redoStack.popLast()
+                undoStack.append(undoAction)
+            }
+            return .success(
+                String(
+                    format: GotooL10n.text("undo.status.redid", defaultValue: "Redid: %@"),
+                    action.label
+                )
+            )
         case .failure(let err):
             return .failure(err)
         }

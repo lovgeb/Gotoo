@@ -34059,6 +34059,23 @@
         }
       }
     },
+    "menu.edit.redoing": {
+      "comment": "Redo in-progress menu item",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Redoing…"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "正在重做…"
+          }
+        }
+      }
+    },
     "menu.edit.rename": {
       "comment": "Rename menu item",
       "localizations": {
@@ -34140,6 +34157,23 @@
           "stringUnit": {
             "state": "translated",
             "value": "撤销「%@」"
+          }
+        }
+      }
+    },
+    "menu.edit.undoing": {
+      "comment": "Undo in-progress menu item",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Undoing…"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "正在撤销…"
           }
         }
       }
@@ -76692,6 +76726,102 @@
           "stringUnit": {
             "state": "translated",
             "value": "修改时间（%@）"
+          }
+        }
+      }
+    },
+    "undo.status.inProgress": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "An undo or redo operation is already in progress."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "撤销或重做操作正在进行中。"
+          }
+        }
+      }
+    },
+    "undo.status.nothingToRedo": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Nothing to redo"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "没有可重做的操作"
+          }
+        }
+      }
+    },
+    "undo.status.nothingToUndo": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Nothing to undo"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "没有可撤销的操作"
+          }
+        }
+      }
+    },
+    "undo.status.redid": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Redid: %@"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "已重做：%@"
+          }
+        }
+      }
+    },
+    "undo.status.redoing": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Redoing \"%@\"…"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "正在重做「%@」…"
+          }
+        }
+      }
+    },
+    "undo.status.undoing": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Undoing \"%@\"…"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "正在撤销「%@」…"
           }
         }
       }
