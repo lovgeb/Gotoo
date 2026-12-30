@@ -16,6 +16,7 @@ public final class PreviewPanelView: NSView {
     public var onShare: (([FileEntry], NSView) -> Void)?
     public var onQuickActions: (([FileEntry], NSView) -> Void)?
     public var onNavigateToURL: ((URL) -> Void)?
+    public var announcementService: AccessibilityAnnouncementService = .shared
 
     private struct LoadedPreviewState: Equatable {
         let entries: [FileEntry]
@@ -50,6 +51,10 @@ public final class PreviewPanelView: NSView {
     private let emptyPreviewIcon = NSImageView()
     private let emptyPreviewLabel = NSTextField(labelWithString: "选择项目以预览")
     private let lazyPreviewBox = NSView(frame: .zero)
+    private let lazyPreviewScrollView = GotooScrollView(frame: .zero)
+    private let lazyPreviewDocView = FlippedView(frame: .zero)
+    private let lazyPreviewStack = NSStackView()
+    private let lazyActionContainer = NSStackView()
     private let lazyCloudIcon = NSImageView()
     private let lazyStatusLabel = NSTextField(wrappingLabelWithString: "")
     private let downloadPreviewBtn = GotooPillButton(title: "下载并预览 (≤ 8 MB)", symbol: "icloud.and.arrow.down", style: .accent)
@@ -246,6 +251,13 @@ public final class PreviewPanelView: NSView {
     public var isCalculateRemoteSizeButtonVisibleForTesting: Bool { !lazyPreviewBox.isHidden && !calculateRemoteSizeBtn.isHidden }
     public var isCalculatingRemoteSizeForTesting: Bool { isCalculatingRemoteSize }
     internal var calculateRemoteSizeButtonForTesting: GotooPillButton { calculateRemoteSizeBtn }
+    internal var downloadPreviewButtonForTesting: GotooPillButton { downloadPreviewBtn }
+    internal var openWebLinkButtonForTesting: GotooPillButton { openWebLinkBtn }
+    internal var lazyPreviewBoxForTesting: NSView { lazyPreviewBox }
+    internal var lazyPreviewScrollViewForTesting: NSScrollView { lazyPreviewScrollView }
+    internal var lazyPreviewDocumentViewForTesting: NSView { lazyPreviewDocView }
+    internal var lazyPreviewStackForTesting: NSStackView { lazyPreviewStack }
+    internal var lazyStatusLabelForTesting: NSTextField { lazyStatusLabel }
     internal var sizeRowTextForTesting: String { sizeRow.valueText }
     internal var lazyStatusTextForTesting: String { lazyStatusLabel.stringValue }
     public func triggerCalculateRemoteSizeForTesting() { actCalculateRemoteSize() }
@@ -434,13 +446,39 @@ public final class PreviewPanelView: NSView {
 
         lazyPreviewBox.isHidden = true
         lazyPreviewBox.translatesAutoresizingMaskIntoConstraints = false
+
+        lazyPreviewScrollView.documentView = lazyPreviewDocView
+        lazyPreviewScrollView.hasVerticalScroller = true
+        lazyPreviewScrollView.hasHorizontalScroller = false
+        lazyPreviewScrollView.drawsBackground = false
+        lazyPreviewScrollView.borderType = .noBorder
+        lazyPreviewScrollView.automaticallyAdjustsContentInsets = false
+        lazyPreviewScrollView.translatesAutoresizingMaskIntoConstraints = false
+
+        lazyPreviewStack.orientation = .vertical
+        lazyPreviewStack.alignment = .centerX
+        lazyPreviewStack.spacing = 8
+        lazyPreviewStack.detachesHiddenViews = true
+        lazyPreviewStack.translatesAutoresizingMaskIntoConstraints = false
+
+        lazyActionContainer.orientation = .vertical
+        lazyActionContainer.alignment = .centerX
+        lazyActionContainer.spacing = 0
+        lazyActionContainer.detachesHiddenViews = true
+        lazyActionContainer.translatesAutoresizingMaskIntoConstraints = false
+
         lazyCloudIcon.image = NSImage(systemSymbolName: "icloud.and.arrow.down", accessibilityDescription: "云端文件")
         lazyCloudIcon.imageScaling = .scaleProportionallyUpOrDown
         lazyCloudIcon.translatesAutoresizingMaskIntoConstraints = false
+        lazyCloudIcon.setContentHuggingPriority(.required, for: .vertical)
+        lazyCloudIcon.setContentCompressionResistancePriority(.required, for: .vertical)
 
         lazyStatusLabel.alignment = .center
         lazyStatusLabel.font = DesignTokens.fontSmall(11.5)
+        lazyStatusLabel.lineBreakMode = .byWordWrapping
+        lazyStatusLabel.maximumNumberOfLines = 0
         lazyStatusLabel.translatesAutoresizingMaskIntoConstraints = false
+        lazyStatusLabel.setContentCompressionResistancePriority(.required, for: .vertical)
 
         downloadPreviewBtn.font = DesignTokens.fontSmall(11.5)
         downloadPreviewBtn.cornerRadius = DesignTokens.radiusControl
@@ -471,11 +509,17 @@ public final class PreviewPanelView: NSView {
         openWebLinkBtn.isHidden = true
         openWebLinkBtn.translatesAutoresizingMaskIntoConstraints = false
 
-        lazyPreviewBox.addSubview(lazyCloudIcon)
-        lazyPreviewBox.addSubview(lazyStatusLabel)
-        lazyPreviewBox.addSubview(downloadPreviewBtn)
-        lazyPreviewBox.addSubview(calculateRemoteSizeBtn)
-        lazyPreviewBox.addSubview(openWebLinkBtn)
+        lazyActionContainer.addArrangedSubview(downloadPreviewBtn)
+        lazyActionContainer.addArrangedSubview(calculateRemoteSizeBtn)
+        lazyActionContainer.addArrangedSubview(openWebLinkBtn)
+
+        lazyPreviewStack.addArrangedSubview(lazyCloudIcon)
+        lazyPreviewStack.addArrangedSubview(lazyStatusLabel)
+        lazyPreviewStack.addArrangedSubview(lazyActionContainer)
+        lazyPreviewStack.setCustomSpacing(10, after: lazyStatusLabel)
+
+        lazyPreviewDocView.addSubview(lazyPreviewStack)
+        lazyPreviewBox.addSubview(lazyPreviewScrollView)
         quickLookContainer.addSubview(lazyPreviewBox)
 
         codeCard.cornerRadius = DesignTokens.radiusPanel
@@ -602,21 +646,20 @@ public final class PreviewPanelView: NSView {
             lazyPreviewBox.trailingAnchor.constraint(equalTo: quickLookContainer.trailingAnchor),
             lazyPreviewBox.bottomAnchor.constraint(equalTo: quickLookContainer.bottomAnchor),
 
-            lazyCloudIcon.centerXAnchor.constraint(equalTo: lazyPreviewBox.centerXAnchor),
-            lazyCloudIcon.centerYAnchor.constraint(equalTo: lazyPreviewBox.centerYAnchor, constant: -26),
+            lazyPreviewScrollView.topAnchor.constraint(equalTo: lazyPreviewBox.topAnchor),
+            lazyPreviewScrollView.leadingAnchor.constraint(equalTo: lazyPreviewBox.leadingAnchor),
+            lazyPreviewScrollView.trailingAnchor.constraint(equalTo: lazyPreviewBox.trailingAnchor),
+            lazyPreviewScrollView.bottomAnchor.constraint(equalTo: lazyPreviewBox.bottomAnchor),
+
+            lazyPreviewStack.leadingAnchor.constraint(equalTo: lazyPreviewDocView.leadingAnchor, constant: 14),
+            lazyPreviewStack.trailingAnchor.constraint(equalTo: lazyPreviewDocView.trailingAnchor, constant: -14),
+            lazyPreviewStack.topAnchor.constraint(greaterThanOrEqualTo: lazyPreviewDocView.topAnchor, constant: 10),
+            lazyPreviewStack.bottomAnchor.constraint(lessThanOrEqualTo: lazyPreviewDocView.bottomAnchor, constant: -10),
+
             lazyCloudIcon.widthAnchor.constraint(equalToConstant: 32),
             lazyCloudIcon.heightAnchor.constraint(equalToConstant: 32),
 
-            lazyStatusLabel.topAnchor.constraint(equalTo: lazyCloudIcon.bottomAnchor, constant: 8),
-            lazyStatusLabel.leadingAnchor.constraint(equalTo: lazyPreviewBox.leadingAnchor, constant: 14),
-            lazyStatusLabel.trailingAnchor.constraint(equalTo: lazyPreviewBox.trailingAnchor, constant: -14),
-
-            downloadPreviewBtn.topAnchor.constraint(equalTo: lazyStatusLabel.bottomAnchor, constant: 10),
-            downloadPreviewBtn.centerXAnchor.constraint(equalTo: lazyPreviewBox.centerXAnchor),
-            calculateRemoteSizeBtn.topAnchor.constraint(equalTo: lazyStatusLabel.bottomAnchor, constant: 10),
-            calculateRemoteSizeBtn.centerXAnchor.constraint(equalTo: lazyPreviewBox.centerXAnchor),
-            openWebLinkBtn.topAnchor.constraint(equalTo: lazyStatusLabel.bottomAnchor, constant: 10),
-            openWebLinkBtn.centerXAnchor.constraint(equalTo: lazyPreviewBox.centerXAnchor),
+            lazyStatusLabel.widthAnchor.constraint(equalTo: lazyPreviewStack.widthAnchor),
 
             codeCard.topAnchor.constraint(equalTo: quickLookContainer.topAnchor),
             codeCard.leadingAnchor.constraint(equalTo: quickLookContainer.leadingAnchor),
@@ -652,6 +695,10 @@ public final class PreviewPanelView: NSView {
             codeLabel.trailingAnchor.constraint(equalTo: codeDocView.trailingAnchor, constant: -6),
             codeLabel.bottomAnchor.constraint(equalTo: codeDocView.bottomAnchor, constant: -6),
         ])
+
+        let lazyStackCenterY = lazyPreviewStack.centerYAnchor.constraint(equalTo: lazyPreviewDocView.centerYAnchor)
+        lazyStackCenterY.priority = .defaultHigh
+        lazyStackCenterY.isActive = true
 
         quickLookContainer.setContentHuggingPriority(.defaultLow, for: .vertical)
         quickLookContainer.setContentCompressionResistancePriority(.defaultLow, for: .vertical)
@@ -959,6 +1006,9 @@ public final class PreviewPanelView: NSView {
         }
         if previewSurface.displayMode == .textSnippet {
             previewSurface.syncCodeDocumentSize()
+        }
+        if !lazyPreviewBox.isHidden {
+            syncLazyPreviewDocumentSize()
         }
     }
 
@@ -1349,6 +1399,9 @@ public final class PreviewPanelView: NSView {
         if previewSurface.displayMode == .textSnippet {
             previewSurface.syncCodeDocumentSize()
         }
+        if !lazyPreviewBox.isHidden {
+            syncLazyPreviewDocumentSize()
+        }
     }
 
     private func applyCompactInspectorMode(_ compact: Bool) {
@@ -1410,6 +1463,46 @@ public final class PreviewPanelView: NSView {
         openWebLinkBtn.invalidateIntrinsicContentSize()
         openWebLinkBtn.needsDisplay = true
         applyVerticalAdaptiveLayout(availableCardHeight: currentCardHeight())
+        if !lazyPreviewBox.isHidden {
+            syncLazyPreviewDocumentSize()
+        }
+    }
+
+    private func syncLazyPreviewDocumentSize() {
+        guard !lazyPreviewBox.isHidden else { return }
+        let scrollW = max(
+            140,
+            lazyPreviewScrollView.contentSize.width > 20
+                ? lazyPreviewScrollView.contentSize.width
+                : (lazyPreviewBox.bounds.width > 20 ? lazyPreviewBox.bounds.width : quickLookContainer.bounds.width)
+        )
+        let viewportH = max(
+            0,
+            lazyPreviewScrollView.contentSize.height > 0
+                ? lazyPreviewScrollView.contentSize.height
+                : lazyPreviewBox.bounds.height
+        )
+        let labelWidth = max(80, scrollW - 28)
+        if abs(lazyStatusLabel.preferredMaxLayoutWidth - labelWidth) > 0.5 {
+            lazyStatusLabel.preferredMaxLayoutWidth = labelWidth
+        }
+        lazyActionContainer.isHidden =
+            downloadPreviewBtn.isHidden
+            && calculateRemoteSizeBtn.isHidden
+            && openWebLinkBtn.isHidden
+
+        if abs(lazyPreviewDocView.frame.width - scrollW) > 0.5 {
+            lazyPreviewDocView.frame.size.width = scrollW
+        }
+        lazyPreviewDocView.layoutSubtreeIfNeeded()
+        let contentH = ceil(lazyPreviewStack.fittingSize.height) + 20
+        let docH = max(viewportH, contentH)
+        if abs(lazyPreviewDocView.frame.width - scrollW) > 0.5
+            || abs(lazyPreviewDocView.frame.height - docH) > 0.5
+        {
+            lazyPreviewDocView.frame = NSRect(x: 0, y: 0, width: scrollW, height: docH)
+            lazyPreviewDocView.layoutSubtreeIfNeeded()
+        }
     }
 
     private func syncCodeDocumentSize() {
@@ -1448,6 +1541,7 @@ public final class PreviewPanelView: NSView {
         codeCard.backgroundColor = theme.surfaceBackground
         codeCard.borderColor = .clear
         codeScroll.applyThemeToScrollers()
+        lazyPreviewScrollView.applyThemeToScrollers()
         codeBottomFade.baseColor = theme.surfaceBackground
         codeHeaderLabel.textColor = theme.inkTertiary
         codeLabel.textColor = theme.inkPrimary
@@ -1653,8 +1747,10 @@ public final class PreviewPanelView: NSView {
                 downloadPreviewBtn.isHidden = true
                 calculateRemoteSizeBtn.isHidden = true
                 openWebLinkBtn.isHidden = false
+                lazyPreviewScrollView.documentView?.scroll(.zero)
             }
             refreshAdaptiveVerticalLayout()
+            syncLazyPreviewDocumentSize()
             return
         }
 
@@ -1743,7 +1839,9 @@ public final class PreviewPanelView: NSView {
                 downloadPreviewBtn.isHidden = true
                 calculateRemoteSizeBtn.isHidden = true
             }
+            lazyPreviewScrollView.documentView?.scroll(.zero)
             refreshAdaptiveVerticalLayout()
+            syncLazyPreviewDocumentSize()
             return
         }
 
@@ -2174,6 +2272,11 @@ public final class PreviewPanelView: NSView {
                 "remoteSize.error.cancelled",
                 defaultValue: "Remote folder size calculation was cancelled"
             )
+            syncLazyPreviewDocumentSize()
+            announcementService.announceRemoteFolderSize(
+                .cancelled,
+                element: window ?? lazyStatusLabel
+            )
             return
         }
 
@@ -2191,6 +2294,11 @@ public final class PreviewPanelView: NSView {
         sizeRow.setValue(GotooL10n.text("remoteSize.status.calculating", defaultValue: "Calculating…"))
         lazyStatusLabel.stringValue = GotooL10n.text("preview.remoteSize.calculating", defaultValue: "Calculating remote folder size…")
         syncCalculateRemoteSizeButtonState()
+        syncLazyPreviewDocumentSize()
+        announcementService.announceRemoteFolderSize(
+            .started,
+            element: window ?? lazyStatusLabel
+        )
 
         remoteSizeTask = Task { @MainActor [weak self] in
             defer {
@@ -2222,9 +2330,19 @@ public final class PreviewPanelView: NSView {
                     "preview.remoteSize.folderPrompt",
                     defaultValue: "Remote folder — double-click to open"
                 )
+                self.syncLazyPreviewDocumentSize()
+                self.announcementService.announceRemoteFolderSize(
+                    .completed(formattedSize: formatted, itemCount: stats.itemCount),
+                    element: self.window ?? self.lazyStatusLabel
+                )
             case .failure(let err):
                 self.sizeRow.setValue("—")
                 self.lazyStatusLabel.stringValue = err.message
+                self.syncLazyPreviewDocumentSize()
+                self.announcementService.announceRemoteFolderSize(
+                    .failed(message: err.message),
+                    element: self.window ?? self.lazyStatusLabel
+                )
             }
         }
     }

@@ -58916,6 +58916,38 @@
         }
       }
     },
+    "remoteSize.announcement.completed": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Remote folder size: %@"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "远程文件夹大小：%@"
+          }
+        }
+      }
+    },
+    "remoteSize.announcement.completedWithItems": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Remote folder size: %@ (%d items)"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "远程文件夹大小：%@（共 %d 项）"
+          }
+        }
+      }
+    },
     "remoteSize.error.cancelled": {
       "localizations": {
         "en": {

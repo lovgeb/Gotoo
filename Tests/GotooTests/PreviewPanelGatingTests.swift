@@ -451,6 +451,106 @@ struct PreviewPanelGatingTests {
         try await Task.sleep(for: .milliseconds(50))
         #expect(cancelFlag.wasCancelled == true)
     }
+
+    @MainActor
+    @Test("lazyPreviewBox uses a borderless vertical scroll view, centers short content, and prevents button clipping at 200% scale or multi-line errors")
+    func lazyPreviewBoxScrollableStackAndButtonVisibility() async throws {
+        _ = NSApplication.shared
+        let sftpFolderURL = try #require(URL(string: "sftp://example.com/srv/backups"))
+        let remoteFolder = FileEntry(
+            url: sftpFolderURL,
+            name: "backups",
+            isDirectory: true,
+            fileSize: nil,
+            isRemote: true
+        )
+        let cloudFileURL = try #require(URL(string: "file:///tmp/cloud-doc.pdf"))
+        let cloudOnlyFile = FileEntry(
+            url: cloudFileURL,
+            name: "cloud-doc.pdf",
+            isDirectory: false,
+            fileSize: 2048,
+            cloudSyncState: .cloudOnly,
+            sizeOnDisk: 0
+        )
+        let webLinkURL = try #require(URL(string: "https://example.com/docs/accessibility"))
+        let webLinkEntry = FileEntry(
+            url: webLinkURL,
+            name: "Accessibility Docs",
+            isDirectory: false,
+            fileSize: nil,
+            isRemote: false
+        )
+
+        let preview = PreviewPanelView(frame: NSRect(x: 0, y: 0, width: 320, height: 640))
+        preview.disableLiveQuickLookView = true
+        preview.setEntries([remoteFolder])
+        preview.layoutSubtreeIfNeeded()
+
+        let scrollView = preview.lazyPreviewScrollViewForTesting
+        let docView = preview.lazyPreviewDocumentViewForTesting
+        let stack = preview.lazyPreviewStackForTesting
+        let calcBtn = preview.calculateRemoteSizeButtonForTesting
+
+        // Guardrail 5: borderless vertical scroll container with transparent background
+        #expect(scrollView.borderType == .noBorder)
+        #expect(scrollView.drawsBackground == false)
+        #expect(scrollView.hasVerticalScroller == true)
+        #expect(scrollView.hasHorizontalScroller == false)
+        #expect(docView.isFlipped == true)
+
+        // When short content fits, stack stays vertically centered in documentView
+        let shortStackCenterY = stack.frame.midY
+        let shortDocCenterY = docView.bounds.midY
+        #expect(abs(shortStackCenterY - shortDocCenterY) <= 2.0)
+
+        // Simulate constrained preview height + 200% text scale + 4-line error message
+        preview.frame = NSRect(x: 0, y: 0, width: 230, height: 320)
+        preview.layoutSubtreeIfNeeded()
+        preview.lazyStatusLabelForTesting.font = DesignTokens.fontSmall(23.0)
+        preview.onCalculateRemoteDirectorySize = { _ in
+            .failure(
+                FileOpError(
+                    message:
+                        "Unable to calculate remote folder size because the remote SFTP server rejected recursive listing after multiple retries on this path."
+                )
+            )
+        }
+        preview.triggerCalculateRemoteSizeForTesting()
+        await preview.waitForRemoteSizeTaskForTesting()
+        preview.layoutSubtreeIfNeeded()
+
+        // Guardrail 3: narrow width preserves compact icon-only mode and 8pt padding
+        #expect(preview.isCalculateRemoteSizeButtonCompactIconOnlyForTesting == true)
+        #expect(calcBtn.horizontalPadding == 8)
+
+        // Scrollable document expands beyond viewport and calculateRemoteSizeBtn is not clipped
+        #expect(docView.frame.height > scrollView.contentSize.height)
+        let calcFrameInDoc = calcBtn.convert(calcBtn.bounds, to: docView)
+        #expect(calcFrameInDoc.height > 0)
+        #expect(calcFrameInDoc.minY >= 0)
+        #expect(calcFrameInDoc.maxY <= docView.bounds.maxY + 0.5)
+
+        // Verify downloadPreviewBtn remains unclipped in compact height
+        preview.setEntries([cloudOnlyFile])
+        preview.lazyStatusLabelForTesting.font = DesignTokens.fontSmall(23.0)
+        preview.layoutSubtreeIfNeeded()
+        let downloadBtn = preview.downloadPreviewButtonForTesting
+        #expect(downloadBtn.isHidden == false)
+        let downloadFrameInDoc = downloadBtn.convert(downloadBtn.bounds, to: docView)
+        #expect(downloadFrameInDoc.height > 0)
+        #expect(downloadFrameInDoc.maxY <= docView.bounds.maxY + 0.5)
+
+        // Verify openWebLinkBtn remains unclipped in compact height
+        preview.setEntries([webLinkEntry])
+        preview.lazyStatusLabelForTesting.font = DesignTokens.fontSmall(23.0)
+        preview.layoutSubtreeIfNeeded()
+        let webBtn = preview.openWebLinkButtonForTesting
+        #expect(webBtn.isHidden == false)
+        let webFrameInDoc = webBtn.convert(webBtn.bounds, to: docView)
+        #expect(webFrameInDoc.height > 0)
+        #expect(webFrameInDoc.maxY <= docView.bounds.maxY + 0.5)
+    }
 }
 
 private final class RemoteSizeCancellationProbe: Sendable {

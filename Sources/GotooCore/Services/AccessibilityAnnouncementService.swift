@@ -95,6 +95,14 @@ public final class TaskAccessibilityScheduler: AccessibilityAnnouncementScheduli
     }
 }
 
+/// 远程文件夹大小计算的四个无障碍播报状态（WCAG 2.2 SC 4.1.3：ARIA19 / ARIA22 / ARIA23）。
+public enum RemoteFolderSizeAnnouncementState: Equatable, Sendable {
+    case started
+    case cancelled
+    case completed(formattedSize: String, itemCount: Int?)
+    case failed(message: String)
+}
+
 /// 相互隔离的无障碍语音播报通道。
 public enum AccessibilityAnnouncementChannel: String, CaseIterable, Hashable, Sendable {
     case status
@@ -261,6 +269,74 @@ public final class AccessibilityAnnouncementService {
         action: @escaping @MainActor @Sendable () -> Void
     ) -> AccessibilityScheduledWork {
         scheduler.schedule(after: delay, action: action)
+    }
+
+    /// 按 ARIA19 / ARIA22 / ARIA23 将远程文件夹大小计算状态映射到 VoiceOver 播报优先级。
+    public static func remoteFolderSizePriority(
+        for state: RemoteFolderSizeAnnouncementState
+    ) -> NSAccessibilityPriorityLevel {
+        switch state {
+        case .started, .cancelled:
+            return .low
+        case .completed:
+            return .medium
+        case .failed:
+            return .high
+        }
+    }
+
+    /// 生成远程文件夹大小计算各状态的本地化无障碍播报文案。
+    public static func remoteFolderSizeMessage(
+        for state: RemoteFolderSizeAnnouncementState
+    ) -> String {
+        switch state {
+        case .started:
+            return GotooL10n.text(
+                "preview.remoteSize.calculating",
+                defaultValue: "Calculating remote folder size…"
+            )
+        case .cancelled:
+            return GotooL10n.text(
+                "remoteSize.error.cancelled",
+                defaultValue: "Remote folder size calculation was cancelled"
+            )
+        case .completed(let formattedSize, let itemCount):
+            if let itemCount {
+                return String(
+                    format: GotooL10n.text(
+                        "remoteSize.announcement.completedWithItems",
+                        defaultValue: "Remote folder size: %@ (%d items)"
+                    ),
+                    formattedSize,
+                    itemCount
+                )
+            }
+            return String(
+                format: GotooL10n.text(
+                    "remoteSize.announcement.completed",
+                    defaultValue: "Remote folder size: %@"
+                ),
+                formattedSize
+            )
+        case .failed(let message):
+            return message
+        }
+    }
+
+    /// 远程文件夹大小计算统一语音播报入口（检查器与文件简介共享，不移动键盘焦点）。
+    public func announceRemoteFolderSize(
+        _ state: RemoteFolderSizeAnnouncementState,
+        channel: AccessibilityAnnouncementChannel = .fileTools,
+        debounceInterval: TimeInterval? = nil,
+        element: Any? = nil
+    ) {
+        announce(
+            Self.remoteFolderSizeMessage(for: state),
+            priority: Self.remoteFolderSizePriority(for: state),
+            channel: channel,
+            debounceInterval: debounceInterval,
+            element: element
+        )
     }
 
     /// 便捷入口：将 `AppState.setStatus` 的消息按严重度映射到优先级并投递至 `.status` 通道。
