@@ -1,0 +1,415 @@
+import AppKit
+import Foundation
+import Testing
+
+@testable import GotooCore
+
+@Suite("FileToolsSheets Accessibility & Text Scale", .serialized)
+struct FileToolsSheetsScaleAccessibilityTests {
+
+    @MainActor
+    private func allDescendants(of root: NSView) -> [NSView] {
+        var result: [NSView] = [root]
+        for subview in root.subviews {
+            result.append(contentsOf: allDescendants(of: subview))
+        }
+        return result
+    }
+
+    @MainActor
+    private func walkKeyViewLoop(in window: NSWindow, limit: Int = 512) -> (visited: [NSView], closed: Bool) {
+        guard let start = window.initialFirstResponder as? NSView else {
+            return ([], false)
+        }
+        var visited: [NSView] = []
+        var seen: Set<ObjectIdentifier> = []
+        var current: NSView? = start
+        var steps = 0
+        while let view = current, steps < limit {
+            let id = ObjectIdentifier(view)
+            if seen.contains(id) {
+                return (visited, id == ObjectIdentifier(start))
+            }
+            seen.insert(id)
+            visited.append(view)
+            current = view.nextKeyView
+            steps += 1
+        }
+        return (visited, false)
+    }
+
+    @MainActor
+    private func assertVisibleLabelsDoNotClipVertically(in root: NSView, context: String) {
+        let fields = allDescendants(of: root).compactMap { $0 as? NSTextField }
+        for field in fields {
+            guard !field.isHiddenOrHasHiddenAncestor else { continue }
+            let text = field.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !text.isEmpty, let font = field.font else { continue }
+            let minSingleLineHeight = ceil(font.ascender - font.descender)
+            #expect(
+                field.frame.height + 0.5 >= minSingleLineHeight,
+                "\(context): label '\(text)' height \(field.frame.height) < font line height \(minSingleLineHeight)"
+            )
+        }
+    }
+
+    // MARK: - 1. GotooScaledSheetLayout Helpers
+
+    @MainActor
+    @Test("GotooScaledSheetLayout enforces 24pt minimum pointer targets and clamps to screen bounds")
+    func scaledSheetLayoutHelpers() {
+        #expect(GotooScaledSheetLayout.controlHeight(18, textScale: 1.0) >= DesignTokens.minPointerTargetSize)
+        #expect(GotooScaledSheetLayout.controlHeight(20, textScale: 1.0) >= DesignTokens.minPointerTargetSize)
+        #expect(GotooScaledSheetLayout.controlHeight(24, textScale: 1.5) > GotooScaledSheetLayout.controlHeight(24, textScale: 1.0))
+        #expect(GotooScaledSheetLayout.controlHeight(24, textScale: 2.0) > GotooScaledSheetLayout.controlHeight(24, textScale: 1.5))
+
+        let spacing100 = GotooScaledSheetLayout.rowSpacing(8, textScale: 1.0)
+        let spacing150 = GotooScaledSheetLayout.rowSpacing(8, textScale: 1.5)
+        let spacing200 = GotooScaledSheetLayout.rowSpacing(8, textScale: 2.0)
+        #expect(spacing150 > spacing100)
+        #expect(spacing200 > spacing150)
+
+        let shortLabel = NSTextField(labelWithString: "名称")
+        shortLabel.font = DesignTokens.fontSmall(11.5)
+        let width100 = GotooScaledSheetLayout.labelWidth(for: [shortLabel], minimum: 70, textScale: 1.0)
+        let width200 = GotooScaledSheetLayout.labelWidth(for: [shortLabel], minimum: 70, textScale: 2.0)
+        #expect(width100 >= 70)
+        #expect(width200 > width100)
+
+        let compactScreen = NSRect(x: 0, y: 0, width: 1280, height: 768)
+        let bounded = GotooScaledSheetLayout.boundedSheetSize(
+            desired: NSSize(width: 1400, height: 960),
+            minSize: NSSize(width: 500, height: 420),
+            screenVisibleFrame: compactScreen,
+            margin: 48
+        )
+        #expect(bounded.width <= 1280 - 48)
+        #expect(bounded.height <= 768 - 48)
+        #expect(bounded.width >= 500)
+        #expect(bounded.height >= 420)
+    }
+
+    // MARK: - 2. TextScaleResponsive Conformance & 200% Scaling Without Clipping
+
+    @MainActor
+    @Test("All FileToolsSheets controllers conform to TextScaleResponsive and scale cleanly across 100%, 150%, and 200%")
+    func allFileToolsSheetsScaleAcross100To200Percent() throws {
+        _ = NSApplication.shared
+        let prevScale = AppState.shared.settings.textScale
+        defer { AppState.shared.applyTextScale(prevScale) }
+
+        AppState.shared.applyTextScale(1.0)
+
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent("gotoo-sheets-scale-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let sampleFile = dir.appendingPathComponent("sample.txt")
+        try Data("hello".utf8).write(to: sampleFile)
+
+        let hashWC = FileHashWindowController(url: sampleFile)
+        let matchWC = MatchSelectWindowController()
+        let syncWC = SyncSelectWindowController()
+        let compressWC = CompressOptionsWindowController(defaultName: "Archive")
+        let connectWC = ConnectServerWindowController()
+        let sshQuickWC = SSHQuickConnectWindowController()
+        let passwordWC = ArchivePasswordPromptSheetController(
+            archiveName: "quarterly-financial-backup-2026.zip",
+            isRetry: true,
+            errorMessage: "Incorrect password. Please try again."
+        )
+
+        let allControllers: [(name: String, controller: NSWindowController)] = [
+            ("FileHashWindowController", hashWC),
+            ("MatchSelectWindowController", matchWC),
+            ("SyncSelectWindowController", syncWC),
+            ("CompressOptionsWindowController", compressWC),
+            ("ConnectServerWindowController", connectWC),
+            ("SSHQuickConnectWindowController", sshQuickWC),
+            ("ArchivePasswordPromptSheetController", passwordWC),
+        ]
+        defer {
+            for item in allControllers {
+                item.controller.close()
+                item.controller.window?.orderOut(nil)
+            }
+        }
+
+        // Verify TextScaleResponsive conformance for every sheet controller
+        for item in allControllers {
+            #expect(
+                (item.controller as AnyObject) is any TextScaleResponsive,
+                "\(item.name) must conform to TextScaleResponsive"
+            )
+        }
+
+        let sixSheets: [(name: String, controller: NSWindowController)] = Array(allControllers.dropFirst())
+        var heightsAt100: [String: CGFloat] = [:]
+        for item in sixSheets {
+            let content = try #require(item.controller.window?.contentView, "\(item.name) should have contentView")
+            content.layoutSubtreeIfNeeded()
+            heightsAt100[item.name] = content.bounds.height
+            assertVisibleLabelsDoNotClipVertically(in: content, context: "\(item.name) @100%")
+        }
+
+        // 150% text scale
+        AppState.shared.applyTextScale(1.5)
+        var heightsAt150: [String: CGFloat] = [:]
+        for item in sixSheets {
+            let content = try #require(item.controller.window?.contentView)
+            content.layoutSubtreeIfNeeded()
+            let h150 = content.bounds.height
+            heightsAt150[item.name] = h150
+            let h100 = try #require(heightsAt100[item.name])
+            #expect(h150 > h100, "\(item.name) height should grow at 150% (\(h150) vs \(h100))")
+            assertVisibleLabelsDoNotClipVertically(in: content, context: "\(item.name) @150%")
+        }
+
+        // 200% text scale
+        AppState.shared.applyTextScale(2.0)
+        for item in sixSheets {
+            let content = try #require(item.controller.window?.contentView)
+            content.layoutSubtreeIfNeeded()
+            let h200 = content.bounds.height
+            let h150 = try #require(heightsAt150[item.name])
+            #expect(h200 >= h150, "\(item.name) height at 200% (\(h200)) should be >= 150% (\(h150))")
+            assertVisibleLabelsDoNotClipVertically(in: content, context: "\(item.name) @200%")
+        }
+
+        // Opening a fresh controller while already at 200% initializes with scaled geometry immediately
+        let freshPasswordWC = ArchivePasswordPromptSheetController(archiveName: "secret.7z")
+        defer { freshPasswordWC.close() }
+        let freshContent = try #require(freshPasswordWC.window?.contentView)
+        freshContent.layoutSubtreeIfNeeded()
+        let basePasswordHeight = try #require(heightsAt100["ArchivePasswordPromptSheetController"])
+        #expect(freshContent.bounds.height > basePasswordHeight)
+        assertVisibleLabelsDoNotClipVertically(in: freshContent, context: "Fresh ArchivePasswordPromptSheetController @200%")
+    }
+
+    // MARK: - 3. ConnectServerWindowController Compact Screen Scroll Clamping
+
+    @MainActor
+    @Test("ConnectServerWindowController clamps height on compact screens at 200% and keeps footer visible")
+    func connectServerCompactScreenClampingAndScrollView() throws {
+        _ = NSApplication.shared
+        let prevScale = AppState.shared.settings.textScale
+        defer { AppState.shared.applyTextScale(prevScale) }
+
+        AppState.shared.applyTextScale(1.0)
+        let wc = ConnectServerWindowController()
+        defer { wc.close() }
+        let win = try #require(wc.window)
+        let content = try #require(win.contentView)
+
+        let compactScreen = NSRect(x: 0, y: 0, width: 1280, height: 768)
+        wc.visibleScreenFrameOverrideForTesting = compactScreen
+        wc.selectProtocol(.ssh)
+        wc.showStatusForTesting("Connection refused by remote host", isError: true)
+
+        AppState.shared.applyTextScale(2.0)
+        content.layoutSubtreeIfNeeded()
+
+        #expect(content.bounds.height <= compactScreen.height - 48 + 0.5)
+        #expect(content.bounds.width <= compactScreen.width - 48 + 0.5)
+
+        let scrollView = wc.formScrollViewForTesting
+        let documentView = try #require(scrollView.documentView)
+        #expect(scrollView.frame.minY > 0, "Scroll view must sit above the pinned footer")
+        #expect(
+            documentView.frame.height > scrollView.contentView.bounds.height,
+            "At 200% on a compact screen, the form document should scroll inside the scroll view"
+        )
+
+        // Direct footer pill buttons must stay completely inside content bounds and below scrollView
+        let footerButtons = content.subviews.compactMap { $0 as? GotooPillButton }
+        #expect(footerButtons.count >= 2)
+        for btn in footerButtons {
+            #expect(btn.frame.minY >= 0)
+            #expect(btn.frame.maxY <= scrollView.frame.minY + 0.5)
+            #expect(btn.frame.maxX <= content.bounds.width + 0.5)
+            #expect(btn.frame.height >= DesignTokens.minPointerTargetSize)
+        }
+    }
+
+    // MARK: - 4. Minimum 24pt Pointer Targets (WCAG 2.2 SC 2.5.8)
+
+    @MainActor
+    @Test("All seven upgraded interactive controls meet 24pt minimum pointer target at 100% and grow at 200%")
+    func minimumPointerTargetSizesAcrossScales() throws {
+        _ = NSApplication.shared
+        let prevScale = AppState.shared.settings.textScale
+        defer { AppState.shared.applyTextScale(prevScale) }
+
+        AppState.shared.applyTextScale(1.0)
+
+        let compressWC = CompressOptionsWindowController(defaultName: "Archive")
+        let connectWC = ConnectServerWindowController()
+        let sshQuickWC = SSHQuickConnectWindowController()
+        defer {
+            compressWC.close()
+            connectWC.close()
+            sshQuickWC.close()
+        }
+
+        let sshQuickContent = try #require(sshQuickWC.window?.contentView)
+        let quickCheck = try #require(
+            allDescendants(of: sshQuickContent).compactMap { $0 as? GotooCheckBox }.first,
+            "SSHQuickConnectWindowController should contain tsSSHCheck"
+        )
+
+        let targets: [(name: String, view: NSView)] = [
+            ("CompressOptions.ignoreMetaCheck", compressWC.ignoreMetaCheck),
+            ("ConnectServer.tlsCheck", connectWC.tlsCheck),
+            ("ConnectServer.tsSSHCheck", connectWC.tsSSHCheck),
+            ("ConnectServer.allowInsecureTLSCheck", connectWC.allowInsecureTLSCheck),
+            ("ConnectServer.sshFixPermBtn", connectWC.sshFixPermBtn),
+            ("ConnectServer.viewTranscriptBtn", connectWC.viewTranscriptBtn),
+            ("SSHQuickConnect.tsSSHCheck", quickCheck),
+        ]
+
+        var heights100: [String: CGFloat] = [:]
+        for target in targets {
+            let h = target.view.frame.height
+            heights100[target.name] = h
+            #expect(
+                h >= DesignTokens.minPointerTargetSize,
+                "\(target.name) height at 100% (\(h)) must be >= \(DesignTokens.minPointerTargetSize)"
+            )
+        }
+
+        AppState.shared.applyTextScale(2.0)
+        for target in targets {
+            let h200 = target.view.frame.height
+            let h100 = try #require(heights100[target.name])
+            #expect(
+                h200 > h100,
+                "\(target.name) height at 200% (\(h200)) should exceed 100% (\(h100))"
+            )
+        }
+    }
+
+    // MARK: - 5. ConnectServerWindowController Initial Focus & Dynamic Key-View Loop
+
+    @MainActor
+    @Test("ConnectServerWindowController focuses hostField initially and updates key-view loop without stealing focus")
+    func connectServerInitialFocusAndDynamicKeyViewLoop() throws {
+        _ = NSApplication.shared
+        GotooKeyboardNavigation.fullKeyboardAccessOverrideForTesting = true
+        defer { GotooKeyboardNavigation.fullKeyboardAccessOverrideForTesting = nil }
+
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent("gotoo-ssh-perm-kvl-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        let looseKey = dir.appendingPathComponent("id_test")
+        try Data("PRIVATE KEY".utf8).write(to: looseKey)
+        try FileManager.default.setAttributes([.posixPermissions: 0o644], ofItemAtPath: looseKey.path)
+
+        let wc = ConnectServerWindowController()
+        defer {
+            wc.close()
+            wc.window?.orderOut(nil)
+        }
+        let win = try #require(wc.window)
+
+        // 1. preferredInitialFirstResponder() returns hostField.textField
+        #expect(wc.preferredInitialFirstResponder() === wc.hostTextFieldForTesting)
+
+        // Focus hostField to verify subsequent rebuilds do not steal active firstResponder
+        win.makeFirstResponder(wc.hostTextFieldForTesting)
+        let hostWasFocused =
+            (win.firstResponder === wc.hostTextFieldForTesting.currentEditor())
+            || (win.firstResponder === wc.hostTextFieldForTesting)
+
+        // 2. Switch to SSH and select a key with 0o644 permissions -> sshFixPermBtn enters loop
+        wc.selectProtocol(.ssh)
+        wc.setSSHKeyPathForTesting(looseKey.path)
+        #expect(!wc.sshFixPermBtn.isHidden)
+        let loopWithFix = walkKeyViewLoop(in: win)
+        #expect(loopWithFix.closed)
+        #expect(loopWithFix.visited.contains { $0 === wc.sshFixPermBtn })
+        #expect(loopWithFix.visited.allSatisfy { !$0.isHiddenOrHasHiddenAncestor })
+
+        if hostWasFocused {
+            let stillFocused =
+                (win.firstResponder === wc.hostTextFieldForTesting.currentEditor())
+                || (win.firstResponder === wc.hostTextFieldForTesting)
+            #expect(stillFocused, "Revealing sshFixPermBtn must not steal firstResponder from hostField")
+        }
+
+        // Tighten permissions to 0o600 -> sshFixPermBtn hides and leaves loop
+        try FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: looseKey.path)
+        wc.setSSHKeyPathForTesting(looseKey.path)
+        #expect(wc.sshFixPermBtn.isHidden)
+        let loopWithoutFix = walkKeyViewLoop(in: win)
+        #expect(loopWithoutFix.closed)
+        #expect(!loopWithoutFix.visited.contains { $0 === wc.sshFixPermBtn })
+
+        // 3. Error status reveals viewTranscriptBtn -> enters key-view loop without stealing focus
+        wc.showStatusForTesting("SSH handshake failed", isError: true)
+        #expect(!wc.viewTranscriptBtn.isHidden)
+        let loopWithTranscript = walkKeyViewLoop(in: win)
+        #expect(loopWithTranscript.closed)
+        #expect(loopWithTranscript.visited.contains { $0 === wc.viewTranscriptBtn })
+
+        if hostWasFocused {
+            let stillFocused =
+                (win.firstResponder === wc.hostTextFieldForTesting.currentEditor())
+                || (win.firstResponder === wc.hostTextFieldForTesting)
+            #expect(stillFocused, "Revealing viewTranscriptBtn must not steal firstResponder from hostField")
+        }
+
+        // Non-error status hides viewTranscriptBtn -> leaves key-view loop
+        wc.showStatusForTesting("Connected", isError: false)
+        #expect(wc.viewTranscriptBtn.isHidden)
+        let loopWithoutTranscript = walkKeyViewLoop(in: win)
+        #expect(loopWithoutTranscript.closed)
+        #expect(!loopWithoutTranscript.visited.contains { $0 === wc.viewTranscriptBtn })
+    }
+
+    // MARK: - 6. Accessibility Label Associations Preserved After Scaling
+
+    @MainActor
+    @Test("Accessibility label associations remain intact at 200% text scale")
+    func accessibilityLabelAssociationsPreservedAt200Percent() throws {
+        _ = NSApplication.shared
+        let prevScale = AppState.shared.settings.textScale
+        defer { AppState.shared.applyTextScale(prevScale) }
+
+        AppState.shared.applyTextScale(2.0)
+
+        let matchWC = MatchSelectWindowController()
+        let syncWC = SyncSelectWindowController()
+        let compressWC = CompressOptionsWindowController(defaultName: "Archive")
+        let connectWC = ConnectServerWindowController()
+        let sshQuickWC = SSHQuickConnectWindowController()
+        let passwordWC = ArchivePasswordPromptSheetController(archiveName: "vault.zip")
+        defer {
+            matchWC.close()
+            syncWC.close()
+            compressWC.close()
+            connectWC.close()
+            sshQuickWC.close()
+            passwordWC.close()
+        }
+
+        let controllers: [(name: String, controller: NSWindowController)] = [
+            ("MatchSelectWindowController", matchWC),
+            ("SyncSelectWindowController", syncWC),
+            ("CompressOptionsWindowController", compressWC),
+            ("ConnectServerWindowController", connectWC),
+            ("SSHQuickConnectWindowController", sshQuickWC),
+            ("ArchivePasswordPromptSheetController", passwordWC),
+        ]
+
+        for item in controllers {
+            let content = try #require(item.controller.window?.contentView)
+            let associatedControls = allDescendants(of: content).filter { view in
+                view.accessibilityTitleUIElement() != nil
+            }
+            #expect(
+                !associatedControls.isEmpty,
+                "\(item.name) should preserve GotooAccessibilityHelpers.associateLabel links at 200% scale"
+            )
+        }
+    }
+}

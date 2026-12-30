@@ -2711,6 +2711,126 @@ open class GotooAccessibleWindowController: NSWindowController {
     }
 }
 
+/// 模态表单与辅助 Sheet 共享的文本缩放布局计算器（WCAG 2.2 SC 1.4.4 / SC 2.5.8）。
+@MainActor
+public enum GotooScaledSheetLayout {
+
+    /// 计算交互控件缩放后的高度，始终不低于 `DesignTokens.minPointerTargetSize`（24pt）。
+    public static func controlHeight(_ base: CGFloat, textScale: CGFloat? = nil) -> CGFloat {
+        let scale = DesignTokens.clampedTextScale(textScale ?? DesignTokens.activeTextScale)
+        return max(DesignTokens.minPointerTargetSize, DesignTokens.scaledDimension(base, for: scale))
+    }
+
+    /// 计算文本或非交互尺寸按文本缩放比例放大后的值。
+    public static func textHeight(_ base: CGFloat, textScale: CGFloat? = nil) -> CGFloat {
+        let scale = DesignTokens.clampedTextScale(textScale ?? DesignTokens.activeTextScale)
+        return DesignTokens.scaledDimension(base, for: scale)
+    }
+
+    /// 计算单行文本在当前字体下不发生垂直裁切的最小高度。
+    public static func singleLineHeight(
+        for font: NSFont,
+        minimum: CGFloat = 0,
+        extraPadding: CGFloat = 4
+    ) -> CGFloat {
+        let metricHeight = ceil(font.ascender - font.descender + abs(font.leading)) + extraPadding
+        return max(minimum, metricHeight)
+    }
+
+    /// 计算自动换行文本在给定宽度下不发生垂直裁切的高度。
+    public static func wrappingTextHeight(
+        for text: String,
+        font: NSFont,
+        width: CGFloat,
+        minimum: CGFloat = 0,
+        extraPadding: CGFloat = 4
+    ) -> CGFloat {
+        let effectiveWidth = max(1, width)
+        let rect = (text as NSString).boundingRect(
+            with: NSSize(width: effectiveWidth, height: .greatestFiniteMagnitude),
+            options: [.usesLineFragmentOrigin, .usesFontLeading],
+            attributes: [.font: font]
+        )
+        return max(minimum, ceil(rect.height) + extraPadding)
+    }
+
+    /// 计算表单左侧标签列宽度，兼顾缩放最小宽度与当前字体下的实际文本宽度。
+    public static func labelWidth(
+        for labels: [NSTextField],
+        minimum: CGFloat,
+        padding: CGFloat = 6,
+        textScale: CGFloat? = nil
+    ) -> CGFloat {
+        let scale = DesignTokens.clampedTextScale(textScale ?? DesignTokens.activeTextScale)
+        let scaledMinimum = DesignTokens.scaledDimension(minimum, for: scale)
+        let maxIntrinsic = labels.map { ceil($0.intrinsicContentSize.width) }.max() ?? 0
+        return max(scaledMinimum, maxIntrinsic + padding)
+    }
+
+    /// 计算胶囊按钮宽度，确保至少满足 24pt 最小点击热区并容纳当前字号下的标题。
+    public static func buttonWidth(
+        for button: GotooPillButton,
+        minimum: CGFloat,
+        extraPadding: CGFloat = 10,
+        textScale: CGFloat? = nil
+    ) -> CGFloat {
+        let scale = DesignTokens.clampedTextScale(textScale ?? DesignTokens.activeTextScale)
+        let scaledMinimum = DesignTokens.scaledDimension(minimum, for: scale)
+        let intrinsic = ceil(button.intrinsicContentSize.width) + extraPadding
+        return max(DesignTokens.minPointerTargetSize, max(scaledMinimum, intrinsic))
+    }
+
+    /// 计算表单行间垂直间距。
+    public static func rowSpacing(_ base: CGFloat, textScale: CGFloat? = nil) -> CGFloat {
+        let scale = DesignTokens.clampedTextScale(textScale ?? DesignTokens.activeTextScale)
+        return DesignTokens.scaledDimension(base, for: scale)
+    }
+
+    /// 将期望的 Sheet 内容尺寸钳制在当前屏幕可见区域内，避免高缩放下页脚溢出屏幕。
+    public static func boundedSheetSize(
+        desired: NSSize,
+        minSize: NSSize = .zero,
+        screenVisibleFrame: NSRect? = nil,
+        margin: CGFloat = 48
+    ) -> NSSize {
+        let clampedDesired = NSSize(
+            width: max(desired.width, minSize.width),
+            height: max(desired.height, minSize.height)
+        )
+        guard let visible = screenVisibleFrame ?? NSScreen.main?.visibleFrame ?? NSScreen.screens.first?.visibleFrame,
+            visible.width > 0,
+            visible.height > 0
+        else {
+            return clampedDesired
+        }
+        let maxWidth = max(minSize.width, floor(visible.width - margin))
+        let maxHeight = max(minSize.height, floor(visible.height - margin))
+        return NSSize(
+            width: min(clampedDesired.width, maxWidth),
+            height: min(clampedDesired.height, maxHeight)
+        )
+    }
+
+    /// 按窗口所在屏幕的 `visibleFrame` 钳制期望的 Sheet 内容尺寸。
+    public static func boundedSheetSize(
+        desired: NSSize,
+        minSize: NSSize = .zero,
+        for window: NSWindow?,
+        margin: CGFloat = 48
+    ) -> NSSize {
+        let visibleFrame = window?.screen?.visibleFrame ?? NSScreen.main?.visibleFrame ?? NSScreen.screens.first?.visibleFrame
+        return boundedSheetSize(desired: desired, minSize: minSize, screenVisibleFrame: visibleFrame, margin: margin)
+    }
+
+    /// 仅在尺寸变化超过 0.5pt 时更新窗口内容区尺寸，避免无谓重绘。
+    public static func applyContentSize(_ size: NSSize, to window: NSWindow) {
+        let current = window.contentRect(forFrameRect: window.frame).size
+        if abs(current.width - size.width) > 0.5 || abs(current.height - size.height) > 0.5 {
+            window.setContentSize(size)
+        }
+    }
+}
+
 /// Gotoo 分段胶囊切换器（支持图标模式与文字标签模式）。
 @MainActor
 public final class GotooSegmentedPill: NSView, NSViewToolTipOwner, TextScaleResponsive {
