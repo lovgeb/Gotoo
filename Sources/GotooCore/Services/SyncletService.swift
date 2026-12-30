@@ -237,9 +237,13 @@ public final class SyncletService {
     public func setSchedulePaused(_ paused: Bool, presetID: UUID) -> SyncPreset? {
         let updated = mutateCachedPreset(id: presetID) { preset in
             preset.isSchedulePaused = paused
+            preset.updatedAt = Date()
         }
         if updated != nil {
             notifyStateChanged()
+            if presetFileURL.standardizedFileURL == SyncPresetStore.defaultFileURL.standardizedFileURL {
+                ProfileSyncCoordinator.shared.scheduleSyncIfEnabled()
+            }
         }
         return updated
     }
@@ -248,9 +252,13 @@ public final class SyncletService {
     public func toggleSchedulePaused(presetID: UUID) -> SyncPreset? {
         let updated = mutateCachedPreset(id: presetID) { preset in
             preset.isSchedulePaused.toggle()
+            preset.updatedAt = Date()
         }
         if updated != nil {
             notifyStateChanged()
+            if presetFileURL.standardizedFileURL == SyncPresetStore.defaultFileURL.standardizedFileURL {
+                ProfileSyncCoordinator.shared.scheduleSyncIfEnabled()
+            }
         }
         return updated
     }
@@ -262,6 +270,10 @@ public final class SyncletService {
         let result = SyncPresetStore.mutateCache(for: url) { all -> Bool? in
             all.removeAll { $0.id == id }
             return true
+        }
+        if url.standardizedFileURL == SyncPresetStore.defaultFileURL.standardizedFileURL {
+            ProfileSyncCoordinator.shared.recordSyncPresetDeletion(id: id)
+            ProfileSyncCoordinator.shared.scheduleSyncIfEnabled()
         }
         if let result {
             enqueueBackgroundWrite(result.presets, expectedRevision: result.revision, to: url)

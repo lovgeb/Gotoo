@@ -531,6 +531,21 @@ public enum PreferenceSearchIndex {
         PreferenceSearchEntry(
             pageID: .locations,
             sectionTitle: GotooL10n.text("prefs.section.locations.backup", defaultValue: "Configuration Backup & Migration"),
+            itemTitle: GotooL10n.text("prefs.search.locations.profileSync.title", defaultValue: "Cross-Mac Folder Sync (iCloud Drive)"),
+            subtitle: GotooL10n.text(
+                "prefs.search.locations.profileSync.subtitle",
+                defaultValue: "Automatically sync bookmarks, workspaces, saved servers, and sync presets across Macs using iCloud Drive or any synced folder"
+            ),
+            keywords: splitKeywords(
+                GotooL10n.text(
+                    "prefs.search.locations.profileSync.keywords",
+                    defaultValue: "icloud,sync,cross-mac,bookmarks,workspaces,servers,presets,dropbox,syncthing"
+                )
+            )
+        ),
+        PreferenceSearchEntry(
+            pageID: .locations,
+            sectionTitle: GotooL10n.text("prefs.section.locations.backup", defaultValue: "Configuration Backup & Migration"),
             itemTitle: GotooL10n.text("prefs.search.locations.backup.title", defaultValue: "Export & Restore JSON Settings Profile"),
             subtitle: GotooL10n.text(
                 "prefs.search.locations.backup.subtitle",

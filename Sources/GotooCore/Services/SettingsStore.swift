@@ -639,6 +639,8 @@ public struct UserSettings: Codable, Sendable {
     public var pinnedQuickActionIDs: [String] = UserSettings.defaultPinnedQuickActionIDs
     public var hiddenContextMenuItemIDs: [String] = []
     public var contextMenuItemOrder: [String] = []
+    public var profileSyncEnabled: Bool = false
+    public var profileSyncFolderPath: String = ""
 
     public static let maxMenuBarQuickAccessFolders: Int = 6
     public static let maxMenuBarRecentFolders: Int = 2
@@ -693,6 +695,7 @@ public struct UserSettings: Codable, Sendable {
         case hasCompletedPermissionOnboarding
         case menuBarEnabled, menuBarQuickAccessFolders, menuBarPinnedWorkspaceIDs
         case pinnedQuickActionIDs, hiddenContextMenuItemIDs, contextMenuItemOrder
+        case profileSyncEnabled, profileSyncFolderPath
     }
 
     private enum LegacyCodingKeys: String, CodingKey {
@@ -916,6 +919,9 @@ public struct UserSettings: Codable, Sendable {
         hiddenContextMenuItemIDs = Self.normalizeHiddenContextMenuItemIDs(decodedHiddenContextMenuItems)
         let decodedContextMenuOrder = try c.decodeIfPresent([String].self, forKey: .contextMenuItemOrder) ?? []
         contextMenuItemOrder = Self.normalizeContextMenuItemOrder(decodedContextMenuOrder)
+        profileSyncEnabled = try c.decodeIfPresent(Bool.self, forKey: .profileSyncEnabled) ?? false
+        profileSyncFolderPath = (try c.decodeIfPresent(String.self, forKey: .profileSyncFolderPath) ?? "")
+            .trimmingCharacters(in: .whitespacesAndNewlines)
     }
 
     public static let maxRecentLocationsCount: Int = 50
@@ -1532,6 +1538,8 @@ public enum SettingsStore {
         sanitized.pluginSystem.approvedPermissionsByPluginID = [:]
         sanitized.pluginSystem.developerModeEnabled = false
         sanitized.pluginSystem.enableWebViewInspector = false
+        sanitized.profileSyncEnabled = false
+        sanitized.profileSyncFolderPath = ""
         for idx in sanitized.savedServers.indices {
             sanitized.savedServers[idx].allowInsecureTLS = false
         }

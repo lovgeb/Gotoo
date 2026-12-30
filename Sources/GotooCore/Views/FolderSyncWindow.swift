@@ -1211,6 +1211,10 @@ public final class FolderSyncWindowController: GotooAccessibleWindowController, 
                 self.applyLoadedPresets(updatedPresets)
                 self.presetPopUp.selectItem(withTitle: trimmedName)
                 self.onPresetsChanged?()
+                if targetURL.standardizedFileURL == SyncPresetStore.defaultFileURL.standardizedFileURL {
+                    ProfileSyncCoordinator.shared.clearSyncPresetTombstone(id: preset.id)
+                    ProfileSyncCoordinator.shared.scheduleSyncIfEnabled()
+                }
                 self.summaryLabel.setAccessibleStatus(
                     String(
                         format: GotooL10n.text("folderSync.preset.savedStatus", defaultValue: "Saved Synclet \"%@\""),
@@ -1243,6 +1247,10 @@ public final class FolderSyncWindowController: GotooAccessibleWindowController, 
             guard let self else { return }
             self.applyLoadedPresets(updatedPresets)
             self.onPresetsChanged?()
+            if targetURL.standardizedFileURL == SyncPresetStore.defaultFileURL.standardizedFileURL {
+                ProfileSyncCoordinator.shared.recordSyncPresetDeletion(id: preset.id)
+                ProfileSyncCoordinator.shared.scheduleSyncIfEnabled()
+            }
             self.summaryLabel.setAccessibleStatus(
                 String(
                     format: GotooL10n.text("folderSync.preset.deleted", defaultValue: "Deleted sync preset \"%@\""),

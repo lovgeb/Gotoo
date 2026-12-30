@@ -141,6 +141,7 @@ public final class AppState {
         case tailscale
         case pluginSettings
         case menuBarSettings
+        case profileSync
     }
 
     public private(set) var settings: UserSettings
@@ -156,6 +157,7 @@ public final class AppState {
     public private(set) var syncPresets: [SyncPreset] = []
     private var syncPresetLoadGeneration: UInt64 = 0
     private var syncPresetLoadTask: Task<Void, Never>?
+    private var isApplyingProfileSyncMerge = false
     public var sidebarFilter: String = "" {
         didSet { rebuildSidebarNodes() }
     }
@@ -1626,7 +1628,22 @@ public final class AppState {
         let prevMenuBarEnabled = settings.menuBarEnabled
         let prevMenuBarFolders = settings.menuBarQuickAccessFolders
         let prevMenuBarWorkspaces = settings.menuBarPinnedWorkspaceIDs
+        let prevProfileSyncEnabled = settings.profileSyncEnabled
+        let prevProfileSyncFolderPath = settings.profileSyncFolderPath
+        let prevBookmarks = settings.bookmarks
+        let prevBookmarkCollections = settings.bookmarkCollections
+        let prevWorkspaces = settings.workspaces
+        let prevSavedServers = settings.savedServers
         mutate(&settings)
+        let portableProfileChanged =
+            isApplyingProfileSyncMerge
+            ? false
+            : reconcileProfileSyncMutations(
+                prevBookmarks: prevBookmarks,
+                prevBookmarkCollections: prevBookmarkCollections,
+                prevWorkspaces: prevWorkspaces,
+                prevSavedServers: prevSavedServers
+            )
         TransferSkipRuleEngine.configureGlobal(enabled: settings.transferSkipRulesEnabled, rules: settings.transferSkipRules)
         settings.toolbarActionIDs = ToolbarActionID.deduplicated(settings.toolbarActionIDs)
         SSHHostKeyService.isPromptOnUnknownHostKeyEnabled = settings.sshPromptOnUnknownHostKey
@@ -1654,6 +1671,150 @@ public final class AppState {
         if settings.showSSHConfigHosts != prevShowSSHConfigHosts {
             rebuildSidebarNodes()
         }
+        let profileSyncConfigChanged =
+            settings.profileSyncEnabled != prevProfileSyncEnabled
+            || settings.profileSyncFolderPath != prevProfileSyncFolderPath
+        if profileSyncConfigChanged {
+            emit(.profileSync)
+            if self === AppState.shared {
+                ProfileSyncCoordinator.shared.configureFromSettings()
+            }
+        } else if portableProfileChanged && self === AppState.shared {
+            ProfileSyncCoordinator.shared.scheduleSyncIfEnabled()
+        }
+    }
+
+    private func reconcileProfileSyncMutations(
+        prevBookmarks: [SavedBookmark],
+        prevBookmarkCollections: [BookmarkCollection],
+        prevWorkspaces: [SavedWorkspace],
+        prevSavedServers: [ServerConnectionConfig]
+    ) -> Bool {
+        let now = Date()
+        let coordinator = (self === AppState.shared) ? ProfileSyncCoordinator.shared : nil
+        var anyChanged = false
+
+        if settings.bookmarks != prevBookmarks {
+            anyChanged = true
+            let prevByID = Dictionary(uniqueKeysWithValues: prevBookmarks.map { ($0.id, $0) })
+            let newIDs = Set(settings.bookmarks.map(\.id))
+            for id in prevByID.keys where !newIDs.contains(id) {
+                coordinator?.recordBookmarkDeletion(id: id, at: now)
+            }
+            for idx in settings.bookmarks.indices {
+                let current = settings.bookmarks[idx]
+                coordinator?.clearBookmarkTombstone(id: current.id)
+                if let previous = prevByID[current.id] {
+                    if previous != current && current.updatedAt == previous.updatedAt {
+                        settings.bookmarks[idx].updatedAt = now
+                    }
+                } else if current.updatedAt == nil {
+                    settings.bookmarks[idx].updatedAt = now
+                }
+            }
+        }
+
+        if settings.bookmarkCollections != prevBookmarkCollections {
+            anyChanged = true
+            let prevByID = Dictionary(uniqueKeysWithValues: prevBookmarkCollections.map { ($0.id, $0) })
+            let newIDs = Set(settings.bookmarkCollections.map(\.id))
+            for id in prevByID.keys where !newIDs.contains(id) {
+                coordinator?.recordBookmarkCollectionDeletion(id: id, at: now)
+            }
+            for idx in settings.bookmarkCollections.indices {
+                let current = settings.bookmarkCollections[idx]
+                coordinator?.clearBookmarkCollectionTombstone(id: current.id)
+                if let previous = prevByID[current.id], previous != current && current.updatedAt == previous.updatedAt {
+                    settings.bookmarkCollections[idx].updatedAt = now
+                }
+            }
+        }
+
+        if settings.workspaces != prevWorkspaces {
+            anyChanged = true
+            let prevByID = Dictionary(uniqueKeysWithValues: prevWorkspaces.map { ($0.id, $0) })
+            let newIDs = Set(settings.workspaces.map(\.id))
+            for id in prevByID.keys where !newIDs.contains(id) {
+                coordinator?.recordWorkspaceDeletion(id: id, at: now)
+            }
+            for idx in settings.workspaces.indices {
+                let current = settings.workspaces[idx]
+                coordinator?.clearWorkspaceTombstone(id: current.id)
+                if let previous = prevByID[current.id], previous != current && current.updatedAt == previous.updatedAt {
+                    settings.workspaces[idx].updatedAt = now
+                }
+            }
+        }
+
+        if settings.savedServers != prevSavedServers {
+            anyChanged = true
+            let prevByID = Dictionary(uniqueKeysWithValues: prevSavedServers.map { ($0.id, $0) })
+            let newIDs = Set(settings.savedServers.map(\.id))
+            for id in prevByID.keys where !newIDs.contains(id) {
+                coordinator?.recordServerDeletion(id: id, at: now)
+            }
+            for idx in settings.savedServers.indices {
+                let current = settings.savedServers[idx]
+                coordinator?.clearServerTombstone(id: current.id)
+                if let previous = prevByID[current.id] {
+                    if previous != current && current.updatedAt == previous.updatedAt {
+                        settings.savedServers[idx].updatedAt = now
+                    }
+                } else if current.updatedAt == nil {
+                    settings.savedServers[idx].updatedAt = now
+                }
+            }
+        }
+
+        return anyChanged
+    }
+
+    public func applyProfileSyncMerge(_ snapshot: ProfileSyncSnapshot) {
+        if let sharedParent {
+            sharedParent.applyProfileSyncMerge(snapshot)
+            syncSharedState(from: sharedParent)
+            return
+        }
+        isApplyingProfileSyncMerge = true
+        defer { isApplyingProfileSyncMerge = false }
+
+        let settingsChanged =
+            settings.bookmarks != snapshot.bookmarks
+            || settings.bookmarkCollections != snapshot.bookmarkCollections
+            || settings.workspaces != snapshot.workspaces
+            || settings.savedServers != snapshot.savedServers
+
+        if settingsChanged {
+            updateSettings { s in
+                s.bookmarks = snapshot.bookmarks
+                s.bookmarkCollections = snapshot.bookmarkCollections
+                s.workspaces = snapshot.workspaces
+                s.savedServers = snapshot.savedServers
+                if let activeID = s.activeWorkspaceID, !s.workspaces.contains(where: { $0.id == activeID }) {
+                    s.activeWorkspaceID = nil
+                }
+            }
+            SystemIntegrationService.shared.indexWorkspacesInSpotlight(settings.workspaces)
+        }
+
+        let targetPresetURL = syncPresetFileURL
+        if syncPresets != snapshot.syncPresets {
+            SyncPresetStore.updateCache(snapshot.syncPresets, for: targetPresetURL)
+            applySyncPresets(snapshot.syncPresets, rebuildSidebar: false)
+            if SyncletService.shared.presetFileURL.standardizedFileURL == targetPresetURL.standardizedFileURL {
+                SyncletService.shared.seedCachedPresets(snapshot.syncPresets, for: targetPresetURL)
+            }
+            let presetsToWrite = snapshot.syncPresets
+            Task.detached(priority: .utility) {
+                _ = await SyncPresetPersistenceActor.shared.writeAll(presetsToWrite, to: targetPresetURL)
+            }
+        }
+
+        rebuildSidebarNodes()
+        if settingsChanged {
+            emit(.workspace)
+        }
+        emit(.profileSync)
     }
 
     public func notifyAutomationSettingsChanged() {

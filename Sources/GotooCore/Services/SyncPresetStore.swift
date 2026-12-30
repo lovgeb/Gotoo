@@ -282,6 +282,7 @@ public struct SyncPreset: Codable, Identifiable, Equatable, Hashable, Sendable {
     public var isSchedulePaused: Bool
     public var allowUnattendedRemoteDelete: Bool
     public var lastRunOutcome: SyncletRunOutcome?
+    public var updatedAt: Date?
 
     public var involvesRemoteEndpoint: Bool {
         leftEndpoint.isRemote || rightEndpoint.isRemote
@@ -314,7 +315,8 @@ public struct SyncPreset: Codable, Identifiable, Equatable, Hashable, Sendable {
         schedule: SyncletSchedule = .manual,
         isSchedulePaused: Bool = false,
         allowUnattendedRemoteDelete: Bool = false,
-        lastRunOutcome: SyncletRunOutcome? = nil
+        lastRunOutcome: SyncletRunOutcome? = nil,
+        updatedAt: Date? = nil
     ) {
         self.id = id
         self.name = name
@@ -332,6 +334,7 @@ public struct SyncPreset: Codable, Identifiable, Equatable, Hashable, Sendable {
         self.isSchedulePaused = isSchedulePaused
         self.allowUnattendedRemoteDelete = allowUnattendedRemoteDelete
         self.lastRunOutcome = lastRunOutcome
+        self.updatedAt = updatedAt
     }
 
     private enum CodingKeys: String, CodingKey {
@@ -351,6 +354,7 @@ public struct SyncPreset: Codable, Identifiable, Equatable, Hashable, Sendable {
         case isSchedulePaused
         case allowUnattendedRemoteDelete
         case lastRunOutcome
+        case updatedAt
     }
 
     public init(from decoder: Decoder) throws {
@@ -371,6 +375,7 @@ public struct SyncPreset: Codable, Identifiable, Equatable, Hashable, Sendable {
         isSchedulePaused = try c.decodeIfPresent(Bool.self, forKey: .isSchedulePaused) ?? false
         allowUnattendedRemoteDelete = try c.decodeIfPresent(Bool.self, forKey: .allowUnattendedRemoteDelete) ?? false
         lastRunOutcome = try c.decodeIfPresent(SyncletRunOutcome.self, forKey: .lastRunOutcome)
+        updatedAt = try c.decodeIfPresent(Date.self, forKey: .updatedAt)
     }
 }
 
@@ -659,12 +664,17 @@ public enum SyncPresetStore {
         let result = mutateAndPersist(for: url) { all -> Bool? in
             if let idx = all.firstIndex(where: { $0.id == normalized.id }) {
                 normalized.createdAt = all[idx].createdAt
+                if normalized.updatedAt == nil || normalized.updatedAt == all[idx].updatedAt {
+                    normalized.updatedAt = Date()
+                }
                 all[idx] = normalized
             } else if let idx = all.firstIndex(where: { $0.name == trimmedName }) {
                 normalized.id = all[idx].id
                 normalized.createdAt = Date()
+                normalized.updatedAt = normalized.updatedAt ?? Date()
                 all[idx] = normalized
             } else {
+                normalized.updatedAt = normalized.updatedAt ?? Date()
                 all.append(normalized)
             }
             return true
@@ -676,11 +686,15 @@ public enum SyncPresetStore {
     public static func update(
         id: UUID,
         in url: URL = defaultFileURL,
+        touchUpdatedAt: Bool = true,
         mutate: (inout SyncPreset) -> Void
     ) -> SyncPreset? {
         let result = mutateAndPersist(for: url) { all -> SyncPreset? in
             guard let idx = all.firstIndex(where: { $0.id == id }) else { return nil }
             mutate(&all[idx])
+            if touchUpdatedAt {
+                all[idx].updatedAt = Date()
+            }
             return all[idx]
         }
         return result.wrote ? result.value : nil
@@ -692,7 +706,7 @@ public enum SyncPresetStore {
         outcome: SyncletRunOutcome,
         in url: URL = defaultFileURL
     ) -> SyncPreset? {
-        update(id: id, in: url) { preset in
+        update(id: id, in: url, touchUpdatedAt: false) { preset in
             preset.lastRunOutcome = outcome
         }
     }

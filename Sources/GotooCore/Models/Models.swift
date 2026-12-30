@@ -1667,6 +1667,7 @@ public struct SavedBookmark: Codable, Identifiable, Hashable, Sendable {
     public var tags: [String]
     public var linkMetadata: WebLinkMetadata?
     public var linkedHubID: UUID?
+    public var updatedAt: Date?
 
     public init(
         id: UUID = UUID(),
@@ -1679,7 +1680,8 @@ public struct SavedBookmark: Codable, Identifiable, Hashable, Sendable {
         isStarred: Bool = false,
         tags: [String] = [],
         linkMetadata: WebLinkMetadata? = nil,
-        linkedHubID: UUID? = nil
+        linkedHubID: UUID? = nil,
+        updatedAt: Date? = nil
     ) {
         self.id = id
         self.title = title
@@ -1692,10 +1694,11 @@ public struct SavedBookmark: Codable, Identifiable, Hashable, Sendable {
         self.tags = tags
         self.linkMetadata = linkMetadata
         self.linkedHubID = linkedHubID
+        self.updatedAt = updatedAt
     }
 
     private enum CodingKeys: String, CodingKey {
-        case id, title, path, iconName, kind, webURL, collectionID, isStarred, tags, linkMetadata, linkedHubID
+        case id, title, path, iconName, kind, webURL, collectionID, isStarred, tags, linkMetadata, linkedHubID, updatedAt
     }
 
     public init(from decoder: Decoder) throws {
@@ -1719,6 +1722,7 @@ public struct SavedBookmark: Codable, Identifiable, Hashable, Sendable {
         tags = try c.decodeIfPresent([String].self, forKey: .tags) ?? []
         linkMetadata = try c.decodeIfPresent(WebLinkMetadata.self, forKey: .linkMetadata)
         linkedHubID = try c.decodeIfPresent(UUID.self, forKey: .linkedHubID)
+        updatedAt = try c.decodeIfPresent(Date.self, forKey: .updatedAt)
     }
 
     public var isWebLink: Bool {
@@ -2864,6 +2868,7 @@ public struct ServerConnectionConfig: Codable, Identifiable, Hashable, Sendable 
     public var skipRuleOverrideMode: ServerSkipRuleOverrideMode
     public var disabledSkipPresetKeys: [String]
     public var customSkipRules: [TransferSkipRule]
+    public var updatedAt: Date?
 
     public static func normalizeGroupPath(_ path: [String]) -> [String] {
         path.map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
@@ -2895,7 +2900,8 @@ public struct ServerConnectionConfig: Codable, Identifiable, Hashable, Sendable 
         groupPath: [String] = [],
         skipRuleOverrideMode: ServerSkipRuleOverrideMode = .inherit,
         disabledSkipPresetKeys: [String] = [],
-        customSkipRules: [TransferSkipRule] = []
+        customSkipRules: [TransferSkipRule] = [],
+        updatedAt: Date? = nil
     ) {
         self.id = id
         self.name = name
@@ -2913,6 +2919,7 @@ public struct ServerConnectionConfig: Codable, Identifiable, Hashable, Sendable 
         self.skipRuleOverrideMode = skipRuleOverrideMode
         self.disabledSkipPresetKeys = disabledSkipPresetKeys
         self.customSkipRules = customSkipRules
+        self.updatedAt = updatedAt
     }
 
     public init(from decoder: Decoder) throws {
@@ -2934,6 +2941,7 @@ public struct ServerConnectionConfig: Codable, Identifiable, Hashable, Sendable 
         skipRuleOverrideMode = try c.decodeIfPresent(ServerSkipRuleOverrideMode.self, forKey: .skipRuleOverrideMode) ?? .inherit
         disabledSkipPresetKeys = try c.decodeIfPresent([String].self, forKey: .disabledSkipPresetKeys) ?? []
         customSkipRules = try c.decodeIfPresent([TransferSkipRule].self, forKey: .customSkipRules) ?? []
+        updatedAt = try c.decodeIfPresent(Date.self, forKey: .updatedAt)
     }
 
     public var displayURL: String {
