@@ -123,6 +123,7 @@ public enum AccessibilityAnnouncementChannel: String, CaseIterable, Hashable, Se
     case bookmarkImport
     case markdownEditor
     case markdownPeek
+    case inWindowPeek
     case smartFolderBuilder
     case sshHostKey
 
@@ -155,6 +156,7 @@ public enum AccessibilityAnnouncementChannel: String, CaseIterable, Hashable, Se
         case .bookmarkImport: return 0.15
         case .markdownEditor: return 0.15
         case .markdownPeek: return 0.15
+        case .inWindowPeek: return 0.15
         case .smartFolderBuilder: return 0.15
         case .sshHostKey: return 0.15
         }

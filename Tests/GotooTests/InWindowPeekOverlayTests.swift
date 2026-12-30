@@ -733,4 +733,396 @@ struct InWindowPeekOverlayTests {
         #expect(overlay.markdownDisplayedStringForTesting.contains("Section Heading"))
         overlay.cancelAllBackgroundTasks()
     }
+
+    // MARK: - 7. Accessibility, Focus Containment, Announcements & 200% Text Scaling
+
+    @MainActor
+    private final class MockPeekAnnouncementPoster: AccessibilityAnnouncementPosting {
+        var posted: [(message: String, priority: NSAccessibilityPriorityLevel)] = []
+
+        func postAnnouncement(
+            _ message: String,
+            priority: NSAccessibilityPriorityLevel,
+            element: Any?
+        ) {
+            posted.append((message: message, priority: priority))
+        }
+    }
+
+    @MainActor
+    private final class PeekVirtualClock {
+        var now = Date(timeIntervalSince1970: 1_700_000_000)
+    }
+
+    @MainActor
+    private final class PeekManualScheduler: AccessibilityAnnouncementScheduling {
+        private final class Entry: AccessibilityScheduledWork {
+            let id = UUID()
+            let fireAt: Date
+            let action: @MainActor @Sendable () -> Void
+            var isCancelled = false
+
+            init(fireAt: Date, action: @escaping @MainActor @Sendable () -> Void) {
+                self.fireAt = fireAt
+                self.action = action
+            }
+
+            func cancel() {
+                isCancelled = true
+            }
+        }
+
+        private let clock: PeekVirtualClock
+        private var entries: [Entry] = []
+
+        init(clock: PeekVirtualClock) {
+            self.clock = clock
+        }
+
+        func schedule(
+            after delay: TimeInterval,
+            action: @escaping @MainActor @Sendable () -> Void
+        ) -> AccessibilityScheduledWork {
+            let entry = Entry(fireAt: clock.now.addingTimeInterval(max(0, delay)), action: action)
+            entries.append(entry)
+            return entry
+        }
+
+        func advance(by seconds: TimeInterval) {
+            let target = clock.now.addingTimeInterval(max(0, seconds))
+            while true {
+                let due =
+                    entries
+                    .filter { !$0.isCancelled && $0.fireAt <= target }
+                    .sorted { $0.fireAt < $1.fireAt }
+                guard let next = due.first else { break }
+                entries.removeAll { $0.id == next.id }
+                clock.now = next.fireAt
+                next.action()
+            }
+            clock.now = target
+            entries.removeAll { $0.isCancelled }
+        }
+    }
+
+    @Test("Overlay exposes modal semantics, traps key-view loop focus, and restores window loop on dismiss")
+    func overlayModalSemanticsFocusContainmentAndWindowLoopRestore() throws {
+        _ = NSApplication.shared
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent("gotoo-peek-focus-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        let txtURL = dir.appendingPathComponent("note.txt")
+        let mdURL = dir.appendingPathComponent("readme.md")
+        try "hello".write(to: txtURL, atomically: true, encoding: .utf8)
+        try "# Heading".write(to: mdURL, atomically: true, encoding: .utf8)
+        let txtEntry = FileEntry(url: txtURL, isDirectory: false, fileSize: 5)
+        let mdEntry = FileEntry(url: mdURL, isDirectory: false, fileSize: 9)
+
+        let state = AppState.shared
+        let origSettings = state.settings
+        let origTabs = state.currentWorkspaceTabsSnapshot()
+        let origActiveIdx = state.activeTabIndex ?? 0
+
+        let controller = MainWindowController()
+        controller.previewPanel.disableLiveQuickLookView = true
+        defer {
+            controller.inWindowPeekOverlayControllerForTesting.dismiss()
+            controller.terminalPanel.terminateSession()
+            controller.window?.orderOut(nil)
+            state.updateSettings { $0 = origSettings }
+            if !origTabs.isEmpty {
+                state.revertToWorkspaceSnapshot(tabs: origTabs, activeTabIndex: origActiveIdx)
+            }
+        }
+
+        controller.bootstrap()
+        let paneID = try #require(state.activePane?.id)
+        state.updatePane(id: paneID) { pane in
+            pane.currentURL = dir
+            pane.entries = [txtEntry, mdEntry]
+            pane.selection = [txtEntry.url]
+            pane.resolvedSelectedEntries = [txtEntry]
+        }
+
+        controller.toggleQuickLookPanel()
+        let peekCtrl = controller.inWindowPeekOverlayControllerForTesting
+        let overlay = try #require(controller.inWindowPeekOverlayViewForTesting)
+        let window = try #require(controller.window)
+
+        // Modal accessibility semantics (WCAG 2.2 SC 4.1.2)
+        #expect(overlay.isAccessibilityElement() == true)
+        #expect(overlay.accessibilityRole() == .sheet)
+        #expect(overlay.accessibilitySubrole() == .dialog)
+        #expect(overlay.isAccessibilityModal() == true)
+        #expect((overlay.accessibilityTitleUIElement() as? NSView) === overlay.titleLabelForTesting)
+        #expect((overlay.accessibilityLabel() ?? "").isEmpty == false)
+
+        // Key-view loop stays strictly contained inside the overlay (WCAG 2.2 SC 2.1.1 / SC 2.4.3)
+        func assertLoopContained(in root: NSView, start: NSView) {
+            var visited: [NSView] = []
+            var seen = Set<ObjectIdentifier>()
+            var current: NSView? = start
+            while let view = current, !seen.contains(ObjectIdentifier(view)) {
+                #expect(view.isDescendant(of: root) == true)
+                seen.insert(ObjectIdentifier(view))
+                visited.append(view)
+                current = view.nextKeyView
+            }
+            #expect(visited.count >= 2)
+            #expect(current != nil)
+            if let closedTo = current {
+                #expect(closedTo.isDescendant(of: root) == true)
+            }
+        }
+
+        let initialNext = try #require(overlay.nextKeyView)
+        assertLoopContained(in: overlay, start: initialNext)
+
+        // MainWindowController.rebuildKeyViewLoop() must not leak focus out while Peek is visible
+        controller.rebuildKeyViewLoop()
+        let guardedNext = try #require(overlay.nextKeyView)
+        assertLoopContained(in: overlay, start: guardedNext)
+
+        // Stepping to Markdown and toggling Info drawer rebuilds loop without dropping first responder
+        window.makeFirstResponder(overlay)
+        #expect(peekCtrl.stepNext() == true)
+        #expect(overlay.markdownSourceButtonForTesting.isHidden == false)
+        #expect(window.firstResponder === overlay)
+        let mdLoop = overlay.rebuildKeyViewLoop()
+        #expect(mdLoop.contains(where: { $0 === overlay.markdownSourceButtonForTesting }))
+        assertLoopContained(in: overlay, start: overlay.markdownSourceButtonForTesting)
+
+        overlay.toggleInfoDrawer()
+        #expect(overlay.isInfoDrawerVisible == true)
+        #expect(window.firstResponder === overlay)
+        assertLoopContained(in: overlay, start: try #require(overlay.nextKeyView))
+
+        // Dismiss restores the main window's key-view loop
+        peekCtrl.dismiss()
+        #expect(controller.isInWindowPeekVisible == false)
+        if let restoredInitial = window.initialFirstResponder as? NSView {
+            #expect(restoredInitial.isDescendant(of: overlay) == false)
+        }
+    }
+
+    @Test("markdownSourceBtn exposes localized accessibility label and PeekInfoRowView associates key and value labels")
+    func markdownSourceAccessibleLabelAndInfoRowAssociations() throws {
+        _ = NSApplication.shared
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent("gotoo-peek-a11y-names-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        let mdURL = dir.appendingPathComponent("guide.md")
+        try "# Guide\n\nBody".write(to: mdURL, atomically: true, encoding: .utf8)
+        let entry = FileEntry(url: mdURL, isDirectory: false, fileSize: 13)
+
+        let overlay = InWindowPeekOverlayView(frame: NSRect(x: 0, y: 0, width: 1080, height: 680))
+        overlay.disableLiveQuickLookView = true
+        overlay.ubiquitousStateProviderForTesting = { _ in nil }
+        overlay.display(entry: entry, index: 0, total: 1)
+        overlay.layoutSubtreeIfNeeded()
+
+        let expectedSourceLabel = GotooL10n.text("markdown.peek.tooltip.toggleSource", defaultValue: "Toggle Markdown Source")
+        #expect(overlay.markdownSourceButtonForTesting.accessibilityLabel() == expectedSourceLabel)
+        #expect(overlay.markdownSourceButtonForTesting.accessibilityLabel() != "</>")
+
+        // Narrow card collapses top bar to icon-only while preserving accessible names and tooltips
+        overlay.frame = NSRect(x: 0, y: 0, width: 600, height: 480)
+        overlay.layoutSubtreeIfNeeded()
+        #expect(overlay.isActionBarCompactIconOnly == true)
+        #expect(overlay.markdownSourceButtonForTesting.compactIconOnly == true)
+        #expect(overlay.markdownSourceButtonForTesting.accessibilityLabel() == expectedSourceLabel)
+        for btn in overlay.topBarActionButtonsForTesting {
+            #expect((btn.toolTip ?? "").isEmpty == false)
+            #expect((btn.accessibilityLabel() ?? "").isEmpty == false)
+        }
+
+        // PeekInfoRowView associates keyLabel with valueLabel (WCAG 2.2 SC 1.3.1)
+        let rows = overlay.infoRowLabelsForTesting
+        #expect(rows.count == 8)
+        for (keyLabel, valueLabel) in rows {
+            #expect((valueLabel.accessibilityTitleUIElement() as? NSView) === keyLabel)
+            #expect(valueLabel.accessibilityLabel() == keyLabel.stringValue)
+        }
+        overlay.cancelAllBackgroundTasks()
+    }
+
+    @Test("AccessibilityAnnouncementChannel.inWindowPeek announces display, toggles, remote states, and folder counts")
+    func accessibilityAnnouncementsAcrossStateTransitions() async throws {
+        _ = NSApplication.shared
+        #expect(AccessibilityAnnouncementChannel.inWindowPeek.defaultDebounceInterval == 0.15)
+
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent("gotoo-peek-announce-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        let mdURL = dir.appendingPathComponent("notes.md")
+        try "# Notes".write(to: mdURL, atomically: true, encoding: .utf8)
+        let mdEntry = FileEntry(url: mdURL, isDirectory: false, fileSize: 7)
+
+        let folderURL = dir.appendingPathComponent("Subfolder", isDirectory: true)
+        try FileManager.default.createDirectory(at: folderURL, withIntermediateDirectories: true)
+        try "1".write(to: folderURL.appendingPathComponent("a.txt"), atomically: true, encoding: .utf8)
+        try "2".write(to: folderURL.appendingPathComponent("b.txt"), atomically: true, encoding: .utf8)
+        let folderEntry = FileEntry(url: folderURL, isDirectory: true)
+
+        let poster = MockPeekAnnouncementPoster()
+        let clock = PeekVirtualClock()
+        let scheduler = PeekManualScheduler(clock: clock)
+        let service = AccessibilityAnnouncementService(
+            poster: poster,
+            scheduler: scheduler,
+            nowProvider: { clock.now },
+            isLowPriorityEnabled: { true }
+        )
+
+        let overlay = InWindowPeekOverlayView(frame: NSRect(x: 0, y: 0, width: 960, height: 640))
+        overlay.announcementService = service
+        overlay.disableLiveQuickLookView = true
+        overlay.ubiquitousStateProviderForTesting = { _ in nil }
+
+        // 1. display(...) announces entry name and counter after 0.15s debounce
+        overlay.display(entry: mdEntry, index: 0, total: 2)
+        #expect(poster.posted.isEmpty)
+        scheduler.advance(by: 0.2)
+        #expect(poster.posted.count == 1)
+        #expect(poster.posted.last?.message.contains("notes.md") == true)
+        #expect(poster.posted.last?.priority == .medium)
+
+        // 2. setInfoDrawerVisible announces shown/hidden
+        overlay.setInfoDrawerVisible(true)
+        scheduler.advance(by: 0.2)
+        #expect(poster.posted.last?.message == GotooL10n.text("peek.a11y.infoDrawerShown", defaultValue: "Information drawer shown"))
+        overlay.setInfoDrawerVisible(false)
+        scheduler.advance(by: 0.2)
+        #expect(poster.posted.last?.message == GotooL10n.text("peek.a11y.infoDrawerHidden", defaultValue: "Information drawer hidden"))
+
+        // 3. setShowingMarkdownSource announces source/preview transitions
+        overlay.setShowingMarkdownSource(true)
+        scheduler.advance(by: 0.2)
+        #expect(poster.posted.last?.message == GotooL10n.text("markdown.peek.a11y.showingSource", defaultValue: "Showing Markdown source"))
+        overlay.setShowingMarkdownSource(false)
+        scheduler.advance(by: 0.2)
+        #expect(poster.posted.last?.message == GotooL10n.text("markdown.peek.a11y.showingPreview", defaultValue: "Showing Markdown preview"))
+
+        // 4. showRemoteDownloadState announces downloading, oversized, and immediate .high priority on failure
+        overlay.showRemoteDownloadState(for: mdEntry, state: .downloading)
+        scheduler.advance(by: 0.2)
+        #expect(poster.posted.last?.priority == .medium)
+        #expect(poster.posted.last?.message.contains("notes.md") == true)
+
+        overlay.showRemoteDownloadState(for: mdEntry, state: .oversized(limitMB: 25))
+        scheduler.advance(by: 0.2)
+        #expect(poster.posted.last?.priority == .medium)
+        #expect(poster.posted.last?.message.contains("25") == true)
+
+        let countBeforeFailure = poster.posted.count
+        overlay.showRemoteDownloadState(for: mdEntry, state: .failed(message: "Connection reset"))
+        // .high priority bypasses debounce immediately
+        #expect(poster.posted.count == countBeforeFailure + 1)
+        #expect(poster.posted.last?.priority == .high)
+        #expect(poster.posted.last?.message.contains("Connection reset") == true)
+
+        // 5. showFolderSummary announces async item count
+        overlay.display(entry: folderEntry, index: 1, total: 2)
+        let expectedCount = String(
+            format: GotooL10n.text("peek.folder.itemCount.plural", defaultValue: "%lld items"),
+            Int64(2)
+        )
+        for _ in 0..<40 where overlay.folderItemCountTextForTesting != expectedCount {
+            try await Task.sleep(for: .milliseconds(25))
+            await Task.yield()
+        }
+        scheduler.advance(by: 0.2)
+        #expect(poster.posted.last?.message.contains("Subfolder") == true)
+        #expect(poster.posted.last?.message.contains(expectedCount) == true)
+        overlay.cancelAllBackgroundTasks()
+    }
+
+    @Test("InWindowPeekOverlayView and PeekInfoRowView conform to TextScaleResponsive and scale to 200% without clipping")
+    func textScaleResponsiveLayoutAndHairlineGuardrails() throws {
+        _ = NSApplication.shared
+        let prevScale = DesignTokens.activeTextScale
+        defer { DesignTokens.configureTextScale(prevScale) }
+
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent("gotoo-peek-scale-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        let folderEntry = FileEntry(url: dir, isDirectory: true)
+        let cloudStub = FileEntry(
+            url: dir.appendingPathComponent("deck.key"),
+            isDirectory: false,
+            cloudSyncState: .cloudOnly
+        )
+
+        DesignTokens.configureTextScale(1.0)
+        let overlay = InWindowPeekOverlayView(frame: NSRect(x: 0, y: 0, width: 1080, height: 760))
+        overlay.disableLiveQuickLookView = true
+        overlay.ubiquitousStateProviderForTesting = { _ in nil }
+        #expect(overlay is any TextScaleResponsive)
+        for row in overlay.infoRowsForTesting {
+            #expect(row is any TextScaleResponsive)
+        }
+
+        overlay.display(entry: folderEntry, index: 99, total: 100)
+        overlay.setInfoDrawerVisible(true)
+        overlay.layoutSubtreeIfNeeded()
+
+        // 100% baseline heights and 0.5pt hairline dividers
+        #expect(overlay.topBarViewForTesting.frame.height == 40)
+        #expect(overlay.bottomBarViewForTesting.frame.height == 36)
+        #expect(overlay.topDividerViewForTesting.frame.height == DesignTokens.strokeHairline)
+        #expect(overlay.bottomDividerViewForTesting.frame.height == DesignTokens.strokeHairline)
+        #expect(overlay.infoDividerViewForTesting.frame.width == DesignTokens.strokeHairline)
+
+        // Scale up to 200%
+        DesignTokens.configureTextScale(2.0)
+        DesignTokens.refreshFonts(in: overlay)
+        overlay.layoutSubtreeIfNeeded()
+
+        func lineHeight(of label: NSTextField) -> CGFloat {
+            let font = label.font ?? DesignTokens.fontBody(13)
+            return ceil(font.ascender - font.descender)
+        }
+
+        #expect(overlay.topBarViewForTesting.frame.height >= DesignTokens.scaledDimension(40))
+        #expect(overlay.bottomBarViewForTesting.frame.height >= DesignTokens.scaledDimension(36))
+        #expect(overlay.titleLabelForTesting.frame.height >= lineHeight(of: overlay.titleLabelForTesting))
+        #expect(overlay.counterLabelForTesting.frame.height >= lineHeight(of: overlay.counterLabelForTesting))
+        #expect(overlay.folderNameLabelForTesting.frame.height >= lineHeight(of: overlay.folderNameLabelForTesting))
+        #expect(overlay.folderCountLabelForTesting.frame.height >= lineHeight(of: overlay.folderCountLabelForTesting))
+        #expect(overlay.folderPathLabelForTesting.frame.height >= lineHeight(of: overlay.folderPathLabelForTesting))
+        #expect(overlay.infoHeaderLabelForTesting.frame.height >= lineHeight(of: overlay.infoHeaderLabelForTesting))
+
+        // Info drawer rows scale without clipping or overlap
+        for (keyLabel, valueLabel) in overlay.infoRowLabelsForTesting {
+            #expect(keyLabel.frame.height >= lineHeight(of: keyLabel))
+            #expect(valueLabel.frame.height >= lineHeight(of: valueLabel))
+            #expect(keyLabel.frame.minY >= valueLabel.frame.maxY)
+        }
+
+        // Hairlines stay 0.5pt in default contrast mode
+        #expect(overlay.topDividerViewForTesting.frame.height == DesignTokens.strokeHairline)
+        #expect(overlay.bottomDividerViewForTesting.frame.height == DesignTokens.strokeHairline)
+        #expect(overlay.infoDividerViewForTesting.frame.width == DesignTokens.strokeHairline)
+
+        // Placeholder labels and action button scale without clipping
+        overlay.display(entry: cloudStub, index: 99, total: 100)
+        overlay.layoutSubtreeIfNeeded()
+        #expect(overlay.placeholderTitleLabelForTesting.frame.height >= lineHeight(of: overlay.placeholderTitleLabelForTesting))
+        #expect(overlay.placeholderSubtitleLabelForTesting.frame.height >= lineHeight(of: overlay.placeholderSubtitleLabelForTesting))
+        #expect(overlay.placeholderActionButtonForTesting.frame.height >= DesignTokens.scaledDimension(28))
+
+        // Narrow card at 200% collapses top-bar buttons and keeps bottom counter unclipped and non-overlapping
+        overlay.frame = NSRect(x: 0, y: 0, width: 480, height: 560)
+        overlay.layoutSubtreeIfNeeded()
+        #expect(overlay.isActionBarCompactIconOnly == true)
+        #expect(overlay.stepPreviousButtonForTesting.frame.minX >= 0)
+        #expect(overlay.stepNextButtonForTesting.frame.maxX <= overlay.bottomBarViewForTesting.bounds.width)
+        #expect(overlay.counterLabelForTesting.frame.intersects(overlay.stepPreviousButtonForTesting.frame) == false)
+        #expect(overlay.counterLabelForTesting.frame.intersects(overlay.stepNextButtonForTesting.frame) == false)
+        overlay.cancelAllBackgroundTasks()
+    }
 }
