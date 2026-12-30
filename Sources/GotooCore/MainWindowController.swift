@@ -163,6 +163,7 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
     private var serverWindow: ConnectServerWindowController?
     private var sshQuickConnectWindow: SSHQuickConnectWindowController?
     private var transientRemoteServers: [UUID: ServerConnectionConfig] = [:]
+    private var transientRemotePasswords: [UUID: String] = [:]
     private var cloudDriveController: CloudDriveWindowController?
     private var preferencesWindow: PreferencesWindowController?
     private var preferencesDockedToMainWindow = true
@@ -795,6 +796,7 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
         for pane in state.tabs.flatMap(\.panes) {
             ArchiveSessionPasswordStore.shared.clearSession(pane.id)
         }
+        clearAllTransientRemoteSessions()
         GotooWindowManager.shared.pruneClosedRemoteSessions()
         rightPanelContainer.teardownAllPluginHosts()
         terminalPanel.terminateSession()
@@ -2764,6 +2766,9 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
         goToFolderPanel.onConnectServer = { [weak self] serverID in
             self?.connectSavedServer(id: serverID)
         }
+        goToFolderPanel.onConnectRemoteURI = { [weak self] parsed in
+            self?.connectRemoteURI(parsed)
+        }
         goToFolderPanel.onFallbackFocusRestore = { [weak self] _ in
             self?.focusActiveFileBrowserPane() ?? false
         }
@@ -3703,6 +3708,8 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
         switch route {
         case .navigate(let url):
             navigate(to: url)
+        case .connectRemoteURI(let parsed):
+            connectRemoteURI(parsed)
         case .openTerminal(let targetDirectory):
             invokeTerminalInCurrentFolder(targetDirectory: targetDirectory, toggleIfAlreadyActive: false)
         case .openEditor(_, let editorName, let appPath, let targetURL):
@@ -6952,7 +6959,7 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
             let cancelToken = CancellationToken()
             directorySearchCancellation = cancelToken
             spotlightSession.stop()
-            let pwd = KeychainHelper.loadPassword(account: cfg.id.uuidString)
+            let pwd = resolveServerPassword(for: cfg.id)
             let tailscaleRoute = TailscaleService.resolveDialRoute(forHost: cfg.host, snapshot: state.tailscaleStatus)
             let rootRemotePath = pane.remotePath ?? cfg.basePath
             let showHidden = state.settings.showHiddenFiles
@@ -9206,7 +9213,7 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
                 )
                 return
             }
-            let pwd = KeychainHelper.loadPassword(account: cfg.id.uuidString)
+            let pwd = resolveServerPassword(for: cfg.id)
             let tailscaleRoute = TailscaleService.resolveDialRoute(forHost: cfg.host, snapshot: state.tailscaleStatus)
             state.setStatus(
                 GotooL10n.text("paste.status.checkingRemoteConflicts", defaultValue: "Checking remote folder conflicts…"),
@@ -9451,7 +9458,7 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
             let stagingDir = try PasteRoutingService.makeTemporaryStagingDirectory(prefix: "GotooClipboardRemote")
             switch PasteRoutingService.materializeMedia(payload, in: stagingDir) {
             case .success(let stagedFile):
-                let pwd = KeychainHelper.loadPassword(account: cfg.id.uuidString)
+                let pwd = resolveServerPassword(for: cfg.id)
                 let tailscaleRoute = TailscaleService.resolveDialRoute(forHost: cfg.host, snapshot: state.tailscaleStatus)
                 state.setStatus(
                     String(
@@ -9572,7 +9579,7 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
         let resolvedItems: [DownloadItem] = sources.compactMap { source in
             guard let cfg = resolveServerConfig(id: source.serverID) else { return nil }
             let entry = resolveRemoteEntry(for: source)
-            let pwd = KeychainHelper.loadPassword(account: cfg.id.uuidString)
+            let pwd = resolveServerPassword(for: cfg.id)
             let route = TailscaleService.resolveDialRoute(forHost: cfg.host, snapshot: state.tailscaleStatus)
             let targetName = sanitizedLocalDownloadFilename(entry.name)
             return DownloadItem(
@@ -9893,7 +9900,7 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
             let entry: FileEntry
         }
 
-        let pwd = KeychainHelper.loadPassword(account: cfg.id.uuidString)
+        let pwd = resolveServerPassword(for: cfg.id)
         let tailscaleRoute = TailscaleService.resolveDialRoute(forHost: cfg.host, snapshot: state.tailscaleStatus)
         let policyOption = state.settings.defaultConflictPolicy
         let entriesBySource = sources.map { MoveCandidate(source: $0, entry: resolveRemoteEntry(for: $0)) }
@@ -10439,7 +10446,7 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
                 source: source,
                 entry: resolveRemoteEntry(for: source),
                 sourceConfig: srcCfg,
-                sourcePassword: KeychainHelper.loadPassword(account: srcCfg.id.uuidString),
+                sourcePassword: resolveServerPassword(for: srcCfg.id),
                 sourceRoute: TailscaleService.resolveDialRoute(forHost: srcCfg.host, snapshot: state.tailscaleStatus)
             )
         }
@@ -10451,7 +10458,7 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
             return
         }
 
-        let destPassword = KeychainHelper.loadPassword(account: destCfg.id.uuidString)
+        let destPassword = resolveServerPassword(for: destCfg.id)
         let destRoute = TailscaleService.resolveDialRoute(forHost: destCfg.host, snapshot: state.tailscaleStatus)
         let destConcurrency = PasteRoutingService.defaultBatchConcurrency(for: destCfg.kind)
         let sourceConcurrency = resolved.map { PasteRoutingService.defaultBatchConcurrency(for: $0.sourceConfig.kind) }.min() ?? destConcurrency
@@ -10576,7 +10583,7 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
                 source: source,
                 entry: resolveRemoteEntry(for: source),
                 config: cfg,
-                password: KeychainHelper.loadPassword(account: cfg.id.uuidString),
+                password: resolveServerPassword(for: cfg.id),
                 route: TailscaleService.resolveDialRoute(forHost: cfg.host, snapshot: state.tailscaleStatus)
             )
         }
@@ -10711,7 +10718,7 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
         guard !resolved.isEmpty else { return }
 
         let service = state.cloudDriveService
-        let pwd = KeychainHelper.loadPassword(account: cfg.id.uuidString)
+        let pwd = resolveServerPassword(for: cfg.id)
         let tailscaleRoute = TailscaleService.resolveDialRoute(forHost: cfg.host, snapshot: state.tailscaleStatus)
         let outerConcurrency = min(
             PasteRoutingService.defaultCloudBatchConcurrency,
@@ -13497,7 +13504,7 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
                 filename: sanitizedLocalDownloadFilename(entry.name),
                 sessionID: paneID
             )
-            let password = KeychainHelper.loadPassword(account: config.id.uuidString)
+            let password = resolveServerPassword(for: config.id)
             let tailscaleRoute = TailscaleService.resolveDialRoute(forHost: config.host, snapshot: state.tailscaleStatus)
             let transferOverride = remoteQuickLookServerTransferOverrideForTesting
             var trackedTaskID: UUID?
@@ -13676,6 +13683,7 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
             MainActor.assumeIsolated {
                 guard let self else { return }
                 self.pruneRemoteSessionsWork = nil
+                self.pruneUnusedTransientRemoteCredentials()
                 GotooWindowManager.shared.pruneClosedRemoteSessions()
             }
         }
@@ -14066,6 +14074,126 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
         state.settings.savedServers.first(where: { $0.id == id }) ?? transientRemoteServers[id]
     }
 
+    internal func resolveServerPassword(for serverID: UUID) -> String? {
+        if let transient = transientRemotePasswords[serverID], !transient.isEmpty {
+            return transient
+        }
+        return KeychainHelper.loadPassword(account: serverID.uuidString)
+    }
+
+    internal func registerTransientRemoteServer(_ config: ServerConnectionConfig, password: String? = nil) {
+        transientRemoteServers[config.id] = config
+        if let password, !password.isEmpty {
+            transientRemotePasswords[config.id] = password
+        }
+    }
+
+    internal func clearTransientRemoteSession(for serverID: UUID) {
+        transientRemotePasswords.removeValue(forKey: serverID)
+        transientRemoteServers.removeValue(forKey: serverID)
+    }
+
+    internal func clearAllTransientRemoteSessions() {
+        transientRemotePasswords.removeAll()
+        transientRemoteServers.removeAll()
+    }
+
+    internal func pruneUnusedTransientRemoteCredentials() {
+        let activeIDs = Set(state.tabs.flatMap(\.panes).compactMap(\.activeServerID))
+        for serverID in Array(transientRemotePasswords.keys) where !activeIDs.contains(serverID) {
+            transientRemotePasswords.removeValue(forKey: serverID)
+        }
+    }
+
+    internal func transientRemotePasswordForTesting(serverID: UUID) -> String? {
+        transientRemotePasswords[serverID]
+    }
+
+    internal func transientRemoteServerForTesting(serverID: UUID) -> ServerConnectionConfig? {
+        transientRemoteServers[serverID]
+    }
+
+    nonisolated public static func requiresCredentialsPrompt(
+        for parsed: ParsedRemoteURI,
+        hasAvailableSSHIdentity: Bool,
+        isLocalHost: Bool
+    ) -> Bool {
+        if let password = parsed.password, !password.isEmpty {
+            return false
+        }
+        switch parsed.kind {
+        case .smb, .ssh:
+            return false
+        case .sftp:
+            if isLocalHost {
+                return false
+            }
+            let hasUser = !(parsed.username?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ?? true)
+            return !hasUser || !hasAvailableSSHIdentity
+        case .ftp, .webdav:
+            let hasUser = !(parsed.username?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ?? true)
+            return hasUser
+        }
+    }
+
+    public func connectRemoteURI(_ parsed: ParsedRemoteURI) {
+        guard let pid = state.activePane?.id else { return }
+
+        if let matchedSaved = parsed.matchingSavedServer(in: state.settings.savedServers) {
+            if let embeddedPassword = parsed.password, !embeddedPassword.isEmpty {
+                var ephemeral = matchedSaved
+                ephemeral.id = UUID()
+                ephemeral.basePath = parsed.remotePath
+                registerTransientRemoteServer(ephemeral, password: embeddedPassword)
+                loadRemoteDirectory(config: ephemeral, path: parsed.remotePath, into: pid)
+                return
+            }
+            if matchedSaved.kind == .ssh {
+                openEmbeddedSSHSession(
+                    target: .savedServer(matchedSaved),
+                    initialRemotePath: parsed.remotePath.isEmpty ? nil : parsed.remotePath
+                )
+                return
+            }
+            loadRemoteDirectory(config: matchedSaved, path: parsed.remotePath, into: pid)
+            return
+        }
+
+        let localIdentity = LocalHostIdentity.current(tailscale: state.tailscaleStatus)
+        let isLocalHost: Bool
+        if case .local = localIdentity.classifyHost(
+            parsed.host,
+            port: parsed.port,
+            defaultStandardPort: parsed.kind.defaultPort,
+            proxyJump: nil
+        ) {
+            isLocalHost = true
+        } else {
+            isLocalHost = false
+        }
+        let hasSSHIdentity = !NetworkService.discoverSSHIdentityFiles().isEmpty
+
+        if Self.requiresCredentialsPrompt(
+            for: parsed,
+            hasAvailableSSHIdentity: hasSSHIdentity,
+            isLocalHost: isLocalHost
+        ) {
+            showConnectServer(
+                prefillingRemoteURI: parsed,
+                saveByDefault: false,
+                statusMessage: GotooL10n.text(
+                    "connectServer.credentialsRequired",
+                    defaultValue: "Enter credentials to connect to this server"
+                )
+            )
+            return
+        }
+
+        let transientConfig = parsed.makeTransientConfig()
+        registerTransientRemoteServer(transientConfig, password: parsed.password)
+        loadRemoteDirectory(config: transientConfig, path: parsed.remotePath, into: pid)
+    }
+
     private func connectSavedServer(id: UUID) {
         guard let cfg = resolveServerConfig(id: id),
             let pid = state.activePane?.id
@@ -14158,7 +14286,7 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
                 {
                     continue
                 }
-                let pwd = KeychainHelper.loadPassword(account: cfg.id.uuidString)
+                let pwd = resolveServerPassword(for: cfg.id)
                 let route = TailscaleService.resolveDialRoute(forHost: cfg.host, snapshot: state.tailscaleStatus)
                 targets.append(
                     .remote(
@@ -14405,7 +14533,7 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
             }
 
         case .ftp, .webdav, .sftp:
-            let pwd = KeychainHelper.loadPassword(account: config.id.uuidString)
+            let pwd = resolveServerPassword(for: config.id)
             let requestedPath = path.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? "/" : path
             let targetURL = RemoteLocationURL.make(serverID: config.id, remotePath: requestedPath)
             guard let descriptor = RemoteDirectoryLoadDescriptor.make(for: config, requestedPath: requestedPath) else {
@@ -14776,6 +14904,7 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
         }
         if let serverID = pane.activeServerID {
             NetworkService.disconnectSFTP(serverID: serverID)
+            clearTransientRemoteSession(for: serverID)
             showConnectServer()
         }
     }
@@ -14809,7 +14938,7 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
             filename: safeName,
             sessionID: paneID
         )
-        let pwd = KeychainHelper.loadPassword(account: config.id.uuidString)
+        let pwd = resolveServerPassword(for: config.id)
         let tailscaleRoute = TailscaleService.resolveDialRoute(forHost: config.host, snapshot: state.tailscaleStatus)
         state.setStatus("已加入队列下载预览：\(entry.name)…", severity: .info)
         enqueueRemoteDownload(
@@ -14909,7 +15038,7 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
         let targets = overrideEntries ?? activeSelection
         guard !targets.isEmpty else { return }
         let parentPath = pane.remotePath ?? "/"
-        let pwd = KeychainHelper.loadPassword(account: cfg.id.uuidString)
+        let pwd = resolveServerPassword(for: cfg.id)
 
         if targets.count == 1, let entry = targets.first, !entry.isDirectory {
             let panel = NSSavePanel()
@@ -15257,7 +15386,7 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
         panel.prompt = "上传"
 
         let parentPath = pane.remotePath ?? "/"
-        let pwd = KeychainHelper.loadPassword(account: cfg.id.uuidString)
+        let pwd = resolveServerPassword(for: cfg.id)
         let pid = pane.id
         let hostWindow = window
 
@@ -15803,7 +15932,7 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
 
     private func createRemoteDirectory(name: String, config: ServerConnectionConfig, parentRemotePath: String, paneID: UUID) {
         let remoteTarget = joinedRemotePath(parent: parentRemotePath, child: name)
-        let pwd = KeychainHelper.loadPassword(account: config.id.uuidString)
+        let pwd = resolveServerPassword(for: config.id)
         let tailscaleRoute = TailscaleService.resolveDialRoute(forHost: config.host, snapshot: state.tailscaleStatus)
         if config.kind == .webdav {
             Task { [weak self] in
@@ -15858,7 +15987,7 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
         guard let (pane, cfg) = activeRemoteContext(), let entry = activeSelection.first else { return }
         let parentPath = pane.remotePath ?? "/"
         let fromPath = entry.url.path.isEmpty ? joinedRemotePath(parent: parentPath, child: entry.name) : entry.url.path
-        let pwd = KeychainHelper.loadPassword(account: cfg.id.uuidString)
+        let pwd = resolveServerPassword(for: cfg.id)
         let tailscaleRoute = TailscaleService.resolveDialRoute(forHost: cfg.host, snapshot: state.tailscaleStatus)
         let pid = pane.id
 
@@ -15942,7 +16071,7 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
         }
 
         let parentPath = pane.remotePath ?? "/"
-        let pwd = KeychainHelper.loadPassword(account: cfg.id.uuidString)
+        let pwd = resolveServerPassword(for: cfg.id)
         let tailscaleRoute = TailscaleService.resolveDialRoute(forHost: cfg.host, snapshot: state.tailscaleStatus)
         let pid = pane.id
         let itemSpecs = targets.map { entry in
@@ -17363,7 +17492,7 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
         }
 
         guard let cfg = resolvedConfig else { return nil }
-        let pwd = KeychainHelper.loadPassword(account: cfg.id.uuidString)
+        let pwd = resolveServerPassword(for: cfg.id)
         let tailscaleRoute = TailscaleService.resolveDialRoute(forHost: cfg.host, snapshot: state.tailscaleStatus)
         let immutableTargets = targets
 
@@ -17422,7 +17551,7 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
             defaultTarget = ""
             defaultLinkName = "current"
         }
-        let pwd = KeychainHelper.loadPassword(account: cfg.id.uuidString)
+        let pwd = resolveServerPassword(for: cfg.id)
         let tailscaleRoute = TailscaleService.resolveDialRoute(forHost: cfg.host, snapshot: state.tailscaleStatus)
 
         Task { @MainActor [weak self] in
@@ -17489,7 +17618,7 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
         let parentPath = pane.remotePath ?? "/"
         let defaultName = entries.count == 1 ? "\(entries[0].name).\(format.rawValue)" : "Archive.\(format.rawValue)"
         let itemNames = entries.map(\.name)
-        let pwd = KeychainHelper.loadPassword(account: cfg.id.uuidString)
+        let pwd = resolveServerPassword(for: cfg.id)
         let tailscaleRoute = TailscaleService.resolveDialRoute(forHost: cfg.host, snapshot: state.tailscaleStatus)
 
         Task { @MainActor [weak self] in
@@ -17545,7 +17674,7 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
         guard let (pane, cfg) = activeRemoteContext(), cfg.kind == .sftp, let entry else { return }
         let parentPath = pane.remotePath ?? "/"
         let archivePath = entry.url.path.isEmpty ? joinedRemotePath(parent: parentPath, child: entry.name) : entry.url.path
-        let pwd = KeychainHelper.loadPassword(account: cfg.id.uuidString)
+        let pwd = resolveServerPassword(for: cfg.id)
         let tailscaleRoute = TailscaleService.resolveDialRoute(forHost: cfg.host, snapshot: state.tailscaleStatus)
 
         Task { @MainActor [weak self] in
@@ -17998,7 +18127,7 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
                 )
                 return
             }
-            let pwd = KeychainHelper.loadPassword(account: cfg.id.uuidString)
+            let pwd = resolveServerPassword(for: cfg.id)
             let tailscaleRoute = TailscaleService.resolveDialRoute(forHost: cfg.host, snapshot: state.tailscaleStatus)
             targetContext = .remote(
                 config: cfg,
@@ -18173,7 +18302,7 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
         if let srvID = pane.activeServerID,
             let cfg = resolveServerConfig(id: srvID)
         {
-            let pwd = KeychainHelper.loadPassword(account: cfg.id.uuidString)
+            let pwd = resolveServerPassword(for: cfg.id)
             let route = TailscaleService.resolveDialRoute(forHost: cfg.host, snapshot: state.tailscaleStatus)
             let remotePath = pane.remotePath ?? cfg.basePath
             switch cfg.kind {
@@ -18384,14 +18513,31 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
         }
     }
 
-    public func showConnectServer(prefillingTailscaleNode: TailscaleNode? = nil) {
+    public func showConnectServer(
+        prefillingTailscaleNode: TailscaleNode? = nil,
+        prefillingRemoteURI: ParsedRemoteURI? = nil,
+        saveByDefault: Bool = true,
+        statusMessage: String? = nil
+    ) {
         serverWindow?.close()
         let ctrl = ConnectServerWindowController()
         if let prefillingTailscaleNode {
             ctrl.prefill(from: prefillingTailscaleNode)
+        } else if let prefillingRemoteURI {
+            ctrl.prefill(
+                from: prefillingRemoteURI,
+                saveToSavedServers: saveByDefault,
+                statusMessage: statusMessage
+            )
         }
-        ctrl.onConnect = { [weak self] cfg, _ in
+        ctrl.onConnect = { [weak self] cfg, pwd in
             guard let self, let pid = self.state.activePane?.id else { return }
+            let isSaved = self.state.settings.savedServers.contains(where: { $0.id == cfg.id })
+            if !isSaved {
+                self.registerTransientRemoteServer(cfg, password: pwd)
+            } else {
+                self.transientRemotePasswords.removeValue(forKey: cfg.id)
+            }
             self.loadRemoteDirectory(config: cfg, path: cfg.basePath, into: pid)
         }
         ctrl.onOpenTailscaleSettings = { [weak self] in
@@ -20556,7 +20702,7 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
                 state.setStatus("无效的远程文件名：\(entry.name)", severity: .error)
                 return
             }
-            let pwd = KeychainHelper.loadPassword(account: cfg.id.uuidString)
+            let pwd = resolveServerPassword(for: cfg.id)
             state.setStatus("正在下载远程预览：\(entry.name)…", severity: .info)
             enqueueRemoteDownload(
                 config: cfg,
