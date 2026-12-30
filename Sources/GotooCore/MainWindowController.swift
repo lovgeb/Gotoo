@@ -2512,6 +2512,19 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
         previewPanel.onCompress = { [weak self] entries in self?.compressEntries(entries) }
         previewPanel.onFindSimilar = { [weak self] _ in self?.findSimilarForSelection() }
         previewPanel.onDownloadForPreview = { [weak self] entry in self?.downloadForPreview(entry: entry) }
+        previewPanel.onCalculateRemoteDirectorySize = { [weak self] entry in
+            guard let self else {
+                return .failure(
+                    FileOpError(
+                        message: GotooL10n.text(
+                            "remoteSize.error.cancelled",
+                            defaultValue: "Remote folder size calculation was cancelled"
+                        )
+                    )
+                )
+            }
+            return await self.calculateRemoteDirectorySize(for: entry)
+        }
         previewPanel.onOpenMarkdownEditor = { [weak self] url in self?.showMarkdownEditor(for: url) }
         previewPanel.onDisableLiveQuickLookViewChanged = { [weak self] disabled in
             self?.workspaceGrid.disableLiveQuickLookView = disabled
@@ -17121,11 +17134,20 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
         }
 
         let remotePermContext = makeRemotePermissionContext(for: targetEntries)
+        let remoteSizeContext = makeRemoteSizeContext(for: targetEntries)
         let ctrl: FileInfoWindowController
         if targetEntries.count == 1, let single = targetEntries.first {
-            ctrl = FileInfoWindowController(entry: single, remotePermissionContext: remotePermContext)
+            ctrl = FileInfoWindowController(
+                entry: single,
+                remotePermissionContext: remotePermContext,
+                remoteSizeContext: remoteSizeContext
+            )
         } else {
-            ctrl = FileInfoWindowController(entries: targetEntries, remotePermissionContext: remotePermContext)
+            ctrl = FileInfoWindowController(
+                entries: targetEntries,
+                remotePermissionContext: remotePermContext,
+                remoteSizeContext: remoteSizeContext
+            )
         }
         ctrl.onRenamed = { [weak self] target, newName in
             self?.commitInlineRename(entry: target, to: newName, paneID: self?.state.activePane?.id)
@@ -17182,10 +17204,15 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
     public func showInspectorWindow() {
         let targetEntries = resolvedInspectorEntries(from: activeSelection)
         let remotePermContext = makeRemotePermissionContext(for: targetEntries)
+        let remoteSizeContext = makeRemoteSizeContext(for: targetEntries)
         let selectionKey = inspectorSelectionKey(for: targetEntries)
 
         if let existing = inspectorWindow {
-            existing.updateSelection(entries: targetEntries, remotePermissionContext: remotePermContext)
+            existing.updateSelection(
+                entries: targetEntries,
+                remotePermissionContext: remotePermContext,
+                remoteSizeContext: remoteSizeContext
+            )
             lastInspectorSelectionKey = selectionKey
             existing.showWindow(nil)
             existing.window?.orderFront(nil)
@@ -17195,6 +17222,7 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
         let ctrl = FileInfoWindowController(
             entries: targetEntries,
             remotePermissionContext: remotePermContext,
+            remoteSizeContext: remoteSizeContext,
             isInspectorMode: true
         )
         ctrl.onRenamed = { [weak self] target, newName in
@@ -17255,7 +17283,12 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
         }
         lastInspectorSelectionKey = newKey
         let remotePermContext = makeRemotePermissionContext(for: targetEntries)
-        inspector.updateSelection(entries: targetEntries, remotePermissionContext: remotePermContext)
+        let remoteSizeContext = makeRemoteSizeContext(for: targetEntries)
+        inspector.updateSelection(
+            entries: targetEntries,
+            remotePermissionContext: remotePermContext,
+            remoteSizeContext: remoteSizeContext
+        )
     }
 
     private func makeRemotePermissionContext(for entries: [FileEntry]) -> FileInfoWindowController.RemotePermissionContext? {
@@ -17336,6 +17369,136 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
                     return failures.isEmpty ? .success(()) : .failure(FileOpError(message: failures.joined(separator: "\n")))
                 }
             }
+        )
+    }
+
+    private func makeRemoteSizeContext(for entries: [FileEntry]) -> FileInfoWindowController.RemoteSizeContext? {
+        guard !entries.isEmpty,
+            entries.allSatisfy({ $0.isRemote && !$0.isArchiveMember && !CloudLocationURL.isCloudURL($0.url) }),
+            entries.contains(where: { $0.isDirectory }),
+            let pane = state.activePane
+        else {
+            return nil
+        }
+
+        var resolvedConfig: ServerConnectionConfig?
+        var resolvedHostKey: String?
+        let parentPath = pane.remotePath ?? "/"
+        var targets: [(remotePath: String, name: String, isDirectory: Bool, fileSize: Int64?)] = []
+
+        for entry in entries {
+            guard let cfg = resolveRemoteServerConfig(for: entry, pane: pane),
+                cfg.kind == .sftp || cfg.kind == .ssh || cfg.kind == .ftp || cfg.kind == .webdav
+            else {
+                return nil
+            }
+            if let existing = resolvedConfig, existing.id != cfg.id {
+                return nil
+            }
+            let entryHostKey = "\(entry.url.scheme?.lowercased() ?? "")://\(entry.url.host?.lowercased() ?? ""):\(entry.url.port ?? cfg.port)"
+            if let existingHost = resolvedHostKey, existingHost != entryHostKey {
+                return nil
+            }
+            resolvedConfig = cfg
+            resolvedHostKey = entryHostKey
+
+            let remotePath = entry.url.path.isEmpty ? joinedRemotePath(parent: parentPath, child: entry.name) : entry.url.path
+            targets.append((remotePath, entry.name, entry.isDirectory, entry.fileSize))
+        }
+
+        guard let cfg = resolvedConfig else { return nil }
+        let pwd = KeychainHelper.loadPassword(account: cfg.id.uuidString)
+        let tailscaleRoute = TailscaleService.resolveDialRoute(forHost: cfg.host, snapshot: state.tailscaleStatus)
+        let immutableTargets = targets
+
+        return FileInfoWindowController.RemoteSizeContext(
+            serverKind: cfg.kind,
+            onCalculateSize: {
+                var totalBytes: Int64 = 0
+                var totalItems: Int = 0
+                var hasAllItemCounts = true
+                var usedShellDU = false
+                var reachedDepthLimit = false
+
+                for target in immutableTargets {
+                    if Task.isCancelled {
+                        return .failure(
+                            FileOpError(
+                                message: GotooL10n.text(
+                                    "remoteSize.error.cancelled",
+                                    defaultValue: "Remote folder size calculation was cancelled"
+                                )
+                            )
+                        )
+                    }
+                    if target.isDirectory {
+                        let res = await NetworkService.calculateRemoteDirectorySize(
+                            config: cfg,
+                            remotePath: target.remotePath,
+                            password: pwd,
+                            tailscaleRoute: tailscaleRoute
+                        )
+                        switch res {
+                        case .success(let stats):
+                            let (sum, overflow) = totalBytes.addingReportingOverflow(stats.bytes)
+                            totalBytes = overflow ? Int64.max : sum
+                            usedShellDU = usedShellDU || stats.usedShellDU
+                            reachedDepthLimit = reachedDepthLimit || stats.reachedDepthLimit
+                            if let count = stats.itemCount {
+                                totalItems += count
+                            } else {
+                                hasAllItemCounts = false
+                            }
+                        case .failure(let err):
+                            return .failure(err)
+                        }
+                    } else {
+                        let size = max(0, target.fileSize ?? 0)
+                        let (sum, overflow) = totalBytes.addingReportingOverflow(size)
+                        totalBytes = overflow ? Int64.max : sum
+                        totalItems += 1
+                    }
+                }
+
+                return .success(
+                    NetworkService.RemoteDirectorySizeResult(
+                        bytes: totalBytes,
+                        itemCount: hasAllItemCounts ? totalItems : nil,
+                        usedShellDU: usedShellDU,
+                        reachedDepthLimit: reachedDepthLimit
+                    )
+                )
+            }
+        )
+    }
+
+    private func calculateRemoteDirectorySize(for entry: FileEntry) async -> Result<NetworkService.RemoteDirectorySizeResult, FileOpError> {
+        guard entry.isDirectory,
+            entry.isRemote,
+            !entry.isArchiveMember,
+            !CloudLocationURL.isCloudURL(entry.url),
+            let pane = state.activePane,
+            let cfg = resolveRemoteServerConfig(for: entry, pane: pane),
+            cfg.kind == .sftp || cfg.kind == .ssh || cfg.kind == .ftp || cfg.kind == .webdav
+        else {
+            return .failure(
+                FileOpError(
+                    message: GotooL10n.text(
+                        "remoteSize.error.unsupportedProtocol",
+                        defaultValue: "Remote folder size calculation is not supported for this protocol."
+                    )
+                )
+            )
+        }
+        let parentPath = pane.remotePath ?? "/"
+        let remotePath = entry.url.path.isEmpty ? joinedRemotePath(parent: parentPath, child: entry.name) : entry.url.path
+        let pwd = KeychainHelper.loadPassword(account: cfg.id.uuidString)
+        let tailscaleRoute = TailscaleService.resolveDialRoute(forHost: cfg.host, snapshot: state.tailscaleStatus)
+        return await NetworkService.calculateRemoteDirectorySize(
+            config: cfg,
+            remotePath: remotePath,
+            password: pwd,
+            tailscaleRoute: tailscaleRoute
         )
     }
 

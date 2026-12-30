@@ -92,7 +92,7 @@ public struct UtilityWindowScaledLayout: Sendable {
 // MARK: - 1. 增强版文件简介窗口 (⌘I)
 
 @MainActor
-public final class FileInfoWindowController: GotooAccessibleWindowController, GotooThemeable, TextScaleResponsive {
+public final class FileInfoWindowController: GotooAccessibleWindowController, NSWindowDelegate, GotooThemeable, TextScaleResponsive {
 
     public struct RemotePermissionContext: Sendable {
         public let serverKind: ServerProtocolKind
@@ -107,6 +107,19 @@ public final class FileInfoWindowController: GotooAccessibleWindowController, Go
             self.serverKind = serverKind
             self.supportsRecursiveChmod = supportsRecursiveChmod
             self.onApplyPermissions = onApplyPermissions
+        }
+    }
+
+    public struct RemoteSizeContext: Sendable {
+        public let serverKind: ServerProtocolKind
+        public let onCalculateSize: @Sendable () async -> Result<NetworkService.RemoteDirectorySizeResult, FileOpError>
+
+        public init(
+            serverKind: ServerProtocolKind,
+            onCalculateSize: @escaping @Sendable () async -> Result<NetworkService.RemoteDirectorySizeResult, FileOpError>
+        ) {
+            self.serverKind = serverKind
+            self.onCalculateSize = onCalculateSize
         }
     }
 
@@ -172,6 +185,7 @@ public final class FileInfoWindowController: GotooAccessibleWindowController, Go
 
     private var entries: [FileEntry]
     private var remotePermissionContext: RemotePermissionContext?
+    private var remoteSizeContext: RemoteSizeContext?
     public let isInspectorMode: Bool
     private var selectionGeneration: UInt64 = 0
     private var entry: FileEntry {
@@ -200,6 +214,10 @@ public final class FileInfoWindowController: GotooAccessibleWindowController, Go
     public var displayedSizeText: String {
         isMultiSelectionMode ? multiSizeValLabel.stringValue : sizeValLabel.stringValue
     }
+    public var isCalculateRemoteSizeButtonVisibleForTesting: Bool {
+        isMultiSelectionMode ? !multiCalcRemoteSizeBtn.isHidden : !singleCalcRemoteSizeBtn.isHidden
+    }
+    public var isCalculatingRemoteSizeForTesting: Bool { isCalculatingRemoteSize }
     public var statusHintTextForTesting: String { statusHintLabel.stringValue }
 
     public var onRenamed: ((FileEntry, String) -> Void)?
@@ -227,6 +245,11 @@ public final class FileInfoWindowController: GotooAccessibleWindowController, Go
     private let infoCard = GotooCardView(frame: .zero)
     private let singleSizeKeyLabel = NSTextField(labelWithString: "大小")
     private let sizeValLabel = NSTextField(labelWithString: "—")
+    private let singleCalcRemoteSizeBtn = GotooPillButton(
+        title: GotooL10n.text("remoteSize.action.calculate", defaultValue: "Calculate"),
+        symbol: "arrow.clockwise",
+        style: .neutral
+    )
     private let singleDimsKeyLabel = NSTextField(labelWithString: "")
     private let dimsValLabel = NSTextField(labelWithString: "—")
     private let singleDatesKeyLabel = NSTextField(labelWithString: "日期")
@@ -246,6 +269,11 @@ public final class FileInfoWindowController: GotooAccessibleWindowController, Go
     private let multiInfoCard = GotooCardView(frame: .zero)
     private let multiSizeKeyLabel = NSTextField(labelWithString: "总大小")
     private let multiSizeValLabel = NSTextField(labelWithString: "—")
+    private let multiCalcRemoteSizeBtn = GotooPillButton(
+        title: GotooL10n.text("remoteSize.action.calculate", defaultValue: "Calculate"),
+        symbol: "arrow.clockwise",
+        style: .neutral
+    )
     private let multiPathKeyLabel = NSTextField(labelWithString: "位置")
     private let multiPathValLabel = NSTextField(labelWithString: "")
     private let copyAllBtn = GotooPillButton(title: "复制路径", symbol: "doc.on.doc", style: .ghost)
@@ -317,8 +345,10 @@ public final class FileInfoWindowController: GotooAccessibleWindowController, Go
     private var isWritingLock = false
     private var isWritingHideExtension = false
     private var isWritingTags = false
+    private var isCalculatingRemoteSize = false
 
     nonisolated(unsafe) private var dirSizeTask: Task<Void, Never>?
+    nonisolated(unsafe) private var remoteSizeTask: Task<Void, Never>?
     nonisolated(unsafe) private var metadataTask: Task<Void, Never>?
     private var pendingWriteTasks: [UUID: Task<Void, Never>] = [:]
 
@@ -330,20 +360,37 @@ public final class FileInfoWindowController: GotooAccessibleWindowController, Go
         entries.filter { $0.isRemote && !$0.isArchiveMember }
     }
 
+    private var canCalculateSingleRemoteSize: Bool {
+        entries.count == 1
+            && entries[0].isDirectory
+            && entries[0].isRemote
+            && !entries[0].isArchiveMember
+            && remoteSizeContext != nil
+    }
+
+    private var canCalculateMultiRemoteSize: Bool {
+        entries.count > 1
+            && entries.contains { $0.isDirectory && $0.isRemote && !$0.isArchiveMember }
+            && remoteSizeContext != nil
+    }
+
     deinit {
         dirSizeTask?.cancel()
+        remoteSizeTask?.cancel()
         metadataTask?.cancel()
     }
 
     public convenience init(
         entry: FileEntry,
         remotePermissionContext: RemotePermissionContext? = nil,
+        remoteSizeContext: RemoteSizeContext? = nil,
         isInspectorMode: Bool = false,
         announcementService: AccessibilityAnnouncementService = .shared
     ) {
         self.init(
             entries: [entry],
             remotePermissionContext: remotePermissionContext,
+            remoteSizeContext: remoteSizeContext,
             isInspectorMode: isInspectorMode,
             announcementService: announcementService
         )
@@ -352,6 +399,7 @@ public final class FileInfoWindowController: GotooAccessibleWindowController, Go
     public init(
         entries: [FileEntry],
         remotePermissionContext: RemotePermissionContext? = nil,
+        remoteSizeContext: RemoteSizeContext? = nil,
         isInspectorMode: Bool = false,
         announcementService: AccessibilityAnnouncementService = .shared
     ) {
@@ -363,6 +411,7 @@ public final class FileInfoWindowController: GotooAccessibleWindowController, Go
         }
         self.entries = safeEntries
         self.remotePermissionContext = remotePermissionContext
+        self.remoteSizeContext = remoteSizeContext
         self.isInspectorMode = isInspectorMode
         self.announcementService = announcementService
 
@@ -404,9 +453,20 @@ public final class FileInfoWindowController: GotooAccessibleWindowController, Go
         win.title = metrics.title
         win.isReleasedWhenClosed = false
         super.init(window: win)
+        win.delegate = self
         setupPersistentViewHierarchy()
         registerForThemeUpdates()
         updateUIForCurrentEntries()
+    }
+
+    public func windowWillClose(_ notification: Notification) {
+        dirSizeTask?.cancel()
+        dirSizeTask = nil
+        remoteSizeTask?.cancel()
+        remoteSizeTask = nil
+        metadataTask?.cancel()
+        metadataTask = nil
+        isCalculatingRemoteSize = false
     }
 
     required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
@@ -500,9 +560,15 @@ public final class FileInfoWindowController: GotooAccessibleWindowController, Go
         )
     }
 
-    public func updateSelection(entries newEntries: [FileEntry], remotePermissionContext newRemoteContext: RemotePermissionContext? = nil) {
+    public func updateSelection(
+        entries newEntries: [FileEntry],
+        remotePermissionContext newRemoteContext: RemotePermissionContext? = nil,
+        remoteSizeContext newRemoteSizeContext: RemoteSizeContext? = nil
+    ) {
         dirSizeTask?.cancel()
         dirSizeTask = nil
+        remoteSizeTask?.cancel()
+        remoteSizeTask = nil
         metadataTask?.cancel()
         metadataTask = nil
         selectionGeneration &+= 1
@@ -511,6 +577,7 @@ public final class FileInfoWindowController: GotooAccessibleWindowController, Go
         isWritingLock = false
         isWritingHideExtension = false
         isWritingTags = false
+        isCalculatingRemoteSize = false
 
         if isInspectorMode {
             self.entries = newEntries
@@ -518,6 +585,7 @@ public final class FileInfoWindowController: GotooAccessibleWindowController, Go
             self.entries = newEntries.isEmpty ? [Self.fallbackHomeEntry()] : newEntries
         }
         self.remotePermissionContext = newRemoteContext
+        self.remoteSizeContext = newRemoteSizeContext
 
         let layout = UtilityWindowScaledLayout()
         let metrics = Self.computeWindowMetrics(
@@ -643,6 +711,16 @@ public final class FileInfoWindowController: GotooAccessibleWindowController, Go
         copyPathBtn.target = self
         copyPathBtn.action = #selector(copyPath)
         infoCard.contentContainer.addSubview(copyPathBtn)
+
+        singleCalcRemoteSizeBtn.controlSize = .mini
+        singleCalcRemoteSizeBtn.font = DesignTokens.fontMicro(10)
+        singleCalcRemoteSizeBtn.symbolPointSize = 10
+        singleCalcRemoteSizeBtn.horizontalPadding = 7
+        singleCalcRemoteSizeBtn.verticalPadding = 2
+        singleCalcRemoteSizeBtn.target = self
+        singleCalcRemoteSizeBtn.action = #selector(toggleRemoteSizeCalculation)
+        singleCalcRemoteSizeBtn.isHidden = true
+        infoCard.contentContainer.addSubview(singleCalcRemoteSizeBtn)
         bodyDocView.addSubview(singleModeContainer)
 
         // 3. Multi-item mode container
@@ -674,6 +752,16 @@ public final class FileInfoWindowController: GotooAccessibleWindowController, Go
         copyAllBtn.target = self
         copyAllBtn.action = #selector(copyAllPaths)
         multiInfoCard.contentContainer.addSubview(copyAllBtn)
+
+        multiCalcRemoteSizeBtn.controlSize = .mini
+        multiCalcRemoteSizeBtn.font = DesignTokens.fontMicro(10)
+        multiCalcRemoteSizeBtn.symbolPointSize = 10
+        multiCalcRemoteSizeBtn.horizontalPadding = 7
+        multiCalcRemoteSizeBtn.verticalPadding = 2
+        multiCalcRemoteSizeBtn.target = self
+        multiCalcRemoteSizeBtn.action = #selector(toggleRemoteSizeCalculation)
+        multiCalcRemoteSizeBtn.isHidden = true
+        multiInfoCard.contentContainer.addSubview(multiCalcRemoteSizeBtn)
         bodyDocView.addSubview(multiModeContainer)
 
         // 4. Shared metadata container
@@ -925,8 +1013,9 @@ public final class FileInfoWindowController: GotooAccessibleWindowController, Go
 
         let infoCardH: CGFloat
         if isMulti {
+            let multiSizeRowH = canCalculateMultiRemoteSize ? infoBtnRowH : infoTextH
             infoCardH = layout.cardHeight(
-                rows: [infoTextH, infoBtnRowH, infoTextH],
+                rows: [multiSizeRowH, infoBtnRowH, infoTextH],
                 rowGap: infoRowGap,
                 topPadding: cardPadTop,
                 bottomPadding: cardPadBottom
@@ -936,7 +1025,8 @@ public final class FileInfoWindowController: GotooAccessibleWindowController, Go
             let showDims = current.isImage
             let showOwner = ownerGroupDisplayText != nil
             let showOrig = resolvedOriginalText != nil
-            var rows: [CGFloat] = [infoTextH]
+            let singleSizeRowH = canCalculateSingleRemoteSize ? infoBtnRowH : infoTextH
+            var rows: [CGFloat] = [singleSizeRowH]
             if showDims { rows.append(infoTextH) }
             rows.append(infoTextH)
             if showOwner { rows.append(infoTextH) }
@@ -1045,9 +1135,24 @@ public final class FileInfoWindowController: GotooAccessibleWindowController, Go
             let valX = innerPad + keyW + layout.dimension(6)
             var rowTop = infoCardH - cardPadTop
 
-            multiSizeKeyLabel.frame = NSRect(x: innerPad, y: rowTop - infoTextH, width: keyW, height: infoTextH)
-            multiSizeValLabel.frame = NSRect(x: valX, y: rowTop - infoTextH, width: max(60, cardW - valX - innerPad), height: infoTextH)
-            rowTop -= infoTextH + infoRowGap
+            if canCalculateMultiRemoteSize {
+                let calcW = max(layout.targetWidth(64), ceil(multiCalcRemoteSizeBtn.intrinsicContentSize.width))
+                let sizeRowBottom = rowTop - infoBtnRowH
+                let sizeLabelY = sizeRowBottom + floor((infoBtnRowH - infoTextH) / 2)
+                multiSizeKeyLabel.frame = NSRect(x: innerPad, y: sizeLabelY, width: keyW, height: infoTextH)
+                multiCalcRemoteSizeBtn.frame = NSRect(x: cardW - innerPad - calcW, y: sizeRowBottom, width: calcW, height: infoBtnRowH)
+                multiSizeValLabel.frame = NSRect(
+                    x: valX,
+                    y: sizeLabelY,
+                    width: max(60, multiCalcRemoteSizeBtn.frame.minX - layout.dimension(8) - valX),
+                    height: infoTextH
+                )
+                rowTop = sizeRowBottom - infoRowGap
+            } else {
+                multiSizeKeyLabel.frame = NSRect(x: innerPad, y: rowTop - infoTextH, width: keyW, height: infoTextH)
+                multiSizeValLabel.frame = NSRect(x: valX, y: rowTop - infoTextH, width: max(60, cardW - valX - innerPad), height: infoTextH)
+                rowTop -= infoTextH + infoRowGap
+            }
 
             let copyAllW = max(layout.targetWidth(70), ceil(copyAllBtn.intrinsicContentSize.width))
             let pathRowBottom = rowTop - infoBtnRowH
@@ -1079,9 +1184,24 @@ public final class FileInfoWindowController: GotooAccessibleWindowController, Go
             let valX = innerPad + keyW + layout.dimension(6)
             var rowTop = infoCardH - cardPadTop
 
-            singleSizeKeyLabel.frame = NSRect(x: innerPad, y: rowTop - infoTextH, width: keyW, height: infoTextH)
-            sizeValLabel.frame = NSRect(x: valX, y: rowTop - infoTextH, width: max(60, cardW - valX - innerPad), height: infoTextH)
-            rowTop -= infoTextH + infoRowGap
+            if canCalculateSingleRemoteSize {
+                let calcW = max(layout.targetWidth(64), ceil(singleCalcRemoteSizeBtn.intrinsicContentSize.width))
+                let sizeRowBottom = rowTop - infoBtnRowH
+                let sizeLabelY = sizeRowBottom + floor((infoBtnRowH - infoTextH) / 2)
+                singleSizeKeyLabel.frame = NSRect(x: innerPad, y: sizeLabelY, width: keyW, height: infoTextH)
+                singleCalcRemoteSizeBtn.frame = NSRect(x: cardW - innerPad - calcW, y: sizeRowBottom, width: calcW, height: infoBtnRowH)
+                sizeValLabel.frame = NSRect(
+                    x: valX,
+                    y: sizeLabelY,
+                    width: max(60, singleCalcRemoteSizeBtn.frame.minX - layout.dimension(8) - valX),
+                    height: infoTextH
+                )
+                rowTop = sizeRowBottom - infoRowGap
+            } else {
+                singleSizeKeyLabel.frame = NSRect(x: innerPad, y: rowTop - infoTextH, width: keyW, height: infoTextH)
+                sizeValLabel.frame = NSRect(x: valX, y: rowTop - infoTextH, width: max(60, cardW - valX - innerPad), height: infoTextH)
+                rowTop -= infoTextH + infoRowGap
+            }
 
             singleDimsKeyLabel.isHidden = !showDims
             dimsValLabel.isHidden = !showDims
@@ -1270,6 +1390,8 @@ public final class FileInfoWindowController: GotooAccessibleWindowController, Go
 
             sizeValLabel.stringValue = "—"
             multiSizeValLabel.stringValue = "—"
+            singleCalcRemoteSizeBtn.isHidden = true
+            multiCalcRemoteSizeBtn.isHidden = true
             dimsValLabel.stringValue = "—"
             origValLabel.stringValue = ""
             ownerGroupValLabel.stringValue = ""
@@ -1322,6 +1444,7 @@ public final class FileInfoWindowController: GotooAccessibleWindowController, Go
             updateImmediateSingleHeaderAndInfo()
         }
 
+        syncRemoteSizeButtonsState()
         updateImmediateMetadataControls()
         layoutPersistentViews()
         applyTheme()
@@ -1557,7 +1680,9 @@ public final class FileInfoWindowController: GotooAccessibleWindowController, Go
 
             // Start directory size / thumbnail async work after debounce check
             if isMulti {
-                self.startMultiDirectorySizeTask(localURLs: localURLs, count: totalCount, generation: generation)
+                if !localURLs.isEmpty {
+                    self.startMultiDirectorySizeTask(localURLs: localURLs, count: totalCount, generation: generation)
+                }
             } else if let currentEntry = singleEntry {
                 self.startSingleMediaAndSizeTasks(for: currentEntry, generation: generation)
             }
@@ -1575,6 +1700,123 @@ public final class FileInfoWindowController: GotooAccessibleWindowController, Go
 
             guard !Task.isCancelled, self.selectionGeneration == generation, let snapshot else { return }
             self.applyMetadataSnapshot(snapshot)
+        }
+    }
+
+    private func syncRemoteSizeButtonsState() {
+        singleCalcRemoteSizeBtn.isHidden = !canCalculateSingleRemoteSize
+        multiCalcRemoteSizeBtn.isHidden = !canCalculateMultiRemoteSize
+
+        let buttonTitle =
+            isCalculatingRemoteSize
+            ? GotooL10n.text("remoteSize.action.cancel", defaultValue: "Cancel")
+            : GotooL10n.text("remoteSize.action.calculate", defaultValue: "Calculate")
+        let buttonSymbol = isCalculatingRemoteSize ? "xmark" : "arrow.clockwise"
+        let buttonTooltip =
+            isCalculatingRemoteSize
+            ? GotooL10n.text("remoteSize.tooltip.cancel", defaultValue: "Cancel remote folder size calculation")
+            : GotooL10n.text("remoteSize.tooltip.calculate", defaultValue: "Calculate remote folder size")
+
+        for btn in [singleCalcRemoteSizeBtn, multiCalcRemoteSizeBtn] {
+            btn.title = buttonTitle
+            btn.symbolName = buttonSymbol
+            btn.toolTip = buttonTooltip
+            btn.setAccessibilityLabel(buttonTooltip)
+            btn.invalidateIntrinsicContentSize()
+            btn.needsDisplay = true
+        }
+    }
+
+    private func defaultSizePlaceholderText() -> String {
+        if entries.count > 1 {
+            let immediateFileBytes = entries.compactMap { (!$0.isDirectory) ? $0.fileSize : nil }.reduce(0, +)
+            return "\(FileSizeFormatter.formatSystem(immediateFileBytes)) (\(immediateFileBytes) 字节)"
+        }
+        return "—"
+    }
+
+    private func formattedRemoteSizeText(for result: NetworkService.RemoteDirectorySizeResult) -> String {
+        let formatted = FileSizeFormatter.formatSystem(result.bytes)
+        if let itemCount = result.itemCount {
+            return String(
+                format: GotooL10n.text("remoteSize.format.bytesAndItems", defaultValue: "%@ (%lld bytes · %d items)"),
+                formatted,
+                result.bytes,
+                itemCount
+            )
+        }
+        return String(
+            format: GotooL10n.text("remoteSize.format.bytesOnly", defaultValue: "%@ (%lld bytes)"),
+            formatted,
+            result.bytes
+        )
+    }
+
+    @objc private func toggleRemoteSizeCalculation() {
+        if isCalculatingRemoteSize {
+            remoteSizeTask?.cancel()
+            remoteSizeTask = nil
+            isCalculatingRemoteSize = false
+            if isMultiSelectionMode {
+                multiSizeValLabel.stringValue = defaultSizePlaceholderText()
+            } else {
+                sizeValLabel.stringValue = defaultSizePlaceholderText()
+            }
+            syncRemoteSizeButtonsState()
+            layoutPersistentViews()
+            setStatusHint(
+                GotooL10n.text("remoteSize.error.cancelled", defaultValue: "Remote folder size calculation was cancelled"),
+                severity: .info
+            )
+            return
+        }
+
+        guard let sizeContext = remoteSizeContext else { return }
+        remoteSizeTask?.cancel()
+        isCalculatingRemoteSize = true
+        let generation = selectionGeneration
+        let calculatingText = GotooL10n.text("remoteSize.status.calculating", defaultValue: "Calculating…")
+        if isMultiSelectionMode {
+            multiSizeValLabel.stringValue = calculatingText
+        } else {
+            sizeValLabel.stringValue = calculatingText
+        }
+        setStatusHint("", severity: .info, announce: false)
+        syncRemoteSizeButtonsState()
+        layoutPersistentViews()
+
+        remoteSizeTask = Task { @MainActor [weak self] in
+            defer {
+                if let self, self.selectionGeneration == generation {
+                    self.remoteSizeTask = nil
+                    self.isCalculatingRemoteSize = false
+                    self.syncRemoteSizeButtonsState()
+                    self.layoutPersistentViews()
+                }
+            }
+            let result = await sizeContext.onCalculateSize()
+            guard let self, !Task.isCancelled, self.selectionGeneration == generation else { return }
+
+            switch result {
+            case .success(let stats):
+                let displayText = self.formattedRemoteSizeText(for: stats)
+                if self.isMultiSelectionMode {
+                    self.multiSizeValLabel.stringValue = displayText
+                } else {
+                    self.sizeValLabel.stringValue = displayText
+                    if let activeEntry = self.entries.first {
+                        self.singleSubtitleLabel.stringValue = "\(activeEntry.localizedKind) · \(FileSizeFormatter.formatSystem(stats.bytes))"
+                    }
+                }
+                self.setStatusHint("", severity: .success, announce: false)
+            case .failure(let err):
+                if self.isMultiSelectionMode {
+                    self.multiSizeValLabel.stringValue = self.defaultSizePlaceholderText()
+                } else {
+                    self.sizeValLabel.stringValue = self.defaultSizePlaceholderText()
+                }
+                self.setStatusHint(err.message, severity: .error)
+            }
         }
     }
 
@@ -2153,6 +2395,8 @@ public final class FileInfoWindowController: GotooAccessibleWindowController, Go
         clearTagBtn.needsDisplay = true
         copyPathBtn.needsDisplay = true
         copyAllBtn.needsDisplay = true
+        singleCalcRemoteSizeBtn.needsDisplay = true
+        multiCalcRemoteSizeBtn.needsDisplay = true
         hashBtn.needsDisplay = true
         closeBtn.needsDisplay = true
         for row in permChecks {
@@ -2228,9 +2472,13 @@ public final class FileInfoWindowController: GotooAccessibleWindowController, Go
 
         copyPathBtn.font = DesignTokens.fontMicro(10)
         copyAllBtn.font = DesignTokens.fontMicro(10)
+        singleCalcRemoteSizeBtn.font = DesignTokens.fontMicro(10)
+        multiCalcRemoteSizeBtn.font = DesignTokens.fontMicro(10)
         for btn in [
             copyPathBtn,
             copyAllBtn,
+            singleCalcRemoteSizeBtn,
+            multiCalcRemoteSizeBtn,
             clearTagBtn,
             saveCommentBtn,
             changeAllBtn,
@@ -2388,12 +2636,17 @@ public final class FileInfoWindowController: GotooAccessibleWindowController, Go
         clearTag()
     }
 
+    public func triggerCalculateRemoteSizeForTesting() {
+        toggleRemoteSizeCalculation()
+    }
+
     public func waitForPendingOperationsForTesting() async {
         while true {
             let currentMetadata = metadataTask
             let currentDirSize = dirSizeTask
+            let currentRemoteSize = remoteSizeTask
             let currentWrites = Array(pendingWriteTasks.values)
-            if currentMetadata == nil && currentDirSize == nil && currentWrites.isEmpty {
+            if currentMetadata == nil && currentDirSize == nil && currentRemoteSize == nil && currentWrites.isEmpty {
                 break
             }
             if let currentMetadata {
@@ -2401,6 +2654,9 @@ public final class FileInfoWindowController: GotooAccessibleWindowController, Go
             }
             if let currentDirSize {
                 await currentDirSize.value
+            }
+            if let currentRemoteSize {
+                await currentRemoteSize.value
             }
             for writeTask in currentWrites {
                 await writeTask.value

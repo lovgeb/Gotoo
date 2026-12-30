@@ -1,6 +1,7 @@
 import AppKit
 import Foundation
 import Testing
+import os
 @testable import GotooCore
 
 @Suite("Preview Panel Gating Tests", .serialized)
@@ -370,5 +371,94 @@ struct PreviewPanelGatingTests {
         #expect(preview.isPreviewSectionVisible == false)
         #expect(preview.isMetaCardVisible == true)
         #expect(preview.backgroundTaskSpawnCountForTesting == 1)
+    }
+
+    @MainActor
+    @Test("Inspector shows on-demand remote size button, adapts below 246pt, and cancels on selection change")
+    func remoteFolderInspectorButtonCompactModeAndCancellation() async throws {
+        _ = NSApplication.shared
+        let sftpFolderURL = try #require(URL(string: "sftp://example.com/srv/backups"))
+        let webdavFolderURL = try #require(URL(string: "https://dav.example.com/shared/docs"))
+        let remoteSFTPFolder = FileEntry(
+            url: sftpFolderURL,
+            name: "backups",
+            isDirectory: true,
+            fileSize: nil,
+            isRemote: true
+        )
+        let remoteWebDAVFolder = FileEntry(
+            url: webdavFolderURL,
+            name: "docs",
+            isDirectory: true,
+            fileSize: nil,
+            isRemote: true
+        )
+
+        let preview = PreviewPanelView(frame: NSRect(x: 0, y: 0, width: 320, height: 560))
+        preview.disableLiveQuickLookView = true
+
+        // Wide inspector (>= 246pt): shows button with label and skips automatic directory scan
+        preview.setEntries([remoteSFTPFolder])
+        preview.layoutSubtreeIfNeeded()
+        #expect(preview.isLazyPreviewVisibleForTesting == true)
+        #expect(preview.isCalculateRemoteSizeButtonVisibleForTesting == true)
+        #expect(preview.directoryScanCountForTesting == 0)
+        #expect(preview.isCalculateRemoteSizeButtonCompactIconOnlyForTesting == false)
+        #expect(preview.calculateRemoteSizeButtonForTesting.horizontalPadding == 12)
+        #expect(preview.sizeRowTextForTesting == "—")
+
+        // Narrow inspector (< 246pt): switches calculateRemoteSizeBtn to compact icon-only with 8pt padding
+        preview.frame = NSRect(x: 0, y: 0, width: 230, height: 560)
+        preview.layoutSubtreeIfNeeded()
+        #expect(preview.isCalculateRemoteSizeButtonCompactIconOnlyForTesting == true)
+        #expect(preview.calculateRemoteSizeButtonForTesting.horizontalPadding == 8)
+
+        // Restoring width >= 246pt restores label mode and 12pt padding
+        preview.frame = NSRect(x: 0, y: 0, width: 300, height: 560)
+        preview.layoutSubtreeIfNeeded()
+        #expect(preview.isCalculateRemoteSizeButtonCompactIconOnlyForTesting == false)
+        #expect(preview.calculateRemoteSizeButtonForTesting.horizontalPadding == 12)
+
+        // WebDAV https remote directory is treated as a remote folder (not a web link)
+        preview.setEntries([remoteWebDAVFolder])
+        preview.layoutSubtreeIfNeeded()
+        #expect(preview.isCalculateRemoteSizeButtonVisibleForTesting == true)
+
+        // Trigger on-demand calculation and verify success updates sizeRow
+        preview.onCalculateRemoteDirectorySize = { _ in
+            .success(NetworkService.RemoteDirectorySizeResult(bytes: 4096, itemCount: 3, usedShellDU: false))
+        }
+        preview.triggerCalculateRemoteSizeForTesting()
+        await preview.waitForRemoteSizeTaskForTesting()
+        #expect(preview.sizeRowTextForTesting.contains("3"))
+        #expect(preview.isCalculatingRemoteSizeForTesting == false)
+
+        // Selection change cancels an in-flight remote size calculation cleanly
+        let cancelFlag = RemoteSizeCancellationProbe()
+        preview.onCalculateRemoteDirectorySize = { _ in
+            await withTaskCancellationHandler {
+                try? await Task.sleep(for: .seconds(5))
+                return .success(NetworkService.RemoteDirectorySizeResult(bytes: 9999, itemCount: 1))
+            } onCancel: {
+                cancelFlag.markCancelled()
+            }
+        }
+        preview.triggerCalculateRemoteSizeForTesting()
+        #expect(preview.isCalculatingRemoteSizeForTesting == true)
+        await Task.yield()
+        preview.setEntries([remoteSFTPFolder])
+        #expect(preview.isCalculatingRemoteSizeForTesting == false)
+        try await Task.sleep(for: .milliseconds(50))
+        #expect(cancelFlag.wasCancelled == true)
+    }
+}
+
+private final class RemoteSizeCancellationProbe: Sendable {
+    private let state = OSAllocatedUnfairLock(initialState: false)
+
+    var wasCancelled: Bool { state.withLock { $0 } }
+
+    func markCancelled() {
+        state.withLock { $0 = true }
     }
 }

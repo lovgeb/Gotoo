@@ -3863,6 +3863,270 @@ public enum NetworkService {
         ).map { _ in () }
     }
 
+    // MARK: - On-Demand Remote Directory Size Calculation
+
+    public struct RemoteDirectorySizeResult: Sendable, Equatable {
+        public let bytes: Int64
+        public let itemCount: Int?
+        public let usedShellDU: Bool
+        public let reachedDepthLimit: Bool
+
+        public init(
+            bytes: Int64,
+            itemCount: Int? = nil,
+            usedShellDU: Bool = false,
+            reachedDepthLimit: Bool = false
+        ) {
+            self.bytes = bytes
+            self.itemCount = itemCount
+            self.usedShellDU = usedShellDU
+            self.reachedDepthLimit = reachedDepthLimit
+        }
+    }
+
+    public static func normalizeRemoteSizePath(_ remotePath: String) -> String {
+        var normalized = remotePath.trimmingCharacters(in: .whitespacesAndNewlines)
+        if normalized.isEmpty {
+            return "/"
+        }
+        while normalized.contains("//") {
+            normalized = normalized.replacingOccurrences(of: "//", with: "/")
+        }
+        if normalized != "/" && normalized.hasSuffix("/") {
+            normalized = String(normalized.dropLast())
+        }
+        if !normalized.hasPrefix("/") && !normalized.hasPrefix("~") {
+            normalized = "/\(normalized)"
+        }
+        return normalized.isEmpty ? "/" : normalized
+    }
+
+    public static func buildRemoteDirectorySizeCommand(remotePath: String) -> String {
+        let normalized = normalizeRemoteSizePath(remotePath)
+        return "du -sk \(QuickLaunchService.shellQuote(normalized))"
+    }
+
+    /// Parses kilobyte output from `du -sk <path>` into bytes.
+    public static func parseRemoteDUOutput(_ output: String) -> Int64? {
+        let lines = output
+            .components(separatedBy: .newlines)
+            .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
+            .filter { !$0.isEmpty }
+        var parsedBytes: Int64?
+        for line in lines {
+            let tokens = line.split(maxSplits: 1, omittingEmptySubsequences: true, whereSeparator: { $0 == " " || $0 == "\t" })
+            guard let first = tokens.first, let kilobytes = Int64(first), kilobytes >= 0 else {
+                continue
+            }
+            let (bytes, overflow) = kilobytes.multipliedReportingOverflow(by: 1024)
+            parsedBytes = overflow ? Int64.max : bytes
+        }
+        return parsedBytes
+    }
+
+    public static func calculateDirectorySizeByTraversal(
+        rootPath: String,
+        maxDepth: Int = 32,
+        listDirectory: @escaping @Sendable (String) async -> Result<[FileEntry], FileOpError>
+    ) async -> Result<RemoteDirectorySizeResult, FileOpError> {
+        let effectiveMaxDepth = max(0, maxDepth)
+        var visitedPaths: Set<String> = []
+        var totalBytes: Int64 = 0
+        var itemCount = 0
+        var reachedDepthLimit = false
+
+        func cancelledError() -> FileOpError {
+            FileOpError(
+                message: GotooL10n.text(
+                    "remoteSize.error.cancelled",
+                    defaultValue: "Remote folder size calculation was cancelled"
+                )
+            )
+        }
+
+        func walk(remoteDir: String, depth: Int) async -> FileOpError? {
+            if Task.isCancelled {
+                return cancelledError()
+            }
+            let normalized = normalizeRemoteSizePath(remoteDir)
+            guard visitedPaths.insert(normalized).inserted else {
+                return nil
+            }
+            if depth > effectiveMaxDepth {
+                reachedDepthLimit = true
+                return nil
+            }
+
+            let listResult = await listDirectory(normalized)
+            if Task.isCancelled {
+                return cancelledError()
+            }
+            let items: [FileEntry]
+            switch listResult {
+            case .success(let entries):
+                items = entries
+            case .failure(let err):
+                return err
+            }
+
+            for item in items {
+                if Task.isCancelled {
+                    return cancelledError()
+                }
+                if item.name == "." || item.name == ".." {
+                    continue
+                }
+                itemCount += 1
+                if item.isSymlink {
+                    if let fileSize = item.fileSize, fileSize > 0 {
+                        let (sum, overflow) = totalBytes.addingReportingOverflow(fileSize)
+                        totalBytes = overflow ? Int64.max : sum
+                    }
+                    continue
+                }
+                if item.isDirectory {
+                    let rawChildPath =
+                        item.url.path.isEmpty
+                        ? (normalized == "/" ? "/\(item.name)" : "\(normalized)/\(item.name)")
+                        : item.url.path
+                    if let err = await walk(remoteDir: rawChildPath, depth: depth + 1) {
+                        return err
+                    }
+                } else if let fileSize = item.fileSize, fileSize > 0 {
+                    let (sum, overflow) = totalBytes.addingReportingOverflow(fileSize)
+                    totalBytes = overflow ? Int64.max : sum
+                }
+            }
+            return nil
+        }
+
+        if let err = await walk(remoteDir: rootPath, depth: 0) {
+            return .failure(err)
+        }
+        return .success(
+            RemoteDirectorySizeResult(
+                bytes: totalBytes,
+                itemCount: itemCount,
+                usedShellDU: false,
+                reachedDepthLimit: reachedDepthLimit
+            )
+        )
+    }
+
+    internal static func calculateSFTPDirectorySize(
+        remotePath: String,
+        maxDepth: Int = 32,
+        runShellDU: @escaping @Sendable (String) async -> Result<String, FileOpError>,
+        listDirectory: @escaping @Sendable (String) async -> Result<[FileEntry], FileOpError>
+    ) async -> Result<RemoteDirectorySizeResult, FileOpError> {
+        if Task.isCancelled {
+            return .failure(
+                FileOpError(
+                    message: GotooL10n.text(
+                        "remoteSize.error.cancelled",
+                        defaultValue: "Remote folder size calculation was cancelled"
+                    )
+                )
+            )
+        }
+
+        let command = buildRemoteDirectorySizeCommand(remotePath: remotePath)
+        let shellResult = await runShellDU(command)
+        if Task.isCancelled {
+            return .failure(
+                FileOpError(
+                    message: GotooL10n.text(
+                        "remoteSize.error.cancelled",
+                        defaultValue: "Remote folder size calculation was cancelled"
+                    )
+                )
+            )
+        }
+
+        if case .success(let output) = shellResult, let bytes = parseRemoteDUOutput(output) {
+            return .success(
+                RemoteDirectorySizeResult(
+                    bytes: bytes,
+                    itemCount: nil,
+                    usedShellDU: true,
+                    reachedDepthLimit: false
+                )
+            )
+        }
+
+        // Fall back to recursive SFTP listing when SSH shell execution is unavailable or rejected.
+        return await calculateDirectorySizeByTraversal(
+            rootPath: remotePath,
+            maxDepth: maxDepth,
+            listDirectory: listDirectory
+        )
+    }
+
+    public static func calculateRemoteDirectorySize(
+        config: ServerConnectionConfig,
+        remotePath: String,
+        password: String? = nil,
+        tailscaleRoute: TailscaleDialRoute? = nil,
+        maxDepth: Int = 32
+    ) async -> Result<RemoteDirectorySizeResult, FileOpError> {
+        switch config.kind {
+        case .sftp, .ssh:
+            return await calculateSFTPDirectorySize(
+                remotePath: remotePath,
+                maxDepth: maxDepth,
+                runShellDU: { command in
+                    await runSSHCommand(
+                        config: config,
+                        remoteCommand: command,
+                        password: password,
+                        tailscaleRoute: tailscaleRoute,
+                        timeoutSeconds: 60
+                    )
+                },
+                listDirectory: { path in
+                    await BlockingIOExecutor.run(qos: .userInitiated) {
+                        listSFTP(
+                            config: config,
+                            remotePath: path,
+                            password: password,
+                            tailscaleRoute: tailscaleRoute
+                        )
+                    }
+                }
+            )
+        case .webdav:
+            return await calculateDirectorySizeByTraversal(
+                rootPath: remotePath,
+                maxDepth: maxDepth,
+                listDirectory: { path in
+                    await listWebDAV(
+                        config: config,
+                        remotePath: path,
+                        password: password,
+                        tailscaleRoute: tailscaleRoute
+                    )
+                }
+            )
+        case .ftp:
+            return await FTPService.calculateFTPDirectorySize(
+                config: config,
+                remotePath: remotePath,
+                password: password,
+                tailscaleRoute: tailscaleRoute,
+                maxDepth: maxDepth
+            )
+        case .smb:
+            return .failure(
+                FileOpError(
+                    message: GotooL10n.text(
+                        "remoteSize.error.unsupportedProtocol",
+                        defaultValue: "Remote folder size calculation is not supported for this protocol."
+                    )
+                )
+            )
+        }
+    }
+
     public static func parseSFTPLongListing(
         _ output: String,
         config: ServerConnectionConfig,

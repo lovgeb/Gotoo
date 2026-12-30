@@ -983,6 +983,35 @@ public enum FTPService {
         }
     }
 
+    public static func calculateFTPDirectorySize(
+        config: ServerConnectionConfig,
+        remotePath: String,
+        password: String? = nil,
+        tailscaleRoute: TailscaleDialRoute? = nil,
+        maxDepth: Int = 32
+    ) async -> Result<NetworkService.RemoteDirectorySizeResult, FileOpError> {
+        let normalizedPath: String
+        switch validateFTPRemotePath(remotePath) {
+        case .success(let valid): normalizedPath = valid
+        case .failure(let err): return .failure(err)
+        }
+
+        return await NetworkService.calculateDirectorySizeByTraversal(
+            rootPath: normalizedPath,
+            maxDepth: maxDepth,
+            listDirectory: { path in
+                await BlockingIOExecutor.run(qos: .userInitiated) {
+                    listFTP(
+                        config: config,
+                        remotePath: path,
+                        password: password,
+                        tailscaleRoute: tailscaleRoute
+                    )
+                }
+            }
+        )
+    }
+
     public static func downloadFTP(
         config: ServerConnectionConfig,
         remotePath: String,
