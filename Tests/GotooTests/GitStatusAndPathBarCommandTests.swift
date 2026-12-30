@@ -372,6 +372,29 @@ struct GitStatusAndPathBarCommandTests {
         #expect(commonPrefixMatch == "code S")
     }
 
+    @Test("PathBarCommandRouter.completeCommandArgument skips hidden directories for absolute dot-prefixed arguments")
+    func commandArgumentAbsolutePathSkipsHiddenDirectories() throws {
+        let fm = FileManager.default
+        let tempRoot = fm.temporaryDirectory.appendingPathComponent("gotoo-cmd-abs-hidden-\(UUID().uuidString)", isDirectory: true)
+        let hiddenDir = tempRoot.appendingPathComponent(".secret", isDirectory: true)
+        let visibleDir = tempRoot.appendingPathComponent("VisibleDir", isDirectory: true)
+        try fm.createDirectory(at: hiddenDir, withIntermediateDirectories: true)
+        try fm.createDirectory(at: visibleDir, withIntermediateDirectories: true)
+        defer { try? fm.removeItem(at: tempRoot) }
+
+        let hiddenMatch = PathBarCommandRouter.completeCommandArgument(
+            in: "zed \(tempRoot.appendingPathComponent(".sec").path)",
+            baseURL: tempRoot
+        )
+        #expect(hiddenMatch == nil)
+
+        let visibleMatch = PathBarCommandRouter.completeCommandArgument(
+            in: "zed \(tempRoot.appendingPathComponent("Vis").path)",
+            baseURL: tempRoot
+        )
+        #expect(visibleMatch == "zed \(visibleDir.path)/")
+    }
+
     // MARK: - 4. Chip Visibility & Popover Actions
 
     @Test("StatusBarPathView and PathBarView show Git chip for local Git status and hide for cloud, remote, archive, non-Git, and narrow widths")

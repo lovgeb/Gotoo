@@ -506,68 +506,11 @@ public final class PathBarView: GotooFocusableView, NSTextFieldDelegate {
         ) {
             return completedCommand
         }
-        let trimmed = input.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmed.isEmpty else { return nil }
-        let hadTilde = trimmed.hasPrefix("~")
-        let expanded = (trimmed as NSString).expandingTildeInPath
-        let fm = FileManager.default
-
-        let searchDir: URL
-        let prefix: String
-        if expanded.hasSuffix("/") {
-            searchDir = URL(fileURLWithPath: expanded)
-            prefix = ""
-        } else {
-            let url = URL(fileURLWithPath: expanded)
-            searchDir = url.deletingLastPathComponent()
-            prefix = url.lastPathComponent
-        }
-
-        let allowHidden = includeHiddenFiles || prefix.hasPrefix(".")
-        let enumerationOptions: FileManager.DirectoryEnumerationOptions = allowHidden ? [] : [.skipsHiddenFiles]
-
-        let candidates =
-            (try? fm.contentsOfDirectory(
-                at: searchDir,
-                includingPropertiesForKeys: [.isDirectoryKey],
-                options: enumerationOptions
-            ))?.filter { url in
-                let isDir = (try? url.resourceValues(forKeys: [.isDirectoryKey]).isDirectory) ?? false
-                guard isDir else { return false }
-                let name = url.lastPathComponent
-                if !allowHidden && name.hasPrefix(".") { return false }
-                if prefix.isEmpty { return true }
-                return name.lowercased().hasPrefix(prefix.lowercased())
-            }.sorted { $0.lastPathComponent.localizedStandardCompare($1.lastPathComponent) == .orderedAscending } ?? []
-
-        guard !candidates.isEmpty else { return nil }
-        let matchedNames = candidates.map(\.lastPathComponent)
-        let common = longestCommonPrefix(matchedNames)
-        guard !common.isEmpty else { return nil }
-
-        let targetURL = searchDir.appendingPathComponent(common)
-        var outPath = targetURL.path
-        if candidates.count == 1 && !outPath.hasSuffix("/") {
-            outPath += "/"
-        }
-        if hadTilde {
-            let home = FileManager.default.homeDirectoryForCurrentUser.path
-            if outPath.hasPrefix(home) {
-                outPath = "~" + String(outPath.dropFirst(home.count))
-            }
-        }
-        return outPath
-    }
-
-    private static func longestCommonPrefix(_ strings: [String]) -> String {
-        guard let first = strings.first else { return "" }
-        var prefix = first
-        for s in strings.dropFirst() {
-            while !s.lowercased().hasPrefix(prefix.lowercased()) && !prefix.isEmpty {
-                prefix.removeLast()
-            }
-        }
-        return prefix
+        return PathBarCommandRouter.completeAbsoluteOrHomePathPrefix(
+            input,
+            includeHiddenFiles: includeHiddenFiles,
+            allowDotPrefixedHiddenFiles: true
+        )
     }
 
     public override func draggingEntered(_ sender: NSDraggingInfo) -> NSDragOperation {
