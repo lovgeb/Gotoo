@@ -2126,6 +2126,41 @@ public enum FileService {
         }
     }
 
+    public struct TimestampChangeRecord: Sendable, Equatable {
+        public let url: URL
+        public let previousCreationDate: Date?
+        public let previousModificationDate: Date?
+        public let updatedCreationDate: Date?
+        public let updatedModificationDate: Date?
+
+        public init(
+            url: URL,
+            previousCreationDate: Date?,
+            previousModificationDate: Date?,
+            updatedCreationDate: Date?,
+            updatedModificationDate: Date?
+        ) {
+            self.url = url
+            self.previousCreationDate = previousCreationDate
+            self.previousModificationDate = previousModificationDate
+            self.updatedCreationDate = updatedCreationDate
+            self.updatedModificationDate = updatedModificationDate
+        }
+    }
+
+    public struct TimestampUpdateResult: Sendable {
+        public let applied: [TimestampChangeRecord]
+        public let failures: [String]
+
+        public init(applied: [TimestampChangeRecord], failures: [String]) {
+            self.applied = applied
+            self.failures = failures
+        }
+
+        public var hasFailures: Bool { !failures.isEmpty }
+        public var errorMessage: String? { failures.isEmpty ? nil : failures.joined(separator: "\n") }
+    }
+
     public static func touchModificationDate(_ entries: [FileEntry], date: Date = Date()) -> OpResult {
         let fm = FileManager.default
         var failures: [String] = []
@@ -2137,6 +2172,67 @@ public enum FileService {
             }
         }
         return failures.isEmpty ? .success(()) : .failure(FileOpError(message: failures.joined(separator: "\n")))
+    }
+
+    /// Updates creation and/or modification timestamps on local file URLs, returning per-item undo records and mapped errors.
+    public static func setTimestamps(
+        _ urls: [URL],
+        creationDate: Date?,
+        modificationDate: Date?
+    ) -> TimestampUpdateResult {
+        guard creationDate != nil || modificationDate != nil else {
+            return TimestampUpdateResult(applied: [], failures: [])
+        }
+        let fm = FileManager.default
+        var applied: [TimestampChangeRecord] = []
+        var failures: [String] = []
+
+        for url in urls {
+            let itemName = url.lastPathComponent.isEmpty ? url.path : url.lastPathComponent
+            do {
+                let priorAttrs = try fm.attributesOfItem(atPath: url.path)
+                let priorCreation = priorAttrs[.creationDate] as? Date
+                let priorModification = priorAttrs[.modificationDate] as? Date
+
+                var attrsToSet: [FileAttributeKey: Any] = [:]
+                if let creationDate {
+                    attrsToSet[.creationDate] = creationDate
+                }
+                if let modificationDate {
+                    attrsToSet[.modificationDate] = modificationDate
+                }
+                try fm.setAttributes(attrsToSet, ofItemAtPath: url.path)
+
+                let afterAttrs = try? fm.attributesOfItem(atPath: url.path)
+                let updatedCreation: Date? =
+                    creationDate != nil ? ((afterAttrs?[.creationDate] as? Date) ?? creationDate) : nil
+                let updatedModification: Date? =
+                    modificationDate != nil ? ((afterAttrs?[.modificationDate] as? Date) ?? modificationDate) : nil
+
+                applied.append(
+                    TimestampChangeRecord(
+                        url: url,
+                        previousCreationDate: creationDate != nil ? priorCreation : nil,
+                        previousModificationDate: modificationDate != nil ? priorModification : nil,
+                        updatedCreationDate: updatedCreation,
+                        updatedModificationDate: updatedModification
+                    )
+                )
+            } catch {
+                failures.append(formatItemFailure(name: itemName, reason: UserFacingErrorMapper.map(error).message))
+            }
+        }
+
+        return TimestampUpdateResult(applied: applied, failures: failures)
+    }
+
+    /// Convenience overload accepting `FileEntry` values for timestamp updates.
+    public static func setTimestamps(
+        _ entries: [FileEntry],
+        creationDate: Date?,
+        modificationDate: Date?
+    ) -> TimestampUpdateResult {
+        setTimestamps(entries.map(\.url), creationDate: creationDate, modificationDate: modificationDate)
     }
 
     public struct FolderOperationResult: Sendable {

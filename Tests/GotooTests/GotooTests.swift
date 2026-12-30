@@ -13088,4 +13088,134 @@ struct GotooTests {
         #expect(elapsed < .milliseconds(50))
         inspector.updateSelection(entries: [])
     }
+
+    @MainActor
+    @Test(
+        "FileInfoWindowController edits timestamps for single and multi-item selections with mixed-state preservation, remote/archive disabling, and undo/redo"
+    )
+    func fileInfoEditableTimestampsMixedStatesRemoteArchiveAndUndoRedo() async throws {
+        _ = NSApplication.shared
+        let dir = try makeTempDir()
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        let fileA = dir.appendingPathComponent("first.txt")
+        let fileB = dir.appendingPathComponent("second.txt")
+        try Data("first".utf8).write(to: fileA)
+        try Data("second".utf8).write(to: fileB)
+
+        let fm = FileManager.default
+        let createdA = Date(timeIntervalSince1970: 1_672_531_200)
+        let modifiedA = Date(timeIntervalSince1970: 1_675_209_600)
+        let createdB = Date(timeIntervalSince1970: 1_704_067_200)
+        let modifiedB = Date(timeIntervalSince1970: 1_706_745_600)
+        try fm.setAttributes([.creationDate: createdA, .modificationDate: modifiedA], ofItemAtPath: fileA.path)
+        try fm.setAttributes([.creationDate: createdB, .modificationDate: modifiedB], ofItemAtPath: fileB.path)
+
+        let entryA = FileService.makeEntry(for: fileA)
+        let entryB = FileService.makeEntry(for: fileB)
+
+        // 1. Single-item timestamp edit, label association, pointer target height, onMetadataChanged, and undo/redo
+        let singleInfo = FileInfoWindowController(entry: entryA)
+        defer { singleInfo.close() }
+        await singleInfo.waitForPendingOperationsForTesting()
+
+        #expect(singleInfo.isTimestampsEditable == true)
+        #expect(singleInfo.isCreatedDatePickerEnabled == true)
+        #expect(singleInfo.isModifiedDatePickerEnabled == true)
+        #expect(singleInfo.applyTimestampsButtonForTesting.frame.height >= DesignTokens.minPointerTarget)
+        #expect(singleInfo.createdDatePickerForTesting.frame.height >= DesignTokens.minPointerTarget)
+        #expect(singleInfo.modifiedDatePickerForTesting.frame.height >= DesignTokens.minPointerTarget)
+        #expect((singleInfo.createdDatePickerForTesting.accessibilityTitleUIElement() as? NSObject) === singleInfo.createdDateLabelForTesting)
+        #expect((singleInfo.modifiedDatePickerForTesting.accessibilityTitleUIElement() as? NSObject) === singleInfo.modifiedDateLabelForTesting)
+
+        var metadataChangedCount = 0
+        singleInfo.onMetadataChanged = { metadataChangedCount += 1 }
+
+        let newCreatedA = Date(timeIntervalSince1970: 1_710_000_000)
+        let newModifiedA = Date(timeIntervalSince1970: 1_712_000_000)
+        singleInfo.setCreatedDateForTesting(newCreatedA)
+        singleInfo.setModifiedDateForTesting(newModifiedA)
+        singleInfo.triggerApplyTimestampsForTesting()
+        await singleInfo.waitForPendingOperationsForTesting()
+
+        #expect(metadataChangedCount == 1)
+        let singleAttrsAfter = try fm.attributesOfItem(atPath: fileA.path)
+        #expect(abs((try #require(singleAttrsAfter[.creationDate] as? Date)).timeIntervalSince(newCreatedA)) < 1.5)
+        #expect(abs((try #require(singleAttrsAfter[.modificationDate] as? Date)).timeIntervalSince(newModifiedA)) < 1.5)
+
+        if case .failure(let err) = AppState.shared.undoService.undo() {
+            Issue.record("Undo single-item timestamp edit failed: \(err.message)")
+        }
+        let singleAttrsUndone = try fm.attributesOfItem(atPath: fileA.path)
+        #expect(abs((try #require(singleAttrsUndone[.creationDate] as? Date)).timeIntervalSince(createdA)) < 1.5)
+        #expect(abs((try #require(singleAttrsUndone[.modificationDate] as? Date)).timeIntervalSince(modifiedA)) < 1.5)
+
+        if case .failure(let err) = AppState.shared.undoService.redo() {
+            Issue.record("Redo single-item timestamp edit failed: \(err.message)")
+        }
+        let singleAttrsRedone = try fm.attributesOfItem(atPath: fileA.path)
+        #expect(abs((try #require(singleAttrsRedone[.creationDate] as? Date)).timeIntervalSince(newCreatedA)) < 1.5)
+        #expect(abs((try #require(singleAttrsRedone[.modificationDate] as? Date)).timeIntervalSince(newModifiedA)) < 1.5)
+
+        // Restore A to initial createdA/modifiedA before multi-item mixed test
+        _ = AppState.shared.undoService.undo()
+
+        // 2. Multi-item mixed dates: editing only Modified must preserve each item's distinct Created date
+        let refreshedA = FileService.makeEntry(for: fileA)
+        let multiInfo = FileInfoWindowController(entries: [refreshedA, entryB])
+        defer { multiInfo.close() }
+        await multiInfo.waitForPendingOperationsForTesting()
+
+        #expect(multiInfo.isMultiSelectionMode == true)
+        #expect(multiInfo.isTimestampsEditable == true)
+        #expect(multiInfo.isMixedCreationDatesForTesting == true)
+        #expect(multiInfo.isMixedModificationDatesForTesting == true)
+        #expect(!multiInfo.timestampsHintTextForTesting.isEmpty)
+
+        let batchModified = Date(timeIntervalSince1970: 1_730_000_000)
+        multiInfo.setModifiedDateForTesting(batchModified)
+        multiInfo.triggerApplyTimestampsForTesting()
+        await multiInfo.waitForPendingOperationsForTesting()
+
+        let multiAttrsA = try fm.attributesOfItem(atPath: fileA.path)
+        let multiAttrsB = try fm.attributesOfItem(atPath: fileB.path)
+        #expect(abs((try #require(multiAttrsA[.creationDate] as? Date)).timeIntervalSince(createdA)) < 1.5)
+        #expect(abs((try #require(multiAttrsB[.creationDate] as? Date)).timeIntervalSince(createdB)) < 1.5)
+        #expect(abs((try #require(multiAttrsA[.modificationDate] as? Date)).timeIntervalSince(batchModified)) < 1.5)
+        #expect(abs((try #require(multiAttrsB[.modificationDate] as? Date)).timeIntervalSince(batchModified)) < 1.5)
+        #expect(multiInfo.isMixedCreationDatesForTesting == true)
+        #expect(multiInfo.isMixedModificationDatesForTesting == false)
+
+        if case .failure(let err) = AppState.shared.undoService.undo() {
+            Issue.record("Undo batch timestamp edit failed: \(err.message)")
+        }
+        let multiUndoneA = try fm.attributesOfItem(atPath: fileA.path)
+        let multiUndoneB = try fm.attributesOfItem(atPath: fileB.path)
+        #expect(abs((try #require(multiUndoneA[.modificationDate] as? Date)).timeIntervalSince(modifiedA)) < 1.5)
+        #expect(abs((try #require(multiUndoneB[.modificationDate] as? Date)).timeIntervalSince(modifiedB)) < 1.5)
+
+        // 3. Remote and archive items disable timestamp pickers and Apply button
+        let remoteEntry = FileEntry(
+            url: URL(string: "sftp://example.com/report.pdf")!,
+            name: "report.pdf",
+            isDirectory: false,
+            isRemote: true
+        )
+        let remoteInfo = FileInfoWindowController(entry: remoteEntry)
+        defer { remoteInfo.close() }
+        #expect(remoteInfo.isTimestampsEditable == false)
+        #expect(remoteInfo.isCreatedDatePickerEnabled == false)
+        #expect(remoteInfo.isModifiedDatePickerEnabled == false)
+
+        let archiveMember = FileEntry(
+            url: ArchiveLocationURL.make(archiveURL: dir.appendingPathComponent("pack.zip"), internalPath: "inner.txt"),
+            name: "inner.txt",
+            isDirectory: false
+        )
+        let archiveInfo = FileInfoWindowController(entry: archiveMember)
+        defer { archiveInfo.close() }
+        #expect(archiveInfo.isTimestampsEditable == false)
+        #expect(archiveInfo.isCreatedDatePickerEnabled == false)
+        #expect(archiveInfo.isModifiedDatePickerEnabled == false)
+    }
 }
