@@ -292,28 +292,55 @@ struct AboutThisMacAndSidebarMacRowTests {
     }
 
     @MainActor
-    private final class ImmediateScheduler: AccessibilityAnnouncementScheduling {
-        private final class NoOpWork: AccessibilityScheduledWork {
-            func cancel() {}
+    private final class ManualAnnouncementScheduler: AccessibilityAnnouncementScheduling {
+        private final class Entry: AccessibilityScheduledWork {
+            let action: @MainActor @Sendable () -> Void
+            var isCancelled = false
+
+            init(action: @escaping @MainActor @Sendable () -> Void) {
+                self.action = action
+            }
+
+            func cancel() {
+                isCancelled = true
+            }
         }
+
+        private var entries: [Entry] = []
 
         func schedule(
             after delay: TimeInterval,
             action: @escaping @MainActor @Sendable () -> Void
         ) -> AccessibilityScheduledWork {
-            action()
-            return NoOpWork()
+            let entry = Entry(action: action)
+            entries.append(entry)
+            return entry
+        }
+
+        func flushAll() {
+            let pending = entries
+            entries.removeAll()
+            for entry in pending where !entry.isCancelled {
+                entry.action()
+            }
         }
     }
 
     @MainActor
+    private final class KeyableTestWindow: NSWindow {
+        override var canBecomeKey: Bool { true }
+        override var isKeyWindow: Bool { true }
+    }
+
+    @MainActor
     private func makeHostWindow(contentView: NSView, width: CGFloat = 820, height: CGFloat = 640) -> NSWindow {
-        let win = NSWindow(
+        let win = KeyableTestWindow(
             contentRect: NSRect(x: 120, y: 120, width: width, height: height),
             styleMask: [.titled, .closable, .resizable],
             backing: .buffered,
             defer: false
         )
+        win.isReleasedWhenClosed = false
         contentView.frame = NSRect(x: 0, y: 0, width: width, height: height)
         win.contentView = contentView
         win.orderFront(nil)
@@ -366,10 +393,11 @@ struct AboutThisMacAndSidebarMacRowTests {
             GotooKeyboardNavigation.currentEventOverrideForTesting = prevEvent
         }
         GotooKeyboardNavigation.fullKeyboardAccessOverrideForTesting = true
-        GotooKeyboardNavigation.currentEventOverrideForTesting = nil
+        GotooKeyboardNavigation.currentEventOverrideForTesting = try makeKeyEvent(characters: "\t", keyCode: 48)
 
         let container = NSView(frame: NSRect(x: 0, y: 0, width: 260, height: 220))
         let row = SidebarMacRowView(frame: NSRect(x: 10, y: 10, width: 220, height: SidebarMacRowView.expandedHeight))
+        row.popoverAnimatesForTesting = false
         container.addSubview(row)
         let window = makeHostWindow(contentView: container, width: 260, height: 220)
         defer {
@@ -380,6 +408,7 @@ struct AboutThisMacAndSidebarMacRowTests {
         // Keyboard focus opens the summary popover
         let focused = window.makeFirstResponder(row)
         #expect(focused == true)
+        #expect(row.showsKeyboardFocusRing == true)
         #expect(row.isPopoverShownForTesting == true)
 
         // Escape on the row closes the popover without moving focus and suppresses auto-reopen
@@ -425,6 +454,7 @@ struct AboutThisMacAndSidebarMacRowTests {
 
         let container = NSView(frame: NSRect(x: 0, y: 0, width: 260, height: 220))
         let row = SidebarMacRowView(frame: NSRect(x: 10, y: 10, width: 220, height: SidebarMacRowView.expandedHeight))
+        row.popoverAnimatesForTesting = false
         container.addSubview(row)
         let window = makeHostWindow(contentView: container, width: 260, height: 220)
         defer {
@@ -448,7 +478,9 @@ struct AboutThisMacAndSidebarMacRowTests {
 
         // Once pointer leaves popover, dismissal completes
         row.simulatePopoverPointerPresenceForTesting(false)
-        try await Task.sleep(for: .milliseconds(220))
+        for _ in 0..<25 where row.isPopoverShownForTesting {
+            try await Task.sleep(for: .milliseconds(20))
+        }
         #expect(row.isPopoverShownForTesting == false)
     }
 
@@ -469,6 +501,7 @@ struct AboutThisMacAndSidebarMacRowTests {
         sidebar.layoutSubtreeIfNeeded()
 
         let macRow = sidebar.macStatusRowForTesting
+        macRow.popoverAnimatesForTesting = false
         #expect((macRow as AnyObject) is any TextScaleResponsive)
         #expect(macRow.frame.height == SidebarMacRowView.expandedHeight)
 
@@ -620,12 +653,13 @@ struct AboutThisMacAndSidebarMacRowTests {
 
     @MainActor
     @Test("AboutThisMacView posts non-focus-stealing announcements on async load only when attached and visible")
-    func aboutThisMacAsyncLoadAnnouncements() {
+    func aboutThisMacAsyncLoadAnnouncements() throws {
         _ = NSApplication.shared
         let poster = MockAnnouncementPoster()
+        let scheduler = ManualAnnouncementScheduler()
         let service = AccessibilityAnnouncementService(
             poster: poster,
-            scheduler: ImmediateScheduler(),
+            scheduler: scheduler,
             deduplicationWindow: 0
         )
 
@@ -635,6 +669,7 @@ struct AboutThisMacAndSidebarMacRowTests {
         // Detached view must not announce
         let initialSnapshot = makeSampleSnapshot()
         aboutView.applySnapshot(initialSnapshot)
+        scheduler.flushAll()
         #expect(poster.messages.isEmpty)
 
         // Attach to window while hidden -> must still not announce
@@ -648,14 +683,17 @@ struct AboutThisMacAndSidebarMacRowTests {
 
         _ = window.makeFirstResponder(otherResponder)
         aboutView.applySnapshot(initialSnapshot)
+        scheduler.flushAll()
         #expect(poster.messages.isEmpty)
 
         // Unhide and apply snapshot -> announces without stealing focus from otherResponder
         aboutView.isHidden = false
         aboutView.applySnapshot(initialSnapshot)
+        scheduler.flushAll()
         #expect(poster.messages.count == 1)
-        #expect(poster.messages[0].message.contains("Apple M3 Max"))
-        #expect(poster.messages[0].priority == .medium)
+        let firstAnnouncement = try #require(poster.messages.first)
+        #expect(firstAnnouncement.message.contains("Apple M3 Max"))
+        #expect(firstAnnouncement.priority == .medium)
         #expect(window.firstResponder !== aboutView)
 
         // In-progress CLI package scan does not announce prematurely
@@ -666,13 +704,16 @@ struct AboutThisMacAndSidebarMacRowTests {
             isLoadingPackages: true
         )
         aboutView.updateSoftware(scanningSoftware)
+        scheduler.flushAll()
         #expect(poster.messages.count == 1)
 
         // Completed CLI package scan announces package total without stealing focus
         aboutView.updateSoftware(initialSnapshot.software)
+        scheduler.flushAll()
         #expect(poster.messages.count == 2)
-        #expect(poster.messages[1].message.contains("50"))
-        #expect(poster.messages[1].priority == .medium)
+        let secondAnnouncement = try #require(poster.messages.last)
+        #expect(secondAnnouncement.message.contains("50"))
+        #expect(secondAnnouncement.priority == .medium)
         #expect(window.firstResponder !== aboutView)
     }
 }

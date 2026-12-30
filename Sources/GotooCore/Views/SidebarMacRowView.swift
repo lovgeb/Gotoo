@@ -77,6 +77,7 @@ public final class SidebarMacRowView: GotooFocusableView, NSPopoverDelegate, Tex
     internal var nameLabelForTesting: NSTextField { nameLabel }
     internal var freeSpaceLabelForTesting: NSTextField { freeSpaceLabel }
     internal var iconViewForTesting: GotooCenteredSymbolView { iconView }
+    internal var popoverAnimatesForTesting: Bool = true
     internal var isPopoverShownForTesting: Bool { hoverPopover?.isShown == true }
     internal var isPointerInsidePopoverForTesting: Bool { isPointerInsidePopover }
     internal var isPopoverSuppressedByEscapeForTesting: Bool { isPopoverSuppressedByEscape }
@@ -272,12 +273,12 @@ public final class SidebarMacRowView: GotooFocusableView, NSPopoverDelegate, Tex
             popover = existing
         } else {
             popover = NSPopover()
-            popover.behavior = .transient
-            popover.animates = true
+            popover.behavior = .applicationDefined
             popover.delegate = self
             popover.contentViewController = controller
             hoverPopover = popover
         }
+        popover.animates = popoverAnimatesForTesting
         popover.contentSize = controller.preferredContentSize
         if !popover.isShown {
             popover.show(relativeTo: bounds, of: self, preferredEdge: .maxY)
