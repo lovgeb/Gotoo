@@ -3,7 +3,7 @@ import Foundation
 
 /// Native AppKit virtual project hub view hosted inside `FileBrowserView` for `gotoo-hub://<uuid>` locations.
 @MainActor
-public final class ProjectHubView: NSView, NSTextFieldDelegate, GotooThemeable {
+public final class ProjectHubView: NSView, NSTextFieldDelegate, NSPopoverDelegate, GotooThemeable, TextScaleResponsive {
     public static let activityRailWidthThreshold: CGFloat = 720
 
     public var onOpenItem: ((ProjectHubItem) -> Void)?
@@ -26,6 +26,7 @@ public final class ProjectHubView: NSView, NSTextFieldDelegate, GotooThemeable {
     public private(set) var typographyTier: TypographyTier = .standard
     public private(set) var activityItems: [ProjectHubActivityItem] = []
 
+    public var announcementService: AccessibilityAnnouncementService = .shared
     public var mountedVolumeSnapshotsOverrideForTesting: [ProjectHubMountedVolumeSnapshot]?
     public var displayedItemsForTesting: [ProjectHubItem] { displayedItems }
     public var activityItemsForTesting: [ProjectHubActivityItem] { activityItems }
@@ -35,6 +36,18 @@ public final class ProjectHubView: NSView, NSTextFieldDelegate, GotooThemeable {
     public var cardBorderWidthForTesting: CGFloat {
         AppState.shared.resolvedTheme.isIncreasedContrast ? DesignTokens.strokeRegular : DesignTokens.strokeHairline
     }
+    internal var headerContainerForTesting: NSView { headerContainer }
+    internal var filterContainerForTesting: NSView { filterContainer }
+    internal var filterFieldForTesting: NSTextField { filterField }
+    internal var pasteLinkButtonForTesting: GotooPillButton { pasteLinkBtn }
+    internal var categoryBarForTesting: NSView { categoryBar }
+    internal var activityToggleButtonForTesting: GotooPillButton { activityToggleBtn }
+    internal var pinnedStripContainerForTesting: NSView { pinnedStripContainer }
+    internal var emptyTitleLabelForTesting: NSTextField { emptyTitleLabel }
+    internal var emptyHintLabelForTesting: NSTextField { emptyHintLabel }
+    internal var activityRailViewForTesting: ProjectHubActivityRailView { activityRailView }
+    internal var activityPopoverForTesting: NSPopover? { activityPopover }
+    internal var popoverRailViewForTesting: ProjectHubActivityRailView? { popoverRailView }
     internal var categoryButtonsForTesting: [GotooPillButton] {
         categoryButtons.map(\.button)
     }
@@ -48,9 +61,15 @@ public final class ProjectHubView: NSView, NSTextFieldDelegate, GotooThemeable {
         activityRailView.rowViewsForTesting
     }
 
+    internal func triggerToggleActivityPopoverForTesting() {
+        handleToggleActivityPopover()
+    }
+
     private var displayedItems: [ProjectHubItem] = []
     private var isFilterFocused = false
     private var isDropTargeted = false
+    private var shouldRestoreFocusToActivityToggleOnPopoverClose = true
+    private var wasFilterReflowedToSecondRow = false
     private var isActivityRailDocked: Bool {
         bounds.width >= Self.activityRailWidthThreshold
     }
@@ -206,6 +225,10 @@ public final class ProjectHubView: NSView, NSTextFieldDelegate, GotooThemeable {
         }
         addSubview(activityRailView)
 
+        emptyTitleLabel.maximumNumberOfLines = 0
+        emptyTitleLabel.lineBreakMode = .byWordWrapping
+        emptyHintLabel.maximumNumberOfLines = 0
+        emptyHintLabel.lineBreakMode = .byWordWrapping
         emptyStateBox.addSubview(emptyIconView)
         emptyStateBox.addSubview(emptyTitleLabel)
         emptyStateBox.addSubview(emptyHintLabel)
@@ -235,12 +258,14 @@ public final class ProjectHubView: NSView, NSTextFieldDelegate, GotooThemeable {
     }
 
     public func stopActivityMonitoring() {
+        announcementService.cancelPending(for: .projectHub)
         activityScanTask?.cancel()
         activityScanTask = nil
         for watcher in folderWatchers.values {
             watcher.stop()
         }
         folderWatchers.removeAll()
+        shouldRestoreFocusToActivityToggleOnPopoverClose = false
         activityPopover?.performClose(nil)
         activityToggleBtn.isToggledOn = false
     }
@@ -259,6 +284,7 @@ public final class ProjectHubView: NSView, NSTextFieldDelegate, GotooThemeable {
         let hubChanged = currentHub?.id != hub?.id
         currentHub = hub
         if hubChanged {
+            announcementService.cancelPending(for: .projectHub)
             activeCategory = .all
             inlineFilterQuery = ""
             filterField.stringValue = ""
@@ -286,16 +312,65 @@ public final class ProjectHubView: NSView, NSTextFieldDelegate, GotooThemeable {
         activeCategory = category
         updateCategoryButtonStyles()
         reloadItems()
+        announceFilterResults()
         needsLayout = true
     }
 
     public func setInlineFilter(_ query: String) {
+        let changed = (inlineFilterQuery != query)
         inlineFilterQuery = query
         if filterField.stringValue != query {
             filterField.stringValue = query
         }
         reloadItems()
+        if changed {
+            announceFilterResults()
+        }
         needsLayout = true
+    }
+
+    public func applyTextScale() {
+        let scale = DesignTokens.typography(for: typographyTier)
+        titleLabel.font = DesignTokens.fontTitle(15)
+        countBadgeLabel.font = DesignTokens.fontMonoDigits(11)
+        filterField.font = scale.controlFont
+        pinnedStripLabel.font = DesignTokens.fontSmall(11)
+        emptyTitleLabel.font = DesignTokens.fontTitle(14)
+        emptyHintLabel.font = scale.listMetaFont
+        let pillFont = DesignTokens.fontSmall(11.5)
+        pasteLinkBtn.font = pillFont
+        activityToggleBtn.font = pillFont
+        for pair in categoryButtons {
+            pair.button.font = pillFont
+        }
+        if let popoverRail = popoverRailView {
+            DesignTokens.refreshFonts(in: popoverRail)
+            activityPopover?.contentSize = scaledActivityPopoverSize()
+        }
+        needsLayout = true
+        needsDisplay = true
+    }
+
+    private func announceFilterResults() {
+        guard currentHub != nil else { return }
+        let message: String
+        if displayedItems.isEmpty {
+            message = GotooL10n.text("hub.empty.filtered.title", defaultValue: "No matching items")
+        } else if displayedItems.count == 1 {
+            message = GotooL10n.text("hub.filter.announce.singleResult", defaultValue: "1 matching item")
+        } else {
+            let format = GotooL10n.text(
+                "hub.filter.announce.resultsCountFormat",
+                defaultValue: "%d matching items"
+            )
+            message = String(format: format, displayedItems.count)
+        }
+        announcementService.announce(
+            message,
+            priority: .medium,
+            channel: .projectHub,
+            element: window ?? self
+        )
     }
 
     public func setTypographyTier(_ tier: TypographyTier) {
@@ -581,101 +656,210 @@ public final class ProjectHubView: NSView, NSTextFieldDelegate, GotooThemeable {
         }
     }
 
+    private static func measuredLineHeight(for font: NSFont) -> CGFloat {
+        ceil(font.ascender - font.descender + font.leading) + 4
+    }
+
+    private static func measuredWrappedHeight(for text: String, font: NSFont, width: CGFloat) -> CGFloat {
+        let safeWidth = max(40, width)
+        let lineH = measuredLineHeight(for: font)
+        guard !text.isEmpty else { return lineH }
+        let rect = (text as NSString).boundingRect(
+            with: NSSize(width: safeWidth, height: .greatestFiniteMagnitude),
+            options: [.usesLineFragmentOrigin, .usesFontLeading],
+            attributes: [.font: font]
+        )
+        return max(lineH, ceil(rect.height) + 6)
+    }
+
+    private func scaledActivityPopoverSize() -> NSSize {
+        let desiredW = DesignTokens.scaledDimension(280)
+        let desiredH = DesignTokens.scaledDimension(340)
+        let maxW: CGFloat
+        let maxH: CGFloat
+        if let contentSize = window?.contentView?.bounds.size, contentSize.width > 0, contentSize.height > 0 {
+            maxW = max(220, contentSize.width - 24)
+            maxH = max(220, contentSize.height - 24)
+        } else if bounds.width > 0, bounds.height > 0 {
+            maxW = max(220, bounds.width - 24)
+            maxH = max(220, bounds.height - 24)
+        } else {
+            maxW = desiredW
+            maxH = desiredH
+        }
+        return NSSize(
+            width: min(desiredW, maxW),
+            height: min(desiredH, maxH)
+        )
+    }
+
     public override func layout() {
         super.layout()
+        var keyViewOrderOrVisibilityChanged = false
+
         let pad: CGFloat = 16
-        let headerH: CGFloat = 46
-        headerContainer.frame = NSRect(x: 0, y: 0, width: bounds.width, height: headerH)
+        let titleFont = titleLabel.font ?? DesignTokens.fontTitle(15)
+        let countFont = countBadgeLabel.font ?? DesignTokens.fontMonoDigits(11)
+        let filterFont = filterField.font ?? DesignTokens.typography(for: typographyTier).controlFont
+        let pillFont = pasteLinkBtn.font ?? DesignTokens.fontSmall(11.5)
 
-        let pasteW: CGFloat = min(116, max(88, bounds.width * 0.18))
-        let pasteH: CGFloat = 26
+        let titleLineH = Self.measuredLineHeight(for: titleFont)
+        let pasteH = max(DesignTokens.minPointerTarget, max(DesignTokens.scaledDimension(26), Self.measuredLineHeight(for: pillFont) + 4))
+        let filterH = max(DesignTokens.minPointerTarget, max(DesignTokens.scaledDimension(26), Self.measuredLineHeight(for: filterFont) + 4))
+        let row1H = max(DesignTokens.scaledDimension(46), max(titleLineH, max(pasteH, filterH)) + 12)
+
+        let pasteTitleW = ceil((pasteLinkBtn.title as NSString).size(withAttributes: [.font: pillFont]).width)
+        let desiredPasteW = max(DesignTokens.scaledDimension(88), pasteTitleW + DesignTokens.scaledDimension(34))
+        let pasteW = min(desiredPasteW, max(DesignTokens.minPointerTarget, bounds.width - pad * 2))
         let pasteX = max(pad, bounds.width - pad - pasteW)
-        pasteLinkBtn.frame = NSRect(x: pasteX, y: floor((headerH - pasteH) / 2), width: pasteW, height: pasteH)
+        pasteLinkBtn.frame = NSRect(x: pasteX, y: floor((row1H - pasteH) / 2), width: pasteW, height: pasteH)
 
-        let filterW: CGFloat = min(210, max(120, bounds.width * 0.28))
-        let filterH: CGFloat = 26
-        let filterX = max(pad + 140, pasteX - 8 - filterW)
-        let showFilter = bounds.width >= 420
-        filterContainer.isHidden = !showFilter
-        if showFilter {
-            filterContainer.frame = NSRect(x: filterX, y: floor((headerH - filterH) / 2), width: filterW, height: filterH)
-            filterIcon.frame = NSRect(x: 8, y: 0, width: 14, height: filterH)
-            filterField.frame = NSRect(x: 26, y: 0, width: max(40, filterW - 34), height: filterH)
+        let countTextW = ceil((countBadgeLabel.stringValue as NSString).size(withAttributes: [.font: countFont]).width)
+        let countW = max(DesignTokens.scaledDimension(28), countTextW + 10)
+        let iconW = max(20, DesignTokens.scaledDimension(20))
+        let titleStartX = pad + iconW + 6
+
+        let inlineFilterW = min(DesignTokens.scaledDimension(210), max(DesignTokens.scaledDimension(120), bounds.width * 0.28))
+        let inlineFilterX = pasteX - 8 - inlineFilterW
+        let minInlineTitleW = DesignTokens.scaledDimension(84)
+        let canPlaceFilterInline =
+            bounds.width >= 420
+            && (inlineFilterX - 10 - titleStartX - countW - 6) >= minInlineTitleW
+        let isFilterReflowed = !canPlaceFilterInline
+
+        if isFilterReflowed != wasFilterReflowedToSecondRow {
+            wasFilterReflowedToSecondRow = isFilterReflowed
+            if isFilterReflowed {
+                headerContainer.addSubview(filterContainer, positioned: .above, relativeTo: pasteLinkBtn)
+            } else {
+                headerContainer.addSubview(pasteLinkBtn, positioned: .above, relativeTo: filterContainer)
+            }
+            keyViewOrderOrVisibilityChanged = true
         }
 
-        hubIconView.frame = NSRect(x: pad, y: 0, width: 20, height: headerH)
-        let rightLimit = showFilter ? filterX - 10 : pasteX - 10
-        let countW: CGFloat = 28
-        let titleMaxW = max(60, rightLimit - (pad + 26) - countW - 6)
-        titleLabel.frame = NSRect(x: pad + 26, y: 0, width: titleMaxW, height: headerH)
-        countBadgeLabel.frame = NSRect(x: titleLabel.frame.maxX + 4, y: 0, width: countW, height: headerH)
+        filterContainer.isHidden = false
+        let filterIconW = max(14, DesignTokens.scaledDimension(14))
+        let headerH: CGFloat
+        if canPlaceFilterInline {
+            filterContainer.frame = NSRect(x: inlineFilterX, y: floor((row1H - filterH) / 2), width: inlineFilterW, height: filterH)
+            filterIcon.frame = NSRect(x: 8, y: 0, width: filterIconW, height: filterH)
+            filterField.frame = NSRect(x: filterIcon.frame.maxX + 4, y: 0, width: max(40, inlineFilterW - filterIcon.frame.maxX - 12), height: filterH)
+            headerH = row1H
+        } else {
+            let row2W = max(80, bounds.width - pad * 2)
+            filterContainer.frame = NSRect(x: pad, y: row1H, width: row2W, height: filterH)
+            filterIcon.frame = NSRect(x: 8, y: 0, width: filterIconW, height: filterH)
+            filterField.frame = NSRect(x: filterIcon.frame.maxX + 4, y: 0, width: max(40, row2W - filterIcon.frame.maxX - 12), height: filterH)
+            headerH = row1H + filterH + 8
+        }
+        headerContainer.frame = NSRect(x: 0, y: 0, width: bounds.width, height: headerH)
 
-        let pillH = DesignTokens.scaledDimension(24)
-        let catBarH = pillH + 10
-        categoryBar.frame = NSRect(x: 0, y: headerH, width: bounds.width, height: catBarH)
+        hubIconView.frame = NSRect(x: pad, y: 0, width: iconW, height: row1H)
+        let rightLimit = canPlaceFilterInline ? inlineFilterX - 10 : pasteX - 10
+        let titleMaxW = max(48, rightLimit - titleStartX - countW - 6)
+        titleLabel.frame = NSRect(x: titleStartX, y: 0, width: titleMaxW, height: row1H)
+        countBadgeLabel.frame = NSRect(x: titleLabel.frame.maxX + 4, y: 0, width: countW, height: row1H)
 
         let dockedRail = isActivityRailDocked
-        activityToggleBtn.isHidden = dockedRail
+        if activityToggleBtn.isHidden != dockedRail {
+            activityToggleBtn.isHidden = dockedRail
+            keyViewOrderOrVisibilityChanged = true
+        }
         if dockedRail, activityPopover?.isShown == true {
+            shouldRestoreFocusToActivityToggleOnPopoverClose = false
             activityPopover?.performClose(nil)
             activityToggleBtn.isToggledOn = false
         }
 
-        let pillY = floor((catBarH - pillH) / 2)
-        var toggleMinX = bounds.width - pad
+        let catFont = categoryButtons.first?.button.font ?? DesignTokens.fontSmall(11.5)
+        let pillH = max(DesignTokens.minPointerTarget, max(DesignTokens.scaledDimension(24), Self.measuredLineHeight(for: catFont) + 4))
+        let catPadY: CGFloat = 5
+        let catGapX: CGFloat = 6
+        let catGapY: CGFloat = 6
+        let maxRowW = max(DesignTokens.minPointerTarget, bounds.width - pad * 2)
+
+        var toggleW: CGFloat = 0
         if !dockedRail {
-            let toggleTitleW = (activityToggleBtn.title as NSString).size(withAttributes: [.font: DesignTokens.fontSmall(11.5)]).width
+            let toggleFont = activityToggleBtn.font ?? catFont
+            let toggleTitleW = ceil((activityToggleBtn.title as NSString).size(withAttributes: [.font: toggleFont]).width)
             let showIconOnly = bounds.width < 520
             activityToggleBtn.compactIconOnly = showIconOnly
-            let toggleW = showIconOnly ? max(28, pillH) : min(148, ceil(toggleTitleW) + 34)
-            toggleMinX = max(pad, bounds.width - pad - toggleW)
-            activityToggleBtn.frame = NSRect(x: toggleMinX, y: pillY, width: toggleW, height: pillH)
+            let desiredToggleW = showIconOnly ? max(28, pillH) : min(maxRowW, toggleTitleW + DesignTokens.scaledDimension(34))
+            toggleW = max(DesignTokens.minPointerTarget, min(maxRowW, desiredToggleW))
         }
 
         var cx = pad
-        let catMaxX = dockedRail ? bounds.width - pad : toggleMinX - 8
+        var cy = catPadY
+        var rowIndex = 0
+        let maxX = max(pad + DesignTokens.minPointerTarget, bounds.width - pad)
         for pair in categoryButtons {
-            let titleWidth = (pair.button.title as NSString).size(withAttributes: [.font: DesignTokens.fontSmall(11.5)]).width
-            let btnW = ceil(titleWidth) + 34
-            if cx + btnW <= catMaxX || pair.filter == .all {
-                pair.button.isHidden = false
-                pair.button.frame = NSRect(x: cx, y: pillY, width: min(btnW, max(44, catMaxX - cx)), height: pillH)
-                cx += pair.button.frame.width + 6
+            let buttonFont = pair.button.font ?? catFont
+            let titleWidth = ceil((pair.button.title as NSString).size(withAttributes: [.font: buttonFont]).width)
+            let btnW = max(DesignTokens.minPointerTarget, min(maxRowW, titleWidth + DesignTokens.scaledDimension(34)))
+            if cx > pad && cx + btnW > maxX {
+                cx = pad
+                cy += pillH + catGapY
+                rowIndex += 1
+            }
+            pair.button.isHidden = false
+            pair.button.frame = NSRect(x: cx, y: cy, width: min(btnW, max(DesignTokens.minPointerTarget, maxX - cx)), height: pillH)
+            cx += pair.button.frame.width + catGapX
+        }
+
+        if !dockedRail {
+            if rowIndex == 0 && cx + toggleW <= maxX {
+                let rightAlignedX = max(cx, maxX - toggleW)
+                activityToggleBtn.frame = NSRect(x: rightAlignedX, y: cy, width: toggleW, height: pillH)
             } else {
-                pair.button.isHidden = true
+                if cx > pad && cx + toggleW > maxX {
+                    cx = pad
+                    cy += pillH + catGapY
+                }
+                activityToggleBtn.frame = NSRect(x: cx, y: cy, width: min(toggleW, max(DesignTokens.minPointerTarget, maxX - cx)), height: pillH)
             }
         }
+
+        let catBarH = cy + pillH + catPadY
+        categoryBar.frame = NSRect(x: 0, y: headerH, width: bounds.width, height: catBarH)
 
         var currentY = headerH + catBarH
 
         if !pinnedStripContainer.isHidden {
-            let chipH = DesignTokens.scaledDimension(26)
-            let stripH = chipH + 10
-            pinnedStripContainer.frame = NSRect(x: 0, y: currentY, width: bounds.width, height: stripH)
-            pinnedStripIcon.frame = NSRect(x: pad, y: 0, width: 14, height: stripH)
-            let labelW =
-                ceil((pinnedStripLabel.stringValue as NSString).size(withAttributes: [.font: pinnedStripLabel.font ?? DesignTokens.fontSmall(11)]).width) + 6
-            pinnedStripLabel.frame = NSRect(x: pinnedStripIcon.frame.maxX + 4, y: 0, width: labelW, height: stripH)
+            let chipFont = pinnedStripLabel.font ?? DesignTokens.fontSmall(11)
+            let chipH = max(DesignTokens.minPointerTarget, max(DesignTokens.scaledDimension(26), Self.measuredLineHeight(for: chipFont) + 6))
+            let stripPadY: CGFloat = 5
+            let chipGapX: CGFloat = 6
+            let chipGapY: CGFloat = 6
+            let pinIconW = max(14, DesignTokens.scaledDimension(14))
 
-            let chipStartX = pinnedStripLabel.frame.maxX + 8
-            let availableW = max(0, bounds.width - pad - chipStartX)
-            let chipGap: CGFloat = 6
-            let chipCount = max(1, pinnedChipViews.count)
-            let maxChipW = floor((availableW - chipGap * CGFloat(chipCount - 1)) / CGFloat(chipCount))
-            let chipY = floor((stripH - chipH) / 2)
-            var chipX = chipStartX
+            pinnedStripIcon.frame = NSRect(x: pad, y: stripPadY, width: pinIconW, height: chipH)
+            let labelW = ceil((pinnedStripLabel.stringValue as NSString).size(withAttributes: [.font: chipFont]).width) + 6
+            pinnedStripLabel.frame = NSRect(x: pinnedStripIcon.frame.maxX + 4, y: stripPadY, width: labelW, height: chipH)
+
+            let firstRowStartX = pinnedStripLabel.frame.maxX + 8
+            var chipX = firstRowStartX
+            var chipY = stripPadY
+            var isFirstChipOnRow = true
+            let stripMaxX = max(pad + DesignTokens.minPointerTarget, bounds.width - pad)
+            let fullRowW = max(DesignTokens.minPointerTarget, stripMaxX - pad)
+
             for chip in pinnedChipViews {
-                let desiredW = min(max(108, chip.preferredWidth), max(84, min(190, maxChipW)))
-                let remaining = bounds.width - pad - chipX
-                if remaining >= 72 {
-                    chip.isHidden = false
-                    chip.frame = NSRect(x: chipX, y: chipY, width: min(desiredW, remaining), height: chipH)
-                    chip.needsLayout = true
-                    chipX += chip.frame.width + chipGap
-                } else {
-                    chip.isHidden = true
+                let desiredW = min(max(DesignTokens.scaledDimension(108), chip.preferredWidth), min(DesignTokens.scaledDimension(240), fullRowW))
+                if chipX + desiredW > stripMaxX && (!isFirstChipOnRow || chipX > pad) {
+                    chipX = pad
+                    chipY += chipH + chipGapY
+                    isFirstChipOnRow = true
                 }
+                let remaining = max(DesignTokens.minPointerTarget, stripMaxX - chipX)
+                chip.isHidden = false
+                chip.frame = NSRect(x: chipX, y: chipY, width: min(desiredW, remaining), height: chipH)
+                chip.needsLayout = true
+                chipX += chip.frame.width + chipGapX
+                isFirstChipOnRow = false
             }
+
+            let stripH = chipY + chipH + stripPadY
+            pinnedStripContainer.frame = NSRect(x: 0, y: currentY, width: bounds.width, height: stripH)
             currentY += stripH
         }
 
@@ -704,20 +888,34 @@ public final class ProjectHubView: NSView, NSTextFieldDelegate, GotooThemeable {
         emptyStateBox.frame = gridRect
 
         if !emptyStateBox.isHidden {
-            let centerY = floor(gridRect.height * 0.42)
-            emptyIconView.frame = NSRect(x: floor((gridRect.width - 40) / 2), y: max(20, centerY - 38), width: 40, height: 34)
-            emptyTitleLabel.frame = NSRect(x: 24, y: emptyIconView.frame.maxY + 8, width: max(80, gridRect.width - 48), height: 22)
-            emptyHintLabel.frame = NSRect(x: 32, y: emptyTitleLabel.frame.maxY + 4, width: max(80, gridRect.width - 64), height: 22)
+            let iconW = DesignTokens.scaledDimension(40)
+            let iconH = DesignTokens.scaledDimension(34)
+            let titleW = max(80, gridRect.width - 48)
+            let hintW = max(80, gridRect.width - 64)
+            let emptyTitleFont = emptyTitleLabel.font ?? DesignTokens.fontTitle(14)
+            let emptyHintFont = emptyHintLabel.font ?? DesignTokens.typography(for: typographyTier).listMetaFont
+            let emptyTitleH = Self.measuredWrappedHeight(for: emptyTitleLabel.stringValue, font: emptyTitleFont, width: titleW)
+            let emptyHintH = Self.measuredWrappedHeight(for: emptyHintLabel.stringValue, font: emptyHintFont, width: hintW)
+            let totalEmptyH = iconH + 8 + emptyTitleH + 4 + emptyHintH
+            let topY = max(16, floor((gridRect.height - totalEmptyH) * 0.45))
+
+            emptyIconView.frame = NSRect(x: floor((gridRect.width - iconW) / 2), y: topY, width: iconW, height: iconH)
+            emptyTitleLabel.frame = NSRect(x: 24, y: emptyIconView.frame.maxY + 8, width: titleW, height: emptyTitleH)
+            emptyHintLabel.frame = NSRect(x: 32, y: emptyTitleLabel.frame.maxY + 4, width: hintW, height: emptyHintH)
         }
 
         layoutCards()
+
+        if keyViewOrderOrVisibilityChanged {
+            onKeyViewLoopNeedsRebuild?()
+        }
     }
 
     private func layoutCards() {
         let pad: CGFloat = 16
         let gap: CGFloat = 10
         let contentW = max(200, scrollView.bounds.width - pad * 2)
-        let minCardW: CGFloat = 220
+        let minCardW = max(220, min(320, DesignTokens.scaledDimension(220)))
         let columns = max(1, Int(floor((contentW + gap) / (minCardW + gap))))
         let cardW = floor((contentW - gap * CGFloat(columns - 1)) / CGFloat(columns))
         let cardH = ProjectHubItemCardView.cardMetrics(for: typographyTier).cardHeight
@@ -737,8 +935,13 @@ public final class ProjectHubView: NSView, NSTextFieldDelegate, GotooThemeable {
 
     public func controlTextDidChange(_ obj: Notification) {
         guard (obj.object as? NSTextField) === filterField else { return }
-        inlineFilterQuery = filterField.stringValue
+        let nextQuery = filterField.stringValue
+        let changed = (inlineFilterQuery != nextQuery)
+        inlineFilterQuery = nextQuery
         reloadItems()
+        if changed {
+            announceFilterResults()
+        }
         needsLayout = true
     }
 
@@ -757,18 +960,23 @@ public final class ProjectHubView: NSView, NSTextFieldDelegate, GotooThemeable {
     @objc private func handleToggleActivityPopover() {
         onFocused?()
         if let popover = activityPopover, popover.isShown {
+            shouldRestoreFocusToActivityToggleOnPopoverClose = true
             popover.performClose(nil)
             activityToggleBtn.isToggledOn = false
             return
         }
-        let rail = ProjectHubActivityRailView(frame: NSRect(x: 0, y: 0, width: 280, height: 340))
+        let popoverSize = scaledActivityPopoverSize()
+        let rail = ProjectHubActivityRailView(frame: NSRect(origin: .zero, size: popoverSize))
         rail.setTypographyTier(typographyTier)
+        rail.applyTextScale()
         let hasFolders = currentHub.map { !localAvailableFolderURLs(in: $0, mountedVolumes: currentMountedVolumes()).isEmpty } ?? false
         rail.update(items: activityItems, hasLocalFolders: hasFolders)
         rail.onSelectActivityItem = { [weak self] item in
-            self?.activityPopover?.performClose(nil)
-            self?.activityToggleBtn.isToggledOn = false
-            self?.onRevealActivityItem?(item)
+            guard let self else { return }
+            self.shouldRestoreFocusToActivityToggleOnPopoverClose = false
+            self.activityPopover?.performClose(nil)
+            self.activityToggleBtn.isToggledOn = false
+            self.onRevealActivityItem?(item)
         }
         popoverRailView = rail
 
@@ -776,11 +984,24 @@ public final class ProjectHubView: NSView, NSTextFieldDelegate, GotooThemeable {
         vc.view = rail
         let popover = NSPopover()
         popover.behavior = .transient
-        popover.contentSize = NSSize(width: 280, height: 340)
+        popover.delegate = self
+        popover.contentSize = popoverSize
         popover.contentViewController = vc
         activityPopover = popover
+        shouldRestoreFocusToActivityToggleOnPopoverClose = true
         activityToggleBtn.isToggledOn = true
         popover.show(relativeTo: activityToggleBtn.bounds, of: activityToggleBtn, preferredEdge: .maxY)
+    }
+
+    public func popoverDidClose(_ notification: Notification) {
+        let shouldRestoreFocus = shouldRestoreFocusToActivityToggleOnPopoverClose
+        shouldRestoreFocusToActivityToggleOnPopoverClose = true
+        activityToggleBtn.isToggledOn = false
+        activityPopover = nil
+        popoverRailView = nil
+        if shouldRestoreFocus, !activityToggleBtn.isHidden, let window {
+            window.makeFirstResponder(activityToggleBtn)
+        }
     }
 
     public override func mouseDown(with event: NSEvent) {
@@ -879,7 +1100,7 @@ public final class ProjectHubView: NSView, NSTextFieldDelegate, GotooThemeable {
 
 /// Pinned quick-open chip displayed in the top Pinned strip of `ProjectHubView` with `⌃⌥1`–`⌃⌥6` badge.
 @MainActor
-internal final class ProjectHubPinnedChipView: GotooFocusableView, GotooThemeable {
+internal final class ProjectHubPinnedChipView: GotooFocusableView, GotooThemeable, TextScaleResponsive {
     let item: ProjectHubItem
     let slot: Int
     private(set) var typographyTier: TypographyTier
@@ -902,8 +1123,10 @@ internal final class ProjectHubPinnedChipView: GotooFocusableView, GotooThemeabl
         let titleFont = titleLabel.font ?? DesignTokens.fontSmall(11.5)
         let titleW = ceil((titleLabel.stringValue as NSString).size(withAttributes: [.font: titleFont]).width)
         let badgeFont = shortcutBadgeLabel.font ?? DesignTokens.fontMonoDigits(10)
-        let badgeW = ceil((shortcutBadgeLabel.stringValue as NSString).size(withAttributes: [.font: badgeFont]).width) + 10
-        return 8 + 14 + 5 + titleW + 6 + badgeW + 6
+        let measuredBadgeW = ceil((shortcutBadgeLabel.stringValue as NSString).size(withAttributes: [.font: badgeFont]).width) + 10
+        let badgeW = max(DesignTokens.scaledDimension(28), measuredBadgeW)
+        let iconW = max(14, DesignTokens.scaledDimension(14))
+        return 8 + iconW + 5 + titleW + 6 + badgeW + 6
     }
 
     init(item: ProjectHubItem, slot: Int, typographyTier: TypographyTier = .standard) {
@@ -921,10 +1144,15 @@ internal final class ProjectHubPinnedChipView: GotooFocusableView, GotooThemeabl
 
     func setTypographyTier(_ tier: TypographyTier) {
         typographyTier = tier
-        let scale = DesignTokens.typography(for: tier)
+        applyTextScale()
+    }
+
+    func applyTextScale() {
+        let scale = DesignTokens.typography(for: typographyTier)
         titleLabel.font = scale.controlFont
         shortcutBadgeLabel.font = scale.microFont
         needsLayout = true
+        needsDisplay = true
     }
 
     private func setup() {
@@ -976,12 +1204,14 @@ internal final class ProjectHubPinnedChipView: GotooFocusableView, GotooThemeabl
         super.layout()
         let h = bounds.height
         let pad: CGFloat = 8
+        let iconW = max(14, DesignTokens.scaledDimension(14))
         let badgeFont = shortcutBadgeLabel.font ?? DesignTokens.fontMonoDigits(10)
-        let badgeW = max(28, ceil((shortcutBadgeLabel.stringValue as NSString).size(withAttributes: [.font: badgeFont]).width) + 10)
+        let measuredBadgeW = ceil((shortcutBadgeLabel.stringValue as NSString).size(withAttributes: [.font: badgeFont]).width) + 10
+        let badgeW = max(DesignTokens.scaledDimension(28), measuredBadgeW)
         let badgeH = max(16, h - 8)
         let badgeX = max(pad, bounds.width - 5 - badgeW)
 
-        symbolView.frame = NSRect(x: pad, y: 0, width: 14, height: h)
+        symbolView.frame = NSRect(x: pad, y: 0, width: iconW, height: h)
         shortcutBadgeBg.frame = NSRect(x: badgeX, y: floor((h - badgeH) / 2), width: badgeW, height: badgeH)
         shortcutBadgeLabel.frame = shortcutBadgeBg.bounds
 
@@ -1053,7 +1283,7 @@ internal final class ProjectHubPinnedChipView: GotooFocusableView, GotooThemeabl
 
 /// Docked or popover "Changed Lately" feed view hosted inside `ProjectHubView`.
 @MainActor
-internal final class ProjectHubActivityRailView: NSView, GotooThemeable {
+internal final class ProjectHubActivityRailView: NSView, GotooThemeable, TextScaleResponsive {
     var onSelectActivityItem: ((ProjectHubActivityItem) -> Void)?
 
     private var items: [ProjectHubActivityItem] = []
@@ -1072,6 +1302,8 @@ internal final class ProjectHubActivityRailView: NSView, GotooThemeable {
     private let emptyLabel = NSTextField.gotooOpticallyCenteredLabel("", font: DesignTokens.fontSmall(11.5), alignment: .center)
 
     internal var rowViewsForTesting: [ProjectHubActivityRowView] { rowViews }
+    internal var headerTitleForTesting: NSTextField { headerTitle }
+    internal var emptyLabelForTesting: NSTextField { emptyLabel }
 
     override var isFlipped: Bool { true }
 
@@ -1096,7 +1328,7 @@ internal final class ProjectHubActivityRailView: NSView, GotooThemeable {
         scrollView.borderType = .noBorder
         addSubview(scrollView)
 
-        emptyLabel.maximumNumberOfLines = 3
+        emptyLabel.maximumNumberOfLines = 0
         emptyLabel.lineBreakMode = .byWordWrapping
         addSubview(emptyLabel)
 
@@ -1109,6 +1341,13 @@ internal final class ProjectHubActivityRailView: NSView, GotooThemeable {
             row.setTypographyTier(tier)
         }
         needsLayout = true
+    }
+
+    func applyTextScale() {
+        headerTitle.font = DesignTokens.fontSection(12)
+        emptyLabel.font = DesignTokens.fontSmall(11.5)
+        needsLayout = true
+        needsDisplay = true
     }
 
     func update(items: [ProjectHubActivityItem], hasLocalFolders: Bool) {
@@ -1168,27 +1407,39 @@ internal final class ProjectHubActivityRailView: NSView, GotooThemeable {
     override func layout() {
         super.layout()
         let pad: CGFloat = 12
-        let headerH: CGFloat = 34
-        headerIcon.frame = NSRect(x: pad, y: 0, width: 15, height: headerH)
+        let headerFont = headerTitle.font ?? DesignTokens.fontSection(12)
+        let headerLineH = ceil(headerFont.ascender - headerFont.descender + headerFont.leading) + 4
+        let headerH = max(DesignTokens.scaledDimension(34), headerLineH + 10)
+        let iconW = max(15, DesignTokens.scaledDimension(15))
+        headerIcon.frame = NSRect(x: pad, y: 0, width: iconW, height: headerH)
         headerTitle.frame = NSRect(x: headerIcon.frame.maxX + 6, y: 0, width: max(0, bounds.width - headerIcon.frame.maxX - 6 - pad), height: headerH)
         headerDivider.frame = NSRect(x: 0, y: headerH, width: bounds.width, height: 1)
 
         let bodyY = headerH + 1
         let bodyRect = NSRect(x: 0, y: bodyY, width: bounds.width, height: max(0, bounds.height - bodyY))
         scrollView.frame = bodyRect
-        emptyLabel.frame = NSRect(
-            x: pad,
-            y: bodyY + max(20, floor(bodyRect.height * 0.35)),
-            width: max(0, bounds.width - pad * 2),
-            height: 44
+
+        let emptyW = max(60, bounds.width - pad * 2)
+        let emptyFont = emptyLabel.font ?? DesignTokens.fontSmall(11.5)
+        let emptyLineH = ceil(emptyFont.ascender - emptyFont.descender + emptyFont.leading) + 4
+        let measuredEmptyRect = (emptyLabel.stringValue as NSString).boundingRect(
+            with: NSSize(width: emptyW, height: .greatestFiniteMagnitude),
+            options: [.usesLineFragmentOrigin, .usesFontLeading],
+            attributes: [.font: emptyFont]
         )
+        let emptyH = max(DesignTokens.scaledDimension(44), max(emptyLineH, ceil(measuredEmptyRect.height) + 8))
+        let emptyY = bodyY + max(16, floor((bodyRect.height - emptyH) * 0.38))
+        emptyLabel.frame = NSRect(x: pad, y: emptyY, width: emptyW, height: emptyH)
         layoutRows()
     }
 
     private func layoutRows() {
         let pad: CGFloat = 8
         let gap: CGFloat = 4
-        let rowH = DesignTokens.scaledDimension(44)
+        let scale = DesignTokens.typography(for: typographyTier)
+        let nameLineH = ceil(scale.controlFont.ascender - scale.controlFont.descender + scale.controlFont.leading) + 4
+        let metaLineH = ceil(scale.microFont.ascender - scale.microFont.descender + scale.microFont.leading) + 4
+        let rowH = max(DesignTokens.scaledDimension(44), nameLineH + metaLineH + 8)
         let rowW = max(0, scrollView.bounds.width - pad * 2)
         for (idx, row) in rowViews.enumerated() {
             let y = pad + CGFloat(idx) * (rowH + gap)
@@ -1202,8 +1453,9 @@ internal final class ProjectHubActivityRailView: NSView, GotooThemeable {
 
 /// Single clickable row inside `ProjectHubActivityRailView`.
 @MainActor
-internal final class ProjectHubActivityRowView: GotooFocusableView, GotooThemeable {
+internal final class ProjectHubActivityRowView: GotooFocusableView, GotooThemeable, TextScaleResponsive {
     let item: ProjectHubActivityItem
+    private(set) var typographyTier: TypographyTier
     var onSelect: ((ProjectHubActivityItem) -> Void)?
 
     private let symbolView = GotooCenteredSymbolView(symbol: "doc.text", pointSize: 13, weight: .medium)
@@ -1219,6 +1471,7 @@ internal final class ProjectHubActivityRowView: GotooFocusableView, GotooThemeab
 
     init(item: ProjectHubActivityItem, relativeTimeText: String, typographyTier: TypographyTier = .standard) {
         self.item = item
+        self.typographyTier = typographyTier
         super.init(frame: .zero)
         wantsLayer = true
         layer?.cornerRadius = DesignTokens.radiusControl
@@ -1242,10 +1495,16 @@ internal final class ProjectHubActivityRowView: GotooFocusableView, GotooThemeab
     }
 
     func setTypographyTier(_ tier: TypographyTier) {
-        let scale = DesignTokens.typography(for: tier)
+        typographyTier = tier
+        applyTextScale()
+    }
+
+    func applyTextScale() {
+        let scale = DesignTokens.typography(for: typographyTier)
         nameLabel.font = scale.controlFont
         metaLabel.font = scale.microFont
         needsLayout = true
+        needsDisplay = true
     }
 
     func applyTheme() {
@@ -1272,12 +1531,25 @@ internal final class ProjectHubActivityRowView: GotooFocusableView, GotooThemeab
     override func layout() {
         super.layout()
         let pad: CGFloat = 8
-        let iconW: CGFloat = 18
+        let iconW = max(18, DesignTokens.scaledDimension(18))
         symbolView.frame = NSRect(x: pad, y: 0, width: iconW, height: bounds.height)
         let textX = symbolView.frame.maxX + 6
         let textW = max(0, bounds.width - textX - pad)
-        let nameH = floor(bounds.height * 0.52)
-        let metaH = max(0, bounds.height - nameH - 4)
+        let nameFont = nameLabel.font ?? DesignTokens.fontSmall(12)
+        let metaFont = metaLabel.font ?? DesignTokens.fontMicro(10.5)
+        let nameLineH = ceil(nameFont.ascender - nameFont.descender + nameFont.leading) + 2
+        let metaLineH = ceil(metaFont.ascender - metaFont.descender + metaFont.leading) + 2
+        let usableH = max(0, bounds.height - 4)
+        let nameH: CGFloat
+        let metaH: CGFloat
+        if nameLineH + metaLineH <= usableH {
+            let extra = floor((usableH - nameLineH - metaLineH) / 2)
+            nameH = nameLineH + extra
+            metaH = max(0, usableH - nameH)
+        } else {
+            nameH = floor(usableH * 0.54)
+            metaH = max(0, usableH - nameH)
+        }
         nameLabel.frame = NSRect(x: textX, y: 2, width: textW, height: nameH)
         metaLabel.frame = NSRect(x: textX, y: nameLabel.frame.maxY, width: textW, height: metaH)
     }
@@ -1290,7 +1562,7 @@ internal final class ProjectHubActivityRowView: GotooFocusableView, GotooThemeab
 
 /// Individual card view for a pinned item inside `ProjectHubView`.
 @MainActor
-internal final class ProjectHubItemCardView: GotooFocusableView, GotooThemeable {
+internal final class ProjectHubItemCardView: GotooFocusableView, GotooThemeable, TextScaleResponsive {
     struct CardMetrics {
         let cardHeight: CGFloat
         let titleHeight: CGFloat
@@ -1298,6 +1570,10 @@ internal final class ProjectHubItemCardView: GotooFocusableView, GotooThemeable 
         let badgeHeight: CGFloat
         let verticalPadding: CGFloat
         let labelGap: CGFloat
+    }
+
+    static func actionButtonSide() -> CGFloat {
+        max(DesignTokens.minPointerTarget, min(28, DesignTokens.scaledDimension(DesignTokens.minPointerTarget)))
     }
 
     static func cardMetrics(for tier: TypographyTier) -> CardMetrics {
@@ -1309,19 +1585,23 @@ internal final class ProjectHubItemCardView: GotooFocusableView, GotooThemeable 
         let baseTitleH: CGFloat
         let baseSubtitleH: CGFloat
         let baseCardH: CGFloat
+        let baseVerticalPad: CGFloat
         switch tier {
         case .standard:
             baseTitleH = 20
             baseSubtitleH = 18
             baseCardH = 76
+            baseVerticalPad = 12
         case .compact:
             baseTitleH = 19
             baseSubtitleH = 17
             baseCardH = 72
+            baseVerticalPad = 10
         case .tight:
             baseTitleH = 18
             baseSubtitleH = 16
             baseCardH = 68
+            baseVerticalPad = 8
         }
 
         let titleLineH = ceil(titleFont.ascender - titleFont.descender + titleFont.leading) + 4
@@ -1331,9 +1611,11 @@ internal final class ProjectHubItemCardView: GotooFocusableView, GotooThemeable 
         let titleHeight = max(DesignTokens.scaledDimension(baseTitleH), titleLineH)
         let subtitleHeight = max(DesignTokens.scaledDimension(baseSubtitleH), subtitleLineH)
         let badgeHeight = max(DesignTokens.scaledDimension(18), badgeLineH)
-        let verticalPadding = DesignTokens.scaledDimension(12)
-        let labelGap = DesignTokens.scaledDimension(4)
-        let contentHeight = verticalPadding * 2 + titleHeight + labelGap + max(subtitleHeight, badgeHeight)
+        let verticalPadding = DesignTokens.scaledDimension(baseVerticalPad)
+        let labelGap = max(DesignTokens.spacingXS, DesignTokens.scaledDimension(4))
+        let topRowHeight = max(titleHeight, actionButtonSide())
+        let bottomRowHeight = max(subtitleHeight, max(badgeHeight, DesignTokens.minPointerTarget))
+        let contentHeight = verticalPadding * 2 + topRowHeight + labelGap + bottomRowHeight
         let cardHeight = max(DesignTokens.scaledDimension(baseCardH), contentHeight)
 
         return CardMetrics(
@@ -1430,11 +1712,18 @@ internal final class ProjectHubItemCardView: GotooFocusableView, GotooThemeable 
         needsLayout = true
     }
 
+    func applyTextScale() {
+        applyTypography()
+        needsLayout = true
+        needsDisplay = true
+    }
+
     private func applyTypography() {
         let scale = DesignTokens.typography(for: typographyTier)
         titleLabel.font = scale.bodyFont
         subtitleLabel.font = scale.metaFont
         offlineBadgeLabel.font = scale.microFont
+        locateBtn.font = scale.microFont
     }
 
     private func setup() {
@@ -1477,15 +1766,8 @@ internal final class ProjectHubItemCardView: GotooFocusableView, GotooThemeable 
         offlineBadgeBg.addSubview(offlineBadgeLabel)
         addSubview(offlineBadgeBg)
 
-        locateBtn.cornerRadius = DesignTokens.radiusPill
-        locateBtn.horizontalPadding = 8
-        locateBtn.verticalPadding = 2
-        locateBtn.target = self
-        locateBtn.action = #selector(handleLocateClicked)
-        locateBtn.setAccessibilityLabel("\(GotooL10n.text("hub.action.locate", defaultValue: "Locate…")): \(item.displayTitle)")
-        addSubview(locateBtn)
-
         let pinLabel: String
+        let isPinned = (ProjectHubItem.sanitizedPinnedSlot(item.pinnedSlot) != nil)
         if let slot = ProjectHubItem.sanitizedPinnedSlot(item.pinnedSlot) {
             pinLabel = String(
                 format: GotooL10n.text("hub.item.pinnedSlot.tooltipFormat", defaultValue: "Pinned to slot %d (⌃⌥%d) — Click to unpin"),
@@ -1495,7 +1777,11 @@ internal final class ProjectHubItemCardView: GotooFocusableView, GotooThemeable 
         } else {
             pinLabel = GotooL10n.text("hub.item.pin.tooltip", defaultValue: "Pin to top bar (⌃⌥1–⌃⌥6)")
         }
+        let minTarget = NSSize(width: DesignTokens.minPointerTarget, height: DesignTokens.minPointerTarget)
         pinBtn.isBordered = false
+        pinBtn.minimumTargetSize = minTarget
+        pinBtn.isToggleable = true
+        pinBtn.isToggledOn = isPinned
         pinBtn.target = self
         pinBtn.action = #selector(handlePinClicked)
         pinBtn.toolTip = pinLabel
@@ -1504,6 +1790,9 @@ internal final class ProjectHubItemCardView: GotooFocusableView, GotooThemeable 
 
         let starLabel = GotooL10n.text("hub.item.star.tooltip", defaultValue: "Toggle favorite")
         starBtn.isBordered = false
+        starBtn.minimumTargetSize = minTarget
+        starBtn.isToggleable = true
+        starBtn.isToggledOn = item.isStarred
         starBtn.target = self
         starBtn.action = #selector(handleStarClicked)
         starBtn.toolTip = starLabel
@@ -1512,11 +1801,20 @@ internal final class ProjectHubItemCardView: GotooFocusableView, GotooThemeable 
 
         let removeLabel = GotooL10n.text("hub.item.remove.tooltip", defaultValue: "Remove from hub")
         removeBtn.isBordered = false
+        removeBtn.minimumTargetSize = minTarget
         removeBtn.target = self
         removeBtn.action = #selector(handleRemoveClicked)
         removeBtn.toolTip = removeLabel
         removeBtn.setAccessibilityLabel("\(removeLabel): \(item.displayTitle)")
         addSubview(removeBtn)
+
+        locateBtn.cornerRadius = DesignTokens.radiusPill
+        locateBtn.horizontalPadding = 8
+        locateBtn.verticalPadding = 2
+        locateBtn.target = self
+        locateBtn.action = #selector(handleLocateClicked)
+        locateBtn.setAccessibilityLabel("\(GotooL10n.text("hub.action.locate", defaultValue: "Locate…")): \(item.displayTitle)")
+        addSubview(locateBtn)
 
         applyAvailabilityState()
         applyTypography()
@@ -1573,6 +1871,7 @@ internal final class ProjectHubItemCardView: GotooFocusableView, GotooThemeable 
         }
 
         let isPinned = (ProjectHubItem.sanitizedPinnedSlot(item.pinnedSlot) != nil)
+        pinBtn.isToggledOn = isPinned
         let pinSymbol = isPinned ? "pin.fill" : "pin"
         if let pinImg = GotooSymbolMetrics.configuredImage(pinSymbol, pointSize: 10.5, weight: .medium) {
             pinImg.isTemplate = true
@@ -1580,6 +1879,7 @@ internal final class ProjectHubItemCardView: GotooFocusableView, GotooThemeable 
         }
         pinBtn.contentTintColor = isPinned ? theme.accent : theme.inkTertiary
 
+        starBtn.isToggledOn = item.isStarred
         let starSymbol = item.isStarred ? "star.fill" : "star"
         if let starImg = GotooSymbolMetrics.configuredImage(starSymbol, pointSize: 11.5, weight: .medium) {
             starImg.isTemplate = true
@@ -1607,6 +1907,77 @@ internal final class ProjectHubItemCardView: GotooFocusableView, GotooThemeable 
         return true
     }
 
+    override func isAccessibilitySelected() -> Bool {
+        isSelected
+    }
+
+    override func accessibilityCustomActions() -> [NSAccessibilityCustomAction]? {
+        var actions: [NSAccessibilityCustomAction] = []
+        let openTitle = GotooL10n.text("contextMenu.open", defaultValue: "Open")
+        actions.append(
+            NSAccessibilityCustomAction(name: openTitle) { [weak self] in
+                MainActor.assumeIsolated {
+                    guard let self else { return false }
+                    self.onSelect?(self.item)
+                    self.onOpen?(self.item)
+                    return true
+                }
+            }
+        )
+
+        let isPinned = (ProjectHubItem.sanitizedPinnedSlot(item.pinnedSlot) != nil)
+        let pinTitle =
+            isPinned
+            ? GotooL10n.text("hub.pinned.unpin", defaultValue: "Unpin from Top Bar")
+            : GotooL10n.text("hub.pinned.pinToSlot", defaultValue: "Pin to Top Bar")
+        actions.append(
+            NSAccessibilityCustomAction(name: pinTitle) { [weak self] in
+                MainActor.assumeIsolated {
+                    guard let self else { return false }
+                    self.handlePinClicked()
+                    return true
+                }
+            }
+        )
+
+        let starTitle = GotooL10n.text("hub.item.star.tooltip", defaultValue: "Toggle favorite")
+        actions.append(
+            NSAccessibilityCustomAction(name: starTitle) { [weak self] in
+                MainActor.assumeIsolated {
+                    guard let self else { return false }
+                    self.handleStarClicked()
+                    return true
+                }
+            }
+        )
+
+        if availability == .missingMoved {
+            let locateTitle = GotooL10n.text("hub.action.locate", defaultValue: "Locate…")
+            actions.append(
+                NSAccessibilityCustomAction(name: locateTitle) { [weak self] in
+                    MainActor.assumeIsolated {
+                        guard let self else { return false }
+                        self.handleLocateClicked()
+                        return true
+                    }
+                }
+            )
+        }
+
+        let removeTitle = GotooL10n.text("hub.item.remove.tooltip", defaultValue: "Remove from hub")
+        actions.append(
+            NSAccessibilityCustomAction(name: removeTitle) { [weak self] in
+                MainActor.assumeIsolated {
+                    guard let self else { return false }
+                    self.handleRemoveClicked()
+                    return true
+                }
+            }
+        )
+
+        return actions
+    }
+
     override func layout() {
         super.layout()
         let metrics = Self.cardMetrics(for: typographyTier)
@@ -1616,28 +1987,41 @@ internal final class ProjectHubItemCardView: GotooFocusableView, GotooThemeable 
         symbolView.frame = iconBox.bounds
         thumbnailView.frame = iconBox.bounds
 
-        let btnSide: CGFloat = 22
-        removeBtn.frame = NSRect(x: bounds.width - pad - btnSide, y: pad - 2, width: btnSide, height: btnSide)
-        starBtn.frame = NSRect(x: removeBtn.frame.minX - btnSide - 2, y: pad - 2, width: btnSide, height: btnSide)
-        pinBtn.frame = NSRect(x: starBtn.frame.minX - btnSide - 2, y: pad - 2, width: btnSide, height: btnSide)
+        let btnSide = Self.actionButtonSide()
+        let btnGap = DesignTokens.spacingXS
+        let topRowH = max(metrics.titleHeight, btnSide)
+        let bottomRowH = max(metrics.subtitleHeight, max(metrics.badgeHeight, DesignTokens.minPointerTarget))
+        let textBlockH = topRowH + metrics.labelGap + bottomRowH
+        let blockTopY = max(4, floor((bounds.height - textBlockH) / 2))
+        let btnY = blockTopY + floor((topRowH - btnSide) / 2)
+
+        removeBtn.frame = NSRect(x: bounds.width - pad - btnSide, y: btnY, width: btnSide, height: btnSide)
+        starBtn.frame = NSRect(x: removeBtn.frame.minX - btnSide - btnGap, y: btnY, width: btnSide, height: btnSide)
+        pinBtn.frame = NSRect(x: starBtn.frame.minX - btnSide - btnGap, y: btnY, width: btnSide, height: btnSide)
 
         let textX = iconBox.frame.maxX + 10
-        let textBlockH = metrics.titleHeight + metrics.labelGap + max(metrics.subtitleHeight, metrics.badgeHeight)
-        let textTopY = max(metrics.verticalPadding, floor((bounds.height - textBlockH) / 2))
+        let titleY = blockTopY + floor((topRowH - metrics.titleHeight) / 2)
         let titleW = max(0, pinBtn.frame.minX - textX - 6)
-        titleLabel.frame = NSRect(x: textX, y: textTopY, width: titleW, height: metrics.titleHeight)
+        titleLabel.frame = NSRect(x: textX, y: titleY, width: titleW, height: metrics.titleHeight)
 
-        let subtitleY = titleLabel.frame.maxY + metrics.labelGap
+        let bottomRowY = blockTopY + topRowH + metrics.labelGap
+        let subtitleY = bottomRowY + floor((bottomRowH - metrics.subtitleHeight) / 2)
         var trailingX = bounds.width - pad
         let badgeH = metrics.badgeHeight
-        let badgeY = subtitleY + floor((metrics.subtitleHeight - badgeH) / 2)
+        let badgeY = bottomRowY + floor((bottomRowH - badgeH) / 2)
 
         if !locateBtn.isHidden {
-            let locateFont = DesignTokens.typography(for: typographyTier).microFont
+            let locateFont = locateBtn.font ?? DesignTokens.typography(for: typographyTier).microFont
             let measuredLocateW = ceil((locateBtn.title as NSString).size(withAttributes: [.font: locateFont]).width) + 16
-            let maxLocateW = max(0, trailingX - textX)
-            let locateW = min(max(DesignTokens.scaledDimension(56), measuredLocateW), maxLocateW)
-            locateBtn.frame = NSRect(x: trailingX - locateW, y: badgeY, width: locateW, height: badgeH)
+            let maxLocateW = max(DesignTokens.minPointerTarget, trailingX - textX)
+            let locateW = min(max(DesignTokens.minPointerTarget, max(DesignTokens.scaledDimension(56), measuredLocateW)), maxLocateW)
+            let locateH = max(DesignTokens.minPointerTarget, badgeH)
+            locateBtn.visualHeight = badgeH < locateH ? badgeH : nil
+            let locateY = min(
+                max(0, bounds.height - locateH - 2),
+                max(pinBtn.frame.maxY + btnGap, bottomRowY + floor((bottomRowH - locateH) / 2))
+            )
+            locateBtn.frame = NSRect(x: trailingX - locateW, y: locateY, width: locateW, height: locateH)
             trailingX = locateBtn.frame.minX - 6
         }
 
@@ -1738,6 +2122,7 @@ internal final class ProjectHubItemCardView: GotooFocusableView, GotooThemeable 
     }
 
     @objc private func handlePinClicked() {
+        pinBtn.isToggledOn.toggle()
         onTogglePin?(item)
     }
 
@@ -1750,6 +2135,7 @@ internal final class ProjectHubItemCardView: GotooFocusableView, GotooThemeable 
     }
 
     @objc private func handleStarClicked() {
+        starBtn.isToggledOn.toggle()
         onToggleStar?(item)
     }
 

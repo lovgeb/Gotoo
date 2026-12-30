@@ -31948,6 +31948,40 @@
         }
       }
     },
+    "hub.filter.announce.resultsCountFormat": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%d matching items"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%d 个匹配项目"
+          }
+        }
+      }
+    },
+    "hub.filter.announce.singleResult": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "1 matching item"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "1 个匹配项目"
+          }
+        }
+      }
+    },
     "hub.filter.documents": {
       "extractionState": "manual",
       "localizations": {

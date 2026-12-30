@@ -129,6 +129,7 @@ public enum AccessibilityAnnouncementChannel: String, CaseIterable, Hashable, Se
     case paneLoadState
     case protocolTranscript
     case workspaceSwitcher
+    case projectHub
     case folderNote
     case fileDiff
 
@@ -167,6 +168,7 @@ public enum AccessibilityAnnouncementChannel: String, CaseIterable, Hashable, Se
         case .paneLoadState: return 0.20
         case .protocolTranscript: return 0.15
         case .workspaceSwitcher: return 0.20
+        case .projectHub: return 0.20
         case .folderNote: return 0.15
         case .fileDiff: return 0.15
         }

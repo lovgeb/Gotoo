@@ -199,6 +199,332 @@ struct FocusableViewsMigrationTests {
         #expect(badgeSuperviewFrame.maxX <= tightCard.bounds.width + 0.5)
     }
 
+    @Test("ProjectHubView conforms to TextScaleResponsive and scales header, empty state, docked rail, and popover")
+    func projectHubTextScaleResponsiveConformanceAndScaling() throws {
+        _ = NSApplication.shared
+        let previousScale = DesignTokens.activeTextScale
+        defer { DesignTokens.configureTextScale(previousScale) }
+
+        DesignTokens.configureTextScale(1.0)
+        let pinnedItem = ProjectHubItem(
+            kind: .document,
+            title: "Launch Plan.md",
+            target: "/tmp/LaunchPlan.md",
+            isDirectory: false,
+            pinnedSlot: 1
+        )
+        let hub = ProjectHub(name: "Core Platform", items: [pinnedItem])
+        let hubView = ProjectHubView(frame: NSRect(x: 0, y: 0, width: 640, height: 520))
+        let window = makeTestWindow(contentView: hubView, width: 640, height: 520)
+        hubView.update(hub: hub)
+        hubView.layoutSubtreeIfNeeded()
+
+        #expect((hubView as NSView) is any TextScaleResponsive)
+        #expect((hubView.activityRailViewForTesting as NSView) is any TextScaleResponsive)
+        let chip = try #require(hubView.pinnedChipViewsForTesting.first)
+        #expect((chip as NSView) is any TextScaleResponsive)
+        let card = try #require(hubView.itemCardViewsForTesting.first)
+        #expect((card as NSView) is any TextScaleResponsive)
+
+        let baselineHeaderH = hubView.headerContainerForTesting.frame.height
+        let baselineRailHeaderH = hubView.activityRailViewForTesting.headerTitleForTesting.frame.height
+
+        hubView.triggerToggleActivityPopoverForTesting()
+        let popover = try #require(hubView.activityPopoverForTesting)
+        let popoverRail = try #require(hubView.popoverRailViewForTesting)
+        let baselinePopoverH = popover.contentSize.height
+
+        let contentView = try #require(window.contentView)
+        for targetScale: CGFloat in [1.5, 2.0] {
+            DesignTokens.configureTextScale(targetScale)
+            DesignTokens.refreshFonts(in: hubView)
+            hubView.layoutSubtreeIfNeeded()
+            popoverRail.layoutSubtreeIfNeeded()
+
+            #expect(hubView.headerContainerForTesting.frame.height >= baselineHeaderH)
+            #expect(popover.contentSize.height >= baselinePopoverH)
+            #expect(popover.contentSize.width <= contentView.bounds.width)
+            #expect(popover.contentSize.height <= contentView.bounds.height)
+            #expect(popoverRail.headerTitleForTesting.frame.height >= baselineRailHeaderH)
+            #expect(popoverRail.emptyLabelForTesting.frame.height >= DesignTokens.scaledDimension(44, for: targetScale))
+        }
+
+        // Empty-state labels wrap cleanly at 200% scale
+        hubView.setInlineFilter("zzzz-no-match")
+        hubView.layoutSubtreeIfNeeded()
+        #expect(hubView.emptyTitleLabelForTesting.maximumNumberOfLines == 0)
+        #expect(hubView.emptyHintLabelForTesting.maximumNumberOfLines == 0)
+        #expect(hubView.emptyTitleLabelForTesting.frame.height > 22)
+        #expect(hubView.emptyHintLabelForTesting.frame.height > 22)
+        #expect(hubView.emptyTitleLabelForTesting.frame.maxY <= hubView.emptyHintLabelForTesting.frame.minY + 0.5)
+        hubView.stopActivityMonitoring()
+    }
+
+    @Test("ProjectHubView wraps category buttons, pinned chips, and reflows inline filter below 420pt without hiding controls")
+    func projectHubNarrowWidthWrappingAndReflow() throws {
+        _ = NSApplication.shared
+        GotooKeyboardNavigation.fullKeyboardAccessOverrideForTesting = true
+        let previousScale = DesignTokens.activeTextScale
+        defer {
+            GotooKeyboardNavigation.fullKeyboardAccessOverrideForTesting = nil
+            DesignTokens.configureTextScale(previousScale)
+        }
+
+        let pinnedItems = (1...6).map { slot in
+            ProjectHubItem(
+                kind: .document,
+                title: "Pinned Spec Document \(slot)",
+                target: "/tmp/spec-\(slot).md",
+                isDirectory: false,
+                pinnedSlot: slot
+            )
+        }
+        let hub = ProjectHub(name: "Narrow Hub", items: pinnedItems)
+        let hubView = ProjectHubView(frame: NSRect(x: 0, y: 0, width: 380, height: 640))
+        _ = makeTestWindow(contentView: hubView, width: 380, height: 640)
+        var rebuildCount = 0
+        hubView.onKeyViewLoopNeedsRebuild = { rebuildCount += 1 }
+        hubView.update(hub: hub)
+
+        for scale: CGFloat in [1.0, 2.0] {
+            DesignTokens.configureTextScale(scale)
+            DesignTokens.refreshFonts(in: hubView)
+            hubView.frame = NSRect(x: 0, y: 0, width: 380, height: 640)
+            hubView.layoutSubtreeIfNeeded()
+
+            // Inline filter reflows to row 2 instead of hiding
+            #expect(hubView.filterContainerForTesting.isHidden == false)
+            #expect(hubView.filterContainerForTesting.frame.minY > 0)
+            #expect(hubView.filterContainerForTesting.frame.maxY <= hubView.headerContainerForTesting.bounds.height + 0.5)
+
+            // Every category button stays visible and inside categoryBar bounds
+            let catBarBounds = hubView.categoryBarForTesting.bounds
+            for btn in hubView.categoryButtonsForTesting {
+                #expect(btn.isHidden == false)
+                #expect(btn.frame.width >= DesignTokens.minPointerTarget)
+                #expect(btn.frame.height >= DesignTokens.minPointerTarget)
+                #expect(btn.frame.maxX <= catBarBounds.width + 0.5)
+                #expect(btn.frame.maxY <= catBarBounds.height + 0.5)
+            }
+            #expect(hubView.activityToggleButtonForTesting.isHidden == false)
+            #expect(hubView.activityToggleButtonForTesting.frame.maxY <= catBarBounds.height + 0.5)
+
+            // Every pinned chip stays visible and wraps inside pinnedStripContainer
+            let stripBounds = hubView.pinnedStripContainerForTesting.bounds
+            for chip in hubView.pinnedChipViewsForTesting {
+                #expect(chip.isHidden == false)
+                #expect(chip.frame.height >= DesignTokens.minPointerTarget)
+                #expect(chip.frame.maxX <= stripBounds.width + 0.5)
+                #expect(chip.frame.maxY <= stripBounds.height + 0.5)
+            }
+
+            // Key-view order keeps pasteLinkBtn before reflowed filterField
+            let focusables = GotooKeyViewLoop.focusableViews(in: hubView)
+            let pasteIdx = try #require(focusables.firstIndex { $0 === hubView.pasteLinkButtonForTesting })
+            let filterIdx = try #require(focusables.firstIndex { $0 === hubView.filterFieldForTesting })
+            #expect(pasteIdx < filterIdx)
+        }
+        #expect(rebuildCount >= 1)
+    }
+
+    @Test("ProjectHubItemCardView enforces 24pt pointer targets and exposes VoiceOver selection, actions, and toggle notifications")
+    func projectHubCardTargetsAndVoiceOverSemantics() throws {
+        _ = NSApplication.shared
+        let previousScale = DesignTokens.activeTextScale
+        defer { DesignTokens.configureTextScale(previousScale) }
+
+        let missingPath = "/tmp/gotoo-missing-\(UUID().uuidString)/Spec.md"
+        let item = ProjectHubItem(
+            kind: .document,
+            title: "Design Spec.md",
+            target: missingPath,
+            isDirectory: false,
+            isStarred: false,
+            pinnedSlot: nil
+        )
+        let card = ProjectHubItemCardView(item: item, availability: .missingMoved, isSelected: false, typographyTier: .standard)
+
+        for tier in [TypographyTier.tight, .compact, .standard] {
+            for scale: CGFloat in [1.0, 1.5, 2.0] {
+                DesignTokens.configureTextScale(scale)
+                card.setTypographyTier(tier)
+                card.applyTextScale()
+                let cardH = ProjectHubItemCardView.cardMetrics(for: tier).cardHeight
+                card.frame = NSRect(x: 0, y: 0, width: 320, height: cardH)
+                card.layoutSubtreeIfNeeded()
+
+                let pinFrame = card.pinButtonForTesting.frame
+                let starFrame = card.starButtonForTesting.frame
+                let removeFrame = card.removeButtonForTesting.frame
+                let locateFrame = card.locateButtonForTesting.frame
+
+                for frame in [pinFrame, starFrame, removeFrame, locateFrame] {
+                    #expect(frame.width >= DesignTokens.minPointerTarget)
+                    #expect(frame.height >= DesignTokens.minPointerTarget)
+                    #expect(frame.maxY <= card.bounds.height + 0.5)
+                }
+                #expect(starFrame.minX - pinFrame.maxX >= 4 - 0.5)
+                #expect(removeFrame.minX - starFrame.maxX >= 4 - 0.5)
+            }
+        }
+
+        // Programmatic selection state
+        #expect(card.isAccessibilitySelected() == false)
+        card.isSelected = true
+        #expect(card.isAccessibilitySelected() == true)
+
+        // Toggle state & .valueChanged notifications on pinBtn and starBtn
+        #expect(card.pinButtonForTesting.accessibilitySubrole() == .toggle)
+        #expect((card.pinButtonForTesting.accessibilityValue() as? Int) == 0)
+        #expect(card.starButtonForTesting.accessibilitySubrole() == .toggle)
+        #expect((card.starButtonForTesting.accessibilityValue() as? Int) == 0)
+
+        var pinNotifications: [NSAccessibility.Notification] = []
+        var starNotifications: [NSAccessibility.Notification] = []
+        card.pinButtonForTesting.onAccessibilityNotificationPostedForTesting = { pinNotifications.append($0) }
+        card.starButtonForTesting.onAccessibilityNotificationPostedForTesting = { starNotifications.append($0) }
+
+        var opened = false
+        var pinned = false
+        var starred = false
+        var located = false
+        var removed = false
+        card.onOpen = { _ in opened = true }
+        card.onTogglePin = { _ in pinned = true }
+        card.onToggleStar = { _ in starred = true }
+        card.onLocate = { _ in located = true }
+        card.onRemove = { _ in removed = true }
+
+        card.pinButtonForTesting.performClick(nil)
+        card.starButtonForTesting.performClick(nil)
+        #expect(pinned == true)
+        #expect(starred == true)
+        #expect((card.pinButtonForTesting.accessibilityValue() as? Int) == 1)
+        #expect((card.starButtonForTesting.accessibilityValue() as? Int) == 1)
+        #expect(pinNotifications.contains(.valueChanged))
+        #expect(starNotifications.contains(.valueChanged))
+
+        // Custom VoiceOver actions (Open, Pin/Unpin, Toggle favorite, Locate, Remove)
+        let actions = try #require(card.accessibilityCustomActions())
+        #expect(actions.count == 5)
+        for action in actions {
+            _ = action.handler?()
+        }
+        #expect(opened == true)
+        #expect(located == true)
+        #expect(removed == true)
+    }
+
+    @Test("ProjectHubView activity popover delegate syncs toggle state and restores focus unless dismissed via navigation")
+    func projectHubActivityPopoverDelegateFocusReturn() throws {
+        _ = NSApplication.shared
+        GotooKeyboardNavigation.fullKeyboardAccessOverrideForTesting = true
+        defer { GotooKeyboardNavigation.fullKeyboardAccessOverrideForTesting = nil }
+
+        let hub = ProjectHub(name: "Activity Hub", items: [])
+        let hubView = ProjectHubView(frame: NSRect(x: 0, y: 0, width: 600, height: 520))
+        let window = makeTestWindow(contentView: hubView, width: 600, height: 520)
+        hubView.update(hub: hub)
+        hubView.layoutSubtreeIfNeeded()
+
+        #expect(hubView.isActivityRailDockedForTesting == false)
+        hubView.triggerToggleActivityPopoverForTesting()
+        let popover = try #require(hubView.activityPopoverForTesting)
+        #expect(popover.delegate === hubView)
+        #expect(hubView.activityToggleButtonForTesting.isToggledOn == true)
+
+        // Dismiss via Escape / outside click triggers popoverDidClose -> resets toggle & restores focus
+        hubView.popoverDidClose(Notification(name: NSPopover.didCloseNotification, object: popover))
+        #expect(hubView.activityToggleButtonForTesting.isToggledOn == false)
+        #expect(window.firstResponder === hubView.activityToggleButtonForTesting)
+
+        // Dismiss via selecting an activity row triggers external navigation -> resets toggle without stealing focus
+        var revealedItem: ProjectHubActivityItem?
+        hubView.onRevealActivityItem = { item in
+            revealedItem = item
+            _ = window.makeFirstResponder(hubView.filterFieldForTesting)
+        }
+        hubView.triggerToggleActivityPopoverForTesting()
+        let popoverRail = try #require(hubView.popoverRailViewForTesting)
+        let sampleActivity = ProjectHubActivityItem(
+            fileURL: URL(fileURLWithPath: "/tmp/Spec.md"),
+            parentFolderURL: URL(fileURLWithPath: "/tmp"),
+            fileName: "Spec.md",
+            sourceFolderName: "Docs",
+            modifiedAt: Date()
+        )
+        popoverRail.onSelectActivityItem?(sampleActivity)
+        hubView.popoverDidClose(Notification(name: NSPopover.didCloseNotification))
+        #expect(revealedItem?.fileName == "Spec.md")
+        #expect(hubView.activityToggleButtonForTesting.isToggledOn == false)
+        #expect(window.firstResponder !== hubView.activityToggleButtonForTesting)
+    }
+
+    @Test("ProjectHubView announces filtered item counts and empty-state transitions without shifting focus")
+    func projectHubFilterStatusAnnouncements() throws {
+        _ = NSApplication.shared
+
+        @MainActor
+        final class ImmediatePoster: AccessibilityAnnouncementPosting {
+            var messages: [String] = []
+            func postAnnouncement(_ message: String, priority: NSAccessibilityPriorityLevel, element: Any?) {
+                messages.append(message)
+            }
+        }
+
+        @MainActor
+        final class ImmediateScheduler: AccessibilityAnnouncementScheduling {
+            final class Token: AccessibilityScheduledWork {
+                func cancel() {}
+            }
+            func schedule(after delay: TimeInterval, action: @escaping @MainActor @Sendable () -> Void) -> AccessibilityScheduledWork {
+                action()
+                return Token()
+            }
+        }
+
+        #expect(AccessibilityAnnouncementChannel.projectHub.defaultDebounceInterval == 0.20)
+        let poster = ImmediatePoster()
+        let service = AccessibilityAnnouncementService(
+            poster: poster,
+            scheduler: ImmediateScheduler(),
+            deduplicationWindow: 0
+        )
+
+        let hub = ProjectHub(
+            name: "Announcements Hub",
+            items: [
+                ProjectHubItem(kind: .folder, title: "Sources", target: "/tmp/Sources", isDirectory: true),
+                ProjectHubItem(kind: .webLink, title: "Swift Docs", target: "https://swift.org", isDirectory: false),
+                ProjectHubItem(kind: .image, title: "Mockup.png", target: "/tmp/Mockup.png", isDirectory: false),
+            ]
+        )
+        let hubView = ProjectHubView(frame: NSRect(x: 0, y: 0, width: 720, height: 520))
+        hubView.announcementService = service
+        let window = makeTestWindow(contentView: hubView)
+        hubView.update(hub: hub)
+        hubView.layoutSubtreeIfNeeded()
+        #expect(poster.messages.isEmpty)
+
+        // Focus filter field and verify announcements do not move focus
+        _ = window.makeFirstResponder(hubView.filterFieldForTesting)
+        let activeResponder = window.firstResponder
+
+        hubView.setCategoryFilter(.links)
+        #expect(poster.messages.count == 1)
+        #expect(window.firstResponder === activeResponder)
+
+        hubView.setInlineFilter("does-not-exist")
+        #expect(poster.messages.count == 2)
+        #expect(poster.messages.last == GotooL10n.text("hub.empty.filtered.title", defaultValue: "No matching items"))
+        #expect(window.firstResponder === activeResponder)
+
+        hubView.setCategoryFilter(.all)
+        hubView.setInlineFilter("")
+        #expect(poster.messages.count == 4)
+        #expect(window.firstResponder === activeResponder)
+    }
+
     // MARK: - 2. HomeStartView Rows & Downloads Buttons
 
     @Test("HomeActionRowView and HomeVolumeRowView support keyboard focus, Space/Return, and VoiceOver semantics")
