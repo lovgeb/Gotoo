@@ -23909,6 +23909,38 @@
         }
       }
     },
+    "fileTools.compress.error.invalidCustomSplit": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Enter a custom split volume size between 1 and 1,048,576 MB."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "请输入 1 至 1,048,576 MB 之间的自定义分卷大小。"
+          }
+        }
+      }
+    },
+    "fileTools.compress.error.passwordRequired": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Enter a password for encrypted archives."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "加密压缩包需要输入密码。"
+          }
+        }
+      }
+    },
     "fileTools.compress.ignoreMeta": {
       "localizations": {
         "en": {
@@ -24181,6 +24213,22 @@
         }
       }
     },
+    "fileTools.compress.sevenZZAvailableStatus": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "7zz is now available."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "已检测到 7zz，现已可用。"
+          }
+        }
+      }
+    },
     "fileTools.compress.sevenZZMissingHint": {
       "localizations": {
         "en": {
@@ -24193,6 +24241,22 @@
           "stringUnit": {
             "state": "translated",
             "value": "7Z 与 AES-256 需要 7zz，请运行：brew install sevenzip"
+          }
+        }
+      }
+    },
+    "fileTools.compress.sevenZZStillMissingStatus": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "7zz was not found. Install via Homebrew: brew install sevenzip"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "仍未检测到 7zz，请通过 Homebrew 安装：brew install sevenzip"
           }
         }
       }
@@ -24305,6 +24369,22 @@
           "stringUnit": {
             "state": "translated",
             "value": "自定义分卷大小 (MB)"
+          }
+        }
+      }
+    },
+    "fileTools.compress.splitCustomHelp": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Enter an integer between 1 and 1,048,576 MB"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "请输入 1 至 1,048,576 MB 之间的整数"
           }
         }
       }

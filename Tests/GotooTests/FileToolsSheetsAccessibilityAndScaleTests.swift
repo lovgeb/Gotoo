@@ -412,4 +412,143 @@ struct FileToolsSheetsScaleAccessibilityTests {
             )
         }
     }
+
+    // MARK: - 7. CompressOptionsWindowController Scrollable 200% Scale, Accessibility Labels & Focus Recovery
+
+    @MainActor
+    @Test("CompressOptionsWindowController clamps height at 200% scale with all rows visible and keeps custom split unclipped")
+    func compressOptionsScrollableLayoutAt200Percent() throws {
+        _ = NSApplication.shared
+        let prevScale = AppState.shared.settings.textScale
+        defer { AppState.shared.applyTextScale(prevScale) }
+
+        AppState.shared.applyTextScale(1.0)
+        let wc = CompressOptionsWindowController(
+            defaultName: "Archive",
+            sevenZZAvailabilityProvider: { false }
+        )
+        defer {
+            wc.close()
+            wc.window?.orderOut(nil)
+        }
+        let win = try #require(wc.window)
+        let content = try #require(win.contentView)
+
+        let compactScreen = NSRect(x: 0, y: 0, width: 1280, height: 768)
+        wc.visibleScreenFrameOverrideForTesting = compactScreen
+
+        // Show all dynamic rows simultaneously: 7Z, AES-256 (encryptFileNamesCheck), Custom split, 7zz hint, validation error
+        wc.selectFormatForTesting(.sevenZ)
+        wc.selectEncryptionForTesting(.aes256)
+        wc.selectSplitPresetForTesting(.custom)
+        wc.triggerConfirmForTesting()
+
+        AppState.shared.applyTextScale(2.0)
+        content.layoutSubtreeIfNeeded()
+
+        #expect(!wc.sevenZZHintLabel.isHidden)
+        #expect(!wc.validationErrorLabel.isHidden)
+        #expect(content.bounds.height <= compactScreen.height - 48 + 0.5)
+        #expect(content.bounds.width <= compactScreen.width - 48 + 0.5)
+
+        let formCard = wc.formCardForTesting
+        let scrollView = wc.formScrollViewForTesting
+        let documentView = wc.formDocumentViewForTesting
+
+        #expect(scrollView.frame.minX >= formCard.frame.minX - 0.5)
+        #expect(scrollView.frame.minY >= formCard.frame.minY - 0.5)
+        #expect(scrollView.frame.maxX <= formCard.frame.maxX + 0.5)
+        #expect(scrollView.frame.maxY <= formCard.frame.maxY + 0.5)
+        #expect(documentView.frame.height >= scrollView.contentView.bounds.height - 0.5)
+
+        // Custom split unit label must never clip past document view right edge
+        #expect(
+            wc.customSplitUnitLabelForTesting.frame.maxX <= documentView.bounds.width + 0.5,
+            "customSplitUnitLabel maxX (\(wc.customSplitUnitLabelForTesting.frame.maxX)) must fit within formDocumentView width (\(documentView.bounds.width))"
+        )
+
+        // Cancel and Compress buttons remain pinned in footer inside window bounds
+        for btn in [wc.cancelBtnForTesting, wc.okBtn] {
+            #expect(btn.frame.minY >= 0)
+            #expect(btn.frame.maxY <= formCard.frame.minY + 0.5)
+            #expect(btn.frame.maxX <= content.bounds.width + 0.5)
+            #expect(btn.frame.height >= DesignTokens.minPointerTargetSize)
+        }
+
+        assertVisibleLabelsDoNotClipVertically(in: content, context: "CompressOptionsWindowController @200% full")
+    }
+
+    @MainActor
+    @Test("CompressOptionsWindowController exposes distinct accessibility labels for splitPopUp and customSplitField")
+    func compressOptionsDistinctCustomSplitAccessibilityLabels() {
+        _ = NSApplication.shared
+        let wc = CompressOptionsWindowController(
+            defaultName: "Archive",
+            sevenZZAvailabilityProvider: { true }
+        )
+        defer {
+            wc.close()
+            wc.window?.orderOut(nil)
+        }
+
+        let expectedLabel = GotooL10n.text(
+            "fileTools.compress.splitCustomAccessibility",
+            defaultValue: "Custom Split Volume Size (MB)"
+        )
+        let expectedHelp = GotooL10n.text(
+            "fileTools.compress.splitCustomHelp",
+            defaultValue: "Enter an integer between 1 and 1,048,576 MB"
+        )
+
+        #expect((wc.splitPopUp.accessibilityTitleUIElement() as AnyObject?) === wc.splitLabelForTesting)
+        #expect(wc.customSplitField.accessibilityTitleUIElement() == nil)
+        #expect(wc.customSplitField.textField.accessibilityTitleUIElement() == nil)
+        #expect(wc.customSplitField.accessibilityLabel() == expectedLabel)
+        #expect(wc.customSplitField.textField.accessibilityLabel() == expectedLabel)
+        #expect(wc.customSplitField.accessibilityHelp() == expectedHelp)
+        #expect(wc.customSplitField.textField.accessibilityHelp() == expectedHelp)
+    }
+
+    @MainActor
+    @Test("CompressOptionsWindowController transfers keyboard focus cleanly when recheckSevenZZBtn is removed")
+    func compressOptionsRecheckSevenZZFocusRecovery() throws {
+        _ = NSApplication.shared
+        GotooKeyboardNavigation.fullKeyboardAccessOverrideForTesting = true
+        defer { GotooKeyboardNavigation.fullKeyboardAccessOverrideForTesting = nil }
+
+        final class AvailabilityBox: @unchecked Sendable {
+            var available = false
+        }
+        let availability = AvailabilityBox()
+
+        let wc = CompressOptionsWindowController(
+            defaultName: "Archive",
+            sevenZZAvailabilityProvider: { availability.available }
+        )
+        defer {
+            wc.close()
+            wc.window?.orderOut(nil)
+        }
+        let win = try #require(wc.window)
+
+        wc.selectFormatForTesting(.sevenZ)
+        #expect(wc.recheckSevenZZBtn.superview != nil)
+        #expect(!wc.recheckSevenZZBtn.isHidden)
+
+        let focused = win.makeFirstResponder(wc.recheckSevenZZBtn)
+        #expect(focused)
+        #expect(win.firstResponder === wc.recheckSevenZZBtn)
+
+        availability.available = true
+        wc.triggerRecheckSevenZZForTesting()
+
+        #expect(wc.recheckSevenZZBtn.superview == nil)
+        let loop = walkKeyViewLoop(in: win)
+        #expect(loop.closed)
+        #expect(!loop.visited.contains { $0 === wc.recheckSevenZZBtn })
+        #expect(
+            win.firstResponder === wc.ignoreMetaCheck || win.firstResponder === wc.okBtn,
+            "Removing focused recheckSevenZZBtn must move focus to ignoreMetaCheck or okBtn"
+        )
+    }
 }
