@@ -6135,6 +6135,17 @@ public final class GotooHoverButton: NSButton {
         }
     }
 
+    public var isToggleable: Bool = false
+    public var isToggledOn: Bool = false {
+        didSet {
+            guard isToggledOn != oldValue else { return }
+            needsDisplay = true
+            NSAccessibility.post(element: self, notification: .valueChanged)
+            onAccessibilityNotificationPostedForTesting?(.valueChanged)
+        }
+    }
+    internal var onAccessibilityNotificationPostedForTesting: ((NSAccessibility.Notification) -> Void)?
+
     /// 可选标签三态指示环（`.on` 实线高亮环、`.mixed` 虚线半选环、`.off` 无环）。
     public var tagSelectionState: FileService.FinderTagSelectionState = .off {
         didSet {
@@ -6261,6 +6272,14 @@ public final class GotooHoverButton: NSButton {
         if newWindow == nil {
             GotooTooltipController.shared.hide(for: self)
         }
+    }
+
+    public override func accessibilitySubrole() -> NSAccessibility.Subrole? {
+        (isToggleable || isToggledOn) ? .toggle : super.accessibilitySubrole()
+    }
+
+    public override func accessibilityValue() -> Any? {
+        (isToggleable || isToggledOn) ? (isToggledOn ? 1 : 0) : super.accessibilityValue()
     }
 
     public override func accessibilityLabel() -> String? {
