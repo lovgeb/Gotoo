@@ -193,6 +193,18 @@ public final class SQLiteDatabase: @unchecked Sendable {
             );
 
             CREATE INDEX IF NOT EXISTS idx_pending_inbox_created_at ON pending_inbox_items(created_at DESC);
+
+            CREATE TABLE IF NOT EXISTS auto_inbox_non_match_cache (
+                rule_id             TEXT NOT NULL,
+                file_path           TEXT NOT NULL,
+                file_size           INTEGER NOT NULL,
+                modified_at         REAL NOT NULL,
+                keywords_signature  TEXT NOT NULL,
+                evaluated_at        REAL NOT NULL,
+                PRIMARY KEY (rule_id, file_path)
+            );
+
+            CREATE INDEX IF NOT EXISTS idx_auto_inbox_non_match_rule ON auto_inbox_non_match_cache(rule_id);
             """
         try executeBatch(schemaSQL)
         try ensureColumnExists(table: "transaction_ops", column: "rolled_back", definition: "INTEGER NOT NULL DEFAULT 0")

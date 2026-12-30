@@ -275,4 +275,100 @@ struct AutoInboxTrashWatcherFeedbackTests {
         #expect(ctrl.selectedExecutionModeForTesting == .autoWithJournal)
         #expect(ctrl.selectedExecutionModeTitleForTesting == RuleExecutionMode.autoWithJournal.localizedTitle)
     }
+
+    @MainActor
+    @Test("AIWorkspaceCoordinator scopes watcher callbacks to changed directories and coalesces concurrent folder events")
+    func coordinatorScopesWatcherCallbacksAndCoalescesDirectoryUnion() async throws {
+        let dir = try makeTempDir()
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        let watchDirA = dir.appendingPathComponent("WatchA", isDirectory: true)
+        let watchDirB = dir.appendingPathComponent("WatchB", isDirectory: true)
+        let watchDirC = dir.appendingPathComponent("WatchC", isDirectory: true)
+        let sortedDir = dir.appendingPathComponent("Sorted", isDirectory: true)
+        try FileManager.default.createDirectory(at: watchDirA, withIntermediateDirectories: true)
+        try FileManager.default.createDirectory(at: watchDirB, withIntermediateDirectories: true)
+        try FileManager.default.createDirectory(at: watchDirC, withIntermediateDirectories: true)
+
+        let fileA1 = watchDirA.appendingPathComponent("a1.pdf")
+        let fileB1 = watchDirB.appendingPathComponent("b1.pdf")
+        let fileC1 = watchDirC.appendingPathComponent("c1.pdf")
+        try Data("a1".utf8).write(to: fileA1)
+        try Data("b1".utf8).write(to: fileB1)
+        try Data("c1".utf8).write(to: fileC1)
+
+        let coordinator = AIWorkspaceCoordinator(databaseURL: dir.appendingPathComponent("coord-scoped-watchers.sqlite"))
+        let engine = try #require(coordinator.inboxEngine)
+        let settings = AISettings()
+
+        let ruleA = WatchRule(
+            name: "Rule A",
+            naturalPrompt: "watch A",
+            watchDirectory: watchDirA.path,
+            ast: WatchRuleAST(extensions: ["pdf"], actionKind: .moveToFolder, destinationTemplate: sortedDir.path),
+            executionMode: .reviewFirst
+        )
+        let ruleB = WatchRule(
+            name: "Rule B",
+            naturalPrompt: "watch B",
+            watchDirectory: watchDirB.path,
+            ast: WatchRuleAST(extensions: ["pdf"], actionKind: .moveToFolder, destinationTemplate: sortedDir.path),
+            executionMode: .reviewFirst
+        )
+        let ruleC = WatchRule(
+            name: "Rule C",
+            naturalPrompt: "watch C",
+            watchDirectory: watchDirC.path,
+            ast: WatchRuleAST(extensions: ["pdf"], actionKind: .moveToFolder, destinationTemplate: sortedDir.path),
+            executionMode: .reviewFirst
+        )
+        try engine.saveRule(ruleA)
+        try engine.saveRule(ruleB)
+        try engine.saveRule(ruleC)
+
+        // 1. Newly created watcher callback evaluates only WatchA, leaving WatchB and WatchC untouched
+        coordinator.refreshAutoInboxWatchers(settings: settings)
+        coordinator.simulateInboxWatcherChangeForTesting(directory: watchDirA.path)
+        for _ in 0..<60 {
+            if !coordinator.hasActiveInboxEvaluationForTesting { break }
+            try await Task.sleep(for: .milliseconds(25))
+        }
+        #expect(!coordinator.hasActiveInboxEvaluationForTesting)
+        let pendingAfterNewWatcher = try engine.listPendingItems()
+        #expect(pendingAfterNewWatcher.count == 1)
+        #expect(pendingAfterNewWatcher.first?.ruleID == ruleA.id)
+
+        // 2. Updated existing watcher callback still evaluates only WatchA
+        coordinator.refreshAutoInboxWatchers(settings: settings)
+        let fileA2 = watchDirA.appendingPathComponent("a2.pdf")
+        try Data("a2".utf8).write(to: fileA2)
+        coordinator.simulateInboxWatcherChangeForTesting(directory: watchDirA.path)
+        for _ in 0..<60 {
+            if !coordinator.hasActiveInboxEvaluationForTesting { break }
+            try await Task.sleep(for: .milliseconds(25))
+        }
+        #expect(!coordinator.hasActiveInboxEvaluationForTesting)
+        let pendingAfterUpdatedWatcher = try engine.listPendingItems()
+        #expect(pendingAfterUpdatedWatcher.count == 2)
+        let allInRuleA = pendingAfterUpdatedWatcher.allSatisfy { $0.ruleID == ruleA.id }
+        #expect(allInRuleA)
+
+        // 3. Multiple watcher events arriving during an active pass coalesce into [WatchA, WatchB] without scanning WatchC
+        let fileA3 = watchDirA.appendingPathComponent("a3.pdf")
+        try Data("a3".utf8).write(to: fileA3)
+        coordinator.simulateInboxWatcherChangeForTesting(directory: watchDirA.path)
+        coordinator.simulateInboxWatcherChangeForTesting(directory: watchDirB.path)
+        coordinator.simulateInboxWatcherChangeForTesting(directory: watchDirA.path)
+        for _ in 0..<80 {
+            if !coordinator.hasActiveInboxEvaluationForTesting { break }
+            try await Task.sleep(for: .milliseconds(25))
+        }
+        #expect(!coordinator.hasActiveInboxEvaluationForTesting)
+
+        let pendingAfterCoalesced = try engine.listPendingItems()
+        let pendingRuleIDs = Set(pendingAfterCoalesced.map(\.ruleID))
+        #expect(pendingAfterCoalesced.count == 4)
+        #expect(pendingRuleIDs == [ruleA.id, ruleB.id])
+        #expect(!pendingRuleIDs.contains(ruleC.id))
+    }
 }

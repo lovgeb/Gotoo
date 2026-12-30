@@ -12,9 +12,49 @@ public final class AutoInboxEngine: Sendable {
     private static let sqlVariableChunkSize = 500
 
     private let db: SQLiteDatabase
+    private let contentExtractor: @Sendable (URL) async -> ExtractedContent
+
+    private struct NonMatchCacheEntry: Sendable {
+        let fileSize: Int64
+        let modifiedAt: Double
+        let keywordsSignature: String
+    }
+
+    private enum MetadataMatchDecision {
+        case rejected
+        case matched
+        case needsContentCheck
+    }
+
+    private struct CandidateFile: Sendable {
+        let index: Int
+        let stdURL: URL
+        let resolvedURL: URL
+        let modDate: Date
+        let fileSize: Int64?
+        let modifiedAt: Double?
+        let hadCacheEntry: Bool
+    }
+
+    private struct ContentCheckResult: Sendable {
+        let candidate: CandidateFile
+        let matched: Bool
+        let wasCancelled: Bool
+    }
 
     public init(database: SQLiteDatabase) {
         self.db = database
+        self.contentExtractor = { url in
+            await ContentExtractor.extractAsync(url: url, includeVision: true)
+        }
+    }
+
+    internal init(
+        database: SQLiteDatabase,
+        contentExtractor: @escaping @Sendable (URL) async -> ExtractedContent
+    ) {
+        self.db = database
+        self.contentExtractor = contentExtractor
     }
 
     private func makeEncoder() -> JSONEncoder {
@@ -33,23 +73,37 @@ public final class AutoInboxEngine: Sendable {
 
     public func saveRule(_ rule: WatchRule) throws {
         let astJSON = String(data: try makeEncoder().encode(rule.ast), encoding: .utf8) ?? "{}"
-        try db.execute(
-            """
-            INSERT OR REPLACE INTO watch_rules
-            (rule_id, name, natural_prompt, watch_dir, compiled_ast, execution_mode, enabled, created_at)
-            VALUES (?, ?, ?, ?, ?, ?, ?, ?);
-            """,
-            bindings: [
-                .text(rule.id.uuidString),
-                .text(rule.name),
-                .text(rule.naturalPrompt),
-                .text(rule.watchDirectory),
-                .text(astJSON),
-                .text(rule.executionMode.rawValue),
-                .int(rule.isEnabled ? 1 : 0),
-                .double(rule.createdAt.timeIntervalSince1970),
-            ]
-        )
+        let keywordsSignature = Self.contentKeywordsSignature(rule.ast.contentKeywords)
+        try db.inTransaction {
+            try db.execute(
+                """
+                INSERT OR REPLACE INTO watch_rules
+                (rule_id, name, natural_prompt, watch_dir, compiled_ast, execution_mode, enabled, created_at)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?);
+                """,
+                bindings: [
+                    .text(rule.id.uuidString),
+                    .text(rule.name),
+                    .text(rule.naturalPrompt),
+                    .text(rule.watchDirectory),
+                    .text(astJSON),
+                    .text(rule.executionMode.rawValue),
+                    .int(rule.isEnabled ? 1 : 0),
+                    .double(rule.createdAt.timeIntervalSince1970),
+                ]
+            )
+            if rule.ast.contentKeywords.isEmpty {
+                try db.execute(
+                    "DELETE FROM auto_inbox_non_match_cache WHERE rule_id = ?;",
+                    bindings: [.text(rule.id.uuidString)]
+                )
+            } else {
+                try db.execute(
+                    "DELETE FROM auto_inbox_non_match_cache WHERE rule_id = ? AND keywords_signature != ?;",
+                    bindings: [.text(rule.id.uuidString), .text(keywordsSignature)]
+                )
+            }
+        }
     }
 
     public func listRules() throws -> [WatchRule] {
@@ -82,6 +136,7 @@ public final class AutoInboxEngine: Sendable {
         try db.inTransaction {
             try db.execute("DELETE FROM watch_rules WHERE rule_id = ?;", bindings: [.text(id.uuidString)])
             try db.execute("DELETE FROM pending_inbox_items WHERE rule_id = ?;", bindings: [.text(id.uuidString)])
+            try db.execute("DELETE FROM auto_inbox_non_match_cache WHERE rule_id = ?;", bindings: [.text(id.uuidString)])
         }
     }
 
@@ -235,8 +290,19 @@ public final class AutoInboxEngine: Sendable {
             existingPaths = Set(paths)
         }
 
-        for fileURL in children {
-            if Task.isCancelled { break }
+        let needsContentCache = !rule.ast.contentKeywords.isEmpty
+        let keywordsSignature = needsContentCache ? Self.contentKeywordsSignature(rule.ast.contentKeywords) : ""
+        let nonMatchCache: [String: NonMatchCacheEntry] = needsContentCache ? loadNonMatchCache(for: rule.id) : [:]
+        var liveResolvedPaths: Set<String> = []
+        var matchedCandidates: [CandidateFile] = []
+        var contentCheckCandidates: [CandidateFile] = []
+        var scannedAllChildren = true
+
+        for (index, fileURL) in children.enumerated() {
+            if Task.isCancelled {
+                scannedAllChildren = false
+                break
+            }
             let std = fileURL.standardizedFileURL
             if rule.executionMode != .autoWithJournal && existingPaths.contains(std.path) {
                 continue
@@ -250,6 +316,9 @@ public final class AutoInboxEngine: Sendable {
             let vals = try? resolved.resourceValues(forKeys: [.isDirectoryKey, .contentModificationDateKey, .fileSizeKey])
             let isDir = vals?.isDirectory ?? false
             guard !isDir else { continue }
+            if needsContentCache {
+                liveResolvedPaths.insert(resolved.path)
+            }
 
             var effectiveIgnore = ignorePatterns
             if resolved.deletingLastPathComponent().path != watchURL.path {
@@ -271,9 +340,117 @@ public final class AutoInboxEngine: Sendable {
                 }
             }
 
-            guard await matchesFile(resolved, values: vals, ast: rule.ast) else { continue }
+            let fileSize = vals?.fileSize.map(Int64.init)
+            let modifiedAt = vals?.contentModificationDate?.timeIntervalSince1970
+            let candidate = CandidateFile(
+                index: index,
+                stdURL: std,
+                resolvedURL: resolved,
+                modDate: vals?.contentModificationDate ?? Date(),
+                fileSize: fileSize,
+                modifiedAt: modifiedAt,
+                hadCacheEntry: nonMatchCache[resolved.path] != nil
+            )
+
+            switch evaluateMetadataPredicates(resolved, values: vals, ast: rule.ast) {
+            case .rejected:
+                continue
+            case .matched:
+                matchedCandidates.append(candidate)
+            case .needsContentCheck:
+                if let fileSize,
+                    let modifiedAt,
+                    let cached = nonMatchCache[resolved.path],
+                    cached.fileSize == fileSize,
+                    cached.modifiedAt == modifiedAt,
+                    cached.keywordsSignature == keywordsSignature
+                {
+                    continue
+                }
+                contentCheckCandidates.append(candidate)
+            }
+        }
+
+        var nonMatchUpserts: [(filePath: String, fileSize: Int64, modifiedAt: Double)] = []
+        var cachePathsToDelete: [String] = []
+
+        if !contentCheckCandidates.isEmpty && !Task.isCancelled {
+            let maxConcurrency = max(1, ContentExtractor.maxConcurrentExtractions)
+            let keywords = rule.ast.contentKeywords
+            let contentResults = await withTaskGroup(of: ContentCheckResult.self, returning: [ContentCheckResult].self) { group in
+                var results: [ContentCheckResult] = []
+                results.reserveCapacity(contentCheckCandidates.count)
+                var nextIndex = 0
+                let initialCount = min(maxConcurrency, contentCheckCandidates.count)
+                while nextIndex < initialCount {
+                    let candidate = contentCheckCandidates[nextIndex]
+                    nextIndex += 1
+                    group.addTask {
+                        if Task.isCancelled {
+                            return ContentCheckResult(candidate: candidate, matched: false, wasCancelled: true)
+                        }
+                        let matched = await self.matchesContentKeywords(candidate.resolvedURL, keywords: keywords)
+                        return ContentCheckResult(candidate: candidate, matched: matched, wasCancelled: Task.isCancelled)
+                    }
+                }
+
+                while let result = await group.next() {
+                    results.append(result)
+                    if !Task.isCancelled, nextIndex < contentCheckCandidates.count {
+                        let candidate = contentCheckCandidates[nextIndex]
+                        nextIndex += 1
+                        group.addTask {
+                            if Task.isCancelled {
+                                return ContentCheckResult(candidate: candidate, matched: false, wasCancelled: true)
+                            }
+                            let matched = await self.matchesContentKeywords(candidate.resolvedURL, keywords: keywords)
+                            return ContentCheckResult(candidate: candidate, matched: matched, wasCancelled: Task.isCancelled)
+                        }
+                    }
+                }
+                return results
+            }
+
+            for result in contentResults {
+                guard !result.wasCancelled else { continue }
+                if result.matched {
+                    matchedCandidates.append(result.candidate)
+                    if result.candidate.hadCacheEntry {
+                        cachePathsToDelete.append(result.candidate.resolvedURL.path)
+                    }
+                } else if let fileSize = result.candidate.fileSize, let modifiedAt = result.candidate.modifiedAt {
+                    nonMatchUpserts.append(
+                        (
+                            filePath: result.candidate.resolvedURL.path,
+                            fileSize: fileSize,
+                            modifiedAt: modifiedAt,
+                        ))
+                }
+            }
+        }
+
+        if scannedAllChildren && needsContentCache && !Task.isCancelled && !nonMatchCache.isEmpty {
+            for cachedPath in nonMatchCache.keys where !liveResolvedPaths.contains(cachedPath) {
+                cachePathsToDelete.append(cachedPath)
+            }
+        }
+
+        if needsContentCache && (!nonMatchUpserts.isEmpty || !cachePathsToDelete.isEmpty) {
+            persistNonMatchCacheUpdates(
+                ruleID: rule.id,
+                keywordsSignature: keywordsSignature,
+                upserts: nonMatchUpserts,
+                deletePaths: cachePathsToDelete
+            )
+        }
+
+        if matchedCandidates.count > 1 {
+            matchedCandidates.sort { $0.index < $1.index }
+        }
+
+        for candidate in matchedCandidates {
             if Task.isCancelled { break }
-            let plan = await buildPlan(for: std, rule: rule, modDate: vals?.contentModificationDate ?? Date(), settings: settings)
+            let plan = await buildPlan(for: candidate.stdURL, rule: rule, modDate: candidate.modDate, settings: settings)
             if Task.isCancelled { break }
             guard !plan.operations.isEmpty else { continue }
 
@@ -283,14 +460,14 @@ public final class AutoInboxEngine: Sendable {
                 let item = PendingInboxItem(
                     ruleID: rule.id,
                     ruleName: rule.name,
-                    matchedURL: std,
+                    matchedURL: candidate.stdURL,
                     proposedPlan: plan
                 )
                 if let planData = try? enc.encode(plan),
                     let planStr = String(data: planData, encoding: .utf8)
                 {
-                    existingPaths.insert(std.path)
-                    pendingInserts.append((item: item, matchedPath: std.path, planJSON: planStr))
+                    existingPaths.insert(candidate.stdURL.path)
+                    pendingInserts.append((item: item, matchedPath: candidate.stdURL.path, planJSON: planStr))
                     queued.append(item)
                 }
             }
@@ -321,42 +498,138 @@ public final class AutoInboxEngine: Sendable {
     }
 
     public func matchesFile(_ url: URL, values: URLResourceValues? = nil, ast: WatchRuleAST) async -> Bool {
+        switch evaluateMetadataPredicates(url, values: values, ast: ast) {
+        case .rejected:
+            return false
+        case .matched:
+            return true
+        case .needsContentCheck:
+            return await matchesContentKeywords(url, keywords: ast.contentKeywords)
+        }
+    }
+
+    private func evaluateMetadataPredicates(_ url: URL, values: URLResourceValues?, ast: WatchRuleAST) -> MetadataMatchDecision {
         // 拒绝没有任何过滤条件的空 AST 误匹配目录中的全部文件
         if ast.extensions.isEmpty && ast.nameKeywords.isEmpty && ast.contentKeywords.isEmpty && ast.minAgeDays == nil && ast.minSizeBytes == nil {
-            return false
+            return .rejected
         }
 
         let ext = url.pathExtension.lowercased()
         if !ast.extensions.isEmpty && !ast.extensions.contains(ext) {
-            return false
+            return .rejected
         }
         let resVals = values ?? (try? url.resourceValues(forKeys: [.contentModificationDateKey, .fileSizeKey]))
         if let minDays = ast.minAgeDays {
             let mod = resVals?.contentModificationDate ?? Date()
             let cutoff = Date().addingTimeInterval(-Double(minDays) * 86400)
-            if mod > cutoff { return false }
+            if mod > cutoff { return .rejected }
         }
         if let minBytes = ast.minSizeBytes {
             let sz = Int64(resVals?.fileSize ?? 0)
-            if sz < minBytes { return false }
+            if sz < minBytes { return .rejected }
         }
 
         let nameLower = url.lastPathComponent.lowercased()
         let nameHit = !ast.nameKeywords.isEmpty && ast.nameKeywords.contains(where: { nameLower.contains($0.lowercased()) })
         if !ast.nameKeywords.isEmpty && !nameHit && ast.contentKeywords.isEmpty {
-            return false
+            return .rejected
         }
 
         // 惰性内容检查：仅当配置了 contentKeywords 且文件名尚未命中时才触发内容/OCR 抽取
         if !ast.contentKeywords.isEmpty && !nameHit {
-            if Task.isCancelled { return false }
-            let extracted = await ContentExtractor.extractAsync(url: url, includeVision: true)
-            if Task.isCancelled { return false }
-            let hay = (extracted.text + " " + (extracted.ocrText ?? "")).lowercased()
-            let contentHit = ast.contentKeywords.contains(where: { hay.contains($0.lowercased()) })
-            if !contentHit { return false }
+            return .needsContentCheck
         }
-        return true
+        return .matched
+    }
+
+    private func matchesContentKeywords(_ url: URL, keywords: [String]) async -> Bool {
+        if Task.isCancelled { return false }
+        let extracted = await contentExtractor(url)
+        if Task.isCancelled { return false }
+        let hay = (extracted.text + " " + (extracted.ocrText ?? "")).lowercased()
+        return keywords.contains(where: { hay.contains($0.lowercased()) })
+    }
+
+    internal static func contentKeywordsSignature(_ keywords: [String]) -> String {
+        let normalized = Array(Set(keywords.map { $0.lowercased() })).sorted()
+        guard let data = try? JSONEncoder().encode(normalized),
+            let json = String(data: data, encoding: .utf8)
+        else {
+            return normalized.joined(separator: "\u{1F}")
+        }
+        return json
+    }
+
+    private func loadNonMatchCache(for ruleID: UUID) -> [String: NonMatchCacheEntry] {
+        let rows: [(path: String, entry: NonMatchCacheEntry)] =
+            (try? db.query(
+                """
+                SELECT file_path, file_size, modified_at, keywords_signature
+                FROM auto_inbox_non_match_cache
+                WHERE rule_id = ?;
+                """,
+                bindings: [.text(ruleID.uuidString)]
+            ) { row in
+                (
+                    path: row.text(0) ?? "",
+                    entry: NonMatchCacheEntry(
+                        fileSize: row.int(1),
+                        modifiedAt: row.double(2),
+                        keywordsSignature: row.text(3) ?? ""
+                    ),
+                )
+            }) ?? []
+        var cache: [String: NonMatchCacheEntry] = [:]
+        cache.reserveCapacity(rows.count)
+        for row in rows where !row.path.isEmpty {
+            cache[row.path] = row.entry
+        }
+        return cache
+    }
+
+    private func persistNonMatchCacheUpdates(
+        ruleID: UUID,
+        keywordsSignature: String,
+        upserts: [(filePath: String, fileSize: Int64, modifiedAt: Double)],
+        deletePaths: [String]
+    ) {
+        let ruleIDText = ruleID.uuidString
+        let now = Date().timeIntervalSince1970
+        let uniqueDeletePaths = Array(Set(deletePaths))
+        _ = try? db.inTransaction {
+            if !uniqueDeletePaths.isEmpty {
+                var startIndex = 0
+                while startIndex < uniqueDeletePaths.count {
+                    let endIndex = min(startIndex + Self.sqlVariableChunkSize - 1, uniqueDeletePaths.count)
+                    let slice = uniqueDeletePaths[startIndex..<endIndex]
+                    let placeholders = Array(repeating: "?", count: slice.count).joined(separator: ", ")
+                    var bindings: [SQLiteDatabase.BindValue] = [.text(ruleIDText)]
+                    bindings.append(contentsOf: slice.map { SQLiteDatabase.BindValue.text($0) })
+                    try db.execute(
+                        "DELETE FROM auto_inbox_non_match_cache WHERE rule_id = ? AND file_path IN (\(placeholders));",
+                        bindings: bindings
+                    )
+                    startIndex = endIndex
+                }
+            }
+            for entry in upserts {
+                try db.execute(
+                    """
+                    INSERT OR REPLACE INTO auto_inbox_non_match_cache
+                    (rule_id, file_path, file_size, modified_at, keywords_signature, evaluated_at)
+                    VALUES (?, ?, ?, ?, ?, ?);
+                    """,
+                    bindings: [
+                        .text(ruleIDText),
+                        .text(entry.filePath),
+                        .int(entry.fileSize),
+                        .double(entry.modifiedAt),
+                        .text(keywordsSignature),
+                        .double(now),
+                    ]
+                )
+            }
+        }
     }
 
     private func buildPlan(for fileURL: URL, rule: WatchRule, modDate: Date, settings: AISettings) async -> AIActionPlan {

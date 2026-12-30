@@ -99,6 +99,15 @@ public final class AIWorkspaceCoordinator {
         Set(inboxWatchersByPath.keys)
     }
 
+    internal var hasActiveInboxEvaluationForTesting: Bool {
+        activeInboxEvalTask != nil || inboxEvalPending
+    }
+
+    internal func simulateInboxWatcherChangeForTesting(directory: String) {
+        let normalized = URL(fileURLWithPath: directory).standardizedFileURL.path
+        inboxWatchersByPath[normalized]?.onChange?()
+    }
+
     @discardableResult
     public func addIndexActivityObserver(_ handler: @escaping @MainActor (Bool) -> Void) -> UUID {
         let id = UUID()
@@ -486,7 +495,7 @@ public final class AIWorkspaceCoordinator {
         for dirPath in enabledPaths {
             if let existing = inboxWatchersByPath[dirPath] {
                 existing.onChange = { [weak self] in
-                    self?.evaluateEnabledRules(settings: settings)
+                    self?.evaluateEnabledRules(settings: settings, onlyDirectories: [dirPath])
                 }
                 if !existing.isWatching {
                     existing.watch(url: URL(fileURLWithPath: dirPath))
@@ -494,7 +503,7 @@ public final class AIWorkspaceCoordinator {
             } else {
                 let watcher = DirectoryWatcher()
                 watcher.onChange = { [weak self] in
-                    self?.evaluateEnabledRules(settings: settings)
+                    self?.evaluateEnabledRules(settings: settings, onlyDirectories: [dirPath])
                 }
                 watcher.watch(url: URL(fileURLWithPath: dirPath))
                 inboxWatchersByPath[dirPath] = watcher
