@@ -1,5 +1,6 @@
 import AppKit
 import Foundation
+import GotooAI
 import Testing
 @testable import GotooCore
 
@@ -449,8 +450,8 @@ struct UnifiedArchiveOptionsTests {
         try "hello".write(to: srcFile, atomically: true, encoding: .utf8)
         let entry = FileService.makeEntry(for: srcFile)
 
-        let journal = TransferJournal(fileURL: dir.appendingPathComponent("journal.json"))
-        let queue = TaskQueue(journal: journal, maxConcurrent: 0)
+        let queue = TaskQueue(journalURL: dir.appendingPathComponent("journal.json"))
+        queue.maxConcurrent = 0
 
         let encryptedOpts = ArchiveCreationOptions(
             format: .zip,
