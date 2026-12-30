@@ -76668,6 +76668,22 @@
         }
       }
     },
+    "fileInfo.timestamps.mixedCreatedHelp": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Selected items have different creation dates. Leave unchanged to keep each item's current creation date when applying."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "所选项目具有不同的创建时间。不修改此项并在应用时将保留各项目原有的创建时间。"
+          }
+        }
+      }
+    },
     "fileInfo.timestamps.mixedModified": {
       "localizations": {
         "en": {
@@ -76680,6 +76696,22 @@
           "stringUnit": {
             "state": "translated",
             "value": "修改时间：多个值"
+          }
+        }
+      }
+    },
+    "fileInfo.timestamps.mixedModifiedHelp": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Selected items have different modification dates. Leave unchanged to keep each item's current modification date when applying."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "所选项目具有不同的修改时间。不修改此项并在应用时将保留各项目原有的修改时间。"
           }
         }
       }

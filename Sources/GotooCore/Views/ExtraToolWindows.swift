@@ -831,7 +831,10 @@ public final class FileInfoWindowController: GotooAccessibleWindowController, NS
         metadataContainer.addSubview(timestampsTitleLabel)
 
         timestampsHintLabel.font = DesignTokens.fontSmall(11)
-        timestampsHintLabel.lineBreakMode = .byTruncatingTail
+        timestampsHintLabel.lineBreakMode = .byWordWrapping
+        timestampsHintLabel.maximumNumberOfLines = 0
+        timestampsHintLabel.usesSingleLineMode = false
+        timestampsHintLabel.isHidden = true
         tertiaryLabels.append(timestampsHintLabel)
         metadataContainer.addSubview(timestampsHintLabel)
 
@@ -1052,7 +1055,10 @@ public final class FileInfoWindowController: GotooAccessibleWindowController, NS
             ceil(modifiedDatePicker.intrinsicContentSize.width)
         )
         let dateRowMinW = leftX + dateLabelW + layout.dimension(8) + datePickerMinW + leftX
-        let desiredBaseW = max(layout.dimension(472), permRowMinW, dateRowMinW)
+        let timestampsTitleW = max(layout.labelWidth(56), ceil(timestampsTitleLabel.intrinsicContentSize.width))
+        let applyTimestampsW = max(layout.dimension(84), ceil(applyTimestampsBtn.intrinsicContentSize.width))
+        let timestampsHeaderMinW = leftX + timestampsTitleW + layout.dimension(12) + applyTimestampsW + leftX
+        let desiredBaseW = max(layout.dimension(472), permRowMinW, dateRowMinW, timestampsHeaderMinW)
 
         // Compute content height for empty / single / multi modes.
         let visibleFrame = win.screen?.visibleFrame ?? NSScreen.main?.visibleFrame
@@ -1168,7 +1174,19 @@ public final class FileInfoWindowController: GotooAccessibleWindowController, NS
         let innerGap = layout.rowSpacing(8)
         let dividerPad = layout.rowSpacing(10)
 
-        let timestampsBlockH = timestampsHeaderH + dateRowGap + dateRowH + dateRowGap + dateRowH
+        let resolvedW = layout.clampedWindowContentSize(
+            desired: NSSize(width: desiredBaseW, height: 240),
+            visibleFrame: visibleFrame
+        ).contentSize.width
+        let resolvedContentW = max(layout.dimension(160), resolvedW - leftX * 2)
+        let hasTimestampsHint = !timestampsHintLabel.stringValue.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        let timestampsHintGap = layout.rowSpacing(4)
+        let timestampsHintH =
+            hasTimestampsHint
+            ? measuredWrappingHeight(timestampsHintLabel, width: resolvedContentW, minimumHeight: labelH)
+            : 0
+        let timestampsHintBlockH = hasTimestampsHint ? (timestampsHintGap + timestampsHintH) : 0
+        let timestampsBlockH = timestampsHeaderH + timestampsHintBlockH + dateRowGap + dateRowH + dateRowGap + dateRowH
         let tagsBlockH = tagRow1H + innerGap + tagTokenH
         let commentBlockH = labelH + layout.rowSpacing(6) + fieldRowH
         let openWithBlockH = labelH + layout.rowSpacing(6) + popUpRowH
@@ -1361,7 +1379,6 @@ public final class FileInfoWindowController: GotooAccessibleWindowController, NS
 
         // Timestamps section
         y -= timestampsHeaderH
-        let applyTimestampsW = max(layout.dimension(84), ceil(applyTimestampsBtn.intrinsicContentSize.width))
         let applyTimestampsH = layout.targetHeight(24)
         applyTimestampsBtn.frame = NSRect(
             x: W - leftX - applyTimestampsW,
@@ -1369,20 +1386,27 @@ public final class FileInfoWindowController: GotooAccessibleWindowController, NS
             width: applyTimestampsW,
             height: applyTimestampsH
         )
-        let timestampsTitleW = max(layout.labelWidth(56), ceil(timestampsTitleLabel.intrinsicContentSize.width))
+        let maxTimestampsTitleW = max(0, applyTimestampsBtn.frame.minX - layout.dimension(8) - leftX)
         timestampsTitleLabel.frame = NSRect(
             x: leftX,
             y: y + floor((timestampsHeaderH - labelH) / 2),
-            width: timestampsTitleW,
+            width: min(timestampsTitleW, maxTimestampsTitleW),
             height: labelH
         )
-        let timestampsHintX = timestampsTitleLabel.frame.maxX + layout.dimension(8)
-        timestampsHintLabel.frame = NSRect(
-            x: timestampsHintX,
-            y: y + floor((timestampsHeaderH - labelH) / 2),
-            width: max(0, applyTimestampsBtn.frame.minX - layout.dimension(8) - timestampsHintX),
-            height: labelH
-        )
+        if hasTimestampsHint {
+            timestampsHintLabel.isHidden = false
+            timestampsHintLabel.preferredMaxLayoutWidth = contentW
+            y -= timestampsHintGap + timestampsHintH
+            timestampsHintLabel.frame = NSRect(
+                x: leftX,
+                y: y,
+                width: contentW,
+                height: timestampsHintH
+            )
+        } else {
+            timestampsHintLabel.isHidden = true
+            timestampsHintLabel.frame = .zero
+        }
 
         let pickerX = leftX + dateLabelW + layout.dimension(8)
         let pickerW = max(layout.dimension(160), W - leftX - pickerX)
@@ -1530,6 +1554,13 @@ public final class FileInfoWindowController: GotooAccessibleWindowController, NS
         }
     }
 
+    private func measuredWrappingHeight(_ label: NSTextField, width: CGFloat, minimumHeight: CGFloat) -> CGFloat {
+        let clampedW = max(1, width)
+        label.preferredMaxLayoutWidth = clampedW
+        let measured = label.cell?.cellSize(forBounds: NSRect(x: 0, y: 0, width: clampedW, height: .greatestFiniteMagnitude)).height ?? 0
+        return max(minimumHeight, ceil(measured))
+    }
+
     private func updateUIForCurrentEntries() {
         setStatusHint("", severity: .info, announce: false)
         openWithAppURLs = []
@@ -1562,6 +1593,8 @@ public final class FileInfoWindowController: GotooAccessibleWindowController, NS
             loadedCreationDate = nil
             loadedModificationDate = nil
             timestampsHintLabel.stringValue = ""
+            timestampsHintLabel.isHidden = true
+            syncTimestampsPickerAccessibility(showMixedCreated: false, showMixedModified: false)
             createdDatePicker.isEnabled = false
             modifiedDatePicker.isEnabled = false
             applyTimestampsBtn.isEnabled = false
@@ -2864,6 +2897,8 @@ public final class FileInfoWindowController: GotooAccessibleWindowController, NS
 
     internal var copyPathButtonForTesting: GotooPillButton { copyPathBtn }
     internal var copyAllButtonForTesting: GotooPillButton { copyAllBtn }
+    internal var timestampsTitleLabelForTesting: NSTextField { timestampsTitleLabel }
+    internal var timestampsHintLabelForTesting: NSTextField { timestampsHintLabel }
     internal var createdDateLabelForTesting: NSTextField { createdDateLabel }
     internal var createdDatePickerForTesting: NSDatePicker { createdDatePicker }
     internal var modifiedDateLabelForTesting: NSTextField { modifiedDateLabel }
@@ -3355,17 +3390,60 @@ public final class FileInfoWindowController: GotooAccessibleWindowController, NS
         )
     }
 
+    private func syncTimestampsPickerAccessibility(showMixedCreated: Bool, showMixedModified: Bool) {
+        let mixedSuffix = GotooL10n.text("fileInfo.timestamps.mixedBoth", defaultValue: "Multiple Values")
+        let createdHelp =
+            showMixedCreated
+            ? GotooL10n.text(
+                "fileInfo.timestamps.mixedCreatedHelp",
+                defaultValue: "Selected items have different creation dates. Leave unchanged to keep each item's current creation date when applying."
+            )
+            : nil
+        let modifiedHelp =
+            showMixedModified
+            ? GotooL10n.text(
+                "fileInfo.timestamps.mixedModifiedHelp",
+                defaultValue: "Selected items have different modification dates. Leave unchanged to keep each item's current modification date when applying."
+            )
+            : nil
+
+        GotooAccessibilityHelpers.associateStatefulLabel(
+            createdDateLabel,
+            with: createdDatePicker,
+            stateSuffix: showMixedCreated ? mixedSuffix : nil,
+            help: createdHelp
+        )
+        GotooAccessibilityHelpers.associateStatefulLabel(
+            modifiedDateLabel,
+            with: modifiedDatePicker,
+            stateSuffix: showMixedModified ? mixedSuffix : nil,
+            help: modifiedHelp
+        )
+    }
+
     private func updateTimestampsHintLabel() {
         let showMixedCreated = hasMixedCreationDates && !didEditCreationDate
         let showMixedModified = hasMixedModificationDates && !didEditModificationDate
+        let newHint: String
         if showMixedCreated && showMixedModified {
-            timestampsHintLabel.stringValue = GotooL10n.text("fileInfo.timestamps.mixedBoth", defaultValue: "Multiple Values")
+            newHint = GotooL10n.text("fileInfo.timestamps.mixedBoth", defaultValue: "Multiple Values")
         } else if showMixedCreated {
-            timestampsHintLabel.stringValue = GotooL10n.text("fileInfo.timestamps.mixedCreated", defaultValue: "Created: Multiple Values")
+            newHint = GotooL10n.text("fileInfo.timestamps.mixedCreated", defaultValue: "Created: Multiple Values")
         } else if showMixedModified {
-            timestampsHintLabel.stringValue = GotooL10n.text("fileInfo.timestamps.mixedModified", defaultValue: "Modified: Multiple Values")
+            newHint = GotooL10n.text("fileInfo.timestamps.mixedModified", defaultValue: "Modified: Multiple Values")
         } else {
-            timestampsHintLabel.stringValue = ""
+            newHint = ""
+        }
+        let previousHint = timestampsHintLabel.stringValue
+        let previousHidden = timestampsHintLabel.isHidden
+        timestampsHintLabel.stringValue = newHint
+        timestampsHintLabel.isHidden = newHint.isEmpty
+        syncTimestampsPickerAccessibility(
+            showMixedCreated: showMixedCreated,
+            showMixedModified: showMixedModified
+        )
+        if previousHint != newHint || previousHidden != timestampsHintLabel.isHidden {
+            layoutPersistentViews()
         }
     }
 

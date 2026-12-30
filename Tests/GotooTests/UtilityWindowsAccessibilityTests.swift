@@ -250,6 +250,152 @@ struct UtilityWindowsAccessibilityTests {
     }
 
     @MainActor
+    @Test("FileInfoWindowController exposes mixed timestamp accessibility state, clears on edits/resets, and wraps hint row at 200% text scale")
+    func fileInfoMixedTimestampAccessibilityAndWrappedHintLayout() async throws {
+        let prevScale = DesignTokens.activeTextScale
+        defer { DesignTokens.configureTextScale(prevScale) }
+        DesignTokens.configureTextScale(1.0)
+
+        let fm = FileManager.default
+        let dir = try makeTempDir()
+        defer { try? fm.removeItem(at: dir) }
+
+        let fileA = try makeSampleFile(in: dir, name: "ts-a.txt")
+        let fileB = try makeSampleFile(in: dir, name: "ts-b.txt")
+        let createdA = Date(timeIntervalSince1970: 1_700_000_000)
+        let createdB = Date(timeIntervalSince1970: 1_705_000_000)
+        let modifiedA = Date(timeIntervalSince1970: 1_702_000_000)
+        let modifiedB = Date(timeIntervalSince1970: 1_708_000_000)
+        try fm.setAttributes([.creationDate: createdA, .modificationDate: modifiedA], ofItemAtPath: fileA.path)
+        try fm.setAttributes([.creationDate: createdB, .modificationDate: modifiedB], ofItemAtPath: fileB.path)
+
+        let entryA = FileService.makeEntry(for: fileA)
+        let entryB = FileService.makeEntry(for: fileB)
+
+        // 1. Both Created and Modified mixed
+        let wc = FileInfoWindowController(entries: [entryA, entryB], isInspectorMode: true)
+        defer { wc.window?.close() }
+        await wc.waitForPendingOperationsForTesting()
+
+        let createdBase = wc.createdDateLabelForTesting.stringValue
+        let modifiedBase = wc.modifiedDateLabelForTesting.stringValue
+        let mixedSuffix = GotooL10n.text("fileInfo.timestamps.mixedBoth", defaultValue: "Multiple Values")
+
+        let createdMixedLabel = try #require(wc.createdDatePickerForTesting.accessibilityLabel())
+        let modifiedMixedLabel = try #require(wc.modifiedDatePickerForTesting.accessibilityLabel())
+        #expect(createdMixedLabel.hasPrefix(createdBase))
+        #expect(createdMixedLabel.contains(mixedSuffix))
+        #expect(modifiedMixedLabel.hasPrefix(modifiedBase))
+        #expect(modifiedMixedLabel.contains(mixedSuffix))
+
+        let createdMixedHelp = try #require(wc.createdDatePickerForTesting.accessibilityHelp())
+        let modifiedMixedHelp = try #require(wc.modifiedDatePickerForTesting.accessibilityHelp())
+        #expect(!createdMixedHelp.isEmpty)
+        #expect(!modifiedMixedHelp.isEmpty)
+        #expect(!wc.timestampsHintLabelForTesting.isHidden)
+        #expect(wc.timestampsHintLabelForTesting.lineBreakMode == .byWordWrapping)
+        #expect(wc.timestampsHintLabelForTesting.maximumNumberOfLines == 0)
+        #expect(!wc.timestampsHintLabelForTesting.usesSingleLineMode)
+
+        // 2. 200% text scale: hint row wraps on its own row with non-zero size and zero overlap
+        DesignTokens.configureTextScale(2.0)
+        wc.applyTextScale()
+        let hintFrame = wc.timestampsHintLabelForTesting.frame
+        let titleFrame = wc.timestampsTitleLabelForTesting.frame
+        let applyFrame = wc.applyTimestampsButtonForTesting.frame
+        let createdPickerFrame = wc.createdDatePickerForTesting.frame
+        let createdLabelFrame = wc.createdDateLabelForTesting.frame
+
+        #expect(!wc.timestampsHintLabelForTesting.isHidden)
+        #expect(hintFrame.width > 0)
+        #expect(hintFrame.height >= UtilityWindowScaledLayout(textScale: 2.0).labelHeight(16))
+        #expect(!titleFrame.intersects(applyFrame))
+        #expect(!hintFrame.intersects(titleFrame))
+        #expect(!hintFrame.intersects(applyFrame))
+        #expect(!hintFrame.intersects(createdPickerFrame))
+        #expect(!hintFrame.intersects(createdLabelFrame))
+        #expect(hintFrame.maxY <= titleFrame.minY)
+        #expect(hintFrame.minY >= createdPickerFrame.maxY)
+
+        // 3. Editing Created clears mixed state only on Created picker; Modified retains mixed state
+        wc.setCreatedDateForTesting(Date(timeIntervalSince1970: 1_715_000_000))
+        #expect(wc.createdDatePickerForTesting.accessibilityLabel() == createdBase)
+        #expect(wc.createdDatePickerForTesting.accessibilityHelp() == nil)
+        let modifiedStillMixed = try #require(wc.modifiedDatePickerForTesting.accessibilityLabel())
+        #expect(modifiedStillMixed.hasPrefix(modifiedBase))
+        #expect(modifiedStillMixed.contains(mixedSuffix))
+        #expect(wc.modifiedDatePickerForTesting.accessibilityHelp() != nil)
+        #expect(!wc.timestampsHintLabelForTesting.isHidden)
+
+        // 4. Editing Modified clears both pickers and hides hint row
+        wc.setModifiedDateForTesting(Date(timeIntervalSince1970: 1_716_000_000))
+        #expect(wc.createdDatePickerForTesting.accessibilityLabel() == createdBase)
+        #expect(wc.createdDatePickerForTesting.accessibilityHelp() == nil)
+        #expect(wc.modifiedDatePickerForTesting.accessibilityLabel() == modifiedBase)
+        #expect(wc.modifiedDatePickerForTesting.accessibilityHelp() == nil)
+        #expect(wc.timestampsHintLabelForTesting.isHidden)
+        #expect(wc.timestampsHintLabelForTesting.stringValue.isEmpty)
+
+        // 5. Mixed creation with uniform modification exposes mixed state only on Created picker
+        try fm.setAttributes([.creationDate: createdA, .modificationDate: modifiedA], ofItemAtPath: fileA.path)
+        try fm.setAttributes([.creationDate: createdB, .modificationDate: modifiedA], ofItemAtPath: fileB.path)
+        wc.updateSelection(entries: [FileService.makeEntry(for: fileA), FileService.makeEntry(for: fileB)])
+        await wc.waitForPendingOperationsForTesting()
+
+        let createdOnlyMixed = try #require(wc.createdDatePickerForTesting.accessibilityLabel())
+        #expect(createdOnlyMixed.hasPrefix(createdBase))
+        #expect(createdOnlyMixed.contains(mixedSuffix))
+        #expect(wc.createdDatePickerForTesting.accessibilityHelp() != nil)
+        #expect(wc.modifiedDatePickerForTesting.accessibilityLabel() == modifiedBase)
+        #expect(wc.modifiedDatePickerForTesting.accessibilityHelp() == nil)
+        #expect(!wc.timestampsHintLabelForTesting.isHidden)
+
+        // 6. Uniform creation with mixed modification exposes mixed state only on Modified picker
+        try fm.setAttributes([.creationDate: createdA, .modificationDate: modifiedA], ofItemAtPath: fileA.path)
+        try fm.setAttributes([.creationDate: createdA, .modificationDate: modifiedB], ofItemAtPath: fileB.path)
+        wc.updateSelection(entries: [FileService.makeEntry(for: fileA), FileService.makeEntry(for: fileB)])
+        await wc.waitForPendingOperationsForTesting()
+
+        let modifiedOnlyMixed = try #require(wc.modifiedDatePickerForTesting.accessibilityLabel())
+        #expect(wc.createdDatePickerForTesting.accessibilityLabel() == createdBase)
+        #expect(wc.createdDatePickerForTesting.accessibilityHelp() == nil)
+        #expect(modifiedOnlyMixed.hasPrefix(modifiedBase))
+        #expect(modifiedOnlyMixed.contains(mixedSuffix))
+        #expect(wc.modifiedDatePickerForTesting.accessibilityHelp() != nil)
+        #expect(!wc.timestampsHintLabelForTesting.isHidden)
+
+        // 7. Empty selection resets picker labels/help and hides hint label
+        wc.updateSelection(entries: [])
+        #expect(wc.createdDatePickerForTesting.accessibilityLabel() == createdBase)
+        #expect(wc.createdDatePickerForTesting.accessibilityHelp() == nil)
+        #expect(wc.modifiedDatePickerForTesting.accessibilityLabel() == modifiedBase)
+        #expect(wc.modifiedDatePickerForTesting.accessibilityHelp() == nil)
+        #expect(wc.timestampsHintLabelForTesting.isHidden)
+        #expect(wc.timestampsHintLabelForTesting.stringValue.isEmpty)
+
+        // 8. Verify GotooAccessibilityHelpers.stateAwareLabel and associateStatefulLabel directly
+        let helperLabel = NSTextField(labelWithString: "Created")
+        let helperControl = NSDatePicker(frame: .zero)
+        GotooAccessibilityHelpers.associateStatefulLabel(
+            helperLabel,
+            with: helperControl,
+            stateSuffix: mixedSuffix,
+            help: "Keep unchanged to preserve existing dates."
+        )
+        #expect((helperControl.accessibilityTitleUIElement() as? NSObject) === helperLabel)
+        let helperCombined = try #require(helperControl.accessibilityLabel())
+        #expect(helperCombined.hasPrefix("Created"))
+        #expect(helperCombined.contains(mixedSuffix))
+        #expect(helperControl.accessibilityHelp() == "Keep unchanged to preserve existing dates.")
+
+        GotooAccessibilityHelpers.associateStatefulLabel(helperLabel, with: helperControl)
+        #expect(helperControl.accessibilityLabel() == "Created")
+        #expect(helperControl.accessibilityHelp() == nil)
+        #expect(GotooAccessibilityHelpers.stateAwareLabel(baseLabel: "Created", stateSuffix: nil) == "Created")
+        #expect(GotooAccessibilityHelpers.stateAwareLabel(baseLabel: "Created", stateSuffix: "   ") == "Created")
+    }
+
+    @MainActor
     @Test("FileInfoWindowController routes statusHintLabel updates through injected AccessibilityAnnouncementService with mapped priorities")
     func fileInfoStatusHintsAnnounceThroughService() throws {
         let dir = try makeTempDir()
