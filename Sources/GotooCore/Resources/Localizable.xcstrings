@@ -34990,6 +34990,22 @@
         }
       }
     },
+    "paneLoadState.announce.recovered": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Content loaded"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "内容已加载"
+          }
+        }
+      }
+    },
     "paneTab.badge.locked": {
       "localizations": {
         "en": {

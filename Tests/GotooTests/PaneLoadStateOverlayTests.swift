@@ -668,4 +668,243 @@ struct PaneLoadStateOverlayTests {
         #expect(!overlay.isKeyboardFocused)
         #expect(overlay.focusRingMaskBounds == .zero)
     }
+
+    private final class RecordedOverlayAnnouncement {
+        let message: String
+        let priority: NSAccessibilityPriorityLevel
+        let element: Any?
+
+        init(message: String, priority: NSAccessibilityPriorityLevel, element: Any?) {
+            self.message = message
+            self.priority = priority
+            self.element = element
+        }
+    }
+
+    @MainActor
+    private final class SpyAnnouncementPoster: AccessibilityAnnouncementPosting {
+        var posted: [RecordedOverlayAnnouncement] = []
+
+        func postAnnouncement(
+            _ message: String,
+            priority: NSAccessibilityPriorityLevel,
+            element: Any?
+        ) {
+            posted.append(RecordedOverlayAnnouncement(message: message, priority: priority, element: element))
+        }
+    }
+
+    @MainActor
+    private final class ManualScheduledWork: AccessibilityScheduledWork {
+        private(set) var isCancelled: Bool = false
+        let action: @MainActor @Sendable () -> Void
+
+        init(action: @escaping @MainActor @Sendable () -> Void) {
+            self.action = action
+        }
+
+        func cancel() {
+            isCancelled = true
+        }
+    }
+
+    @MainActor
+    private final class ManualScheduler: AccessibilityAnnouncementScheduling {
+        var scheduled: [(delay: TimeInterval, work: ManualScheduledWork)] = []
+
+        func schedule(
+            after delay: TimeInterval,
+            action: @escaping @MainActor @Sendable () -> Void
+        ) -> AccessibilityScheduledWork {
+            let work = ManualScheduledWork(action: action)
+            scheduled.append((delay: delay, work: work))
+            return work
+        }
+
+        func fireAllPending() {
+            let pending = scheduled
+            scheduled.removeAll()
+            for item in pending where !item.work.isCancelled {
+                item.work.action()
+            }
+        }
+    }
+
+    @MainActor
+    @Test("PaneLoadStateOverlayView conforms to TextScaleResponsive and scales banners and cards at 200% without clipping or overlap")
+    func overlayTextScaleResponsiveAt200Percent() {
+        let prevScale = DesignTokens.activeTextScale
+        defer { DesignTokens.configureTextScale(prevScale) }
+
+        DesignTokens.configureTextScale(1.0)
+        let browser = FileBrowserView(frame: NSRect(x: 0, y: 0, width: 640, height: 480))
+        let overlay = browser.loadStateOverlay
+        #expect((overlay as AnyObject) is any TextScaleResponsive)
+
+        let accountID = UUID()
+        let cloudURL = CloudLocationURL.make(provider: .googleDrive, accountID: accountID, remoteID: "folder-1")
+        let sampleEntry = FileEntry(url: URL(fileURLWithPath: "/tmp/sample.txt"), isDirectory: false)
+        let loadingState = PaneLoadState.loading(
+            source: .cloudDirectory(accountID: accountID, folderID: "folder-1"),
+            message: "正在读取云端目录并同步最新变更记录…"
+        )
+        let failedState = PaneLoadState.failed(
+            source: .cloudSearch(accountID: accountID, query: "invoice"),
+            title: "云端搜索失败",
+            message: "连接服务器超时，请检查网络设置后重试",
+            actions: [.retry, .clearSearch]
+        )
+
+        // 1. Top loading banner expands dynamically at 200% scale without overlapping listView
+        var pane = PaneState(currentURL: cloudURL, viewMode: .list, activeCloudAccountID: accountID, cloudFolderID: "folder-1")
+        pane.entries = [sampleEntry]
+        pane.loadState = loadingState
+        browser.update(pane: pane)
+        browser.layoutSubtreeIfNeeded()
+        let baseLoadingBannerH = overlay.preferredTopBannerHeight(forWidth: 300)
+
+        DesignTokens.configureTextScale(2.0)
+        DesignTokens.refreshFonts(in: browser)
+        browser.frame = NSRect(x: 0, y: 0, width: 300, height: 480)
+        browser.needsLayout = true
+        browser.layoutSubtreeIfNeeded()
+
+        let scaledLoadingBannerH = overlay.preferredTopBannerHeight(forWidth: 300)
+        #expect(scaledLoadingBannerH > baseLoadingBannerH)
+        #expect(overlay.frame.height == scaledLoadingBannerH)
+        #expect(!overlay.frame.intersects(browser.listView.frame))
+        let loadingLabel = overlay.bannerMessageLabelForTesting
+        let loadingNeededH = ceil(loadingLabel.sizeThatFits(NSSize(width: loadingLabel.frame.width, height: .greatestFiniteMagnitude)).height)
+        #expect(loadingLabel.frame.height >= loadingNeededH)
+        #expect(loadingLabel.frame.maxY <= overlay.cardViewForTesting.bounds.height)
+
+        // 2. Top error banner expands dynamically at 200% scale in narrow pane without clipping buttons or overlapping listView
+        pane.loadState = failedState
+        browser.update(pane: pane)
+        browser.layoutSubtreeIfNeeded()
+
+        let scaledErrorBannerH = overlay.preferredTopBannerHeight(forWidth: 300)
+        #expect(scaledErrorBannerH > 82)
+        #expect(overlay.frame.height == scaledErrorBannerH)
+        #expect(!overlay.frame.intersects(browser.listView.frame))
+        let bannerLabel = overlay.bannerMessageLabelForTesting
+        let bannerNeededH = ceil(bannerLabel.sizeThatFits(NSSize(width: bannerLabel.frame.width, height: .greatestFiniteMagnitude)).height)
+        #expect(bannerLabel.frame.height >= bannerNeededH)
+        for btn in overlay.visibleActionButtons {
+            #expect(btn.frame.height >= ceil(btn.intrinsicContentSize.height))
+            #expect(btn.frame.maxX <= overlay.cardViewForTesting.bounds.width)
+            #expect(btn.frame.maxY <= overlay.cardViewForTesting.bounds.height)
+        }
+
+        // 3. Full-pane error card scales title, message, and buttons dynamically at 200% without clipping
+        pane.entries = []
+        browser.frame = NSRect(x: 0, y: 0, width: 420, height: 520)
+        browser.update(pane: pane)
+        browser.layoutSubtreeIfNeeded()
+
+        let titleLbl = overlay.titleLabelForTesting
+        let msgLbl = overlay.messageLabelForTesting
+        let titleNeededH = ceil(titleLbl.sizeThatFits(NSSize(width: titleLbl.frame.width, height: .greatestFiniteMagnitude)).height)
+        let msgNeededH = ceil(msgLbl.sizeThatFits(NSSize(width: msgLbl.frame.width, height: .greatestFiniteMagnitude)).height)
+        #expect(titleLbl.frame.height >= titleNeededH)
+        #expect(msgLbl.frame.height >= msgNeededH)
+        for btn in overlay.visibleActionButtons {
+            #expect(btn.frame.height >= ceil(btn.intrinsicContentSize.height))
+            #expect(btn.frame.maxY <= overlay.cardViewForTesting.bounds.height)
+        }
+    }
+
+    @MainActor
+    @Test("PaneLoadStateOverlayView announces errors at high priority, debounces loading/recovery, deduplicates, and stays non-focus-stealing")
+    func overlayAccessibilityAnnouncementsAndNonFocusStealingBanner() {
+        #expect(AccessibilityAnnouncementChannel.paneLoadState.defaultDebounceInterval == 0.20)
+
+        let poster = SpyAnnouncementPoster()
+        let scheduler = ManualScheduler()
+        let service = AccessibilityAnnouncementService(
+            poster: poster,
+            scheduler: scheduler,
+            nowProvider: { Date(timeIntervalSince1970: 1_700_000_000) },
+            deduplicationWindow: 0,
+            isLowPriorityEnabled: { true }
+        )
+
+        let browser = FileBrowserView(frame: NSRect(x: 0, y: 0, width: 640, height: 420))
+        browser.announcementService = service
+        let window = makeTestWindow(contentView: browser)
+
+        let accountID = UUID()
+        let cloudURL = CloudLocationURL.make(provider: .googleDrive, accountID: accountID, remoteID: "folder-1")
+        let sampleEntry = FileEntry(url: URL(fileURLWithPath: "/tmp/sample.txt"), isDirectory: false)
+
+        // Start idle with entries and focus inside listView
+        var pane = PaneState(currentURL: cloudURL, viewMode: .list, activeCloudAccountID: accountID, cloudFolderID: "folder-1")
+        pane.entries = [sampleEntry]
+        pane.loadState = .idle
+        browser.update(pane: pane)
+        browser.layoutSubtreeIfNeeded()
+        browser.focusContentView(selectFirstIfEmpty: true)
+        #expect(isInsideAnyFileView(window.firstResponder, in: browser))
+        #expect(poster.posted.isEmpty)
+
+        // 1. Background refresh -> topLoadingBanner schedules debounced .low announcement without stealing focus
+        let loadingState = PaneLoadState.loading(
+            source: .cloudDirectory(accountID: accountID, folderID: "folder-1"),
+            message: "正在刷新云端目录…"
+        )
+        pane.loadState = loadingState
+        browser.update(pane: pane)
+        #expect(browser.loadStateOverlay.presentationStyle == .topLoadingBanner)
+        #expect(isInsideAnyFileView(window.firstResponder, in: browser))
+        #expect(poster.posted.isEmpty)
+        #expect(scheduler.scheduled.count == 1)
+        #expect(scheduler.scheduled[0].delay == 0.20)
+
+        scheduler.fireAllPending()
+        #expect(poster.posted.count == 1)
+        #expect(poster.posted[0].priority == .low)
+        #expect(poster.posted[0].message == "正在刷新云端目录…")
+
+        // Repeated identical refresh does not emit duplicate announcement
+        browser.update(pane: pane)
+        scheduler.fireAllPending()
+        #expect(poster.posted.count == 1)
+
+        // 2. Background refresh failure -> topErrorBanner posts immediate .high announcement without stealing focus
+        let failedState = PaneLoadState.failed(
+            source: .cloudDirectory(accountID: accountID, folderID: "folder-1"),
+            title: "云端同步失败",
+            message: "网络超时",
+            actions: [.retry]
+        )
+        pane.loadState = failedState
+        browser.update(pane: pane)
+        #expect(browser.loadStateOverlay.presentationStyle == .topErrorBanner)
+        #expect(isInsideAnyFileView(window.firstResponder, in: browser))
+        #expect(poster.posted.count == 2)
+        #expect(poster.posted[1].priority == .high)
+        #expect(poster.posted[1].message.contains("云端同步失败"))
+        #expect(poster.posted[1].message.contains("网络超时"))
+
+        // Repeated identical error refresh does not emit duplicate announcement
+        browser.update(pane: pane)
+        #expect(poster.posted.count == 2)
+
+        // 3. Full-pane error posts immediate .high announcement
+        pane.entries = []
+        browser.update(pane: pane)
+        #expect(browser.loadStateOverlay.presentationStyle == .fullPaneError)
+        #expect(poster.posted.count == 3)
+        #expect(poster.posted[2].priority == .high)
+
+        // 4. Recovery to idle schedules debounced .medium announcement
+        pane.entries = [sampleEntry]
+        pane.loadState = .idle
+        browser.update(pane: pane)
+        #expect(browser.loadStateOverlay.presentationStyle == .hidden)
+        #expect(poster.posted.count == 3)
+        scheduler.fireAllPending()
+        #expect(poster.posted.count == 4)
+        #expect(poster.posted[3].priority == .medium)
+    }
 }

@@ -4,7 +4,7 @@ import AppKit
 /// - 当目录为空（或切换新目录）时以全窗格态覆盖底层 5 种视图模式，避免回退显示“此文件夹为空/空目录”。
 /// - 当已有已加载条目且刷新/重试失败（或正在刷新）时，以非破坏性顶部横幅展示状态并保留下方内容可交互。
 @MainActor
-public final class PaneLoadStateOverlayView: NSView {
+public final class PaneLoadStateOverlayView: NSView, TextScaleResponsive {
 
     public enum PresentationStyle: Equatable, Sendable {
         case hidden
@@ -17,10 +17,11 @@ public final class PaneLoadStateOverlayView: NSView {
     public var onAction: ((PaneLoadAction) -> Void)?
     public var onFocused: (() -> Void)?
     public var onKeyViewLoopNeedsRebuild: (() -> Void)?
+    public var announcementService: AccessibilityAnnouncementService = .shared
 
     private static let topBannerInsetX: CGFloat = 10
     private static let topBannerInsetY: CGFloat = 8
-    private static let topLoadingBannerCardHeight: CGFloat = 34
+    private static let minTopLoadingBannerCardHeight: CGFloat = 34
 
     private struct TopErrorBannerLayoutMetrics {
         let insetX: CGFloat
@@ -29,9 +30,12 @@ public final class PaneLoadStateOverlayView: NSView {
         let bannerH: CGFloat
         let buttonH: CGFloat
         let buttonGapX: CGFloat
+        let buttonGapY: CGFloat
         let topRowH: CGFloat
+        let textH: CGFloat
         let fitsSingleLine: Bool
         let buttonSizes: [(button: GotooPillButton, width: CGFloat)]
+        let buttonRows: [[(button: GotooPillButton, width: CGFloat)]]
     }
 
     public private(set) var loadState: PaneLoadState = .idle
@@ -64,9 +68,9 @@ public final class PaneLoadStateOverlayView: NSView {
         weight: .medium,
         accessibilityLabel: "加载失败"
     )
-    private let titleLabel = NSTextField.gotooOpticallyCenteredLabel("", alignment: .center)
+    private let titleLabel = NSTextField(wrappingLabelWithString: "")
     private let messageLabel = NSTextField(wrappingLabelWithString: "")
-    private let bannerMessageLabel = NSTextField.gotooOpticallyCenteredLabel("", alignment: .left)
+    private let bannerMessageLabel = NSTextField(wrappingLabelWithString: "")
 
     private var actionItems: [PaneLoadAction] = []
     private var actionButtons: [GotooPillButton] = []
@@ -185,9 +189,17 @@ public final class PaneLoadStateOverlayView: NSView {
 
         statusIcon.isHidden = true
 
+        titleLabel.alignment = .center
+        titleLabel.maximumNumberOfLines = 0
+        titleLabel.lineBreakMode = .byWordWrapping
+        titleLabel.isSelectable = false
+        titleLabel.isEditable = false
+        titleLabel.isBezeled = false
+        titleLabel.drawsBackground = false
         titleLabel.isHidden = true
+
         messageLabel.alignment = .center
-        messageLabel.maximumNumberOfLines = 4
+        messageLabel.maximumNumberOfLines = 0
         messageLabel.lineBreakMode = .byWordWrapping
         messageLabel.isSelectable = false
         messageLabel.isEditable = false
@@ -195,6 +207,13 @@ public final class PaneLoadStateOverlayView: NSView {
         messageLabel.drawsBackground = false
         messageLabel.isHidden = true
 
+        bannerMessageLabel.alignment = .left
+        bannerMessageLabel.maximumNumberOfLines = 0
+        bannerMessageLabel.lineBreakMode = .byWordWrapping
+        bannerMessageLabel.isSelectable = false
+        bannerMessageLabel.isEditable = false
+        bannerMessageLabel.isBezeled = false
+        bannerMessageLabel.drawsBackground = false
         bannerMessageLabel.isHidden = true
 
         for v: NSView in [spinner, statusIcon, titleLabel, messageLabel, bannerMessageLabel] {
@@ -231,8 +250,11 @@ public final class PaneLoadStateOverlayView: NSView {
     }
 
     public func update(state: PaneLoadState, hasEntries: Bool) {
+        let previousState = loadState
+        let previousStyle = presentationStyle
         let wasFullPaneOverlay = isFullPaneOverlay
         let nextStyle = Self.resolvePresentationStyle(state: state, hasEntries: hasEntries)
+        let stateOrStyleChanged = (previousState != state || previousStyle != nextStyle)
         let actionsChanged: Bool
         let nextActions: [PaneLoadAction]
         if case .failed(_, _, _, let actions) = state {
@@ -332,8 +354,43 @@ public final class PaneLoadStateOverlayView: NSView {
         noteFocusRingMaskChanged()
         needsLayout = true
 
+        if stateOrStyleChanged {
+            announceTransition(from: previousStyle, to: nextStyle)
+        }
+
         if wasFullPaneOverlay != isFullPaneOverlay || actionsChanged {
             onKeyViewLoopNeedsRebuild?()
+        }
+    }
+
+    private func announceTransition(from previousStyle: PresentationStyle, to nextStyle: PresentationStyle) {
+        switch nextStyle {
+        case .fullPaneError, .topErrorBanner:
+            let summary = displayedMessage.isEmpty ? displayedTitle : "\(displayedTitle)：\(displayedMessage)"
+            announcementService.announce(
+                summary,
+                priority: .high,
+                channel: .paneLoadState,
+                element: self
+            )
+        case .fullPaneLoading, .topLoadingBanner:
+            announcementService.announce(
+                displayedMessage,
+                priority: .low,
+                channel: .paneLoadState,
+                element: self
+            )
+        case .hidden:
+            announcementService.cancelPending(for: .paneLoadState)
+            if previousStyle != .hidden {
+                let recovered = GotooL10n.text("paneLoadState.announce.recovered", defaultValue: "Content loaded")
+                announcementService.announce(
+                    recovered,
+                    priority: .medium,
+                    channel: .paneLoadState,
+                    element: self
+                )
+            }
         }
     }
 
@@ -353,6 +410,14 @@ public final class PaneLoadStateOverlayView: NSView {
         typographyTier = tier
         applyTypography()
         needsLayout = true
+        superview?.needsLayout = true
+    }
+
+    public func applyTextScale() {
+        applyTypography()
+        invalidateIntrinsicContentSize()
+        needsLayout = true
+        superview?.needsLayout = true
     }
 
     public func preferredTopBannerHeight(forWidth width: CGFloat) -> CGFloat {
@@ -360,7 +425,7 @@ public final class PaneLoadStateOverlayView: NSView {
         case .hidden, .fullPaneLoading, .fullPaneError:
             return 0
         case .topLoadingBanner:
-            return Self.topLoadingBannerCardHeight + Self.topBannerInsetY * 2
+            return topLoadingBannerCardHeight(forWidth: width) + Self.topBannerInsetY * 2
         case .topErrorBanner:
             let metrics = topErrorBannerMetrics(forWidth: width)
             return metrics.bannerH + metrics.insetY * 2
@@ -406,6 +471,9 @@ public final class PaneLoadStateOverlayView: NSView {
     }
 
     internal var cardViewForTesting: BackgroundView { cardView }
+    internal var titleLabelForTesting: NSTextField { titleLabel }
+    internal var messageLabelForTesting: NSTextField { messageLabel }
+    internal var bannerMessageLabelForTesting: NSTextField { bannerMessageLabel }
 
     public func triggerActionForTesting(_ action: PaneLoadAction) {
         guard actionItems.contains(action) else { return }
@@ -455,7 +523,27 @@ public final class PaneLoadStateOverlayView: NSView {
         bannerMessageLabel.font = scale.controlFont
         for btn in actionButtons {
             btn.font = scale.controlMediumFont
+            btn.invalidateIntrinsicContentSize()
         }
+    }
+
+    private func measuredTextHeight(for label: NSTextField, width: CGFloat) -> CGFloat {
+        let safeWidth = max(40, width)
+        let font = label.font ?? DesignTokens.typography(for: typographyTier).bodyFont
+        let singleLineH = ceil(font.ascender - font.descender + font.leading)
+        guard !label.stringValue.isEmpty else {
+            return max(18, singleLineH)
+        }
+        let measured = label.sizeThatFits(NSSize(width: safeWidth, height: .greatestFiniteMagnitude))
+        return max(singleLineH, ceil(measured.height))
+    }
+
+    private func topLoadingBannerCardHeight(forWidth width: CGFloat) -> CGFloat {
+        let insetX = Self.topBannerInsetX
+        let bannerW = max(120, width - insetX * 2)
+        let textW = max(40, bannerW - 46)
+        let textH = measuredTextHeight(for: bannerMessageLabel, width: textW)
+        return max(Self.minTopLoadingBannerCardHeight, ceil(textH + 12))
     }
 
     @discardableResult
@@ -547,11 +635,13 @@ public final class PaneLoadStateOverlayView: NSView {
 
     private func layoutFullPaneLoading() {
         cardView.cornerRadius = DesignTokens.radiusCard
-        let cardW = min(340, max(180, bounds.width - 32))
+        let maxCardW = max(340, ceil(340 * DesignTokens.activeTextScale * 0.75))
+        let cardW = min(maxCardW, max(180, bounds.width - 32))
         let padX: CGFloat = 20
         let padY: CGFloat = 18
         let spinnerSide: CGFloat = 18
-        let titleH: CGFloat = 22
+        let titleW = max(40, cardW - padX * 2)
+        let titleH = max(22, measuredTextHeight(for: titleLabel, width: titleW))
         let gap: CGFloat = 10
         let cardH = padY + spinnerSide + gap + titleH + padY
 
@@ -568,7 +658,7 @@ public final class PaneLoadStateOverlayView: NSView {
         titleLabel.frame = NSRect(
             x: padX,
             y: padY + spinnerSide + gap,
-            width: max(40, cardW - padX * 2),
+            width: titleW,
             height: titleH
         )
     }
@@ -577,8 +667,10 @@ public final class PaneLoadStateOverlayView: NSView {
         cardView.cornerRadius = DesignTokens.radiusPanel
         let insetX = Self.topBannerInsetX
         let insetY = Self.topBannerInsetY
-        let bannerH = Self.topLoadingBannerCardHeight
         let bannerW = max(120, bounds.width - insetX * 2)
+        let textW = max(40, bannerW - 46)
+        let textH = measuredTextHeight(for: bannerMessageLabel, width: textW)
+        let bannerH = max(Self.minTopLoadingBannerCardHeight, ceil(textH + 12))
         cardView.frame = NSRect(x: insetX, y: insetY, width: bannerW, height: bannerH)
 
         let spinnerSide: CGFloat = 14
@@ -588,30 +680,31 @@ public final class PaneLoadStateOverlayView: NSView {
             width: spinnerSide,
             height: spinnerSide
         )
+        let labelY = max(4, floor((bannerH - textH) / 2))
         bannerMessageLabel.frame = NSRect(
             x: 34,
-            y: 0,
-            width: max(40, bannerW - 46),
-            height: bannerH
+            y: labelY,
+            width: textW,
+            height: textH
         )
     }
 
     private func layoutFullPaneError() {
         cardView.cornerRadius = DesignTokens.radiusCard
-        let cardW = min(420, max(220, bounds.width - 32))
+        let maxCardW = max(420, ceil(420 * DesignTokens.activeTextScale * 0.7))
+        let cardW = min(maxCardW, max(220, bounds.width - 32))
         let padX: CGFloat = 22
         let padY: CGFloat = 20
         let innerW = max(120, cardW - padX * 2)
 
         let iconSide: CGFloat = 28
-        let titleH: CGFloat = 22
+        let titleH = max(22, measuredTextHeight(for: titleLabel, width: innerW))
         var messageH: CGFloat = 0
         if !messageLabel.isHidden {
-            let measured = messageLabel.sizeThatFits(NSSize(width: innerW, height: 120))
-            messageH = min(96, max(18, ceil(measured.height)))
+            messageH = max(18, measuredTextHeight(for: messageLabel, width: innerW))
         }
 
-        let buttonH: CGFloat = 28
+        let buttonH = max(28, actionButtons.map { ceil($0.intrinsicContentSize.height) }.max() ?? 28)
         let buttonGapX: CGFloat = 8
         let buttonGapY: CGFloat = 8
         let buttonRows = computeButtonRows(maxWidth: innerW, gapX: buttonGapX)
@@ -663,24 +756,47 @@ public final class PaneLoadStateOverlayView: NSView {
         let insetX = Self.topBannerInsetX
         let insetY = Self.topBannerInsetY
         let bannerW = max(160, width - insetX * 2)
-        let buttonH: CGFloat = 24
+        let buttonH = max(
+            DesignTokens.minPointerTarget,
+            actionButtons.map { ceil($0.intrinsicContentSize.height) }.max() ?? DesignTokens.minPointerTarget
+        )
         let buttonGapX: CGFloat = 6
+        let buttonGapY: CGFloat = 6
+        let maxButtonW = max(150, bannerW - 44)
         let buttonSizes: [(button: GotooPillButton, width: CGFloat)] = actionButtons.map { btn in
-            let w = min(150, max(64, ceil(btn.intrinsicContentSize.width)))
+            let w = min(maxButtonW, max(64, ceil(btn.intrinsicContentSize.width)))
             return (btn, w)
         }
         let totalButtonsW =
             buttonSizes.reduce(CGFloat(0)) { $0 + $1.width }
             + CGFloat(max(0, buttonSizes.count - 1)) * buttonGapX
 
-        let singleLineMinTextW: CGFloat = 120
-        let fitsSingleLine = (bannerW - 44 - totalButtonsW - 12) >= singleLineMinTextW
-        let topRowH: CGFloat = 28
+        let font = bannerMessageLabel.font ?? DesignTokens.typography(for: typographyTier).controlFont
+        let oneLineH = ceil(font.ascender - font.descender + font.leading)
+        let singleLineMinTextW = max(120, ceil(font.pointSize * 10))
+        let availableSingleLineTextW = bannerW - 44 - totalButtonsW - 12
+        let singleLineTextH = measuredTextHeight(for: bannerMessageLabel, width: max(40, availableSingleLineTextW))
+        let fitsSingleLine = availableSingleLineTextW >= singleLineMinTextW && singleLineTextH <= oneLineH * 1.4
+
+        let topRowH: CGFloat
+        let textH: CGFloat
         let bannerH: CGFloat
+        let buttonRows: [[(button: GotooPillButton, width: CGFloat)]]
         if fitsSingleLine {
-            bannerH = 38
+            textH = singleLineTextH
+            bannerH = max(38, max(ceil(singleLineTextH + 12), buttonH + 14))
+            topRowH = bannerH
+            buttonRows = buttonSizes.isEmpty ? [] : [buttonSizes]
         } else {
-            let bottomRowH: CGFloat = buttonSizes.isEmpty ? 0 : (buttonH + 10)
+            let multiLineTextW = max(40, bannerW - 44)
+            textH = measuredTextHeight(for: bannerMessageLabel, width: multiLineTextW)
+            topRowH = max(28, ceil(textH + 8))
+            buttonRows = computeBannerButtonRows(buttonSizes: buttonSizes, maxWidth: max(64, bannerW - 44), gapX: buttonGapX)
+            let buttonsBlockH: CGFloat =
+                buttonRows.isEmpty
+                ? 0
+                : CGFloat(buttonRows.count) * buttonH + CGFloat(max(0, buttonRows.count - 1)) * buttonGapY
+            let bottomRowH: CGFloat = buttonRows.isEmpty ? 0 : (buttonsBlockH + 10)
             bannerH = topRowH + bottomRowH + 4
         }
 
@@ -691,10 +807,40 @@ public final class PaneLoadStateOverlayView: NSView {
             bannerH: bannerH,
             buttonH: buttonH,
             buttonGapX: buttonGapX,
+            buttonGapY: buttonGapY,
             topRowH: topRowH,
+            textH: textH,
             fitsSingleLine: fitsSingleLine,
-            buttonSizes: buttonSizes
+            buttonSizes: buttonSizes,
+            buttonRows: buttonRows
         )
+    }
+
+    private func computeBannerButtonRows(
+        buttonSizes: [(button: GotooPillButton, width: CGFloat)],
+        maxWidth: CGFloat,
+        gapX: CGFloat
+    ) -> [[(button: GotooPillButton, width: CGFloat)]] {
+        var rows: [[(button: GotooPillButton, width: CGFloat)]] = []
+        var currentRow: [(button: GotooPillButton, width: CGFloat)] = []
+        var currentWidth: CGFloat = 0
+
+        for item in buttonSizes {
+            let clampedW = min(maxWidth, item.width)
+            let nextWidth = currentRow.isEmpty ? clampedW : (currentWidth + gapX + clampedW)
+            if !currentRow.isEmpty && nextWidth > maxWidth {
+                rows.append(currentRow)
+                currentRow = [(item.button, clampedW)]
+                currentWidth = clampedW
+            } else {
+                currentRow.append((item.button, clampedW))
+                currentWidth = nextWidth
+            }
+        }
+        if !currentRow.isEmpty {
+            rows.append(currentRow)
+        }
+        return rows
     }
 
     private func layoutTopErrorBanner() {
@@ -704,6 +850,7 @@ public final class PaneLoadStateOverlayView: NSView {
         let bannerH = metrics.bannerH
         let buttonH = metrics.buttonH
         let buttonGapX = metrics.buttonGapX
+        let buttonGapY = metrics.buttonGapY
         let buttonSizes = metrics.buttonSizes
 
         cardView.frame = NSRect(x: metrics.insetX, y: metrics.insetY, width: bannerW, height: bannerH)
@@ -722,16 +869,21 @@ public final class PaneLoadStateOverlayView: NSView {
                 rightX -= buttonGapX
             }
             let textW = max(40, rightX - 34)
-            bannerMessageLabel.frame = NSRect(x: 34, y: 0, width: textW, height: bannerH)
+            let labelY = max(4, floor((bannerH - metrics.textH) / 2))
+            bannerMessageLabel.frame = NSRect(x: 34, y: labelY, width: textW, height: metrics.textH)
         } else {
             let topRowH = metrics.topRowH
             statusIcon.frame = NSRect(x: 10, y: 4, width: 18, height: topRowH)
-            bannerMessageLabel.frame = NSRect(x: 34, y: 4, width: max(40, bannerW - 44), height: topRowH)
-            var x: CGFloat = 34
-            let btnY = topRowH + 6
-            for item in buttonSizes {
-                item.button.frame = NSRect(x: x, y: btnY, width: item.width, height: buttonH)
-                x += item.width + buttonGapX
+            let labelY = max(4, 4 + floor((topRowH - metrics.textH) / 2))
+            bannerMessageLabel.frame = NSRect(x: 34, y: labelY, width: max(40, bannerW - 44), height: metrics.textH)
+            var rowY = topRowH + 6
+            for row in metrics.buttonRows {
+                var x: CGFloat = 34
+                for item in row {
+                    item.button.frame = NSRect(x: x, y: rowY, width: item.width, height: buttonH)
+                    x += item.width + buttonGapX
+                }
+                rowY += buttonH + buttonGapY
             }
         }
     }

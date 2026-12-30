@@ -1629,4 +1629,127 @@ struct KeyboardFocusAndKeyViewLoopTests {
         #expect(!table.isKeyboardFocused)
         #expect(!rowView.shouldDrawKeyboardFocusRing)
     }
+
+    @MainActor
+    @Test("PaneTopDragHandleView joins PaneView key-view loop, reveals pill on focus, and opens layout menu via keyboard and VoiceOver")
+    func paneTopDragHandleKeyboardFocusAndMenuActivation() throws {
+        GotooKeyboardNavigation.fullKeyboardAccessOverrideForTesting = true
+        defer {
+            GotooKeyboardNavigation.fullKeyboardAccessOverrideForTesting = nil
+            GotooKeyboardNavigation.currentEventOverrideForTesting = nil
+        }
+
+        let pane = PaneState(currentURL: URL(fileURLWithPath: "/tmp"))
+        let paneView = PaneView(paneID: pane.id)
+        let win = makeTestWindow(contentView: paneView)
+
+        var rebuildCount = 0
+        paneView.onKeyViewLoopNeedsRebuild = {
+            rebuildCount += 1
+        }
+
+        // Single-pane mode keeps topDragHandle disabled and excluded from key-view loop
+        paneView.configure(
+            pane: pane,
+            isActive: true,
+            showHeader: true,
+            isMultiPane: false,
+            isMaximized: false,
+            syncOn: false
+        )
+        paneView.layoutSubtreeIfNeeded()
+
+        let handle = paneView.topDragHandle
+        #expect((handle as NSView) is GotooFocusableView)
+        #expect(!handle.isKeyboardFocusable)
+        #expect(!handle.acceptsFirstResponder)
+        #expect(!handle.canBecomeKeyView)
+        let singlePaneLoop = GotooKeyViewLoop.focusableViews(in: paneView)
+        let inSinglePaneLoop = singlePaneLoop.contains(where: { $0 === handle })
+        #expect(!inSinglePaneLoop)
+
+        // Multi-pane non-maximized mode enables handle, requests key-view loop rebuild, and includes handle in loop
+        paneView.configure(
+            pane: pane,
+            isActive: true,
+            showHeader: true,
+            isMultiPane: true,
+            isMaximized: false,
+            syncOn: false
+        )
+        paneView.layoutSubtreeIfNeeded()
+
+        #expect(rebuildCount == 1)
+        #expect(handle.isKeyboardFocusable)
+        #expect(handle.acceptsFirstResponder)
+        #expect(handle.canBecomeKeyView)
+        #expect(!handle.isPillVisibleForTesting)
+
+        let multiPaneLoop = GotooKeyViewLoop.rebuild(in: win, orderedRoots: [paneView])
+        let inMultiPaneLoop = multiPaneLoop.contains(where: { $0 === handle })
+        #expect(inMultiPaneLoop)
+
+        // Focusing handle via keyboard reveals expanded pill and enables focus ring
+        GotooKeyboardNavigation.currentEventOverrideForTesting = try makeKeyEvent(keyCode: 48, characters: "\t")
+        #expect(win.makeFirstResponder(handle))
+        #expect(handle.showsKeyboardFocusRing)
+        #expect(handle.isKeyboardFocused)
+        #expect(handle.isPillVisibleForTesting)
+        #expect(handle.isPillExpandedForTesting)
+        #expect(!handle.focusRingRect.isEmpty)
+        handle.displayIfNeeded()
+
+        // Space, Return, Down Arrow, Shift+F10, accessibilityPerformPress, and accessibilityPerformShowMenu activate pane and open menu
+        var activateCount = 0
+        var openMenuCount = 0
+        handle.onActivatePane = { activateCount += 1 }
+        handle.onOpenLayoutMenu = { openMenuCount += 1 }
+
+        GotooKeyboardNavigation.currentEventOverrideForTesting = nil
+        handle.keyDown(with: try makeKeyEvent(keyCode: 49, characters: " "))
+        #expect(activateCount == 1)
+        #expect(openMenuCount == 1)
+
+        handle.keyDown(with: try makeKeyEvent(keyCode: 36, characters: "\r"))
+        #expect(activateCount == 2)
+        #expect(openMenuCount == 2)
+
+        handle.keyDown(with: try makeKeyEvent(keyCode: 125))
+        #expect(activateCount == 3)
+        #expect(openMenuCount == 3)
+
+        handle.keyDown(with: try makeKeyEvent(keyCode: 109, modifiers: [.shift]))
+        #expect(activateCount == 4)
+        #expect(openMenuCount == 4)
+
+        #expect(handle.accessibilityPerformPress())
+        #expect(activateCount == 5)
+        #expect(openMenuCount == 5)
+
+        #expect(handle.accessibilityPerformShowMenu())
+        #expect(activateCount == 6)
+        #expect(openMenuCount == 6)
+
+        // Resigning first responder clears focus ring and hides pill when not hovered
+        #expect(win.makeFirstResponder(nil))
+        #expect(!handle.showsKeyboardFocusRing)
+        #expect(!handle.isKeyboardFocused)
+        #expect(!handle.isPillVisibleForTesting)
+
+        // Maximizing pane removes handle from key-view loop again
+        paneView.configure(
+            pane: pane,
+            isActive: true,
+            showHeader: true,
+            isMultiPane: true,
+            isMaximized: true,
+            syncOn: false
+        )
+        paneView.layoutSubtreeIfNeeded()
+        #expect(rebuildCount == 2)
+        #expect(!handle.isKeyboardFocusable)
+        let maximizedLoop = GotooKeyViewLoop.focusableViews(in: paneView)
+        let inMaximizedLoop = maximizedLoop.contains(where: { $0 === handle })
+        #expect(!inMaximizedLoop)
+    }
 }
