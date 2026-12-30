@@ -399,7 +399,7 @@ public struct BatchHashTarget: Sendable, Equatable {
     }
 }
 
-public struct BatchHashEnumerationError: Sendable, Equatable {
+public struct BatchHashEnumerationError: Sendable {
     public let url: URL
     public let relativePath: String
     public let error: FileOpError
@@ -411,7 +411,7 @@ public struct BatchHashEnumerationError: Sendable, Equatable {
     }
 }
 
-public struct BatchHashEnumerationResult: Sendable, Equatable {
+public struct BatchHashEnumerationResult: Sendable {
     public let rootURL: URL
     public let targets: [BatchHashTarget]
     public let errors: [BatchHashEnumerationError]
@@ -456,7 +456,7 @@ public struct BatchHashProgress: Sendable, Equatable {
     }
 }
 
-public struct BatchHashItemResult: Sendable, Equatable {
+public struct BatchHashItemResult: Sendable {
     public let target: BatchHashTarget
     public let result: Result<FileHashResult, FileOpError>
 

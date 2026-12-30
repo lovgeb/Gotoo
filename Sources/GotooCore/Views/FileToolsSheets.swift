@@ -894,6 +894,14 @@ public final class FileHashWindowController:
                 fraction: 0.0
             )
 
+            let progressHandler: @MainActor @Sendable (ToolOperationProgress) -> Void = { [weak self] snap in
+                guard let self, !token.isCancelled, self.hashGeneration == generation else { return }
+                self.operationBar.update(progress: snap)
+            }
+            let itemHandler: @MainActor @Sendable (BatchHashItemResult, Int) -> Void = { [weak self] item, idx in
+                guard let self, !token.isCancelled, self.hashGeneration == generation else { return }
+                self.applyBatchItemResult(item, atRowIndex: idx)
+            }
             let results = await BlockingIOExecutor.run(qos: .userInitiated) {
                 FileService.computeBatchHashes(
                     for: targets,
@@ -915,21 +923,17 @@ public final class FileHashWindowController:
                             total: totalUnit,
                             message: message
                         )
-                        throttler.emit(snapshot) { snap in
-                            guard let self, !token.isCancelled, self.hashGeneration == generation else { return }
-                            self.operationBar.update(progress: snap)
-                        }
+                        throttler.emit(snapshot, handler: progressHandler)
                     },
                     onItemCompleted: { idx, item in
-                        Task { @MainActor [weak self] in
-                            guard let self, !token.isCancelled, self.hashGeneration == generation else { return }
-                            self.applyBatchItemResult(item, atRowIndex: idx)
+                        Task { @MainActor in
+                            itemHandler(item, idx)
                         }
                     }
                 )
             }
 
-            guard let self, !token.isCancelled, !Task.isCancelled, self.hashGeneration == generation else { return }
+            guard !token.isCancelled, !Task.isCancelled, self.hashGeneration == generation else { return }
             for (idx, item) in results.enumerated() {
                 self.applyBatchItemResult(item, atRowIndex: idx)
             }
@@ -1129,6 +1133,15 @@ public final class FileHashWindowController:
             fraction: 0.0
         )
 
+        let progressHandler: @MainActor @Sendable (ToolOperationProgress) -> Void = { [weak self] snap in
+            guard let self, !token.isCancelled, self.hashGeneration == generation else { return }
+            self.operationBar.update(progress: snap)
+        }
+        let itemHandler: @MainActor @Sendable (BatchHashItemResult, Int) -> Void = { [weak self] item, rowIndex in
+            guard let self, !token.isCancelled, self.hashGeneration == generation else { return }
+            self.applyBatchItemResult(item, atRowIndex: rowIndex)
+        }
+
         hashTask = Task { @MainActor [weak self] in
             let results = await BlockingIOExecutor.run(qos: .userInitiated) {
                 FileService.computeBatchHashes(
@@ -1151,16 +1164,12 @@ public final class FileHashWindowController:
                             total: totalUnit,
                             message: message
                         )
-                        throttler.emit(snapshot) { snap in
-                            guard let self, !token.isCancelled, self.hashGeneration == generation else { return }
-                            self.operationBar.update(progress: snap)
-                        }
+                        throttler.emit(snapshot, handler: progressHandler)
                     },
                     onItemCompleted: { targetIdx, item in
                         guard let rowIndex = rowIndexByTargetIndex[safe: targetIdx] else { return }
-                        Task { @MainActor [weak self] in
-                            guard let self, !token.isCancelled, self.hashGeneration == generation else { return }
-                            self.applyBatchItemResult(item, atRowIndex: rowIndex)
+                        Task { @MainActor in
+                            itemHandler(item, rowIndex)
                         }
                     }
                 )

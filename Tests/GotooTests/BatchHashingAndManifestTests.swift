@@ -1,5 +1,6 @@
 import AppKit
 import Foundation
+import GotooAI
 @testable import GotooCore
 import Testing
 
@@ -234,13 +235,13 @@ struct BatchHashingAndManifestTests {
             return nil
         }
 
-        let folderMenu = ctx.buildMenu(for: [localFolder])
+        let folderMenu = ctx.buildMenu(for: [localFolder], directory: nil, hasClipboard: false, hasOtherPane: false)
         #expect(findCalcHashItem(in: folderMenu)?.isEnabled == true)
 
-        let multiMenu = ctx.buildMenu(for: [localFile, localFolder])
+        let multiMenu = ctx.buildMenu(for: [localFile, localFolder], directory: nil, hasClipboard: false, hasOtherPane: false)
         #expect(findCalcHashItem(in: multiMenu)?.isEnabled == true)
 
-        let cloudOnlyMenu = ctx.buildMenu(for: [cloudPlaceholder])
+        let cloudOnlyMenu = ctx.buildMenu(for: [cloudPlaceholder], directory: nil, hasClipboard: false, hasOtherPane: false)
         #expect(findCalcHashItem(in: cloudOnlyMenu)?.isEnabled == false)
     }
 
