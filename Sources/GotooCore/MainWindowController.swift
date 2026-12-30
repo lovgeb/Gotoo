@@ -2604,10 +2604,17 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
         }
         stashShelf.onCalculateHash = { [weak self] in
             guard let self else { return }
-            if let first = self.state.stashEntries.first(where: { !$0.isDirectory && !$0.isRemote }) {
-                self.showHashWindow(for: first)
+            let hashable = self.state.stashEntries.filter(\.isHashableLocalItem)
+            if !hashable.isEmpty {
+                self.showHashWindow(for: hashable)
             } else {
-                self.state.setStatus("暂存架中没有可计算哈希值的本地文件", severity: .info)
+                self.state.setStatus(
+                    GotooL10n.text(
+                        "fileTools.hash.status.noLocalStash",
+                        defaultValue: "No local files or folders in Stash to calculate hashes."
+                    ),
+                    severity: .info
+                )
             }
         }
         stashShelf.onShare = { [weak self] anchorView in
@@ -16221,7 +16228,7 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
                 state.setStatus("已复制归档内路径", severity: .success)
             }
         case .calculateHash:
-            if let f = sel.first { showHashWindow(for: f) }
+            showHashWindow(for: sel)
         case .copyPath(let style):
             let text = FileService.copyPathString(for: sel, style: style)
             NSPasteboard.general.clearContents()
@@ -17796,7 +17803,7 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
             case "ejectActiveVolume": ejectActiveVolume()
             case "ejectAllAppDiskImages": ejectAllAppDiskImages()
             case "showTasks": showTaskList()
-            case "calcHash": if let f = activeSelection.first { showHashWindow(for: f) }
+            case "calcHash": showHashWindow(for: activeSelection)
             case "saveWorkspace": promptSaveWorkspace()
             case "newProjectHub": promptCreateProjectHub()
             case "openPrefs": showPreferences()
@@ -18005,11 +18012,36 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
     }
 
     public func showHashWindow(for entry: FileEntry? = nil) {
-        guard let target = entry ?? activeSelection.first, !target.isDirectory else {
-            state.setStatus("请选择单个普通文件计算哈希", severity: .info)
+        if let entry {
+            showHashWindow(for: [entry])
+        } else {
+            showHashWindow(for: activeSelection)
+        }
+    }
+
+    public func showHashWindow(for entries: [FileEntry]) {
+        let targets = entries.filter(\.isHashableLocalItem)
+        guard !targets.isEmpty else {
+            state.setStatus(
+                GotooL10n.text(
+                    "fileTools.hash.status.noLocalSelection",
+                    defaultValue: "Select one or more local files or folders to calculate hashes."
+                ),
+                severity: .info
+            )
             return
         }
-        let ctrl = FileHashWindowController(url: target.url)
+
+        let ctrl: FileHashWindowController
+        if targets.count == 1,
+            let single = targets.first,
+            !single.isDirectory,
+            !ChecksumManifestService.isRecognizedManifestURL(single.url)
+        {
+            ctrl = FileHashWindowController(url: single.url)
+        } else {
+            ctrl = FileHashWindowController(urls: targets.map(\.url))
+        }
         hashWindow = ctrl
         ctrl.showWindow(nil)
         ctrl.window?.makeKeyAndOrderFront(nil)

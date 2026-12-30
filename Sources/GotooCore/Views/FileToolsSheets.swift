@@ -3,16 +3,99 @@ import GotooAI
 
 // MARK: - 1. 哈希计算与对比窗口 (⌥⌘H)
 
+public enum BatchHashVerificationState: Equatable, Sendable {
+    case pending
+    case computed
+    case match
+    case mismatch
+    case missing
+    case error(String)
+
+    public var isProblemState: Bool {
+        switch self {
+        case .mismatch, .missing, .error:
+            return true
+        case .pending, .computed, .match:
+            return false
+        }
+    }
+}
+
+public struct BatchHashRow: Identifiable, Equatable, Sendable {
+    public let id: String
+    public let url: URL?
+    public let relativePath: String
+    public var byteCount: Int64?
+    public var hashResult: FileHashResult?
+    public var expectedDigest: String?
+    public var expectedAlgorithm: ChecksumAlgorithm?
+    public var state: BatchHashVerificationState
+
+    public init(
+        id: String,
+        url: URL?,
+        relativePath: String,
+        byteCount: Int64? = nil,
+        hashResult: FileHashResult? = nil,
+        expectedDigest: String? = nil,
+        expectedAlgorithm: ChecksumAlgorithm? = nil,
+        state: BatchHashVerificationState = .pending
+    ) {
+        self.id = id
+        self.url = url
+        self.relativePath = relativePath
+        self.byteCount = byteCount
+        self.hashResult = hashResult
+        self.expectedDigest = expectedDigest
+        self.expectedAlgorithm = expectedAlgorithm
+        self.state = state
+    }
+
+    public func digestText(for algorithm: ChecksumAlgorithm) -> String {
+        guard let hashResult else { return "—" }
+        return algorithm.digest(from: hashResult)
+    }
+}
+
 @MainActor
-public final class FileHashWindowController: GotooAccessibleWindowController, NSWindowDelegate, GotooThemeable, TextScaleResponsive {
+public final class FileHashWindowController:
+    GotooAccessibleWindowController,
+    NSWindowDelegate,
+    GotooThemeable,
+    TextScaleResponsive,
+    NSTableViewDataSource,
+    NSTableViewDelegate
+{
+
+    private enum BatchColumnID {
+        static let path = NSUserInterfaceItemIdentifier("batchHash.path")
+        static let size = NSUserInterfaceItemIdentifier("batchHash.size")
+        static let digest = NSUserInterfaceItemIdentifier("batchHash.digest")
+        static let status = NSUserInterfaceItemIdentifier("batchHash.status")
+    }
 
     public var announcementService: AccessibilityAnnouncementService = .shared {
         didSet {
             operationBar.announcementService = announcementService
         }
     }
+
+    public let isBatchMode: Bool
     private let fileURL: URL
+    private let sourceURLs: [URL]
+    private var batchRootURL: URL
+    private var activeManifestURL: URL?
     private var result: FileHashResult?
+
+    public private(set) var selectedAlgorithm: ChecksumAlgorithm = .sha256
+    public private(set) var showMismatchesOnly: Bool = false
+    public private(set) var batchRows: [BatchHashRow] = []
+    public var displayedBatchRows: [BatchHashRow] {
+        if showMismatchesOnly {
+            return batchRows.filter { $0.state.isProblemState }
+        }
+        return batchRows
+    }
 
     private let resultCard = GotooCardView(frame: .zero)
     private let fileIconView = NSImageView(frame: .zero)
@@ -32,13 +115,114 @@ public final class FileHashWindowController: GotooAccessibleWindowController, NS
     private let operationBar = ToolOperationBar(frame: .zero)
     private let closeBtn = GotooPillButton(title: "关闭", style: .neutral)
     private let copyAllBtn = GotooPillButton(title: "复制全部报告", symbol: "doc.on.doc", style: .accent)
+
+    // Batch-mode controls
+    private let algorithmLabel = NSTextField.gotooOpticallyCenteredLabel(
+        GotooL10n.text("fileTools.hash.batch.algorithm", defaultValue: "Algorithm"),
+        font: DesignTokens.fontSmall(11.5),
+        alignment: .left
+    )
+    private let algorithmPopUp = GotooPopUpButton(frame: .zero)
+    private let mismatchesOnlyCheck = GotooCheckBox(
+        title: GotooL10n.text("fileTools.hash.batch.mismatchesOnly", defaultValue: "Mismatches Only"),
+        isChecked: false
+    )
+    private let importManifestBtn = GotooPillButton(
+        title: GotooL10n.text("fileTools.hash.batch.importManifest", defaultValue: "Import Manifest…"),
+        symbol: "doc.text.magnifyingglass",
+        style: .neutral
+    )
+    private let exportManifestBtn = GotooPillButton(
+        title: GotooL10n.text("fileTools.hash.batch.exportManifest", defaultValue: "Export Manifest…"),
+        symbol: "square.and.arrow.up",
+        style: .neutral
+    )
+    private let batchScrollView = NSScrollView(frame: .zero)
+    private let batchTableView = NSTableView(frame: .zero)
+
     private var appliedExtraFooterHeight: CGFloat = 0
     private var hashTask: Task<Void, Never>?
     private var hashCancelToken: ToolOperationCancelToken?
     private var hashGeneration: UInt64 = 0
 
-    public init(url: URL) {
+    public convenience init(url: URL) {
+        self.init(singleFileURL: url)
+    }
+
+    public init(urls: [URL]) {
+        let localURLs = urls.filter(\.isFileURL)
+        if localURLs.count == 1,
+            let single = localURLs.first,
+            !Self.isDirectoryURL(single),
+            !ChecksumManifestService.isRecognizedManifestURL(single)
+        {
+            self.isBatchMode = false
+            self.fileURL = single
+            self.sourceURLs = [single]
+            self.batchRootURL = single.deletingLastPathComponent()
+            let win = NSWindow(
+                contentRect: NSRect(x: 0, y: 0, width: 680, height: 422),
+                styleMask: [.titled, .closable],
+                backing: .buffered,
+                defer: false
+            )
+            win.title = "文件哈希值 · \(single.lastPathComponent)"
+            win.isReleasedWhenClosed = false
+            super.init(window: win)
+            win.delegate = self
+            buildUI()
+            registerForThemeUpdates()
+            applyTheme()
+            rebuildKeyViewLoop()
+            computeAsync()
+            return
+        }
+
+        self.isBatchMode = true
+        let fallbackURL = localURLs.first ?? URL(fileURLWithPath: "/")
+        self.fileURL = fallbackURL
+        self.sourceURLs = localURLs
+        if localURLs.count == 1, let only = localURLs.first {
+            if ChecksumManifestService.isRecognizedManifestURL(only) {
+                self.activeManifestURL = only
+                self.batchRootURL = only.deletingLastPathComponent()
+            } else if Self.isDirectoryURL(only) {
+                self.batchRootURL = only
+            } else {
+                self.batchRootURL = only.deletingLastPathComponent()
+            }
+        } else {
+            self.batchRootURL = fallbackURL.deletingLastPathComponent()
+        }
+
+        let win = NSWindow(
+            contentRect: NSRect(x: 0, y: 0, width: 860, height: 540),
+            styleMask: [.titled, .closable, .resizable, .miniaturizable],
+            backing: .buffered,
+            defer: false
+        )
+        win.minSize = NSSize(width: 720, height: 420)
+        win.title = GotooL10n.text("fileTools.hash.batch.windowTitle", defaultValue: "Batch Checksums & Manifest Verification")
+        win.isReleasedWhenClosed = false
+        super.init(window: win)
+        win.delegate = self
+        buildBatchUI()
+        registerForThemeUpdates()
+        applyTheme()
+        rebuildKeyViewLoop()
+
+        if let manifestURL = activeManifestURL {
+            importManifest(from: manifestURL)
+        } else {
+            startBatchHashingAsync()
+        }
+    }
+
+    private init(singleFileURL url: URL) {
+        self.isBatchMode = false
         self.fileURL = url
+        self.sourceURLs = [url]
+        self.batchRootURL = url.deletingLastPathComponent()
         let win = NSWindow(
             contentRect: NSRect(x: 0, y: 0, width: 680, height: 422),
             styleMask: [.titled, .closable],
@@ -58,6 +242,10 @@ public final class FileHashWindowController: GotooAccessibleWindowController, NS
 
     required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
 
+    private static func isDirectoryURL(_ url: URL) -> Bool {
+        (try? url.resourceValues(forKeys: [.isDirectoryKey]).isDirectory) == true
+    }
+
     public func applyTheme() {
         let theme = AppState.shared.resolvedTheme
         window?.appearance = theme.appearance
@@ -68,22 +256,39 @@ public final class FileHashWindowController: GotooAccessibleWindowController, NS
         for label in secondaryLabels {
             label.textColor = theme.inkSecondary
         }
-        for (_, field) in valueFields {
-            field.applyTheme()
-        }
-        compareField.applyTheme()
         let dividerColor = theme.hairline.scalingAlpha(by: theme.isDark ? 1.05 : 0.75)
-        cmpDivider.lineColor = dividerColor
         footerDivider.lineColor = dividerColor
         operationBar.applyTheme()
         resultCard.needsDisplay = true
-        evaluateComparison(announce: false)
+
+        if isBatchMode {
+            algorithmLabel.textColor = theme.inkSecondary
+            algorithmPopUp.applyTheme()
+            mismatchesOnlyCheck.needsDisplay = true
+            batchTableView.backgroundColor = .clear
+            batchTableView.reloadData()
+        } else {
+            for (_, field) in valueFields {
+                field.applyTheme()
+            }
+            compareField.applyTheme()
+            cmpDivider.lineColor = dividerColor
+            evaluateComparison(announce: false)
+        }
+
         applyTextScale()
         window?.contentView?.subviews.forEach { $0.needsDisplay = true }
     }
 
     public func applyTextScale() {
         operationBar.applyTextScale()
+        if isBatchMode {
+            algorithmPopUp.applyTheme()
+            DesignTokens.configureScaledRowHeight(28, for: batchTableView)
+            layoutBatchUI()
+            return
+        }
+
         guard let win = window, let content = win.contentView else { return }
 
         let width = content.bounds.width
@@ -123,6 +328,12 @@ public final class FileHashWindowController: GotooAccessibleWindowController, NS
         operationBar.needsLayout = true
         content.needsLayout = true
         content.needsDisplay = true
+    }
+
+    public func windowDidResize(_ notification: Notification) {
+        if isBatchMode {
+            layoutBatchUI()
+        }
     }
 
     private func buildUI() {
@@ -188,7 +399,7 @@ public final class FileHashWindowController: GotooAccessibleWindowController, NS
             y -= 32
         }
 
-        cmpDivider.frame = NSRect(x: 28, y: 146, width: W - 56, height: 0.5)
+        cmpDivider.frame = NSRect(x: 28, y: 146, width: W - 56, height: DesignTokens.strokeHairline)
         cmpDivider.lineColor = theme.hairline.scalingAlpha(by: theme.isDark ? 1.05 : 0.75)
         content.addSubview(cmpDivider)
 
@@ -211,7 +422,7 @@ public final class FileHashWindowController: GotooAccessibleWindowController, NS
         matchBadge.frame = NSRect(x: 90, y: 74, width: 156, height: 18)
         content.addSubview(matchBadge)
 
-        footerDivider.frame = NSRect(x: 0, y: 50, width: W, height: 0.5)
+        footerDivider.frame = NSRect(x: 0, y: 50, width: W, height: DesignTokens.strokeHairline)
         footerDivider.lineColor = theme.hairline.scalingAlpha(by: theme.isDark ? 1.05 : 0.75)
         content.addSubview(footerDivider)
 
@@ -233,6 +444,210 @@ public final class FileHashWindowController: GotooAccessibleWindowController, NS
         copyAllBtn.action = #selector(copyAllHashes)
         copyAllBtn.frame = NSRect(x: W - 130, y: 14, width: 114, height: 28)
         content.addSubview(copyAllBtn)
+    }
+
+    private func buildBatchUI() {
+        guard let win = window, let content = win.contentView else { return }
+        let theme = AppState.shared.resolvedTheme
+        win.appearance = theme.appearance
+        win.titlebarAppearsTransparent = true
+        win.backgroundColor = theme.windowBackground
+        content.wantsLayer = true
+        content.layer?.backgroundColor = theme.windowBackground.cgColor
+
+        fileIconView.imageScaling = .scaleProportionallyUpOrDown
+        let iconIsDir = sourceURLs.count == 1 && Self.isDirectoryURL(fileURL)
+        fileIconView.image = ThumbnailService.shared.immediateIcon(for: FileEntry(url: fileURL, isDirectory: iconIsDir), size: 22)
+        content.addSubview(fileIconView)
+
+        fileNameLabel.stringValue = batchHeaderTitle()
+        fileNameLabel.font = DesignTokens.fontMedium(13)
+        fileNameLabel.textColor = theme.inkPrimary
+        fileNameLabel.lineBreakMode = .byTruncatingMiddle
+        content.addSubview(fileNameLabel)
+
+        statusLabel.stringValue = GotooL10n.text("fileTools.hash.batch.status.scanning", defaultValue: "Scanning files…")
+        statusLabel.font = DesignTokens.fontSmall(11.5)
+        statusLabel.textColor = theme.inkTertiary
+        statusLabel.lineBreakMode = .byTruncatingTail
+        content.addSubview(statusLabel)
+
+        algorithmLabel.textColor = theme.inkSecondary
+        content.addSubview(algorithmLabel)
+
+        algorithmPopUp.setCases(ChecksumAlgorithm.allCases, selected: selectedAlgorithm, title: \.displayName)
+        algorithmPopUp.onSelect = { [weak self] index, _ in
+            guard let self, let algo = ChecksumAlgorithm.allCases[safe: index] else { return }
+            self.setAlgorithm(algo)
+        }
+        GotooAccessibilityHelpers.associateLabel(algorithmLabel, with: algorithmPopUp)
+        content.addSubview(algorithmPopUp)
+
+        mismatchesOnlyCheck.isChecked = showMismatchesOnly
+        mismatchesOnlyCheck.onToggle = { [weak self] checked in
+            self?.setShowMismatchesOnly(checked)
+        }
+        content.addSubview(mismatchesOnlyCheck)
+
+        importManifestBtn.target = self
+        importManifestBtn.action = #selector(importManifestClicked)
+        content.addSubview(importManifestBtn)
+
+        exportManifestBtn.target = self
+        exportManifestBtn.action = #selector(exportManifestClicked)
+        content.addSubview(exportManifestBtn)
+
+        resultCard.showsShadow = false
+        content.addSubview(resultCard)
+
+        configureBatchTableView()
+        batchScrollView.documentView = batchTableView
+        batchScrollView.hasVerticalScroller = true
+        batchScrollView.hasHorizontalScroller = false
+        batchScrollView.autohidesScrollers = true
+        batchScrollView.drawsBackground = false
+        batchScrollView.borderType = .noBorder
+        resultCard.addSubview(batchScrollView)
+
+        footerDivider.lineColor = theme.hairline.scalingAlpha(by: theme.isDark ? 1.05 : 0.75)
+        content.addSubview(footerDivider)
+
+        operationBar.announcementService = announcementService
+        operationBar.announcementChannel = .fileTools
+        operationBar.announcementElementProvider = { [weak self] in self?.window }
+        operationBar.onCancel = { [weak self] in
+            self?.cancelHashing()
+        }
+        content.addSubview(operationBar)
+
+        closeBtn.title = GotooL10n.text("common.close", defaultValue: "Close")
+        closeBtn.target = self
+        closeBtn.action = #selector(closeWin)
+        content.addSubview(closeBtn)
+
+        copyAllBtn.title = GotooL10n.text("fileTools.hash.batch.copyReport", defaultValue: "Copy Report")
+        copyAllBtn.target = self
+        copyAllBtn.action = #selector(copyAllHashes)
+        content.addSubview(copyAllBtn)
+
+        layoutBatchUI()
+    }
+
+    private func configureBatchTableView() {
+        let pathCol = NSTableColumn(identifier: BatchColumnID.path)
+        pathCol.title = GotooL10n.text("fileTools.hash.batch.col.path", defaultValue: "Relative Path")
+        pathCol.width = 250
+        pathCol.minWidth = 140
+        pathCol.resizingMask = [.autoresizingMask, .userResizingMask]
+
+        let sizeCol = NSTableColumn(identifier: BatchColumnID.size)
+        sizeCol.title = GotooL10n.text("fileTools.hash.batch.col.size", defaultValue: "Size")
+        sizeCol.width = 76
+        sizeCol.minWidth = 60
+        sizeCol.maxWidth = 120
+        sizeCol.resizingMask = .userResizingMask
+
+        let digestCol = NSTableColumn(identifier: BatchColumnID.digest)
+        digestCol.title = GotooL10n.text("fileTools.hash.batch.col.digest", defaultValue: "Digest")
+        digestCol.width = 340
+        digestCol.minWidth = 160
+        digestCol.resizingMask = [.autoresizingMask, .userResizingMask]
+
+        let statusCol = NSTableColumn(identifier: BatchColumnID.status)
+        statusCol.title = GotooL10n.text("fileTools.hash.batch.col.status", defaultValue: "Status")
+        statusCol.width = 120
+        statusCol.minWidth = 96
+        statusCol.maxWidth = 160
+        statusCol.resizingMask = .userResizingMask
+
+        batchTableView.addTableColumn(pathCol)
+        batchTableView.addTableColumn(sizeCol)
+        batchTableView.addTableColumn(digestCol)
+        batchTableView.addTableColumn(statusCol)
+        batchTableView.headerView = NSTableHeaderView()
+        batchTableView.columnAutoresizingStyle = .uniformColumnAutoresizingStyle
+        batchTableView.backgroundColor = .clear
+        batchTableView.usesAlternatingRowBackgroundColors = false
+        batchTableView.selectionHighlightStyle = .regular
+        batchTableView.intercellSpacing = NSSize(width: 8, height: 2)
+        DesignTokens.configureScaledRowHeight(28, for: batchTableView)
+        batchTableView.setAccessibilityLabel(
+            GotooL10n.text("fileTools.hash.batch.tableAccessibilityLabel", defaultValue: "Batch checksum results")
+        )
+        batchTableView.dataSource = self
+        batchTableView.delegate = self
+    }
+
+    private func layoutBatchUI() {
+        guard let content = window?.contentView else { return }
+        let width = content.bounds.width
+        let height = content.bounds.height
+        let margin: CGFloat = 16
+
+        let footerBottom: CGFloat = 14
+        let footerTop: CGFloat = 8
+        let barHeight = operationBar.preferredHeight()
+        let footerHeight = footerBottom + barHeight + footerTop
+
+        fileIconView.frame = NSRect(x: 18, y: height - 44, width: 22, height: 22)
+        fileNameLabel.frame = NSRect(x: 48, y: height - 34, width: max(120, width - 66), height: 17)
+        statusLabel.frame = NSRect(x: 48, y: height - 51, width: max(120, width - 66), height: 15)
+
+        let toolbarHeight = max(28, ceil(algorithmPopUp.intrinsicContentSize.height))
+        let toolbarY = height - 58 - toolbarHeight
+        let algoLabelWidth = max(56, ceil(algorithmLabel.intrinsicContentSize.width) + 4)
+        algorithmLabel.frame = NSRect(x: margin, y: toolbarY, width: algoLabelWidth, height: toolbarHeight)
+
+        let popUpWidth: CGFloat = 104
+        algorithmPopUp.frame = NSRect(x: algorithmLabel.frame.maxX + 6, y: toolbarY, width: popUpWidth, height: toolbarHeight)
+
+        let checkWidth = max(116, ceil(mismatchesOnlyCheck.intrinsicContentSize.width) + 6)
+        mismatchesOnlyCheck.frame = NSRect(x: algorithmPopUp.frame.maxX + 12, y: toolbarY, width: checkWidth, height: toolbarHeight)
+
+        let exportWidth = max(124, ceil(exportManifestBtn.intrinsicContentSize.width))
+        exportManifestBtn.frame = NSRect(x: width - margin - exportWidth, y: toolbarY, width: exportWidth, height: toolbarHeight)
+
+        let importWidth = max(124, ceil(importManifestBtn.intrinsicContentSize.width))
+        importManifestBtn.frame = NSRect(x: exportManifestBtn.frame.minX - 8 - importWidth, y: toolbarY, width: importWidth, height: toolbarHeight)
+
+        let cardBottom = footerHeight + 10
+        let cardTop = toolbarY - 10
+        let cardHeight = max(120, cardTop - cardBottom)
+        resultCard.frame = NSRect(x: margin, y: cardBottom, width: max(200, width - margin * 2), height: cardHeight)
+        batchScrollView.frame = NSRect(
+            x: 1,
+            y: 1,
+            width: max(0, resultCard.bounds.width - 2),
+            height: max(0, resultCard.bounds.height - 2)
+        )
+
+        footerDivider.frame = NSRect(x: 0, y: footerHeight, width: width, height: DesignTokens.strokeHairline)
+        let copyAllWidth = max(114, ceil(copyAllBtn.intrinsicContentSize.width))
+        let closeWidth = max(72, ceil(closeBtn.intrinsicContentSize.width))
+        copyAllBtn.frame = NSRect(x: width - margin - copyAllWidth, y: footerBottom, width: copyAllWidth, height: barHeight)
+        closeBtn.frame = NSRect(x: copyAllBtn.frame.minX - 8 - closeWidth, y: footerBottom, width: closeWidth, height: barHeight)
+        operationBar.frame = NSRect(
+            x: margin,
+            y: footerBottom,
+            width: max(120, closeBtn.frame.minX - 10 - margin),
+            height: barHeight
+        )
+        operationBar.needsLayout = true
+        content.needsLayout = true
+        content.needsDisplay = true
+    }
+
+    private func batchHeaderTitle() -> String {
+        if let manifestURL = activeManifestURL {
+            return manifestURL.lastPathComponent
+        }
+        if sourceURLs.count == 1, let only = sourceURLs.first {
+            return only.lastPathComponent
+        }
+        return String(
+            format: GotooL10n.text("fileTools.hash.batch.headerItemsFormat", defaultValue: "%lld Selected Items"),
+            Int64(sourceURLs.count)
+        )
     }
 
     public func windowWillClose(_ notification: Notification) {
@@ -265,13 +680,23 @@ public final class FileHashWindowController: GotooAccessibleWindowController, NS
         guard operationBar.isRunning || hashTask != nil else { return }
         stopActiveHashTask()
         statusLabel.textColor = AppState.shared.resolvedTheme.inkTertiary
-        statusLabel.setAccessibleStatus(
-            "已取消计算",
-            priority: .medium,
-            channel: .fileTools,
-            service: announcementService,
-            element: window
-        )
+        if isBatchMode {
+            statusLabel.setAccessibleStatus(
+                GotooL10n.text("fileTools.hash.batch.status.cancelled", defaultValue: "Hash calculation cancelled"),
+                priority: .medium,
+                channel: .fileTools,
+                service: announcementService,
+                element: window
+            )
+        } else {
+            statusLabel.setAccessibleStatus(
+                "已取消计算",
+                priority: .medium,
+                channel: .fileTools,
+                service: announcementService,
+                element: window
+            )
+        }
     }
 
     public func setCompareText(_ text: String) {
@@ -279,13 +704,32 @@ public final class FileHashWindowController: GotooAccessibleWindowController, NS
         evaluateComparison()
     }
 
+    public func setAlgorithm(_ algorithm: ChecksumAlgorithm) {
+        selectedAlgorithm = algorithm
+        algorithmPopUp.selectCase(algorithm, in: ChecksumAlgorithm.allCases)
+        if isBatchMode {
+            batchTableView.reloadData()
+        }
+    }
+
+    public func setShowMismatchesOnly(_ enabled: Bool) {
+        showMismatchesOnly = enabled
+        mismatchesOnlyCheck.isChecked = enabled
+        if isBatchMode {
+            batchTableView.reloadData()
+        }
+    }
+
     internal var operationBarForTesting: ToolOperationBar { operationBar }
     internal var hasActiveHashTaskForTesting: Bool { hashTask != nil }
+    internal var batchTableViewForTesting: NSTableView { batchTableView }
 
     internal func applyHashResultForTesting(_ res: Result<FileHashResult, FileOpError>) {
         stopActiveHashTask()
         handleHashResult(res)
     }
+
+    // MARK: - Single-File Computation
 
     private func computeAsync() {
         stopActiveHashTask()
@@ -390,7 +834,539 @@ public final class FileHashWindowController: GotooAccessibleWindowController, NS
         }
     }
 
+    // MARK: - Batch Hashing & Manifest Verification
+
+    private func startBatchHashingAsync() {
+        stopActiveHashTask()
+        let inputs = sourceURLs
+        let generation = hashGeneration
+        let token = ToolOperationCancelToken()
+        let throttler = ToolOperationProgressThrottler(minInterval: 0.05)
+        hashCancelToken = token
+
+        statusLabel.textColor = AppState.shared.resolvedTheme.inkTertiary
+        statusLabel.stringValue = GotooL10n.text("fileTools.hash.batch.status.scanning", defaultValue: "Scanning files…")
+        operationBar.startIndeterminate(
+            status: GotooL10n.text("fileTools.hash.batch.status.scanning", defaultValue: "Scanning files…")
+        )
+
+        hashTask = Task { @MainActor [weak self] in
+            let enumeration = await BlockingIOExecutor.run(qos: .userInitiated) {
+                FileService.enumerateHashableFiles(from: inputs, isCancelled: token.isCancelledClosure)
+            }
+            guard let self, !token.isCancelled, !Task.isCancelled, self.hashGeneration == generation else { return }
+
+            self.batchRootURL = enumeration.rootURL
+            var initialRows: [BatchHashRow] = enumeration.targets.enumerated().map { idx, target in
+                BatchHashRow(
+                    id: "target-\(idx)-\(target.relativePath)",
+                    url: target.url,
+                    relativePath: target.relativePath,
+                    byteCount: target.byteCount,
+                    state: .pending
+                )
+            }
+            for (errIdx, enumErr) in enumeration.errors.enumerated() {
+                initialRows.append(
+                    BatchHashRow(
+                        id: "enum-error-\(errIdx)-\(enumErr.relativePath)",
+                        url: enumErr.url,
+                        relativePath: enumErr.relativePath,
+                        byteCount: nil,
+                        state: .error(enumErr.error.message)
+                    )
+                )
+            }
+            self.batchRows = initialRows
+            self.batchTableView.reloadData()
+
+            guard !enumeration.targets.isEmpty else {
+                self.hashTask = nil
+                self.hashCancelToken = nil
+                self.operationBar.stop(hide: true)
+                self.updateBatchSummaryStatus(announce: true)
+                return
+            }
+
+            let targets = enumeration.targets
+            self.operationBar.startDeterminate(
+                status: GotooL10n.text("fileTools.hash.batch.status.hashing", defaultValue: "Calculating batch hashes…"),
+                fraction: 0.0
+            )
+
+            let results = await BlockingIOExecutor.run(qos: .userInitiated) {
+                FileService.computeBatchHashes(
+                    for: targets,
+                    isCancelled: token.isCancelledClosure,
+                    onProgress: { progress in
+                        let message = String(
+                            format: GotooL10n.text(
+                                "fileTools.hash.batch.progressFormat",
+                                defaultValue: "%lld / %lld · %@"
+                            ),
+                            Int64(progress.completedFiles),
+                            Int64(progress.totalFiles),
+                            progress.currentRelativePath
+                        )
+                        let completedUnit = progress.totalBytes > 0 ? progress.completedBytes : Int64(progress.completedFiles)
+                        let totalUnit = progress.totalBytes > 0 ? progress.totalBytes : Int64(progress.totalFiles)
+                        let snapshot = ToolOperationProgress.determinate(
+                            completed: completedUnit,
+                            total: totalUnit,
+                            message: message
+                        )
+                        throttler.emit(snapshot) { snap in
+                            guard let self, !token.isCancelled, self.hashGeneration == generation else { return }
+                            self.operationBar.update(progress: snap)
+                        }
+                    },
+                    onItemCompleted: { idx, item in
+                        Task { @MainActor [weak self] in
+                            guard let self, !token.isCancelled, self.hashGeneration == generation else { return }
+                            self.applyBatchItemResult(item, atRowIndex: idx)
+                        }
+                    }
+                )
+            }
+
+            guard let self, !token.isCancelled, !Task.isCancelled, self.hashGeneration == generation else { return }
+            for (idx, item) in results.enumerated() {
+                self.applyBatchItemResult(item, atRowIndex: idx)
+            }
+            self.hashTask = nil
+            self.hashCancelToken = nil
+            self.operationBar.stop(hide: true)
+            self.batchTableView.reloadData()
+            self.updateBatchSummaryStatus(announce: true)
+        }
+    }
+
+    public func importManifest(from manifestURL: URL) {
+        stopActiveHashTask()
+        let data: Data
+        do {
+            data = try Data(contentsOf: manifestURL)
+        } catch {
+            let reason = FileOpError.from(error).message
+            statusLabel.textColor = AppState.shared.resolvedTheme.danger
+            statusLabel.setAccessibleStatus(
+                String(
+                    format: GotooL10n.text("fileTools.hash.batch.status.manifestReadError", defaultValue: "Failed to read manifest: %@"),
+                    reason
+                ),
+                priority: .high,
+                channel: .fileTools,
+                service: announcementService,
+                element: window
+            )
+            return
+        }
+
+        let contents = String(data: data, encoding: .utf8) ?? String(data: data, encoding: .isoLatin1) ?? ""
+        let parsed = ChecksumManifestService.parse(
+            contents: contents,
+            fileName: manifestURL.lastPathComponent,
+            defaultAlgorithm: selectedAlgorithm
+        )
+
+        activeManifestURL = manifestURL
+        batchRootURL = manifestURL.deletingLastPathComponent()
+        fileNameLabel.stringValue = batchHeaderTitle()
+
+        if let primary = parsed.primaryAlgorithm {
+            setAlgorithm(primary)
+        }
+
+        guard !parsed.entries.isEmpty else {
+            batchRows = []
+            batchTableView.reloadData()
+            statusLabel.textColor = AppState.shared.resolvedTheme.inkTertiary
+            statusLabel.setAccessibleStatus(
+                GotooL10n.text("fileTools.hash.batch.status.emptyManifest", defaultValue: "No checksum entries found in manifest."),
+                priority: .medium,
+                channel: .fileTools,
+                service: announcementService,
+                element: window
+            )
+            return
+        }
+
+        let fm = FileManager.default
+        var rows: [BatchHashRow] = []
+        var pendingTargets: [(rowIndex: Int, target: BatchHashTarget)] = []
+
+        for (idx, entry) in parsed.entries.enumerated() {
+            let rowID = "manifest-\(idx)-\(entry.lineNumber)-\(entry.relativePath)"
+            if let pathError = entry.pathError {
+                rows.append(
+                    BatchHashRow(
+                        id: rowID,
+                        url: nil,
+                        relativePath: entry.relativePath,
+                        byteCount: nil,
+                        expectedDigest: entry.expectedDigest,
+                        expectedAlgorithm: entry.algorithm,
+                        state: .error(pathError.localizedReason)
+                    )
+                )
+                continue
+            }
+
+            switch ChecksumManifestService.resolveEntryURL(relativePath: entry.relativePath, rootURL: batchRootURL) {
+            case .failure(let pathError):
+                rows.append(
+                    BatchHashRow(
+                        id: rowID,
+                        url: nil,
+                        relativePath: entry.relativePath,
+                        byteCount: nil,
+                        expectedDigest: entry.expectedDigest,
+                        expectedAlgorithm: entry.algorithm,
+                        state: .error(pathError.localizedReason)
+                    )
+                )
+            case .success(let resolvedURL):
+                var isDir: ObjCBool = false
+                if !fm.fileExists(atPath: resolvedURL.path, isDirectory: &isDir) {
+                    rows.append(
+                        BatchHashRow(
+                            id: rowID,
+                            url: resolvedURL,
+                            relativePath: entry.relativePath,
+                            byteCount: nil,
+                            expectedDigest: entry.expectedDigest,
+                            expectedAlgorithm: entry.algorithm,
+                            state: .missing
+                        )
+                    )
+                    continue
+                }
+                if isDir.boolValue {
+                    rows.append(
+                        BatchHashRow(
+                            id: rowID,
+                            url: resolvedURL,
+                            relativePath: entry.relativePath,
+                            byteCount: nil,
+                            expectedDigest: entry.expectedDigest,
+                            expectedAlgorithm: entry.algorithm,
+                            state: .error(
+                                GotooL10n.text(
+                                    "fileTools.hash.error.targetIsDirectory",
+                                    defaultValue: "Manifest target is a directory"
+                                )
+                            )
+                        )
+                    )
+                    continue
+                }
+                let values = try? resolvedURL.resourceValues(forKeys: [.fileSizeKey, .ubiquitousItemDownloadingStatusKey])
+                if values?.ubiquitousItemDownloadingStatus == .notDownloaded {
+                    rows.append(
+                        BatchHashRow(
+                            id: rowID,
+                            url: resolvedURL,
+                            relativePath: entry.relativePath,
+                            byteCount: nil,
+                            expectedDigest: entry.expectedDigest,
+                            expectedAlgorithm: entry.algorithm,
+                            state: .error(
+                                GotooL10n.text(
+                                    "fileTools.hash.error.cloudPlaceholder",
+                                    defaultValue: "Skipped cloud-only placeholder (not downloaded locally)"
+                                )
+                            )
+                        )
+                    )
+                    continue
+                }
+
+                let size = Int64(values?.fileSize ?? 0)
+                let rowIndex = rows.count
+                rows.append(
+                    BatchHashRow(
+                        id: rowID,
+                        url: resolvedURL,
+                        relativePath: entry.relativePath,
+                        byteCount: max(0, size),
+                        expectedDigest: entry.expectedDigest,
+                        expectedAlgorithm: entry.algorithm,
+                        state: .pending
+                    )
+                )
+                pendingTargets.append(
+                    (
+                        rowIndex: rowIndex,
+                        target: BatchHashTarget(
+                            url: resolvedURL,
+                            relativePath: entry.relativePath,
+                            rootURL: batchRootURL,
+                            byteCount: max(0, size)
+                        )
+                    )
+                )
+            }
+        }
+
+        batchRows = rows
+        batchTableView.reloadData()
+
+        guard !pendingTargets.isEmpty else {
+            updateBatchSummaryStatus(announce: true)
+            return
+        }
+
+        let generation = hashGeneration
+        let token = ToolOperationCancelToken()
+        let throttler = ToolOperationProgressThrottler(minInterval: 0.05)
+        hashCancelToken = token
+
+        let targets = pendingTargets.map(\.target)
+        let rowIndexByTargetIndex = pendingTargets.map(\.rowIndex)
+
+        operationBar.startDeterminate(
+            status: GotooL10n.text("fileTools.hash.batch.status.verifying", defaultValue: "Verifying manifest…"),
+            fraction: 0.0
+        )
+
+        hashTask = Task { @MainActor [weak self] in
+            let results = await BlockingIOExecutor.run(qos: .userInitiated) {
+                FileService.computeBatchHashes(
+                    for: targets,
+                    isCancelled: token.isCancelledClosure,
+                    onProgress: { progress in
+                        let message = String(
+                            format: GotooL10n.text(
+                                "fileTools.hash.batch.progressFormat",
+                                defaultValue: "%lld / %lld · %@"
+                            ),
+                            Int64(progress.completedFiles),
+                            Int64(progress.totalFiles),
+                            progress.currentRelativePath
+                        )
+                        let completedUnit = progress.totalBytes > 0 ? progress.completedBytes : Int64(progress.completedFiles)
+                        let totalUnit = progress.totalBytes > 0 ? progress.totalBytes : Int64(progress.totalFiles)
+                        let snapshot = ToolOperationProgress.determinate(
+                            completed: completedUnit,
+                            total: totalUnit,
+                            message: message
+                        )
+                        throttler.emit(snapshot) { snap in
+                            guard let self, !token.isCancelled, self.hashGeneration == generation else { return }
+                            self.operationBar.update(progress: snap)
+                        }
+                    },
+                    onItemCompleted: { targetIdx, item in
+                        guard let rowIndex = rowIndexByTargetIndex[safe: targetIdx] else { return }
+                        Task { @MainActor [weak self] in
+                            guard let self, !token.isCancelled, self.hashGeneration == generation else { return }
+                            self.applyBatchItemResult(item, atRowIndex: rowIndex)
+                        }
+                    }
+                )
+            }
+
+            guard let self, !token.isCancelled, !Task.isCancelled, self.hashGeneration == generation else { return }
+            for (targetIdx, item) in results.enumerated() {
+                if let rowIndex = rowIndexByTargetIndex[safe: targetIdx] {
+                    self.applyBatchItemResult(item, atRowIndex: rowIndex)
+                }
+            }
+            self.hashTask = nil
+            self.hashCancelToken = nil
+            self.operationBar.stop(hide: true)
+            self.batchTableView.reloadData()
+            self.updateBatchSummaryStatus(announce: true)
+        }
+    }
+
+    private func applyBatchItemResult(_ item: BatchHashItemResult, atRowIndex rowIndex: Int) {
+        guard batchRows.indices.contains(rowIndex) else { return }
+        switch item.result {
+        case .success(let hash):
+            batchRows[rowIndex].hashResult = hash
+            batchRows[rowIndex].byteCount = hash.byteCount
+            if let expected = batchRows[rowIndex].expectedDigest {
+                let algo = batchRows[rowIndex].expectedAlgorithm ?? selectedAlgorithm
+                let actual = algo.digest(from: hash).lowercased()
+                batchRows[rowIndex].state = actual == expected.lowercased() ? .match : .mismatch
+            } else {
+                batchRows[rowIndex].state = .computed
+            }
+        case .failure(let err):
+            batchRows[rowIndex].state = .error(err.message)
+        }
+        batchTableView.reloadData()
+    }
+
+    private func updateBatchSummaryStatus(announce: Bool) {
+        let total = batchRows.count
+        var matchCount = 0
+        var mismatchCount = 0
+        var missingCount = 0
+        var errorCount = 0
+        var computedCount = 0
+
+        for row in batchRows {
+            switch row.state {
+            case .match: matchCount += 1
+            case .mismatch: mismatchCount += 1
+            case .missing: missingCount += 1
+            case .error: errorCount += 1
+            case .computed: computedCount += 1
+            case .pending: break
+            }
+        }
+
+        let problemCount = mismatchCount + missingCount + errorCount
+        let summary: String
+        if activeManifestURL != nil {
+            summary = String(
+                format: GotooL10n.text(
+                    "fileTools.hash.batch.status.verifySummaryFormat",
+                    defaultValue: "%lld files · %lld matched · %lld mismatched · %lld missing · %lld errors"
+                ),
+                Int64(total),
+                Int64(matchCount),
+                Int64(mismatchCount),
+                Int64(missingCount),
+                Int64(errorCount)
+            )
+        } else if errorCount > 0 {
+            summary = String(
+                format: GotooL10n.text(
+                    "fileTools.hash.batch.status.computeWithErrorsFormat",
+                    defaultValue: "%lld files hashed · %lld errors"
+                ),
+                Int64(computedCount),
+                Int64(errorCount)
+            )
+        } else {
+            let totalBytes = batchRows.reduce(Int64(0)) { $0 + max(0, $1.byteCount ?? 0) }
+            summary = String(
+                format: GotooL10n.text(
+                    "fileTools.hash.batch.status.computeSummaryFormat",
+                    defaultValue: "%lld files · %@ · Completed"
+                ),
+                Int64(total),
+                FileSizeFormatter.formatCompact(totalBytes)
+            )
+        }
+
+        let theme = AppState.shared.resolvedTheme
+        statusLabel.textColor = problemCount > 0 ? theme.danger : theme.inkTertiary
+        if announce {
+            statusLabel.setAccessibleStatus(
+                summary,
+                priority: problemCount > 0 ? .high : .medium,
+                channel: .fileTools,
+                service: announcementService,
+                element: window
+            )
+        } else {
+            statusLabel.stringValue = summary
+        }
+    }
+
+    public func exportManifest(to destinationURL: URL) -> Result<Int, FileOpError> {
+        let exportable: [(relativePath: String, digest: String)] = batchRows.compactMap { row in
+            guard let hash = row.hashResult else { return nil }
+            return (row.relativePath, selectedAlgorithm.digest(from: hash))
+        }
+        guard !exportable.isEmpty else {
+            return .failure(
+                FileOpError(
+                    message: GotooL10n.text(
+                        "fileTools.hash.batch.error.noExportableHashes",
+                        defaultValue: "No computed hashes available to export."
+                    )
+                )
+            )
+        }
+        let content = ChecksumManifestService.formatManifest(entries: exportable, algorithm: selectedAlgorithm)
+        do {
+            try content.write(to: destinationURL, atomically: true, encoding: .utf8)
+            return .success(exportable.count)
+        } catch {
+            return .failure(FileOpError.from(error))
+        }
+    }
+
+    public func formattedBatchReport() -> String {
+        let rows = displayedBatchRows
+        var lines: [String] = []
+        lines.reserveCapacity(rows.count + 2)
+        lines.append("# \(batchHeaderTitle()) (\(selectedAlgorithm.displayName))")
+        for row in rows {
+            let statusTag: String
+            switch row.state {
+            case .pending: statusTag = "PENDING"
+            case .computed: statusTag = "OK"
+            case .match: statusTag = "MATCH"
+            case .mismatch: statusTag = "MISMATCH"
+            case .missing: statusTag = "MISSING"
+            case .error(let msg): statusTag = "ERROR(\(msg))"
+            }
+            lines.append("[\(statusTag)] \(row.digestText(for: selectedAlgorithm))  \(row.relativePath)")
+        }
+        return lines.joined(separator: "\n")
+    }
+
+    @objc private func importManifestClicked() {
+        let panel = NSOpenPanel()
+        panel.title = GotooL10n.text("fileTools.hash.batch.importPanelTitle", defaultValue: "Choose Checksum Manifest")
+        panel.canChooseFiles = true
+        panel.canChooseDirectories = false
+        panel.allowsMultipleSelection = false
+        panel.directoryURL = batchRootURL
+        Task { @MainActor [weak self] in
+            guard let self else { return }
+            if let url = await WindowSheetCoordinator.presentSingleOpenPanel(panel, in: self.window) {
+                self.importManifest(from: url)
+            }
+        }
+    }
+
+    @objc private func exportManifestClicked() {
+        let panel = NSSavePanel()
+        panel.title = GotooL10n.text("fileTools.hash.batch.exportPanelTitle", defaultValue: "Export Checksum Manifest")
+        panel.nameFieldStringValue = selectedAlgorithm.defaultManifestFileName
+        panel.directoryURL = batchRootURL
+        Task { @MainActor [weak self] in
+            guard let self else { return }
+            guard let url = await WindowSheetCoordinator.presentSavePanel(panel, in: self.window) else { return }
+            switch self.exportManifest(to: url) {
+            case .success(let count):
+                let msg = String(
+                    format: GotooL10n.text(
+                        "fileTools.hash.batch.status.exportedFormat",
+                        defaultValue: "Exported %lld checksums to %@"
+                    ),
+                    Int64(count),
+                    url.lastPathComponent
+                )
+                AppState.shared.setStatus(msg, severity: .success)
+                self.announcementService.announce(msg, priority: .medium, channel: .fileTools, element: self.window)
+            case .failure(let err):
+                AppState.shared.setStatus(err.message, severity: .error)
+                self.announcementService.announce(err.message, priority: .high, channel: .fileTools, element: self.window)
+            }
+        }
+    }
+
     @objc private func copyAllHashes() {
+        if isBatchMode {
+            let report = formattedBatchReport()
+            guard !report.isEmpty else { return }
+            NSPasteboard.general.clearContents()
+            NSPasteboard.general.setString(report, forType: .string)
+            AppState.shared.setStatus(
+                GotooL10n.text("fileTools.hash.batch.status.copiedReport", defaultValue: "Copied batch checksum report"),
+                severity: .success
+            )
+            return
+        }
+
         guard let h = result else { return }
         let txt = """
             文件: \(h.fileName)
@@ -412,6 +1388,155 @@ public final class FileHashWindowController: GotooAccessibleWindowController, NS
         NSPasteboard.general.clearContents()
         NSPasteboard.general.setString(text, forType: .string)
         AppState.shared.setStatus("已复制 \(valueFields[sender.tag].0) 哈希值", severity: .success)
+    }
+
+    // MARK: - NSTableViewDataSource & NSTableViewDelegate (Batch Mode)
+
+    public func numberOfRows(in tableView: NSTableView) -> Int {
+        displayedBatchRows.count
+    }
+
+    public func tableView(_ tableView: NSTableView, viewFor tableColumn: NSTableColumn?, row: Int) -> NSView? {
+        guard let columnID = tableColumn?.identifier, let item = displayedBatchRows[safe: row] else {
+            return nil
+        }
+        let theme = AppState.shared.resolvedTheme
+
+        if columnID == BatchColumnID.status {
+            let cell =
+                (tableView.makeView(withIdentifier: columnID, owner: self) as? NSTableCellView)
+                ?? {
+                    let v = NSTableCellView(frame: .zero)
+                    v.identifier = columnID
+                    let badge = GotooStatusBadge(frame: .zero)
+                    badge.translatesAutoresizingMaskIntoConstraints = false
+                    v.addSubview(badge)
+                    NSLayoutConstraint.activate([
+                        badge.leadingAnchor.constraint(equalTo: v.leadingAnchor, constant: 4),
+                        badge.centerYAnchor.constraint(equalTo: v.centerYAnchor),
+                        badge.trailingAnchor.constraint(lessThanOrEqualTo: v.trailingAnchor, constant: -4),
+                    ])
+                    return v
+                }()
+
+            if let badge = cell.subviews.compactMap({ $0 as? GotooStatusBadge }).first {
+                configureStatusBadge(badge, for: item)
+            }
+            return cell
+        }
+
+        let cell =
+            (tableView.makeView(withIdentifier: columnID, owner: self) as? NSTableCellView)
+            ?? {
+                let v = NSTableCellView(frame: .zero)
+                v.identifier = columnID
+                let alignment: NSTextAlignment = columnID == BatchColumnID.size ? .right : .left
+                let font: NSFont
+                switch columnID {
+                case BatchColumnID.size:
+                    font = DesignTokens.fontMonoDigits(11)
+                case BatchColumnID.digest:
+                    font = DesignTokens.fontMonospace(10.5)
+                default:
+                    font = DesignTokens.fontSmall(11.5)
+                }
+                let tf = NSTextField.gotooOpticallyCenteredLabel(
+                    "",
+                    font: font,
+                    alignment: alignment,
+                    lineBreakMode: .byTruncatingMiddle
+                )
+                tf.isSelectable = columnID == BatchColumnID.digest
+                tf.translatesAutoresizingMaskIntoConstraints = false
+                v.textField = tf
+                v.addSubview(tf)
+                NSLayoutConstraint.activate([
+                    tf.leadingAnchor.constraint(equalTo: v.leadingAnchor, constant: 4),
+                    tf.trailingAnchor.constraint(equalTo: v.trailingAnchor, constant: -4),
+                    tf.topAnchor.constraint(equalTo: v.topAnchor),
+                    tf.bottomAnchor.constraint(equalTo: v.bottomAnchor),
+                ])
+                return v
+            }()
+
+        guard let tf = cell.textField else { return cell }
+        switch columnID {
+        case BatchColumnID.path:
+            tf.stringValue = item.relativePath
+            tf.textColor = theme.inkPrimary
+            tf.toolTip = item.relativePath
+        case BatchColumnID.size:
+            tf.stringValue = item.byteCount.map { FileSizeFormatter.formatCompact($0) } ?? "—"
+            tf.textColor = theme.inkSecondary
+        case BatchColumnID.digest:
+            let digest = item.digestText(for: selectedAlgorithm)
+            tf.stringValue = digest
+            tf.textColor = item.state == .mismatch ? theme.danger : theme.inkPrimary
+            tf.toolTip = digest
+        default:
+            break
+        }
+        return cell
+    }
+
+    private func configureStatusBadge(_ badge: GotooStatusBadge, for item: BatchHashRow) {
+        switch item.state {
+        case .pending:
+            badge.configure(
+                text: GotooL10n.text("fileTools.hash.batch.state.pending", defaultValue: "Pending"),
+                tone: .neutralSecondary,
+                surface: .surfaceRaised,
+                style: .compact
+            )
+        case .computed:
+            badge.configure(
+                text: GotooL10n.text("fileTools.hash.batch.state.computed", defaultValue: "Hashed"),
+                tone: .accent,
+                symbol: "checkmark",
+                surface: .surfaceRaised,
+                style: .compact
+            )
+        case .match:
+            badge.configure(
+                text: GotooL10n.text("fileTools.hash.batch.state.match", defaultValue: "Match"),
+                tone: .success,
+                symbol: "checkmark.circle.fill",
+                surface: .surfaceRaised,
+                style: .compact
+            )
+        case .mismatch:
+            let tooltip = item.expectedDigest.map {
+                String(
+                    format: GotooL10n.text("fileTools.hash.batch.state.mismatchTooltip", defaultValue: "Expected: %@"),
+                    $0
+                )
+            }
+            badge.configure(
+                text: GotooL10n.text("fileTools.hash.batch.state.mismatch", defaultValue: "Mismatch"),
+                tone: .danger,
+                symbol: "xmark.circle.fill",
+                surface: .surfaceRaised,
+                style: .compact,
+                tooltip: tooltip
+            )
+        case .missing:
+            badge.configure(
+                text: GotooL10n.text("fileTools.hash.batch.state.missing", defaultValue: "Missing"),
+                tone: .warning,
+                symbol: "questionmark.circle.fill",
+                surface: .surfaceRaised,
+                style: .compact
+            )
+        case .error(let reason):
+            badge.configure(
+                text: GotooL10n.text("fileTools.hash.batch.state.error", defaultValue: "Error"),
+                tone: .danger,
+                symbol: "exclamationmark.triangle.fill",
+                surface: .surfaceRaised,
+                style: .compact,
+                tooltip: reason
+            )
+        }
     }
 }
 

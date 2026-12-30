@@ -1589,7 +1589,7 @@ public final class FileContextMenu: NSObject {
             moreSub,
             GotooL10n.text("contextMenu.calcHash", defaultValue: "Calculate Hash (MD5 / SHA / CRC32)…"),
             #selector(actCalcHash),
-            enabled: single && !entries[0].isDirectory,
+            enabled: entries.contains(where: \.isHashableLocalItem),
             actionID: .calcHash
         )
 

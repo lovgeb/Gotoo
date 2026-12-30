@@ -1425,6 +1425,10 @@ public struct FileEntry: Identifiable, Hashable, Sendable {
         !isDirectory && !isRemote && !isArchiveMember && url.isFileURL && (isImage || isPDF || isVideo)
     }
 
+    public var isHashableLocalItem: Bool {
+        !isRemote && !isArchiveMember && url.isFileURL && cloudSyncState != .cloudOnly
+    }
+
     public func tagColorIndex(for tagName: String) -> Int? {
         if let direct = tagColorIndices[tagName] {
             return direct

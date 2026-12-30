@@ -385,6 +385,87 @@ public struct FileHashResult: Sendable, Equatable {
     }
 }
 
+public struct BatchHashTarget: Sendable, Equatable {
+    public let url: URL
+    public let relativePath: String
+    public let rootURL: URL
+    public let byteCount: Int64
+
+    public init(url: URL, relativePath: String, rootURL: URL, byteCount: Int64) {
+        self.url = url
+        self.relativePath = relativePath
+        self.rootURL = rootURL
+        self.byteCount = byteCount
+    }
+}
+
+public struct BatchHashEnumerationError: Sendable, Equatable {
+    public let url: URL
+    public let relativePath: String
+    public let error: FileOpError
+
+    public init(url: URL, relativePath: String, error: FileOpError) {
+        self.url = url
+        self.relativePath = relativePath
+        self.error = error
+    }
+}
+
+public struct BatchHashEnumerationResult: Sendable, Equatable {
+    public let rootURL: URL
+    public let targets: [BatchHashTarget]
+    public let errors: [BatchHashEnumerationError]
+    public let wasCancelled: Bool
+
+    public var totalBytes: Int64 {
+        targets.reduce(0) { $0 + max(0, $1.byteCount) }
+    }
+
+    public init(
+        rootURL: URL,
+        targets: [BatchHashTarget],
+        errors: [BatchHashEnumerationError],
+        wasCancelled: Bool
+    ) {
+        self.rootURL = rootURL
+        self.targets = targets
+        self.errors = errors
+        self.wasCancelled = wasCancelled
+    }
+}
+
+public struct BatchHashProgress: Sendable, Equatable {
+    public let completedFiles: Int
+    public let totalFiles: Int
+    public let completedBytes: Int64
+    public let totalBytes: Int64
+    public let currentRelativePath: String
+
+    public init(
+        completedFiles: Int,
+        totalFiles: Int,
+        completedBytes: Int64,
+        totalBytes: Int64,
+        currentRelativePath: String
+    ) {
+        self.completedFiles = completedFiles
+        self.totalFiles = totalFiles
+        self.completedBytes = completedBytes
+        self.totalBytes = totalBytes
+        self.currentRelativePath = currentRelativePath
+    }
+}
+
+public struct BatchHashItemResult: Sendable, Equatable {
+    public let target: BatchHashTarget
+    public let result: Result<FileHashResult, FileOpError>
+
+    public init(target: BatchHashTarget, result: Result<FileHashResult, FileOpError>) {
+        self.target = target
+        self.result = result
+    }
+}
+
 /// 纯 Swift 文件服务层：涵盖目录加载、智能同盘移动/跨盘复制、流式进度传输、冲突检测/策略、
 /// 别名/软硬链接、权限与 Finder 备注、合并/扁平化、Finder 标签、文本片段预览、哈希计算、压缩解压、卷与云盘发现。
 public enum FileService {
@@ -3371,6 +3452,339 @@ public enum FileService {
         } catch {
             return .failure(FileOpError.from(error))
         }
+    }
+
+    /// Recursively enumerates regular local files from a mixed selection of files and folders,
+    /// skipping symbolic link loops and cloud-only placeholders, and honoring cancellation.
+    public static func enumerateHashableFiles(
+        from urls: [URL],
+        isCancelled: @Sendable () -> Bool = { false }
+    ) -> BatchHashEnumerationResult {
+        let localURLs = urls.filter(\.isFileURL).map(\.standardizedFileURL)
+        guard !localURLs.isEmpty else {
+            return BatchHashEnumerationResult(
+                rootURL: URL(fileURLWithPath: "/"),
+                targets: [],
+                errors: [],
+                wasCancelled: isCancelled() || Task.isCancelled
+            )
+        }
+
+        let fm = FileManager.default
+        let rootURL = commonHashRootDirectory(for: localURLs)
+        var visitedDirectories: Set<String> = []
+        var seenFilePaths: Set<String> = []
+        var targets: [BatchHashTarget] = []
+        var errors: [BatchHashEnumerationError] = []
+
+        let keys: [URLResourceKey] = [
+            .isDirectoryKey,
+            .isRegularFileKey,
+            .isSymbolicLinkKey,
+            .fileSizeKey,
+            .ubiquitousItemDownloadingStatusKey,
+        ]
+
+        func relativePath(for url: URL) -> String {
+            let rootPath = rootURL.standardizedFileURL.path
+            let prefix = rootPath.hasSuffix("/") ? rootPath : rootPath + "/"
+            let fullPath = url.standardizedFileURL.path
+            if fullPath.hasPrefix(prefix) {
+                let rel = String(fullPath.dropFirst(prefix.count))
+                return rel.isEmpty ? url.lastPathComponent : rel
+            }
+            return url.lastPathComponent
+        }
+
+        func recordRegularFile(_ url: URL, values: URLResourceValues) {
+            let standardizedPath = url.standardizedFileURL.path
+            guard seenFilePaths.insert(standardizedPath).inserted else { return }
+
+            if values.ubiquitousItemDownloadingStatus == .notDownloaded {
+                errors.append(
+                    BatchHashEnumerationError(
+                        url: url,
+                        relativePath: relativePath(for: url),
+                        error: FileOpError(
+                            message: GotooL10n.text(
+                                "fileTools.hash.error.cloudPlaceholder",
+                                defaultValue: "Skipped cloud-only placeholder (not downloaded locally)"
+                            )
+                        )
+                    )
+                )
+                return
+            }
+
+            let size = Int64(values.fileSize ?? 0)
+            targets.append(
+                BatchHashTarget(
+                    url: url,
+                    relativePath: relativePath(for: url),
+                    rootURL: rootURL,
+                    byteCount: max(0, size)
+                )
+            )
+        }
+
+        var directoryStack: [URL] = []
+
+        for inputURL in localURLs {
+            if isCancelled() || Task.isCancelled {
+                return BatchHashEnumerationResult(rootURL: rootURL, targets: targets, errors: errors, wasCancelled: true)
+            }
+
+            guard let values = try? inputURL.resourceValues(forKeys: Set(keys)) else {
+                errors.append(
+                    BatchHashEnumerationError(
+                        url: inputURL,
+                        relativePath: relativePath(for: inputURL),
+                        error: FileOpError(
+                            message: GotooL10n.text(
+                                "fileTools.hash.error.unreadableItem",
+                                defaultValue: "Unable to read file metadata"
+                            )
+                        )
+                    )
+                )
+                continue
+            }
+
+            let isSymlink = values.isSymbolicLink == true
+            if isSymlink {
+                let resolved = inputURL.resolvingSymlinksInPath().standardizedFileURL
+                guard let resolvedValues = try? resolved.resourceValues(forKeys: Set(keys)) else {
+                    errors.append(
+                        BatchHashEnumerationError(
+                            url: inputURL,
+                            relativePath: relativePath(for: inputURL),
+                            error: FileOpError(
+                                message: GotooL10n.text(
+                                    "fileTools.hash.error.brokenSymlink",
+                                    defaultValue: "Broken symbolic link"
+                                )
+                            )
+                        )
+                    )
+                    continue
+                }
+                if resolvedValues.isDirectory == true {
+                    if visitedDirectories.insert(resolved.path).inserted {
+                        directoryStack.append(inputURL)
+                    }
+                } else if resolvedValues.isRegularFile == true {
+                    recordRegularFile(inputURL, values: resolvedValues)
+                }
+            } else if values.isDirectory == true {
+                let canonical = inputURL.resolvingSymlinksInPath().standardizedFileURL.path
+                if visitedDirectories.insert(canonical).inserted {
+                    directoryStack.append(inputURL)
+                }
+            } else if values.isRegularFile == true {
+                recordRegularFile(inputURL, values: values)
+            }
+        }
+
+        while let currentDir = directoryStack.popLast() {
+            if isCancelled() || Task.isCancelled {
+                return BatchHashEnumerationResult(rootURL: rootURL, targets: targets, errors: errors, wasCancelled: true)
+            }
+
+            let children: [URL]
+            do {
+                children = try fm.contentsOfDirectory(
+                    at: currentDir,
+                    includingPropertiesForKeys: keys,
+                    options: []
+                )
+            } catch {
+                errors.append(
+                    BatchHashEnumerationError(
+                        url: currentDir,
+                        relativePath: relativePath(for: currentDir),
+                        error: FileOpError.from(error)
+                    )
+                )
+                continue
+            }
+
+            let sortedChildren = children.sorted { $0.lastPathComponent.localizedStandardCompare($1.lastPathComponent) == .orderedAscending }
+            var subdirs: [URL] = []
+
+            for child in sortedChildren {
+                if isCancelled() || Task.isCancelled {
+                    return BatchHashEnumerationResult(rootURL: rootURL, targets: targets, errors: errors, wasCancelled: true)
+                }
+                guard let values = try? child.resourceValues(forKeys: Set(keys)) else {
+                    errors.append(
+                        BatchHashEnumerationError(
+                            url: child,
+                            relativePath: relativePath(for: child),
+                            error: FileOpError(
+                                message: GotooL10n.text(
+                                    "fileTools.hash.error.unreadableItem",
+                                    defaultValue: "Unable to read file metadata"
+                                )
+                            )
+                        )
+                    )
+                    continue
+                }
+
+                if values.isSymbolicLink == true {
+                    let resolved = child.resolvingSymlinksInPath().standardizedFileURL
+                    guard let resolvedValues = try? resolved.resourceValues(forKeys: Set(keys)) else {
+                        errors.append(
+                            BatchHashEnumerationError(
+                                url: child,
+                                relativePath: relativePath(for: child),
+                                error: FileOpError(
+                                    message: GotooL10n.text(
+                                        "fileTools.hash.error.brokenSymlink",
+                                        defaultValue: "Broken symbolic link"
+                                    )
+                                )
+                            )
+                        )
+                        continue
+                    }
+                    if resolvedValues.isDirectory == true {
+                        if visitedDirectories.insert(resolved.path).inserted {
+                            subdirs.append(child)
+                        }
+                    } else if resolvedValues.isRegularFile == true {
+                        recordRegularFile(child, values: resolvedValues)
+                    }
+                } else if values.isDirectory == true {
+                    let canonical = child.resolvingSymlinksInPath().standardizedFileURL.path
+                    if visitedDirectories.insert(canonical).inserted {
+                        subdirs.append(child)
+                    }
+                } else if values.isRegularFile == true {
+                    recordRegularFile(child, values: values)
+                }
+            }
+
+            for dir in subdirs.reversed() {
+                directoryStack.append(dir)
+            }
+        }
+
+        targets.sort { $0.relativePath.localizedStandardCompare($1.relativePath) == .orderedAscending }
+        return BatchHashEnumerationResult(
+            rootURL: rootURL,
+            targets: targets,
+            errors: errors,
+            wasCancelled: false
+        )
+    }
+
+    /// Streams hashes in 256 KB chunks across a batch of regular files, reporting per-file and
+    /// byte-level progress, preserving per-file errors without aborting the batch, and stopping
+    /// promptly when cancelled.
+    public static func computeBatchHashes(
+        for targets: [BatchHashTarget],
+        isCancelled: @Sendable () -> Bool = { false },
+        onProgress: (@Sendable (BatchHashProgress) -> Void)? = nil,
+        onItemCompleted: (@Sendable (_ index: Int, _ item: BatchHashItemResult) -> Void)? = nil
+    ) -> [BatchHashItemResult] {
+        guard !targets.isEmpty else { return [] }
+        let totalFiles = targets.count
+        let expectedTotalBytes = targets.reduce(Int64(0)) { $0 + max(0, $1.byteCount) }
+        var completedBytesBeforeCurrent: Int64 = 0
+        var results: [BatchHashItemResult] = []
+        results.reserveCapacity(totalFiles)
+
+        for (index, target) in targets.enumerated() {
+            if isCancelled() || Task.isCancelled {
+                break
+            }
+
+            let baseBytes = completedBytesBeforeCurrent
+            let relPath = target.relativePath
+            onProgress?(
+                BatchHashProgress(
+                    completedFiles: index,
+                    totalFiles: totalFiles,
+                    completedBytes: baseBytes,
+                    totalBytes: max(expectedTotalBytes, baseBytes),
+                    currentRelativePath: relPath
+                )
+            )
+
+            let fileResult = computeHashes(
+                for: target.url,
+                isCancelled: isCancelled,
+                onProgress: { fileBytesRead, _ in
+                    let currentTotal = baseBytes + fileBytesRead
+                    onProgress?(
+                        BatchHashProgress(
+                            completedFiles: index,
+                            totalFiles: totalFiles,
+                            completedBytes: currentTotal,
+                            totalBytes: max(expectedTotalBytes, currentTotal),
+                            currentRelativePath: relPath
+                        )
+                    )
+                }
+            )
+
+            if isCancelled() || Task.isCancelled {
+                break
+            }
+
+            switch fileResult {
+            case .success(let hash):
+                completedBytesBeforeCurrent += max(target.byteCount, hash.byteCount)
+            case .failure:
+                completedBytesBeforeCurrent += max(0, target.byteCount)
+            }
+
+            let item = BatchHashItemResult(target: target, result: fileResult)
+            results.append(item)
+            onItemCompleted?(index, item)
+
+            onProgress?(
+                BatchHashProgress(
+                    completedFiles: index + 1,
+                    totalFiles: totalFiles,
+                    completedBytes: completedBytesBeforeCurrent,
+                    totalBytes: max(expectedTotalBytes, completedBytesBeforeCurrent),
+                    currentRelativePath: relPath
+                )
+            )
+        }
+
+        return results
+    }
+
+    private static func commonHashRootDirectory(for urls: [URL]) -> URL {
+        if urls.count == 1, let only = urls.first {
+            let isDir = (try? only.resourceValues(forKeys: [.isDirectoryKey]).isDirectory) == true
+            return isDir ? only : only.deletingLastPathComponent()
+        }
+
+        let parentComponents = urls.map { url -> [String] in
+            url.deletingLastPathComponent().standardizedFileURL.pathComponents
+        }
+        guard var common = parentComponents.first else {
+            return URL(fileURLWithPath: "/")
+        }
+        for components in parentComponents.dropFirst() {
+            var matched: [String] = []
+            for (lhs, rhs) in zip(common, components) {
+                if lhs == rhs {
+                    matched.append(lhs)
+                } else {
+                    break
+                }
+            }
+            common = matched
+            if common.isEmpty { break }
+        }
+
+        guard !common.isEmpty else { return URL(fileURLWithPath: "/") }
+        return NSURL.fileURL(withPathComponents: common) ?? URL(fileURLWithPath: "/")
     }
 
     private static let crc32Table: [UInt32] = (0..<256).map { i -> UInt32 in
