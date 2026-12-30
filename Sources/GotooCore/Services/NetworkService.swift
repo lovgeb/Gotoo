@@ -3793,6 +3793,22 @@ public enum NetworkService {
         }
     }
 
+    public static func buildRemoteReadPrefixCommand(
+        remotePath: String,
+        maxBytes: Int
+    ) -> Result<String, FileOpError> {
+        guard maxBytes > 0 else {
+            return .failure(FileOpError(message: "Remote prefix byte limit must be positive"))
+        }
+        let validPath: String
+        switch validateRemoteShellPath(remotePath) {
+        case .success(let path): validPath = path
+        case .failure(let err): return .failure(err)
+        }
+        let quotedPath = QuickLaunchService.shellQuote(validPath)
+        return .success("head -c \(maxBytes) -- \(quotedPath)")
+    }
+
     public static func buildSSHCommandArguments(
         for config: ServerConnectionConfig,
         remoteCommand: String,
@@ -3833,17 +3849,31 @@ public enum NetworkService {
         return .success(args)
     }
 
-    public static func friendlySSHRemoteCommandError(
-        from rawStderr: String,
-        stdout: String = "",
-        exitCode: Int32 = 1
-    ) -> String {
+    public enum SFTPPrefixReadError: Error, Sendable, Equatable {
+        case shellUnavailable(String)
+        case cancelled
+        case failed(String)
+
+        public var message: String {
+            switch self {
+            case .shellUnavailable(let msg), .failed(let msg):
+                return msg
+            case .cancelled:
+                return GotooL10n.text("remoteArchive.error.cancelled", defaultValue: "Remote archive operation was cancelled")
+            }
+        }
+    }
+
+    public static func isSSHShellUnavailableError(
+        stderr rawStderr: String,
+        stdout: String = ""
+    ) -> Bool {
         let combined = [rawStderr, stdout]
             .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
             .filter { !$0.isEmpty }
             .joined(separator: "\n")
         let lower = combined.lowercased()
-        if lower.contains("allows sftp connections only")
+        return lower.contains("allows sftp connections only")
             || lower.contains("sftp only")
             || lower.contains("sftp-only")
             || lower.contains("shell access is not enabled")
@@ -3856,7 +3886,19 @@ public enum NetworkService {
             || lower.contains("subsystem request failed")
             || lower.contains("interactive shell")
             || lower.contains("pty allocation request failed")
-        {
+    }
+
+    public static func friendlySSHRemoteCommandError(
+        from rawStderr: String,
+        stdout: String = "",
+        exitCode: Int32 = 1
+    ) -> String {
+        let combined = [rawStderr, stdout]
+            .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
+            .filter { !$0.isEmpty }
+            .joined(separator: "\n")
+        let lower = combined.lowercased()
+        if isSSHShellUnavailableError(stderr: rawStderr, stdout: stdout) {
             return GotooL10n.text(
                 "remoteArchive.error.sshShellUnavailable",
                 defaultValue: "SSH shell access is unavailable on this server. Remote archive commands require SSH command execution."
@@ -3963,6 +4005,153 @@ public enum NetworkService {
             )
         }
         return .success(outText)
+    }
+
+    /// Streams up to `maxBytes` of a remote SFTP file directly into memory via `head -c` over the shared
+    /// `SSHControlMasterPool` socket without writing temporary payload files or calling `FileQuarantine`.
+    public static func readSFTPPrefix(
+        config: ServerConnectionConfig,
+        remotePath: String,
+        maxBytes: Int,
+        password: String? = nil,
+        tailscaleRoute: TailscaleDialRoute? = nil,
+        timeoutSeconds: TimeInterval = 15,
+        retryOnStaleSocket: Bool = true,
+        isCancelled: @escaping @Sendable () -> Bool = { false }
+    ) async -> Result<Data, SFTPPrefixReadError> {
+        await readSFTPPrefixUsingExecutable(
+            config: config,
+            remotePath: remotePath,
+            maxBytes: maxBytes,
+            password: password,
+            tailscaleRoute: tailscaleRoute,
+            timeoutSeconds: timeoutSeconds,
+            retryOnStaleSocket: retryOnStaleSocket,
+            executableURL: URL(fileURLWithPath: "/usr/bin/ssh"),
+            isCancelled: isCancelled
+        )
+    }
+
+    internal static func readSFTPPrefixUsingExecutable(
+        config: ServerConnectionConfig,
+        remotePath: String,
+        maxBytes: Int,
+        password: String? = nil,
+        tailscaleRoute: TailscaleDialRoute? = nil,
+        timeoutSeconds: TimeInterval = 15,
+        retryOnStaleSocket: Bool = true,
+        executableURL: URL,
+        isCancelled: @escaping @Sendable () -> Bool = { false }
+    ) async -> Result<Data, SFTPPrefixReadError> {
+        guard maxBytes > 0 else {
+            return .success(Data())
+        }
+        guard !isCancelled(), !Task.isCancelled else {
+            return .failure(.cancelled)
+        }
+
+        let remoteCommand: String
+        switch buildRemoteReadPrefixCommand(remotePath: remotePath, maxBytes: maxBytes) {
+        case .success(let cmd): remoteCommand = cmd
+        case .failure(let err): return .failure(.failed(err.message))
+        }
+
+        let targetSpec: String
+        switch validateSSHHostAndUser(config: config) {
+        case .success(let spec): targetSpec = spec
+        case .failure(let err): return .failure(.failed(err.message))
+        }
+
+        let controlSocketPath = SSHControlMasterPool.shared.controlSocketPath(
+            for: config,
+            targetSpec: targetSpec,
+            tailscaleRoute: tailscaleRoute
+        )
+        let hasPassword = (password?.isEmpty == false)
+        let args: [String]
+        switch buildSSHCommandArguments(
+            for: config,
+            remoteCommand: remoteCommand,
+            usePasswordAuth: hasPassword,
+            tailscaleRoute: tailscaleRoute,
+            controlSocketPath: controlSocketPath
+        ) {
+        case .success(let built): args = built
+        case .failure(let err): return .failure(.failed(err.message))
+        }
+
+        let (env, askpassDir) = makeAskpassEnvironment(password: password)
+        defer {
+            if let askpassDir {
+                try? FileManager.default.removeItem(at: askpassDir)
+            }
+        }
+
+        let result = await AsyncProcessRunner.runCancellable(
+            executableURL: executableURL,
+            arguments: args,
+            environment: env,
+            captureStdout: true,
+            captureStderr: true,
+            useNullStdin: true,
+            maxStdoutBytes: maxBytes,
+            timeoutSeconds: max(0.05, timeoutSeconds),
+            terminationGraceSeconds: 0.5,
+            isCancelled: isCancelled
+        )
+
+        if let error = result.launchError {
+            let opErr = FileOpError.from(
+                error,
+                action: GotooL10n.text("remoteArchive.action.sshCommand", defaultValue: "Run remote SSH command")
+            )
+            return .failure(.failed(opErr.message))
+        }
+        if result.cancelled || isCancelled() || Task.isCancelled {
+            return .failure(.cancelled)
+        }
+        if result.truncatedStdout {
+            let bounded = result.stdout.count > maxBytes ? Data(result.stdout.prefix(maxBytes)) : result.stdout
+            return .success(bounded)
+        }
+        if result.timedOut {
+            return .failure(
+                .failed(GotooL10n.text("remoteArchive.error.timeout", defaultValue: "Remote archive command timed out"))
+            )
+        }
+        if result.terminationStatus != 0 {
+            let outText = String(data: result.stdout, encoding: .utf8) ?? ""
+            let errText = String(data: result.stderr, encoding: .utf8) ?? ""
+            if let controlSocketPath,
+                retryOnStaleSocket && SSHControlMasterPool.isStaleControlSocketError(errText),
+                !isCancelled(),
+                !Task.isCancelled
+            {
+                SSHControlMasterPool.shared.evictStaleSocket(at: controlSocketPath)
+                return await readSFTPPrefixUsingExecutable(
+                    config: config,
+                    remotePath: remotePath,
+                    maxBytes: maxBytes,
+                    password: password,
+                    tailscaleRoute: tailscaleRoute,
+                    timeoutSeconds: timeoutSeconds,
+                    retryOnStaleSocket: false,
+                    executableURL: executableURL,
+                    isCancelled: isCancelled
+                )
+            }
+            let message = friendlySSHRemoteCommandError(
+                from: errText,
+                stdout: outText,
+                exitCode: result.terminationStatus
+            )
+            if isSSHShellUnavailableError(stderr: errText, stdout: outText) {
+                return .failure(.shellUnavailable(message))
+            }
+            return .failure(.failed(message))
+        }
+        let bounded = result.stdout.count > maxBytes ? Data(result.stdout.prefix(maxBytes)) : result.stdout
+        return .success(bounded)
     }
 
     public static func compressRemoteSFTP(
@@ -4474,6 +4663,26 @@ public enum NetworkService {
         tailscaleRoute: TailscaleDialRoute? = nil
     ) -> Result<[FileEntry], FileOpError> {
         FTPService.listFTP(config: config, remotePath: remotePath, password: password, tailscaleRoute: tailscaleRoute)
+    }
+
+    public static func readFTPPrefix(
+        config: ServerConnectionConfig,
+        remotePath: String,
+        maxBytes: Int,
+        password: String? = nil,
+        tailscaleRoute: TailscaleDialRoute? = nil,
+        timeoutSeconds: TimeInterval = 15,
+        isCancelled: @escaping @Sendable () -> Bool = { false }
+    ) async -> Result<Data, FileOpError> {
+        await FTPService.readFTPPrefix(
+            config: config,
+            remotePath: remotePath,
+            maxBytes: maxBytes,
+            password: password,
+            tailscaleRoute: tailscaleRoute,
+            timeoutSeconds: timeoutSeconds,
+            isCancelled: isCancelled
+        )
     }
 
     public static func downloadFTP(

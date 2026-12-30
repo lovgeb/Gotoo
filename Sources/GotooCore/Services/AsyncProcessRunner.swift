@@ -107,6 +107,69 @@ public enum AsyncProcessRunner {
         return coordinator.finishAndBuildResult()
     }
 
+    /// Runs `AsyncProcessRunner.run` while also polling a synchronous `isCancelled` callback so callers
+    /// using `CancellationToken` (in addition to `Task` cancellation) terminate child processes promptly.
+    internal static func runCancellable(
+        executableURL: URL,
+        arguments: [String] = [],
+        environment: [String: String]? = nil,
+        currentDirectoryURL: URL? = nil,
+        stdinData: Data? = nil,
+        captureStdout: Bool = true,
+        captureStderr: Bool = true,
+        useNullStdin: Bool = false,
+        maxStdoutBytes: Int? = nil,
+        timeoutSeconds: TimeInterval? = nil,
+        terminationGraceSeconds: TimeInterval = 0.5,
+        isCancelled: @escaping @Sendable () -> Bool
+    ) async -> AsyncProcessResult {
+        if Task.isCancelled || isCancelled() {
+            return AsyncProcessResult(
+                terminationStatus: -1,
+                stdout: Data(),
+                stderr: Data(),
+                cancelled: true
+            )
+        }
+
+        let processTask = Task {
+            await run(
+                executableURL: executableURL,
+                arguments: arguments,
+                environment: environment,
+                currentDirectoryURL: currentDirectoryURL,
+                stdinData: stdinData,
+                captureStdout: captureStdout,
+                captureStderr: captureStderr,
+                useNullStdin: useNullStdin,
+                maxStdoutBytes: maxStdoutBytes,
+                timeoutSeconds: timeoutSeconds,
+                terminationGraceSeconds: terminationGraceSeconds
+            )
+        }
+        let watcherTask = Task {
+            while !Task.isCancelled {
+                if isCancelled() {
+                    processTask.cancel()
+                    return
+                }
+                do {
+                    try await Task.sleep(for: .milliseconds(25))
+                } catch {
+                    return
+                }
+            }
+        }
+        defer { watcherTask.cancel() }
+
+        return await withTaskCancellationHandler {
+            await processTask.value
+        } onCancel: {
+            processTask.cancel()
+            watcherTask.cancel()
+        }
+    }
+
     internal static func runWithPTYPassword(
         executableURL: URL,
         arguments: [String] = [],
