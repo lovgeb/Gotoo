@@ -4505,27 +4505,25 @@ public final class TableMarqueeSelectionController {
 
 // MARK: - Gotoo 表单控件（开关、胶囊输入框、下拉选择器）
 
-/// Gotoo 胶囊滑动开关（34 × 19pt）。
+/// 二态切换控件基类：封装悬停/按压/键盘焦点环、追踪区域、鼠标与空格键交互、VoiceOver 与动作派发。
 @MainActor
-public final class GotooToggleSwitch: NSControl {
+public class GotooBinaryToggleControl: NSControl {
 
-    public var isOn: Bool = false {
+    public var onToggle: ((Bool) -> Void)?
+
+    fileprivate var binaryValue: Bool = false {
         didSet {
-            if isOn != oldValue {
+            if binaryValue != oldValue {
                 needsDisplay = true
             }
         }
     }
-    public var onToggle: ((Bool) -> Void)?
+    fileprivate var isHovered = false
+    fileprivate var isPressed = false
+    fileprivate var showsKeyboardFocusRing = false
 
-    private var isHovered = false
-    private var isPressed = false
-    private var showsKeyboardFocusRing = false
-
-    public convenience init(isOn: Bool = false, onToggle: ((Bool) -> Void)? = nil) {
-        self.init(frame: NSRect(x: 0, y: 0, width: 36, height: DesignTokens.minPointerTarget))
-        self.isOn = isOn
-        self.onToggle = onToggle
+    fileprivate var shouldDrawKeyboardFocusRing: Bool {
+        showsKeyboardFocusRing && isEnabled && window?.isKeyWindow == true && window?.firstResponder === self
     }
 
     public override init(frame frameRect: NSRect) {
@@ -4533,13 +4531,12 @@ public final class GotooToggleSwitch: NSControl {
         wantsLayer = true
     }
 
-    required init?(coder: NSCoder) {
+    public required init?(coder: NSCoder) {
         super.init(coder: coder)
         wantsLayer = true
     }
 
     public override var acceptsFirstResponder: Bool { isEnabled && !isCurrentEventMouseClick() }
-    public override var intrinsicContentSize: NSSize { NSSize(width: 36, height: DesignTokens.minPointerTarget) }
 
     public override func becomeFirstResponder() -> Bool {
         showsKeyboardFocusRing = !isCurrentEventMouseClick()
@@ -4555,16 +4552,11 @@ public final class GotooToggleSwitch: NSControl {
 
     public override func isAccessibilityElement() -> Bool { true }
     public override func accessibilityRole() -> NSAccessibility.Role? { .checkBox }
-    public override func accessibilitySubrole() -> NSAccessibility.Subrole? { .switch }
-    public override func accessibilityValue() -> Any? { isOn ? 1 : 0 }
+    public override func accessibilityValue() -> Any? { binaryValue ? 1 : 0 }
     public override func accessibilityPerformPress() -> Bool {
         guard isEnabled else { return false }
         toggleValue()
         return true
-    }
-
-    public func applyTheme() {
-        needsDisplay = true
     }
 
     public override func updateTrackingAreas() {
@@ -4615,13 +4607,37 @@ public final class GotooToggleSwitch: NSControl {
         super.keyDown(with: event)
     }
 
-    private func toggleValue() {
-        isOn.toggle()
+    fileprivate func toggleValue() {
+        binaryValue.toggle()
         needsDisplay = true
-        onToggle?(isOn)
+        onToggle?(binaryValue)
         if let action, let target {
             NSApp.sendAction(action, to: target, from: self)
         }
+    }
+}
+
+/// Gotoo 胶囊滑动开关（34 × 19pt）。
+@MainActor
+public final class GotooToggleSwitch: GotooBinaryToggleControl {
+
+    public var isOn: Bool {
+        get { binaryValue }
+        set { binaryValue = newValue }
+    }
+
+    public convenience init(isOn: Bool = false, onToggle: ((Bool) -> Void)? = nil) {
+        self.init(frame: NSRect(x: 0, y: 0, width: 36, height: DesignTokens.minPointerTarget))
+        self.isOn = isOn
+        self.onToggle = onToggle
+    }
+
+    public override var intrinsicContentSize: NSSize { NSSize(width: 36, height: DesignTokens.minPointerTarget) }
+
+    public override func accessibilitySubrole() -> NSAccessibility.Subrole? { .switch }
+
+    public func applyTheme() {
+        needsDisplay = true
     }
 
     public override func draw(_ dirtyRect: NSRect) {
@@ -4669,7 +4685,7 @@ public final class GotooToggleSwitch: NSControl {
         knobPath.fill()
         NSGraphicsContext.restoreGraphicsState()
 
-        if showsKeyboardFocusRing && isEnabled && window?.isKeyWindow == true && window?.firstResponder === self {
+        if shouldDrawKeyboardFocusRing {
             let focusPath = NSBezierPath(
                 roundedRect: trackRect.insetBy(dx: 0.5, dy: 0.5),
                 xRadius: (trackRect.height - 1) / 2,
@@ -5248,14 +5264,11 @@ public final class GotooPopUpButton: NSView, TextScaleResponsive {
 
 /// Gotoo 16×16pt 圆角复选框（可选带右侧文案）。
 @MainActor
-public final class GotooCheckBox: NSControl, TextScaleResponsive {
+public final class GotooCheckBox: GotooBinaryToggleControl, TextScaleResponsive {
 
-    public var isChecked: Bool = false {
-        didSet {
-            if isChecked != oldValue {
-                needsDisplay = true
-            }
-        }
+    public var isChecked: Bool {
+        get { binaryValue }
+        set { binaryValue = newValue }
     }
     public var title: String = "" {
         didSet {
@@ -5269,11 +5282,6 @@ public final class GotooCheckBox: NSControl, TextScaleResponsive {
             needsDisplay = true
         }
     }
-    public var onToggle: ((Bool) -> Void)?
-
-    private var isHovered = false
-    private var isPressed = false
-    private var showsKeyboardFocusRing = false
 
     public convenience init(title: String = "", isChecked: Bool = false, onToggle: ((Bool) -> Void)? = nil) {
         let minTarget = DesignTokens.minPointerTarget
@@ -5284,40 +5292,8 @@ public final class GotooCheckBox: NSControl, TextScaleResponsive {
         invalidateIntrinsicContentSize()
     }
 
-    public override init(frame frameRect: NSRect) {
-        super.init(frame: frameRect)
-        wantsLayer = true
-    }
-
-    required init?(coder: NSCoder) {
-        super.init(coder: coder)
-        wantsLayer = true
-    }
-
-    public override var acceptsFirstResponder: Bool { isEnabled && !isCurrentEventMouseClick() }
-
-    public override func becomeFirstResponder() -> Bool {
-        showsKeyboardFocusRing = !isCurrentEventMouseClick()
-        needsDisplay = true
-        return super.becomeFirstResponder()
-    }
-
-    public override func resignFirstResponder() -> Bool {
-        showsKeyboardFocusRing = false
-        needsDisplay = true
-        return super.resignFirstResponder()
-    }
-
-    public override func isAccessibilityElement() -> Bool { true }
-    public override func accessibilityRole() -> NSAccessibility.Role? { .checkBox }
     public override func accessibilityLabel() -> String? {
         title.isEmpty ? super.accessibilityLabel() : title
-    }
-    public override func accessibilityValue() -> Any? { isChecked ? 1 : 0 }
-    public override func accessibilityPerformPress() -> Bool {
-        guard isEnabled else { return false }
-        toggleValue()
-        return true
     }
 
     public override var intrinsicContentSize: NSSize {
@@ -5339,63 +5315,6 @@ public final class GotooCheckBox: NSControl, TextScaleResponsive {
         invalidateIntrinsicContentSize()
         needsLayout = true
         needsDisplay = true
-    }
-
-    public override func updateTrackingAreas() {
-        super.updateTrackingAreas()
-        trackingAreas.forEach(removeTrackingArea)
-        addTrackingArea(
-            NSTrackingArea(
-                rect: bounds,
-                options: [.mouseEnteredAndExited, .activeInKeyWindow, .inVisibleRect],
-                owner: self,
-                userInfo: nil
-            ))
-    }
-
-    public override func mouseEntered(with event: NSEvent) {
-        isHovered = true
-        needsDisplay = true
-    }
-
-    public override func mouseExited(with event: NSEvent) {
-        isHovered = false
-        needsDisplay = true
-    }
-
-    public override func mouseDown(with event: NSEvent) {
-        guard isEnabled else { return }
-        showsKeyboardFocusRing = false
-        isPressed = true
-        needsDisplay = true
-    }
-
-    public override func mouseUp(with event: NSEvent) {
-        guard isEnabled else { return }
-        let inside = bounds.contains(convert(event.locationInWindow, from: nil))
-        isPressed = false
-        if inside {
-            toggleValue()
-        } else {
-            needsDisplay = true
-        }
-    }
-
-    public override func keyDown(with event: NSEvent) {
-        if event.keyCode == 49 && isEnabled {
-            toggleValue()
-            return
-        }
-        super.keyDown(with: event)
-    }
-
-    private func toggleValue() {
-        isChecked.toggle()
-        needsDisplay = true
-        onToggle?(isChecked)
-        if let action, let target {
-            NSApp.sendAction(action, to: target, from: self)
-        }
     }
 
     public override func draw(_ dirtyRect: NSRect) {
@@ -5453,7 +5372,7 @@ public final class GotooCheckBox: NSControl, TextScaleResponsive {
             )
         }
 
-        if showsKeyboardFocusRing && isEnabled && window?.isKeyWindow == true && window?.firstResponder === self {
+        if shouldDrawKeyboardFocusRing {
             let focusPath = NSBezierPath(
                 roundedRect: boxRect.insetBy(dx: -1.5, dy: -1.5),
                 xRadius: DesignTokens.radiusControl,
