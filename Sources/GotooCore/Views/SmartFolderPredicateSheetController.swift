@@ -3061,24 +3061,12 @@ public final class SmartFolderPredicateSheetController: GotooAccessibleWindowCon
         renderedRowsByID[rowID]?.attrPopUp
     }
 
-    internal func renderedRowOperatorPopUpForTesting(rowID: UUID) -> GotooPopUpButton? {
-        renderedRowsByID[rowID]?.operatorPopUp
-    }
-
     internal func renderedRowTextFieldsForTesting(rowID: UUID) -> [GotooCapsuleTextField] {
         renderedRowsByID[rowID]?.textFields ?? []
     }
 
     internal func renderedRowPopUpsForTesting(rowID: UUID) -> [GotooPopUpButton] {
         renderedRowsByID[rowID]?.popUps ?? []
-    }
-
-    internal func renderedRowPrimaryValueControlForTesting(rowID: UUID) -> NSView? {
-        renderedRowsByID[rowID]?.primaryValueControl
-    }
-
-    internal func renderedRowSecondaryValueControlForTesting(rowID: UUID) -> NSView? {
-        renderedRowsByID[rowID]?.secondaryValueControl
     }
 
     internal func renderedRowErrorTextForTesting(rowID: UUID) -> String? {

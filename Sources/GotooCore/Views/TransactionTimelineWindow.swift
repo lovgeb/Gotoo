@@ -45,7 +45,6 @@ public final class TransactionTimelineWindowController: NSWindowController, Goto
     internal var loadErrorRetryButtonForTesting: GotooPillButton { loadErrorView.retryButton }
     internal var opsHeaderMetaTextForTesting: String { opsHeaderMeta.stringValue }
     internal var inlineStatusTextForTesting: String { inlineStatusLabel.stringValue }
-    internal var opsTableForTesting: NSTableView { opsTable }
 
     internal func opRowStateForTesting(at row: Int) -> (badgeText: String, badgeHidden: Bool, titleColor: NSColor?)? {
         guard let cell = opsTable.view(atColumn: 0, row: row, makeIfNecessary: true) as? TimelineOpCell else {

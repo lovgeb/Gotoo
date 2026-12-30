@@ -384,7 +384,6 @@ public final class WorkspacePopoverController: NSViewController, NSWindowDelegat
     internal var formHintLabelForTesting: NSTextField { formHintLabel }
     internal var keyboardHintsLabelForTesting: NSTextField { keyboardHintsLabel }
     internal var emptyLabelForTesting: NSTextField { emptyLabel }
-    internal var saveAsNewButtonForTesting: GotooPillButton { saveAsNewBtn }
     internal var formCardForTesting: NSView { formCard }
     internal func rebuildKeyViewLoopForTesting() -> [NSView] { rebuildKeyViewLoop() }
     internal func triggerRestoreForTesting() { restoreClicked() }

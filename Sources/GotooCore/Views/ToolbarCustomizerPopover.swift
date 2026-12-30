@@ -79,7 +79,6 @@ internal final class ToolbarCustomizerRowCellView: NSTableCellView, TextScaleRes
     internal var dragHandleViewForTesting: GotooCenteredSymbolView { dragHandleView }
     internal var iconViewForTesting: GotooCenteredSymbolView { iconView }
     internal var titleLabelForTesting: NSTextField { titleLabel }
-    internal var shortcutLabelForTesting: NSTextField { shortcutLabel }
     internal var moveUpButtonForTesting: IconToolButton { moveUpButton }
     internal var moveDownButtonForTesting: IconToolButton { moveDownButton }
     internal var actionButtonForTesting: IconToolButton { actionButton }
@@ -1029,7 +1028,6 @@ public final class ToolbarCustomizerPopoverController: NSViewController, NSPopov
     internal var availableEmptyLabelForTesting: NSTextField { availableEmptyLabel }
     internal var titleLabelForTesting: NSTextField { titleLabel }
     internal var subtitleLabelForTesting: NSTextField { subtitleLabel }
-    internal var pinnedNoteLabelForTesting: NSTextField { pinnedNoteLabel }
     internal var activeScrollViewForTesting: NSScrollView { activeScrollView }
     internal var availableScrollViewForTesting: NSScrollView { availableScrollView }
     internal var activeListCardForTesting: BackgroundView { activeListCard }

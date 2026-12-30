@@ -206,7 +206,6 @@ public final class SSHHostKeyRecoverySheetController: GotooAccessibleWindowContr
     internal var fingerprintTextViewForTesting: NSTextView { fingerprintTextView }
     internal var fingerprintHeaderLabelForTesting: NSTextField { fingerprintHeaderLabel }
     internal var fingerprintSpinnerForTesting: NSProgressIndicator { fingerprintSpinner }
-    internal var fingerprintCardForTesting: BackgroundView { fingerprintCard }
     internal var fingerprintScrollViewForTesting: NSScrollView { fingerprintScrollView }
     internal var warningCardForTesting: BackgroundView { warningCard }
     internal var warningLabelForTesting: NSTextField { warningLabel }

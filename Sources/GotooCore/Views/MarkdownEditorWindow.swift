@@ -156,7 +156,6 @@ public final class MarkdownEditorWindowController:
     internal var outlineTableViewForTesting: NSTableView { outlineTableView }
     internal var editorTextViewForTesting: NSTextView { editorTextView }
     internal var previewTextViewForTesting: NSTextView { previewTextView }
-    internal var outlineHeaderLabelForTesting: NSTextField { outlineHeaderLabel }
     internal var headerBarForTesting: NSView { headerBar }
     internal var outlineHeaderHeightConstraintForTesting: NSLayoutConstraint? { outlineHeaderHeightConstraint }
     internal var previewLinkDelegateForTesting: MarkdownPreviewLinkDelegate { previewLinkDelegate }

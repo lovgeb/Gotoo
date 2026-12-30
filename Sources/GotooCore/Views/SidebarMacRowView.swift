@@ -79,13 +79,9 @@ public final class SidebarMacRowView: GotooFocusableView, NSPopoverDelegate, Tex
     internal var iconViewForTesting: GotooCenteredSymbolView { iconView }
     internal var popoverAnimatesForTesting: Bool = true
     internal var isPopoverShownForTesting: Bool { hoverPopover?.isShown == true }
-    internal var isPointerInsidePopoverForTesting: Bool { isPointerInsidePopover }
     internal var isPopoverSuppressedByEscapeForTesting: Bool { isPopoverSuppressedByEscape }
     internal var popoverContentSizeForTesting: NSSize? { popoverContentController?.preferredContentSize }
     internal var popoverRootViewForTesting: NSView? { popoverContentController?.view }
-    internal var popoverSummaryLinesForTesting: [String] {
-        popoverContentController?.summaryLinesForTesting ?? []
-    }
 
     internal func simulatePopoverPointerPresenceForTesting(_ inside: Bool) {
         handlePopoverPointerPresenceChanged(inside)
@@ -541,15 +537,6 @@ private final class SidebarMacSummaryPopoverViewController: NSViewController, Te
     private let memoryRow = PopoverMetricRowView(symbol: "memorychip")
     private let batteryRow = PopoverMetricRowView(symbol: "battery.100")
     private let thermalRow = PopoverMetricRowView(symbol: "thermometer.medium")
-
-    internal var summaryLinesForTesting: [String] {
-        [
-            diskRow.valueText,
-            memoryRow.valueText,
-            batteryRow.valueText,
-            thermalRow.valueText,
-        ]
-    }
 
     init(summary: SidebarMacSummary) {
         self.summary = summary

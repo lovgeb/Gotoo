@@ -45,10 +45,6 @@ public final class FolderTreePreviewView: NSView, TextScaleResponsive {
         treeRowViews.map(\.folderName)
     }
 
-    internal var displayedTreeRowCountsForTesting: [String] {
-        treeRowViews.map(\.countText)
-    }
-
     internal var displayedLooseFileSummaryForTesting: String? {
         summaryRowView?.summaryText
     }

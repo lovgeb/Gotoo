@@ -154,11 +154,6 @@ public final class HomeStartView: NSView {
         return visible
     }
 
-    internal var allCardsForTesting: [HomeCardView] {
-        [searchCard, recentsCard, downloadsCard, pinnedFolderCard, diskCard]
-    }
-
-    internal var searchCardForTesting: HomeCardView { searchCard }
     internal var recentsCardForTesting: HomeCardView { recentsCard }
     internal var downloadsCardForTesting: HomeCardView { downloadsCard }
     internal var pinnedFolderCardForTesting: HomeCardView { pinnedFolderCard }
@@ -2004,7 +1999,6 @@ internal final class HomeVolumeRowView: GotooFocusableView {
     }
 
     internal var effectiveThemeForTesting: ResolvedTheme { currentTheme }
-    internal var barTrackBackgroundColorForTesting: NSColor? { barTrack.backgroundColor }
 
     init(volume: VolumeInfo) {
         self.volume = volume
