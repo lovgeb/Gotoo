@@ -100,8 +100,7 @@ struct FileToolsSheetsScaleAccessibilityTests {
 
         AppState.shared.applyTextScale(1.0)
 
-        let dir = FileManager.default.temporaryDirectory
-            .appendingPathComponent("gotoo-sheets-scale-\(UUID().uuidString)", isDirectory: true)
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent("gotoo-sheets-scale-\(UUID().uuidString)", isDirectory: true)
         try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: dir) }
         let sampleFile = dir.appendingPathComponent("sample.txt")
@@ -297,8 +296,7 @@ struct FileToolsSheetsScaleAccessibilityTests {
         GotooKeyboardNavigation.fullKeyboardAccessOverrideForTesting = true
         defer { GotooKeyboardNavigation.fullKeyboardAccessOverrideForTesting = nil }
 
-        let dir = FileManager.default.temporaryDirectory
-            .appendingPathComponent("gotoo-ssh-perm-kvl-\(UUID().uuidString)", isDirectory: true)
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent("gotoo-ssh-perm-kvl-\(UUID().uuidString)", isDirectory: true)
         try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: dir) }
 
@@ -318,7 +316,8 @@ struct FileToolsSheetsScaleAccessibilityTests {
 
         // Focus hostField to verify subsequent rebuilds do not steal active firstResponder
         win.makeFirstResponder(wc.hostTextFieldForTesting)
-        let hostWasFocused = (win.firstResponder === wc.hostTextFieldForTesting.currentEditor())
+        let hostWasFocused =
+            (win.firstResponder === wc.hostTextFieldForTesting.currentEditor())
             || (win.firstResponder === wc.hostTextFieldForTesting)
 
         // 2. Switch to SSH and select a key with 0o644 permissions -> sshFixPermBtn enters loop
@@ -331,7 +330,8 @@ struct FileToolsSheetsScaleAccessibilityTests {
         #expect(loopWithFix.visited.allSatisfy { !$0.isHiddenOrHasHiddenAncestor })
 
         if hostWasFocused {
-            let stillFocused = (win.firstResponder === wc.hostTextFieldForTesting.currentEditor())
+            let stillFocused =
+                (win.firstResponder === wc.hostTextFieldForTesting.currentEditor())
                 || (win.firstResponder === wc.hostTextFieldForTesting)
             #expect(stillFocused, "Revealing sshFixPermBtn must not steal firstResponder from hostField")
         }
@@ -352,7 +352,8 @@ struct FileToolsSheetsScaleAccessibilityTests {
         #expect(loopWithTranscript.visited.contains { $0 === wc.viewTranscriptBtn })
 
         if hostWasFocused {
-            let stillFocused = (win.firstResponder === wc.hostTextFieldForTesting.currentEditor())
+            let stillFocused =
+                (win.firstResponder === wc.hostTextFieldForTesting.currentEditor())
                 || (win.firstResponder === wc.hostTextFieldForTesting)
             #expect(stillFocused, "Revealing viewTranscriptBtn must not steal firstResponder from hostField")
         }
