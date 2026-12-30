@@ -448,6 +448,139 @@ struct SyncletAndFTPPresetTests {
         #expect(sheet.allowRemoteDeleteLabel.frame.height == sheet.allowRemoteDeleteSwitch.frame.height)
     }
 
+    @Test("SaveSyncPresetSheetController conforms to TextScaleResponsive and scales cleanly across 100%, 150%, and 200% with >=24pt targets")
+    @MainActor
+    func saveSyncPresetSheetScalesAcross100To200PercentWithoutClipping() throws {
+        _ = NSApplication.shared
+        let prevScale = AppState.shared.settings.textScale
+        defer { AppState.shared.applyTextScale(prevScale) }
+
+        AppState.shared.applyTextScale(1.0)
+        let initial = FolderSyncWindowController.SaveSyncPresetConfiguration(
+            name: "Nightly Sync",
+            showInSidebar: true,
+            schedule: .interval(minutes: 15),
+            allowUnattendedRemoteDelete: false
+        )
+        let sheet = SaveSyncPresetSheetController(initial: initial)
+        defer {
+            sheet.close()
+            sheet.window?.orderOut(nil)
+        }
+
+        #expect((sheet as AnyObject) is any TextScaleResponsive)
+        #expect((sheet as AnyObject) is any GotooThemeable)
+        #expect(sheet.subtitleLabel.maximumNumberOfLines == 0)
+
+        let content = try #require(sheet.window?.contentView)
+
+        @MainActor
+        func assertLayoutInvariants(at scale: CGFloat) {
+            content.layoutSubtreeIfNeeded()
+            let bounds = content.bounds
+
+            // Preserved OpticallyCenteredTextFieldCell alignment on paired labels
+            #expect(sheet.scheduleLabel.cell is OpticallyCenteredTextFieldCell)
+            #expect(sheet.pinSidebarLabel.cell is OpticallyCenteredTextFieldCell)
+            #expect(sheet.allowRemoteDeleteLabel.cell is OpticallyCenteredTextFieldCell)
+            #expect(sheet.scheduleLabel.frame.minY == sheet.schedulePopUp.frame.minY)
+            #expect(sheet.scheduleLabel.frame.height == sheet.schedulePopUp.frame.height)
+            #expect(sheet.pinSidebarLabel.frame.minY == sheet.pinSidebarSwitch.frame.minY)
+            #expect(sheet.pinSidebarLabel.frame.height == sheet.pinSidebarSwitch.frame.height)
+            #expect(sheet.allowRemoteDeleteLabel.frame.minY == sheet.allowRemoteDeleteSwitch.frame.minY)
+            #expect(sheet.allowRemoteDeleteLabel.frame.height == sheet.allowRemoteDeleteSwitch.frame.height)
+
+            // Minimum 24pt pointer targets (WCAG 2.2 SC 2.5.8)
+            #expect(sheet.pinSidebarSwitch.frame.width >= 36)
+            #expect(sheet.pinSidebarSwitch.frame.height >= DesignTokens.minPointerTargetSize)
+            #expect(sheet.allowRemoteDeleteSwitch.frame.width >= 36)
+            #expect(sheet.allowRemoteDeleteSwitch.frame.height >= DesignTokens.minPointerTargetSize)
+            #expect(sheet.schedulePopUp.frame.height >= DesignTokens.minPointerTargetSize)
+            #expect(sheet.nameField.frame.height >= DesignTokens.minPointerTargetSize)
+            #expect(sheet.cancelButton.frame.height >= DesignTokens.minPointerTargetSize)
+            #expect(sheet.saveButton.frame.height >= DesignTokens.minPointerTargetSize)
+
+            // Labels do not clip vertically
+            let labels: [NSTextField] = [
+                sheet.titleLabel,
+                sheet.subtitleLabel,
+                sheet.nameLabel,
+                sheet.scheduleLabel,
+                sheet.pinSidebarLabel,
+                sheet.allowRemoteDeleteLabel,
+            ]
+            for label in labels {
+                if let font = label.font {
+                    let minLineH = ceil(font.ascender - font.descender)
+                    #expect(
+                        label.frame.height + 0.5 >= minLineH,
+                        "Scale \(scale): label '\(label.stringValue)' height \(label.frame.height) < line height \(minLineH)"
+                    )
+                }
+                #expect(label.frame.minX >= 0)
+                #expect(label.frame.maxX <= bounds.width + 0.5)
+                #expect(label.frame.minY >= 0)
+                #expect(label.frame.maxY <= bounds.height + 0.5)
+            }
+
+            if let subtitleFont = sheet.subtitleLabel.font {
+                let requiredSubtitleH = GotooScaledSheetLayout.wrappingTextHeight(
+                    for: sheet.subtitleLabel.stringValue,
+                    font: subtitleFont,
+                    width: sheet.subtitleLabel.frame.width
+                )
+                #expect(sheet.subtitleLabel.frame.height + 0.5 >= requiredSubtitleH)
+            }
+
+            // Buttons fit their titles without truncation and do not overlap
+            #expect(sheet.saveButton.frame.width + 0.5 >= ceil(sheet.saveButton.intrinsicContentSize.width))
+            #expect(sheet.cancelButton.frame.width + 0.5 >= ceil(sheet.cancelButton.intrinsicContentSize.width))
+            #expect(sheet.cancelButton.frame.maxX <= sheet.saveButton.frame.minX)
+            #expect(sheet.cancelButton.frame.minX >= 0)
+            #expect(sheet.saveButton.frame.maxX <= bounds.width + 0.5)
+
+            // Paired horizontal non-overlap
+            #expect(sheet.scheduleLabel.frame.maxX <= sheet.schedulePopUp.frame.minX)
+            #expect(sheet.pinSidebarSwitch.frame.maxX <= sheet.pinSidebarLabel.frame.minX)
+            #expect(sheet.allowRemoteDeleteSwitch.frame.maxX <= sheet.allowRemoteDeleteLabel.frame.minX)
+
+            // Vertical non-overlap from top to bottom
+            #expect(sheet.titleLabel.frame.minY >= sheet.subtitleLabel.frame.maxY)
+            #expect(sheet.subtitleLabel.frame.minY >= sheet.nameLabel.frame.maxY)
+            #expect(sheet.nameLabel.frame.minY >= sheet.nameField.frame.maxY)
+            #expect(sheet.nameField.frame.minY >= sheet.schedulePopUp.frame.maxY)
+            #expect(sheet.schedulePopUp.frame.minY >= sheet.pinSidebarSwitch.frame.maxY)
+            #expect(sheet.pinSidebarSwitch.frame.minY >= sheet.allowRemoteDeleteSwitch.frame.maxY)
+            #expect(sheet.allowRemoteDeleteSwitch.frame.minY >= sheet.saveButton.frame.maxY)
+            #expect(sheet.saveButton.frame.minY >= 0)
+        }
+
+        assertLayoutInvariants(at: 1.0)
+        let height100 = content.bounds.height
+
+        AppState.shared.applyTextScale(1.5)
+        assertLayoutInvariants(at: 1.5)
+        let height150 = content.bounds.height
+        #expect(height150 > height100)
+
+        AppState.shared.applyTextScale(2.0)
+        assertLayoutInvariants(at: 2.0)
+        let height200 = content.bounds.height
+        #expect(height200 >= height150)
+
+        // Fresh sheet initialized while already at 200% starts scaled immediately
+        let freshSheet = SaveSyncPresetSheetController(initial: initial)
+        defer {
+            freshSheet.close()
+            freshSheet.window?.orderOut(nil)
+        }
+        let freshContent = try #require(freshSheet.window?.contentView)
+        freshContent.layoutSubtreeIfNeeded()
+        #expect(freshContent.bounds.height > height100)
+        #expect(freshSheet.pinSidebarSwitch.frame.height >= DesignTokens.minPointerTargetSize)
+        #expect(freshSheet.allowRemoteDeleteSwitch.frame.height >= DesignTokens.minPointerTargetSize)
+    }
+
     // MARK: - 6. Decoupled Progress Updates & Off-Main-Thread I/O Regression Tests
 
     @MainActor
