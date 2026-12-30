@@ -1,4 +1,5 @@
 import Foundation
+import os
 
 /// Logical combinator for a compound search rule group (matching macOS Finder All / Any / None groups).
 public enum SearchCompoundOperator: String, CaseIterable, Codable, Equatable, Hashable, Sendable {
@@ -1366,18 +1367,17 @@ public struct SearchQuery: Sendable {
     }
 }
 
-public final class CancellationToken: @unchecked Sendable {
-    private let lock = NSLock()
-    private var cancelled = false
+public final class CancellationToken: Sendable {
+    private let cancelled = OSAllocatedUnfairLock(initialState: false)
 
     public init() {}
 
     public var isCancelled: Bool {
-        lock.withLock { cancelled }
+        cancelled.withLock { $0 }
     }
 
     public func cancel() {
-        lock.withLock { cancelled = true }
+        cancelled.withLock { $0 = true }
     }
 }
 

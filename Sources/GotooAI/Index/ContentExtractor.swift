@@ -6,6 +6,7 @@ import ImageIO
 import PDFKit
 import UniformTypeIdentifiers
 import Vision
+import os
 
 public struct ExtractedContent: Sendable {
     public let kind: String
@@ -21,15 +22,18 @@ public struct ExtractedContent: Sendable {
 /// 共享有界池外抽取执行器：
 /// 使用独立 Foundation `OperationQueue`（`.utility` QoS，最大并发 2）执行同步 Vision / ImageIO / PDFKit 抽取，
 /// 避免阻塞 Swift 协同线程池或占用 `SemanticIndexStore` actor 锁。
-internal final class BoundedExtractionExecutor: @unchecked Sendable {
+internal final class BoundedExtractionExecutor: Sendable {
+    private struct Stats: Sendable {
+        var activeCount = 0
+        var peakCount = 0
+        var completedCount = 0
+    }
+
     static let shared = BoundedExtractionExecutor(maxConcurrentOperations: ContentExtractor.maxConcurrentExtractions)
 
     let maxConcurrentOperations: Int
     private let queue: OperationQueue
-    private let statsLock = NSLock()
-    private var activeCount = 0
-    private var peakCount = 0
-    private var completedCount = 0
+    private let stats = OSAllocatedUnfairLock(initialState: Stats())
 
     init(maxConcurrentOperations: Int) {
         let limit = max(1, maxConcurrentOperations)
@@ -41,70 +45,75 @@ internal final class BoundedExtractionExecutor: @unchecked Sendable {
         self.queue = q
     }
 
-    private final class OperationState<T: Sendable>: @unchecked Sendable {
-        private let lock = NSLock()
-        private var continuation: CheckedContinuation<T, Never>?
-        private var started = false
-        private var cancelled = false
-        private var completed = false
-        private weak var operation: BlockOperation?
+    private final class OperationState<T: Sendable>: Sendable {
+        private struct State {
+            var continuation: CheckedContinuation<T, Never>?
+            var started = false
+            var cancelled = false
+            var completed = false
+            weak var operation: BlockOperation?
+        }
+
+        private let state = OSAllocatedUnfairLock(uncheckedState: State())
 
         func enqueue(
             continuation: CheckedContinuation<T, Never>,
             operation: BlockOperation,
             onCancel: () -> T
         ) -> Bool {
-            lock.lock()
-            if completed || cancelled {
-                completed = true
-                lock.unlock()
+            let shouldCancelImmediately = state.withLockUnchecked { state -> Bool in
+                if state.completed || state.cancelled {
+                    state.completed = true
+                    return true
+                }
+                state.continuation = continuation
+                state.operation = operation
+                return false
+            }
+            if shouldCancelImmediately {
                 continuation.resume(returning: onCancel())
                 return false
             }
-            self.continuation = continuation
-            self.operation = operation
-            lock.unlock()
             return true
         }
 
         func tryBeginExecution() -> Bool {
-            lock.lock()
-            defer { lock.unlock() }
-            if completed || cancelled {
-                return false
+            state.withLockUnchecked { state in
+                if state.completed || state.cancelled {
+                    return false
+                }
+                state.started = true
+                return true
             }
-            started = true
-            return true
         }
 
         func finish(with value: T) {
-            let cont: CheckedContinuation<T, Never>?
-            lock.lock()
-            if completed {
-                cont = nil
-            } else {
-                completed = true
-                cont = continuation
-                continuation = nil
+            let cont = state.withLockUnchecked { state -> CheckedContinuation<T, Never>? in
+                if state.completed {
+                    return nil
+                }
+                state.completed = true
+                let pending = state.continuation
+                state.continuation = nil
+                return pending
             }
-            lock.unlock()
             cont?.resume(returning: value)
         }
 
         func cancel(onCancel: () -> T) {
-            let op: BlockOperation?
-            let cont: CheckedContinuation<T, Never>?
-            lock.lock()
-            cancelled = true
-            op = operation
-            if completed || started {
-                cont = nil
-            } else {
-                completed = true
-                cont = continuation
-                continuation = nil
+            let (op, cont) = state.withLockUnchecked { state -> (BlockOperation?, CheckedContinuation<T, Never>?) in
+                state.cancelled = true
+                let op = state.operation
+                let cont: CheckedContinuation<T, Never>?
+                if state.completed || state.started {
+                    cont = nil
+                } else {
+                    state.completed = true
+                    cont = state.continuation
+                    state.continuation = nil
+                }
+                return (op, cont)
             }
-            lock.unlock()
             op?.cancel()
             if let cont {
                 cont.resume(returning: onCancel())
@@ -141,37 +150,31 @@ internal final class BoundedExtractionExecutor: @unchecked Sendable {
     }
 
     private func recordStart() {
-        statsLock.lock()
-        activeCount += 1
-        if activeCount > peakCount {
-            peakCount = activeCount
+        stats.withLock { state in
+            state.activeCount += 1
+            if state.activeCount > state.peakCount {
+                state.peakCount = state.activeCount
+            }
         }
-        statsLock.unlock()
     }
 
     private func recordEnd() {
-        statsLock.lock()
-        activeCount = max(0, activeCount - 1)
-        completedCount += 1
-        statsLock.unlock()
+        stats.withLock { state in
+            state.activeCount = max(0, state.activeCount - 1)
+            state.completedCount += 1
+        }
     }
 
     func activeOperationsCount() -> Int {
-        statsLock.lock()
-        defer { statsLock.unlock() }
-        return activeCount
+        stats.withLock { $0.activeCount }
     }
 
     func peakConcurrentOperationsCount() -> Int {
-        statsLock.lock()
-        defer { statsLock.unlock() }
-        return peakCount
+        stats.withLock { $0.peakCount }
     }
 
     func totalCompletedOperationsCount() -> Int {
-        statsLock.lock()
-        defer { statsLock.unlock() }
-        return completedCount
+        stats.withLock { $0.completedCount }
     }
 }
 

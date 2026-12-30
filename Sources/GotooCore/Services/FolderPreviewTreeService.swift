@@ -1,4 +1,5 @@
 import Foundation
+import os
 
 /// A clickable parent path segment for a folder preview breadcrumb bar.
 public struct FolderBreadcrumbSegment: Sendable, Equatable {
@@ -68,21 +69,15 @@ public struct FolderPreviewTreeSnapshot: Sendable, Equatable {
     }
 }
 
-private final class FolderTreeCancellationFlag: @unchecked Sendable {
-    private let lock = NSLock()
-    private var cancelled = false
+private final class FolderTreeCancellationFlag: Sendable {
+    private let cancelled = OSAllocatedUnfairLock(initialState: false)
 
     func cancel() {
-        lock.lock()
-        cancelled = true
-        lock.unlock()
+        cancelled.withLock { $0 = true }
     }
 
     var isCancelled: Bool {
-        lock.lock()
-        let value = cancelled
-        lock.unlock()
-        return value
+        cancelled.withLock { $0 }
     }
 }
 

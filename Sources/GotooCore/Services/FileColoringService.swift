@@ -1,5 +1,6 @@
 import AppKit
 import Foundation
+import os
 
 /// 「按规则为文件与文件夹着色」求值引擎（纯内存匹配，列表滚动零磁盘 I/O）。
 public enum FileColoringService {
@@ -166,26 +167,29 @@ private struct CompiledRule: @unchecked Sendable {
     }
 }
 
-private final class CompiledRuleCache: @unchecked Sendable {
-    private let lock = NSLock()
+private final class CompiledRuleCache: Sendable {
+    private struct State: Sendable {
+        var entries: [CompiledRuleKey: CompiledRule] = [:]
+        var order: [CompiledRuleKey] = []
+    }
+
+    private let state = OSAllocatedUnfairLock(initialState: State())
     private let maxEntries = 256
-    private var entries: [CompiledRuleKey: CompiledRule] = [:]
-    private var order: [CompiledRuleKey] = []
 
     func compiled(for rule: FileColorRule) -> CompiledRule {
         let key = CompiledRuleKey(rule: rule)
-        if let cached = lock.withLock({ entries[key] }) {
+        if let cached = state.withLock({ $0.entries[key] }) {
             return cached
         }
         let built = CompiledRule(key: key)
-        lock.withLock {
-            if entries[key] == nil {
-                if order.count >= maxEntries, let oldest = order.first {
-                    order.removeFirst()
-                    entries.removeValue(forKey: oldest)
+        state.withLock { state in
+            if state.entries[key] == nil {
+                if state.order.count >= maxEntries, let oldest = state.order.first {
+                    state.order.removeFirst()
+                    state.entries.removeValue(forKey: oldest)
                 }
-                entries[key] = built
-                order.append(key)
+                state.entries[key] = built
+                state.order.append(key)
             }
         }
         return built

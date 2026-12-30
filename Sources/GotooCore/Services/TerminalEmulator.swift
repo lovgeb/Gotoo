@@ -1,5 +1,6 @@
 import Darwin
 import Foundation
+import os
 
 // MARK: - PTY 子进程会话
 
@@ -9,11 +10,14 @@ public final class TerminalPTYSession: @unchecked Sendable {
     public var onOutput: (@Sendable (Data) -> Void)?
     public var onExit: (@Sendable (Int32) -> Void)?
 
-    private let lock = NSLock()
-    private var masterFD: Int32 = -1
-    private var childPID: pid_t = -1
-    private var readSource: DispatchSourceRead?
-    private var _isRunning = false
+    private struct State {
+        var masterFD: Int32 = -1
+        var childPID: pid_t = -1
+        var readSource: DispatchSourceRead?
+        var isRunning = false
+    }
+
+    private let state = OSAllocatedUnfairLock(uncheckedState: State())
     private let readQueue = DispatchQueue(label: "com.gotoo.terminal.pty", qos: .userInteractive)
     private let writeQueue = DispatchQueue(label: "com.gotoo.terminal.pty.write", qos: .userInteractive)
 
@@ -24,14 +28,14 @@ public final class TerminalPTYSession: @unchecked Sendable {
     }
 
     public var isRunning: Bool {
-        lock.withLock { _isRunning }
+        state.withLockUnchecked { $0.isRunning }
     }
 
     /// 仅当 Shell 本身就是当前 controlling tty 的前台进程组（或在无 controlling tty 时无活跃子进程）时才认为处于空闲提示符，避免打断 vim/top/构建任务。
     public var isShellIdleAtPrompt: Bool {
-        let snapshot: (fd: Int32, pid: pid_t) = lock.withLock {
-            guard _isRunning, masterFD >= 0, childPID > 0 else { return (-1, -1) }
-            return (masterFD, childPID)
+        let snapshot = state.withLockUnchecked { state -> (fd: Int32, pid: pid_t) in
+            guard state.isRunning, state.masterFD >= 0, state.childPID > 0 else { return (-1, -1) }
+            return (state.masterFD, state.childPID)
         }
         guard snapshot.fd >= 0, snapshot.pid > 0 else { return false }
 
@@ -45,9 +49,9 @@ public final class TerminalPTYSession: @unchecked Sendable {
     }
 
     public var foregroundProcessName: String? {
-        let snapshot: (fd: Int32, pid: pid_t) = lock.withLock {
-            guard _isRunning, masterFD >= 0, childPID > 0 else { return (-1, -1) }
-            return (masterFD, childPID)
+        let snapshot = state.withLockUnchecked { state -> (fd: Int32, pid: pid_t) in
+            guard state.isRunning, state.masterFD >= 0, state.childPID > 0 else { return (-1, -1) }
+            return (state.masterFD, state.childPID)
         }
         guard snapshot.fd >= 0, snapshot.pid > 0 else { return nil }
         let fg = tcgetpgrp(snapshot.fd)
@@ -189,11 +193,11 @@ public final class TerminalPTYSession: @unchecked Sendable {
             close(master)
         }
 
-        lock.withLock {
-            self.masterFD = master
-            self.childPID = pid
-            self.readSource = source
-            self._isRunning = true
+        state.withLockUnchecked { state in
+            state.masterFD = master
+            state.childPID = pid
+            state.readSource = source
+            state.isRunning = true
         }
         source.resume()
     }
@@ -207,7 +211,7 @@ public final class TerminalPTYSession: @unchecked Sendable {
         guard !data.isEmpty else { return }
         writeQueue.async { [weak self] in
             guard let self else { return }
-            let fd = self.lock.withLock { self._isRunning ? self.masterFD : -1 }
+            let fd = self.state.withLockUnchecked { $0.isRunning ? $0.masterFD : -1 }
             guard fd >= 0 else { return }
 
             data.withUnsafeBytes { rawBuffer in
@@ -233,7 +237,7 @@ public final class TerminalPTYSession: @unchecked Sendable {
     }
 
     public func resize(cols: Int, rows: Int) {
-        let fd = lock.withLock { _isRunning ? masterFD : -1 }
+        let fd = state.withLockUnchecked { $0.isRunning ? $0.masterFD : -1 }
         guard fd >= 0 else { return }
         var ws = winsize(
             ws_row: UInt16(clamping: max(4, rows)),
@@ -245,13 +249,13 @@ public final class TerminalPTYSession: @unchecked Sendable {
     }
 
     public func terminate() {
-        let snapshot: (pid: pid_t, source: DispatchSourceRead?) = lock.withLock {
-            let p = childPID
-            let s = readSource
-            childPID = -1
-            masterFD = -1
-            readSource = nil
-            _isRunning = false
+        let snapshot = state.withLockUnchecked { state -> (pid: pid_t, source: DispatchSourceRead?) in
+            let p = state.childPID
+            let s = state.readSource
+            state.childPID = -1
+            state.masterFD = -1
+            state.readSource = nil
+            state.isRunning = false
             return (p, s)
         }
 
@@ -316,16 +320,16 @@ public final class TerminalPTYSession: @unchecked Sendable {
     }
 
     private func finishSessionOnEOF(expectedFD: Int32) {
-        let snapshot: (pid: pid_t, source: DispatchSourceRead?, shouldNotify: Bool) = lock.withLock {
-            guard masterFD == expectedFD else {
+        let snapshot = state.withLockUnchecked { state -> (pid: pid_t, source: DispatchSourceRead?, shouldNotify: Bool) in
+            guard state.masterFD == expectedFD else {
                 return (-1, nil, false)
             }
-            let p = childPID
-            let s = readSource
-            childPID = -1
-            masterFD = -1
-            readSource = nil
-            _isRunning = false
+            let p = state.childPID
+            let s = state.readSource
+            state.childPID = -1
+            state.masterFD = -1
+            state.readSource = nil
+            state.isRunning = false
             return (p, s, true)
         }
 

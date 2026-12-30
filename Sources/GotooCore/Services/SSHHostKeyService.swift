@@ -1,5 +1,6 @@
 import Darwin
 import Foundation
+import os
 
 public struct SSHHostKeyMismatchInfo: Equatable, Hashable, Sendable {
     public let host: String
@@ -77,13 +78,12 @@ public struct SSHHostKeyFingerprint: Equatable, Hashable, Sendable {
 
 public enum SSHHostKeyService {
 
-    private final class PreferenceBox: @unchecked Sendable {
-        private let lock = NSLock()
-        private var promptOnUnknown: Bool = false
+    private final class PreferenceBox: Sendable {
+        private let promptOnUnknown = OSAllocatedUnfairLock(initialState: false)
 
         var isPromptOnUnknownHostKeyEnabled: Bool {
-            get { lock.withLock { promptOnUnknown } }
-            set { lock.withLock { promptOnUnknown = newValue } }
+            get { promptOnUnknown.withLock { $0 } }
+            set { promptOnUnknown.withLock { $0 = newValue } }
         }
     }
 

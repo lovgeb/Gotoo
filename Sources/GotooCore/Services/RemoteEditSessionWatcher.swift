@@ -1,5 +1,6 @@
 import Darwin
 import Foundation
+import os
 
 public enum RemoteEditTarget: Sendable {
     case sftp(
@@ -84,12 +85,11 @@ public final class RemoteEditSessionWatcher {
         }
     }
 
-    private final class RuntimeStateRegistry: @unchecked Sendable {
-        private let lock = NSLock()
-        private var states: [String: FileSystemWatchRuntime] = [:]
+    private final class RuntimeStateRegistry: Sendable {
+        private let states = OSAllocatedUnfairLock<[String: FileSystemWatchRuntime]>(initialState: [:])
 
         func set(_ state: FileSystemWatchRuntime, forPath path: String) {
-            let previous: FileSystemWatchRuntime? = lock.withLock {
+            let previous: FileSystemWatchRuntime? = states.withLock { states in
                 let old = states[path]
                 states[path] = state
                 return old
@@ -98,14 +98,14 @@ public final class RemoteEditSessionWatcher {
         }
 
         func remove(forPath path: String) {
-            let removed: FileSystemWatchRuntime? = lock.withLock {
+            let removed: FileSystemWatchRuntime? = states.withLock { states in
                 states.removeValue(forKey: path)
             }
             removed?.cancelAndBumpGeneration()
         }
 
         func cancelAll() {
-            let all: [FileSystemWatchRuntime] = lock.withLock {
+            let all: [FileSystemWatchRuntime] = states.withLock { states in
                 let values = Array(states.values)
                 states.removeAll()
                 return values

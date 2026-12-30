@@ -10937,12 +10937,11 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
         )
     }
 
-    private final class StagedTaskIDBox: @unchecked Sendable {
-        private let lock = NSLock()
-        private var current: Int?
+    private final class StagedTaskIDBox: Sendable {
+        private let current = OSAllocatedUnfairLock<Int?>(initialState: nil)
 
         func replace(with next: Int) -> Int? {
-            lock.withLock {
+            current.withLock { current in
                 let prev = current
                 current = next
                 return prev
@@ -10950,7 +10949,7 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
         }
 
         var value: Int? {
-            lock.withLock { current }
+            current.withLock { $0 }
         }
     }
 
