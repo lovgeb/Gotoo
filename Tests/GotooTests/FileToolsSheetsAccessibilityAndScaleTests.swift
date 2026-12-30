@@ -5,7 +5,7 @@ import Testing
 @testable import GotooCore
 
 @Suite("FileToolsSheets Accessibility & Text Scale", .serialized)
-struct FileToolsSheetsAccessibilityAndScaleTests {
+struct FileToolsSheetsScaleAccessibilityTests {
 
     @MainActor
     private func allDescendants(of root: NSView) -> [NSView] {
