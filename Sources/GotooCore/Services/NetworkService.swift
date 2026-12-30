@@ -464,7 +464,7 @@ public enum NetworkService {
         password: String?,
         to destinationDir: URL,
         tailscaleRoute: TailscaleDialRoute? = nil,
-        maxConcurrency: Int = 1,
+        maxConcurrency: Int = 4,
         taskItem: TaskQueue.TaskItem? = nil,
         isCancelled: @escaping @Sendable () -> Bool = { false },
         onProgress: (@Sendable (Double, Int64, Int64) -> Void)? = nil,
@@ -492,7 +492,7 @@ public enum NetworkService {
         to destinationDir: URL,
         tailscaleRoute: TailscaleDialRoute? = nil,
         sessionPool: WebDAVSessionPool,
-        maxConcurrency: Int = 1,
+        maxConcurrency: Int = 4,
         taskItem: TaskQueue.TaskItem? = nil,
         skipRules: [TransferSkipRule]? = nil,
         onItemSkipped: (@Sendable () -> Void)? = nil,
@@ -511,92 +511,191 @@ public enum NetworkService {
                 )
             )
         }
-        let effectiveSkipRules = skipRules ?? TransferSkipRuleEngine.resolveActiveRules(for: config)
-        var visitedPaths: Set<String> = []
-        var downloadItems: [WebDAVDownloadItem] = []
 
-        func walk(remoteDir: String, relativeSegments: [String]) async -> FileOpError? {
-            if Task.isCancelled || isCancelled() || taskItem?.isCancelled == true {
-                return FileOpError(
-                    message: GotooL10n.text("paste.error.remoteDirDownloadCancelled", defaultValue: "Remote folder download cancelled")
-                )
-            }
-            let normalized = remoteDir.hasSuffix("/") && remoteDir != "/" ? String(remoteDir.dropLast()) : remoteDir
-            guard visitedPaths.insert(normalized).inserted else { return nil }
-            let listRes = await listWebDAV(
-                config: config,
-                remotePath: normalized,
-                password: password,
-                tailscaleRoute: tailscaleRoute,
-                sessionPool: sessionPool
-            )
-            guard case .success(let items) = listRes else {
-                if case .failure(let err) = listRes { return err }
-                return FileOpError(
-                    message: String(
-                        format: GotooL10n.text("paste.error.remoteDirReadFailed", defaultValue: "Unable to read remote folder: %@"),
-                        normalized
-                    )
-                )
-            }
-            for item in items {
-                if Task.isCancelled || isCancelled() || taskItem?.isCancelled == true {
-                    return FileOpError(
-                        message: GotooL10n.text("paste.error.remoteDirDownloadCancelled", defaultValue: "Remote folder download cancelled")
-                    )
-                }
-                let nextSegments = relativeSegments + [item.name]
-                if !effectiveSkipRules.isEmpty {
-                    let candidate = TransferSkipCandidate(entry: item, relativePath: nextSegments.joined(separator: "/"))
-                    if TransferSkipRuleEngine.shouldSkip(candidate, rules: effectiveSkipRules) {
-                        if let onItemSkipped {
-                            onItemSkipped()
-                        } else {
-                            taskItem?.incrementSkippedCount()
-                        }
-                        continue
-                    }
-                }
-                guard
-                    let localTarget = CloudDriveService.sanitizedRelativeURL(
-                        under: destinationDir,
-                        relativeSegments: nextSegments
-                    )
-                else {
-                    return FileOpError(
-                        message: String(
-                            format: GotooL10n.text("paste.error.unsafeRemotePath", defaultValue: "Unsafe remote path detected: %@"),
-                            item.name
-                        )
-                    )
-                }
-                let childRemotePath = item.url.path.isEmpty ? "\(normalized)/\(item.name)" : item.url.path
-                if item.isDirectory {
-                    do {
-                        try fm.createDirectory(at: localTarget, withIntermediateDirectories: true)
-                    } catch {
-                        return UserFacingErrorMapper.fileOpError(
-                            from: error,
-                            action: GotooL10n.text("transfer.action.createLocalDir", defaultValue: "Create local folder")
-                        )
-                    }
-                    if let err = await walk(remoteDir: childRemotePath, relativeSegments: nextSegments) {
-                        return err
-                    }
-                } else {
-                    downloadItems.append(
-                        WebDAVDownloadItem(
-                            remotePath: childRemotePath,
-                            localURL: localTarget,
-                            byteSize: max(0, item.fileSize ?? 0)
-                        )
-                    )
-                }
-            }
-            return nil
+        func isTraversalCancelled() -> Bool {
+            Task.isCancelled || isCancelled() || taskItem?.isCancelled == true
         }
 
-        if let err = await walk(remoteDir: remotePath, relativeSegments: []) {
+        func waitWhilePaused() async -> Bool {
+            guard let taskItem else { return !isTraversalCancelled() }
+            while taskItem.isPaused && !isTraversalCancelled() {
+                try? await Task.sleep(for: .milliseconds(50))
+            }
+            return !isTraversalCancelled()
+        }
+
+        func normalizeRemoteDir(_ path: String) -> String {
+            path.hasSuffix("/") && path != "/" ? String(path.dropLast()) : path
+        }
+
+        if isTraversalCancelled() {
+            return .failure(
+                FileOpError(
+                    message: GotooL10n.text("paste.error.remoteDirDownloadCancelled", defaultValue: "Remote folder download cancelled")
+                )
+            )
+        }
+
+        let effectiveSkipRules = skipRules ?? TransferSkipRuleEngine.resolveActiveRules(for: config)
+        let traversalConcurrency = max(1, min(maxConcurrency, 4))
+        let normalizedRoot = normalizeRemoteDir(remotePath)
+        var visitedPaths: Set<String> = [normalizedRoot]
+        var pendingDirs: [(remoteDir: String, relativeSegments: [String])] = [(normalizedRoot, [])]
+        var pendingHead = 0
+        var downloadItems: [WebDAVDownloadItem] = []
+        var traversalError: FileOpError?
+
+        await withTaskGroup(of: (String, [String], Result<[FileEntry], FileOpError>).self) { group in
+            var inFlight = 0
+
+            func enqueuePending(into group: inout TaskGroup<(String, [String], Result<[FileEntry], FileOpError>)>) async {
+                while inFlight < traversalConcurrency && pendingHead < pendingDirs.count && traversalError == nil {
+                    if isTraversalCancelled() {
+                        traversalError = FileOpError(
+                            message: GotooL10n.text("paste.error.remoteDirDownloadCancelled", defaultValue: "Remote folder download cancelled")
+                        )
+                        group.cancelAll()
+                        return
+                    }
+                    guard await waitWhilePaused() else {
+                        traversalError = FileOpError(
+                            message: GotooL10n.text("paste.error.remoteDirDownloadCancelled", defaultValue: "Remote folder download cancelled")
+                        )
+                        group.cancelAll()
+                        return
+                    }
+                    if traversalError != nil || isTraversalCancelled() {
+                        group.cancelAll()
+                        return
+                    }
+                    let nextDir = pendingDirs[pendingHead]
+                    pendingHead += 1
+                    inFlight += 1
+                    group.addTask {
+                        if Task.isCancelled || isCancelled() || taskItem?.isCancelled == true {
+                            return (
+                                nextDir.remoteDir,
+                                nextDir.relativeSegments,
+                                .failure(
+                                    FileOpError(
+                                        message: GotooL10n.text(
+                                            "paste.error.remoteDirDownloadCancelled",
+                                            defaultValue: "Remote folder download cancelled"
+                                        )
+                                    )
+                                )
+                            )
+                        }
+                        let listRes = await listWebDAV(
+                            config: config,
+                            remotePath: nextDir.remoteDir,
+                            password: password,
+                            tailscaleRoute: tailscaleRoute,
+                            sessionPool: sessionPool
+                        )
+                        return (nextDir.remoteDir, nextDir.relativeSegments, listRes)
+                    }
+                }
+            }
+
+            await enqueuePending(into: &group)
+
+            while let (normalized, relativeSegments, listRes) = await group.next() {
+                inFlight -= 1
+                if traversalError != nil {
+                    continue
+                }
+                if isTraversalCancelled() {
+                    traversalError = FileOpError(
+                        message: GotooL10n.text("paste.error.remoteDirDownloadCancelled", defaultValue: "Remote folder download cancelled")
+                    )
+                    group.cancelAll()
+                    continue
+                }
+                guard case .success(let items) = listRes else {
+                    if case .failure(let err) = listRes {
+                        traversalError = err
+                    } else {
+                        traversalError = FileOpError(
+                            message: String(
+                                format: GotooL10n.text("paste.error.remoteDirReadFailed", defaultValue: "Unable to read remote folder: %@"),
+                                normalized
+                            )
+                        )
+                    }
+                    group.cancelAll()
+                    continue
+                }
+
+                for item in items {
+                    if isTraversalCancelled() {
+                        traversalError = FileOpError(
+                            message: GotooL10n.text("paste.error.remoteDirDownloadCancelled", defaultValue: "Remote folder download cancelled")
+                        )
+                        group.cancelAll()
+                        break
+                    }
+                    let nextSegments = relativeSegments + [item.name]
+                    if !effectiveSkipRules.isEmpty {
+                        let candidate = TransferSkipCandidate(entry: item, relativePath: nextSegments.joined(separator: "/"))
+                        if TransferSkipRuleEngine.shouldSkip(candidate, rules: effectiveSkipRules) {
+                            if let onItemSkipped {
+                                onItemSkipped()
+                            } else {
+                                taskItem?.incrementSkippedCount()
+                            }
+                            continue
+                        }
+                    }
+                    guard
+                        let localTarget = CloudDriveService.sanitizedRelativeURL(
+                            under: destinationDir,
+                            relativeSegments: nextSegments
+                        )
+                    else {
+                        traversalError = FileOpError(
+                            message: String(
+                                format: GotooL10n.text("paste.error.unsafeRemotePath", defaultValue: "Unsafe remote path detected: %@"),
+                                item.name
+                            )
+                        )
+                        group.cancelAll()
+                        break
+                    }
+                    let childRemotePath = item.url.path.isEmpty ? "\(normalized)/\(item.name)" : item.url.path
+                    if item.isDirectory {
+                        do {
+                            try fm.createDirectory(at: localTarget, withIntermediateDirectories: true)
+                        } catch {
+                            traversalError = UserFacingErrorMapper.fileOpError(
+                                from: error,
+                                action: GotooL10n.text("transfer.action.createLocalDir", defaultValue: "Create local folder")
+                            )
+                            group.cancelAll()
+                            break
+                        }
+                        let normalizedChild = normalizeRemoteDir(childRemotePath)
+                        if visitedPaths.insert(normalizedChild).inserted {
+                            pendingDirs.append((remoteDir: normalizedChild, relativeSegments: nextSegments))
+                        }
+                    } else {
+                        downloadItems.append(
+                            WebDAVDownloadItem(
+                                remotePath: childRemotePath,
+                                localURL: localTarget,
+                                byteSize: max(0, item.fileSize ?? 0)
+                            )
+                        )
+                    }
+                }
+
+                if traversalError == nil {
+                    await enqueuePending(into: &group)
+                }
+            }
+        }
+
+        if let err = traversalError {
             return .failure(err)
         }
         guard !downloadItems.isEmpty else {
@@ -894,6 +993,24 @@ public enum NetworkService {
         tailscaleRoute: TailscaleDialRoute? = nil,
         allowExisting: Bool = false
     ) async -> OpResult {
+        await createWebDAVDirectory(
+            config: config,
+            remotePath: remotePath,
+            password: password,
+            tailscaleRoute: tailscaleRoute,
+            allowExisting: allowExisting,
+            sessionPool: .shared
+        )
+    }
+
+    internal static func createWebDAVDirectory(
+        config: ServerConnectionConfig,
+        remotePath: String,
+        password: String?,
+        tailscaleRoute: TailscaleDialRoute? = nil,
+        allowExisting: Bool = false,
+        sessionPool: WebDAVSessionPool
+    ) async -> OpResult {
         guard
             let request = makeWebDAVRequest(
                 method: "MKCOL",
@@ -906,7 +1023,12 @@ public enum NetworkService {
             return .failure(FileOpError(message: "无效的 WebDAV 地址"))
         }
         do {
-            let (_, response) = try await performWebDAVDataRequest(request, config: config, tailscaleRoute: tailscaleRoute)
+            let (_, response) = try await performWebDAVDataRequest(
+                request,
+                config: config,
+                tailscaleRoute: tailscaleRoute,
+                sessionPool: sessionPool
+            )
             if let http = response as? HTTPURLResponse, !(200...299).contains(http.statusCode) {
                 if allowExisting && http.statusCode == 405 {
                     return .success(())
@@ -917,6 +1039,158 @@ public enum NetworkService {
         } catch {
             return .failure(FileOpError.from(error, action: "新建远程目录"))
         }
+    }
+
+    internal static func groupWebDAVDirectoriesByDepth(_ remotePaths: [String]) -> [[String]] {
+        var seen: Set<String> = []
+        var buckets: [Int: [String]] = [:]
+        for raw in remotePaths {
+            var normalized = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !normalized.isEmpty else { continue }
+            if !normalized.hasPrefix("/") {
+                normalized = "/\(normalized)"
+            }
+            while normalized.count > 1 && normalized.hasSuffix("/") {
+                normalized.removeLast()
+            }
+            guard seen.insert(normalized).inserted else { continue }
+            let depth = normalized.split(separator: "/", omittingEmptySubsequences: true).count
+            buckets[depth, default: []].append(normalized)
+        }
+        return buckets.keys.sorted().compactMap { buckets[$0] }
+    }
+
+    public static func createWebDAVDirectoriesBatch(
+        remotePaths: [String],
+        config: ServerConnectionConfig,
+        password: String?,
+        tailscaleRoute: TailscaleDialRoute? = nil,
+        allowExisting: Bool = true,
+        maxConcurrency: Int = 4,
+        taskItem: TaskQueue.TaskItem? = nil,
+        isCancelled: (@Sendable () -> Bool)? = nil
+    ) async -> OpResult {
+        await createWebDAVDirectoriesBatch(
+            remotePaths: remotePaths,
+            config: config,
+            password: password,
+            tailscaleRoute: tailscaleRoute,
+            allowExisting: allowExisting,
+            maxConcurrency: maxConcurrency,
+            taskItem: taskItem,
+            sessionPool: .shared,
+            isCancelled: isCancelled
+        )
+    }
+
+    internal static func createWebDAVDirectoriesBatch(
+        remotePaths: [String],
+        config: ServerConnectionConfig,
+        password: String?,
+        tailscaleRoute: TailscaleDialRoute? = nil,
+        allowExisting: Bool = true,
+        maxConcurrency: Int = 4,
+        taskItem: TaskQueue.TaskItem? = nil,
+        sessionPool: WebDAVSessionPool,
+        isCancelled: (@Sendable () -> Bool)? = nil
+    ) async -> OpResult {
+        let levels = groupWebDAVDirectoriesByDepth(remotePaths)
+        guard !levels.isEmpty else {
+            return .success(())
+        }
+
+        func isBatchCancelled() -> Bool {
+            Task.isCancelled || isCancelled?() == true || taskItem?.isCancelled == true
+        }
+
+        func waitWhilePaused() async -> Bool {
+            guard let taskItem else { return !isBatchCancelled() }
+            while taskItem.isPaused && !isBatchCancelled() {
+                try? await Task.sleep(for: .milliseconds(50))
+            }
+            return !isBatchCancelled()
+        }
+
+        if isBatchCancelled() {
+            return .failure(FileOpError(message: GotooL10n.text("paste.error.taskCancelled", defaultValue: "Task cancelled")))
+        }
+
+        let effectiveConcurrency = max(1, min(maxConcurrency, 6))
+
+        for level in levels {
+            guard await waitWhilePaused() else {
+                return .failure(FileOpError(message: GotooL10n.text("paste.error.taskCancelled", defaultValue: "Task cancelled")))
+            }
+
+            let levelConcurrency = min(effectiveConcurrency, level.count)
+            var firstFailure: (remoteDir: String, error: FileOpError)?
+            var nextIndex = 0
+
+            await withTaskGroup(of: (String, OpResult).self) { group in
+                func enqueueOne(into group: inout TaskGroup<(String, OpResult)>, remoteDir: String) {
+                    group.addTask {
+                        if Task.isCancelled || isCancelled?() == true || taskItem?.isCancelled == true {
+                            return (
+                                remoteDir,
+                                .failure(
+                                    FileOpError(
+                                        message: GotooL10n.text("paste.error.taskCancelled", defaultValue: "Task cancelled")
+                                    )
+                                )
+                            )
+                        }
+                        let res = await createWebDAVDirectory(
+                            config: config,
+                            remotePath: remoteDir,
+                            password: password,
+                            tailscaleRoute: tailscaleRoute,
+                            allowExisting: allowExisting,
+                            sessionPool: sessionPool
+                        )
+                        return (remoteDir, res)
+                    }
+                }
+
+                while nextIndex < levelConcurrency && firstFailure == nil && !isBatchCancelled() {
+                    guard await waitWhilePaused() else { break }
+                    if firstFailure != nil || isBatchCancelled() {
+                        break
+                    }
+                    enqueueOne(into: &group, remoteDir: level[nextIndex])
+                    nextIndex += 1
+                }
+
+                while let (remoteDir, res) = await group.next() {
+                    if case .failure(let err) = res {
+                        if firstFailure == nil && !isBatchCancelled() {
+                            firstFailure = (remoteDir, err)
+                            group.cancelAll()
+                        }
+                    } else if nextIndex < level.count && firstFailure == nil && !isBatchCancelled() {
+                        if await waitWhilePaused(), firstFailure == nil, !isBatchCancelled() {
+                            enqueueOne(into: &group, remoteDir: level[nextIndex])
+                            nextIndex += 1
+                        }
+                    }
+                }
+            }
+
+            if isBatchCancelled() {
+                return .failure(FileOpError(message: GotooL10n.text("paste.error.taskCancelled", defaultValue: "Task cancelled")))
+            }
+            if let failure = firstFailure {
+                taskItem?.stagedErrorEntries = [
+                    TaskQueue.TaskErrorEntry(
+                        itemName: (failure.remoteDir as NSString).lastPathComponent,
+                        sourcePath: nil,
+                        message: failure.error.message
+                    )
+                ]
+                return .failure(failure.error)
+            }
+        }
+
+        return .success(())
     }
 
     public static func deleteWebDAV(

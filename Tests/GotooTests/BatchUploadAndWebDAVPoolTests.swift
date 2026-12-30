@@ -82,22 +82,50 @@ private final class LoopbackWebDAVTestServer: @unchecked Sendable {
     private let failPathSubstring: String?
     private let propfindResponses: [String: String]
     private let filePayloads: [String: Data]
+    private let enforceMKCOLParentExists: Bool
+    private let existingMKCOLPaths: Set<String>
+    private var createdMKCOLPaths: Set<String>
     let concurrencyCounter = LockedCounter()
+    let propfindConcurrencyCounter = LockedCounter()
+    let getConcurrencyCounter = LockedCounter()
+    let mkcolConcurrencyCounter = LockedCounter()
     let connectionCounter = LockedCounter()
     let uploadedPaths = LockedArray<String>()
     let propfindPaths = LockedArray<String>()
     let downloadedPaths = LockedArray<String>()
+    let mkcolPaths = LockedArray<String>()
 
     init(
         responseDelayMs: UInt64 = 0,
         failPathSubstring: String? = nil,
         propfindResponses: [String: String] = [:],
-        filePayloads: [String: Data] = [:]
+        filePayloads: [String: Data] = [:],
+        enforceMKCOLParentExists: Bool = false,
+        existingMKCOLPaths: Set<String> = []
     ) {
         self.responseDelayMs = responseDelayMs
         self.failPathSubstring = failPathSubstring
         self.propfindResponses = propfindResponses
         self.filePayloads = filePayloads
+        self.enforceMKCOLParentExists = enforceMKCOLParentExists
+        let normalizedExisting = Set(existingMKCOLPaths.map(Self.normalizePath))
+        self.existingMKCOLPaths = normalizedExisting
+        self.createdMKCOLPaths = Set(["/"]).union(normalizedExisting)
+    }
+
+    private static func normalizePath(_ path: String) -> String {
+        var result = path
+        while result.count > 1 && result.hasSuffix("/") {
+            result.removeLast()
+        }
+        return result.isEmpty ? "/" : result
+    }
+
+    private static func parentPath(of normalizedPath: String) -> String {
+        guard normalizedPath != "/" else { return "/" }
+        let components = normalizedPath.split(separator: "/", omittingEmptySubsequences: true)
+        guard components.count > 1 else { return "/" }
+        return "/" + components.dropLast().joined(separator: "/")
     }
 
     deinit {
@@ -221,17 +249,60 @@ private final class LoopbackWebDAVTestServer: @unchecked Sendable {
 
     private func respond(method: String, path: String, on connection: NWConnection, leftover: Data) {
         _ = concurrencyCounter.increment()
+        if method == "PROPFIND" {
+            _ = propfindConcurrencyCounter.increment()
+        } else if method == "MKCOL" {
+            _ = mkcolConcurrencyCounter.increment()
+        } else if method != "PUT" {
+            _ = getConcurrencyCounter.increment()
+        }
+
+        let normalizedMKCOLPath = method == "MKCOL" ? Self.normalizePath(path) : ""
+        let mkcolParentMissing: Bool
+        if method == "MKCOL" && enforceMKCOLParentExists {
+            let parent = Self.parentPath(of: normalizedMKCOLPath)
+            mkcolParentMissing = lock.withLock { !createdMKCOLPaths.contains(parent) }
+        } else {
+            mkcolParentMissing = false
+        }
+
         let sendResponse: @Sendable () -> Void = { [weak self] in
             guard let self else {
                 connection.cancel()
                 return
             }
-            defer { self.concurrencyCounter.decrement() }
+            defer {
+                self.concurrencyCounter.decrement()
+                if method == "PROPFIND" {
+                    self.propfindConcurrencyCounter.decrement()
+                } else if method == "MKCOL" {
+                    self.mkcolConcurrencyCounter.decrement()
+                } else if method != "PUT" {
+                    self.getConcurrencyCounter.decrement()
+                }
+            }
             let responseBytes: Data
             if let failSub = self.failPathSubstring, path.contains(failSub) {
                 let msg = "Simulated server failure"
                 let raw = "HTTP/1.1 500 Internal Server Error\r\nContent-Length: \(msg.utf8.count)\r\nConnection: keep-alive\r\n\r\n\(msg)"
                 responseBytes = Data(raw.utf8)
+            } else if method == "MKCOL" {
+                if mkcolParentMissing {
+                    let msg = "Parent collection does not exist"
+                    let raw = "HTTP/1.1 409 Conflict\r\nContent-Length: \(msg.utf8.count)\r\nConnection: keep-alive\r\n\r\n\(msg)"
+                    responseBytes = Data(raw.utf8)
+                } else if self.existingMKCOLPaths.contains(normalizedMKCOLPath) {
+                    self.mkcolPaths.append(path)
+                    let raw = "HTTP/1.1 405 Method Not Allowed\r\nContent-Length: 0\r\nConnection: keep-alive\r\n\r\n"
+                    responseBytes = Data(raw.utf8)
+                } else {
+                    self.lock.withLock {
+                        self.createdMKCOLPaths.insert(normalizedMKCOLPath)
+                    }
+                    self.mkcolPaths.append(path)
+                    let raw = "HTTP/1.1 201 Created\r\nContent-Length: 0\r\nConnection: keep-alive\r\n\r\n"
+                    responseBytes = Data(raw.utf8)
+                }
             } else if method == "PUT" {
                 self.uploadedPaths.append(path)
                 let raw = "HTTP/1.1 201 Created\r\nContent-Length: 0\r\nConnection: keep-alive\r\n\r\n"
@@ -1202,6 +1273,7 @@ struct BatchUploadAndWebDAVPoolTests {
             to: midCancelDest,
             tailscaleRoute: nil,
             sessionPool: pool,
+            maxConcurrency: 1,
             isCancelled: { taskItem.isCancelled },
             onTaskCreated: { urlTask in
                 _ = createdTasks.increment()
@@ -1215,5 +1287,411 @@ struct BatchUploadAndWebDAVPoolTests {
         }
         #expect(createdTasks.totalValue == 1)
         #expect(!FileManager.default.fileExists(atPath: midCancelDest.appendingPathComponent("b.txt").path))
+    }
+
+    private func makeSizedWebDAVPropfindXML(
+        selfHref: String,
+        entries: [(href: String, displayName: String, isCollection: Bool, byteSize: Int64)]
+    ) -> String {
+        var responses = [
+            """
+              <D:response>
+                <D:href>\(selfHref)</D:href>
+                <D:propstat>
+                  <D:prop><D:resourcetype><D:collection/></D:resourcetype></D:prop>
+                </D:propstat>
+              </D:response>
+            """
+        ]
+        for entry in entries {
+            let resourceType = entry.isCollection ? "<D:collection/>" : ""
+            let lengthTag = entry.isCollection ? "" : "<D:getcontentlength>\(entry.byteSize)</D:getcontentlength>"
+            responses.append(
+                """
+                  <D:response>
+                    <D:href>\(entry.href)</D:href>
+                    <D:propstat>
+                      <D:prop>
+                        <D:displayname>\(entry.displayName)</D:displayname>
+                        <D:resourcetype>\(resourceType)</D:resourcetype>
+                        \(lengthTag)
+                      </D:prop>
+                    </D:propstat>
+                  </D:response>
+                """
+            )
+        }
+        return """
+            <?xml version="1.0" encoding="utf-8"?>
+            <D:multistatus xmlns:D="DAV:">
+            \(responses.joined(separator: "\n"))
+            </D:multistatus>
+            """
+    }
+
+    @Test("downloadWebDAVDirectory defaults to bounded parallel traversal and file downloads")
+    func webDAVDirectoryDownloadDefaultConcurrency() async throws {
+        let dir = try makeTempDir(prefix: "gotoo-webdav-dir-parallel")
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        var propfindResponses: [String: String] = [:]
+        var filePayloads: [String: Data] = [:]
+        var rootEntries: [(href: String, displayName: String, isCollection: Bool, byteSize: Int64)] = []
+        var expectedTotalBytes: Int64 = 0
+
+        for idx in 0..<6 {
+            let subName = "sub-\(idx)"
+            let subHref = "/tree/\(subName)/"
+            rootEntries.append((href: subHref, displayName: subName, isCollection: true, byteSize: 0))
+
+            var subEntries: [(href: String, displayName: String, isCollection: Bool, byteSize: Int64)] = []
+            for fileIdx in 0..<2 {
+                let fileName = "file-\(idx)-\(fileIdx).bin"
+                let fileHref = "/tree/\(subName)/\(fileName)"
+                let payload = Data(repeating: UInt8((idx * 10 + fileIdx) % 251), count: 2048)
+                filePayloads[fileHref] = payload
+                expectedTotalBytes += Int64(payload.count)
+                subEntries.append((href: fileHref, displayName: fileName, isCollection: false, byteSize: Int64(payload.count)))
+            }
+            propfindResponses[subHref] = makeSizedWebDAVPropfindXML(selfHref: subHref, entries: subEntries)
+        }
+        propfindResponses["/tree/"] = makeSizedWebDAVPropfindXML(selfHref: "/tree/", entries: rootEntries)
+
+        let server = LoopbackWebDAVTestServer(
+            responseDelayMs: 60,
+            propfindResponses: propfindResponses,
+            filePayloads: filePayloads
+        )
+        let port = try await server.start()
+        defer { server.stop() }
+
+        let pool = WebDAVSessionPool(idleTimeout: 60)
+        defer { pool.invalidateAll() }
+
+        let config = ServerConnectionConfig(
+            name: "Parallel DAV",
+            kind: .webdav,
+            host: "127.0.0.1",
+            port: Int(port),
+            username: "u",
+            basePath: "/",
+            useTLS: false
+        )
+
+        let destDir = dir.appendingPathComponent("downloaded-tree")
+        let progressEvents = LockedArray<(Double, Int64, Int64)>()
+        let result = await NetworkService.downloadWebDAVDirectory(
+            config: config,
+            remotePath: "/tree",
+            password: "secret",
+            to: destDir,
+            tailscaleRoute: nil,
+            sessionPool: pool,
+            onProgress: { ratio, done, total in
+                progressEvents.append((ratio, done, total))
+            }
+        )
+
+        guard case .success = result else {
+            Issue.record("Expected default-concurrency WebDAV directory download to succeed")
+            return
+        }
+
+        #expect(server.propfindPaths.snapshot().count == 7)
+        #expect(server.downloadedPaths.snapshot().count == 12)
+        #expect(server.propfindConcurrencyCounter.peakValue >= 2)
+        #expect(server.propfindConcurrencyCounter.peakValue <= 4)
+        #expect(server.getConcurrencyCounter.peakValue >= 2)
+        #expect(server.getConcurrencyCounter.peakValue <= 4)
+
+        let events = progressEvents.snapshot()
+        #expect(!events.isEmpty)
+        var lastBytes: Int64 = -1
+        for (_, done, total) in events {
+            #expect(done >= lastBytes)
+            #expect(total == expectedTotalBytes)
+            lastBytes = done
+        }
+        #expect(events.last?.0 == 1.0)
+        #expect(events.last?.1 == expectedTotalBytes)
+    }
+
+    @Test("createWebDAVDirectoriesBatch enforces parent-before-child ordering, overlaps siblings, and allows HTTP 405")
+    func webDAVCreateDirectoriesBatchOrderingAndConcurrency() async throws {
+        let server = LoopbackWebDAVTestServer(
+            responseDelayMs: 60,
+            enforceMKCOLParentExists: true,
+            existingMKCOLPaths: ["/upload/existing"]
+        )
+        let port = try await server.start()
+        defer { server.stop() }
+
+        let pool = WebDAVSessionPool(idleTimeout: 60)
+        defer { pool.invalidateAll() }
+
+        let config = ServerConnectionConfig(
+            name: "MKCOL DAV",
+            kind: .webdav,
+            host: "127.0.0.1",
+            port: Int(port),
+            username: "u",
+            basePath: "/",
+            useTLS: false
+        )
+
+        // Intentionally shuffled with duplicates and trailing slashes to verify depth grouping
+        let plannedDirs = [
+            "/upload/existing/leaf-a",
+            "/upload/d0/c0",
+            "/upload/d1/c1",
+            "/upload/d2/c2",
+            "/upload/d3/c3",
+            "/upload/d0/",
+            "/upload/d1",
+            "/upload/d2",
+            "/upload/d3",
+            "/upload/d4",
+            "/upload/existing",
+            "/upload",
+            "/upload/d0",
+        ]
+
+        let result = await NetworkService.createWebDAVDirectoriesBatch(
+            remotePaths: plannedDirs,
+            config: config,
+            password: "secret",
+            tailscaleRoute: nil,
+            allowExisting: true,
+            maxConcurrency: 4,
+            taskItem: nil,
+            sessionPool: pool
+        )
+
+        guard case .success = result else {
+            Issue.record("Expected depth-grouped MKCOL batch to succeed without HTTP 409")
+            return
+        }
+
+        let created = server.mkcolPaths.snapshot()
+        #expect(created.count == 12)
+        #expect(server.mkcolConcurrencyCounter.peakValue >= 2)
+        #expect(server.mkcolConcurrencyCounter.peakValue <= 4)
+
+        let rootIndex = try #require(created.firstIndex(of: "/upload/"))
+        for idx in 0..<4 {
+            let parentIdx = try #require(created.firstIndex(of: "/upload/d\(idx)/"))
+            let childIdx = try #require(created.firstIndex(of: "/upload/d\(idx)/c\(idx)/"))
+            #expect(rootIndex < parentIdx)
+            #expect(parentIdx < childIdx)
+        }
+    }
+
+    @Test("createWebDAVDirectoriesBatch pauses asynchronously without blocking cooperative tasks and handles cancel")
+    func webDAVCreateDirectoriesBatchPauseResumeAndCancel() async throws {
+        let dir = try makeTempDir(prefix: "gotoo-webdav-mkcol-pause")
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        let server = LoopbackWebDAVTestServer(
+            responseDelayMs: 30,
+            enforceMKCOLParentExists: true
+        )
+        let port = try await server.start()
+        defer { server.stop() }
+
+        let pool = WebDAVSessionPool(idleTimeout: 60)
+        defer { pool.invalidateAll() }
+
+        let config = ServerConnectionConfig(
+            name: "Pause MKCOL DAV",
+            kind: .webdav,
+            host: "127.0.0.1",
+            port: Int(port),
+            username: "u",
+            basePath: "/",
+            useTLS: false
+        )
+
+        // 1. Pause before starting, verify cooperative sibling task completes, then resume
+        let resumeItem = TaskQueue.TaskItem(kind: .upload, title: "Pause Resume MKCOL", destination: dir)
+        resumeItem.isPaused = true
+
+        let resumeDirs = ["/paused", "/paused/a", "/paused/b", "/paused/a/leaf"]
+        let batchTask = Task {
+            await NetworkService.createWebDAVDirectoriesBatch(
+                remotePaths: resumeDirs,
+                config: config,
+                password: "secret",
+                tailscaleRoute: nil,
+                allowExisting: true,
+                maxConcurrency: 4,
+                taskItem: resumeItem,
+                sessionPool: pool
+            )
+        }
+
+        try await Task.sleep(for: .milliseconds(80))
+        #expect(server.mkcolPaths.snapshot().isEmpty)
+
+        let cooperativeWork = Task { () -> Int in
+            try? await Task.sleep(for: .milliseconds(20))
+            return 42
+        }
+        let cooperativeResult = await cooperativeWork.value
+        #expect(cooperativeResult == 42)
+        #expect(server.mkcolPaths.snapshot().isEmpty)
+
+        resumeItem.isPaused = false
+        let resumeResult = await batchTask.value
+        guard case .success = resumeResult else {
+            Issue.record("Expected resumed MKCOL batch to succeed")
+            return
+        }
+        #expect(server.mkcolPaths.snapshot().count == resumeDirs.count)
+
+        // 2. Cancel while paused terminates promptly without issuing MKCOL requests
+        let cancelItem = TaskQueue.TaskItem(kind: .upload, title: "Pause Cancel MKCOL", destination: dir)
+        cancelItem.isPaused = true
+        let cancelDirs = ["/cancelled", "/cancelled/a", "/cancelled/b"]
+        let startedAt = Date()
+        let cancelTask = Task {
+            await NetworkService.createWebDAVDirectoriesBatch(
+                remotePaths: cancelDirs,
+                config: config,
+                password: "secret",
+                tailscaleRoute: nil,
+                allowExisting: true,
+                maxConcurrency: 4,
+                taskItem: cancelItem,
+                sessionPool: pool
+            )
+        }
+
+        try await Task.sleep(for: .milliseconds(80))
+        cancelItem.isCancelled = true
+        let cancelResult = await cancelTask.value
+        let elapsed = Date().timeIntervalSince(startedAt)
+        if case .success = cancelResult {
+            Issue.record("Expected cancelled MKCOL batch to fail")
+        }
+        #expect(elapsed < 1.5)
+        let hasCancelledPath = server.mkcolPaths.snapshot().contains { $0.hasPrefix("/cancelled") }
+        #expect(!hasCancelledPath)
+    }
+
+    @Test("Loopback latency benchmark shows reduced wall-clock time for parallel WebDAV download and MKCOL")
+    func webDAVLoopbackLatencyBenchmark() async throws {
+        let dir = try makeTempDir(prefix: "gotoo-webdav-bench")
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        var propfindResponses: [String: String] = [:]
+        var filePayloads: [String: Data] = [:]
+        var rootEntries: [(href: String, displayName: String, isCollection: Bool, byteSize: Int64)] = []
+        for idx in 0..<6 {
+            let subName = "dir-\(idx)"
+            let subHref = "/bench/\(subName)/"
+            rootEntries.append((href: subHref, displayName: subName, isCollection: true, byteSize: 0))
+            var subEntries: [(href: String, displayName: String, isCollection: Bool, byteSize: Int64)] = []
+            for fileIdx in 0..<2 {
+                let fileName = "f-\(idx)-\(fileIdx).bin"
+                let fileHref = "/bench/\(subName)/\(fileName)"
+                let payload = Data(repeating: 0x33, count: 1024)
+                filePayloads[fileHref] = payload
+                subEntries.append((href: fileHref, displayName: fileName, isCollection: false, byteSize: 1024))
+            }
+            propfindResponses[subHref] = makeSizedWebDAVPropfindXML(selfHref: subHref, entries: subEntries)
+        }
+        propfindResponses["/bench/"] = makeSizedWebDAVPropfindXML(selfHref: "/bench/", entries: rootEntries)
+
+        let server = LoopbackWebDAVTestServer(
+            responseDelayMs: 50,
+            propfindResponses: propfindResponses,
+            filePayloads: filePayloads,
+            enforceMKCOLParentExists: true
+        )
+        let port = try await server.start()
+        defer { server.stop() }
+
+        let pool = WebDAVSessionPool(idleTimeout: 60)
+        defer { pool.invalidateAll() }
+
+        let config = ServerConnectionConfig(
+            name: "Bench DAV",
+            kind: .webdav,
+            host: "127.0.0.1",
+            port: Int(port),
+            username: "u",
+            basePath: "/",
+            useTLS: false
+        )
+
+        let serialDownloadStart = ContinuousClock.now
+        let serialDownloadRes = await NetworkService.downloadWebDAVDirectory(
+            config: config,
+            remotePath: "/bench",
+            password: "secret",
+            to: dir.appendingPathComponent("serial"),
+            tailscaleRoute: nil,
+            sessionPool: pool,
+            maxConcurrency: 1
+        )
+        let serialDownloadDuration = ContinuousClock.now - serialDownloadStart
+        guard case .success = serialDownloadRes else {
+            Issue.record("Expected serial benchmark download to succeed")
+            return
+        }
+
+        let parallelDownloadStart = ContinuousClock.now
+        let parallelDownloadRes = await NetworkService.downloadWebDAVDirectory(
+            config: config,
+            remotePath: "/bench",
+            password: "secret",
+            to: dir.appendingPathComponent("parallel"),
+            tailscaleRoute: nil,
+            sessionPool: pool
+        )
+        let parallelDownloadDuration = ContinuousClock.now - parallelDownloadStart
+        guard case .success = parallelDownloadRes else {
+            Issue.record("Expected parallel benchmark download to succeed")
+            return
+        }
+        #expect(parallelDownloadDuration < serialDownloadDuration)
+
+        let serialDirs = ["/mk-s"] + (0..<6).map { "/mk-s/d\($0)" } + (0..<6).map { "/mk-s/d\($0)/sub" }
+        let parallelDirs = ["/mk-p"] + (0..<6).map { "/mk-p/d\($0)" } + (0..<6).map { "/mk-p/d\($0)/sub" }
+
+        let serialMKCOLStart = ContinuousClock.now
+        let serialMKCOLRes = await NetworkService.createWebDAVDirectoriesBatch(
+            remotePaths: serialDirs,
+            config: config,
+            password: "secret",
+            tailscaleRoute: nil,
+            allowExisting: true,
+            maxConcurrency: 1,
+            taskItem: nil,
+            sessionPool: pool
+        )
+        let serialMKCOLDuration = ContinuousClock.now - serialMKCOLStart
+        guard case .success = serialMKCOLRes else {
+            Issue.record("Expected serial benchmark MKCOL to succeed")
+            return
+        }
+
+        let parallelMKCOLStart = ContinuousClock.now
+        let parallelMKCOLRes = await NetworkService.createWebDAVDirectoriesBatch(
+            remotePaths: parallelDirs,
+            config: config,
+            password: "secret",
+            tailscaleRoute: nil,
+            allowExisting: true,
+            maxConcurrency: 4,
+            taskItem: nil,
+            sessionPool: pool
+        )
+        let parallelMKCOLDuration = ContinuousClock.now - parallelMKCOLStart
+        guard case .success = parallelMKCOLRes else {
+            Issue.record("Expected parallel benchmark MKCOL to succeed")
+            return
+        }
+        #expect(parallelMKCOLDuration < serialMKCOLDuration)
     }
 }

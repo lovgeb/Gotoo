@@ -1204,16 +1204,16 @@ public enum PasteRoutingService {
             } else {
                 uploadItems.append(NetworkService.WebDAVUploadItem(localURL: localURL, remotePath: remotePath))
             }
-            for remoteDir in directoriesToCreate {
-                if !(await waitWhilePaused(taskItem: taskItem)) || taskItem.isCancelled || Task.isCancelled {
-                    return .failure(FileOpError(message: GotooL10n.text("paste.error.taskCancelled", defaultValue: "Task cancelled")))
-                }
-                let mkRes = await NetworkService.createWebDAVDirectory(
+            if !directoriesToCreate.isEmpty {
+                let mkRes = await NetworkService.createWebDAVDirectoriesBatch(
+                    remotePaths: directoriesToCreate,
                     config: config,
-                    remotePath: remoteDir,
                     password: password,
                     tailscaleRoute: tailscaleRoute,
-                    allowExisting: true
+                    allowExisting: true,
+                    maxConcurrency: maxConcurrency ?? 4,
+                    taskItem: taskItem,
+                    sessionPool: sessionPool
                 )
                 if case .failure(let err) = mkRes {
                     return .failure(err)
