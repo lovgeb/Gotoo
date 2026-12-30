@@ -38,6 +38,7 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
     public var appUninstallService: AppUninstallService = .shared
     private var activeUninstallTask: Task<Void, Never>?
     private var activeUninstallID: UUID?
+    private var activeUndoRedoTask: Task<Void, Never>?
     public var autoStashService: AutoStashService = .shared
     public var diskImageEjectService: DiskImageEjectService = .shared
     public var stashSmartClassifier = StashSmartClassifierService()
@@ -11138,34 +11139,82 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
         return buckets
     }
 
-    public func undoLastFileOp() {
-        switch state.undoService.undo() {
-        case .success(let msg):
-            ThumbnailService.shared.clearFolderAppearanceCache()
-            Task {
-                await FolderAppearanceService.shared.clear()
-            }
-            state.setStatus(msg, severity: .success)
-            reloadAllVisiblePanes()
-            syncWorkspace()
-        case .failure(let err):
-            state.setStatus(err.message, severity: .error)
+    @discardableResult
+    public func undoLastFileOp() -> Task<Void, Never>? {
+        if activeUndoRedoTask != nil || state.undoService.isOperationInFlight {
+            return nil
         }
+        guard let title = state.undoService.nextUndoTitle else {
+            state.setStatus(
+                GotooL10n.text("undo.status.nothingToUndo", defaultValue: "Nothing to undo"),
+                severity: .error
+            )
+            return nil
+        }
+        state.setStatus(
+            String(
+                format: GotooL10n.text("undo.status.undoing", defaultValue: "Undoing \"%@\"…"),
+                title
+            ),
+            severity: .info
+        )
+        let undoService = state.undoService
+        let task = Task { @MainActor [weak self] in
+            defer { self?.activeUndoRedoTask = nil }
+            let result = await undoService.undoAsync()
+            guard let self else { return }
+            switch result {
+            case .success(let msg):
+                ThumbnailService.shared.clearFolderAppearanceCache()
+                await FolderAppearanceService.shared.clear()
+                self.state.setStatus(msg, severity: .success)
+                self.reloadAllVisiblePanes()
+                self.syncWorkspace()
+            case .failure(let err):
+                self.state.setStatus(err.message, severity: .error)
+            }
+        }
+        activeUndoRedoTask = task
+        return task
     }
 
-    public func redoLastFileOp() {
-        switch state.undoService.redo() {
-        case .success(let msg):
-            ThumbnailService.shared.clearFolderAppearanceCache()
-            Task {
-                await FolderAppearanceService.shared.clear()
-            }
-            state.setStatus(msg, severity: .success)
-            reloadAllVisiblePanes()
-            syncWorkspace()
-        case .failure(let err):
-            state.setStatus(err.message, severity: .error)
+    @discardableResult
+    public func redoLastFileOp() -> Task<Void, Never>? {
+        if activeUndoRedoTask != nil || state.undoService.isOperationInFlight {
+            return nil
         }
+        guard let title = state.undoService.nextRedoTitle else {
+            state.setStatus(
+                GotooL10n.text("undo.status.nothingToRedo", defaultValue: "Nothing to redo"),
+                severity: .error
+            )
+            return nil
+        }
+        state.setStatus(
+            String(
+                format: GotooL10n.text("undo.status.redoing", defaultValue: "Redoing \"%@\"…"),
+                title
+            ),
+            severity: .info
+        )
+        let undoService = state.undoService
+        let task = Task { @MainActor [weak self] in
+            defer { self?.activeUndoRedoTask = nil }
+            let result = await undoService.redoAsync()
+            guard let self else { return }
+            switch result {
+            case .success(let msg):
+                ThumbnailService.shared.clearFolderAppearanceCache()
+                await FolderAppearanceService.shared.clear()
+                self.state.setStatus(msg, severity: .success)
+                self.reloadAllVisiblePanes()
+                self.syncWorkspace()
+            case .failure(let err):
+                self.state.setStatus(err.message, severity: .error)
+            }
+        }
+        activeUndoRedoTask = task
+        return task
     }
 
     private func paneExists(id paneID: UUID) -> Bool {

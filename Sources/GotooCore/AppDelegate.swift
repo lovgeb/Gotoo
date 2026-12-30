@@ -1615,6 +1615,18 @@ public final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate,
                 menuItem.title = baseUndo
                 return false
             }
+            if currentState.undoService.isOperationInFlight {
+                if currentState.undoService.inFlightOperation == .undo {
+                    menuItem.title = GotooL10n.text(
+                        "menu.edit.undoing",
+                        defaultValue: "Undoing…",
+                        comment: "Undo in-progress menu item"
+                    )
+                } else {
+                    menuItem.title = baseUndo
+                }
+                return false
+            }
             if let title = currentState.undoService.nextUndoTitle {
                 menuItem.title = String(
                     format: GotooL10n.text("menu.edit.undoNamed", defaultValue: "Undo \"%@\"", comment: "Undo named action menu item"),
@@ -1633,6 +1645,18 @@ public final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate,
             }
             if isTerminalFocused {
                 menuItem.title = baseRedo
+                return false
+            }
+            if currentState.undoService.isOperationInFlight {
+                if currentState.undoService.inFlightOperation == .redo {
+                    menuItem.title = GotooL10n.text(
+                        "menu.edit.redoing",
+                        defaultValue: "Redoing…",
+                        comment: "Redo in-progress menu item"
+                    )
+                } else {
+                    menuItem.title = baseRedo
+                }
                 return false
             }
             if let title = currentState.undoService.nextRedoTitle {
