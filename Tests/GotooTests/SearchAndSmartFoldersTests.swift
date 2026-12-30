@@ -2617,7 +2617,7 @@ struct SearchAndSmartFoldersTests {
                     SearchRuleGroup(
                         match: .none,
                         nodes: [
-                            .group(SearchRuleGroup(match: .all, nodes: [])),
+                            .group(SearchRuleGroup(match: .all, nodes: []))
                         ]
                     )
                 ),
