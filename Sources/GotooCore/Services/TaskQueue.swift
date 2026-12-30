@@ -476,17 +476,21 @@ public final class TaskQueue {
             workClosure = nil
             asyncWorkClosure = nil
             errorEntries = []
-            lock.withLock {
-                _transferDescriptor = nil
-                _activeProcess = nil
-                _cancelHook = nil
-                _pauseHook = nil
-                _resumeHook = nil
-                _completedPairs = []
-                _failedSourceURLs = []
-                _stagedErrorEntries = []
-                _accumulator = nil
+            // Release captured objects outside the unfair lock so any deinit cannot re-enter.
+            let released: LockedState = lockedState.withLockUnchecked { state in
+                let old = state
+                state.transferDescriptor = nil
+                state.activeProcess = nil
+                state.cancelHook = nil
+                state.pauseHook = nil
+                state.resumeHook = nil
+                state.completedPairs = []
+                state.failedSourceURLs = []
+                state.stagedErrorEntries = []
+                state.accumulator = nil
+                return old
             }
+            _ = released
         }
 
         public var etaText: String {
