@@ -15251,11 +15251,9 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
                 password: password,
                 to: destinationDir,
                 tailscaleRoute: tailscaleRoute,
+                taskItem: taskItem,
                 isCancelled: { taskItem.isCancelled },
-                onProgress: report,
-                onTaskCreated: { urlTask in
-                    taskItem.bindURLSessionTask(urlTask)
-                }
+                onProgress: report
             )
             if case .failure(let err) = res {
                 await MainActor.run { [weak self] in
@@ -15578,25 +15576,17 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
                             }
                         }
 
-                        for remoteDir in directoriesToCreate {
-                            if !taskItem.pauseGate.waitIfPaused() || taskItem.isCancelled || Task.isCancelled {
-                                return .failure(FileOpError(message: "任务已取消"))
-                            }
-                            let mkRes = await NetworkService.createWebDAVDirectory(
+                        if !directoriesToCreate.isEmpty {
+                            let mkRes = await NetworkService.createWebDAVDirectoriesBatch(
+                                remotePaths: directoriesToCreate,
                                 config: cfg,
-                                remotePath: remoteDir,
                                 password: pwd,
                                 tailscaleRoute: tailscaleRoute,
-                                allowExisting: true
+                                allowExisting: true,
+                                maxConcurrency: 4,
+                                taskItem: taskItem
                             )
                             if case .failure(let err) = mkRes {
-                                taskItem.stagedErrorEntries = [
-                                    TaskQueue.TaskErrorEntry(
-                                        itemName: (remoteDir as NSString).lastPathComponent,
-                                        sourcePath: nil,
-                                        message: err.message
-                                    )
-                                ]
                                 await MainActor.run { [weak self] in
                                     if !taskItem.isCancelled {
                                         self?.state.setStatus(err.message, severity: .error)
