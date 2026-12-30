@@ -3908,7 +3908,8 @@ public enum NetworkService {
 
     /// Parses kilobyte output from `du -sk <path>` into bytes.
     public static func parseRemoteDUOutput(_ output: String) -> Int64? {
-        let lines = output
+        let lines =
+            output
             .components(separatedBy: .newlines)
             .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
             .filter { !$0.isEmpty }

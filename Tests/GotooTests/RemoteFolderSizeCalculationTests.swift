@@ -81,7 +81,7 @@ struct RemoteFolderSizeCalculationTests {
                 FileEntry(url: try #require(URL(string: "sftp://host/srv/data/sub")), name: "sub", isDirectory: true, fileSize: nil, isRemote: true),
             ],
             "/srv/data/sub": [
-                FileEntry(url: try #require(URL(string: "sftp://host/srv/data/sub/b.bin")), name: "b.bin", isDirectory: false, fileSize: 800, isRemote: true),
+                FileEntry(url: try #require(URL(string: "sftp://host/srv/data/sub/b.bin")), name: "b.bin", isDirectory: false, fileSize: 800, isRemote: true)
             ],
         ]
 
@@ -160,7 +160,7 @@ struct RemoteFolderSizeCalculationTests {
                     isDirectory: false,
                     fileSize: 9999,
                     isRemote: true
-                ),
+                )
             ],
         ]
 
