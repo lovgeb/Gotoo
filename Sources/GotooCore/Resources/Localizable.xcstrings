@@ -70714,6 +70714,22 @@
         }
       }
     },
+    "taskQueue.completionAction.tooltip": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Action to run when all queued transfers finish. Quit and Sleep reset to Do Nothing after running once."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "全部传输任务完成后执行的操作。退出和休眠仅执行一次，执行后将自动重置为无操作。"
+          }
+        }
+      }
+    },
     "taskQueue.copyErrors.accessibilityAnnouncement": {
       "localizations": {
         "en": {

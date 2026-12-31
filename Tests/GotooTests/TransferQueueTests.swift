@@ -1404,6 +1404,144 @@ struct TransferQueueTests {
         #expect(silentExecuted.isEmpty)
     }
 
+    @Test("TaskQueue individual cancel suppresses completion action on drain and clears stale batch counts")
+    func completionActionSuppressedAndBatchCountsClearedOnIndividualCancel() async throws {
+        let dir = try makeTempDir()
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        // Repro A: Cancelling the last running task after an earlier task finished must suppress the completion action.
+        let runningCancelQueue = TaskQueue()
+        runningCancelQueue.maxConcurrent = 2
+        runningCancelQueue.completionAction = .sleepSystem
+
+        var runningCancelExecuted: [(TaskQueue.CompletionAction, Int, Int)] = []
+        runningCancelQueue.completionActionExecutor = { action, completedCount, failedCount in
+            runningCancelExecuted.append((action, completedCount, failedCount))
+        }
+
+        let started = DispatchSemaphore(value: 0)
+        let fastTask = runningCancelQueue.enqueueCustom(kind: .copy, title: "Fast Copy", destination: dir) {
+            .success(())
+        }
+        let slowTask = runningCancelQueue.enqueueRemoteTransfer(kind: .upload, title: "Slow Upload", destination: dir) { taskItem, _ in
+            started.signal()
+            for _ in 0..<200 {
+                if !taskItem.pauseGate.waitIfPaused() || taskItem.isCancelled {
+                    return .failure(FileOpError(message: "Cancelled"))
+                }
+                Thread.sleep(forTimeInterval: 0.02)
+            }
+            return .success(())
+        }
+
+        let didStart = await Task.detached {
+            Self.syncWait(started)
+        }.value
+        #expect(didStart)
+        try await waitUntil {
+            if case .finished = fastTask.state { return true }
+            return false
+        }
+
+        runningCancelQueue.cancel(slowTask)
+        try await waitUntil {
+            if case .cancelled = slowTask.state, runningCancelQueue.activeCount == 0 { return true }
+            return false
+        }
+        #expect(runningCancelExecuted.isEmpty)
+        #expect(runningCancelQueue.completionAction == .sleepSystem)
+
+        // Repro B1: Cancelling a paused (no running slot) task clears stale batch counts before the next batch.
+        let pausedCancelQueue = TaskQueue()
+        pausedCancelQueue.maxConcurrent = 1
+        pausedCancelQueue.completionAction = .notifyQueueFinished
+
+        var pausedCancelExecuted: [(TaskQueue.CompletionAction, Int, Int)] = []
+        pausedCancelQueue.completionActionExecutor = { action, completedCount, failedCount in
+            pausedCancelExecuted.append((action, completedCount, failedCount))
+        }
+
+        let releaseFirst = DispatchSemaphore(value: 0)
+        let firstTask = pausedCancelQueue.enqueueCustom(kind: .copy, title: "First Copy", destination: dir) {
+            _ = Self.syncWait(releaseFirst)
+            return .success(())
+        }
+        let secondTask = pausedCancelQueue.enqueueCustom(kind: .copy, title: "Paused Copy", destination: dir) {
+            .success(())
+        }
+        pausedCancelQueue.pause(secondTask)
+        releaseFirst.signal()
+
+        try await waitUntil {
+            if case .finished = firstTask.state, case .paused = secondTask.state { return true }
+            return false
+        }
+        #expect(pausedCancelExecuted.isEmpty)
+
+        pausedCancelQueue.cancel(secondTask)
+        try await waitUntil {
+            if case .cancelled = secondTask.state, pausedCancelQueue.activeCount == 0 { return true }
+            return false
+        }
+        #expect(pausedCancelExecuted.isEmpty)
+
+        let nextBatchTask = pausedCancelQueue.enqueueCustom(kind: .copy, title: "Next Batch", destination: dir) {
+            .success(())
+        }
+        try await waitUntil {
+            if case .finished = nextBatchTask.state { return true }
+            return false
+        }
+        #expect(pausedCancelExecuted.count == 1)
+        #expect(pausedCancelExecuted[0].0 == .notifyQueueFinished)
+        #expect(pausedCancelExecuted[0].1 == 1)
+        #expect(pausedCancelExecuted[0].2 == 0)
+
+        // Repro B2: Cancelling a failed task with pending auto-retry clears stale batch counts before the next batch.
+        let retryCancelQueue = TaskQueue()
+        retryCancelQueue.maxConcurrent = 2
+        retryCancelQueue.autoRetryMaxAttempts = 1
+        retryCancelQueue.autoRetryBaseDelaySeconds = 5.0
+        retryCancelQueue.completionAction = .notifyQueueFinished
+
+        var retryCancelExecuted: [(TaskQueue.CompletionAction, Int, Int)] = []
+        retryCancelQueue.completionActionExecutor = { action, completedCount, failedCount in
+            retryCancelExecuted.append((action, completedCount, failedCount))
+        }
+
+        let okTask = retryCancelQueue.enqueueCustom(kind: .copy, title: "OK Copy", destination: dir) {
+            .success(())
+        }
+        let flakyTask = retryCancelQueue.enqueueRemoteTransfer(kind: .download, title: "Flaky Download", destination: dir) { _, _ in
+            .failure(FileOpError(message: "Connection timed out"))
+        }
+
+        try await waitUntil {
+            if case .finished = okTask.state, flakyTask.isPendingAutoRetry { return true }
+            return false
+        }
+        #expect(retryCancelExecuted.isEmpty)
+
+        retryCancelQueue.cancel(flakyTask)
+        try await waitUntil {
+            if case .cancelled = flakyTask.state, !flakyTask.isPendingAutoRetry { return true }
+            return false
+        }
+        #expect(retryCancelExecuted.isEmpty)
+
+        let freshTask = retryCancelQueue.enqueueCustom(kind: .copy, title: "Fresh Batch", destination: dir) {
+            .success(())
+        }
+        try await waitUntil {
+            if case .finished = freshTask.state { return true }
+            return false
+        }
+        #expect(retryCancelExecuted.count == 1)
+        #expect(retryCancelExecuted[0].0 == .notifyQueueFinished)
+        #expect(retryCancelExecuted[0].1 == 1)
+        #expect(retryCancelExecuted[0].2 == 0)
+    }
+
     @Test("TaskListWindowController wires completion action picker, accessibility, localization, and preserves footer buttons")
     func taskListWindowCompletionActionPickerStateAndLocalization() async throws {
         let dir = try makeTempDir()
@@ -1431,6 +1569,14 @@ struct TransferQueueTests {
         #expect(GotooL10n.text("taskQueue.completionAction.quitApp", localeIdentifier: "zh-Hans") == "退出 Gotoo（仅一次）")
         #expect(GotooL10n.text("taskQueue.completionAction.sleepSystem", localeIdentifier: "en") == "Sleep Mac (Once)")
         #expect(GotooL10n.text("taskQueue.completionAction.sleepSystem", localeIdentifier: "zh-Hans") == "休眠 Mac（仅一次）")
+        #expect(
+            GotooL10n.text("taskQueue.completionAction.tooltip", localeIdentifier: "en")
+                == "Action to run when all queued transfers finish. Quit and Sleep reset to Do Nothing after running once."
+        )
+        #expect(
+            GotooL10n.text("taskQueue.completionAction.tooltip", localeIdentifier: "zh-Hans")
+                == "全部传输任务完成后执行的操作。退出和休眠仅执行一次，执行后将自动重置为无操作。"
+        )
 
         let ctrl = TaskListWindowController()
         defer { ctrl.close() }
@@ -1451,6 +1597,13 @@ struct TransferQueueTests {
         let picker = ctrl.completionActionPopUpForTesting
         #expect(picker.accessibilityRole() == .popUpButton)
         #expect(picker.accessibilityLabel() == ctrl.completionActionLabelTextForTesting)
+        #expect(
+            picker.toolTip
+                == GotooL10n.text(
+                    "taskQueue.completionAction.tooltip",
+                    defaultValue: "Action to run when all queued transfers finish. Quit and Sleep reset to Do Nothing after running once."
+                )
+        )
 
         ctrl.selectCompletionActionForTesting(.notifyQueueFinished)
         #expect(q.completionAction == .notifyQueueFinished)

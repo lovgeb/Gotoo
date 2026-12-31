@@ -1607,7 +1607,7 @@ public final class TaskQueue {
             let failedCount = batchFailedCount
             batchCompletedCount = 0
             batchFailedCount = 0
-            if completedCount + failedCount > 0 {
+            if !task.isCancelled && completedCount + failedCount > 0 {
                 handleQueueDrained(completedCount: completedCount, failedCount: failedCount)
             }
         }
@@ -2478,6 +2478,10 @@ public final class TaskQueue {
         default:
             break
         }
+        if activeCount == 0 && pendingRetryTasks.isEmpty {
+            batchCompletedCount = 0
+            batchFailedCount = 0
+        }
     }
 
     public func cancelAll() {
@@ -2529,7 +2533,7 @@ public final class TaskListWindowController: GotooAccessibleWindowController, Go
     private let errorScrollView = NSScrollView(frame: .zero)
     private let errorTextView = NSTextView(frame: .zero)
     private let summaryLabel = NSTextField(labelWithString: "")
-    private let completionActionLabel = NSTextField(labelWithString: "")
+    private let completionActionLabel = NSTextField.gotooOpticallyCenteredLabel("")
     private let completionActionPopUp = GotooPopUpButton(frame: .zero)
     private let footerButtonStack = NSStackView()
     private let exportLogsButton = GotooPillButton(
@@ -2969,6 +2973,7 @@ public final class TaskListWindowController: GotooAccessibleWindowController, Go
                 completionActionPopUp.bottomAnchor.constraint(equalTo: footerButtonStack.topAnchor, constant: -8),
                 completionActionLabel.trailingAnchor.constraint(equalTo: completionActionPopUp.leadingAnchor, constant: -6),
                 completionActionLabel.centerYAnchor.constraint(equalTo: completionActionPopUp.centerYAnchor),
+                completionActionLabel.heightAnchor.constraint(equalTo: completionActionPopUp.heightAnchor),
                 summaryLabel.leadingAnchor.constraint(equalTo: content.leadingAnchor, constant: 16),
                 summaryLabel.trailingAnchor.constraint(lessThanOrEqualTo: completionActionLabel.leadingAnchor, constant: -12),
                 summaryLabel.centerYAnchor.constraint(equalTo: completionActionPopUp.centerYAnchor),
@@ -3015,6 +3020,10 @@ public final class TaskListWindowController: GotooAccessibleWindowController, Go
             TaskQueue.CompletionAction.allCases,
             selected: queue.completionAction,
             title: \.localizedTitle
+        )
+        completionActionPopUp.toolTip = GotooL10n.text(
+            "taskQueue.completionAction.tooltip",
+            defaultValue: "Action to run when all queued transfers finish. Quit and Sleep reset to Do Nothing after running once."
         )
         GotooAccessibilityHelpers.associateLabel(completionActionLabel, with: completionActionPopUp)
         copyErrorsButton.title = GotooL10n.text("taskQueue.button.copyErrors", defaultValue: "Copy Errors")
