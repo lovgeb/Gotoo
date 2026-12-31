@@ -3340,6 +3340,7 @@ public final class SidebarNode: Identifiable {
 
 public enum PaneLoadSource: Equatable, Sendable {
     case localDirectory(DirectoryLoadError)
+    case localFlatView
     case cloudDirectory(accountID: UUID, folderID: String)
     case cloudSearch(accountID: UUID, query: String)
     case webdav(serverID: UUID, path: String)
@@ -3347,6 +3348,116 @@ public enum PaneLoadSource: Equatable, Sendable {
     case ftp(serverID: UUID, path: String)
     case archiveDirectory(archiveURL: URL, internalPath: String)
     case archiveSearch(archiveURL: URL, internalPath: String, query: String)
+}
+
+public enum FlatViewScope: Equatable, Hashable, Sendable {
+    case currentFolder
+    case selectedFolders([URL])
+
+    public var isSelectedFolders: Bool {
+        if case .selectedFolders = self { return true }
+        return false
+    }
+
+    public var selectedFolderCount: Int {
+        if case .selectedFolders(let urls) = self { return urls.count }
+        return 0
+    }
+
+    public func rootURLs(paneRoot: URL) -> [URL] {
+        switch self {
+        case .currentFolder:
+            return [paneRoot]
+        case .selectedFolders(let urls):
+            return urls
+        }
+    }
+}
+
+public enum FlatViewTruncationReason: Equatable, Hashable, Sendable {
+    case maxItems(limit: Int)
+    case maxDepth(limit: Int)
+    case both(maxItems: Int, maxDepth: Int)
+
+    public var localizedMessage: String {
+        switch self {
+        case .maxItems(let limit):
+            return String(
+                format: GotooL10n.text(
+                    "flatView.truncated.maxItems",
+                    defaultValue: "Showing the first %lld items (flat view item limit reached)."
+                ),
+                Int64(limit)
+            )
+        case .maxDepth(let limit):
+            return String(
+                format: GotooL10n.text(
+                    "flatView.truncated.maxDepth",
+                    defaultValue: "Subfolders deeper than %lld levels were skipped."
+                ),
+                Int64(limit)
+            )
+        case .both(let maxItems, let maxDepth):
+            return String(
+                format: GotooL10n.text(
+                    "flatView.truncated.both",
+                    defaultValue: "Showing up to %lld items within %lld folder levels (flat view limits reached)."
+                ),
+                Int64(maxItems),
+                Int64(maxDepth)
+            )
+        }
+    }
+}
+
+public struct FlatViewOptions: Equatable, Hashable, Sendable {
+    public static let defaultMaxDepth: Int = 32
+    public static let defaultMaxItemCount: Int = 20_000
+    public static let minMaxDepth: Int = 1
+    public static let maxAllowedDepth: Int = 128
+    public static let minMaxItemCount: Int = 100
+    public static let maxAllowedItemCount: Int = 200_000
+
+    public var maxDepth: Int
+    public var maxItemCount: Int
+
+    public init(
+        maxDepth: Int = Self.defaultMaxDepth,
+        maxItemCount: Int = Self.defaultMaxItemCount
+    ) {
+        self.maxDepth = max(0, maxDepth)
+        self.maxItemCount = max(0, maxItemCount)
+    }
+
+    public static func clamped(maxDepth: Int, maxItemCount: Int) -> FlatViewOptions {
+        FlatViewOptions(
+            maxDepth: min(maxAllowedDepth, max(minMaxDepth, maxDepth)),
+            maxItemCount: min(maxAllowedItemCount, max(minMaxItemCount, maxItemCount))
+        )
+    }
+}
+
+public struct FlatViewState: Equatable, Hashable, Sendable {
+    public var scope: FlatViewScope
+    public var maxDepth: Int
+    public var maxItemCount: Int
+    public var truncationReason: FlatViewTruncationReason?
+
+    public init(
+        scope: FlatViewScope = .currentFolder,
+        maxDepth: Int = FlatViewOptions.defaultMaxDepth,
+        maxItemCount: Int = FlatViewOptions.defaultMaxItemCount,
+        truncationReason: FlatViewTruncationReason? = nil
+    ) {
+        self.scope = scope
+        self.maxDepth = max(0, maxDepth)
+        self.maxItemCount = max(0, maxItemCount)
+        self.truncationReason = truncationReason
+    }
+
+    public var options: FlatViewOptions {
+        FlatViewOptions(maxDepth: maxDepth, maxItemCount: maxItemCount)
+    }
 }
 
 public enum PaneLoadAction: Equatable, Sendable {
@@ -3475,6 +3586,7 @@ public struct PaneTabItem: Identifiable, Hashable, Sendable {
     public var cloudBreadcrumbs: [CloudBreadcrumb]
     public var activeArchiveURL: URL?
     public var archiveInternalPath: String
+    public var flatViewState: FlatViewState?
     public var isPinned: Bool
     public var isLocked: Bool
 
@@ -3496,6 +3608,7 @@ public struct PaneTabItem: Identifiable, Hashable, Sendable {
         cloudBreadcrumbs: [CloudBreadcrumb] = [],
         activeArchiveURL: URL? = nil,
         archiveInternalPath: String = "",
+        flatViewState: FlatViewState? = nil,
         isPinned: Bool = false,
         isLocked: Bool = false
     ) {
@@ -3512,6 +3625,7 @@ public struct PaneTabItem: Identifiable, Hashable, Sendable {
         self.cloudBreadcrumbs = cloudBreadcrumbs
         self.activeArchiveURL = activeArchiveURL
         self.archiveInternalPath = archiveInternalPath
+        self.flatViewState = flatViewState
         self.isPinned = isPinned
         self.isLocked = isLocked
     }
@@ -3962,6 +4076,41 @@ public struct PaneState: Identifiable, Sendable {
         set { mutateActivePaneTab { $0.archiveInternalPath = newValue } }
     }
 
+    public var flatViewState: FlatViewState? {
+        get { activePaneTab.flatViewState }
+        set { mutateActivePaneTab { $0.flatViewState = newValue } }
+    }
+
+    public var isLocalDirectoryPane: Bool {
+        activeServerID == nil
+            && activeCloudAccountID == nil
+            && !isBrowsingArchive
+            && !isShowingHome
+            && !isShowingAboutMac
+            && !ProjectHubLocationURL.isHubURL(currentURL)
+            && currentURL.isFileURL
+    }
+
+    public var isFlatViewActive: Bool {
+        flatViewState != nil && isLocalDirectoryPane && !isSearching && activeSmartFolderID == nil
+    }
+
+    public mutating func resetFlatViewState() {
+        flatViewState = nil
+        switch loadState {
+        case .loading(let source, _):
+            if case .localFlatView = source {
+                loadState = .idle
+            }
+        case .failed(let source, _, _, _):
+            if case .localFlatView = source {
+                loadState = .idle
+            }
+        case .idle:
+            break
+        }
+    }
+
     public static func makeLocalLoadErrorState(error: DirectoryLoadError, canGoUp: Bool) -> PaneLoadState {
         var actions: [PaneLoadAction] = []
         if error.showsPrivacySettingsAction {
@@ -4040,7 +4189,7 @@ public struct PaneState: Identifiable, Sendable {
         get {
             guard case .failed(let source, _, let message, _) = loadState else { return nil }
             switch source {
-            case .localDirectory, .archiveDirectory, .archiveSearch:
+            case .localDirectory, .localFlatView, .archiveDirectory, .archiveSearch:
                 return nil
             case .cloudDirectory, .cloudSearch:
                 return message
@@ -4070,7 +4219,7 @@ public struct PaneState: Identifiable, Sendable {
             switch source {
             case .webdav, .sftp, .ftp:
                 return message
-            case .localDirectory, .cloudDirectory, .cloudSearch, .archiveDirectory, .archiveSearch:
+            case .localDirectory, .localFlatView, .cloudDirectory, .cloudSearch, .archiveDirectory, .archiveSearch:
                 return nil
             }
         }

@@ -840,6 +840,19 @@ public final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate,
         viewMenu.addItem(.separator())
         viewMenu.addItem(
             makeItem(
+                GotooL10n.text("menu.view.flatView", defaultValue: "Flat View", comment: "Toggle flat view menu item"),
+                #selector(toggleFlatView), key: "b", mods: [.control], actionID: .toggleFlatView))
+        viewMenu.addItem(
+            makeItem(
+                GotooL10n.text(
+                    "menu.view.flatViewSelectedFolders",
+                    defaultValue: "Flat View for Selected Folders",
+                    comment: "Flat view for selected folders menu item"
+                ),
+                #selector(toggleFlatViewSelectedFolders), key: "b", mods: [.control, .shift], actionID: .toggleFlatViewSelected))
+        viewMenu.addItem(.separator())
+        viewMenu.addItem(
+            makeItem(
                 GotooL10n.text("menu.view.zoomInIcons", defaultValue: "Zoom In Icons", comment: "Zoom in icons menu item"), #selector(zoomInIcons), key: "=",
                 mods: [.command], actionID: .zoomIn))
         viewMenu.addItem(
@@ -1856,6 +1869,22 @@ public final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate,
             return hasSel
         case #selector(renameSelected):
             return sel.count == 1
+        case #selector(toggleFlatView):
+            guard let pane else {
+                menuItem.state = .off
+                return false
+            }
+            menuItem.state = pane.isFlatViewActive ? .on : .off
+            return pane.isLocalDirectoryPane
+        case #selector(toggleFlatViewSelectedFolders):
+            guard let pane, pane.isLocalDirectoryPane else {
+                menuItem.state = .off
+                return false
+            }
+            let isSelectedFlat = pane.isFlatViewActive && (pane.flatViewState?.scope.isSelectedFolders == true)
+            menuItem.state = isSelectedFlat ? .on : .off
+            if isSelectedFlat { return true }
+            return sel.contains { $0.isDirectory && !$0.isPackage && !$0.isRemote && $0.url.isFileURL }
         case #selector(stepInspectorWidthMenuItem(_:)),
             #selector(setInspectorRatioMenuItem(_:)),
             #selector(equalizeContentSplitMenuItem):
@@ -2092,6 +2121,8 @@ public final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate,
     @objc private func switchView(_ sender: NSMenuItem) {
         if let m = ViewMode.allCases[safe: sender.tag] { activeController?.setViewMode(m) }
     }
+    @objc private func toggleFlatView() { activeController?.toggleFlatView() }
+    @objc private func toggleFlatViewSelectedFolders() { activeController?.toggleFlatViewForSelectedFolders() }
     @objc private func zoomInIcons() { activeController?.zoomInIcons() }
     @objc private func zoomOutIcons() { activeController?.zoomOutIcons() }
     @objc private func resetIconZoom() { activeController?.resetIconZoom() }

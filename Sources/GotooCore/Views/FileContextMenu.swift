@@ -48,6 +48,7 @@ public final class FileContextMenu: NSObject {
         case addToStash
         case mergeFolders
         case flattenFolders
+        case flatViewSelectedFolders
         case invertSelection
         case imageTransform(ImageTransform)
         case convertImages
@@ -1648,6 +1649,15 @@ public final class FileContextMenu: NSObject {
             linkMenu.addItem(.separator())
             add(linkMenu, GotooL10n.text("contextMenu.mergeFolders", defaultValue: "Merge Selected Folders…"), #selector(actMergeFolders), enabled: true)
         }
+        if entries.contains(where: { $0.isDirectory && !$0.isPackage && !$0.isRemote && $0.url.isFileURL }) {
+            add(
+                linkMenu,
+                GotooL10n.text("contextMenu.flatViewSelectedFolders", defaultValue: "Flat View for Selected Folders"),
+                #selector(actFlatViewSelectedFolders),
+                enabled: true,
+                actionID: .toggleFlatViewSelected
+            )
+        }
         if entries.contains(where: \.isDirectory) {
             add(linkMenu, GotooL10n.text("contextMenu.flattenFolders", defaultValue: "Flatten Folders"), #selector(actFlattenFolders), enabled: true)
         }
@@ -2050,6 +2060,7 @@ public final class FileContextMenu: NSObject {
     @objc private func actTouchDate() { onAction?(.touchDate) }
     @objc private func actMergeFolders() { onAction?(.mergeFolders) }
     @objc private func actFlattenFolders() { onAction?(.flattenFolders) }
+    @objc private func actFlatViewSelectedFolders() { onAction?(.flatViewSelectedFolders) }
     @objc private func actSetTag(_ sender: NSMenuItem) {
         if let name = sender.representedObject as? String { onAction?(.setTag(name)) }
     }

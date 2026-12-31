@@ -156,6 +156,7 @@ public final class FileListView: NSView {
     private var isUpdatingColumnsProgrammatically: Bool = false
     private static let maxAutoFitSampleRows: Int = 200
     public private(set) var isSearchResultsMode: Bool = false
+    public private(set) var isFlatViewMode: Bool = false
 
     private static let columnSpecs: [String: (title: String, width: CGFloat, minWidth: CGFloat)] = [
         "name": ("名称", 290, 120),
@@ -186,6 +187,13 @@ public final class FileListView: NSView {
     public func setSearchResultsMode(_ active: Bool) {
         guard isSearchResultsMode != active else { return }
         isSearchResultsMode = active
+        syncColumnsAndLayout()
+        table.reloadData()
+    }
+
+    public func setFlatViewMode(_ active: Bool) {
+        guard isFlatViewMode != active else { return }
+        isFlatViewMode = active
         syncColumnsAndLayout()
         table.reloadData()
     }
@@ -420,7 +428,11 @@ public final class FileListView: NSView {
             }
             return cols
         }
-        return settings.resolvedVisibleListColumns(for: currentDirectory)
+        var cols = settings.resolvedVisibleListColumns(for: currentDirectory)
+        if isFlatViewMode && !cols.contains("location") {
+            cols.append("location")
+        }
+        return cols
     }
 
     private var effectiveCalculateAllFolderSizes: Bool {
@@ -469,7 +481,7 @@ public final class FileListView: NSView {
         let settings = AppState.shared.settings
         var allowed = Set(effectiveVisibleListColumns)
         allowed.insert("name")
-        if isSearchResultsMode {
+        if isSearchResultsMode || isFlatViewMode {
             allowed.insert("location")
         }
 
@@ -704,6 +716,11 @@ public final class FileListView: NSView {
             : nil
         switch columnID {
         case "location":
+            if isFlatViewMode,
+                let rel = FileService.relativeLocationString(for: entry.url, relativeTo: currentDirectory)
+            {
+                return (rel, .left)
+            }
             return (entry.formattedLocation, .left)
         case "size":
             return (entry.formattedSize(cachedDirectorySize: cachedSize), .right)

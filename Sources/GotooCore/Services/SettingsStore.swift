@@ -718,6 +718,8 @@ public struct UserSettings: Codable, Sendable {
     public var contextMenuItemOrder: [String] = []
     public var profileSyncEnabled: Bool = false
     public var profileSyncFolderPath: String = ""
+    public var flatViewMaxDepth: Int = FlatViewOptions.defaultMaxDepth
+    public var flatViewMaxItemCount: Int = FlatViewOptions.defaultMaxItemCount
 
     public static let maxMenuBarQuickAccessFolders: Int = 6
     public static let maxMenuBarRecentFolders: Int = 2
@@ -773,6 +775,7 @@ public struct UserSettings: Codable, Sendable {
         case menuBarEnabled, menuBarQuickAccessFolders, menuBarPinnedWorkspaceIDs
         case pinnedQuickActionIDs, hiddenContextMenuItemIDs, contextMenuItemOrder
         case profileSyncEnabled, profileSyncFolderPath
+        case flatViewMaxDepth, flatViewMaxItemCount
     }
 
     private enum LegacyCodingKeys: String, CodingKey {
@@ -1000,6 +1003,11 @@ public struct UserSettings: Codable, Sendable {
         profileSyncEnabled = try c.decodeIfPresent(Bool.self, forKey: .profileSyncEnabled) ?? false
         profileSyncFolderPath = (try c.decodeIfPresent(String.self, forKey: .profileSyncFolderPath) ?? "")
             .trimmingCharacters(in: .whitespacesAndNewlines)
+        let decodedFlatDepth = try c.decodeIfPresent(Int.self, forKey: .flatViewMaxDepth) ?? FlatViewOptions.defaultMaxDepth
+        let decodedFlatItems = try c.decodeIfPresent(Int.self, forKey: .flatViewMaxItemCount) ?? FlatViewOptions.defaultMaxItemCount
+        let clampedFlat = FlatViewOptions.clamped(maxDepth: decodedFlatDepth, maxItemCount: decodedFlatItems)
+        flatViewMaxDepth = clampedFlat.maxDepth
+        flatViewMaxItemCount = clampedFlat.maxItemCount
     }
 
     public static let maxRecentLocationsCount: Int = 50

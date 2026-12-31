@@ -1063,6 +1063,282 @@ public enum FileService {
         }
     }
 
+    public struct FlatViewLoadPayload: Sendable {
+        public let entries: [FileEntry]
+        public let hiddenItemCount: Int
+        public let truncationReason: FlatViewTruncationReason?
+        public let scannedDirectoryCount: Int
+
+        public init(
+            entries: [FileEntry],
+            hiddenItemCount: Int = 0,
+            truncationReason: FlatViewTruncationReason? = nil,
+            scannedDirectoryCount: Int = 0
+        ) {
+            self.entries = entries
+            self.hiddenItemCount = max(0, hiddenItemCount)
+            self.truncationReason = truncationReason
+            self.scannedDirectoryCount = max(0, scannedDirectoryCount)
+        }
+    }
+
+    private struct DirectoryIdentity: Hashable {
+        let dev: Int64
+        let ino: UInt64
+    }
+
+    private static func directoryIdentity(atPath path: String) -> (identity: DirectoryIdentity, isDirectory: Bool)? {
+        var st = stat()
+        guard stat(path, &st) == 0 else { return nil }
+        let isDir = (st.st_mode & S_IFMT) == S_IFDIR
+        return (DirectoryIdentity(dev: Int64(st.st_dev), ino: UInt64(st.st_ino)), isDir)
+    }
+
+    public static func relativeLocationString(for entryURL: URL, relativeTo rootURL: URL?) -> String? {
+        guard entryURL.isFileURL, let rootURL, rootURL.isFileURL else { return nil }
+        let parentPath = entryURL.deletingLastPathComponent().standardizedFileURL.path
+        let rootPath = rootURL.standardizedFileURL.path
+        if parentPath == rootPath {
+            return "."
+        }
+        if rootPath == "/" {
+            let trimmed = parentPath.hasPrefix("/") ? String(parentPath.dropFirst()) : parentPath
+            return trimmed.isEmpty ? "." : trimmed
+        }
+        let prefix = rootPath + "/"
+        if parentPath.hasPrefix(prefix) {
+            let rel = String(parentPath.dropFirst(prefix.count))
+            return rel.isEmpty ? "." : rel
+        }
+        let resolvedParent = entryURL.deletingLastPathComponent().resolvingSymlinksInPath().standardizedFileURL.path
+        let resolvedRoot = rootURL.resolvingSymlinksInPath().standardizedFileURL.path
+        if resolvedParent == resolvedRoot {
+            return "."
+        }
+        let resolvedPrefix = resolvedRoot == "/" ? "/" : resolvedRoot + "/"
+        if resolvedParent.hasPrefix(resolvedPrefix) {
+            let rel = String(resolvedParent.dropFirst(resolvedPrefix.count))
+            return rel.isEmpty ? "." : rel
+        }
+        return nil
+    }
+
+    public static func loadFlatEntriesWithMetadataResult(
+        rootURL: URL,
+        scope: FlatViewScope = .currentFolder,
+        showHidden: Bool = false,
+        sortKey: SortKey = .name,
+        ascending: Bool = true,
+        folderPlacement: FolderPlacement = .top,
+        customHiddenPatterns: [String] = [],
+        options: FlatViewOptions = FlatViewOptions(),
+        isCancelled: () -> Bool = { false }
+    ) -> Result<FlatViewLoadPayload, DirectoryLoadError> {
+        let emptyPayload = FlatViewLoadPayload(entries: [], hiddenItemCount: 0, truncationReason: nil, scannedDirectoryCount: 0)
+        if isCancelled() {
+            return .success(emptyPayload)
+        }
+
+        let fm = FileManager()
+        let rawRoots = scope.rootURLs(paneRoot: rootURL)
+        var queue: [(url: URL, depth: Int)] = []
+        var visitedDirectories: Set<DirectoryIdentity> = []
+        var firstRootError: DirectoryLoadError?
+
+        for rawRoot in rawRoots {
+            if isCancelled() { return .success(emptyPayload) }
+            let stdRoot = rawRoot.standardizedFileURL
+            var isDir: ObjCBool = false
+            let exists = fm.fileExists(atPath: stdRoot.path, isDirectory: &isDir)
+            if exists && !isDir.boolValue {
+                if !scope.isSelectedFolders {
+                    return .failure(.notADirectory(path: stdRoot.path))
+                }
+                if firstRootError == nil {
+                    firstRootError = .notADirectory(path: stdRoot.path)
+                }
+                continue
+            }
+            if !exists {
+                if !scope.isSelectedFolders {
+                    let err: DirectoryLoadError =
+                        isPathPermissionDenied(stdRoot.path)
+                        ? .permissionDenied(path: stdRoot.path)
+                        : .notFound(path: stdRoot.path)
+                    return .failure(err)
+                }
+                if firstRootError == nil {
+                    firstRootError =
+                        isPathPermissionDenied(stdRoot.path)
+                        ? .permissionDenied(path: stdRoot.path)
+                        : .notFound(path: stdRoot.path)
+                }
+                continue
+            }
+            if let info = directoryIdentity(atPath: stdRoot.path) {
+                guard info.isDirectory else { continue }
+                guard visitedDirectories.insert(info.identity).inserted else { continue }
+            }
+            queue.append((stdRoot, 0))
+        }
+
+        if queue.isEmpty {
+            if let firstRootError {
+                return .failure(firstRootError)
+            }
+            return .success(emptyPayload)
+        }
+
+        var flatResourceKeys = standardResourceKeys
+        for extraKey: URLResourceKey in [.isDirectoryKey, .isPackageKey, .isSymbolicLinkKey, .isHiddenKey]
+        where !flatResourceKeys.contains(extraKey) {
+            flatResourceKeys.append(extraKey)
+        }
+        let keySet = Set(standardResourceKeys)
+        let flatKeySet = Set(flatResourceKeys)
+        let activePatterns =
+            customHiddenPatterns
+            .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
+            .filter { !$0.isEmpty }
+
+        let maxDepth = options.maxDepth
+        let maxItemCount = options.maxItemCount
+
+        var entries: [FileEntry] = []
+        var hiddenCount = 0
+        var scannedDirectoryCount = 0
+        var hitDepthCap = false
+        var hitItemCap = false
+        var head = 0
+
+        outerLoop: while head < queue.count {
+            if isCancelled() { return .success(emptyPayload) }
+            let (dirURL, depth) = queue[head]
+            head += 1
+
+            let items: [URL]
+            do {
+                items = try fm.contentsOfDirectory(
+                    at: dirURL,
+                    includingPropertiesForKeys: flatResourceKeys,
+                    options: []
+                )
+            } catch {
+                if isCancelled() { return .success(emptyPayload) }
+                if depth == 0 && !scope.isSelectedFolders {
+                    return .failure(classifyDirectoryError(error, path: dirURL.path))
+                }
+                continue
+            }
+            scannedDirectoryCount += 1
+
+            for itemURL in items {
+                if isCancelled() { return .success(emptyPayload) }
+                let fileName = itemURL.lastPathComponent
+                if !showHidden, isItemHidden(itemURL, fileName: fileName, activePatterns: activePatterns) {
+                    hiddenCount += 1
+                    continue
+                }
+
+                let vals = try? itemURL.resourceValues(forKeys: flatKeySet)
+                let isPackage = vals?.isPackage ?? false
+                let isSymlink = vals?.isSymbolicLink ?? false
+                let isDirectory = vals?.isDirectory ?? false
+
+                if !isPackage && (isDirectory || isSymlink) {
+                    if let info = directoryIdentity(atPath: itemURL.path), info.isDirectory {
+                        let symlinkTargetIsPackage: Bool
+                        if isSymlink {
+                            let resolved = itemURL.resolvingSymlinksInPath()
+                            symlinkTargetIsPackage = (try? resolved.resourceValues(forKeys: [.isPackageKey]).isPackage) ?? false
+                        } else {
+                            symlinkTargetIsPackage = false
+                        }
+                        if !symlinkTargetIsPackage {
+                            if visitedDirectories.contains(info.identity) {
+                                continue
+                            }
+                            if depth >= maxDepth {
+                                hitDepthCap = true
+                                continue
+                            }
+                            visitedDirectories.insert(info.identity)
+                            queue.append((itemURL, depth + 1))
+                            continue
+                        }
+                    }
+                }
+
+                if entries.count >= maxItemCount {
+                    hitItemCap = true
+                    break outerLoop
+                }
+                entries.append(makeEntry(for: itemURL, keys: keySet))
+            }
+        }
+
+        if isCancelled() { return .success(emptyPayload) }
+
+        let truncationReason: FlatViewTruncationReason?
+        if hitItemCap && hitDepthCap {
+            truncationReason = .both(maxItems: maxItemCount, maxDepth: maxDepth)
+        } else if hitItemCap {
+            truncationReason = .maxItems(limit: maxItemCount)
+        } else if hitDepthCap {
+            truncationReason = .maxDepth(limit: maxDepth)
+        } else {
+            truncationReason = nil
+        }
+
+        let sorted = sortEntries(entries, by: sortKey, ascending: ascending, folderPlacement: folderPlacement)
+        return .success(
+            FlatViewLoadPayload(
+                entries: sorted,
+                hiddenItemCount: hiddenCount,
+                truncationReason: truncationReason,
+                scannedDirectoryCount: scannedDirectoryCount
+            )
+        )
+    }
+
+    public static func loadFlatEntriesWithMetadataResultAsync(
+        rootURL: URL,
+        scope: FlatViewScope = .currentFolder,
+        showHidden: Bool = false,
+        sortKey: SortKey = .name,
+        ascending: Bool = true,
+        folderPlacement: FolderPlacement = .top,
+        customHiddenPatterns: [String] = [],
+        options: FlatViewOptions = FlatViewOptions()
+    ) async -> Result<FlatViewLoadPayload, DirectoryLoadError> {
+        let emptyPayload = FlatViewLoadPayload(entries: [], hiddenItemCount: 0, truncationReason: nil, scannedDirectoryCount: 0)
+        if Task.isCancelled {
+            return .success(emptyPayload)
+        }
+
+        let cancelledFlag = OSAllocatedUnfairLock(initialState: false)
+        return await withTaskCancellationHandler {
+            if Task.isCancelled || cancelledFlag.withLock({ $0 }) {
+                return .success(emptyPayload)
+            }
+            return await BlockingIOExecutor.run(qos: .userInitiated) { () -> Result<FlatViewLoadPayload, DirectoryLoadError> in
+                loadFlatEntriesWithMetadataResult(
+                    rootURL: rootURL,
+                    scope: scope,
+                    showHidden: showHidden,
+                    sortKey: sortKey,
+                    ascending: ascending,
+                    folderPlacement: folderPlacement,
+                    customHiddenPatterns: customHiddenPatterns,
+                    options: options,
+                    isCancelled: { cancelledFlag.withLock { $0 } }
+                )
+            }
+        } onCancel: {
+            cancelledFlag.withLock { $0 = true }
+        }
+    }
+
     /// 异步、可协作取消的目录条目加载（返回类型化 Result）：在后台执行目录枚举、通配符过滤、元数据构造与排序，避免阻塞主线程。
     /// 任务取消时返回 `.success([])`，不将取消误判为 `DirectoryLoadError`。
     public static func loadEntriesResultAsync(

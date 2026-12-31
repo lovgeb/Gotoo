@@ -43,6 +43,7 @@ public final class FileBrowserView: NSView, NSTextFieldDelegate {
     public var onDownloadsGroupBySelected: ((GroupByKey) -> Void)?
     public var onDownloadsTidyRequested: (() -> Void)?
     public var onDownloadsTidyBarDismissed: (() -> Void)?
+    public var onExitFlatViewRequested: (() -> Void)?
     public var onOpenHubItem: ((ProjectHubItem) -> Void)?
     public var onSelectHubItem: ((ProjectHubItem?) -> Void)?
     public var onDropURLsToHub: ((UUID, [URL]) -> Void)?
@@ -92,6 +93,7 @@ public final class FileBrowserView: NSView, NSTextFieldDelegate {
     }
     public let searchFilterBar = SearchFilterBarView(frame: .zero)
     public let downloadsTidyBar = DownloadsTidyBarView(frame: .zero)
+    public let flatViewBar = FlatViewBarView(frame: .zero)
     public let loadStateOverlay = PaneLoadStateOverlayView(frame: .zero)
     public var isDownloadsTidyBarDismissed: Bool = false {
         didSet {
@@ -120,7 +122,7 @@ public final class FileBrowserView: NSView, NSTextFieldDelegate {
     public var remoteReconnectButtonTitle: String {
         guard case .failed(let source, _, _, _) = loadStateOverlay.loadState else { return "" }
         switch source {
-        case .localDirectory, .archiveDirectory, .archiveSearch:
+        case .localDirectory, .localFlatView, .archiveDirectory, .archiveSearch:
             return ""
         case .cloudDirectory, .cloudSearch:
             return "重新授权"
@@ -170,6 +172,7 @@ public final class FileBrowserView: NSView, NSTextFieldDelegate {
         projectHubView.setTypographyTier(tier)
         searchFilterBar.setTypographyTier(tier)
         downloadsTidyBar.setTypographyTier(tier)
+        flatViewBar.setTypographyTier(tier)
         loadStateOverlay.setTypographyTier(tier)
         homeStartView.setTypographyTier(tier)
         aboutThisMacView.setTypographyTier(tier)
@@ -269,6 +272,12 @@ public final class FileBrowserView: NSView, NSTextFieldDelegate {
             self.onDownloadsTidyBarDismissed?()
         }
         addSubview(downloadsTidyBar)
+
+        flatViewBar.isHidden = true
+        flatViewBar.onExitRequested = { [weak self] in
+            self?.onExitFlatViewRequested?()
+        }
+        addSubview(flatViewBar)
 
         loadStateOverlay.onAction = { [weak self] action in
             guard let self else { return }
@@ -495,6 +504,20 @@ public final class FileBrowserView: NSView, NSTextFieldDelegate {
             downloadsTidyBar.frame = .zero
         }
 
+        let showFlatViewBar = shouldShowFlatViewBar(for: lastPane)
+        let flatViewBarH: CGFloat = showFlatViewBar ? FlatViewBarView.barHeight : 0
+        let wasFlatViewBarHidden = flatViewBar.isHidden
+        flatViewBar.isHidden = !showFlatViewBar
+        if wasFlatViewBarHidden != flatViewBar.isHidden {
+            notifyKeyViewLoopNeedsRebuild()
+        }
+        if showFlatViewBar {
+            let flatViewY = max(barH, bounds.height - searchBarH - downloadsBarH - flatViewBarH)
+            flatViewBar.frame = NSRect(x: 0, y: flatViewY, width: bounds.width, height: flatViewBarH)
+        } else {
+            flatViewBar.frame = .zero
+        }
+
         quickFilterBar.isHidden = !isQuickFilterOpen
         quickFilterBar.frame = NSRect(x: 0, y: 0, width: bounds.width, height: barH)
         if isQuickFilterOpen {
@@ -510,7 +533,7 @@ public final class FileBrowserView: NSView, NSTextFieldDelegate {
                 quickFilterField.frame = NSRect(x: 32, y: 0, width: max(40, quickFilterCloseBtn.frame.minX - 38), height: barH)
             }
         }
-        let contentFrame = NSRect(x: 0, y: barH, width: bounds.width, height: max(0, bounds.height - barH - searchBarH - downloadsBarH))
+        let contentFrame = NSRect(x: 0, y: barH, width: bounds.width, height: max(0, bounds.height - barH - searchBarH - downloadsBarH - flatViewBarH))
         let preferredBannerH = loadStateOverlay.preferredTopBannerHeight(forWidth: contentFrame.width)
         let bannerH = min(contentFrame.height, max(0, preferredBannerH))
         if bannerH > 0 {
@@ -626,6 +649,7 @@ public final class FileBrowserView: NSView, NSTextFieldDelegate {
         unfilteredEntries = pane.entries
         let isSearchOrSmart = pane.isSearching || pane.activeSmartFolderID != nil
         listView.setSearchResultsMode(isSearchOrSmart)
+        listView.setFlatViewMode(pane.isFlatViewActive)
         iconsView.isSearchResultsMode = isSearchOrSmart
         listView.currentDirectory = pane.currentURL
         iconsView.currentDirectory = pane.currentURL
@@ -649,6 +673,7 @@ public final class FileBrowserView: NSView, NSTextFieldDelegate {
             ruleGroup: pane.activeSearchRuleGroup
         )
         updateDownloadsTidyBar(for: pane)
+        updateFlatViewBar(for: pane)
         columnsView.currentArchiveAllEntries = pane.archiveAllEntries
         loadStateOverlay.update(state: pane.loadState, hasEntries: !pane.entries.isEmpty)
         if let hubID = ProjectHubLocationURL.parse(pane.currentURL) {
@@ -1025,6 +1050,7 @@ public final class FileBrowserView: NSView, NSTextFieldDelegate {
         spatialView.applyTheme()
         searchFilterBar.applyTheme()
         downloadsTidyBar.applyTheme()
+        flatViewBar.applyTheme()
         loadStateOverlay.applyTheme()
         homeStartView.applyTheme()
         aboutThisMacView.applyTheme()
@@ -1083,6 +1109,7 @@ public final class FileBrowserView: NSView, NSTextFieldDelegate {
             !isDownloadsTidyBarDismissed,
             pane.localLoadError == nil,
             !pane.isSearching,
+            !pane.isFlatViewActive,
             pane.activeSmartFolderID == nil,
             !pane.isBrowsingArchive,
             Self.isDownloadsDirectory(pane.currentURL)
@@ -1090,6 +1117,32 @@ public final class FileBrowserView: NSView, NSTextFieldDelegate {
             return false
         }
         return true
+    }
+
+    private func shouldShowFlatViewBar(for pane: PaneState?) -> Bool {
+        guard let pane,
+            pane.localLoadError == nil,
+            pane.isFlatViewActive
+        else {
+            return false
+        }
+        return true
+    }
+
+    private func updateFlatViewBar(for pane: PaneState) {
+        let wasHidden = flatViewBar.isHidden
+        let showBar = shouldShowFlatViewBar(for: pane)
+        flatViewBar.isHidden = !showBar
+        if wasHidden != flatViewBar.isHidden {
+            notifyKeyViewLoopNeedsRebuild()
+        }
+        guard showBar, let flatState = pane.flatViewState else { return }
+        flatViewBar.update(
+            scope: flatState.scope,
+            rootFolderName: pane.currentURL.lastPathComponent,
+            itemCount: pane.entries.count,
+            isTruncated: flatState.truncationReason != nil
+        )
     }
 
     private func updateDownloadsTidyBar(for pane: PaneState) {

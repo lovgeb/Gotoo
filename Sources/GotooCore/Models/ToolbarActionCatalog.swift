@@ -19,6 +19,7 @@ public enum ToolbarActionID: String, CaseIterable, Codable, Hashable, Sendable {
     case connectServer
     case showHiddenFiles
     case newTab
+    case flatView
 
     /// Default Group B toolbar action arrangement matching Gotoo's classic layout.
     public static let defaultOrder: [ToolbarActionID] = [
@@ -34,7 +35,7 @@ public enum ToolbarActionID: String, CaseIterable, Codable, Hashable, Sendable {
         switch self {
         case .layout, .syncBrowsing, .stash, .share, .appearance:
             return true
-        case .newFolder, .moveToTrash, .rename, .compress, .quickLook, .getInfo, .connectServer, .showHiddenFiles, .newTab:
+        case .newFolder, .moveToTrash, .rename, .compress, .quickLook, .getInfo, .connectServer, .showHiddenFiles, .newTab, .flatView:
             return false
         }
     }
@@ -69,6 +70,8 @@ public enum ToolbarActionID: String, CaseIterable, Codable, Hashable, Sendable {
             return GotooL10n.text("toolbar.action.showHiddenFiles", defaultValue: "Show Hidden Files")
         case .newTab:
             return GotooL10n.text("toolbar.action.newTab", defaultValue: "New Tab")
+        case .flatView:
+            return GotooL10n.text("toolbar.action.flatView", defaultValue: "Flat View")
         }
     }
 
@@ -102,6 +105,8 @@ public enum ToolbarActionID: String, CaseIterable, Codable, Hashable, Sendable {
             return "eye.slash"
         case .newTab:
             return "plus.square.on.square"
+        case .flatView:
+            return "list.bullet.indent"
         }
     }
 
@@ -135,6 +140,8 @@ public enum ToolbarActionID: String, CaseIterable, Codable, Hashable, Sendable {
             return .toggleHidden
         case .newTab:
             return .newTab
+        case .flatView:
+            return .toggleFlatView
         }
     }
 
@@ -180,6 +187,8 @@ public struct ToolbarSelectionState: Equatable, Sendable {
     public var canGetInfoSelection: Bool
     public var canShareSelection: Bool
     public var showHiddenFiles: Bool
+    public var canToggleFlatView: Bool
+    public var isFlatViewActive: Bool
 
     public init(
         canCreateFolder: Bool = true,
@@ -189,7 +198,9 @@ public struct ToolbarSelectionState: Equatable, Sendable {
         canQuickLookSelection: Bool = false,
         canGetInfoSelection: Bool = false,
         canShareSelection: Bool = false,
-        showHiddenFiles: Bool = false
+        showHiddenFiles: Bool = false,
+        canToggleFlatView: Bool = false,
+        isFlatViewActive: Bool = false
     ) {
         self.canCreateFolder = canCreateFolder
         self.canTrashSelection = canTrashSelection
@@ -199,6 +210,8 @@ public struct ToolbarSelectionState: Equatable, Sendable {
         self.canGetInfoSelection = canGetInfoSelection
         self.canShareSelection = canShareSelection
         self.showHiddenFiles = showHiddenFiles
+        self.canToggleFlatView = canToggleFlatView
+        self.isFlatViewActive = isFlatViewActive
     }
 }
 

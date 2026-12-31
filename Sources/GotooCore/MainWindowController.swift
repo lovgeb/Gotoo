@@ -1857,6 +1857,7 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
         toolbarView.onConnectServer = { [weak self] in self?.showConnectServer() }
         toolbarView.onToggleHiddenFiles = { [weak self] in self?.state.toggleShowHiddenFiles() }
         toolbarView.onNewTab = { [weak self] in self?.newTab() }
+        toolbarView.onToggleFlatView = { [weak self] in self?.toggleFlatView() }
         toolbarView.onCustomizeToolbar = { [weak self] anchor in
             self?.showToolbarCustomizer(relativeTo: anchor)
         }
@@ -2402,6 +2403,9 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
             for pane in self.state.activeTab?.visiblePanes ?? [] {
                 self.workspaceGrid.paneView(for: pane.id)?.browserView.isDownloadsTidyBarDismissed = true
             }
+        }
+        paneProxy.onExitFlatViewRequested = { [weak self] pid in
+            self?.exitFlatView(inPane: pid)
         }
         paneProxy.onOpenSystemSettings = { [weak self] in
             if let self {
@@ -3601,7 +3605,9 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
             canQuickLookSelection: !selection.isEmpty,
             canGetInfoSelection: !selection.isEmpty || (pane != nil && pane?.isShowingHome == false),
             canShareSelection: !QuickActionsService.localMaterializedURLs(from: selection).isEmpty,
-            showHiddenFiles: state.settings.showHiddenFiles
+            showHiddenFiles: state.settings.showHiddenFiles,
+            canToggleFlatView: pane?.isLocalDirectoryPane == true,
+            isFlatViewActive: pane?.isFlatViewActive == true
         )
     }
 
@@ -3836,6 +3842,7 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
         folderPlacement: FolderPlacement,
         showHidden: Bool,
         customHiddenPatterns: [String],
+        flatViewState: FlatViewState? = nil,
         onlyUpdateIfChanged: Bool = false,
         reloadNestedViews: Bool = false,
         selecting pendingSelection: Set<URL>? = nil,
@@ -3854,15 +3861,42 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
             effectivePendingSelection = nil
         }
         let token = beginPaneLoad(for: paneID, preservePendingSelection: effectivePendingSelection != nil)
+        if flatViewState != nil, !onlyUpdateIfChanged {
+            let loadingMessage = GotooL10n.text("flatView.loading.message", defaultValue: "Scanning subfolders for Flat View…")
+            state.updatePane(id: paneID) { p in
+                p.loadState = .loading(source: .localFlatView, message: loadingMessage)
+            }
+            syncWorkspace()
+        }
         directoryLoadTaskByPane[paneID] = Task { @MainActor [weak self] in
-            let loadResult = await FileService.loadEntriesWithMetadataResultAsync(
-                at: url,
-                showHidden: showHidden,
-                sortKey: sortKey,
-                ascending: ascending,
-                folderPlacement: folderPlacement,
-                customHiddenPatterns: customHiddenPatterns
-            )
+            let loadResult: Result<(entries: [FileEntry], hiddenItemCount: Int, truncationReason: FlatViewTruncationReason?), DirectoryLoadError>
+            if let flatViewState {
+                let flatResult = await FileService.loadFlatEntriesWithMetadataResultAsync(
+                    rootURL: url,
+                    scope: flatViewState.scope,
+                    showHidden: showHidden,
+                    sortKey: sortKey,
+                    ascending: ascending,
+                    folderPlacement: folderPlacement,
+                    customHiddenPatterns: customHiddenPatterns,
+                    options: flatViewState.options
+                )
+                loadResult = flatResult.map {
+                    (entries: $0.entries, hiddenItemCount: $0.hiddenItemCount, truncationReason: $0.truncationReason)
+                }
+            } else {
+                let dirResult = await FileService.loadEntriesWithMetadataResultAsync(
+                    at: url,
+                    showHidden: showHidden,
+                    sortKey: sortKey,
+                    ascending: ascending,
+                    folderPlacement: folderPlacement,
+                    customHiddenPatterns: customHiddenPatterns
+                )
+                loadResult = dirResult.map {
+                    (entries: $0.entries, hiddenItemCount: $0.hiddenItemCount, truncationReason: nil)
+                }
+            }
             guard let self else { return }
             defer {
                 if self.remoteLoadTokenByPane[paneID] == token {
@@ -3876,7 +3910,8 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
                 currentPane.activeServerID == nil,
                 !currentPane.isSearching,
                 currentPane.currentURL.isFileURL,
-                currentPane.currentURL.standardizedFileURL.path == targetPath
+                currentPane.currentURL.standardizedFileURL.path == targetPath,
+                currentPane.flatViewState?.scope == flatViewState?.scope
             else {
                 self.pendingSelectionByPane.removeValue(forKey: paneID)
                 return
@@ -3886,6 +3921,7 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
             case .success(let payload):
                 let loaded = payload.entries
                 let hiddenCount = payload.hiddenItemCount
+                let truncationReason = payload.truncationReason
                 let latestPlacement = self.state.settings.folderPlacement
                 let finalEntries: [FileEntry]
                 if currentPane.sortKey != sortKey || currentPane.sortAscending != ascending || latestPlacement != folderPlacement {
@@ -3904,6 +3940,7 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
                     && !wasInErrorState
                     && effectivePendingSelection == nil
                     && currentPane.hiddenItemCount == hiddenCount
+                    && currentPane.flatViewState?.truncationReason == truncationReason
                     && FileEntry.listContentEquals(finalEntries, currentPane.entries)
                 {
                     if reloadNestedViews {
@@ -3935,7 +3972,19 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
                     p.entries = finalEntries
                     p.hiddenItemCount = hiddenCount
                     p.searchSnippets = [:]
-                    p.loadState = .idle
+                    if flatViewState != nil {
+                        p.flatViewState?.truncationReason = truncationReason
+                    }
+                    if let truncationReason {
+                        p.loadState = .failed(
+                            source: .localFlatView,
+                            title: GotooL10n.text("flatView.truncated.title", defaultValue: "Flat View Truncated"),
+                            message: truncationReason.localizedMessage,
+                            actions: []
+                        )
+                    } else {
+                        p.loadState = .idle
+                    }
                     if !matchedSelectionURLs.isEmpty {
                         p.selection = matchedSelectionURLs
                         p.resolvedSelectedEntries = matchedEntries
@@ -4076,6 +4125,7 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
                 }
                 pane.currentURL = url
                 pane.resetSearchState()
+                pane.resetFlatViewState()
                 pane.selection = []
                 pane.resolvedSelectedEntries = []
                 pane.entries = []
@@ -4161,6 +4211,7 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
                 pane.archiveInternalPath = ""
                 pane.archiveAllEntries = []
                 pane.resetSearchState()
+                pane.resetFlatViewState()
                 pane.entries = []
                 pane.selection = []
                 pane.resolvedSelectedEntries = []
@@ -4190,6 +4241,7 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
                 pane.archiveInternalPath = ""
                 pane.archiveAllEntries = []
                 pane.resetSearchState()
+                pane.resetFlatViewState()
                 pane.entries = []
                 pane.selection = []
                 pane.resolvedSelectedEntries = []
@@ -4231,6 +4283,7 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
             }
             pane.currentURL = std
             pane.resetSearchState()
+            pane.resetFlatViewState()
             if pane.searchScope == .remote {
                 pane.searchScope = .currentFolder
             }
@@ -4476,10 +4529,126 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
             folderPlacement: settings.folderPlacement,
             showHidden: settings.showHiddenFiles,
             customHiddenPatterns: settings.customHiddenPatterns,
+            flatViewState: pane.flatViewState,
             reloadNestedViews: true,
             selecting: pendingSelection,
             updateStatusOnComplete: pane.localLoadError != nil,
             onLoaded: onLoaded
+        )
+    }
+
+    public func toggleFlatView(inPane paneID: UUID? = nil) {
+        let targetID = paneID ?? state.activePane?.id
+        guard let pid = targetID,
+            let pane = state.activeTab?.panes.first(where: { $0.id == pid })
+        else { return }
+        guard pane.isLocalDirectoryPane else {
+            state.setStatus(
+                GotooL10n.text("flatView.status.localOnly", defaultValue: "Flat View is only available in local folders"),
+                severity: .info
+            )
+            return
+        }
+        if pane.isFlatViewActive {
+            exitFlatView(inPane: pid)
+        } else {
+            enterFlatView(inPane: pid, scope: .currentFolder)
+        }
+    }
+
+    public func toggleFlatViewForSelectedFolders(inPane paneID: UUID? = nil) {
+        let targetID = paneID ?? state.activePane?.id
+        guard let pid = targetID,
+            let pane = state.activeTab?.panes.first(where: { $0.id == pid })
+        else { return }
+        guard pane.isLocalDirectoryPane else {
+            state.setStatus(
+                GotooL10n.text("flatView.status.localOnly", defaultValue: "Flat View is only available in local folders"),
+                severity: .info
+            )
+            return
+        }
+        let selectedDirs = pane.selectedEntries
+            .filter { $0.isDirectory && !$0.isPackage && !$0.isRemote && $0.url.isFileURL }
+            .map { $0.url.standardizedFileURL }
+        if !selectedDirs.isEmpty {
+            enterFlatView(inPane: pid, scope: .selectedFolders(selectedDirs))
+        } else if pane.isFlatViewActive {
+            exitFlatView(inPane: pid)
+        } else {
+            state.setStatus(
+                GotooL10n.text("flatView.status.selectFolders", defaultValue: "Select one or more folders to open Flat View for selected folders"),
+                severity: .info
+            )
+        }
+    }
+
+    public func enterFlatView(inPane paneID: UUID? = nil, scope: FlatViewScope) {
+        let targetID = paneID ?? state.activePane?.id
+        guard let pid = targetID,
+            let pane = state.activeTab?.panes.first(where: { $0.id == pid })
+        else { return }
+        guard pane.isLocalDirectoryPane else {
+            state.setStatus(
+                GotooL10n.text("flatView.status.localOnly", defaultValue: "Flat View is only available in local folders"),
+                severity: .info
+            )
+            return
+        }
+        let settings = state.settings
+        let flatState = FlatViewState(
+            scope: scope,
+            maxDepth: settings.flatViewMaxDepth,
+            maxItemCount: settings.flatViewMaxItemCount
+        )
+        var hadSearchState = false
+        state.updatePane(id: pid) { p in
+            hadSearchState = Self.hasActiveSearchUIState(p)
+            p.resetSearchState()
+            p.flatViewState = flatState
+            p.selection = []
+            p.resolvedSelectedEntries = []
+        }
+        clearToolbarSearchIfNeeded(for: pid, hadSearchState: hadSearchState)
+        syncWorkspace()
+        syncToolbarAndStatus()
+        scheduleLocalDirectoryLoad(
+            for: pid,
+            url: pane.currentURL,
+            sortKey: pane.sortKey,
+            ascending: pane.sortAscending,
+            folderPlacement: settings.folderPlacement,
+            showHidden: settings.showHiddenFiles,
+            customHiddenPatterns: settings.customHiddenPatterns,
+            flatViewState: flatState,
+            updateStatusOnComplete: true
+        )
+    }
+
+    public func exitFlatView(inPane paneID: UUID? = nil) {
+        let targetID = paneID ?? state.activePane?.id
+        guard let pid = targetID,
+            let pane = state.activeTab?.panes.first(where: { $0.id == pid }),
+            pane.flatViewState != nil
+        else { return }
+        state.updatePane(id: pid) { p in
+            p.resetFlatViewState()
+            p.selection = []
+            p.resolvedSelectedEntries = []
+        }
+        syncWorkspace()
+        syncToolbarAndStatus()
+        let settings = state.settings
+        scheduleLocalDirectoryLoad(
+            for: pid,
+            url: pane.currentURL,
+            sortKey: pane.sortKey,
+            ascending: pane.sortAscending,
+            folderPlacement: settings.folderPlacement,
+            showHidden: settings.showHiddenFiles,
+            customHiddenPatterns: settings.customHiddenPatterns,
+            flatViewState: nil,
+            updateStatusOnComplete: true
         )
     }
 
@@ -4591,6 +4760,7 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
                 folderPlacement: settings.folderPlacement,
                 showHidden: settings.showHiddenFiles,
                 customHiddenPatterns: settings.customHiddenPatterns,
+                flatViewState: pane.flatViewState,
                 onlyUpdateIfChanged: true,
                 reloadNestedViews: true
             )
@@ -4613,6 +4783,7 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
                     folderPlacement: settings.folderPlacement,
                     showHidden: settings.showHiddenFiles,
                     customHiddenPatterns: settings.customHiddenPatterns,
+                    flatViewState: pane.flatViewState,
                     reloadNestedViews: true
                 )
             } else {
@@ -6896,6 +7067,9 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
         }
 
         statusBar.clearInlineAction()
+        if pane.flatViewState != nil {
+            state.updatePane(id: pid) { $0.resetFlatViewState() }
+        }
         let shouldPreserveSmartFolderPredicate =
             smartFolder == nil
             && effectiveScope == .spotlight
@@ -12890,6 +13064,7 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
                 pane.entries = []
                 pane.selection = []
                 pane.resolvedSelectedEntries = []
+                pane.resetFlatViewState()
                 if !preserveSearchUIState {
                     pane.resetSearchState()
                 }
@@ -12954,6 +13129,7 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
                 pane.entries = sorted
                 pane.selection = []
                 pane.resolvedSelectedEntries = []
+                pane.resetFlatViewState()
                 if !preserveSearchUIState {
                     pane.resetSearchState()
                 }
@@ -13008,6 +13184,7 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
             pane.selection = []
             pane.resolvedSelectedEntries = []
             pane.resetSearchState()
+            pane.resetFlatViewState()
             pane.activeServerID = nil
             pane.remotePath = nil
             pane.activeCloudAccountID = nil
@@ -14847,6 +15024,7 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
             }
             p.currentURL = targetURL
             p.resetSearchState()
+            p.resetFlatViewState()
             if descriptor.setsRemoteSearchScope {
                 p.searchScope = .remote
             }
@@ -14890,6 +15068,7 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
         state.updatePane(id: paneID) { p in
             p.currentURL = resolvedURL
             p.resetSearchState()
+            p.resetFlatViewState()
             if descriptor.setsRemoteSearchScope {
                 p.searchScope = .remote
             }
@@ -16540,6 +16719,14 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
             mergeSelectedFolders(sel)
         case .flattenFolders:
             flattenSelectedFolders(sel)
+        case .flatViewSelectedFolders:
+            let folderURLs =
+                sel
+                .filter { $0.isDirectory && !$0.isPackage && !$0.isRemote && $0.url.isFileURL }
+                .map { $0.url.standardizedFileURL }
+            if !folderURLs.isEmpty {
+                enterFlatView(inPane: pid, scope: .selectedFolders(folderURLs))
+            }
         case .setTag(let tag): applyTag(tag, to: sel)
         case .editTags: showTagEditorPopover(for: sel)
         case .chooseFolderSymbol: showFolderSymbolPicker(for: sel)
@@ -18416,6 +18603,8 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
             case "moveToOtherPane": moveSelectedToOtherPane()
             case "maximizePane": toggleMaximizeActivePane()
             case "toggleSync": state.toggleSyncBrowsing()
+            case "toggleFlatView": toggleFlatView()
+            case "toggleFlatViewSelected": toggleFlatViewForSelectedFolders()
             case "syncSelect": showSyncSelect()
             case "folderSync": showFolderSync()
             case "browseArchive": browseArchive()
@@ -20866,6 +21055,7 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
                 p.activeServerID = nil
                 p.remotePath = nil
                 p.resetSearchState()
+                p.resetFlatViewState()
                 p.entries = []
                 p.selection = []
                 p.resolvedSelectedEntries = []
@@ -20908,6 +21098,7 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
                 p.activeServerID = nil
                 p.remotePath = nil
                 p.resetSearchState()
+                p.resetFlatViewState()
                 p.entries = []
                 p.selection = []
                 p.resolvedSelectedEntries = []
@@ -20973,6 +21164,7 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
             p.archiveInternalPath = ""
             p.archiveAllEntries = []
             p.resetSearchState()
+            p.resetFlatViewState()
             p.selection = []
             p.resolvedSelectedEntries = []
             if isChangingFolder {
