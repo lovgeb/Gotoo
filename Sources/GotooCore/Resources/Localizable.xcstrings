@@ -34191,6 +34191,40 @@
         }
       }
     },
+    "hub.activity.loading": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Scanning recent changes…"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "正在扫描最近更改…"
+          }
+        }
+      }
+    },
+    "hub.activity.missingLocalFolders": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Pinned local folders are currently unavailable or moved."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "已固定的本地文件夹当前不可用或已移动。"
+          }
+        }
+      }
+    },
     "hub.activity.noLocalFolders": {
       "extractionState": "manual",
       "localizations": {
@@ -34204,6 +34238,40 @@
           "stringUnit": {
             "state": "translated",
             "value": "固定本地文件夹即可追踪最近更改。"
+          }
+        }
+      }
+    },
+    "hub.activity.nonFolderItemsOnly": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Changed Lately tracks pinned local folders."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "“最近更改”仅追踪已固定的本地文件夹。"
+          }
+        }
+      }
+    },
+    "hub.activity.offlineVolumesFormat": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Connect %@ to check recent changes."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "连接 %@ 以查看最近更改。"
           }
         }
       }
