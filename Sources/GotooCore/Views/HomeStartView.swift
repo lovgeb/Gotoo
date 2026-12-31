@@ -1,5 +1,6 @@
 import AppKit
 import Foundation
+import UniformTypeIdentifiers
 
 /// Pure AppKit Home start view hosted inside `FileBrowserView` for the virtual `gotoo-home://start` location.
 /// Renders customizable responsive modules (Quick Launch & Live Inline Search, Smart Recents, Downloads Inbox,
@@ -28,6 +29,7 @@ public final class HomeStartView: NSView {
     public var onTrashEntry: ((FileEntry) -> Void)?
     public var onPerformSearch: ((String) -> Void)?
     public var onCustomizationChanged: ((HomeCustomizationSettings) -> Void)?
+    public var onCustomBackgroundSampleChanged: ((HomeBackdropColorSample?) -> Void)?
     public var onFocused: (() -> Void)?
     public var onKeyViewLoopNeedsRebuild: (() -> Void)?
 
@@ -48,6 +50,8 @@ public final class HomeStartView: NSView {
     private let backdropView = HomeBackdropView(frame: .zero)
     private let scrollView = GotooScrollView(frame: .zero)
     private let documentView = FlippedView(frame: .zero)
+    private let dropOverlayView = HomeWallpaperDropOverlayView(frame: .zero)
+    public private(set) var isDropHighlightVisible: Bool = false
 
     private let searchCard = HomeCardView(frame: .zero)
     private let recentsCard = HomeCardView(frame: .zero)
@@ -168,6 +172,16 @@ public final class HomeStartView: NSView {
     internal var downloadsOpenFolderButtonForTesting: GotooPillButton { downloadsOpenFolderButton }
     internal var isCustomBackgroundLoadedForTesting: Bool { loadedCustomBackgroundImage != nil }
     internal var loadedCustomBackgroundCacheKeyForTesting: String { loadedCustomBackgroundCacheKey }
+    internal var dropOverlayViewForTesting: NSView { dropOverlayView }
+
+    public var loadedCustomBackgroundSample: HomeBackdropColorSample? {
+        guard loadedCustomBackgroundImage != nil, let average = loadedCustomBackgroundAverageRGB else { return nil }
+        return HomeBackdropColorSample(
+            averageRGB: average,
+            brightestRGB: loadedCustomBackgroundBrightestRGB ?? average,
+            darkestRGB: loadedCustomBackgroundDarkestRGB ?? average
+        )
+    }
 
     internal var searchFieldForTesting: GotooCapsuleSearchField {
         searchField
@@ -238,6 +252,9 @@ public final class HomeStartView: NSView {
         customizeButton.action = #selector(customizeButtonClicked)
         customizeButton.setAccessibilityLabel(customizeButton.title)
         addSubview(customizeButton)
+        addSubview(dropOverlayView)
+
+        registerForDraggedTypes([.fileURL])
 
         inlineSearchDebouncer.onFire = { [weak self] query, _ in
             self?.executeDebouncedInlineSearch(rawQuery: query)
@@ -555,6 +572,19 @@ public final class HomeStartView: NSView {
     }
 
     /// Synchronously reloads custom image background (used for immediate deterministic testing and fallback verification).
+    private static func customBackgroundCacheKey(
+        path: String,
+        roundedBlur: Int,
+        imageStyle: HomeBackgroundImageStyle
+    ) -> String {
+        switch imageStyle {
+        case .photo:
+            return "\(path)|\(roundedBlur)"
+        case .mosaic:
+            return "\(path)|\(roundedBlur)|mosaic"
+        }
+    }
+
     internal func reloadCustomBackgroundSynchronouslyForTesting() {
         customBackgroundLoadTask?.cancel()
         customBackgroundLoadTask = nil
@@ -570,11 +600,20 @@ public final class HomeStartView: NSView {
             backdropView.customImage = nil
             backdropView.config = bg
             applyTheme(activeThemeOverride)
+            onCustomBackgroundSampleChanged?(nil)
             return
         }
         let roundedBlur = Int(HomeBackgroundConfig.clampBlurRadius(bg.blurRadius).rounded())
-        let cacheKey = "\(bg.customImagePath)|\(roundedBlur)"
-        if let result = HomeBackgroundRenderer.loadCustomImageSync(path: bg.customImagePath, blurRadius: bg.blurRadius) {
+        let cacheKey = Self.customBackgroundCacheKey(
+            path: bg.customImagePath,
+            roundedBlur: roundedBlur,
+            imageStyle: bg.imageStyle
+        )
+        if let result = HomeBackgroundRenderer.loadCustomImageSync(
+            path: bg.customImagePath,
+            blurRadius: bg.blurRadius,
+            imageStyle: bg.imageStyle
+        ) {
             loadedCustomBackgroundImage = result.cgImage
             loadedCustomBackgroundAverageRGB = result.averageRGB
             loadedCustomBackgroundBrightestRGB = result.brightestRGB
@@ -594,6 +633,7 @@ public final class HomeStartView: NSView {
         }
         backdropView.config = bg
         applyTheme(activeThemeOverride)
+        onCustomBackgroundSampleChanged?(loadedCustomBackgroundSample)
     }
 
     private func syncCustomBackgroundIfNeeded() {
@@ -603,6 +643,7 @@ public final class HomeStartView: NSView {
             customBackgroundLoadTask?.cancel()
             customBackgroundLoadTask = nil
             pendingCustomBackgroundCacheKey = ""
+            let hadLoaded = loadedCustomBackgroundImage != nil
             loadedCustomBackgroundImage = nil
             loadedCustomBackgroundAverageRGB = nil
             loadedCustomBackgroundBrightestRGB = nil
@@ -610,10 +651,17 @@ public final class HomeStartView: NSView {
             loadedCustomBackgroundCacheKey = ""
             loadedCustomBackgroundPath = ""
             backdropView.customImage = nil
+            if hadLoaded {
+                onCustomBackgroundSampleChanged?(nil)
+            }
             return
         }
         let roundedBlur = Int(HomeBackgroundConfig.clampBlurRadius(bg.blurRadius).rounded())
-        let cacheKey = "\(bg.customImagePath)|\(roundedBlur)"
+        let cacheKey = Self.customBackgroundCacheKey(
+            path: bg.customImagePath,
+            roundedBlur: roundedBlur,
+            imageStyle: bg.imageStyle
+        )
         if cacheKey == loadedCustomBackgroundCacheKey, loadedCustomBackgroundImage != nil {
             customBackgroundLoadTask?.cancel()
             customBackgroundLoadTask = nil
@@ -626,6 +674,7 @@ public final class HomeStartView: NSView {
         customBackgroundLoadTask?.cancel()
         let path = bg.customImagePath
         let blur = Double(roundedBlur)
+        let style = bg.imageStyle
         let shouldDebounce = loadedCustomBackgroundImage != nil && loadedCustomBackgroundPath == path
         let debounceDuration = shouldDebounce ? customBackgroundBlurDebounceForTesting : .zero
         pendingCustomBackgroundCacheKey = cacheKey
@@ -634,14 +683,19 @@ public final class HomeStartView: NSView {
                 try? await Task.sleep(for: debounceDuration)
                 guard !Task.isCancelled else { return }
             }
-            let loaded = await HomeBackgroundRenderer.loadCustomImage(path: path, blurRadius: blur)
+            let loaded = await HomeBackgroundRenderer.loadCustomImage(
+                path: path,
+                blurRadius: blur,
+                imageStyle: style
+            )
             guard !Task.isCancelled, let self else { return }
             if self.pendingCustomBackgroundCacheKey == cacheKey {
                 self.pendingCustomBackgroundCacheKey = ""
                 self.customBackgroundLoadTask = nil
             }
             guard self.customization.background.mode == .customImage,
-                self.customization.background.customImagePath == path
+                self.customization.background.customImagePath == path,
+                self.customization.background.imageStyle == style
             else { return }
             if let loaded {
                 self.loadedCustomBackgroundImage = loaded.cgImage
@@ -664,6 +718,7 @@ public final class HomeStartView: NSView {
             }
             self.backdropView.config = self.customization.background
             self.applyTheme(self.activeThemeOverride)
+            self.onCustomBackgroundSampleChanged?(self.loadedCustomBackgroundSample)
         }
     }
 
@@ -707,6 +762,7 @@ public final class HomeStartView: NSView {
 
         customizeButton.applyTheme(style.surfaceTheme)
         customizePopoverPresenter.activeController?.applyTheme(theme)
+        dropOverlayView.applyTheme(theme, surfaceStyle: style)
 
         heroIcon.tintColor = style.accent
         heroTitleLabel.font = DesignTokens.fontTitle(16)
@@ -996,6 +1052,7 @@ public final class HomeStartView: NSView {
         super.layout()
         backdropView.frame = bounds
         scrollView.frame = bounds
+        dropOverlayView.frame = bounds
 
         let customizeH = max(28, DesignTokens.minPointerTargetSize)
         let customizeW = min(max(96, ceil(customizeButton.intrinsicContentSize.width)), max(96, bounds.width - 24))
@@ -1553,6 +1610,171 @@ public final class HomeStartView: NSView {
             self.applyCustomization(updated)
             self.onCustomizationChanged?(updated)
         }
+    }
+
+    // MARK: - Wallpaper Drag & Drop
+
+    /// Returns the first existing, readable, non-directory local file URL matching `UTType.image`.
+    public static func firstValidDroppedImageURL(from urls: [URL]) -> URL? {
+        let fm = FileManager.default
+        for url in urls {
+            guard url.isFileURL else { continue }
+            let standardized = url.standardizedFileURL
+            var isDir: ObjCBool = false
+            guard fm.fileExists(atPath: standardized.path, isDirectory: &isDir),
+                !isDir.boolValue,
+                fm.isReadableFile(atPath: standardized.path)
+            else { continue }
+            let contentType =
+                (try? standardized.resourceValues(forKeys: [.contentTypeKey]).contentType)
+                ?? (standardized.pathExtension.isEmpty ? nil : UTType(filenameExtension: standardized.pathExtension))
+            if let contentType, contentType.conforms(to: .image) {
+                return standardized
+            }
+        }
+        return nil
+    }
+
+    private static func extractDroppedFileURLs(from pasteboard: NSPasteboard) -> [URL] {
+        let options: [NSPasteboard.ReadingOptionKey: Any] = [.urlReadingFileURLsOnly: true]
+        return (pasteboard.readObjects(forClasses: [NSURL.self], options: options) as? [URL]) ?? []
+    }
+
+    private func setDropHighlightVisible(_ visible: Bool) {
+        isDropHighlightVisible = visible
+        dropOverlayView.isHidden = !visible
+        dropOverlayView.needsDisplay = true
+    }
+
+    internal func applyDroppedWallpaperImage(at url: URL) {
+        var updated = customization
+        updated.background.mode = .customImage
+        updated.background.customImagePath = url.standardizedFileURL.path
+        applyCustomization(updated)
+        onCustomizationChanged?(updated)
+    }
+
+    public override func draggingEntered(_ sender: NSDraggingInfo) -> NSDragOperation {
+        let urls = Self.extractDroppedFileURLs(from: sender.draggingPasteboard)
+        guard Self.firstValidDroppedImageURL(from: urls) != nil else {
+            setDropHighlightVisible(false)
+            return []
+        }
+        setDropHighlightVisible(true)
+        return .copy
+    }
+
+    public override func draggingUpdated(_ sender: NSDraggingInfo) -> NSDragOperation {
+        let urls = Self.extractDroppedFileURLs(from: sender.draggingPasteboard)
+        guard Self.firstValidDroppedImageURL(from: urls) != nil else {
+            setDropHighlightVisible(false)
+            return []
+        }
+        setDropHighlightVisible(true)
+        return .copy
+    }
+
+    public override func draggingExited(_ sender: NSDraggingInfo?) {
+        setDropHighlightVisible(false)
+    }
+
+    public override func concludeDragOperation(_ sender: NSDraggingInfo?) {
+        setDropHighlightVisible(false)
+    }
+
+    public override func performDragOperation(_ sender: NSDraggingInfo) -> Bool {
+        setDropHighlightVisible(false)
+        let urls = Self.extractDroppedFileURLs(from: sender.draggingPasteboard)
+        guard let imageURL = Self.firstValidDroppedImageURL(from: urls) else {
+            return false
+        }
+        applyDroppedWallpaperImage(at: imageURL)
+        return true
+    }
+}
+
+/// Non-interactive drop highlight overlay displayed while dragging a valid wallpaper image over `HomeStartView`.
+@MainActor
+private final class HomeWallpaperDropOverlayView: NSView {
+
+    private let badgeView = BackgroundView(frame: .zero)
+    private let iconView = GotooCenteredSymbolView(symbol: "photo.badge.plus", pointSize: 15, weight: .medium)
+    private let titleLabel = NSTextField.gotooOpticallyCenteredLabel(
+        GotooL10n.text("home.background.dropHint", defaultValue: "Drop image to set Home wallpaper")
+    )
+    private var borderWidth: CGFloat = DesignTokens.strokeHairline
+    private var borderColor: NSColor = NSColor.controlAccentColor.withAlphaComponent(0.65)
+    private var overlayFillColor: NSColor = NSColor.controlAccentColor.withAlphaComponent(0.08)
+
+    override init(frame frameRect: NSRect) {
+        super.init(frame: frameRect)
+        wantsLayer = true
+        isHidden = true
+        badgeView.cornerRadius = DesignTokens.radiusPill
+        badgeView.addSubview(iconView)
+        badgeView.addSubview(titleLabel)
+        addSubview(badgeView)
+    }
+
+    required init?(coder: NSCoder) {
+        fatalError("init(coder:) has not been implemented")
+    }
+
+    override func hitTest(_ point: NSPoint) -> NSView? {
+        nil
+    }
+
+    func applyTheme(_ theme: ResolvedTheme, surfaceStyle: HomeSurfaceStyle) {
+        borderWidth = theme.isIncreasedContrast ? DesignTokens.strokeRegular : DesignTokens.strokeHairline
+        borderColor = surfaceStyle.accent.withAlphaComponent(theme.isIncreasedContrast ? 0.90 : 0.65)
+        overlayFillColor = surfaceStyle.accent.withAlphaComponent(theme.isDark ? 0.14 : 0.08)
+
+        badgeView.backgroundColor = theme.surfaceRaised.withAlphaComponent(0.94)
+        badgeView.borderColor = borderColor
+        badgeView.borderWidth = borderWidth
+        iconView.tintColor = surfaceStyle.accent
+        titleLabel.font = DesignTokens.fontMedium(12.5)
+        titleLabel.textColor = theme.inkPrimary
+        needsLayout = true
+        needsDisplay = true
+    }
+
+    override func layout() {
+        super.layout()
+        let padX: CGFloat = 14
+        let iconW: CGFloat = 18
+        let gap: CGFloat = 8
+        let textW = ceil(titleLabel.intrinsicContentSize.width)
+        let badgeH = max(34, ceil(titleLabel.intrinsicContentSize.height) + 12)
+        let badgeW = min(max(120, bounds.width - 32), padX * 2 + iconW + gap + textW)
+        badgeView.frame = NSRect(
+            x: floor((bounds.width - badgeW) / 2),
+            y: floor((bounds.height - badgeH) / 2),
+            width: badgeW,
+            height: badgeH
+        )
+        iconView.frame = NSRect(x: padX, y: 0, width: iconW, height: badgeH)
+        titleLabel.frame = NSRect(
+            x: padX + iconW + gap,
+            y: 0,
+            width: max(0, badgeW - padX * 2 - iconW - gap),
+            height: badgeH
+        )
+    }
+
+    override func draw(_ dirtyRect: NSRect) {
+        let insetRect = bounds.insetBy(dx: 8, dy: 8)
+        guard insetRect.width > 4, insetRect.height > 4 else { return }
+        let path = NSBezierPath(
+            roundedRect: insetRect,
+            xRadius: DesignTokens.radiusCard,
+            yRadius: DesignTokens.radiusCard
+        )
+        overlayFillColor.setFill()
+        path.fill()
+        path.lineWidth = borderWidth
+        borderColor.setStroke()
+        path.stroke()
     }
 }
 

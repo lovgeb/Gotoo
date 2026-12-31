@@ -62,6 +62,7 @@ public final class FileBrowserView: NSView, NSTextFieldDelegate {
     public var onAboutMacRefreshRequested: (() -> Void)?
     public var onAboutMacCopiedText: ((String) -> Void)?
     public var onHomeCustomizationChanged: ((HomeCustomizationSettings) -> Void)?
+    public var onHomeCustomBackgroundSampleChanged: ((HomeBackdropColorSample?) -> Void)?
     public var announcementService: AccessibilityAnnouncementService = .shared {
         didSet {
             loadStateOverlay.announcementService = announcementService
@@ -463,6 +464,9 @@ public final class FileBrowserView: NSView, NSTextFieldDelegate {
         homeStartView.onTrashEntry = { [weak self] entry in self?.onHomeTrashEntry?(entry) }
         homeStartView.onPerformSearch = { [weak self] query in self?.onHomePerformSearch?(query) }
         homeStartView.onCustomizationChanged = { [weak self] settings in self?.onHomeCustomizationChanged?(settings) }
+        homeStartView.onCustomBackgroundSampleChanged = { [weak self] sample in
+            self?.onHomeCustomBackgroundSampleChanged?(sample)
+        }
         homeStartView.onFocused = { [weak self] in self?.onFocused?() }
         homeStartView.onKeyViewLoopNeedsRebuild = { [weak self] in
             self?.notifyKeyViewLoopNeedsRebuild()

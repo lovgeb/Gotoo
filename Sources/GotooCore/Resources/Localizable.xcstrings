@@ -34680,6 +34680,166 @@
         }
       }
     },
+    "home.background.dropHint": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Drop image to set Home wallpaper"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "拖放图片以设为首页壁纸"
+          }
+        }
+      }
+    },
+    "home.background.matchSidebar": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Match the Sidebar"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "匹配侧栏背景"
+          }
+        }
+      }
+    },
+    "home.background.matchSidebarTooltip": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Tint and frost the sidebar to harmonize with the active Home background"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "使侧栏呈现磨砂着色效果，与当前首页背景协调统一"
+          }
+        }
+      }
+    },
+    "home.background.style": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Style"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "样式"
+          }
+        }
+      }
+    },
+    "home.background.style.mosaic": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Mosaic"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "马赛克"
+          }
+        }
+      }
+    },
+    "home.background.style.mosaicTooltip": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Render custom wallpaper as a geometric coloured-square mosaic"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "以几何彩色方块马赛克样式渲染自定义壁纸"
+          }
+        }
+      }
+    },
+    "home.background.style.photo": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Photo"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "照片"
+          }
+        }
+      }
+    },
+    "home.background.style.photoTooltip": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Render custom wallpaper as a full-detail photo"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "以完整细节的照片样式渲染自定义壁纸"
+          }
+        }
+      }
+    },
+    "home.customize.colorfulSidebarIcons": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Colourful Sidebar Icons"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "彩色侧栏图标"
+          }
+        }
+      }
+    },
+    "home.customize.colorfulSidebarIconsTooltip": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Tint sidebar locations, volumes, and smart sections with semantic colours"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "为侧栏位置、磁盘卷和智能分组图标启用语义色彩"
+          }
+        }
+      }
+    },
     "home.background.blur": {
       "localizations": {
         "en": {
@@ -54076,6 +54236,38 @@
           "stringUnit": {
             "state": "translated",
             "value": "当前：%lld%% · 支持在「视图」菜单使用 ⌘= / ⌘- / ⌘0 实时缩放（100%%–200%%）"
+          }
+        }
+      }
+    },
+    "prefs.locations.colorfulSidebarIconsSub": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Tint sidebar locations, volumes, and smart sections with semantic colours while keeping custom folder and tag colours"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "为侧栏位置、磁盘卷和智能分组启用语义图标色彩，同时保留自定义文件夹和标签颜色"
+          }
+        }
+      }
+    },
+    "prefs.locations.colorfulSidebarIconsTitle": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Colourful Sidebar Icons"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "彩色侧栏图标"
           }
         }
       }

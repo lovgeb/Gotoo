@@ -150,10 +150,22 @@ public final class SidebarView: NSView, NSTextFieldDelegate {
             }
         )
     )
+    private let backdropVisualEffectView = NSVisualEffectView(frame: .zero)
+    private let backdropTintView = BackgroundView(frame: .zero)
     private let scrollView = GotooScrollView(frame: .zero)
     private let outline = SidebarOutlineView(frame: .zero)
     private let bottomFadeScrim = BottomFadeScrimView(frame: .zero)
     private let macStatusRow = SidebarMacRowView(frame: .zero)
+
+    public private(set) var backdropStyle: SidebarBackdropStyle?
+    public private(set) var colorfulSidebarIcons: Bool = false
+
+    private var effectiveSidebarTheme: ResolvedTheme {
+        if let style = backdropStyle, style.isMatched {
+            return style.surfaceTheme
+        }
+        return AppState.shared.resolvedTheme
+    }
 
     private var nodes: [SidebarNode] = []
     private var selectedPath: String?
@@ -232,6 +244,10 @@ public final class SidebarView: NSView, NSTextFieldDelegate {
     internal var searchTriggerButtonForTesting: GotooPillButton { searchTriggerBtn }
     internal var macStatusRowForTesting: SidebarMacRowView { macStatusRow }
     internal var scrollViewForTesting: GotooScrollView { scrollView }
+    internal var backdropVisualEffectViewForTesting: NSVisualEffectView { backdropVisualEffectView }
+    internal var backdropTintViewForTesting: BackgroundView { backdropTintView }
+    internal var bottomFadeScrimForTesting: BottomFadeScrimView { bottomFadeScrim }
+    internal var effectiveThemeForTesting: ResolvedTheme { effectiveSidebarTheme }
     internal var addIntegrationButtonForTesting: NSView { addIntegrationBtn }
     internal var compactSearchClearButtonForTesting: SidebarSearchClearButton { compactSearchClearBtn }
     internal var compactSearchPopoverForTesting: CompactSearchPopoverController? { compactSearchHost.popover }
@@ -485,7 +501,24 @@ public final class SidebarView: NSView, NSTextFieldDelegate {
         macStatusRow.onOpenAboutThisMac = { [weak self] in
             self?.onOpenAboutThisMac?()
         }
-        for v: NSView in [scrollView, bottomFadeScrim, macStatusRow, searchTriggerBtn, addIntegrationBtn, compactSearchClearBtn, searchContainer] {
+        backdropVisualEffectView.blendingMode = .withinWindow
+        backdropVisualEffectView.state = .active
+        backdropVisualEffectView.material = .sidebar
+        backdropVisualEffectView.isHidden = true
+        backdropTintView.isHidden = true
+        backdropTintView.backgroundColor = .clear
+
+        for v: NSView in [
+            backdropVisualEffectView,
+            backdropTintView,
+            scrollView,
+            bottomFadeScrim,
+            macStatusRow,
+            searchTriggerBtn,
+            addIntegrationBtn,
+            compactSearchClearBtn,
+            searchContainer,
+        ] {
             addSubview(v)
         }
         applyTheme()
@@ -881,10 +914,16 @@ public final class SidebarView: NSView, NSTextFieldDelegate {
     public func setWindowActive(_ active: Bool) {
         guard isWindowActive != active else { return }
         isWindowActive = active
-        let theme = AppState.shared.resolvedTheme
-        let bg = active ? theme.sidebarBackground : theme.sidebarBackgroundInactive
-        layer?.backgroundColor = bg.cgColor
-        bottomFadeScrim.baseColor = bg
+        if let matchedStyle = backdropStyle, matchedStyle.isMatched {
+            backdropVisualEffectView.state = active ? .active : .inactive
+            layer?.backgroundColor = NSColor.clear.cgColor
+            bottomFadeScrim.baseColor = matchedStyle.bottomFadeScrimColor
+        } else {
+            let theme = AppState.shared.resolvedTheme
+            let bg = active ? theme.sidebarBackground : theme.sidebarBackgroundInactive
+            layer?.backgroundColor = bg.cgColor
+            bottomFadeScrim.baseColor = bg
+        }
         refreshRowSelectionAppearance()
     }
 
@@ -976,18 +1015,50 @@ public final class SidebarView: NSView, NSTextFieldDelegate {
         return nil
     }
 
+    public func applyBackdropStyle(_ style: SidebarBackdropStyle?, colorfulIcons: Bool? = nil) {
+        backdropStyle = style
+        if let colorfulIcons {
+            colorfulSidebarIcons = colorfulIcons
+        }
+        applyTheme()
+    }
+
+    public func setColorfulSidebarIcons(_ enabled: Bool) {
+        guard colorfulSidebarIcons != enabled else { return }
+        colorfulSidebarIcons = enabled
+        applyTheme()
+    }
+
     public func applyTheme() {
-        let theme = AppState.shared.resolvedTheme
-        let bg = isWindowActive ? theme.sidebarBackground : theme.sidebarBackgroundInactive
-        layer?.backgroundColor = bg.cgColor
-        bottomFadeScrim.baseColor = bg
+        let baseTheme = AppState.shared.resolvedTheme
+        let matchedStyle = (backdropStyle?.isMatched == true) ? backdropStyle : nil
+        let theme = matchedStyle?.surfaceTheme ?? baseTheme
+
+        if let matchedStyle {
+            backdropVisualEffectView.isHidden = false
+            backdropVisualEffectView.material = matchedStyle.visualEffectMaterial
+            backdropVisualEffectView.appearance = NSAppearance(named: matchedStyle.visualEffectAppearanceName)
+            backdropVisualEffectView.state = isWindowActive ? .active : .inactive
+            backdropTintView.isHidden = false
+            backdropTintView.backgroundColor = matchedStyle.tintColor
+            layer?.backgroundColor = NSColor.clear.cgColor
+            bottomFadeScrim.baseColor = matchedStyle.bottomFadeScrimColor
+        } else {
+            backdropVisualEffectView.isHidden = true
+            backdropTintView.isHidden = true
+            backdropTintView.backgroundColor = .clear
+            let bg = isWindowActive ? baseTheme.sidebarBackground : baseTheme.sidebarBackgroundInactive
+            layer?.backgroundColor = bg.cgColor
+            bottomFadeScrim.baseColor = bg
+        }
+
         let scale = DesignTokens.typography(for: typographyTier)
         searchField.font = scale.controlFont
         searchField.textColor = theme.inkPrimary
         searchField.recenterEditorIfNeeded()
         updateSearchPlaceholder(forFieldWidth: max(80, searchField.bounds.width), force: true)
-        searchTriggerBtn.applyTheme()
-        addIntegrationBtn.applyTheme()
+        searchTriggerBtn.applyTheme(theme)
+        addIntegrationBtn.applyTheme(theme)
         hoverPreviewController.applyTheme(theme)
         macStatusRow.typographyTier = typographyTier
         macStatusRow.applyTheme(theme)
@@ -1132,6 +1203,8 @@ public final class SidebarView: NSView, NSTextFieldDelegate {
 
     public override func layout() {
         super.layout()
+        backdropVisualEffectView.frame = bounds
+        backdropTintView.frame = bounds
         let h = bounds.height
         let w = bounds.width
         let headerH = headerHeight
@@ -1427,7 +1500,9 @@ public final class SidebarView: NSView, NSTextFieldDelegate {
                 selected: outline.isRowSelected(row),
                 isFirstSection: isFirst,
                 isExpanded: true,
-                isCompactRail: isCompactRail
+                isCompactRail: isCompactRail,
+                colorfulIcons: colorfulSidebarIcons,
+                themeOverride: effectiveSidebarTheme
             )
         }
         if let rv = outline.rowView(atRow: row, makeIfNecessary: false) as? SidebarRowView {
@@ -1463,7 +1538,9 @@ public final class SidebarView: NSView, NSTextFieldDelegate {
                 selected: outline.isRowSelected(row),
                 isFirstSection: isFirst,
                 isExpanded: false,
-                isCompactRail: isCompactRail
+                isCompactRail: isCompactRail,
+                colorfulIcons: colorfulSidebarIcons,
+                themeOverride: effectiveSidebarTheme
             )
         }
         if let rv = outline.rowView(atRow: row, makeIfNecessary: false) as? SidebarRowView {
@@ -1691,7 +1768,9 @@ public final class SidebarView: NSView, NSTextFieldDelegate {
                         isExpanded: expanded,
                         isCompactRail: isCompactRail,
                         typographyTier: typographyTier,
-                        indentLevel: outline.level(forItem: node)
+                        indentLevel: outline.level(forItem: node),
+                        colorfulIcons: colorfulSidebarIcons,
+                        themeOverride: effectiveSidebarTheme
                     )
                 }
                 if node.kind == .section, let rv = outline.rowView(atRow: row, makeIfNecessary: false) as? SidebarRowView {
@@ -1855,7 +1934,7 @@ extension SidebarView: NSOutlineViewDataSource, NSOutlineViewDelegate {
                     if isCompactRail {
                         cell.configure(
                             node: node, selected: outline.isRowSelected(row), isFirstSection: isFirst, isExpanded: true, isCompactRail: true,
-                            typographyTier: typographyTier)
+                            typographyTier: typographyTier, colorfulIcons: colorfulSidebarIcons, themeOverride: effectiveSidebarTheme)
                     } else {
                         cell.setExpanded(true)
                     }
@@ -1887,7 +1966,7 @@ extension SidebarView: NSOutlineViewDataSource, NSOutlineViewDelegate {
                     if isCompactRail {
                         cell.configure(
                             node: node, selected: outline.isRowSelected(row), isFirstSection: isFirst, isExpanded: false, isCompactRail: true,
-                            typographyTier: typographyTier)
+                            typographyTier: typographyTier, colorfulIcons: colorfulSidebarIcons, themeOverride: effectiveSidebarTheme)
                     } else {
                         cell.setExpanded(false)
                     }
@@ -1933,7 +2012,9 @@ extension SidebarView: NSOutlineViewDataSource, NSOutlineViewDelegate {
             isExpanded: (node.kind == .section || node.kind == .serverGroup) ? outlineView.isItemExpanded(node) : true,
             isCompactRail: isCompactRail,
             typographyTier: typographyTier,
-            indentLevel: outlineView.level(forItem: node)
+            indentLevel: outlineView.level(forItem: node),
+            colorfulIcons: colorfulSidebarIcons,
+            themeOverride: effectiveSidebarTheme
         )
         cell.onSectionAction = { [weak self] sectionNode in
             switch sectionNode.id {
@@ -3604,6 +3685,7 @@ public final class SidebarCellView: NSTableCellView {
     internal var statusIndicatorToneForTesting: GotooIndicatorTone { statusIndicatorView.tone }
     internal var statusIndicatorSymbolNameForTesting: String? { statusIndicatorView.symbolName }
     internal func compactTooltipTextForTesting(for node: SidebarNode) -> String { compactTooltipText(for: node) }
+    internal var iconContentTintColorForTesting: NSColor? { iconView.contentTintColor }
 
     private let iconView = SidebarNonInteractiveImageView()
     private let titleLabel = SidebarNonInteractiveTextField(labelWithString: "")
@@ -4013,7 +4095,9 @@ public final class SidebarCellView: NSTableCellView {
         isExpanded: Bool = true,
         isCompactRail: Bool = false,
         typographyTier: TypographyTier = .standard,
-        indentLevel: Int = 0
+        indentLevel: Int = 0,
+        colorfulIcons: Bool = false,
+        themeOverride: ResolvedTheme? = nil
     ) {
         currentNode = node
         self.isFirstSection = isFirstSection
@@ -4022,7 +4106,7 @@ public final class SidebarCellView: NSTableCellView {
         self.indentLevel = indentLevel
         subLabel.font = DesignTokens.typography(for: typographyTier).microMonoFont
         let state = AppState.shared
-        let theme = state.resolvedTheme
+        let theme = themeOverride ?? state.resolvedTheme
         let isTailscaleRow = (node.kind == .tailscaleNode)
         alphaValue = (node.isHiddenItem || (!isTailscaleRow && node.isUnavailable)) ? 0.50 : 1.0
 
@@ -4073,16 +4157,12 @@ public final class SidebarCellView: NSTableCellView {
                 iconView.setAccessibilityElement(true)
                 iconView.setAccessibilityLabel(a11yLabel)
                 setAccessibilityLabel(a11yLabel)
-                let locationColor = node.locationColorHex.flatMap { LocationColorPalette.nsColor(fromHex: $0) }
-                if let locationColor {
-                    iconView.contentTintColor = locationColor
-                } else if let tagCol = node.tagColor {
-                    iconView.contentTintColor = tagCol
-                } else if selected {
-                    iconView.contentTintColor = theme.accent
-                } else {
-                    iconView.contentTintColor = theme.inkSecondary
-                }
+                iconView.contentTintColor = SidebarIconColorResolver.resolveIconColor(
+                    for: node,
+                    colorfulIcons: colorfulIcons,
+                    selected: selected,
+                    theme: theme
+                )
             }
             needsLayout = true
             return
@@ -4195,21 +4275,12 @@ public final class SidebarCellView: NSTableCellView {
             iconView.setAccessibilityLabel(a11yLabel)
             setAccessibilityLabel(a11yLabel)
 
-            let locationColor = node.locationColorHex.flatMap { LocationColorPalette.nsColor(fromHex: $0) }
-            if let locationColor {
-                iconView.contentTintColor = locationColor
-            } else if let tagCol = node.tagColor {
-                iconView.contentTintColor = tagCol
-            } else if node.kind == .tailscaleNode {
-                iconView.contentTintColor =
-                    (node.isOnline == true)
-                    ? theme.success
-                    : theme.inkSecondary.withAlphaComponent(theme.isDark ? 0.80 : 0.85)
-            } else if selected {
-                iconView.contentTintColor = theme.accent
-            } else {
-                iconView.contentTintColor = theme.inkSecondary
-            }
+            iconView.contentTintColor = SidebarIconColorResolver.resolveIconColor(
+                for: node,
+                colorfulIcons: colorfulIcons,
+                selected: selected,
+                theme: theme
+            )
 
             titleLabel.stringValue = node.title
             titleLabel.font = DesignTokens.typography(for: typographyTier).sidebarItemFont

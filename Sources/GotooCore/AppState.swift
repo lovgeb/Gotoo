@@ -1048,6 +1048,17 @@ public final class AppState {
         rebuildSidebarNodes()
     }
 
+    public func setColorfulSidebarIcons(_ enabled: Bool) {
+        if let sharedParent {
+            sharedParent.setColorfulSidebarIcons(enabled)
+            return
+        }
+        updateSettings {
+            $0.colorfulSidebarIcons = enabled
+        }
+        emit(.theme)
+    }
+
     @discardableResult
     public func toggleShowHiddenSidebarItems() -> Bool {
         let next = !settings.showHiddenSidebarItems
