@@ -1677,7 +1677,7 @@ private final class AboutMacCheckupRowView: NSView {
 }
 
 @MainActor
-private final class MacPassShareCleanupDelegate: NSObject, NSSharingServicePickerDelegate, NSSharingServiceDelegate {
+private final class MacPassShareCleanupDelegate: NSObject, @preconcurrency NSSharingServicePickerDelegate, NSSharingServiceDelegate {
     private let temporaryFileURL: URL
     private let onFinished: () -> Void
     private var didCleanUp = false

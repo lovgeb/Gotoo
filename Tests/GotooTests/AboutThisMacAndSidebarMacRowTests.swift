@@ -849,7 +849,7 @@ struct AboutThisMacAndSidebarMacRowTests {
         #expect(aboutView.layoutMode == .macPass)
         #expect(aboutView.macPassContainerCardForTesting.isHidden == false)
         #expect(aboutView.checkupCardForTesting.isHidden == false)
-        #expect(aboutView.sectionCardsForTesting.allSatisfy(\.isHidden))
+        #expect(aboutView.sectionCardsForTesting.allSatisfy { $0.isHidden })
 
         // Checkup Free Up Space action is shown when disk >= 90% and wired to Smart Clean
         let checkupFreeBtn = try #require(aboutView.checkupFreeUpSpaceButtonForTesting)
