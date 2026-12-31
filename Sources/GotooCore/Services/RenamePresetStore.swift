@@ -499,6 +499,7 @@ public enum RenamePresetStore {
         public var id: UUID = UUID()
         public var name: String
         public var rules: [BatchRenameRule]
+        public var steps: [BatchRenameStep]?
         public var createdAt: Date = Date()
 
         /// 向后兼容单规则读取与写入（映射到 `rules` 首项）。
@@ -513,10 +514,20 @@ public enum RenamePresetStore {
             }
         }
 
+        /// Returns persisted steps (preserving each step's `isEnabled` flag) or synthesizes enabled steps from legacy `rules`.
+        public var resolvedSteps: [BatchRenameStep] {
+            if let steps, !steps.isEmpty {
+                return steps
+            }
+            let sourceRules = rules.isEmpty ? [BatchRenameRule()] : rules
+            return sourceRules.map { BatchRenameStep(isEnabled: true, rule: $0) }
+        }
+
         public init(id: UUID = UUID(), name: String, rule: BatchRenameRule, createdAt: Date = Date()) {
             self.id = id
             self.name = name
             self.rules = [rule]
+            self.steps = nil
             self.createdAt = createdAt
         }
 
@@ -524,6 +535,16 @@ public enum RenamePresetStore {
             self.id = id
             self.name = name
             self.rules = rules.isEmpty ? [BatchRenameRule()] : rules
+            self.steps = nil
+            self.createdAt = createdAt
+        }
+
+        public init(id: UUID = UUID(), name: String, steps: [BatchRenameStep], createdAt: Date = Date()) {
+            let normalizedSteps = steps.isEmpty ? [BatchRenameStep()] : steps
+            self.id = id
+            self.name = name
+            self.steps = normalizedSteps
+            self.rules = normalizedSteps.map(\.rule)
             self.createdAt = createdAt
         }
 
@@ -532,6 +553,7 @@ public enum RenamePresetStore {
             case name
             case rule
             case rules
+            case steps
             case createdAt
         }
 
@@ -539,11 +561,22 @@ public enum RenamePresetStore {
             let c = try decoder.container(keyedBy: CodingKeys.self)
             id = try c.decodeIfPresent(UUID.self, forKey: .id) ?? UUID()
             name = try c.decode(String.self, forKey: .name)
-            if let decodedRules = try c.decodeIfPresent([BatchRenameRule].self, forKey: .rules), !decodedRules.isEmpty {
-                rules = decodedRules
+            let decodedSteps = try c.decodeIfPresent([BatchRenameStep].self, forKey: .steps)
+            if let decodedSteps, !decodedSteps.isEmpty {
+                steps = decodedSteps
+                if let decodedRules = try c.decodeIfPresent([BatchRenameRule].self, forKey: .rules), !decodedRules.isEmpty {
+                    rules = decodedRules
+                } else {
+                    rules = decodedSteps.map(\.rule)
+                }
             } else {
-                let single = try c.decode(BatchRenameRule.self, forKey: .rule)
-                rules = [single]
+                steps = nil
+                if let decodedRules = try c.decodeIfPresent([BatchRenameRule].self, forKey: .rules), !decodedRules.isEmpty {
+                    rules = decodedRules
+                } else {
+                    let single = try c.decode(BatchRenameRule.self, forKey: .rule)
+                    rules = [single]
+                }
             }
             createdAt = try c.decodeIfPresent(Date.self, forKey: .createdAt) ?? Date()
         }
@@ -555,6 +588,9 @@ public enum RenamePresetStore {
             let normalizedRules = rules.isEmpty ? [BatchRenameRule()] : rules
             try c.encode(normalizedRules, forKey: .rules)
             try c.encode(normalizedRules[0], forKey: .rule)
+            if let steps, !steps.isEmpty {
+                try c.encode(steps, forKey: .steps)
+            }
             try c.encode(createdAt, forKey: .createdAt)
         }
     }
@@ -585,9 +621,25 @@ public enum RenamePresetStore {
         var all = loadAll(from: url)
         if let idx = all.firstIndex(where: { $0.name == name }) {
             all[idx].rules = normalized
+            all[idx].steps = nil
             all[idx].createdAt = Date()
         } else {
             all.append(Preset(name: name, rules: normalized))
+        }
+        return write(all, to: url)
+    }
+
+    @discardableResult
+    public static func save(name: String, steps: [BatchRenameStep], to url: URL = defaultFileURL) -> Bool {
+        let normalizedSteps = steps.isEmpty ? [BatchRenameStep()] : steps
+        let normalizedRules = normalizedSteps.map(\.rule)
+        var all = loadAll(from: url)
+        if let idx = all.firstIndex(where: { $0.name == name }) {
+            all[idx].rules = normalizedRules
+            all[idx].steps = normalizedSteps
+            all[idx].createdAt = Date()
+        } else {
+            all.append(Preset(name: name, steps: normalizedSteps))
         }
         return write(all, to: url)
     }
@@ -612,21 +664,52 @@ public enum RenamePresetStore {
         }
     }
 
+    private enum RegexCacheEntry {
+        case valid(NSRegularExpression)
+        case invalid(String)
+    }
+
     static let templateSeqRegex = try? NSRegularExpression(pattern: #"\$(n+)"#)
-    private static let regexCache = OSAllocatedUnfairLock(uncheckedState: [String: NSRegularExpression?]())
+    private static let regexCache = OSAllocatedUnfairLock(uncheckedState: [String: RegexCacheEntry]())
     private static let dateFormatterCache = OSAllocatedUnfairLock(uncheckedState: [String: DateFormatter]())
 
-    static func cachedRegex(pattern: String) -> NSRegularExpression? {
+    private static func compileOrFetchRegex(pattern: String) -> RegexCacheEntry {
         regexCache.withLockUnchecked { cache in
             if let cached = cache[pattern] {
                 return cached
             }
-            let compiled = try? NSRegularExpression(pattern: pattern)
+            let entry: RegexCacheEntry
+            do {
+                entry = .valid(try NSRegularExpression(pattern: pattern))
+            } catch {
+                let message = error.localizedDescription.trimmingCharacters(in: .whitespacesAndNewlines)
+                entry = .invalid(message.isEmpty ? "Invalid regular expression" : message)
+            }
             if cache.count >= 32 {
                 cache.removeAll()
             }
-            cache.updateValue(compiled, forKey: pattern)
-            return compiled
+            cache[pattern] = entry
+            return entry
+        }
+    }
+
+    /// Validates a regular expression pattern and returns its compilation error message, or `nil` if valid.
+    public static func validateRegex(pattern: String) -> String? {
+        guard !pattern.isEmpty else { return nil }
+        switch compileOrFetchRegex(pattern: pattern) {
+        case .valid:
+            return nil
+        case .invalid(let message):
+            return message
+        }
+    }
+
+    static func cachedRegex(pattern: String) -> NSRegularExpression? {
+        switch compileOrFetchRegex(pattern: pattern) {
+        case .valid(let regex):
+            return regex
+        case .invalid:
+            return nil
         }
     }
 

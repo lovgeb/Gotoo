@@ -14,14 +14,21 @@ public final class BatchRenameWindowController: GotooAccessibleWindowController,
     private var duplicateRows: Set<Int> = []
     private var collisionRows: Set<Int> = []
     private var invalidRows: Set<Int> = []
+    private var stepNumericValidationErrors: [UUID: String] = [:]
     private var aiSuggestedByPath: [String: String] = [:]
     private var exifMetadataByPath: [String: BatchRenameFileMetadata] = [:]
     private var hasLoadedExifMetadata = false
     private var isLoadingExif = false
+    private var isAnalyzingAI = false
     private var isExecutingRename = false
     private var exifLoadTask: Task<Void, Never>?
+    private var aiAnalysisTask: Task<Void, Never>?
+    private var aiAnalysisGeneration: UInt64 = 0
     private var activeExecutionTask: Task<Void, Never>?
+    private var presetActionTaskForTesting: Task<Void, Never>?
     private var presets: [RenamePresetStore.Preset] = []
+    internal var presetStoreURL: URL = RenamePresetStore.defaultFileURL
+    internal var aiSemanticAnalysisHandlerForTesting: (@MainActor @Sendable ([URL], String) async -> AIRenameResult)?
 
     public var onComplete: (([(from: URL, to: URL)]) -> Void)?
     public var onBatchComplete: ((BatchRenameExecutionResult) -> Void)?
@@ -67,9 +74,22 @@ public final class BatchRenameWindowController: GotooAccessibleWindowController,
     public var currentRuleForTesting: BatchRenameRule { rule }
     public var currentStepsForTesting: [BatchRenameStep] { steps }
     internal var selectedStepIndexForTesting: Int { selectedStepIndex }
+    internal var findFieldForTesting: GotooCapsuleTextField { findField }
+    internal var regexCheckForTesting: GotooCheckBox { regexCheck }
+    internal var rangeStartFieldForTesting: GotooCapsuleTextField { rangeStartField }
+    internal var rangeLengthFieldForTesting: GotooCapsuleTextField { rangeLengthField }
+    internal var startFieldForTesting: GotooCapsuleTextField { startField }
+    internal var stepFieldForTesting: GotooCapsuleTextField { stepField }
+    internal var digitsFieldForTesting: GotooCapsuleTextField { digitsField }
     internal var templateFieldForTesting: GotooCapsuleTextField { templateField }
     internal var templateLabelForTesting: NSTextField { templateLbl }
     internal var aiHintLabelForTesting: NSTextField { aiHintLbl }
+    internal var aiAnalyzeButtonForTesting: GotooPillButton { aiAnalyzeButton }
+    internal var aiSuggestedByPathForTesting: [String: String] { aiSuggestedByPath }
+    internal var aiAnalysisGenerationForTesting: UInt64 { aiAnalysisGeneration }
+    internal var isAnalyzingAIForTesting: Bool { isAnalyzingAI }
+    internal var hasActiveAIAnalysisTaskForTesting: Bool { aiAnalysisTask != nil }
+    internal var presetsForTesting: [RenamePresetStore.Preset] { presets }
     internal var formCheckboxesForTesting: [GotooCheckBox] { [extCheck, regexCheck, rangeFromEndCheck] }
     internal var formLabelsForTesting: [NSTextField] { formLabels + [findLbl] }
     internal var previewTableForTesting: NSTableView { previewTable }
@@ -77,6 +97,38 @@ public final class BatchRenameWindowController: GotooAccessibleWindowController,
     internal var progressSpinnerForTesting: NSProgressIndicator { progressSpinner }
     internal var summaryLabelForTesting: NSTextField { summaryLabel }
     internal var suppressErrorAlertsForTesting = false
+
+    internal func setPresetStoreURLForTesting(_ url: URL) {
+        presetStoreURL = url
+        reloadPresets()
+    }
+
+    internal func triggerAIAnalysisForTesting() {
+        runAISemanticAnalysis()
+    }
+
+    internal func waitForAIAnalysisForTesting() async {
+        await aiAnalysisTask?.value
+    }
+
+    internal func triggerSavePresetForTesting() async {
+        savePreset()
+        await presetActionTaskForTesting?.value
+    }
+
+    internal func triggerDeletePresetForTesting() async {
+        deletePreset()
+        await presetActionTaskForTesting?.value
+    }
+
+    internal func triggerLoadPresetForTesting(at index: Int) {
+        presetPopUp.selectItem(at: index)
+        loadPreset()
+    }
+
+    internal func applyRuleFromControlsForTesting(modeChanged: Bool = false) {
+        applyRuleFromControls(modeChanged: modeChanged)
+    }
 
     internal func triggerPerformRenameForTesting() {
         performRename()
@@ -108,6 +160,10 @@ public final class BatchRenameWindowController: GotooAccessibleWindowController,
     }
 
     internal func addStepForTesting(_ newRule: BatchRenameRule = BatchRenameRule()) {
+        cancelAIAnalysis()
+        if steps.indices.contains(selectedStepIndex) {
+            stepNumericValidationErrors.removeValue(forKey: steps[selectedStepIndex].id)
+        }
         steps.append(BatchRenameStep(rule: newRule))
         selectedStepIndex = steps.count - 1
         syncControlsFromSelectedStep()
@@ -126,6 +182,7 @@ public final class BatchRenameWindowController: GotooAccessibleWindowController,
 
     internal func toggleStepForTesting(at index: Int) {
         guard steps.indices.contains(index) else { return }
+        cancelAIAnalysis()
         steps[index].isEnabled.toggle()
         rebuildPipelineRows()
         scheduleExifLoadIfNeeded()
@@ -704,6 +761,7 @@ public final class BatchRenameWindowController: GotooAccessibleWindowController,
             }
             row.onToggleEnabled = { [weak self] enabled in
                 guard let self, self.steps.indices.contains(idx) else { return }
+                self.cancelAIAnalysis()
                 self.steps[idx].isEnabled = enabled
                 self.scheduleExifLoadIfNeeded()
                 self.refreshPreview()
@@ -796,6 +854,10 @@ public final class BatchRenameWindowController: GotooAccessibleWindowController,
 
     @objc private func addRuleStep() {
         guard !isExecutingRename else { return }
+        cancelAIAnalysis()
+        if steps.indices.contains(selectedStepIndex) {
+            stepNumericValidationErrors.removeValue(forKey: steps[selectedStepIndex].id)
+        }
         let priorFocus = capturePipelineFocus()
         var newRule = BatchRenameRule()
         if steps.count == 1 && steps[0].rule.mode == .addReplace {
@@ -821,6 +883,9 @@ public final class BatchRenameWindowController: GotooAccessibleWindowController,
 
     private func selectStep(at index: Int, announce: Bool = false) {
         guard steps.indices.contains(index), !isExecutingRename else { return }
+        if selectedStepIndex != index, steps.indices.contains(selectedStepIndex) {
+            stepNumericValidationErrors.removeValue(forKey: steps[selectedStepIndex].id)
+        }
         selectedStepIndex = index
         syncControlsFromSelectedStep()
         updatePipelineRowTitles()
@@ -838,8 +903,13 @@ public final class BatchRenameWindowController: GotooAccessibleWindowController,
 
     private func removeStep(at index: Int) {
         guard steps.count > 1, steps.indices.contains(index), !isExecutingRename else { return }
+        cancelAIAnalysis()
+        if steps.indices.contains(selectedStepIndex) {
+            stepNumericValidationErrors.removeValue(forKey: steps[selectedStepIndex].id)
+        }
         let priorFocus = capturePipelineFocus()
         let removedStep = steps.remove(at: index)
+        stepNumericValidationErrors.removeValue(forKey: removedStep.id)
         if selectedStepIndex >= steps.count {
             selectedStepIndex = steps.count - 1
         } else if selectedStepIndex > index {
@@ -879,6 +949,7 @@ public final class BatchRenameWindowController: GotooAccessibleWindowController,
             steps.indices.contains(destination),
             source != destination
         else { return }
+        cancelAIAnalysis()
         let priorFocus = capturePipelineFocus()
         let moved = steps.remove(at: source)
         steps.insert(moved, at: destination)
@@ -1288,6 +1359,7 @@ public final class BatchRenameWindowController: GotooAccessibleWindowController,
     }
 
     public func windowWillClose(_ notification: Notification) {
+        cancelAIAnalysis()
         exifLoadTask?.cancel()
         activeExecutionTask?.cancel()
         announcementService.cancelPending(for: .batchRename)
@@ -1298,13 +1370,14 @@ public final class BatchRenameWindowController: GotooAccessibleWindowController,
             activeExecutionTask?.cancel()
             return
         }
+        cancelAIAnalysis()
         exifLoadTask?.cancel()
         announcementService.cancelPending(for: .batchRename)
         close()
     }
 
     private func reloadPresets() {
-        presets = RenamePresetStore.loadAll()
+        presets = RenamePresetStore.loadAll(from: presetStoreURL)
         if presets.isEmpty {
             presetPopUp.setItems(
                 [GotooL10n.text("batchRename.presets.empty", defaultValue: "No Saved Presets")],
@@ -1321,8 +1394,9 @@ public final class BatchRenameWindowController: GotooAccessibleWindowController,
         guard !presets.isEmpty, !isExecutingRename else { return }
         let idx = presetPopUp.indexOfSelectedItem
         guard idx >= 0, let p = presets[safe: idx] else { return }
-        let loadedRules = p.rules.isEmpty ? [p.rule] : p.rules
-        steps = loadedRules.map { BatchRenameStep(rule: $0) }
+        cancelAIAnalysis(clearSuggestions: true)
+        stepNumericValidationErrors.removeAll()
+        steps = p.resolvedSteps
         selectedStepIndex = 0
         syncControlsFromSelectedStep()
         rebuildPipelineRows()
@@ -1333,7 +1407,7 @@ public final class BatchRenameWindowController: GotooAccessibleWindowController,
 
     @objc private func savePreset() {
         guard !isExecutingRename else { return }
-        Task { @MainActor [weak self] in
+        let task = Task { @MainActor [weak self] in
             guard let self else { return }
             guard
                 let name = await WindowSheetCoordinator.promptText(
@@ -1347,8 +1421,7 @@ public final class BatchRenameWindowController: GotooAccessibleWindowController,
                 )
             else { return }
             self.ruleChanged()
-            let rulesToSave = self.steps.map(\.rule)
-            if RenamePresetStore.save(name: name, rules: rulesToSave) {
+            if RenamePresetStore.save(name: name, steps: self.steps, to: self.presetStoreURL) {
                 self.reloadPresets()
                 self.presetPopUp.selectItem(withTitle: name)
                 let savedStatus = String(
@@ -1365,19 +1438,104 @@ public final class BatchRenameWindowController: GotooAccessibleWindowController,
                 self.summaryLabel.textColor = AppState.shared.resolvedTheme.success
             }
         }
+        presetActionTaskForTesting = task
     }
 
     @objc private func deletePreset() {
         guard !presets.isEmpty, !isExecutingRename else { return }
         let idx = presetPopUp.indexOfSelectedItem
-        guard idx >= 0, let p = presets[safe: idx] else { return }
-        RenamePresetStore.delete(id: p.id)
-        reloadPresets()
+        guard idx >= 0, let preset = presets[safe: idx] else { return }
+        let presetID = preset.id
+        let presetName = preset.name
+        let task = Task { @MainActor [weak self] in
+            guard let self else { return }
+            let confirmed = await WindowSheetCoordinator.confirm(
+                in: self.window,
+                title: GotooL10n.text("batchRename.button.deletePreset", defaultValue: "Delete Preset"),
+                message: "Delete preset \"\(presetName)\"? This action cannot be undone.",
+                confirmTitle: GotooL10n.text("batchRename.button.deletePreset", defaultValue: "Delete Preset"),
+                cancelTitle: GotooL10n.text("common.cancel", defaultValue: "Cancel"),
+                style: .warning,
+                isDestructive: true
+            )
+            guard confirmed, !self.isExecutingRename else { return }
+            RenamePresetStore.delete(id: presetID, from: self.presetStoreURL)
+            self.reloadPresets()
+            let deletedStatus = "Deleted preset \"\(presetName)\""
+            self.summaryLabel.setAccessibleStatus(
+                deletedStatus,
+                priority: .medium,
+                channel: .batchRename,
+                service: self.announcementService,
+                element: self.window
+            )
+            self.summaryLabel.textColor = AppState.shared.resolvedTheme.inkSecondary
+        }
+        presetActionTaskForTesting = task
     }
 
     @objc private func openLogsFolder() {
         try? FileManager.default.createDirectory(at: RenamePresetStore.logsDirectory, withIntermediateDirectories: true)
         NSWorkspace.shared.open(RenamePresetStore.logsDirectory)
+    }
+
+    private enum NumericFieldValidation {
+        case valid(Int)
+        case invalid(String)
+    }
+
+    private func validateNumericField(
+        _ raw: String,
+        fieldName: String,
+        min: Int,
+        max: Int? = nil
+    ) -> NumericFieldValidation {
+        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard let value = Int(trimmed) else {
+            return .invalid("Invalid \(fieldName): enter a whole number")
+        }
+        if let max {
+            guard value >= min && value <= max else {
+                return .invalid("\(fieldName) must be between \(min) and \(max)")
+            }
+        } else {
+            guard value >= min else {
+                return .invalid("\(fieldName) must be \(min) or greater")
+            }
+        }
+        return .valid(value)
+    }
+
+    private func firstValidationError() -> String? {
+        for step in steps where step.isEnabled {
+            if (step.rule.mode == .addReplace || step.rule.mode == .remove) && step.rule.useRegex && !step.rule.findText.isEmpty,
+                let regexError = RenamePresetStore.validateRegex(pattern: step.rule.findText)
+            {
+                return "Invalid regular expression: \(regexError)"
+            }
+            if let numericError = stepNumericValidationErrors[step.id] {
+                return numericError
+            }
+        }
+        return nil
+    }
+
+    private func cancelAIAnalysis(clearSuggestions: Bool = false) {
+        aiAnalysisGeneration &+= 1
+        aiAnalysisTask?.cancel()
+        aiAnalysisTask = nil
+        let wasAnalyzing = isAnalyzingAI
+        isAnalyzingAI = false
+        aiAnalyzeButton.isEnabled = true
+        if clearSuggestions {
+            aiSuggestedByPath.removeAll()
+            aiLastRenameResult = nil
+        }
+        if wasAnalyzing && !isExecutingRename {
+            progressSpinner.stopAnimation(nil)
+            progressSpinner.isHidden = true
+            layoutCards()
+        }
     }
 
     @objc private func ruleChanged() {
@@ -1390,7 +1548,8 @@ public final class BatchRenameWindowController: GotooAccessibleWindowController,
     }
 
     private func applyRuleFromControls(modeChanged: Bool) {
-        var edited = rule
+        let previousRule = rule
+        var edited = previousRule
         edited.mode = modePopUp.selectedCase(from: BatchRenameRule.Mode.allCases) ?? .addReplace
         edited.applyToExtension = extCheck.isChecked
         edited.useRegex = regexCheck.isChecked
@@ -1400,15 +1559,67 @@ public final class BatchRenameWindowController: GotooAccessibleWindowController,
         edited.addPosition = positionPopUp.selectedCase(from: BatchRenameRule.AddPosition.allCases) ?? .prefix
         addField.isEnabled = (edited.mode == .addReplace && edited.findText.isEmpty)
 
-        edited.rangeStart = max(0, Int(rangeStartField.stringValue) ?? 0)
-        edited.rangeLength = max(0, Int(rangeLengthField.stringValue) ?? 0)
+        var numericError: String?
+        if edited.mode == .range {
+            switch validateNumericField(
+                rangeStartField.stringValue,
+                fieldName: rangeStartLbl.stringValue,
+                min: 0
+            ) {
+            case .valid(let value):
+                edited.rangeStart = value
+            case .invalid(let message):
+                numericError = numericError ?? message
+            }
+            switch validateNumericField(
+                rangeLengthField.stringValue,
+                fieldName: rangeLengthLbl.stringValue,
+                min: 0
+            ) {
+            case .valid(let value):
+                edited.rangeLength = value
+            case .invalid(let message):
+                numericError = numericError ?? message
+            }
+        }
         edited.rangeAction = rangeActionPopUp.selectedCase(from: BatchRenameRule.RangeAction.allCases) ?? .remove
         edited.rangeFromEnd = rangeFromEndCheck.isChecked
 
-        edited.sequenceStart = Int(startField.stringValue) ?? 1
-        edited.sequenceStep = Int(stepField.stringValue) ?? 1
-        edited.sequenceDigits = max(1, Int(digitsField.stringValue) ?? 2)
+        if edited.mode == .sequence {
+            switch validateNumericField(
+                startField.stringValue,
+                fieldName: seqStartLbl.stringValue,
+                min: 0
+            ) {
+            case .valid(let value):
+                edited.sequenceStart = value
+            case .invalid(let message):
+                numericError = numericError ?? message
+            }
+            switch validateNumericField(
+                stepField.stringValue,
+                fieldName: seqStepLbl.stringValue,
+                min: 1
+            ) {
+            case .valid(let value):
+                edited.sequenceStep = value
+            case .invalid(let message):
+                numericError = numericError ?? message
+            }
+            switch validateNumericField(
+                digitsField.stringValue,
+                fieldName: seqDigitsLbl.stringValue,
+                min: 1,
+                max: 12
+            ) {
+            case .valid(let value):
+                edited.sequenceDigits = value
+            case .invalid(let message):
+                numericError = numericError ?? message
+            }
+        }
         edited.templateText = templateField.stringValue
+        let templateChanged = (edited.templateText != previousRule.templateText)
         if edited.mode == .aiSemantic {
             if modeChanged {
                 let initial = edited.aiPattern.isEmpty ? "{date}_{kind}_{topic}" : edited.aiPattern
@@ -1417,12 +1628,24 @@ public final class BatchRenameWindowController: GotooAccessibleWindowController,
             } else {
                 edited.aiPattern = templateField.stringValue
             }
-            aiSuggestedByPath.removeAll()
+            cancelAIAnalysis(clearSuggestions: true)
+        } else if modeChanged {
+            cancelAIAnalysis(clearSuggestions: true)
+        } else if templateChanged {
+            cancelAIAnalysis()
         }
         edited.caseStyle = casePopUp.selectedCase(from: BatchRenameRule.CaseStyle.allCases) ?? .lower
         edited.dateFormat = dateFormatField.stringValue.isEmpty ? "yyyy-MM-dd" : dateFormatField.stringValue
         edited.dateSource = dateSourcePopUp.selectedCase(from: BatchRenameRule.DateSource.allCases) ?? .current
         rule = edited
+        if steps.indices.contains(selectedStepIndex) {
+            let stepID = steps[selectedStepIndex].id
+            if let numericError {
+                stepNumericValidationErrors[stepID] = numericError
+            } else {
+                stepNumericValidationErrors.removeValue(forKey: stepID)
+            }
+        }
         updatePipelineRowTitles()
         scheduleExifLoadIfNeeded()
         refreshPreview()
@@ -1465,12 +1688,20 @@ public final class BatchRenameWindowController: GotooAccessibleWindowController,
     private var aiLastRenameResult: AIRenameResult?
 
     @objc private func runAISemanticAnalysis() {
-        let state = AppState.shared
+        guard !isExecutingRename else { return }
         let urls = entries.map(\.url)
         let pattern = rule.aiPattern
+        aiAnalysisTask?.cancel()
+        aiAnalysisGeneration &+= 1
+        let generation = aiAnalysisGeneration
+        isAnalyzingAI = true
         aiAnalyzeButton.isEnabled = false
+        applyButton.isEnabled = false
         aiLastRenameResult = nil
-        summaryLabel.textColor = state.resolvedTheme.inkSecondary
+        progressSpinner.isHidden = false
+        progressSpinner.startAnimation(nil)
+        layoutCards()
+        summaryLabel.textColor = AppState.shared.resolvedTheme.inkSecondary
         let analyzingStatus = GotooL10n.text("batchRename.status.aiAnalyzing", defaultValue: "Analyzing file contents with OCR and model…")
         summaryLabel.setAccessibleStatus(
             analyzingStatus,
@@ -1479,21 +1710,46 @@ public final class BatchRenameWindowController: GotooAccessibleWindowController,
             service: announcementService,
             element: window
         )
-        Task { [weak self] in
-            let result = await state.aiCoordinator.suggestSemanticRenames(
-                urls: urls,
-                pattern: pattern,
-                settings: state.settings.ai
-            )
-            await MainActor.run {
-                guard let self else { return }
-                self.aiAnalyzeButton.isEnabled = true
-                self.aiLastRenameResult = result
-                for item in result.suggestions {
-                    self.aiSuggestedByPath[item.sourceURL.standardizedFileURL.path] = item.suggestedName
-                }
-                self.refreshPreview()
+        let testHandler = aiSemanticAnalysisHandlerForTesting
+        aiAnalysisTask = Task { @MainActor [weak self] in
+            let result: AIRenameResult
+            if let testHandler {
+                result = await testHandler(urls, pattern)
+            } else {
+                let state = AppState.shared
+                result = await state.aiCoordinator.suggestSemanticRenames(
+                    urls: urls,
+                    pattern: pattern,
+                    settings: state.settings.ai
+                )
             }
+            guard let self else { return }
+            guard !Task.isCancelled, self.aiAnalysisGeneration == generation else {
+                if self.aiAnalysisGeneration == generation {
+                    self.isAnalyzingAI = false
+                    self.aiAnalysisTask = nil
+                    self.aiAnalyzeButton.isEnabled = true
+                    if !self.isExecutingRename {
+                        self.progressSpinner.stopAnimation(nil)
+                        self.progressSpinner.isHidden = true
+                        self.layoutCards()
+                    }
+                }
+                return
+            }
+            self.isAnalyzingAI = false
+            self.aiAnalysisTask = nil
+            self.aiAnalyzeButton.isEnabled = true
+            if !self.isExecutingRename {
+                self.progressSpinner.stopAnimation(nil)
+                self.progressSpinner.isHidden = true
+                self.layoutCards()
+            }
+            self.aiLastRenameResult = result
+            for item in result.suggestions {
+                self.aiSuggestedByPath[item.sourceURL.standardizedFileURL.path] = item.suggestedName
+            }
+            self.refreshPreview()
         }
     }
 
@@ -1602,7 +1858,18 @@ public final class BatchRenameWindowController: GotooAccessibleWindowController,
             ? GotooL10n.text("batchRename.status.loadingExifSuffix", defaultValue: " · Loading EXIF…")
             : ""
 
-        if !invalids.isEmpty {
+        if let validationError = firstValidationError() {
+            summaryLabel.setAccessibleStatus(
+                validationError,
+                priority: .high,
+                channel: .batchRename,
+                service: announcementService,
+                element: window,
+                announce: shouldAnnounceErrors
+            )
+            summaryLabel.textColor = theme.danger
+            applyButton.isEnabled = false
+        } else if !invalids.isEmpty {
             let sep = GotooL10n.text("common.listSeparator", defaultValue: ", ")
             let invalidMessage = String(
                 format: GotooL10n.text("batchRename.status.invalidNames", defaultValue: "Invalid target names: %@"),
@@ -1696,7 +1963,7 @@ public final class BatchRenameWindowController: GotooAccessibleWindowController,
                 )
                 summaryLabel.textColor = theme.inkSecondary
             }
-            applyButton.isEnabled = changed > 0 && !isExecutingRename
+            applyButton.isEnabled = changed > 0 && !isExecutingRename && !isAnalyzingAI
         } else {
             let summaryMessage =
                 String(
@@ -1713,7 +1980,7 @@ public final class BatchRenameWindowController: GotooAccessibleWindowController,
                 announce: announce
             )
             summaryLabel.textColor = theme.inkSecondary
-            applyButton.isEnabled = changed > 0 && !isExecutingRename
+            applyButton.isEnabled = changed > 0 && !isExecutingRename && !isAnalyzingAI
         }
     }
 
@@ -1744,13 +2011,14 @@ public final class BatchRenameWindowController: GotooAccessibleWindowController,
             )
             return
         }
+        cancelAIAnalysis()
         exifLoadTask?.cancel()
         announcementService.cancelPending(for: .batchRename)
         window?.close()
     }
 
     @objc private func performRename() {
-        guard !isExecutingRename else { return }
+        guard !isExecutingRename, !isAnalyzingAI, firstValidationError() == nil else { return }
         let targetNames = computeTargetNames()
         isExecutingRename = true
         applyButton.isEnabled = false
