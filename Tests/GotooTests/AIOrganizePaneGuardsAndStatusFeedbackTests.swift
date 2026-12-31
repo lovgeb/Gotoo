@@ -5,7 +5,7 @@ import Testing
 @testable import GotooCore
 
 @Suite("AI Organize Pane Guards & Empty-Plan Status Feedback", .serialized)
-struct AIOrganizePaneGuardsAndStatusFeedbackTests {
+struct AIOrganizePaneGuardsAndStatusTests {
 
     private enum UnsupportedPaneCase: CaseIterable {
         case searching
