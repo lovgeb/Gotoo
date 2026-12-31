@@ -384,6 +384,12 @@ public enum HomeBackgroundPreset: String, Codable, CaseIterable, Equatable, Send
     }
 }
 
+/// Rendering style for a custom Home wallpaper image.
+public enum HomeBackgroundImageStyle: String, Codable, CaseIterable, Equatable, Sendable {
+    case photo
+    case mosaic
+}
+
 /// Persisted background configuration for the Home start surface.
 public struct HomeBackgroundConfig: Codable, Equatable, Sendable {
     public var mode: HomeBackgroundMode = .none
@@ -391,6 +397,8 @@ public struct HomeBackgroundConfig: Codable, Equatable, Sendable {
     public var customImagePath: String = ""
     public var blurRadius: Double = 0
     public var tintOpacity: Double = 0.18
+    public var imageStyle: HomeBackgroundImageStyle = .photo
+    public var matchSidebar: Bool = false
 
     public static func clampBlurRadius(_ value: Double) -> Double {
         guard value.isFinite else { return 0 }
@@ -407,17 +415,21 @@ public struct HomeBackgroundConfig: Codable, Equatable, Sendable {
         preset: HomeBackgroundPreset = .aurora,
         customImagePath: String = "",
         blurRadius: Double = 0,
-        tintOpacity: Double = 0.18
+        tintOpacity: Double = 0.18,
+        imageStyle: HomeBackgroundImageStyle = .photo,
+        matchSidebar: Bool = false
     ) {
         self.mode = mode
         self.preset = preset
         self.customImagePath = customImagePath.trimmingCharacters(in: .whitespacesAndNewlines)
         self.blurRadius = Self.clampBlurRadius(blurRadius)
         self.tintOpacity = Self.clampTintOpacity(tintOpacity)
+        self.imageStyle = imageStyle
+        self.matchSidebar = matchSidebar
     }
 
     private enum CodingKeys: String, CodingKey {
-        case mode, preset, customImagePath, blurRadius, tintOpacity
+        case mode, preset, customImagePath, blurRadius, tintOpacity, imageStyle, matchSidebar
     }
 
     public init(from decoder: Decoder) throws {
@@ -428,6 +440,8 @@ public struct HomeBackgroundConfig: Codable, Equatable, Sendable {
             .trimmingCharacters(in: .whitespacesAndNewlines)
         blurRadius = Self.clampBlurRadius(try c.decodeIfPresent(Double.self, forKey: .blurRadius) ?? 0)
         tintOpacity = Self.clampTintOpacity(try c.decodeIfPresent(Double.self, forKey: .tintOpacity) ?? 0.18)
+        imageStyle = (try? c.decodeIfPresent(HomeBackgroundImageStyle.self, forKey: .imageStyle)) ?? .photo
+        matchSidebar = (try? c.decodeIfPresent(Bool.self, forKey: .matchSidebar)) ?? false
     }
 }
 
@@ -439,6 +453,7 @@ public struct HomeCustomizationSettings: Codable, Equatable, Sendable {
     public var showPinnedFolder: Bool = true
     public var pinnedFolderPath: String = ""
     public var background: HomeBackgroundConfig = HomeBackgroundConfig()
+    public var colorfulSidebarIcons: Bool = false
 
     public init(
         showSmartRecents: Bool = true,
@@ -446,7 +461,8 @@ public struct HomeCustomizationSettings: Codable, Equatable, Sendable {
         showDiskSpace: Bool = true,
         showPinnedFolder: Bool = true,
         pinnedFolderPath: String = "",
-        background: HomeBackgroundConfig = HomeBackgroundConfig()
+        background: HomeBackgroundConfig = HomeBackgroundConfig(),
+        colorfulSidebarIcons: Bool = false
     ) {
         self.showSmartRecents = showSmartRecents
         self.showDownloadsInbox = showDownloadsInbox
@@ -454,6 +470,23 @@ public struct HomeCustomizationSettings: Codable, Equatable, Sendable {
         self.showPinnedFolder = showPinnedFolder
         self.pinnedFolderPath = pinnedFolderPath.trimmingCharacters(in: .whitespacesAndNewlines)
         self.background = background
+        self.colorfulSidebarIcons = colorfulSidebarIcons
+    }
+
+    private enum CodingKeys: String, CodingKey {
+        case showSmartRecents, showDownloadsInbox, showDiskSpace, showPinnedFolder, pinnedFolderPath, background, colorfulSidebarIcons
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        showSmartRecents = try c.decodeIfPresent(Bool.self, forKey: .showSmartRecents) ?? true
+        showDownloadsInbox = try c.decodeIfPresent(Bool.self, forKey: .showDownloadsInbox) ?? true
+        showDiskSpace = try c.decodeIfPresent(Bool.self, forKey: .showDiskSpace) ?? true
+        showPinnedFolder = try c.decodeIfPresent(Bool.self, forKey: .showPinnedFolder) ?? true
+        pinnedFolderPath = (try c.decodeIfPresent(String.self, forKey: .pinnedFolderPath) ?? "")
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        background = (try? c.decodeIfPresent(HomeBackgroundConfig.self, forKey: .background)) ?? HomeBackgroundConfig()
+        colorfulSidebarIcons = try c.decodeIfPresent(Bool.self, forKey: .colorfulSidebarIcons) ?? false
     }
 
     public static let defaults = HomeCustomizationSettings()
@@ -610,6 +643,7 @@ public struct UserSettings: Codable, Sendable {
     public var homeShowPinnedFolder: Bool = true
     public var homePinnedFolderPath: String = ""
     public var homeBackground: HomeBackgroundConfig = HomeBackgroundConfig()
+    public var colorfulSidebarIcons: Bool = false
 
     public var homeCustomization: HomeCustomizationSettings {
         get {
@@ -619,7 +653,8 @@ public struct UserSettings: Codable, Sendable {
                 showDiskSpace: homeShowDiskSpace,
                 showPinnedFolder: homeShowPinnedFolder,
                 pinnedFolderPath: homePinnedFolderPath,
-                background: homeBackground
+                background: homeBackground,
+                colorfulSidebarIcons: colorfulSidebarIcons
             )
         }
         set {
@@ -629,6 +664,7 @@ public struct UserSettings: Codable, Sendable {
             homeShowPinnedFolder = newValue.showPinnedFolder
             homePinnedFolderPath = newValue.pinnedFolderPath.trimmingCharacters(in: .whitespacesAndNewlines)
             homeBackground = newValue.background
+            colorfulSidebarIcons = newValue.colorfulSidebarIcons
         }
     }
     public var sidebarWidth: Double = Double(DesignTokens.sidebarDefaultWidth)
@@ -753,7 +789,7 @@ public struct UserSettings: Codable, Sendable {
             bottomAIPanelHeight,
             bottomAIPanelMode
         case openHomeOnNewWindow, openHomeOnNewTab
-        case homeShowSmartRecents, homeShowDownloadsInbox, homeShowDiskSpace, homeShowPinnedFolder, homePinnedFolderPath, homeBackground
+        case homeShowSmartRecents, homeShowDownloadsInbox, homeShowDiskSpace, homeShowPinnedFolder, homePinnedFolderPath, homeBackground, colorfulSidebarIcons
         case bookmarks, bookmarkCollections, projectHubs, smartFolders, workspaces, activeWorkspaceID, tabGroups, recentLocations, lastPanePaths,
             savedServers, shortcutPreset,
             customShortcuts, ai
@@ -908,6 +944,7 @@ public struct UserSettings: Codable, Sendable {
         homePinnedFolderPath = (try c.decodeIfPresent(String.self, forKey: .homePinnedFolderPath) ?? "")
             .trimmingCharacters(in: .whitespacesAndNewlines)
         homeBackground = (try? c.decodeIfPresent(HomeBackgroundConfig.self, forKey: .homeBackground)) ?? HomeBackgroundConfig()
+        colorfulSidebarIcons = try c.decodeIfPresent(Bool.self, forKey: .colorfulSidebarIcons) ?? false
         sidebarWidth = try c.decodeIfPresent(Double.self, forKey: .sidebarWidth) ?? Double(DesignTokens.sidebarDefaultWidth)
         sidebarCompactRail = try c.decodeIfPresent(Bool.self, forKey: .sidebarCompactRail) ?? false
         previewWidth = try c.decodeIfPresent(Double.self, forKey: .previewWidth) ?? Double(DesignTokens.previewDefaultWidth)

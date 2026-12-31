@@ -90,6 +90,9 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
     private var homeLoadTaskByPane: [UUID: Task<Void, Never>] = [:]
     private var aboutMacLoadTaskByPane: [UUID: Task<Void, Never>] = [:]
     private var sidebarMacRefreshTask: Task<Void, Never>?
+    private var cachedHomeCustomBackgroundSample: HomeBackdropColorSample?
+    private var cachedHomeCustomBackgroundKey: String = ""
+    private var sidebarBackdropSampleTask: Task<Void, Never>?
     private var directorySearchToken = UUID()
     private var directorySearchCancellation: CancellationToken?
     private var pendingCompositeSearchFocusCheck = false
@@ -2515,6 +2518,7 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
                     self.workspaceGrid.paneView(for: pane.id)?.browserView.homeStartView.applyCustomization(newCustomization)
                 }
             }
+            self.syncSidebarAppearanceFromHomeCustomization()
             if previousPinnedPath != newCustomization.pinnedFolderPath {
                 if let tab = self.state.activeTab {
                     for pane in tab.visiblePanes where pane.isShowingHome {
@@ -2522,6 +2526,14 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
                     }
                 }
             }
+        }
+        paneProxy.onHomeCustomBackgroundSampleChanged = { [weak self] _, sample in
+            guard let self else { return }
+            let bg = self.state.settings.homeBackground
+            let key = self.homeBackgroundSampleCacheKey(for: bg)
+            self.cachedHomeCustomBackgroundSample = sample
+            self.cachedHomeCustomBackgroundKey = (sample != nil) ? key : ""
+            self.syncSidebarAppearanceFromHomeCustomization()
         }
         paneProxy.onEmptyStateAction = { [weak self] pid, action in self?.handlePaneEmptyAction(action, inPane: pid) }
         paneProxy.onKeyViewLoopNeedsRebuild = { [weak self] in self?.rebuildKeyViewLoop() }
@@ -3209,6 +3221,86 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
 
     // MARK: - 主题与 UI 同步
 
+    private func homeBackgroundSampleCacheKey(for config: HomeBackgroundConfig) -> String {
+        let roundedBlur = Int(HomeBackgroundConfig.clampBlurRadius(config.blurRadius).rounded())
+        return "\(config.customImagePath)|\(roundedBlur)|\(config.imageStyle.rawValue)"
+    }
+
+    internal func syncSidebarAppearanceFromHomeCustomization() {
+        let bg = state.settings.homeBackground
+        let colorfulIcons = state.settings.colorfulSidebarIcons
+        var sample: HomeBackdropColorSample?
+
+        if bg.matchSidebar && bg.mode == .customImage && !bg.customImagePath.isEmpty {
+            let key = homeBackgroundSampleCacheKey(for: bg)
+            if let tab = state.activeTab {
+                for pane in tab.visiblePanes where pane.isShowingHome {
+                    if let homeSample = workspaceGrid.paneView(for: pane.id)?.browserView.homeStartView.loadedCustomBackgroundSample {
+                        sample = homeSample
+                        cachedHomeCustomBackgroundSample = homeSample
+                        cachedHomeCustomBackgroundKey = key
+                        break
+                    }
+                }
+            }
+            if sample == nil, cachedHomeCustomBackgroundKey == key {
+                sample = cachedHomeCustomBackgroundSample
+            }
+            if sample == nil {
+                sidebarBackdropSampleTask?.cancel()
+                let path = bg.customImagePath
+                let blur = bg.blurRadius
+                let imageStyle = bg.imageStyle
+                sidebarBackdropSampleTask = Task { @MainActor [weak self] in
+                    let loaded = await HomeBackgroundRenderer.loadCustomImage(
+                        path: path,
+                        blurRadius: blur,
+                        imageStyle: imageStyle
+                    )
+                    guard !Task.isCancelled, let self else { return }
+                    guard self.state.settings.homeBackground.mode == .customImage,
+                        self.homeBackgroundSampleCacheKey(for: self.state.settings.homeBackground) == key
+                    else { return }
+                    if let loaded {
+                        self.cachedHomeCustomBackgroundSample = HomeBackdropColorSample(
+                            averageRGB: loaded.averageRGB,
+                            brightestRGB: loaded.brightestRGB,
+                            darkestRGB: loaded.darkestRGB
+                        )
+                        self.cachedHomeCustomBackgroundKey = key
+                    } else {
+                        self.cachedHomeCustomBackgroundSample = nil
+                        self.cachedHomeCustomBackgroundKey = ""
+                    }
+                    let resolvedStyle = HomeBackgroundRenderer.resolveSidebarBackdropStyle(
+                        baseTheme: self.state.resolvedTheme,
+                        config: self.state.settings.homeBackground,
+                        customImageLoaded: self.cachedHomeCustomBackgroundSample != nil,
+                        customAverageRGB: self.cachedHomeCustomBackgroundSample?.averageRGB,
+                        customBrightestRGB: self.cachedHomeCustomBackgroundSample?.brightestRGB,
+                        customDarkestRGB: self.cachedHomeCustomBackgroundSample?.darkestRGB,
+                        isWindowActive: self.sidebarView.isWindowActive
+                    )
+                    self.sidebarView.applyBackdropStyle(resolvedStyle, colorfulIcons: self.state.settings.colorfulSidebarIcons)
+                }
+            }
+        } else {
+            sidebarBackdropSampleTask?.cancel()
+            sidebarBackdropSampleTask = nil
+        }
+
+        let style = HomeBackgroundRenderer.resolveSidebarBackdropStyle(
+            baseTheme: state.resolvedTheme,
+            config: bg,
+            customImageLoaded: sample != nil,
+            customAverageRGB: sample?.averageRGB,
+            customBrightestRGB: sample?.brightestRGB,
+            customDarkestRGB: sample?.darkestRGB,
+            isWindowActive: sidebarView.isWindowActive
+        )
+        sidebarView.applyBackdropStyle(style, colorfulIcons: colorfulIcons)
+    }
+
     public func applyThemeToAll(includeRegisteredWindows: Bool = true) {
         let theme = state.resolvedTheme
         window?.appearance = theme.appearance
@@ -3220,7 +3312,7 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
         workspacePopover?.applyTheme()
         viewOptionsPanelController?.applyTheme()
         tabBarView.applyTheme()
-        sidebarView.applyTheme()
+        syncSidebarAppearanceFromHomeCustomization()
         rightPanelContainer.applyTheme()
         stashShelf.applyTheme()
         bottomAIPanel.applyTheme()

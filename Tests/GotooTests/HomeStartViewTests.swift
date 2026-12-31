@@ -1580,4 +1580,389 @@ struct HomeStartViewTests {
         }
         #expect(afterCloseAnnounced == true)
     }
+
+    @Test("HomeBackgroundConfig, HomeCustomizationSettings, and UserSettings decode legacy JSON with safe defaults")
+    func homeMosaicAndSidebarPersonalizationCodableBackwardCompatibility() throws {
+        // Legacy HomeBackgroundConfig without imageStyle or matchSidebar
+        let legacyBgJSON = Data(
+            """
+            {
+              "mode": "customImage",
+              "preset": "aurora",
+              "customImagePath": "/tmp/legacy.png",
+              "blurRadius": 6,
+              "tintOpacity": 0.25
+            }
+            """.utf8
+        )
+        let decodedBg = try JSONDecoder().decode(HomeBackgroundConfig.self, from: legacyBgJSON)
+        #expect(decodedBg.mode == .customImage)
+        #expect(decodedBg.customImagePath == "/tmp/legacy.png")
+        #expect(decodedBg.imageStyle == .photo)
+        #expect(decodedBg.matchSidebar == false)
+
+        // Round-trip new fields
+        var updatedBg = decodedBg
+        updatedBg.imageStyle = .mosaic
+        updatedBg.matchSidebar = true
+        let reEncodedBg = try JSONEncoder().encode(updatedBg)
+        let reDecodedBg = try JSONDecoder().decode(HomeBackgroundConfig.self, from: reEncodedBg)
+        #expect(reDecodedBg.imageStyle == .mosaic)
+        #expect(reDecodedBg.matchSidebar == true)
+
+        // Legacy HomeCustomizationSettings without colorfulSidebarIcons
+        let legacyHomeJSON = Data(
+            """
+            {
+              "showSmartRecents": true,
+              "showDownloadsInbox": false,
+              "showDiskSpace": true,
+              "showPinnedFolder": false,
+              "pinnedFolderPath": ""
+            }
+            """.utf8
+        )
+        let decodedHome = try JSONDecoder().decode(HomeCustomizationSettings.self, from: legacyHomeJSON)
+        #expect(decodedHome.showDownloadsInbox == false)
+        #expect(decodedHome.colorfulSidebarIcons == false)
+        #expect(decodedHome.background.imageStyle == .photo)
+        #expect(decodedHome.background.matchSidebar == false)
+
+        // Legacy UserSettings without colorfulSidebarIcons
+        let legacyUserJSON = Data("{}".utf8)
+        let decodedUser = try JSONDecoder().decode(UserSettings.self, from: legacyUserJSON)
+        #expect(decodedUser.colorfulSidebarIcons == false)
+        #expect(decodedUser.homeCustomization.colorfulSidebarIcons == false)
+
+        var syncedUser = decodedUser
+        var customized = syncedUser.homeCustomization
+        customized.colorfulSidebarIcons = true
+        customized.background.imageStyle = .mosaic
+        customized.background.matchSidebar = true
+        syncedUser.homeCustomization = customized
+        #expect(syncedUser.colorfulSidebarIcons == true)
+        #expect(syncedUser.homeBackground.imageStyle == .mosaic)
+        #expect(syncedUser.homeBackground.matchSidebar == true)
+    }
+
+    @MainActor
+    @Test("HomeStartView drag-and-drop validates local image files, ignores directories and non-images, and persists wallpaper")
+    func homeStartViewWallpaperDragAndDropValidationAndPersistence() throws {
+        let tempDir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("gotoo-drop-wallpaper-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: tempDir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: tempDir) }
+
+        let subDir = tempDir.appendingPathComponent("Folder.png", isDirectory: true)
+        try FileManager.default.createDirectory(at: subDir, withIntermediateDirectories: true)
+
+        let textFile = tempDir.appendingPathComponent("notes.txt")
+        try Data("not an image".utf8).write(to: textFile)
+
+        let pngURL = tempDir.appendingPathComponent("dropped-photo.png")
+        try writeSolidTestPNG(
+            to: pngURL,
+            color: NSColor(srgbRed: 0.25, green: 0.45, blue: 0.65, alpha: 1.0)
+        )
+
+        // Directories and non-image files are ignored; first readable local image wins.
+        #expect(HomeStartView.firstValidDroppedImageURL(from: [subDir, textFile]) == nil)
+        #expect(HomeStartView.firstValidDroppedImageURL(from: [subDir, textFile, pngURL]) == pngURL)
+
+        let view = HomeStartView(frame: NSRect(x: 0, y: 0, width: 840, height: 640))
+        var persisted: [HomeCustomizationSettings] = []
+        view.onCustomizationChanged = { persisted.append($0) }
+
+        view.applyDroppedWallpaperImage(at: pngURL)
+        #expect(view.customization.background.mode == .customImage)
+        #expect(view.customization.background.customImagePath == pngURL.path)
+        #expect(persisted.count == 1)
+        #expect(persisted.last?.background.mode == .customImage)
+        #expect(persisted.last?.background.customImagePath == pngURL.path)
+        #expect(view.dropOverlayViewForTesting.isHidden == true)
+    }
+
+    @MainActor
+    @Test("HomeBackgroundRenderer generates and caches off-main-thread mosaic images distinctly from photo style")
+    func homeBackgroundRendererMosaicRenderingAndCaching() throws {
+        HomeBackgroundRenderer.clearCustomImageCacheForTesting()
+        defer { HomeBackgroundRenderer.clearCustomImageCacheForTesting() }
+
+        let tempDir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("gotoo-bg-mosaic-test-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: tempDir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: tempDir) }
+
+        let imageURL = tempDir.appendingPathComponent("split-mosaic.png")
+        try writeSplitContrastTestPNG(
+            to: imageURL,
+            leftColor: NSColor(srgbRed: 0.12, green: 0.24, blue: 0.72, alpha: 1.0),
+            rightColor: NSColor(srgbRed: 0.92, green: 0.64, blue: 0.18, alpha: 1.0),
+            size: 128
+        )
+
+        let photoResult = try #require(
+            HomeBackgroundRenderer.loadCustomImageSync(path: imageURL.path, blurRadius: 0, imageStyle: .photo)
+        )
+        #expect(HomeBackgroundRenderer.customImageDecodeCountForTesting == 1)
+        #expect(HomeBackgroundRenderer.customImageMosaicCountForTesting == 0)
+
+        let mosaicResult = try #require(
+            HomeBackgroundRenderer.loadCustomImageSync(path: imageURL.path, blurRadius: 0, imageStyle: .mosaic)
+        )
+        #expect(HomeBackgroundRenderer.customImageDecodeCountForTesting == 1)
+        #expect(HomeBackgroundRenderer.customImageMosaicCountForTesting == 1)
+        #expect(mosaicResult.cgImage !== photoResult.cgImage)
+
+        // Repeat mosaic request hits cache without re-decoding or re-running CIPixellate.
+        let cachedMosaic = try #require(
+            HomeBackgroundRenderer.loadCustomImageSync(path: imageURL.path, blurRadius: 0, imageStyle: .mosaic)
+        )
+        #expect(HomeBackgroundRenderer.customImageDecodeCountForTesting == 1)
+        #expect(HomeBackgroundRenderer.customImageMosaicCountForTesting == 1)
+        #expect(cachedMosaic.cgImage === mosaicResult.cgImage)
+
+        // HomeStartView tracks distinct cache keys for .photo vs .mosaic.
+        let view = HomeStartView(frame: NSRect(x: 0, y: 0, width: 840, height: 640))
+        var settings = HomeCustomizationSettings.defaults
+        settings.background = HomeBackgroundConfig(
+            mode: .customImage,
+            customImagePath: imageURL.path,
+            blurRadius: 0,
+            tintOpacity: 0.2,
+            imageStyle: .mosaic
+        )
+        view.applyCustomization(settings)
+        view.reloadCustomBackgroundSynchronouslyForTesting()
+        #expect(view.isCustomBackgroundLoadedForTesting == true)
+        #expect(view.loadedCustomBackgroundCacheKeyForTesting == "\(imageURL.path)|0|mosaic")
+    }
+
+    @MainActor
+    @Test("SidebarBackdropStyle falls back cleanly when unmatched and enforces WCAG 4.5:1 contrast when matched")
+    func sidebarBackdropStyleFallbackAndWCAGContrast() {
+        let themes: [ResolvedTheme] = [
+            ResolvedTheme.resolve(preset: .nordic, isDark: false, increasedContrast: false),
+            ResolvedTheme.resolve(preset: .nordic, isDark: true, increasedContrast: false),
+            ResolvedTheme.resolve(preset: .nordic, isDark: false, increasedContrast: true),
+            ResolvedTheme.resolve(preset: .nordic, isDark: true, increasedContrast: true),
+        ]
+
+        // Unmatched or mode == .none falls back to static sidebar styling.
+        for theme in themes {
+            let unmatched = HomeBackgroundRenderer.resolveSidebarBackdropStyle(
+                baseTheme: theme,
+                config: HomeBackgroundConfig(mode: .gradient, preset: .aurora, matchSidebar: false),
+                customImageLoaded: false,
+                customAverageRGB: nil
+            )
+            #expect(unmatched.isMatched == false)
+
+            let noneMatched = HomeBackgroundRenderer.resolveSidebarBackdropStyle(
+                baseTheme: theme,
+                config: HomeBackgroundConfig(mode: .none, matchSidebar: true),
+                customImageLoaded: false,
+                customAverageRGB: nil
+            )
+            #expect(noneMatched.isMatched == false)
+        }
+
+        // All gradient presets with matchSidebar enabled enforce WCAG >= 4.5:1 contrast.
+        for preset in HomeBackgroundPreset.allCases {
+            let config = HomeBackgroundConfig(mode: .gradient, preset: preset, matchSidebar: true)
+            for theme in themes {
+                let style = HomeBackgroundRenderer.resolveSidebarBackdropStyle(
+                    baseTheme: theme,
+                    config: config,
+                    customImageLoaded: false,
+                    customAverageRGB: nil
+                )
+                #expect(style.isMatched == true)
+                let minPrimary = theme.isIncreasedContrast ? 7.0 : 4.5
+                #expect(style.inkPrimary.wcagContrastRatio(over: style.effectiveSurfaceColor) >= minPrimary)
+                #expect(style.inkSecondary.wcagContrastRatio(over: style.effectiveSurfaceColor) >= 4.5)
+                #expect(style.inkTertiary.wcagContrastRatio(over: style.effectiveSurfaceColor) >= 4.5)
+                #expect(style.sectionTitleColor.wcagContrastRatio(over: style.effectiveSurfaceColor) >= 4.5)
+            }
+        }
+
+        // SidebarView applies and clears frosted backdrop views and bottom fade scrim cleanly.
+        let sidebar = SidebarView(frame: NSRect(x: 0, y: 0, width: DesignTokens.sidebarDefaultWidth, height: 480))
+        let darkTheme = themes[1]
+        let matchedStyle = HomeBackgroundRenderer.resolveSidebarBackdropStyle(
+            baseTheme: darkTheme,
+            config: HomeBackgroundConfig(mode: .gradient, preset: .nordicMist, matchSidebar: true),
+            customImageLoaded: false,
+            customAverageRGB: nil
+        )
+        sidebar.applyBackdropStyle(matchedStyle, colorfulIcons: true)
+        #expect(sidebar.backdropVisualEffectViewForTesting.isHidden == false)
+        #expect(sidebar.backdropTintViewForTesting.isHidden == false)
+        #expect(sidebar.bottomFadeScrimForTesting.baseColor == matchedStyle.bottomFadeScrimColor)
+        #expect(sidebar.effectiveThemeForTesting.inkPrimary == matchedStyle.inkPrimary)
+
+        sidebar.applyBackdropStyle(nil, colorfulIcons: false)
+        #expect(sidebar.backdropVisualEffectViewForTesting.isHidden == true)
+        #expect(sidebar.backdropTintViewForTesting.isHidden == true)
+    }
+
+    @MainActor
+    @Test("SidebarIconColorResolver tints standard items in expanded and 62pt compact rail without overriding explicit colors or online status")
+    func sidebarIconColorResolverPrecedenceAndCompactRail() {
+        let lightTheme = ResolvedTheme.resolve(preset: .nordic, isDark: false, increasedContrast: false)
+        let darkTheme = ResolvedTheme.resolve(preset: .nordic, isDark: true, increasedContrast: false)
+
+        let downloadsNode = SidebarNode(
+            id: "loc-downloads",
+            kind: .location,
+            title: "Downloads",
+            iconName: "arrow.down.circle",
+            path: "/Users/test/Downloads"
+        )
+        let customColoredNode = SidebarNode(
+            id: "loc-custom",
+            kind: .location,
+            title: "Custom",
+            iconName: "folder",
+            path: "/tmp/custom",
+            locationColorHex: "#EF4444"
+        )
+        let taggedNode = SidebarNode(
+            id: "tag-work",
+            kind: .tag,
+            title: "Work",
+            iconName: "tag",
+            tagColor: .systemPurple
+        )
+        let onlineTailscaleNode = SidebarNode(
+            id: "ts-online",
+            kind: .tailscaleNode,
+            title: "mac-mini",
+            iconName: "desktopcomputer",
+            isOnline: true
+        )
+
+        // When disabled, standard location uses inkSecondary / accent.
+        #expect(
+            SidebarIconColorResolver.resolveIconColor(
+                for: downloadsNode,
+                colorfulIcons: false,
+                selected: false,
+                theme: lightTheme
+            ) == lightTheme.inkSecondary
+        )
+        #expect(
+            SidebarIconColorResolver.resolveIconColor(
+                for: downloadsNode,
+                colorfulIcons: false,
+                selected: true,
+                theme: lightTheme
+            ) == lightTheme.accent
+        )
+
+        // When enabled, standard location uses semantic color in both light and dark modes.
+        let lightDownloadsColor = SidebarIconColorResolver.resolveIconColor(
+            for: downloadsNode,
+            colorfulIcons: true,
+            selected: false,
+            theme: lightTheme
+        )
+        let darkDownloadsColor = SidebarIconColorResolver.resolveIconColor(
+            for: downloadsNode,
+            colorfulIcons: true,
+            selected: false,
+            theme: darkTheme
+        )
+        #expect(lightDownloadsColor != lightTheme.inkSecondary)
+        #expect(darkDownloadsColor != darkTheme.inkSecondary)
+        #expect(lightDownloadsColor != darkDownloadsColor)
+
+        // Explicit locationColorHex, tagColor, and tailscale online status are never overridden.
+        let expectedHexColor = LocationColorPalette.nsColor(fromHex: "#EF4444")
+        #expect(
+            SidebarIconColorResolver.resolveIconColor(
+                for: customColoredNode,
+                colorfulIcons: true,
+                selected: true,
+                theme: lightTheme
+            ) == expectedHexColor
+        )
+        #expect(
+            SidebarIconColorResolver.resolveIconColor(
+                for: taggedNode,
+                colorfulIcons: true,
+                selected: false,
+                theme: lightTheme
+            ) == .systemPurple
+        )
+        #expect(
+            SidebarIconColorResolver.resolveIconColor(
+                for: onlineTailscaleNode,
+                colorfulIcons: true,
+                selected: false,
+                theme: darkTheme
+            ) == darkTheme.success
+        )
+
+        // Both expanded and 62pt compact rail SidebarCellView cells apply colorful tints.
+        let expandedCell = SidebarCellView(frame: NSRect(x: 0, y: 0, width: 220, height: 26))
+        expandedCell.configure(
+            node: downloadsNode,
+            selected: false,
+            isCompactRail: false,
+            colorfulIcons: true,
+            themeOverride: lightTheme
+        )
+        #expect(expandedCell.iconContentTintColorForTesting == lightDownloadsColor)
+
+        let compactCell = SidebarCellView(
+            frame: NSRect(x: 0, y: 0, width: DesignTokens.sidebarCompactRailWidth, height: 28)
+        )
+        compactCell.configure(
+            node: downloadsNode,
+            selected: false,
+            isCompactRail: true,
+            colorfulIcons: true,
+            themeOverride: lightTheme
+        )
+        #expect(compactCell.iconContentTintColorForTesting == lightDownloadsColor)
+    }
+
+    @MainActor
+    @Test("HomeCustomizePopoverController toggles Photo/Mosaic, Match the Sidebar, and Colourful Sidebar Icons")
+    func homeCustomizePopoverTogglesMosaicAndSidebarOptions() throws {
+        var initial = HomeCustomizationSettings.defaults
+        initial.background = HomeBackgroundConfig(
+            mode: .customImage,
+            customImagePath: "/tmp/gotoo-mosaic-popover.png",
+            blurRadius: 0,
+            tintOpacity: 0.2,
+            imageStyle: .photo,
+            matchSidebar: false
+        )
+        initial.colorfulSidebarIcons = false
+
+        var latest = initial
+        let controller = HomeCustomizePopoverController(customization: initial) { updated in
+            latest = updated
+        }
+        _ = controller.view
+
+        #expect(controller.imageStyleSegmentedForTesting.isHidden == false)
+        #expect(controller.imageStyleSegmentedForTesting.selectedIndex == 0)
+        #expect(controller.matchSidebarSwitchForTesting.isOn == false)
+        #expect(controller.colorfulSidebarIconsSwitchForTesting.isOn == false)
+
+        controller.imageStyleSegmentedForTesting.selectedIndex = 1
+        controller.imageStyleSegmentedForTesting.onSelectionChanged?(1)
+        #expect(latest.background.imageStyle == .mosaic)
+
+        controller.matchSidebarSwitchForTesting.isOn = true
+        controller.matchSidebarSwitchForTesting.onToggle?(true)
+        #expect(latest.background.matchSidebar == true)
+
+        controller.colorfulSidebarIconsSwitchForTesting.isOn = true
+        controller.colorfulSidebarIconsSwitchForTesting.onToggle?(true)
+        #expect(latest.colorfulSidebarIcons == true)
+    }
 }

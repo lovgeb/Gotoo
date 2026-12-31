@@ -498,6 +498,7 @@ public final class PaneView: GotooFocusableView {
     public var onAboutMacRefreshRequested: ((UUID) -> Void)?
     public var onAboutMacCopiedText: ((String) -> Void)?
     public var onHomeCustomizationChanged: ((UUID, HomeCustomizationSettings) -> Void)?
+    public var onHomeCustomBackgroundSampleChanged: ((UUID, HomeBackdropColorSample?) -> Void)?
     public var onEmptyStateAction: ((UUID, PaneEmptyAction) -> Void)?
     public var onBeginPaneDrag: ((UUID, NSPoint, NSPoint) -> Void)?
     public var onUpdatePaneDrag: ((NSPoint) -> Void)?
@@ -866,6 +867,10 @@ public final class PaneView: GotooFocusableView {
         browserView.onHomeCustomizationChanged = { [weak self] settings in
             guard let self else { return }
             self.onHomeCustomizationChanged?(self.paneID, settings)
+        }
+        browserView.onHomeCustomBackgroundSampleChanged = { [weak self] sample in
+            guard let self else { return }
+            self.onHomeCustomBackgroundSampleChanged?(self.paneID, sample)
         }
 
         watcher.onChange = { [weak self] in
@@ -3609,6 +3614,9 @@ public final class WorkspaceGridView: NSView, NSSplitViewDelegate {
         pv.onHomeCustomizationChanged = { [weak self] pid, settings in
             self?.paneActionProxy?.onHomeCustomizationChanged?(pid, settings)
         }
+        pv.onHomeCustomBackgroundSampleChanged = { [weak self] pid, sample in
+            self?.paneActionProxy?.onHomeCustomBackgroundSampleChanged?(pid, sample)
+        }
         pv.onEmptyStateAction = { [weak self] pid, action in self?.paneActionProxy?.onEmptyStateAction?(pid, action) }
         pv.onBeginPaneDrag = { [weak self] pid, winPt, screenPt in
             self?.paneActionProxy?.onBeginPaneDrag?(pid, winPt, screenPt)
@@ -3722,6 +3730,7 @@ public final class PaneViewActionProxy {
     public var onAboutMacRefreshRequested: ((UUID) -> Void)?
     public var onAboutMacCopiedText: ((String) -> Void)?
     public var onHomeCustomizationChanged: ((UUID, HomeCustomizationSettings) -> Void)?
+    public var onHomeCustomBackgroundSampleChanged: ((UUID, HomeBackdropColorSample?) -> Void)?
     public var onEmptyStateAction: ((UUID, PaneEmptyAction) -> Void)?
     public var onBeginPaneDrag: ((UUID, NSPoint, NSPoint) -> Void)?
     public var onUpdatePaneDrag: ((NSPoint) -> Void)?

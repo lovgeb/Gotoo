@@ -3207,6 +3207,16 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
             ) { [weak self] visible in
                 self?.setShowHiddenSidebarItemsFromPreferences(visible)
             },
+            .toggle(
+                title: GotooL10n.text("prefs.locations.colorfulSidebarIconsTitle", defaultValue: "Colourful Sidebar Icons"),
+                subtitle: GotooL10n.text(
+                    "prefs.locations.colorfulSidebarIconsSub",
+                    defaultValue: "Tint sidebar locations, volumes, and smart sections with semantic colours while keeping custom folder and tag colours"
+                ),
+                isOn: settings.colorfulSidebarIcons
+            ) { enabled in
+                AppState.shared.setColorfulSidebarIcons(enabled)
+            },
         ]
         if !settings.hiddenSidebarItemIDs.isEmpty {
             let restoreAllBtn = GotooPillButton(title: GotooL10n.text("prefs.locations.restoreAllHiddenBtn", defaultValue: "Restore All"), style: .neutral)
