@@ -274,7 +274,7 @@ public final class PeekWindowController: GotooAccessibleWindowController, NSWind
 
     public func applyTheme() {
         let theme = AppState.shared.resolvedTheme
-        panel.appearance = theme.nsAppearance
+        panel.appearance = theme.appearance
         panel.backgroundColor = theme.surfaceBackground
         overlayView?.applyTheme()
     }

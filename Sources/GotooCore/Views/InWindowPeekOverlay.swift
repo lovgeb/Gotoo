@@ -947,7 +947,7 @@ public final class InWindowPeekOverlayView: NSView, TextScaleResponsive {
             }
         }
         if scrollIntoView {
-            filmstripCollectionView.scrollItems(at: [ip], scrollPosition: .centeredHorizontally)
+            filmstripCollectionView.scrollToItems(at: [ip], scrollPosition: .centeredHorizontally)
         }
     }
 
