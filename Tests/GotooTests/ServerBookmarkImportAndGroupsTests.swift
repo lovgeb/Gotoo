@@ -1034,4 +1034,286 @@ struct ServerBookmarkImportAndGroupsTests {
         )
         #expect(controller.bookmarkImportWindowForTesting != nil)
     }
+
+    // MARK: - 11. Remote Web URL Mapping, Validation & Backward Compatibility
+
+    @Test("Legacy JSON decodes nil webURL/webRootPath and valid Web URL configs round-trip cleanly")
+    func legacyAndRoundTripWebURLSerialization() throws {
+        let legacyJSON = """
+            {
+              "id": "22222222-2222-2222-2222-222222222222",
+              "name": "Legacy Box",
+              "kind": "SFTP",
+              "host": "legacy.example.com",
+              "port": 22,
+              "username": "ops",
+              "basePath": "/var/www"
+            }
+            """
+        let decoded = try JSONDecoder().decode(ServerConnectionConfig.self, from: Data(legacyJSON.utf8))
+        #expect(decoded.webURL == nil)
+        #expect(decoded.webRootPath == nil)
+        #expect(decoded.hasValidWebURL == false)
+
+        let configured = ServerConnectionConfig(
+            name: "CDN Box",
+            kind: .sftp,
+            host: "cdn.example.com",
+            basePath: "/srv/site",
+            webURL: "HTTPS://cdn.example.com/static/",
+            webRootPath: "/var/www/public/"
+        )
+        #expect(configured.webURL == "https://cdn.example.com/static/")
+        #expect(configured.webRootPath == "/var/www/public")
+        #expect(configured.hasValidWebURL == true)
+
+        let data = try JSONEncoder().encode(configured)
+        let roundTripped = try JSONDecoder().decode(ServerConnectionConfig.self, from: data)
+        #expect(roundTripped.webURL == "https://cdn.example.com/static/")
+        #expect(roundTripped.webRootPath == "/var/www/public")
+    }
+
+    @Test("normalizedWebURL rejects unsafe schemes and malformed inputs while accepting http/https")
+    func webURLNormalizationAndUnsafeSchemeRejection() {
+        #expect(ServerConnectionConfig.normalizedWebURL("https://example.com") == "https://example.com")
+        #expect(ServerConnectionConfig.normalizedWebURL("  HTTP://localhost:8080/files  ") == "http://localhost:8080/files")
+        #expect(ServerConnectionConfig.normalizedWebURL("") == nil)
+        #expect(ServerConnectionConfig.normalizedWebURL("   ") == nil)
+        #expect(ServerConnectionConfig.normalizedWebURL("javascript:alert(1)") == nil)
+        #expect(ServerConnectionConfig.normalizedWebURL("file:///etc/passwd") == nil)
+        #expect(ServerConnectionConfig.normalizedWebURL("data:text/html,<h1>x</h1>") == nil)
+        #expect(ServerConnectionConfig.normalizedWebURL("ftp://example.com/pub") == nil)
+        #expect(ServerConnectionConfig.normalizedWebURL("https://") == nil)
+        #expect(ServerConnectionConfig.normalizedWebURL("not a url") == nil)
+    }
+
+    @Test("mappedWebURL enforces segment boundaries, encodes special characters, and formats multi-selection batches")
+    func webURLPrefixMappingSegmentBoundariesAndEncoding() throws {
+        let server = ServerConnectionConfig(
+            name: "Web Prod",
+            kind: .sftp,
+            host: "web.example.com",
+            basePath: "/srv/ignored",
+            webURL: "https://cdn.example.com/site/",
+            webRootPath: "/var/www"
+        )
+
+        let fileURL = try #require(
+            server.mappedWebURL(forRemotePath: "/var/www/assets/hero image #1?v=2 café.png", isDirectory: false)
+        )
+        #expect(fileURL.scheme == "https")
+        #expect(fileURL.host == "cdn.example.com")
+        #expect(fileURL.query == nil)
+        #expect(fileURL.fragment == nil)
+        #expect(fileURL.absoluteString == "https://cdn.example.com/site/assets/hero%20image%20%231%3Fv=2%20caf%C3%A9.png")
+
+        let dirURL = try #require(server.mappedWebURL(forRemotePath: "/var/www/docs", isDirectory: true))
+        #expect(dirURL.absoluteString == "https://cdn.example.com/site/docs/")
+
+        let rootURL = try #require(server.mappedWebURL(forRemotePath: "/var/www", isDirectory: true))
+        #expect(rootURL.absoluteString == "https://cdn.example.com/site/")
+
+        // Partial prefix collision and outside-root paths must return nil
+        #expect(server.mappedWebURL(forRemotePath: "/var/www-staging/index.html", isDirectory: false) == nil)
+        #expect(server.mappedWebURL(forRemotePath: "/etc/passwd", isDirectory: false) == nil)
+        #expect(server.mappedWebURL(forRemotePath: "/var/www/../../etc/passwd", isDirectory: false) == nil)
+
+        // Fallback to basePath when webRootPath is nil
+        let baseFallback = ServerConnectionConfig(
+            name: "Base Fallback",
+            kind: .sftp,
+            host: "web.example.com",
+            basePath: "/srv/public",
+            webURL: "https://example.com"
+        )
+        #expect(
+            baseFallback.mappedWebURL(forRemotePath: "/srv/public/index.html", isDirectory: false)?.absoluteString
+                == "https://example.com/index.html"
+        )
+        #expect(baseFallback.mappedWebURL(forRemotePath: "/srv/public-old/index.html", isDirectory: false) == nil)
+
+        // Multi-selection batch formatting via FileService
+        let inRoot1 = FileEntry(
+            url: URL(string: "sftp://web.example.com/var/www/a.txt")!,
+            name: "a.txt",
+            isDirectory: false,
+            isRemote: true
+        )
+        let outOfRoot = FileEntry(
+            url: URL(string: "sftp://web.example.com/var/www-staging/secret.txt")!,
+            name: "secret.txt",
+            isDirectory: false,
+            isRemote: true
+        )
+        let inRoot2 = FileEntry(
+            url: RemoteLocationURL.make(serverID: server.id, remotePath: "/var/www/dir"),
+            name: "dir",
+            isDirectory: true,
+            isRemote: true
+        )
+        let batch = FileService.copyWebURLString(for: [inRoot1, outOfRoot, inRoot2], server: server)
+        #expect(batch == "https://cdn.example.com/site/a.txt\nhttps://cdn.example.com/site/dir/")
+    }
+
+    @Test("Cyberduck, Transmit, and ForkLift importers preserve valid Web URLs and ignore unsafe schemes")
+    func bookmarkImportersPreserveAndSanitizeWebURLs() throws {
+        let cyberduckValid: [String: Any] = [
+            "Protocol": "sftp",
+            "Hostname": "duck.example.com",
+            "Port": "22",
+            "Username": "deploy",
+            "Nickname": "Duck Web",
+            "Path": "/var/www",
+            "Web URL": "https://duck.example.com/public",
+        ]
+        let cyberduckUnsafe: [String: Any] = [
+            "Protocol": "sftp",
+            "Hostname": "duck2.example.com",
+            "Port": "22",
+            "Username": "deploy",
+            "Nickname": "Duck Unsafe",
+            "Path": "/var/www",
+            "Web URL": "javascript:alert(1)",
+        ]
+
+        let validData = try PropertyListSerialization.data(fromPropertyList: cyberduckValid, format: .xml, options: 0)
+        let validParsed = try ServerBookmarkImporter.parseCyberduckDuck(validData)
+        #expect(validParsed.candidates.count == 1)
+        #expect(validParsed.candidates[0].config.webURL == "https://duck.example.com/public")
+
+        let unsafeData = try PropertyListSerialization.data(fromPropertyList: cyberduckUnsafe, format: .xml, options: 0)
+        let unsafeParsed = try ServerBookmarkImporter.parseCyberduckDuck(unsafeData)
+        #expect(unsafeParsed.candidates.count == 1)
+        #expect(unsafeParsed.skipped.isEmpty)
+        #expect(unsafeParsed.candidates[0].config.webURL == nil)
+
+        let transmitPlist: [String: Any] = [
+            "favorites": [
+                [
+                    "nickname": "Transmit Site",
+                    "protocol": "sftp",
+                    "server": "tx.example.com",
+                    "port": 22,
+                    "username": "web",
+                    "initialPath": "/var/www",
+                    "rootURL": "https://tx.example.com/",
+                    "webRootPath": "/var/www/html",
+                ],
+                [
+                    "nickname": "Transmit Unsafe",
+                    "protocol": "sftp",
+                    "server": "tx2.example.com",
+                    "port": 22,
+                    "username": "web",
+                    "rootURL": "file:///etc/passwd",
+                ],
+            ]
+        ]
+        let txData = try PropertyListSerialization.data(fromPropertyList: transmitPlist, format: .xml, options: 0)
+        let txParsed = try ServerBookmarkImporter.parseTransmitExport(txData)
+        #expect(txParsed.candidates.count == 2)
+        #expect(txParsed.candidates[0].config.webURL == "https://tx.example.com/")
+        #expect(txParsed.candidates[0].config.webRootPath == "/var/www/html")
+        #expect(txParsed.candidates[1].config.webURL == nil)
+    }
+
+    @Test("ConnectServerWindowController validates Web URL scheme and persists Web URL fields")
+    @MainActor
+    func connectServerWebURLValidationAndPersistence() {
+        let originalServers = AppState.shared.settings.savedServers
+        defer {
+            AppState.shared.updateSettings { $0.savedServers = originalServers }
+        }
+        AppState.shared.updateSettings { $0.savedServers = [] }
+
+        let controller = ConnectServerWindowController()
+        controller.selectProtocol(.sftp)
+        controller.setNameInputForTesting("Web Host")
+        controller.setHostInputForTesting("web.example.com")
+        controller.setPathInputForTesting("/var/www")
+        controller.setWebURLInputForTesting("javascript:alert(1)")
+        controller.triggerSaveServerForTesting()
+
+        #expect(controller.lastValidationError != nil)
+        #expect(controller.statusLabel.isHidden == false)
+        #expect(AppState.shared.settings.savedServers.isEmpty)
+
+        controller.setWebURLInputForTesting("https://cdn.example.com/files")
+        controller.setWebRootPathInputForTesting("/var/www/public")
+        controller.triggerSaveServerForTesting()
+
+        #expect(controller.lastValidationError == nil)
+        #expect(AppState.shared.settings.savedServers.count == 1)
+        #expect(AppState.shared.settings.savedServers[0].webURL == "https://cdn.example.com/files")
+        #expect(AppState.shared.settings.savedServers[0].webRootPath == "/var/www/public")
+
+        controller.resetFormFields()
+        #expect(controller.currentWebURLInputForTesting.isEmpty)
+        #expect(controller.currentWebRootPathInputForTesting.isEmpty)
+
+        controller.selectSavedIndexForTesting(1)
+        #expect(controller.currentWebURLInputForTesting == "https://cdn.example.com/files")
+        #expect(controller.currentWebRootPathInputForTesting == "/var/www/public")
+    }
+
+    @Test("FileContextMenu shows Copy Web URL and Open Web URL only when remote Web URL mapping is available")
+    @MainActor
+    func remoteContextMenuWebURLVisibilityAndActions() throws {
+        let entry = FileEntry(
+            url: URL(string: "sftp://web.example.com/var/www/index.html")!,
+            name: "index.html",
+            isDirectory: false,
+            isRemote: true
+        )
+        let helper = FileContextMenu()
+        var actions: [String] = []
+        helper.onAction = { action in
+            switch action {
+            case .copyWebURL:
+                actions.append("copyWebURL")
+            case .openWebURL:
+                actions.append("openWebURL")
+            default:
+                break
+            }
+        }
+
+        let copyPathTitle = GotooL10n.text("contextMenu.copyPath", defaultValue: "Copy Path")
+        let copyWebTitle = GotooL10n.text("contextMenu.copyWebURL", defaultValue: "Copy Web URL")
+        let openWebTitle = GotooL10n.text("contextMenu.openWebURL", defaultValue: "Open Web URL")
+
+        let menuWithoutMapping = helper.buildMenu(
+            for: [entry],
+            directory: URL(string: "sftp://web.example.com/var/www"),
+            hasClipboard: false,
+            hasOtherPane: false,
+            isRemoteDirectory: true,
+            remoteServerKind: .sftp,
+            hasWebURLMapping: false
+        )
+        let subWithout = try #require(menuWithoutMapping.items.first(where: { $0.title == copyPathTitle })?.submenu)
+        #expect(subWithout.items.contains(where: { $0.title == copyWebTitle }) == false)
+        #expect(subWithout.items.contains(where: { $0.title == openWebTitle }) == false)
+
+        let menuWithMapping = helper.buildMenu(
+            for: [entry],
+            directory: URL(string: "sftp://web.example.com/var/www"),
+            hasClipboard: false,
+            hasOtherPane: false,
+            isRemoteDirectory: true,
+            remoteServerKind: .sftp,
+            hasWebURLMapping: true
+        )
+        let subWith = try #require(menuWithMapping.items.first(where: { $0.title == copyPathTitle })?.submenu)
+        let copyItem = try #require(subWith.items.first(where: { $0.title == copyWebTitle }))
+        let openItem = try #require(subWith.items.first(where: { $0.title == openWebTitle }))
+
+        if let target = copyItem.target as? NSObject, let sel = copyItem.action {
+            _ = target.perform(sel)
+        }
+        if let target = openItem.target as? NSObject, let sel = openItem.action {
+            _ = target.perform(sel)
+        }
+        #expect(actions == ["copyWebURL", "openWebURL"])
+    }
 }

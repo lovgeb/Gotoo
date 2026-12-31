@@ -16357,8 +16357,10 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
         let canCompareOtherPane =
             entries.count == 1
             && entries.first.flatMap { resolveOtherPaneCompareTarget(for: $0, fromPaneID: paneID) } != nil
-        let remoteServerKind = pane?.activeServerID.flatMap { resolveServerConfig(id: $0)?.kind }
+        let remoteServerConfig = pane?.activeServerID.flatMap { resolveServerConfig(id: $0) }
+        let remoteServerKind = remoteServerConfig?.kind
         let supportsRemoteSSH = remoteServerKind == .sftp || remoteServerKind == .ssh
+        let hasWebURLMapping = remoteServerConfig.map { !FileService.mappedWebURLs(for: entries, server: $0).isEmpty } ?? false
         return contextMenuHelper.buildMenu(
             for: entries,
             directory: targetDir,
@@ -16370,7 +16372,8 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
             isArchiveDirectory: pane?.isBrowsingArchive == true,
             supportsRemoteSSH: supportsRemoteSSH,
             pane: pane,
-            remoteServerKind: remoteServerKind
+            remoteServerKind: remoteServerKind,
+            hasWebURLMapping: hasWebURLMapping
         )
     }
 
@@ -16594,6 +16597,53 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
             NSPasteboard.general.clearContents()
             NSPasteboard.general.setString(text, forType: .string)
             state.setStatus("已复制路径", severity: .success)
+        case .copyWebURL:
+            let pane = state.activeTab?.panes.first(where: { $0.id == pid })
+            guard let serverID = pane?.activeServerID, let server = resolveServerConfig(id: serverID) else { return }
+            guard let text = FileService.copyWebURLString(for: sel, server: server), !text.isEmpty else {
+                state.setStatus(
+                    GotooL10n.text("status.noMappedWebURL", defaultValue: "Selected items are outside the configured Web Root Path"),
+                    severity: .info
+                )
+                return
+            }
+            NSPasteboard.general.clearContents()
+            NSPasteboard.general.setString(text, forType: .string)
+            state.setStatus(
+                GotooL10n.text("status.copiedWebURL", defaultValue: "Copied Web URL"),
+                severity: .success
+            )
+        case .openWebURL:
+            let pane = state.activeTab?.panes.first(where: { $0.id == pid })
+            guard let serverID = pane?.activeServerID, let server = resolveServerConfig(id: serverID) else { return }
+            let urls = FileService.mappedWebURLs(for: sel, server: server).filter { url in
+                guard let scheme = url.scheme?.lowercased() else { return false }
+                return (scheme == "http" || scheme == "https") && !(url.host?.isEmpty ?? true)
+            }
+            guard !urls.isEmpty else {
+                state.setStatus(
+                    GotooL10n.text("status.noMappedWebURL", defaultValue: "Selected items are outside the configured Web Root Path"),
+                    severity: .info
+                )
+                return
+            }
+            let maxOpenCount = 10
+            let targetsToOpen = Array(urls.prefix(maxOpenCount))
+            for url in targetsToOpen {
+                NSWorkspace.shared.open(url)
+            }
+            if urls.count > maxOpenCount {
+                state.setStatus(
+                    String(
+                        format: GotooL10n.text(
+                            "status.openedWebURLsCapped",
+                            defaultValue: "Opened the first %d Web URLs in browser"
+                        ),
+                        maxOpenCount
+                    ),
+                    severity: .info
+                )
+            }
         case .revealInFinder:
             DefaultFileManagerService.shared.revealInFinder(sel.map(\.url))
         case .openEnclosingFolder:

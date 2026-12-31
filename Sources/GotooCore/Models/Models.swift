@@ -3014,6 +3014,8 @@ public struct ServerConnectionConfig: Codable, Identifiable, Hashable, Sendable 
     public var disabledSkipPresetKeys: [String]
     public var customSkipRules: [TransferSkipRule]
     public var updatedAt: Date?
+    public var webURL: String?
+    public var webRootPath: String?
 
     public static func normalizeGroupPath(_ path: [String]) -> [String] {
         path.map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
@@ -3023,6 +3025,117 @@ public struct ServerConnectionConfig: Codable, Identifiable, Hashable, Sendable 
     public static func parseGroupPath(_ raw: String) -> [String] {
         let separators = CharacterSet(charactersIn: "/>\\")
         return normalizeGroupPath(raw.components(separatedBy: separators))
+    }
+
+    public static func normalizedWebURL(_ raw: String?) -> String? {
+        guard let raw else { return nil }
+        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty,
+            var components = URLComponents(string: trimmed),
+            let scheme = components.scheme?.lowercased(),
+            scheme == "http" || scheme == "https",
+            let host = components.host?.trimmingCharacters(in: .whitespacesAndNewlines),
+            !host.isEmpty
+        else {
+            return nil
+        }
+        components.scheme = scheme
+        return components.url?.absoluteString
+    }
+
+    public static func normalizedWebRootPath(_ raw: String?) -> String? {
+        guard let raw else { return nil }
+        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return nil }
+        guard let segments = normalizedPathSegments(trimmed) else { return nil }
+        if segments.isEmpty {
+            return "/"
+        }
+        return "/" + segments.joined(separator: "/")
+    }
+
+    private static func normalizedPathSegments(_ path: String) -> [String]? {
+        var resolved: [String] = []
+        for rawSegment in path.split(separator: "/", omittingEmptySubsequences: true) {
+            let segment = String(rawSegment)
+            if segment == "." {
+                continue
+            }
+            if segment == ".." {
+                if resolved.isEmpty {
+                    return nil
+                }
+                resolved.removeLast()
+                continue
+            }
+            resolved.append(segment)
+        }
+        return resolved
+    }
+
+    public var hasValidWebURL: Bool {
+        Self.normalizedWebURL(webURL) != nil
+    }
+
+    public func mappedWebURL(forRemotePath remotePath: String, isDirectory: Bool = false) -> URL? {
+        guard let normalizedBase = Self.normalizedWebURL(webURL),
+            var components = URLComponents(string: normalizedBase),
+            let scheme = components.scheme?.lowercased(),
+            scheme == "http" || scheme == "https",
+            let host = components.host?.trimmingCharacters(in: .whitespacesAndNewlines),
+            !host.isEmpty
+        else {
+            return nil
+        }
+
+        let effectiveRoot = Self.normalizedWebRootPath(webRootPath) ?? Self.normalizedWebRootPath(basePath) ?? "/"
+        guard let rootSegments = Self.normalizedPathSegments(effectiveRoot),
+            let targetSegments = Self.normalizedPathSegments(remotePath)
+        else {
+            return nil
+        }
+
+        guard targetSegments.count >= rootSegments.count,
+            Array(targetSegments.prefix(rootSegments.count)) == rootSegments
+        else {
+            return nil
+        }
+
+        let relativeSegments = targetSegments.dropFirst(rootSegments.count)
+        var segmentAllowed = CharacterSet.urlPathAllowed
+        segmentAllowed.remove(charactersIn: "/?#%")
+
+        var encodedRelative: [String] = []
+        encodedRelative.reserveCapacity(relativeSegments.count)
+        for segment in relativeSegments {
+            guard let encoded = segment.addingPercentEncoding(withAllowedCharacters: segmentAllowed) else {
+                return nil
+            }
+            encodedRelative.append(encoded)
+        }
+
+        var baseEncodedPath = components.percentEncodedPath
+        while baseEncodedPath.hasSuffix("/") {
+            baseEncodedPath.removeLast()
+        }
+
+        var joinedPath = baseEncodedPath
+        for segment in encodedRelative {
+            joinedPath += "/\(segment)"
+        }
+        if isDirectory {
+            if !joinedPath.hasSuffix("/") {
+                joinedPath += "/"
+            }
+        } else if joinedPath.isEmpty {
+            joinedPath = "/"
+        }
+
+        components.scheme = scheme
+        components.percentEncodedPath = joinedPath
+        components.query = nil
+        components.fragment = nil
+        return components.url
     }
 
     public var groupPathDisplayString: String {
@@ -3046,7 +3159,9 @@ public struct ServerConnectionConfig: Codable, Identifiable, Hashable, Sendable 
         skipRuleOverrideMode: ServerSkipRuleOverrideMode = .inherit,
         disabledSkipPresetKeys: [String] = [],
         customSkipRules: [TransferSkipRule] = [],
-        updatedAt: Date? = nil
+        updatedAt: Date? = nil,
+        webURL: String? = nil,
+        webRootPath: String? = nil
     ) {
         self.id = id
         self.name = name
@@ -3065,6 +3180,8 @@ public struct ServerConnectionConfig: Codable, Identifiable, Hashable, Sendable 
         self.disabledSkipPresetKeys = disabledSkipPresetKeys
         self.customSkipRules = customSkipRules
         self.updatedAt = updatedAt
+        self.webURL = Self.normalizedWebURL(webURL)
+        self.webRootPath = Self.normalizedWebRootPath(webRootPath)
     }
 
     public init(from decoder: Decoder) throws {
@@ -3087,6 +3204,8 @@ public struct ServerConnectionConfig: Codable, Identifiable, Hashable, Sendable 
         disabledSkipPresetKeys = try c.decodeIfPresent([String].self, forKey: .disabledSkipPresetKeys) ?? []
         customSkipRules = try c.decodeIfPresent([TransferSkipRule].self, forKey: .customSkipRules) ?? []
         updatedAt = try c.decodeIfPresent(Date.self, forKey: .updatedAt)
+        webURL = Self.normalizedWebURL(try c.decodeIfPresent(String.self, forKey: .webURL))
+        webRootPath = Self.normalizedWebRootPath(try c.decodeIfPresent(String.self, forKey: .webRootPath))
     }
 
     public var displayURL: String {

@@ -3885,6 +3885,8 @@ public final class ConnectServerWindowController: GotooAccessibleWindowControlle
     private let userField = GotooCapsuleTextField(frame: .zero)
     private let passField = GotooCapsuleTextField(secure: true, frame: .zero)
     private let pathField = GotooCapsuleTextField(frame: .zero)
+    private let webURLField = GotooCapsuleTextField(frame: .zero)
+    private let webRootPathField = GotooCapsuleTextField(frame: .zero)
     private let proxyJumpLabel = NSTextField.gotooOpticallyCenteredLabel("跳板机", font: DesignTokens.fontSmall(11.5), alignment: .right)
     private let proxyJumpField = GotooCapsuleTextField(frame: .zero)
     private let skipModeLabel = NSTextField.gotooOpticallyCenteredLabel(
@@ -4024,7 +4026,10 @@ public final class ConnectServerWindowController: GotooAccessibleWindowControlle
         let dividerColor = theme.hairline.scalingAlpha(by: theme.isDark ? 1.05 : 0.75)
         savedDivider.lineColor = dividerColor
         footerDivider.lineColor = dividerColor
-        for field in [nameField, groupField, hostField, portField, userField, passField, pathField, proxyJumpField, skipCustomField] {
+        for field in [
+            nameField, groupField, hostField, portField, userField, passField, pathField, webURLField, webRootPathField, proxyJumpField,
+            skipCustomField,
+        ] {
             field.applyTheme()
         }
         formCard.needsDisplay = true
@@ -4073,7 +4078,10 @@ public final class ConnectServerWindowController: GotooAccessibleWindowControlle
         saveServerBtn.font = footerBtnFont
         connectBtn.font = footerBtnFont
 
-        for field in [nameField, groupField, hostField, portField, userField, passField, pathField, proxyJumpField, skipCustomField] {
+        for field in [
+            nameField, groupField, hostField, portField, userField, passField, pathField, webURLField, webRootPathField, proxyJumpField,
+            skipCustomField,
+        ] {
             field.applyTextScale()
         }
         for popUp in [savedPopUp, tailscalePopUp, kindPopUp, sshKeyPopUp, skipModePopUp] {
@@ -4184,6 +4192,8 @@ public final class ConnectServerWindowController: GotooAccessibleWindowControlle
             + fieldH + rowGap  // user
             + fieldH + rowGap  // pass
             + fieldH + rowGap  // path
+            + fieldH + rowGap  // webURL
+            + fieldH + rowGap  // webRootPath
             + sshRowH + smallGap  // sshKey / allowInsecureTLS
             + permRowH + rowGap  // sshPerm + fixBtn
             + fieldH + rowGap  // proxyJump
@@ -4291,7 +4301,15 @@ public final class ConnectServerWindowController: GotooAccessibleWindowControlle
         placePrimaryRow(index: 8, control: pathField, controlWidth: fieldW)
         y += fieldH + rowGap
 
-        // 9. SSH key / Allow insecure TLS
+        // 9. Web URL
+        placePrimaryRow(index: 9, control: webURLField, controlWidth: fieldW)
+        y += fieldH + rowGap
+
+        // 10. Web Root Path
+        placePrimaryRow(index: 10, control: webRootPathField, controlWidth: fieldW)
+        y += fieldH + rowGap
+
+        // 11. SSH key / Allow insecure TLS
         let sshControlY = y + floor((sshRowH - fieldH) / 2)
         sshKeyLabel.frame = NSRect(x: docPadL, y: sshControlY, width: labelW, height: fieldH)
         sshKeyPopUp.frame = NSRect(x: fieldX, y: sshControlY, width: fieldW, height: fieldH)
@@ -4418,6 +4436,14 @@ public final class ConnectServerWindowController: GotooAccessibleWindowControlle
         passField.placeholderString = "可选（使用 SSH 私钥时留空）"
         pathField.stringValue = "/"
         pathField.placeholderString = "例如：/ 或 /srv/data"
+        webURLField.placeholderString = GotooL10n.text(
+            "connectServer.webURLPlaceholder",
+            defaultValue: "Optional, e.g. https://cdn.example.com"
+        )
+        webRootPathField.placeholderString = GotooL10n.text(
+            "connectServer.webRootPathPlaceholder",
+            defaultValue: "Optional, defaults to Base Path (e.g. /var/www)"
+        )
         proxyJumpField.placeholderString = "可选，例如：bastion 或 user@jump:22"
         skipModePopUp.setCases(ServerSkipRuleOverrideMode.allCases, selected: .inherit, title: \.localizedTitle)
         skipModePopUp.onSelect = { [weak self] _, _ in self?.updateSkipOverrideControls() }
@@ -4449,6 +4475,8 @@ public final class ConnectServerWindowController: GotooAccessibleWindowControlle
             ("用户名", userField),
             ("密码", passField),
             ("根路径", pathField),
+            (GotooL10n.text("connectServer.webURLLabel", defaultValue: "Web URL"), webURLField),
+            (GotooL10n.text("connectServer.webRootPathLabel", defaultValue: "Web Root Path"), webRootPathField),
         ]
         primaryRowLabels.removeAll()
         for (title, control) in rows {
@@ -4602,6 +4630,8 @@ public final class ConnectServerWindowController: GotooAccessibleWindowControlle
         userField.stringValue = parsed.username ?? ""
         passField.stringValue = parsed.password ?? ""
         pathField.stringValue = parsed.remotePath
+        webURLField.stringValue = ""
+        webRootPathField.stringValue = ""
         updateProtocolControls(announce: false)
         refreshLocalityStatusHint(announce: false)
     }
@@ -4639,6 +4669,8 @@ public final class ConnectServerWindowController: GotooAccessibleWindowControlle
     internal var hasActiveTestTaskForTesting: Bool { activeTestTask != nil }
     internal var currentNameInputForTesting: String { nameField.stringValue }
     internal var currentGroupInputForTesting: String { groupField.stringValue }
+    internal var currentWebURLInputForTesting: String { webURLField.stringValue }
+    internal var currentWebRootPathInputForTesting: String { webRootPathField.stringValue }
     internal var currentProxyJumpInputForTesting: String { proxyJumpField.stringValue }
     internal var currentSSHKeyPathForTesting: String? { selectedSSHKeyPath }
     internal var currentSSHKeySelectedIndexForTesting: Int { sshKeyPopUp.indexOfSelectedItem }
@@ -4667,6 +4699,14 @@ public final class ConnectServerWindowController: GotooAccessibleWindowControlle
 
     internal func setPathInputForTesting(_ path: String) {
         pathField.stringValue = path
+    }
+
+    internal func setWebURLInputForTesting(_ value: String) {
+        webURLField.stringValue = value
+    }
+
+    internal func setWebRootPathInputForTesting(_ value: String) {
+        webRootPathField.stringValue = value
     }
 
     internal func setProxyJumpInputForTesting(_ jump: String) {
@@ -4731,6 +4771,8 @@ public final class ConnectServerWindowController: GotooAccessibleWindowControlle
         let remembered = AppState.shared.settings.sshPreferredUsernames[hostKey] ?? AppState.shared.settings.sshDefaultUsername
         userField.stringValue = remembered
         pathField.stringValue = ""
+        webURLField.stringValue = ""
+        webRootPathField.stringValue = ""
         tsSSHCheck.isChecked = tailscaleNode.supportsTailscaleSSH
         updateProtocolControls()
         refreshLocalityStatusHint()
@@ -5070,6 +5112,24 @@ public final class ConnectServerWindowController: GotooAccessibleWindowControlle
         let cleanJump = proxyJumpField.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
         let rawPath = pathField.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
         let basePath = rawPath.isEmpty ? (kind == .ssh ? "" : "/") : rawPath
+        let rawWebURL = webURLField.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
+        let validatedWebURL: String?
+        if rawWebURL.isEmpty {
+            validatedWebURL = nil
+        } else if let normalized = ServerConnectionConfig.normalizedWebURL(rawWebURL) {
+            validatedWebURL = normalized
+        } else {
+            return .failure(
+                FileOpError(
+                    message: GotooL10n.text(
+                        "connectServer.error.invalidWebURL",
+                        defaultValue: "Invalid Web URL. Enter an http:// or https:// URL with a valid host."
+                    )
+                )
+            )
+        }
+        let rawWebRootPath = webRootPathField.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
+        let normalizedWebRootPath = ServerConnectionConfig.normalizedWebRootPath(rawWebRootPath)
         let skipMode = skipModePopUp.selectedCase(from: ServerSkipRuleOverrideMode.allCases) ?? .inherit
         let customPatterns = skipCustomField.stringValue
             .split(separator: ",")
@@ -5110,7 +5170,9 @@ public final class ConnectServerWindowController: GotooAccessibleWindowControlle
             groupPath: ServerConnectionConfig.parseGroupPath(groupField.stringValue),
             skipRuleOverrideMode: skipMode,
             disabledSkipPresetKeys: editingDisabledSkipPresetKeys,
-            customSkipRules: resolvedCustomRules
+            customSkipRules: resolvedCustomRules,
+            webURL: validatedWebURL,
+            webRootPath: normalizedWebRootPath
         )
         let pwd = passField.stringValue.isEmpty ? nil : passField.stringValue
         return .success((cfg, pwd))
@@ -5142,6 +5204,8 @@ public final class ConnectServerWindowController: GotooAccessibleWindowControlle
         userField.stringValue = ""
         passField.stringValue = ""
         pathField.stringValue = "/"
+        webURLField.stringValue = ""
+        webRootPathField.stringValue = ""
         proxyJumpField.stringValue = ""
         selectedSSHKeyPath = nil
         reloadSSHKeys(selecting: nil, announce: false)
@@ -5261,6 +5325,8 @@ public final class ConnectServerWindowController: GotooAccessibleWindowControlle
         portField.stringValue = "\(cfg.port)"
         userField.stringValue = cfg.username
         pathField.stringValue = cfg.basePath
+        webURLField.stringValue = cfg.webURL ?? ""
+        webRootPathField.stringValue = cfg.webRootPath ?? ""
         proxyJumpField.stringValue = cfg.proxyJump ?? ""
         skipModePopUp.selectCase(cfg.skipRuleOverrideMode, in: ServerSkipRuleOverrideMode.allCases)
         skipCustomField.stringValue = cfg.customSkipRules.flatMap(\.patterns).joined(separator: ", ")
