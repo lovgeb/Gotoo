@@ -720,6 +720,8 @@ public struct UserSettings: Codable, Sendable {
     public var profileSyncFolderPath: String = ""
     public var flatViewMaxDepth: Int = FlatViewOptions.defaultMaxDepth
     public var flatViewMaxItemCount: Int = FlatViewOptions.defaultMaxItemCount
+    public var peekSizingMode: PeekSizingMode = .fixed
+    public var peekWindowFrame: SavedWindowFrame? = nil
 
     public static let maxMenuBarQuickAccessFolders: Int = 6
     public static let maxMenuBarRecentFolders: Int = 2
@@ -776,6 +778,7 @@ public struct UserSettings: Codable, Sendable {
         case pinnedQuickActionIDs, hiddenContextMenuItemIDs, contextMenuItemOrder
         case profileSyncEnabled, profileSyncFolderPath
         case flatViewMaxDepth, flatViewMaxItemCount
+        case peekSizingMode, peekWindowFrame
     }
 
     private enum LegacyCodingKeys: String, CodingKey {
@@ -1008,6 +1011,8 @@ public struct UserSettings: Codable, Sendable {
         let clampedFlat = FlatViewOptions.clamped(maxDepth: decodedFlatDepth, maxItemCount: decodedFlatItems)
         flatViewMaxDepth = clampedFlat.maxDepth
         flatViewMaxItemCount = clampedFlat.maxItemCount
+        peekSizingMode = try c.decodeIfPresent(PeekSizingMode.self, forKey: .peekSizingMode) ?? .fixed
+        peekWindowFrame = try c.decodeIfPresent(SavedWindowFrame.self, forKey: .peekWindowFrame)
     }
 
     public static let maxRecentLocationsCount: Int = 50

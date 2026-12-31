@@ -43583,6 +43583,38 @@
         }
       }
     },
+    "peek.filmstrip.a11y.itemHelp": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Click to preview this file, or use Left and Right Arrow keys to step."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "点击预览此文件，或使用左右方向键切换。"
+          }
+        }
+      }
+    },
+    "peek.filmstrip.a11y.label": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Sibling Files Filmstrip"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "同级文件胶片条"
+          }
+        }
+      }
+    },
     "peek.folder.counting": {
       "localizations": {
         "en": {
@@ -43979,6 +44011,86 @@
           "stringUnit": {
             "state": "translated",
             "value": "存储在远程。打开即可下载。"
+          }
+        }
+      }
+    },
+    "peek.sizingMode.fixed": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Stays as you set it"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "保持设定尺寸"
+          }
+        }
+      }
+    },
+    "peek.sizingMode.label": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Window Size"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "窗口大小"
+          }
+        }
+      }
+    },
+    "peek.sizingMode.perFile": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Each file's own size"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "按文件自适应尺寸"
+          }
+        }
+      }
+    },
+    "peek.sizingMode.tooltip": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Window Sizing Mode"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "窗口尺寸模式"
+          }
+        }
+      }
+    },
+    "peek.window.a11y.title": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Quick Look Preview"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "快速预览"
           }
         }
       }

@@ -38,7 +38,15 @@ public final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate,
     private var protocolTranscriptController: ProtocolTranscriptWindowController?
     private var protocolTranscriptOpenObserver: NSObjectProtocol?
     private var activeController: MainWindowController? {
-        GotooWindowManager.shared.activeController ?? mainController
+        if let keyWin = NSApp?.keyWindow {
+            if let peekOwner = GotooWindowManager.shared.allControllers.first(where: { $0.isPeekWindow(keyWin) }) {
+                return peekOwner
+            }
+            if let main = mainController, main.isPeekWindow(keyWin) {
+                return main
+            }
+        }
+        return GotooWindowManager.shared.activeController ?? mainController
     }
     private var activeState: AppState {
         activeController?.state ?? AppState.activeWindowState
@@ -1812,8 +1820,16 @@ public final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate,
         }
 
         if action == #selector(quickLook) || action == #selector(openQuickFilter) {
-            if action == #selector(quickLook), activeController?.isInWindowPeekVisible == true {
-                return true
+            if action == #selector(quickLook) {
+                if activeController?.isInWindowPeekVisible == true {
+                    return true
+                }
+                if let keyWin = NSApp.keyWindow,
+                    GotooWindowManager.shared.allControllers.contains(where: { $0.isPeekWindow(keyWin) })
+                        || mainController?.isPeekWindow(keyWin) == true
+                {
+                    return true
+                }
             }
             if editing { return false }
             if let keyWin = NSApp.keyWindow {
