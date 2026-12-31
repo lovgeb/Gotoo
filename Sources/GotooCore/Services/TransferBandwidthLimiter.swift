@@ -312,7 +312,8 @@ internal final class ThrottledUploadStream: @unchecked Sendable {
         boundOutput.open()
 
         self.producerTask = Task.detached(priority: .utility) { [weak self] in
-            await self?.pump(source: source, chunkSize: effectiveChunkSize, limiter: limiter)
+            guard let self else { return }
+            await self.pump(source: source, chunkSize: effectiveChunkSize, limiter: limiter)
         }
     }
 
@@ -474,29 +475,56 @@ internal final class DownloadThrottleController: @unchecked Sendable {
         guard shouldStartWaiter else { return }
         sessionTask.suspend()
 
-        let waitTask = Task.detached(priority: .utility) { [weak self] in
-            await self?.drainDeficitAndResume()
-        }
-        lock.withLock {
-            if isFinished {
-                waitTask.cancel()
-            } else {
-                activeWaitTask = waitTask
+        // Ordering invariant: `cancel()` only resumes `task` once `activeWaitTask` is published.
+        // If `cancel()` raced with `sessionTask.suspend()` before we publish `activeWaitTask`,
+        // we observe `isFinished == true` here and balance the suspend with an immediate `resume()`.
+        let shouldSpawnWaiter: Bool = lock.withLock {
+            guard !isFinished else {
+                isSuspendedForThrottle = false
+                task = nil
+                return false
             }
+            return true
+        }
+        guard shouldSpawnWaiter else {
+            sessionTask.resume()
+            return
+        }
+
+        let waitTask = Task.detached(priority: .utility) { [weak self] in
+            guard let self else { return }
+            await self.drainDeficitAndResume()
+        }
+        let shouldResumeAfterFinish: Bool = lock.withLock {
+            guard !isFinished else {
+                isSuspendedForThrottle = false
+                task = nil
+                waitTask.cancel()
+                return true
+            }
+            activeWaitTask = waitTask
+            return false
+        }
+        if shouldResumeAfterFinish {
+            sessionTask.resume()
         }
     }
 
     func cancel() {
-        let waitTask: Task<Void, Never>? = lock.withLock {
+        let cleanup: (waitTask: Task<Void, Never>?, taskToResume: URLSessionTask?) = lock.withLock {
             isFinished = true
             pendingDeficitBytes = 0
+            let currentWait = activeWaitTask
+            activeWaitTask = nil
+            // Only resume when `activeWaitTask` was already published (meaning `sessionTask.suspend()`
+            // has completed and `pace()` will not handle the post-suspend `isFinished` fallback).
+            let suspendedTask = (currentWait != nil && isSuspendedForThrottle) ? task : nil
             isSuspendedForThrottle = false
             task = nil
-            let current = activeWaitTask
-            activeWaitTask = nil
-            return current
+            return (currentWait, suspendedTask)
         }
-        waitTask?.cancel()
+        cleanup.waitTask?.cancel()
+        cleanup.taskToResume?.resume()
     }
 
     private func drainDeficitAndResume() async {

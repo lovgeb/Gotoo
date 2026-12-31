@@ -219,7 +219,7 @@ public final class TransferSpeedLimitPopoverController: NSViewController, GotooT
     private let noteDividerView = BackgroundView(frame: .zero)
     private let subprocessNoteLabel = NSTextField(wrappingLabelWithString: "")
 
-    private var customInputDebounce: DispatchWorkItem?
+    nonisolated(unsafe) private var customInputDebounce: DispatchWorkItem?
     private var isProgrammaticFieldUpdate = false
 
     internal var presetButtonsForTesting: [TransferSpeedLimitPreset: GotooPillButton] { presetButtons }
@@ -396,11 +396,13 @@ public final class TransferSpeedLimitPopoverController: NSViewController, GotooT
         let isEditingUpload = isEditing(uploadField)
         let isEditingDownload = isEditing(downloadField)
         isProgrammaticFieldUpdate = true
-        if !isEditingUpload {
-            uploadField.stringValue = uploadKBps > 0 ? "\(uploadKBps)" : ""
-        }
-        if !isEditingDownload {
-            downloadField.stringValue = downloadKBps > 0 ? "\(downloadKBps)" : ""
+        if customInputDebounce == nil {
+            if !isEditingUpload {
+                uploadField.stringValue = uploadKBps > 0 ? "\(uploadKBps)" : ""
+            }
+            if !isEditingDownload {
+                downloadField.stringValue = downloadKBps > 0 ? "\(downloadKBps)" : ""
+            }
         }
         isProgrammaticFieldUpdate = false
 

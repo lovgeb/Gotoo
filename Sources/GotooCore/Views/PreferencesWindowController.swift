@@ -39,11 +39,21 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
 
     internal func commitBandwidthLimitsForTesting(uploadText: String, downloadText: String) {
         uploadBandwidthLimitDebounce?.cancel()
+        uploadBandwidthLimitDebounce = nil
         downloadBandwidthLimitDebounce?.cancel()
+        downloadBandwidthLimitDebounce = nil
         uploadBandwidthLimitField?.stringValue = uploadText
         downloadBandwidthLimitField?.stringValue = downloadText
-        commitUploadBandwidthLimit()
-        commitDownloadBandwidthLimit()
+        let uploadLimit = Self.parsedBandwidthLimitKBps(from: uploadText)
+        let downloadLimit = Self.parsedBandwidthLimitKBps(from: downloadText)
+        isCommittingBandwidthLimits = true
+        defer { isCommittingBandwidthLimits = false }
+        AppState.shared.updateSettings {
+            $0.uploadBandwidthLimitKBps = uploadLimit
+            $0.downloadBandwidthLimitKBps = downloadLimit
+        }
+        TaskQueue.shared.uploadBandwidthLimitKBps = uploadLimit
+        TaskQueue.shared.downloadBandwidthLimitKBps = downloadLimit
     }
 
     public var renderedTextsInBodyForTesting: [String] {
@@ -210,6 +220,7 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
     private var uploadBandwidthLimitDebounce: DispatchWorkItem?
     private var downloadBandwidthLimitField: GotooCapsuleTextField?
     private var downloadBandwidthLimitDebounce: DispatchWorkItem?
+    private var isCommittingBandwidthLimits = false
     private var sshDefaultUsernameField: GotooCapsuleTextField?
     private var sshDefaultUsernameDebounce: DispatchWorkItem?
     private var newColorRuleExtField: GotooCapsuleTextField?
@@ -8033,6 +8044,8 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
         uploadBandwidthLimitDebounce = nil
         guard let uploadBandwidthLimitField else { return }
         let limit = Self.parsedBandwidthLimitKBps(from: uploadBandwidthLimitField.stringValue)
+        isCommittingBandwidthLimits = true
+        defer { isCommittingBandwidthLimits = false }
         AppState.shared.updateSettings { $0.uploadBandwidthLimitKBps = limit }
         TaskQueue.shared.uploadBandwidthLimitKBps = limit
     }
@@ -8052,15 +8065,16 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
     }
 
     private func syncBandwidthLimitFieldsFromTaskQueue() {
+        guard !isCommittingBandwidthLimits else { return }
         let up = TaskQueue.shared.uploadBandwidthLimitKBps
         let down = TaskQueue.shared.downloadBandwidthLimitKBps
-        if let field = uploadBandwidthLimitField, !isEditingCapsuleField(field) {
+        if let field = uploadBandwidthLimitField, uploadBandwidthLimitDebounce == nil, !isEditingCapsuleField(field) {
             let expected = up > 0 ? "\(up)" : ""
             if field.stringValue != expected {
                 field.stringValue = expected
             }
         }
-        if let field = downloadBandwidthLimitField, !isEditingCapsuleField(field) {
+        if let field = downloadBandwidthLimitField, downloadBandwidthLimitDebounce == nil, !isEditingCapsuleField(field) {
             let expected = down > 0 ? "\(down)" : ""
             if field.stringValue != expected {
                 field.stringValue = expected
@@ -8077,6 +8091,8 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
         downloadBandwidthLimitDebounce = nil
         guard let downloadBandwidthLimitField else { return }
         let limit = Self.parsedBandwidthLimitKBps(from: downloadBandwidthLimitField.stringValue)
+        isCommittingBandwidthLimits = true
+        defer { isCommittingBandwidthLimits = false }
         AppState.shared.updateSettings { $0.downloadBandwidthLimitKBps = limit }
         TaskQueue.shared.downloadBandwidthLimitKBps = limit
     }

@@ -613,30 +613,31 @@ public final class URLSessionCloudTransport: CloudHTTPTransport, @unchecked Send
         } else {
             expectedBytes = Int64(bodyData?.count ?? 0)
         }
-        var uploadRequest = request
-        if uploadRequest.value(forHTTPHeaderField: "Content-Length") == nil {
-            uploadRequest.setValue("\(expectedBytes)", forHTTPHeaderField: "Content-Length")
+        var mutableUploadRequest = request
+        if mutableUploadRequest.value(forHTTPHeaderField: "Content-Length") == nil {
+            mutableUploadRequest.setValue("\(expectedBytes)", forHTTPHeaderField: "Content-Length")
+        }
+        let uploadRequest = mutableUploadRequest
+
+        let uploadSource: ThrottledUploadStream.Source?
+        if let fileURL, expectedBytes > 0 {
+            uploadSource = .file(fileURL)
+        } else if let bodyData, !bodyData.isEmpty {
+            uploadSource = .data(bodyData)
+        } else {
+            uploadSource = nil
+        }
+
+        let uploadStream = uploadSource.flatMap { ThrottledUploadStream(source: $0) }
+        let makeUploadStream: (@Sendable () -> ThrottledUploadStream?)? = uploadSource.map { source in
+            { ThrottledUploadStream(source: source) }
         }
 
         let taskBox = LockedTaskBox()
         let allowLoopback = allowLoopbackForTesting
         let resolver = dnsResolver
         return await withTaskCancellationHandler {
-            await withCheckedContinuation { continuation in
-                let uploadSource: ThrottledUploadStream.Source?
-                if let fileURL, expectedBytes > 0 {
-                    uploadSource = .file(fileURL)
-                } else if let bodyData, !bodyData.isEmpty {
-                    uploadSource = .data(bodyData)
-                } else {
-                    uploadSource = nil
-                }
-
-                let uploadStream = uploadSource.flatMap { ThrottledUploadStream(source: $0) }
-                let makeUploadStream: (@Sendable () -> ThrottledUploadStream?)? = uploadSource.map { source in
-                    { ThrottledUploadStream(source: source) }
-                }
-
+            await withCheckedContinuation { (continuation: CheckedContinuation<Result<(Data, HTTPURLResponse), FileOpError>, Never>) in
                 let delegate = CloudUploadTransferDelegate(
                     allowedRedirectHosts: effectiveHosts,
                     allowedRedirectDomainSuffixes: effectiveSuffixes,
