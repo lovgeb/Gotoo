@@ -810,4 +810,81 @@ struct WelcomeWindowControllerTests {
         #expect(harness.poster.posted.last?.priority == .medium)
         #expect(harness.poster.posted.last?.message.contains("Codex") == true)
     }
+
+    @Test("Remote Servers card detects bookmark stores asynchronously, preloads detected URL, and refreshes saved count badge on import")
+    @MainActor
+    func remoteServersCardDetectsSourcesPreloadsImportAndRefreshesBadge() async throws {
+        let tempDir = try makeTempDir()
+        defer { try? FileManager.default.removeItem(at: tempDir) }
+
+        let state = AppState(settingsURL: tempDir.appendingPathComponent("settings.json"), monitorVolumes: false)
+        let fzURL = tempDir.appendingPathComponent("sitemanager.xml")
+        let duckURL = tempDir.appendingPathComponent("Bookmarks", isDirectory: true)
+        let sshURL = tempDir.appendingPathComponent("config")
+
+        let mockSources: [DetectedBookmarkSource] = [
+            DetectedBookmarkSource(format: .fileZilla, url: fzURL, displayPath: "~/.config/filezilla/sitemanager.xml"),
+            DetectedBookmarkSource(
+                format: .cyberduck,
+                url: duckURL,
+                displayPath: "~/Library/Application Support/Cyberduck/Bookmarks",
+                estimatedItemCount: 3
+            ),
+            DetectedBookmarkSource(format: .sshConfig, url: sshURL, displayPath: "~/.ssh/config"),
+        ]
+
+        var openedURLs: [URL?] = []
+        var capturedCompletion: (@MainActor (BookmarkImportPlanResult) -> Void)?
+
+        let controller = WelcomeWindowController(
+            state: state,
+            defaultFileManagerService: DefaultFileManagerService(backend: MockDefaultFileManagerBackend()),
+            fullDiskAccessChecker: { true },
+            openFullDiskAccessSettingsAction: { true },
+            localRuntimeDetector: { [:] },
+            mcpClientDetector: { [] },
+            bookmarkSourceDetector: { mockSources },
+            onOpenBookmarkImport: { url, onCompleted in
+                openedURLs.append(url)
+                capturedCompletion = onCompleted
+            }
+        )
+        defer { controller.close() }
+
+        await controller.waitForBookmarkSourceDetectionForTesting()
+
+        #expect(controller.detectedBookmarkSourcesForTesting.count == 3)
+        #expect(controller.bookmarkSourceButtonsForTesting[.fileZilla] != nil)
+        #expect(controller.bookmarkSourceButtonsForTesting[.cyberduck] != nil)
+        #expect(controller.bookmarkSourceButtonsForTesting[.sshConfig] != nil)
+        #expect(controller.importBookmarksButtonForTesting.isEnabled == true)
+        #expect(
+            controller.bookmarkCountBadgeForTesting.text
+                == GotooL10n.text("welcome.bookmarks.noneSavedBadge", defaultValue: "0 Saved")
+        )
+
+        // Clicking Import on a detected row passes its URL to the opener
+        controller.triggerImportDetectedSourceForTesting(.fileZilla)
+        #expect(openedURLs.count == 1)
+        #expect(openedURLs[0] == fzURL.standardizedFileURL)
+
+        // Clicking manual Import Bookmarks passes nil
+        controller.triggerManualBookmarkImportForTesting()
+        #expect(openedURLs.count == 2)
+        #expect(openedURLs[1] == nil)
+
+        // Completing import updates savedServers and refreshes the saved-server count badge
+        let importedCandidate = ImportedServerCandidate(
+            config: ServerConnectionConfig(name: "Migrated SFTP", kind: .sftp, host: "migrated.example.com"),
+            sourceFormat: .fileZilla
+        )
+        let plan = state.importServers([importedCandidate], duplicatePolicy: .skip, savePasswords: false)
+        capturedCompletion?(plan)
+
+        let expectedBadge = String(
+            format: GotooL10n.text("welcome.bookmarks.savedCountBadge", defaultValue: "%lld Saved"),
+            Int64(1)
+        )
+        #expect(controller.bookmarkCountBadgeForTesting.text == expectedBadge)
+    }
 }

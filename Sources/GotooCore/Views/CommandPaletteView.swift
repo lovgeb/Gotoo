@@ -722,6 +722,14 @@ public final class CommandPaletteView: AccessibleFloatingPanel, NSTextFieldDeleg
                 "server.rack", sc(.connectServer), "connectServer"
             ),
             (
+                GotooL10n.text("commandPalette.action.importServerBookmarks.title", defaultValue: "Import Server Bookmarks…"),
+                GotooL10n.text(
+                    "commandPalette.action.importServerBookmarks.subtitle",
+                    defaultValue: "Import from FileZilla, Cyberduck, Transmit, ForkLift, or ~/.ssh/config"
+                ),
+                "square.and.arrow.down", "", "importServerBookmarks"
+            ),
+            (
                 GotooL10n.text("commandPalette.action.connectCloudDrive.title", defaultValue: "Connect Cloud Drive (Google Drive / 123Pan)…"),
                 GotooL10n.text("commandPalette.action.connectCloudDrive.subtitle", defaultValue: "Connect a Google Drive or 123Pan account"),
                 "externaldrive.badge.icloud", sc(.connectCloudDrive), "connectCloudDrive"
@@ -1128,19 +1136,7 @@ public final class CommandPaletteView: AccessibleFloatingPanel, NSTextFieldDeleg
                     payload: .action("tailscaleSSH:\(node.id)")
                 ))
         }
-        for srv in state.settings.savedServers where srv.kind == .ssh || srv.kind == .sftp {
-            list.append(
-                Command(
-                    title: String(
-                        format: GotooL10n.text("commandPalette.ssh.savedTitle", defaultValue: "SSH Connect: %@"),
-                        srv.name
-                    ),
-                    subtitle: "\(srv.username.isEmpty ? "" : "\(srv.username)@")\(srv.host):\(srv.port)",
-                    icon: "network",
-                    shortcut: "",
-                    payload: .action("sshSavedServer:\(srv.id.uuidString)")
-                ))
-        }
+        list.append(contentsOf: Self.savedServerCommands(for: state.settings.savedServers))
         if state.settings.showSSHConfigHosts {
             for entry in state.sshConfigHosts where !localIdentity.shouldExcludeFromRemoteDiscovery(sshConfigHost: entry) {
                 list.append(
@@ -1429,6 +1425,51 @@ public final class CommandPaletteView: AccessibleFloatingPanel, NSTextFieldDeleg
             ))
 
         allCommands = list
+    }
+
+    internal static func savedServerCommands(for servers: [ServerConnectionConfig]) -> [Command] {
+        var commands: [Command] = []
+        for srv in servers {
+            let endpoint = "\(srv.username.isEmpty ? "" : "\(srv.username)@")\(srv.host):\(srv.port)"
+            var subtitleParts: [String] = [srv.kind.rawValue, endpoint]
+            let groupDisplay = srv.groupPathDisplayString
+            if !groupDisplay.isEmpty {
+                subtitleParts.append(groupDisplay)
+            }
+            let subtitle = subtitleParts.joined(separator: " · ")
+
+            if srv.kind != .ssh {
+                commands.append(
+                    Command(
+                        title: String(
+                            format: GotooL10n.text(
+                                "commandPalette.remote.savedServerTitle",
+                                defaultValue: "Open Server: %@"
+                            ),
+                            srv.name
+                        ),
+                        subtitle: subtitle,
+                        icon: "server.rack",
+                        shortcut: "",
+                        payload: .action("connectSavedServer:\(srv.id.uuidString)")
+                    ))
+            }
+
+            if srv.kind == .ssh || srv.kind == .sftp {
+                commands.append(
+                    Command(
+                        title: String(
+                            format: GotooL10n.text("commandPalette.ssh.savedTitle", defaultValue: "SSH Connect: %@"),
+                            srv.name
+                        ),
+                        subtitle: subtitle,
+                        icon: "terminal",
+                        shortcut: "",
+                        payload: .action("sshSavedServer:\(srv.id.uuidString)")
+                    ))
+            }
+        }
+        return commands
     }
 
     private func setSemanticLoading(_ loading: Bool) {

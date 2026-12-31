@@ -34,6 +34,7 @@ public final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate,
 
     private var mainController: MainWindowController?
     private var welcomeController: WelcomeWindowController?
+    private var bookmarkImportController: BookmarkImportWindowController?
     private var protocolTranscriptController: ProtocolTranscriptWindowController?
     private var protocolTranscriptOpenObserver: NSObjectProtocol?
     private var activeController: MainWindowController? {
@@ -2359,11 +2360,32 @@ public final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate,
             },
             onDismissed: { [weak self] in
                 self?.welcomeController = nil
+            },
+            onOpenBookmarkImport: { [weak self] url, onCompleted in
+                self?.showBookmarkImportWindow(preloadingURL: url, onImportCompleted: onCompleted)
             }
         )
         welcomeController = controller
         controller.showWindow(nil)
         controller.window?.makeKeyAndOrderFront(nil)
+    }
+
+    public func showBookmarkImportWindow(
+        preloadingURL: URL? = nil,
+        onImportCompleted: (@MainActor (BookmarkImportPlanResult) -> Void)? = nil
+    ) {
+        bookmarkImportController?.close()
+        let controller = BookmarkImportWindowController()
+        controller.onImportCompleted = { plan in
+            onImportCompleted?(plan)
+        }
+        bookmarkImportController = controller
+        if let preloadingURL {
+            controller.loadFromURL(preloadingURL)
+        }
+        controller.showWindow(nil)
+        controller.window?.makeKeyAndOrderFront(nil)
+        NSApp.activate()
     }
 
     @objc private func openWelcomeWindow() {

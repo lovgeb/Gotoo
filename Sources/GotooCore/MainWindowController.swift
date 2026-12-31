@@ -164,6 +164,7 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
     private lazy var inWindowPeekController: InWindowPeekOverlayController = makeInWindowPeekController()
     private var compressWindow: CompressOptionsWindowController?
     private var serverWindow: ConnectServerWindowController?
+    private var bookmarkImportWindow: BookmarkImportWindowController?
     private var sshQuickConnectWindow: SSHQuickConnectWindowController?
     private var transientRemoteServers: [UUID: ServerConnectionConfig] = [:]
     private var transientRemotePasswords: [UUID: String] = [:]
@@ -289,6 +290,8 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
     internal var onRemoteEditSavedObservedForTesting: ((RemoteEditSession) -> Void)?
     internal var externalSSHLauncherOverrideForTesting: ((SSHProcessSpec, String?) -> Result<String, FileOpError>)?
     internal var embeddedSSHLauncherOverrideForTesting: ((SSHLaunchTarget, String?) -> Bool)?
+    internal var connectSavedServerOverrideForTesting: ((UUID) -> Void)?
+    internal var bookmarkImportWindowForTesting: BookmarkImportWindowController? { bookmarkImportWindow }
     private var pendingSaveBackSessionsByPath: [String: RemoteEditSession] = [:]
     nonisolated(unsafe) private var pruneRemoteSessionsWork: DispatchWorkItem?
 
@@ -14362,6 +14365,10 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
     }
 
     private func connectSavedServer(id: UUID) {
+        if let hook = connectSavedServerOverrideForTesting {
+            hook(id)
+            return
+        }
         guard let cfg = resolveServerConfig(id: id),
             let pid = state.activePane?.id
         else { return }
@@ -18437,6 +18444,7 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
             case "togglePreview": togglePreview()
             case "toggleHidden": state.toggleShowHiddenFiles()
             case "connectServer": showConnectServer()
+            case "importServerBookmarks": showBookmarkImport()
             case "connectCloudDrive": openConnectCloudDrive()
             case "ejectActiveVolume": ejectActiveVolume()
             case "ejectAllAppDiskImages": ejectAllAppDiskImages()
@@ -18508,6 +18516,10 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
                             target: .tailscaleNode(node, username: nil, useTailscaleSSH: node.supportsTailscaleSSH)
                         )
                     }
+                } else if key.hasPrefix("connectSavedServer:"),
+                    let id = UUID(uuidString: String(key.dropFirst("connectSavedServer:".count)))
+                {
+                    connectSavedServer(id: id)
                 } else if key.hasPrefix("sshSavedServer:"),
                     let id = UUID(uuidString: String(key.dropFirst("sshSavedServer:".count))),
                     let srv = resolveServerConfig(id: id)
@@ -19104,6 +19116,34 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
         }
         serverWindow = ctrl
         serverDockedToMainWindow = true
+        positionDockedWindow(ctrl.window)
+        ctrl.showWindow(nil)
+        ctrl.window?.makeKeyAndOrderFront(nil)
+    }
+
+    public func showBookmarkImport(preloadingURL: URL? = nil) {
+        bookmarkImportWindow?.close()
+        let ctrl = BookmarkImportWindowController()
+        ctrl.onImportCompleted = { [weak self] plan in
+            guard let self else { return }
+            let importedCount = plan.addedCount + plan.overwrittenCount
+            if importedCount > 0 {
+                self.state.setStatus(
+                    String(
+                        format: GotooL10n.text(
+                            "bookmarkImport.status.importedCount",
+                            defaultValue: "Imported %lld server bookmark(s)"
+                        ),
+                        Int64(importedCount)
+                    ),
+                    severity: .info
+                )
+            }
+        }
+        bookmarkImportWindow = ctrl
+        if let preloadingURL {
+            ctrl.loadFromURL(preloadingURL)
+        }
         positionDockedWindow(ctrl.window)
         ctrl.showWindow(nil)
         ctrl.window?.makeKeyAndOrderFront(nil)
