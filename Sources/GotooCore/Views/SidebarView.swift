@@ -4329,6 +4329,7 @@ public final class SidebarCellView: NSTableCellView {
                         usesUsageBarLayout = true
                         usageTrackView.isHidden = false
                         usageTrackView.layer?.backgroundColor = theme.inkPrimary.withAlphaComponent(0.08).cgColor
+                        let locationColor = node.locationColorHex.flatMap { LocationColorPalette.nsColor(fromHex: $0) }
                         let fillColor: NSColor
                         if let locationColor {
                             fillColor = locationColor.withAlphaComponent(0.88)
