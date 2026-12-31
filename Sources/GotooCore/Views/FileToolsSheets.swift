@@ -4816,6 +4816,8 @@ public final class ConnectServerWindowController: GotooAccessibleWindowControlle
             lastValidationError = nil
             AppState.shared.saveServer(cfg, password: pwd)
             editingServerID = cfg.id
+            editingDisabledSkipPresetKeys = cfg.disabledSkipPresetKeys
+            editingCustomSkipRules = cfg.customSkipRules
             reloadSaved()
             if let idx = savedPopUpEntries.firstIndex(where: { $0?.id == cfg.id }) {
                 savedPopUp.selectItem(at: idx)

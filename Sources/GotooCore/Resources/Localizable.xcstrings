@@ -17586,6 +17586,86 @@
         }
       }
     },
+    "droplet.confirm.body": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Upload %d item(s) to %@ (%@://%@)\nRemote folder: %@\nConflict policy: %@\n\nFiles:\n%@"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "上传 %d 个项目到 %@（%@://%@）\n远程目录：%@\n冲突策略：%@\n\n文件：\n%@"
+          }
+        }
+      }
+    },
+    "droplet.confirm.cancelButton": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Cancel"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "取消"
+          }
+        }
+      }
+    },
+    "droplet.confirm.moreFiles": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "… and %d more item(s)"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "……以及另外 %d 个项目"
+          }
+        }
+      }
+    },
+    "droplet.confirm.title": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Confirm Droplet Upload"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "确认小应用上传"
+          }
+        }
+      }
+    },
+    "droplet.confirm.uploadButton": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Upload"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "上传"
+          }
+        }
+      }
+    },
     "droplet.error.assemblyFailed": {
       "localizations": {
         "en": {
@@ -17650,6 +17730,38 @@
         }
       }
     },
+    "droplet.error.invalidDirectory": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "The droplet handoff directory is invalid."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "上传小应用交接目录无效。"
+          }
+        }
+      }
+    },
+    "droplet.error.invalidFilePath": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "The droplet upload request contains an invalid or unsupported local file path."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "上传小应用请求包含无效或不受支持的本地文件路径。"
+          }
+        }
+      }
+    },
     "droplet.error.invalidName": {
       "localizations": {
         "en": {
@@ -17662,6 +17774,22 @@
           "stringUnit": {
             "state": "translated",
             "value": "请输入有效的上传小应用名称。"
+          }
+        }
+      }
+    },
+    "droplet.error.invalidRemotePath": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "The remote path override cannot contain '..' segments or control characters."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "远程路径覆盖不能包含“..”路径段或控制字符。"
           }
         }
       }
@@ -17694,6 +17822,86 @@
           "stringUnit": {
             "state": "translated",
             "value": "磁盘上未找到任何拖放的本地文件。"
+          }
+        }
+      }
+    },
+    "droplet.error.notRegularFile": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "The droplet handoff payload must be a regular file."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "上传小应用交接文件必须是常规文件。"
+          }
+        }
+      }
+    },
+    "droplet.error.payloadTooLarge": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "The droplet upload request exceeds the maximum allowed size."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "上传小应用请求超过了允许的最大大小。"
+          }
+        }
+      }
+    },
+    "droplet.error.requestIDMismatch": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "The droplet upload request identifier does not match."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "上传小应用请求标识符不匹配。"
+          }
+        }
+      }
+    },
+    "droplet.error.stalePayload": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "The droplet upload request has expired. Please drop the files onto the droplet again."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "上传小应用请求已过期，请重新将文件拖放到小应用图标上。"
+          }
+        }
+      }
+    },
+    "droplet.error.symlinkRejected": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Symbolic links are not allowed in droplet upload requests."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "上传小应用请求中不允许包含符号链接。"
           }
         }
       }

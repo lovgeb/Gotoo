@@ -1,5 +1,86 @@
 import AppKit
+import Darwin
 import Foundation
+
+/// Validation and security errors raised when reading or validating a droplet handoff request.
+public enum DropletHandoffError: Error, LocalizedError, Equatable, Sendable {
+    case invalidDirectory
+    case symlinkRejected
+    case unreadableFile
+    case notRegularFile
+    case payloadTooLarge(maxBytes: Int)
+    case requestIDMismatch
+    case stalePayload
+    case invalidFilePath(String)
+    case invalidRemotePath(String)
+
+    public var errorDescription: String? {
+        switch self {
+        case .invalidDirectory:
+            return GotooL10n.text(
+                "droplet.error.invalidDirectory",
+                defaultValue: "The droplet handoff directory is invalid."
+            )
+        case .symlinkRejected:
+            return GotooL10n.text(
+                "droplet.error.symlinkRejected",
+                defaultValue: "Symbolic links are not allowed in droplet upload requests."
+            )
+        case .unreadableFile:
+            return GotooL10n.text(
+                "droplet.error.handoffUnreadable",
+                defaultValue: "Could not read the droplet upload request. Please drop the files onto the droplet again."
+            )
+        case .notRegularFile:
+            return GotooL10n.text(
+                "droplet.error.notRegularFile",
+                defaultValue: "The droplet handoff payload must be a regular file."
+            )
+        case .payloadTooLarge:
+            return GotooL10n.text(
+                "droplet.error.payloadTooLarge",
+                defaultValue: "The droplet upload request exceeds the maximum allowed size."
+            )
+        case .requestIDMismatch:
+            return GotooL10n.text(
+                "droplet.error.requestIDMismatch",
+                defaultValue: "The droplet upload request identifier does not match."
+            )
+        case .stalePayload:
+            return GotooL10n.text(
+                "droplet.error.stalePayload",
+                defaultValue: "The droplet upload request has expired. Please drop the files onto the droplet again."
+            )
+        case .invalidFilePath:
+            return GotooL10n.text(
+                "droplet.error.invalidFilePath",
+                defaultValue: "The droplet upload request contains an invalid or unsupported local file path."
+            )
+        case .invalidRemotePath:
+            return GotooL10n.text(
+                "droplet.error.invalidRemotePath",
+                defaultValue: "The remote path override cannot contain '..' segments or control characters."
+            )
+        }
+    }
+}
+
+/// Details presented to the user before connecting or uploading on a `gotoo://droplet-upload` request.
+public struct DropletUploadConfirmationRequest: Sendable, Equatable {
+    public let serverName: String
+    public let serverHost: String
+    public let protocolKind: ServerProtocolKind
+    public let remoteDirectory: String
+    public let conflictPolicy: ConflictPolicyOption
+    public let fileURLs: [URL]
+}
+
+/// Result of validating a local file path from a droplet handoff payload.
+public enum LocalFilePathValidationResult: Sendable, Equatable {
+    case valid(URL)
+    case missing
+    case rejected(DropletHandoffError)
+}
 
 /// Outcome of dispatching a `gotoo://droplet-upload` request.
 public enum DropletDispatchOutcome: Sendable, Equatable {
@@ -19,9 +100,16 @@ public final class DropletUploadDispatcher {
     public static let urlScheme = "gotoo"
     public static let urlHost = "droplet-upload"
     public static let requestQueryItemName = "request"
+    public static let maxHandoffPayloadBytes = 1_048_576
+    public static let maxHandoffAge: TimeInterval = 300
+    public static let maxHandoffFutureSkew: TimeInterval = 60
 
     public typealias RemoteEntriesLoader =
         @Sendable (ServerConnectionConfig, String, String?, TailscaleDialRoute?) async -> [FileEntry]
+    public typealias UploadConfirmer =
+        @MainActor (DropletUploadConfirmationRequest) async -> Bool
+    public typealias ConflictAskHandler =
+        @MainActor (FileEntry, FileEntry, Int, Bool) async -> (decision: ConflictDecision, applyToAll: Bool)
     public typealias UploadEnqueuer =
         @MainActor (
             _ server: ServerConnectionConfig,
@@ -39,6 +127,8 @@ public final class DropletUploadDispatcher {
     private let statusReporter: (@MainActor (String, StatusSeverity, StatusAction?) -> Void)?
     private let onOpenConnectServer: (@MainActor () -> Void)?
     private let hostWindowProvider: (@MainActor () -> NSWindow?)?
+    private let uploadConfirmer: UploadConfirmer?
+    private let conflictAskHandler: ConflictAskHandler?
     private let remoteEntriesLoader: RemoteEntriesLoader
     private let uploadEnqueuerOverride: UploadEnqueuer?
 
@@ -51,6 +141,8 @@ public final class DropletUploadDispatcher {
         statusReporter: (@MainActor (String, StatusSeverity, StatusAction?) -> Void)? = nil,
         onOpenConnectServer: (@MainActor () -> Void)? = nil,
         hostWindowProvider: (@MainActor () -> NSWindow?)? = nil,
+        uploadConfirmer: UploadConfirmer? = nil,
+        conflictAskHandler: ConflictAskHandler? = nil,
         remoteEntriesLoader: @escaping RemoteEntriesLoader = { config, remotePath, password, tailscaleRoute in
             await PasteRoutingService.listRemoteEntries(
                 config: config,
@@ -69,6 +161,8 @@ public final class DropletUploadDispatcher {
         self.statusReporter = statusReporter
         self.onOpenConnectServer = onOpenConnectServer
         self.hostWindowProvider = hostWindowProvider
+        self.uploadConfirmer = uploadConfirmer
+        self.conflictAskHandler = conflictAskHandler
         self.remoteEntriesLoader = remoteEntriesLoader
         self.uploadEnqueuerOverride = uploadEnqueuerOverride
     }
@@ -123,7 +217,18 @@ public final class DropletUploadDispatcher {
     ) throws -> URL {
         let fm = FileManager.default
         let dir = directoryURL ?? defaultHandoffDirectoryURL()
-        try fm.createDirectory(at: dir, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
+        var existingStat = stat()
+        if lstat(dir.path, &existingStat) == 0 {
+            let entryType = existingStat.st_mode & S_IFMT
+            if entryType == S_IFLNK {
+                throw DropletHandoffError.symlinkRejected
+            }
+            guard entryType == S_IFDIR else {
+                throw DropletHandoffError.invalidDirectory
+            }
+        } else {
+            try fm.createDirectory(at: dir, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
+        }
         try? fm.setAttributes([.posixPermissions: 0o700], ofItemAtPath: dir.path)
 
         let encoder = JSONEncoder()
@@ -137,16 +242,113 @@ public final class DropletUploadDispatcher {
 
     nonisolated public static func readAndConsumeHandoff(
         requestID: UUID,
-        directoryURL: URL? = nil
+        directoryURL: URL? = nil,
+        maxPayloadBytes: Int = maxHandoffPayloadBytes,
+        maxAge: TimeInterval = maxHandoffAge,
+        maxFutureSkew: TimeInterval = maxHandoffFutureSkew,
+        now: Date = Date()
     ) throws -> DropletHandoffPayload {
         let fm = FileManager.default
         let dir = directoryURL ?? defaultHandoffDirectoryURL()
+        var dirStat = stat()
+        guard lstat(dir.path, &dirStat) == 0 else {
+            throw DropletHandoffError.invalidDirectory
+        }
+        let dirType = dirStat.st_mode & S_IFMT
+        if dirType == S_IFLNK {
+            throw DropletHandoffError.symlinkRejected
+        }
+        guard dirType == S_IFDIR else {
+            throw DropletHandoffError.invalidDirectory
+        }
+
         let fileURL = dir.appendingPathComponent("\(requestID.uuidString).json")
-        let data = try Data(contentsOf: fileURL)
+        let fd = open(fileURL.path, O_RDONLY | O_NOFOLLOW)
+        if fd < 0 {
+            if errno == ELOOP {
+                throw DropletHandoffError.symlinkRejected
+            }
+            throw DropletHandoffError.unreadableFile
+        }
+        defer { close(fd) }
+
+        var fileStat = stat()
+        guard fstat(fd, &fileStat) == 0 else {
+            throw DropletHandoffError.unreadableFile
+        }
+        guard (fileStat.st_mode & S_IFMT) == S_IFREG else {
+            throw DropletHandoffError.notRegularFile
+        }
         defer { try? fm.removeItem(at: fileURL) }
+
+        let limit = max(1, maxPayloadBytes)
+        if fileStat.st_size > Int64(limit) {
+            throw DropletHandoffError.payloadTooLarge(maxBytes: limit)
+        }
+
+        var data = Data()
+        if fileStat.st_size > 0 {
+            data.reserveCapacity(Int(fileStat.st_size))
+        }
+        var buffer = [UInt8](repeating: 0, count: 16_384)
+        while true {
+            let bytesRead = read(fd, &buffer, buffer.count)
+            if bytesRead < 0 {
+                if errno == EINTR { continue }
+                throw DropletHandoffError.unreadableFile
+            }
+            if bytesRead == 0 {
+                break
+            }
+            if data.count + bytesRead > limit {
+                throw DropletHandoffError.payloadTooLarge(maxBytes: limit)
+            }
+            data.append(buffer, count: bytesRead)
+        }
+
         let decoder = JSONDecoder()
         decoder.dateDecodingStrategy = .iso8601
-        return try decoder.decode(DropletHandoffPayload.self, from: data)
+        let payload = try decoder.decode(DropletHandoffPayload.self, from: data)
+        guard payload.requestID == requestID else {
+            throw DropletHandoffError.requestIDMismatch
+        }
+        let age = now.timeIntervalSince(payload.createdAt)
+        if age > maxAge || age < -maxFutureSkew {
+            throw DropletHandoffError.stalePayload
+        }
+        return payload
+    }
+
+    nonisolated public static func validateLocalFilePath(_ rawPath: String) -> LocalFilePathValidationResult {
+        guard !rawPath.isEmpty else {
+            return .rejected(.invalidFilePath(rawPath))
+        }
+        if rawPath.unicodeScalars.contains(where: { $0.value < 0x20 || $0.value == 0x7F }) {
+            return .rejected(.invalidFilePath(rawPath))
+        }
+        guard rawPath.hasPrefix("/") else {
+            return .rejected(.invalidFilePath(rawPath))
+        }
+        let segments = rawPath.split(separator: "/", omittingEmptySubsequences: false)
+        if segments.contains("..") {
+            return .rejected(.invalidFilePath(rawPath))
+        }
+
+        var st = stat()
+        if lstat(rawPath, &st) != 0 {
+            if errno == ENOENT || errno == ENOTDIR {
+                return .missing
+            }
+            return .rejected(.invalidFilePath(rawPath))
+        }
+        let fileType = st.st_mode & S_IFMT
+        if fileType == S_IFLNK {
+            return .rejected(.symlinkRejected)
+        }
+        guard fileType == S_IFREG || fileType == S_IFDIR else {
+            return .rejected(.invalidFilePath(rawPath))
+        }
+        return .valid(URL(fileURLWithPath: rawPath).standardizedFileURL)
     }
 
     nonisolated public static func pruneStaleHandoffs(
@@ -187,10 +389,12 @@ public final class DropletUploadDispatcher {
         do {
             payload = try Self.readAndConsumeHandoff(requestID: requestID, directoryURL: handoffDir)
         } catch {
-            let message = GotooL10n.text(
-                "droplet.error.handoffUnreadable",
-                defaultValue: "Could not read the droplet upload request. Please drop the files onto the droplet again."
-            )
+            let message =
+                (error as? DropletHandoffError)?.localizedDescription
+                ?? GotooL10n.text(
+                    "droplet.error.handoffUnreadable",
+                    defaultValue: "Could not read the droplet upload request. Please drop the files onto the droplet again."
+                )
             postDropletNotification(
                 title: GotooL10n.text("droplet.notification.failedTitle", defaultValue: "Droplet Upload Failed"),
                 body: message,
@@ -247,10 +451,26 @@ public final class DropletUploadDispatcher {
             return .unsupportedProtocol(server.kind)
         }
 
-        let fm = FileManager.default
-        let validURLs: [URL] = payload.filePaths.compactMap { rawPath in
-            let url = URL(fileURLWithPath: rawPath).standardizedFileURL
-            return fm.fileExists(atPath: url.path) ? url : nil
+        var validURLs: [URL] = []
+        validURLs.reserveCapacity(payload.filePaths.count)
+        for rawPath in payload.filePaths {
+            switch Self.validateLocalFilePath(rawPath) {
+            case .valid(let url):
+                validURLs.append(url)
+            case .missing:
+                continue
+            case .rejected(let validationError):
+                let body = validationError.localizedDescription
+                postDropletNotification(
+                    title: GotooL10n.text("droplet.notification.failedTitle", defaultValue: "Droplet Upload Failed"),
+                    body: body,
+                    isError: true,
+                    requiresUserAction: false,
+                    activationAction: .openTasks
+                )
+                statusReporter?(body, .error, nil)
+                return .invalidHandoff(body)
+            }
         }
         guard !validURLs.isEmpty else {
             let body = GotooL10n.text(
@@ -268,7 +488,41 @@ public final class DropletUploadDispatcher {
             return .noValidFiles
         }
 
-        let remoteDir = Self.resolvedRemoteDirectory(server: server, overridePath: payload.remotePathOverride)
+        let remoteDir: String
+        do {
+            remoteDir = try Self.resolvedRemoteDirectory(server: server, overridePath: payload.remotePathOverride)
+        } catch {
+            let body = error.localizedDescription
+            postDropletNotification(
+                title: GotooL10n.text("droplet.notification.failedTitle", defaultValue: "Droplet Upload Failed"),
+                body: body,
+                isError: true,
+                requiresUserAction: false,
+                activationAction: .openTasks
+            )
+            statusReporter?(body, .error, nil)
+            return .invalidHandoff(body)
+        }
+
+        let hostWindow = hostWindowProvider?()
+        let confirmationRequest = DropletUploadConfirmationRequest(
+            serverName: server.name,
+            serverHost: server.host,
+            protocolKind: server.kind,
+            remoteDirectory: remoteDir,
+            conflictPolicy: payload.conflictPolicy,
+            fileURLs: validURLs
+        )
+        let confirmed: Bool
+        if let uploadConfirmer {
+            confirmed = await uploadConfirmer(confirmationRequest)
+        } else {
+            confirmed = await Self.presentUploadConfirmationAlert(for: confirmationRequest, in: hostWindow)
+        }
+        guard confirmed else {
+            return .cancelled
+        }
+
         let password = passwordProvider(server.id)
         let tailscaleRoute = TailscaleService.resolveDialRoute(
             forHost: server.host,
@@ -278,8 +532,6 @@ public final class DropletUploadDispatcher {
         let existingEntries = await remoteEntriesLoader(server, remoteDir, password, tailscaleRoute)
         let existingByName = Dictionary(existingEntries.map { ($0.name, $0) }, uniquingKeysWith: { first, _ in first })
         let supportsResume = (server.kind == .sftp || server.kind == .ftp)
-        let hostWindow = hostWindowProvider?()
-        let effectivePolicy: ConflictPolicyOption = (payload.conflictPolicy == .ask && hostWindow == nil) ? .keepBoth : payload.conflictPolicy
 
         guard
             let planned = await RemoteTransferConflictPlanner.resolveAsync(
@@ -288,8 +540,9 @@ public final class DropletUploadDispatcher {
                 nameForItem: { $0.lastPathComponent },
                 entryForItem: { FileService.makeEntry(for: $0) },
                 existingByName: existingByName,
-                policyOption: effectivePolicy,
-                allowResume: supportsResume
+                policyOption: payload.conflictPolicy,
+                allowResume: supportsResume,
+                askHandler: conflictAskHandler
             )
         else {
             return .cancelled
@@ -632,32 +885,157 @@ public final class DropletUploadDispatcher {
         onProgress: @escaping @Sendable (Double, Int64, Int64) -> Void
     ) async -> OpResult {
         let activeSkipRules = TransferSkipRuleEngine.resolveActiveRules(for: cfg)
-        let sftpItems = await BlockingIOExecutor.run {
-            targets.map {
-                NetworkService.SFTPUploadItem(
-                    localURL: $0.localURL,
-                    remotePath: $0.remoteTarget
+        let hasResumeTargets = targets.contains(where: \.resumeExisting)
+        if !hasResumeTargets {
+            let sftpItems = await BlockingIOExecutor.run {
+                targets.map {
+                    NetworkService.SFTPUploadItem(
+                        localURL: $0.localURL,
+                        remotePath: $0.remoteTarget
+                    )
+                }
+            }
+            return await Task.detached(priority: .userInitiated) {
+                NetworkService.uploadSFTPBatch(
+                    items: sftpItems,
+                    config: cfg,
+                    password: pwd,
+                    tailscaleRoute: tailscaleRoute,
+                    taskItem: taskItem,
+                    skipRules: activeSkipRules,
+                    isCancelled: { taskItem.isCancelled },
+                    onProgress: onProgress,
+                    onProcessCreated: { proc in
+                        taskItem.bindSubprocess(proc, pauseMode: .cancelAndResume)
+                    }
+                )
+            }.value
+        }
+
+        let sizedTargets = await BlockingIOExecutor.run {
+            targets.map { target in
+                (
+                    localURL: target.localURL,
+                    remoteTarget: target.remoteTarget,
+                    resumeExisting: target.resumeExisting,
+                    byteSize: max(0, FileService.totalByteSize(of: [target.localURL]))
                 )
             }
         }
-        return await Task.detached(priority: .userInitiated) {
-            NetworkService.uploadSFTPBatch(
-                items: sftpItems,
-                config: cfg,
-                password: pwd,
-                tailscaleRoute: tailscaleRoute,
-                taskItem: taskItem,
-                skipRules: activeSkipRules,
-                isCancelled: { taskItem.isCancelled },
-                onProgress: onProgress,
-                onProcessCreated: { proc in
-                    taskItem.bindSubprocess(proc, pauseMode: .cancelAndResume)
-                }
-            )
-        }.value
+        let totalBytes = max(Int64(1), sizedTargets.reduce(Int64(0)) { $0 + $1.byteSize })
+        var completedBytes: Int64 = 0
+        var failures: [String] = []
+        var errorEntries: [TaskQueue.TaskErrorEntry] = []
+
+        for target in sizedTargets {
+            if !taskItem.pauseGate.waitIfPaused() || taskItem.isCancelled || Task.isCancelled {
+                return .failure(FileOpError(message: GotooL10n.text("droplet.error.cancelled", defaultValue: "Upload cancelled.")))
+            }
+            let baseBytes = completedBytes
+            let itemSize = target.byteSize
+            let itemProgress: @Sendable (Double, Int64, Int64) -> Void = { _, itemDone, _ in
+                let overallDone = baseBytes + min(itemSize, itemDone)
+                let ratio = min(0.99, Double(overallDone) / Double(totalBytes))
+                onProgress(ratio, overallDone, totalBytes)
+            }
+            let res = await Task.detached(priority: .userInitiated) {
+                NetworkService.uploadSFTP(
+                    localURL: target.localURL,
+                    config: cfg,
+                    remotePath: target.remoteTarget,
+                    password: pwd,
+                    tailscaleRoute: tailscaleRoute,
+                    resumeExisting: target.resumeExisting,
+                    knownTotalBytes: itemSize,
+                    isCancelled: { taskItem.isCancelled },
+                    isPaused: { taskItem.isPaused },
+                    waitIfPaused: { taskItem.pauseGate.waitIfPaused() },
+                    onProgress: itemProgress,
+                    onProcessCreated: { proc in
+                        taskItem.bindSubprocess(proc, pauseMode: .cancelAndResume)
+                    }
+                )
+            }.value
+            if case .failure(let err) = res {
+                failures.append("\(target.localURL.lastPathComponent): \(err.message)")
+                errorEntries.append(
+                    TaskQueue.TaskErrorEntry(
+                        itemName: target.localURL.lastPathComponent,
+                        sourcePath: target.localURL.path,
+                        message: err.message
+                    )
+                )
+                continue
+            }
+            completedBytes += itemSize
+        }
+
+        if !failures.isEmpty {
+            taskItem.stagedErrorEntries = errorEntries
+            return .failure(FileOpError(message: failures.joined(separator: "\n")))
+        }
+        onProgress(1.0, totalBytes, totalBytes)
+        return .success(())
     }
 
     // MARK: - Helpers
+
+    @MainActor
+    public static func presentUploadConfirmationAlert(
+        for request: DropletUploadConfirmationRequest,
+        in hostWindow: NSWindow?
+    ) async -> Bool {
+        let alert = NSAlert()
+        alert.alertStyle = .informational
+        alert.messageText = GotooL10n.text(
+            "droplet.confirm.title",
+            defaultValue: "Confirm Droplet Upload"
+        )
+        let maxListed = 8
+        let listedPaths = request.fileURLs.prefix(maxListed).map(\.path).joined(separator: "\n")
+        let overflowCount = max(0, request.fileURLs.count - maxListed)
+        let filesSection: String
+        if overflowCount > 0 {
+            let moreLine = String(
+                format: GotooL10n.text(
+                    "droplet.confirm.moreFiles",
+                    defaultValue: "… and %d more item(s)"
+                ),
+                overflowCount
+            )
+            filesSection = "\(listedPaths)\n\(moreLine)"
+        } else {
+            filesSection = listedPaths
+        }
+        alert.informativeText = String(
+            format: GotooL10n.text(
+                "droplet.confirm.body",
+                defaultValue: "Upload %d item(s) to %@ (%@://%@)\nRemote folder: %@\nConflict policy: %@\n\nFiles:\n%@"
+            ),
+            request.fileURLs.count,
+            request.serverName,
+            request.protocolKind.rawValue.lowercased(),
+            request.serverHost,
+            request.remoteDirectory,
+            request.conflictPolicy.localizedTitle,
+            filesSection
+        )
+        alert.addButton(
+            withTitle: GotooL10n.text("droplet.confirm.uploadButton", defaultValue: "Upload")
+        )
+        alert.addButton(
+            withTitle: GotooL10n.text("droplet.confirm.cancelButton", defaultValue: "Cancel")
+        )
+        if let hostWindow, WindowSheetCoordinator.hasVisibleHostWindow(preferred: hostWindow) {
+            return await withCheckedContinuation { continuation in
+                alert.beginSheetModal(for: hostWindow) { response in
+                    continuation.resume(returning: response == .alertFirstButtonReturn)
+                }
+            }
+        }
+        NSApp.activate(ignoringOtherApps: true)
+        return alert.runModal() == .alertFirstButtonReturn
+    }
 
     private func postDropletNotification(
         title: String,
@@ -680,8 +1058,11 @@ public final class DropletUploadDispatcher {
     nonisolated public static func resolvedRemoteDirectory(
         server: ServerConnectionConfig,
         overridePath: String?
-    ) -> String {
-        let rawOverride = overridePath?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+    ) throws -> String {
+        guard DropletExportService.isValidRemotePathOverride(overridePath) else {
+            throw DropletHandoffError.invalidRemotePath(overridePath ?? "")
+        }
+        let rawOverride = overridePath?.trimmingCharacters(in: .whitespaces) ?? ""
         let chosen = rawOverride.isEmpty ? server.basePath.trimmingCharacters(in: .whitespacesAndNewlines) : rawOverride
         guard !chosen.isEmpty else { return "/" }
         return chosen.hasPrefix("/") ? chosen : "/\(chosen)"

@@ -3,6 +3,19 @@ import Foundation
 import Testing
 @testable import GotooCore
 
+private final class LockedFlag: @unchecked Sendable {
+    private let lock = NSLock()
+    private var _value = false
+
+    var value: Bool {
+        lock.withLock { _value }
+    }
+
+    func setTrue() {
+        lock.withLock { _value = true }
+    }
+}
+
 private final class MockDropletNotificationDelivery: NotificationDelivering, @unchecked Sendable {
     private let lock = NSLock()
     private var _delivered: [NotificationPayload] = []
@@ -344,6 +357,7 @@ struct DropletExportAndDispatchTests {
         )
         try DropletUploadDispatcher.writeHandoffPayload(payload, directoryURL: tempDir)
 
+        var capturedConfirmation: DropletUploadConfirmationRequest?
         var capturedPassword: String?
         var capturedRemoteDir: String?
         var capturedTargets: [(localURL: URL, remoteTarget: String, resumeExisting: Bool)] = []
@@ -353,6 +367,10 @@ struct DropletExportAndDispatchTests {
             passwordProvider: { id in id == server.id ? "secret-from-keychain" : nil },
             tailscaleStatusProvider: { .empty },
             handoffDirectoryURL: tempDir,
+            uploadConfirmer: { request in
+                capturedConfirmation = request
+                return true
+            },
             remoteEntriesLoader: { _, _, _, _ in [] },
             uploadEnqueuerOverride: { _, parentPath, targets, password, _ in
                 capturedRemoteDir = parentPath
@@ -364,10 +382,371 @@ struct DropletExportAndDispatchTests {
         let url = try #require(DropletUploadDispatcher.buildDispatchURL(requestID: payload.requestID))
         let outcome = await dispatcher.handleURL(url)
         #expect(outcome == .enqueued(serverID: server.id, itemCount: 1, remoteDirectory: "/custom/drops"))
+        #expect(capturedConfirmation?.serverName == "FTP Mirror")
+        #expect(capturedConfirmation?.remoteDirectory == "/custom/drops")
+        #expect(capturedConfirmation?.conflictPolicy == .overwrite)
+        #expect(capturedConfirmation?.fileURLs == [sampleFile.standardizedFileURL])
         #expect(capturedRemoteDir == "/custom/drops")
         #expect(capturedPassword == "secret-from-keychain")
         #expect(capturedTargets.count == 1)
         #expect(capturedTargets.first?.remoteTarget == "/custom/drops/release.zip")
+    }
+
+    @MainActor
+    @Test("Unconfirmed or forged droplet upload cancels before loading Keychain password or connecting")
+    func unconfirmedRequestCancelsBeforeKeychainOrNetwork() async throws {
+        let tempDir = try makeTempDir("unconfirmed")
+        defer { try? FileManager.default.removeItem(at: tempDir) }
+
+        let sensitiveFile = tempDir.appendingPathComponent("id_rsa")
+        try Data("private-key".utf8).write(to: sensitiveFile)
+
+        let server = ServerConnectionConfig(
+            name: "Prod SFTP",
+            kind: .sftp,
+            host: "sftp.example.com",
+            username: "deploy",
+            basePath: "/uploads"
+        )
+        let payload = DropletHandoffPayload(
+            serverID: server.id,
+            remotePathOverride: "/exfil",
+            conflictPolicy: .overwrite,
+            filePaths: [sensitiveFile.path]
+        )
+        try DropletUploadDispatcher.writeHandoffPayload(payload, directoryURL: tempDir)
+
+        let passwordLoaded = LockedFlag()
+        let remoteConnected = LockedFlag()
+        var uploadEnqueued = false
+
+        let dispatcher = DropletUploadDispatcher(
+            savedServersProvider: { [server] },
+            passwordProvider: { _ in
+                passwordLoaded.setTrue()
+                return "secret"
+            },
+            tailscaleStatusProvider: { .empty },
+            handoffDirectoryURL: tempDir,
+            uploadConfirmer: { _ in false },
+            remoteEntriesLoader: { _, _, _, _ in
+                remoteConnected.setTrue()
+                return []
+            },
+            uploadEnqueuerOverride: { _, _, _, _, _ in
+                uploadEnqueued = true
+            }
+        )
+
+        let url = try #require(DropletUploadDispatcher.buildDispatchURL(requestID: payload.requestID))
+        let outcome = await dispatcher.handleURL(url)
+        #expect(outcome == .cancelled)
+        #expect(!passwordLoaded.value)
+        #expect(!remoteConnected.value)
+        #expect(!uploadEnqueued)
+    }
+
+    @MainActor
+    @Test("Conflict policy .ask is preserved when hostWindow is nil instead of silently downgrading")
+    func askConflictPolicyNotSilentlyDowngradedWhenHeadless() async throws {
+        let tempDir = try makeTempDir("ask-headless")
+        defer { try? FileManager.default.removeItem(at: tempDir) }
+
+        let sampleFile = tempDir.appendingPathComponent("report.pdf")
+        try Data("pdf".utf8).write(to: sampleFile)
+
+        let server = ServerConnectionConfig(
+            name: "SFTP Host",
+            kind: .sftp,
+            host: "sftp.example.com",
+            basePath: "/docs"
+        )
+        let payload = DropletHandoffPayload(
+            serverID: server.id,
+            conflictPolicy: .ask,
+            filePaths: [sampleFile.path]
+        )
+        try DropletUploadDispatcher.writeHandoffPayload(payload, directoryURL: tempDir)
+
+        var askHandlerCalled = false
+        let existingRemote = FileService.makeEntry(for: sampleFile)
+
+        let dispatcher = DropletUploadDispatcher(
+            savedServersProvider: { [server] },
+            passwordProvider: { _ in nil },
+            tailscaleStatusProvider: { .empty },
+            handoffDirectoryURL: tempDir,
+            hostWindowProvider: { nil },
+            uploadConfirmer: { _ in true },
+            conflictAskHandler: { _, _, _, _ in
+                askHandlerCalled = true
+                return (.skip, false)
+            },
+            remoteEntriesLoader: { _, _, _, _ in [existingRemote] },
+            uploadEnqueuerOverride: { _, _, _, _, _ in }
+        )
+
+        let url = try #require(DropletUploadDispatcher.buildDispatchURL(requestID: payload.requestID))
+        let outcome = await dispatcher.handleURL(url)
+        #expect(askHandlerCalled)
+        #expect(outcome == .cancelled)
+    }
+
+    @Test("Handoff validation rejects requestID mismatch, oversized files, symlinks, and stale createdAt")
+    func handoffSecurityValidationRejections() throws {
+        let tempDir = try makeTempDir("handoff-security")
+        defer { try? FileManager.default.removeItem(at: tempDir) }
+        let fm = FileManager.default
+        let serverID = UUID()
+
+        // 1. requestID mismatch
+        let fileRequestID = UUID()
+        let mismatchedPayload = DropletHandoffPayload(
+            requestID: UUID(),
+            serverID: serverID,
+            filePaths: ["/tmp/a.txt"]
+        )
+        let encoder = JSONEncoder()
+        encoder.dateEncodingStrategy = .iso8601
+        let mismatchURL = tempDir.appendingPathComponent("\(fileRequestID.uuidString).json")
+        try encoder.encode(mismatchedPayload).write(to: mismatchURL)
+        #expect(throws: DropletHandoffError.requestIDMismatch) {
+            try DropletUploadDispatcher.readAndConsumeHandoff(requestID: fileRequestID, directoryURL: tempDir)
+        }
+        #expect(!fm.fileExists(atPath: mismatchURL.path))
+
+        // 2. Oversized handoff payload
+        let oversizedID = UUID()
+        let oversizedURL = tempDir.appendingPathComponent("\(oversizedID.uuidString).json")
+        try Data(repeating: 0x41, count: 2048).write(to: oversizedURL)
+        #expect(throws: DropletHandoffError.payloadTooLarge(maxBytes: 1024)) {
+            try DropletUploadDispatcher.readAndConsumeHandoff(
+                requestID: oversizedID,
+                directoryURL: tempDir,
+                maxPayloadBytes: 1024
+            )
+        }
+
+        // 3. Symlinked handoff file
+        let realTarget = tempDir.appendingPathComponent("real-target.json")
+        let validPayload = DropletHandoffPayload(serverID: serverID, filePaths: ["/tmp/a.txt"])
+        try encoder.encode(validPayload).write(to: realTarget)
+        let symlinkFileURL = tempDir.appendingPathComponent("\(validPayload.requestID.uuidString).json")
+        try fm.createSymbolicLink(at: symlinkFileURL, withDestinationURL: realTarget)
+        #expect(throws: DropletHandoffError.symlinkRejected) {
+            try DropletUploadDispatcher.readAndConsumeHandoff(requestID: validPayload.requestID, directoryURL: tempDir)
+        }
+
+        // 4. Symlinked handoff directory
+        let symlinkDir = tempDir.appendingPathComponent("symlink-dir")
+        try fm.createSymbolicLink(at: symlinkDir, withDestinationURL: tempDir)
+        #expect(throws: DropletHandoffError.symlinkRejected) {
+            try DropletUploadDispatcher.readAndConsumeHandoff(requestID: UUID(), directoryURL: symlinkDir)
+        }
+
+        // 5. Stale createdAt (even with fresh file mtime)
+        let stalePayload = DropletHandoffPayload(
+            serverID: serverID,
+            filePaths: ["/tmp/a.txt"],
+            createdAt: Date().addingTimeInterval(-600)
+        )
+        try DropletUploadDispatcher.writeHandoffPayload(stalePayload, directoryURL: tempDir)
+        #expect(throws: DropletHandoffError.stalePayload) {
+            try DropletUploadDispatcher.readAndConsumeHandoff(
+                requestID: stalePayload.requestID,
+                directoryURL: tempDir,
+                maxAge: 300
+            )
+        }
+    }
+
+    @MainActor
+    @Test("Dispatcher rejects empty, relative, NUL, traversal, and symlink local filePaths")
+    func localFilePathValidationRejections() async throws {
+        let tempDir = try makeTempDir("local-path-security")
+        defer { try? FileManager.default.removeItem(at: tempDir) }
+
+        let targetFile = tempDir.appendingPathComponent("secret.txt")
+        try Data("secret".utf8).write(to: targetFile)
+        let symlinkFile = tempDir.appendingPathComponent("link.txt")
+        try FileManager.default.createSymbolicLink(at: symlinkFile, withDestinationURL: targetFile)
+
+        let invalidPaths = [
+            "",
+            "relative/path.txt",
+            "/tmp/evil\0file.txt",
+            "/tmp/../etc/passwd",
+            symlinkFile.path,
+        ]
+
+        let server = ServerConnectionConfig(name: "SFTP", kind: .sftp, host: "sftp.example.com")
+        for badPath in invalidPaths {
+            var confirmerCalled = false
+            let dispatcher = DropletUploadDispatcher(
+                savedServersProvider: { [server] },
+                passwordProvider: { _ in nil },
+                tailscaleStatusProvider: { .empty },
+                handoffDirectoryURL: tempDir,
+                uploadConfirmer: { _ in
+                    confirmerCalled = true
+                    return true
+                },
+                remoteEntriesLoader: { _, _, _, _ in [] },
+                uploadEnqueuerOverride: { _, _, _, _, _ in }
+            )
+            let payload = DropletHandoffPayload(serverID: server.id, filePaths: [badPath])
+            let outcome = await dispatcher.dispatch(payload: payload)
+            let isInvalidHandoff: Bool
+            if case .invalidHandoff = outcome {
+                isInvalidHandoff = true
+            } else {
+                isInvalidHandoff = false
+            }
+            #expect(isInvalidHandoff, "Expected invalidHandoff for path: \(badPath)")
+            #expect(!confirmerCalled)
+        }
+    }
+
+    @MainActor
+    @Test("Remote path override rejects '..' traversal and control characters in both dispatch and export")
+    func remotePathOverrideTraversalAndControlCharRejection() async throws {
+        let tempDir = try makeTempDir("remote-path-security")
+        defer { try? FileManager.default.removeItem(at: tempDir) }
+
+        let sampleFile = tempDir.appendingPathComponent("ok.txt")
+        try Data("ok".utf8).write(to: sampleFile)
+        let dummyLauncher = try makeDummyLauncher(in: tempDir)
+        let server = ServerConnectionConfig(name: "SFTP", kind: .sftp, host: "sftp.example.com", basePath: "/uploads")
+
+        let badOverrides = [
+            "/uploads/../etc",
+            "../escape",
+            "/uploads/./sub",
+            "/uploads/\nrm -rf /",
+            "/uploads/\0null",
+        ]
+
+        for badOverride in badOverrides {
+            #expect(!DropletExportService.isValidRemotePathOverride(badOverride))
+            #expect(throws: DropletHandoffError.invalidRemotePath(badOverride)) {
+                try DropletUploadDispatcher.resolvedRemoteDirectory(server: server, overridePath: badOverride)
+            }
+            #expect(throws: DropletExportError.invalidRemotePathOverride) {
+                try DropletExportService.exportDroplet(
+                    for: server,
+                    options: DropletExportOptions(dropletName: "Safe", remotePathOverride: badOverride),
+                    destinationURL: tempDir.appendingPathComponent("Safe.app"),
+                    launcherBinaryURL: dummyLauncher,
+                    codesignRunner: { _ in }
+                )
+            }
+
+            var confirmerCalled = false
+            let dispatcher = DropletUploadDispatcher(
+                savedServersProvider: { [server] },
+                passwordProvider: { _ in nil },
+                tailscaleStatusProvider: { .empty },
+                handoffDirectoryURL: tempDir,
+                uploadConfirmer: { _ in
+                    confirmerCalled = true
+                    return true
+                },
+                remoteEntriesLoader: { _, _, _, _ in [] },
+                uploadEnqueuerOverride: { _, _, _, _, _ in }
+            )
+            let payload = DropletHandoffPayload(
+                serverID: server.id,
+                remotePathOverride: badOverride,
+                filePaths: [sampleFile.path]
+            )
+            let outcome = await dispatcher.dispatch(payload: payload)
+            let isInvalidHandoff: Bool
+            if case .invalidHandoff = outcome {
+                isInvalidHandoff = true
+            } else {
+                isInvalidHandoff = false
+            }
+            #expect(isInvalidHandoff)
+            #expect(!confirmerCalled)
+        }
+    }
+
+    @Test("Droplet display name sanitization rejects '.' and '..' names")
+    func dropletDisplayNameRejectsDots() throws {
+        #expect(DropletExportService.sanitizeBundleDisplayName(".") == "")
+        #expect(DropletExportService.sanitizeBundleDisplayName("..") == "")
+        #expect(DropletExportService.sanitizeBundleDisplayName("...") == "")
+        #expect(DropletExportService.sanitizeBundleDisplayName(".app") == "")
+        #expect(DropletExportService.sanitizeBundleDisplayName("..app") == "")
+
+        let tempDir = try makeTempDir("dot-names")
+        defer { try? FileManager.default.removeItem(at: tempDir) }
+        let dummyLauncher = try makeDummyLauncher(in: tempDir)
+        let server = ServerConnectionConfig(name: "SFTP", kind: .sftp, host: "sftp.example.com")
+
+        for badName in [".", ".."] {
+            #expect(throws: DropletExportError.invalidDropletName) {
+                try DropletExportService.exportDroplet(
+                    for: server,
+                    options: DropletExportOptions(dropletName: badName),
+                    destinationURL: tempDir.appendingPathComponent("Valid.app"),
+                    launcherBinaryURL: dummyLauncher,
+                    codesignRunner: { _ in }
+                )
+            }
+        }
+    }
+
+    @Test("Failed overwrite preserves existing droplet .app bundle atomically")
+    func failedOverwritePreservesExistingApp() throws {
+        let tempDir = try makeTempDir("atomic-overwrite")
+        defer { try? FileManager.default.removeItem(at: tempDir) }
+
+        let dummyLauncher = try makeDummyLauncher(in: tempDir)
+        let server = ServerConnectionConfig(name: "CDN", kind: .sftp, host: "cdn.example.com")
+        let destURL = tempDir.appendingPathComponent("CDN.app")
+
+        _ = try DropletExportService.exportDroplet(
+            for: server,
+            options: DropletExportOptions(dropletName: "CDN", remotePathOverride: "/v1"),
+            destinationURL: destURL,
+            launcherBinaryURL: dummyLauncher,
+            codesignRunner: { _ in }
+        )
+
+        let sentinelURL = destURL.appendingPathComponent("Contents/Resources/sentinel.txt")
+        try Data("original-bundle".utf8).write(to: sentinelURL)
+
+        struct SimulatedInstallFailure: Error {}
+        #expect(throws: DropletExportError.self) {
+            try DropletExportService.exportDroplet(
+                for: server,
+                options: DropletExportOptions(dropletName: "CDN", remotePathOverride: "/v2"),
+                destinationURL: destURL,
+                launcherBinaryURL: dummyLauncher,
+                codesignRunner: { _ in },
+                bundleInstaller: { _, _ in
+                    throw SimulatedInstallFailure()
+                }
+            )
+        }
+
+        // Existing bundle and sentinel file must remain intact.
+        #expect(FileManager.default.fileExists(atPath: sentinelURL.path))
+        let sentinelContent = try String(contentsOf: sentinelURL, encoding: .utf8)
+        #expect(sentinelContent == "original-bundle")
+
+        // Successful atomic overwrite replaces the existing bundle cleanly.
+        _ = try DropletExportService.exportDroplet(
+            for: server,
+            options: DropletExportOptions(dropletName: "CDN", remotePathOverride: "/v2"),
+            destinationURL: destURL,
+            launcherBinaryURL: dummyLauncher,
+            codesignRunner: { _ in }
+        )
+        let manifestData = try Data(contentsOf: destURL.appendingPathComponent("Contents/Resources/droplet.json"))
+        let decoded = try JSONDecoder().decode(DropletManifest.self, from: manifestData)
+        #expect(decoded.remotePathOverride == "/v2")
     }
 
     @MainActor

@@ -73,6 +73,7 @@ public enum DropletExportError: Error, LocalizedError, Equatable, Sendable {
     case unsupportedProtocol(ServerProtocolKind)
     case missingLauncherBinary
     case invalidDropletName
+    case invalidRemotePathOverride
     case bundleAssemblyFailed(String)
     case codesignFailed(String)
 
@@ -93,6 +94,11 @@ public enum DropletExportError: Error, LocalizedError, Equatable, Sendable {
             return GotooL10n.text(
                 "droplet.error.invalidName",
                 defaultValue: "Please enter a valid droplet name."
+            )
+        case .invalidRemotePathOverride:
+            return GotooL10n.text(
+                "droplet.error.invalidRemotePath",
+                defaultValue: "The remote path override cannot contain '..' segments or control characters."
             )
         case .bundleAssemblyFailed(let detail):
             return String(
@@ -170,9 +176,28 @@ public enum DropletExportService {
             trimmed.lowercased().hasSuffix(".app")
             ? String(trimmed.dropLast(4)).trimmingCharacters(in: .whitespacesAndNewlines)
             : trimmed
-        let invalidChars = CharacterSet(charactersIn: "/:\\\0")
-        let pieces = withoutExt.components(separatedBy: invalidChars).filter { !$0.isEmpty }
-        return pieces.joined(separator: "-")
+        let invalidChars = CharacterSet(charactersIn: "/:\\\0").union(.controlCharacters)
+        let pieces = withoutExt.components(separatedBy: invalidChars).filter {
+            !$0.isEmpty && $0 != "." && $0 != ".."
+        }
+        let joined = pieces.joined(separator: "-").trimmingCharacters(in: .whitespacesAndNewlines)
+        if joined.isEmpty || joined.allSatisfy({ $0 == "." }) {
+            return ""
+        }
+        return joined
+    }
+
+    public static func isValidRemotePathOverride(_ raw: String?) -> Bool {
+        guard let raw else { return true }
+        if raw.unicodeScalars.contains(where: { $0.value < 0x20 || $0.value == 0x7F }) {
+            return false
+        }
+        let trimmed = raw.trimmingCharacters(in: .whitespaces)
+        if trimmed.isEmpty {
+            return true
+        }
+        let segments = trimmed.split(separator: "/", omittingEmptySubsequences: false)
+        return !segments.contains("..") && !segments.contains(".")
     }
 
     public static func makeUniqueBundleIdentifier(
@@ -249,10 +274,14 @@ public enum DropletExportService {
         destinationURL: URL,
         launcherBinaryURL: URL? = nil,
         iconData: Data? = nil,
-        codesignRunner: ((URL) throws -> Void)? = nil
+        codesignRunner: ((URL) throws -> Void)? = nil,
+        bundleInstaller: ((URL, URL) throws -> Void)? = nil
     ) throws -> URL {
         guard isSupportedProtocol(server.kind) else {
             throw DropletExportError.unsupportedProtocol(server.kind)
+        }
+        guard isValidRemotePathOverride(options.remotePathOverride) else {
+            throw DropletExportError.invalidRemotePathOverride
         }
 
         let resolvedLauncher = launcherBinaryURL ?? discoverLauncherBinaryURL()
@@ -275,7 +304,24 @@ public enum DropletExportService {
         }
 
         let fm = FileManager.default
-        let stagingParent = fm.temporaryDirectory.appendingPathComponent("gotoo-droplet-export-\(UUID().uuidString)", isDirectory: true)
+        let parentDir = normalizedDestination.deletingLastPathComponent()
+        do {
+            try fm.createDirectory(at: parentDir, withIntermediateDirectories: true)
+        } catch {
+            throw DropletExportError.bundleAssemblyFailed(error.localizedDescription)
+        }
+
+        let stagingParent: URL
+        if let replacementDir = try? fm.url(
+            for: .itemReplacementDirectory,
+            in: .userDomainMask,
+            appropriateFor: normalizedDestination,
+            create: true
+        ) {
+            stagingParent = replacementDir
+        } else {
+            stagingParent = fm.temporaryDirectory.appendingPathComponent("gotoo-droplet-export-\(UUID().uuidString)", isDirectory: true)
+        }
         let stagedBundle = stagingParent.appendingPathComponent(normalizedDestination.lastPathComponent, isDirectory: true)
         defer { try? fm.removeItem(at: stagingParent) }
 
@@ -333,18 +379,28 @@ public enum DropletExportService {
         let signer = codesignRunner ?? Self.defaultAdHocCodesign
         try signer(stagedBundle)
 
+        let installer = bundleInstaller ?? Self.defaultInstallBundle
         do {
-            let parentDir = normalizedDestination.deletingLastPathComponent()
-            try fm.createDirectory(at: parentDir, withIntermediateDirectories: true)
-            if fm.fileExists(atPath: normalizedDestination.path) {
-                try fm.removeItem(at: normalizedDestination)
-            }
-            try fm.moveItem(at: stagedBundle, to: normalizedDestination)
+            try installer(stagedBundle, normalizedDestination)
         } catch {
             throw DropletExportError.bundleAssemblyFailed(error.localizedDescription)
         }
 
         return normalizedDestination
+    }
+
+    private static func defaultInstallBundle(stagedBundleURL: URL, destinationURL: URL) throws {
+        let fm = FileManager.default
+        if fm.fileExists(atPath: destinationURL.path) {
+            _ = try fm.replaceItemAt(
+                destinationURL,
+                withItemAt: stagedBundleURL,
+                backupItemName: nil,
+                options: []
+            )
+        } else {
+            try fm.moveItem(at: stagedBundleURL, to: destinationURL)
+        }
     }
 
     public static func makeInfoPlistDictionary(
@@ -389,15 +445,15 @@ public enum DropletExportService {
         process.arguments = ["--force", "--deep", "--sign", "-", bundleURL.path]
         let stderrPipe = Pipe()
         process.standardError = stderrPipe
-        process.standardOutput = Pipe()
+        process.standardOutput = FileHandle.nullDevice
         do {
             try process.run()
         } catch {
             throw DropletExportError.codesignFailed(error.localizedDescription)
         }
+        let errData = stderrPipe.fileHandleForReading.readDataToEndOfFile()
         process.waitUntilExit()
         if process.terminationStatus != 0 {
-            let errData = stderrPipe.fileHandleForReading.readDataToEndOfFile()
             let errText = String(data: errData, encoding: .utf8)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
             throw DropletExportError.codesignFailed(
                 errText.isEmpty ? "codesign exited with status \(process.terminationStatus)" : errText
