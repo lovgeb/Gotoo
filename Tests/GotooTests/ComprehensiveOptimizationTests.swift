@@ -5434,4 +5434,96 @@ struct ComprehensiveOptimizationTests {
             #expect(abs(titleSpan.midY - pillSpan.midY) <= 1.0)
         }
     }
+
+    @MainActor
+    @Test("InlineNewFileFormatBar custom-drawn chips maintain @2x optical centering and row baseline alignment")
+    func inlineNewFileFormatBarChipsOpticalAlignment2x() throws {
+        _ = NSApplication.shared
+
+        let bar = InlineNewFileFormatBar(frame: .zero)
+        bar.selectedPreset = .md
+        let pref = bar.preferredSize
+        bar.frame = NSRect(origin: .zero, size: pref)
+        bar.layoutSubtreeIfNeeded()
+
+        #expect(bar.chipCountForTesting == NewFileFormatPreset.allCases.count)
+        #expect(bar.acceptsFirstResponder == false)
+
+        var chipMidYs: [Double] = []
+        for preset in NewFileFormatPreset.allCases {
+            let chip = try #require(bar.chipViewForTesting(preset))
+            #expect(chip.refusesFirstResponder == true)
+            #expect(chip.acceptsFirstResponder == false)
+            #expect(chip.toolTip?.contains(".\(preset.fileExtension)") == true)
+
+            let pw = Int(chip.bounds.width * 2)
+            let ph = Int(chip.bounds.height * 2)
+            #expect(pw > 20)
+            #expect(ph > 20)
+
+            let rep = try #require(
+                NSBitmapImageRep(
+                    bitmapDataPlanes: nil,
+                    pixelsWide: pw,
+                    pixelsHigh: ph,
+                    bitsPerSample: 8,
+                    samplesPerPixel: 4,
+                    hasAlpha: true,
+                    isPlanar: false,
+                    colorSpaceName: .deviceRGB,
+                    bytesPerRow: 0,
+                    bitsPerPixel: 0
+                )
+            )
+            rep.size = chip.bounds.size
+
+            NSGraphicsContext.saveGraphicsState()
+            NSGraphicsContext.current = NSGraphicsContext(bitmapImageRep: rep)
+            AppState.shared.resolvedTheme.surfaceRaised.setFill()
+            chip.bounds.fill()
+            chip.draw(chip.bounds)
+            NSGraphicsContext.restoreGraphicsState()
+
+            let data = try #require(rep.bitmapData)
+            let bpr = rep.bytesPerRow
+            let spp = rep.samplesPerPixel
+            // Sample interior fill background inside the rounded chip border.
+            let bgOff = 4 * bpr + 4 * spp
+            let bgR = Int(data[bgOff])
+            let bgG = Int(data[bgOff + 1])
+            let bgB = Int(data[bgOff + 2])
+
+            var minX = Int.max
+            var maxX = Int.min
+            var minY = Int.max
+            var maxY = Int.min
+            for x in 4..<(pw - 4) {
+                for y in 4..<(ph - 4) {
+                    let off = y * bpr + x * spp
+                    let diff = abs(Int(data[off]) - bgR) + abs(Int(data[off + 1]) - bgG) + abs(Int(data[off + 2]) - bgB)
+                    if diff > 45 && data[off + 3] > 60 {
+                        minX = min(minX, x)
+                        maxX = max(maxX, x)
+                        minY = min(minY, y)
+                        maxY = max(maxY, y)
+                    }
+                }
+            }
+            #expect(minX <= maxX)
+            #expect(minY <= maxY)
+
+            let leftMargin = minX
+            let rightMargin = (pw - 1) - maxX
+            #expect(abs(leftMargin - rightMargin) <= 2)
+
+            let textMidY = Double(minY + maxY) / 2.0
+            let chipMidY = Double(ph - 1) / 2.0
+            #expect(abs(textMidY - chipMidY) <= 1.0)
+            chipMidYs.append(textMidY)
+        }
+
+        if let lo = chipMidYs.min(), let hi = chipMidYs.max() {
+            #expect((hi - lo) <= 1.0)
+        }
+    }
 }

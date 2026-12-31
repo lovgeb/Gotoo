@@ -204,6 +204,7 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
     private var aiIntentGeneration: UInt64 = 0
     private var indexActivityObserverID: UUID?
     private var isEmptyingTrash = false
+    private var pendingNewFileFormatSeedURLs: Set<String> = []
 
     public var isAIIntentRunning: Bool { activeAIIntentTask != nil }
     internal var aiIntentPlannerOverrideForTesting: ((String, URL, [URL]) async -> AIActionPlan)?
@@ -5249,7 +5250,8 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
         urls: [URL],
         inPane paneID: UUID,
         directory: URL,
-        beginInlineRename: Bool = false
+        beginInlineRename: Bool = false,
+        showFormatPicker: Bool = false
     ) {
         guard let pane = state.activeTab?.panes.first(where: { $0.id == paneID }) else { return }
         if pane.viewMode == .columns,
@@ -5261,7 +5263,7 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
             let updatedSelection = pv.browserView.columnsView.selectedEntries
             handleSelectionChanged(paneID: paneID, entries: updatedSelection)
             if beginInlineRename {
-                activateInlineRenameOrFallback(for: urls.first, inPane: paneID)
+                activateInlineRenameOrFallback(for: urls.first, inPane: paneID, showFormatPicker: showFormatPicker)
             }
             return
         }
@@ -5269,7 +5271,7 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
         let completion: (@MainActor () -> Void)?
         if beginInlineRename {
             completion = { [weak self] in
-                self?.activateInlineRenameOrFallback(for: urls.first, inPane: paneID)
+                self?.activateInlineRenameOrFallback(for: urls.first, inPane: paneID, showFormatPicker: showFormatPicker)
             }
         } else {
             completion = nil
@@ -5290,10 +5292,10 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
             && (pane.viewMode == .list || pane.viewMode == .icons || pane.viewMode == .columns)
     }
 
-    private func activateInlineRenameOrFallback(for createdURL: URL?, inPane paneID: UUID) {
+    private func activateInlineRenameOrFallback(for createdURL: URL?, inPane paneID: UUID, showFormatPicker: Bool = false) {
         guard let pv = workspaceGrid.paneView(for: paneID) else { return }
         pv.browserView.layoutSubtreeIfNeeded()
-        if pv.browserView.startInlineRename() {
+        if pv.browserView.startInlineRename(showFormatPicker: showFormatPicker) {
             return
         }
         guard let createdURL else { return }
@@ -8943,9 +8945,16 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
             let uniqueName = FileService.uniqueTarget(dir, "untitled.txt").lastPathComponent
             switch FileService.createNewFile(at: dir, name: uniqueName) {
             case .success(let created):
+                pendingNewFileFormatSeedURLs.insert(created.standardizedFileURL.path)
                 state.undoService.record(.createdCopies([created], label: "新建文件 \(uniqueName)"))
                 state.setStatus("已创建文件：\(uniqueName)", severity: .success)
-                reloadAndSelect(urls: [created], inPane: paneID, directory: dir, beginInlineRename: true)
+                reloadAndSelect(
+                    urls: [created],
+                    inPane: paneID,
+                    directory: dir,
+                    beginInlineRename: true,
+                    showFormatPicker: true
+                )
             case .failure(let err):
                 state.setStatus(err.message, severity: .error)
             }
@@ -9092,6 +9101,7 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
         }
         switch FileService.rename(entry, to: newName) {
         case .success(let newURL):
+            seedEmptyNewFileFormatIfNeeded(originalURL: entry.url, renamedURL: newURL)
             state.undoService.record(.renames([(entry.url, newURL)], label: "重命名 \(entry.name)"))
             state.setStatus("已重命名：\(newURL.lastPathComponent)", severity: .success)
             if let pid = paneID {
@@ -9100,6 +9110,22 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
         case .failure(let err):
             state.setStatus(err.message, severity: .error)
         }
+    }
+
+    private func seedEmptyNewFileFormatIfNeeded(originalURL: URL, renamedURL: URL) {
+        guard pendingNewFileFormatSeedURLs.remove(originalURL.standardizedFileURL.path) != nil else { return }
+        guard let starterData = NewFileFormatPreset.matching(fileName: renamedURL.lastPathComponent)?.emptyFileStarterData,
+            !starterData.isEmpty
+        else {
+            return
+        }
+        guard let attrs = try? FileManager.default.attributesOfItem(atPath: renamedURL.path),
+            let fileSize = (attrs[.size] as? NSNumber)?.int64Value,
+            fileSize == 0
+        else {
+            return
+        }
+        try? starterData.write(to: renamedURL, options: .atomic)
     }
 
     private func commitInlineRenameInColumn(entry: FileEntry, to newName: String, paneID: UUID, depth: Int) {
@@ -9113,6 +9139,7 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
         }
         switch FileService.rename(entry, to: newName) {
         case .success(let newURL):
+            seedEmptyNewFileFormatIfNeeded(originalURL: entry.url, renamedURL: newURL)
             state.undoService.record(.renames([(entry.url, newURL)], label: "重命名 \(entry.name)"))
             state.setStatus("已重命名：\(newURL.lastPathComponent)", severity: .success)
             if let pv = workspaceGrid.paneView(for: paneID) {
@@ -17280,7 +17307,13 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
         case .success(let created):
             state.undoService.record(.createdCopies([created], label: "新建文件 \(created.lastPathComponent)"))
             state.setStatus("已由模板「\(template.name)」创建：\(created.lastPathComponent)", severity: .success)
-            reloadAndSelect(urls: [created], inPane: pane.id, directory: dir)
+            reloadAndSelect(
+                urls: [created],
+                inPane: pane.id,
+                directory: dir,
+                beginInlineRename: supportsInlineCreationRename(in: pane),
+                showFormatPicker: false
+            )
         case .failure(let err):
             state.setStatus(err.message, severity: .error)
         }

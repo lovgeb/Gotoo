@@ -9,6 +9,9 @@ public final class FileListView: NSView {
     public var onSelectionChanged: (([FileEntry]) -> Void)?
     public var onSortChanged: ((SortKey) -> Void)?
     public var onInlineRename: ((FileEntry, String) -> Void)?
+    public var onInlineRenameFormatBarStart: ((NSView, String, @escaping (NewFileFormatPreset) -> Void) -> Void)?
+    public var onInlineRenameTextChanged: ((String) -> Void)?
+    public var onInlineRenameEnded: (() -> Void)?
     public var onRequestBatchRename: (() -> Void)?
     public var onQuickLook: (() -> Void)?
     public var onGoUp: (() -> Void)?
@@ -1834,14 +1837,29 @@ public final class FileListView: NSView {
     }
 
     @discardableResult
-    public func startInlineRename() -> Bool {
+    public func startInlineRename(showFormatPicker: Bool = false) -> Bool {
         let row = table.selectedRow
         let nameCol = nameColumnIndex
         guard row >= 0, nameCol >= 0, let entry = entryAtRow(row) else { return false }
         table.scrollRowToVisible(row)
+        table.layoutSubtreeIfNeeded()
         if let cell = table.view(atColumn: nameCol, row: row, makeIfNecessary: true) as? FileNameCellView {
-            cell.beginRename(entry: entry) { [weak self] newName in
+            cell.layoutSubtreeIfNeeded()
+            cell.beginRename(
+                entry: entry,
+                onTextChanged: { [weak self] text in
+                    self?.onInlineRenameTextChanged?(text)
+                },
+                onEnded: { [weak self] in
+                    self?.onInlineRenameEnded?()
+                }
+            ) { [weak self] newName in
                 self?.onInlineRename?(entry, newName)
+            }
+            if showFormatPicker && !entry.isDirectory {
+                onInlineRenameFormatBarStart?(cell.nameField, entry.name) { [weak cell] preset in
+                    cell?.applyFormatPreset(preset)
+                }
             }
             return true
         }
@@ -2659,6 +2677,8 @@ final class FileNameCellView: NSTableCellView, NSTextFieldDelegate {
     private let transferLabel = NSTextField(labelWithString: "")
     private let tagStack = NSStackView()
     private var renameCommit: ((String) -> Void)?
+    private var renameTextChanged: ((String) -> Void)?
+    private var renameEnded: (() -> Void)?
     private var originalName = ""
     var onToggleDisclosure: ((Bool) -> Void)?
     private var treeDepth: Int = 0
@@ -3220,8 +3240,15 @@ final class FileNameCellView: NSTableCellView, NSTextFieldDelegate {
         return textColor.blendedToEnsureContrast(over: effectiveBG, minimumRatio: 5.0, target: theme.inkPrimary)
     }
 
-    func beginRename(entry: FileEntry, onCommit: @escaping (String) -> Void) {
+    func beginRename(
+        entry: FileEntry,
+        onTextChanged: ((String) -> Void)? = nil,
+        onEnded: (() -> Void)? = nil,
+        onCommit: @escaping (String) -> Void
+    ) {
         renameCommit = onCommit
+        renameTextChanged = onTextChanged
+        renameEnded = onEnded
         originalName = entry.name
         nameField.stringValue = entry.name
         nameField.isEditable = true
@@ -3235,14 +3262,24 @@ final class FileNameCellView: NSTableCellView, NSTextFieldDelegate {
         nameField.layer?.borderColor = theme.accent.cgColor
         window?.makeFirstResponder(nameField)
         if let editor = nameField.currentEditor() {
-            let ext = (entry.name as NSString).pathExtension
-            if !entry.isDirectory && !ext.isEmpty {
-                let stemLen = (entry.name as NSString).deletingPathExtension.utf16.count
-                editor.selectedRange = NSRange(location: 0, length: max(0, stemLen))
-            } else {
-                editor.selectAll(nil)
-            }
+            editor.selectedRange = InlineRenameOverlayField.stemSelectionRange(
+                for: entry.name,
+                isDirectory: entry.isDirectory
+            )
         }
+    }
+
+    func applyFormatPreset(_ preset: NewFileFormatPreset) {
+        guard nameField.isEditable else { return }
+        let currentText = (nameField.currentEditor() as? NSTextView)?.string ?? nameField.stringValue
+        let (updated, stemRange) = NewFileFormatPreset.applying(preset, to: currentText)
+        if let editor = nameField.currentEditor() as? NSTextView {
+            editor.string = updated
+            editor.selectedRange = stemRange
+        } else {
+            nameField.stringValue = updated
+        }
+        renameTextChanged?(updated)
     }
 
     func control(_ control: NSControl, textView: NSTextView, doCommandBy commandSelector: Selector) -> Bool {
@@ -3255,6 +3292,12 @@ final class FileNameCellView: NSTableCellView, NSTextFieldDelegate {
             return true
         }
         return false
+    }
+
+    func controlTextDidChange(_ obj: Notification) {
+        if nameField.isEditable {
+            renameTextChanged?(nameField.stringValue)
+        }
     }
 
     func controlTextDidEndEditing(_ obj: Notification) {
@@ -3271,7 +3314,11 @@ final class FileNameCellView: NSTableCellView, NSTextFieldDelegate {
         nameField.layer?.borderWidth = 0
         nameField.layer?.borderColor = nil
         let handler = renameCommit
+        let ended = renameEnded
         renameCommit = nil
+        renameTextChanged = nil
+        renameEnded = nil
+        ended?()
         var v: NSView? = superview
         while let cur = v {
             if let tv = cur as? NSTableView {

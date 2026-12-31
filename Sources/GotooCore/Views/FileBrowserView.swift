@@ -110,6 +110,9 @@ public final class FileBrowserView: NSView, NSTextFieldDelegate {
     private let quickFilterField = GotooFocusAwareTextField(frame: .zero)
     private let quickFilterCount = NSTextField(labelWithString: "")
     private let quickFilterCloseBtn = GotooHoverButton(title: "", target: nil, action: nil)
+    private let inlineFormatBar = InlineNewFileFormatBar(frame: .zero)
+    private weak var inlineFormatAnchorView: NSView?
+    private var inlineFormatApplyPreset: ((NewFileFormatPreset) -> Void)?
 
     public var isRemoteErrorBannerVisible: Bool {
         !loadStateOverlay.isHidden && loadStateOverlay.loadState.isFailed
@@ -173,6 +176,7 @@ public final class FileBrowserView: NSView, NSTextFieldDelegate {
         loadStateOverlay.setTypographyTier(tier)
         homeStartView.setTypographyTier(tier)
         aboutThisMacView.setTypographyTier(tier)
+        inlineFormatBar.setTypographyTier(tier)
         needsLayout = true
     }
 
@@ -313,6 +317,15 @@ public final class FileBrowserView: NSView, NSTextFieldDelegate {
         listView.onSelectionChanged = { [weak self] s in self?.onSelectionChanged?(s) }
         listView.onSortChanged = { [weak self] k in self?.onSortChanged?(k) }
         listView.onInlineRename = { [weak self] e, n in self?.onInlineRename?(e, n) }
+        listView.onInlineRenameFormatBarStart = { [weak self] anchor, initialName, applyPreset in
+            self?.presentInlineFormatBar(anchoredTo: anchor, initialName: initialName, applyPreset: applyPreset)
+        }
+        listView.onInlineRenameTextChanged = { [weak self] text in
+            self?.syncInlineFormatBarSelection(for: text)
+        }
+        listView.onInlineRenameEnded = { [weak self] in
+            self?.dismissInlineFormatBar()
+        }
         listView.onRequestBatchRename = { [weak self] in self?.onRequestBatchRename?() }
         listView.onQuickLook = { [weak self] in self?.onQuickLook?() }
         listView.onGoUp = { [weak self] in self?.onGoUp?() }
@@ -335,6 +348,15 @@ public final class FileBrowserView: NSView, NSTextFieldDelegate {
         iconsView.onRequestBatchRename = { [weak self] in self?.onRequestBatchRename?() }
         iconsView.onCancelOrClearSelection = { [weak self] in self?.onCancelOrClearSelection?() }
         iconsView.onInlineRename = { [weak self] e, n in self?.onInlineRename?(e, n) }
+        iconsView.onInlineRenameFormatBarStart = { [weak self] anchor, initialName, applyPreset in
+            self?.presentInlineFormatBar(anchoredTo: anchor, initialName: initialName, applyPreset: applyPreset)
+        }
+        iconsView.onInlineRenameTextChanged = { [weak self] text in
+            self?.syncInlineFormatBarSelection(for: text)
+        }
+        iconsView.onInlineRenameEnded = { [weak self] in
+            self?.dismissInlineFormatBar()
+        }
         iconsView.onRequestQuickFilter = { [weak self] in self?.openQuickFilter() }
         iconsView.onDropURLs = { [weak self] u, d, c in self?.onDropURLs?(u, d, c) }
         iconsView.onContextMenuRequested = { [weak self] targets in self?.onContextMenuRequested?(targets) ?? NSMenu() }
@@ -373,6 +395,15 @@ public final class FileBrowserView: NSView, NSTextFieldDelegate {
             } else {
                 self?.onInlineRename?(e, n)
             }
+        }
+        columnsView.onInlineRenameFormatBarStart = { [weak self] anchor, initialName, applyPreset in
+            self?.presentInlineFormatBar(anchoredTo: anchor, initialName: initialName, applyPreset: applyPreset)
+        }
+        columnsView.onInlineRenameTextChanged = { [weak self] text in
+            self?.syncInlineFormatBarSelection(for: text)
+        }
+        columnsView.onInlineRenameEnded = { [weak self] in
+            self?.dismissInlineFormatBar()
         }
         columnsView.onRequestQuickFilter = { [weak self] in self?.openQuickFilter() }
         columnsView.onContextMenuRequested = { [weak self] targets in self?.onContextMenuRequested?(targets) ?? NSMenu() }
@@ -445,6 +476,12 @@ public final class FileBrowserView: NSView, NSTextFieldDelegate {
         galleryView.onEmptyStateAction = handleEmptyStateAction
         columnsView.onEmptyStateAction = handleEmptyStateAction
         spatialView.onEmptyStateAction = handleEmptyStateAction
+
+        inlineFormatBar.isHidden = true
+        inlineFormatBar.onSelectPreset = { [weak self] preset in
+            self?.inlineFormatApplyPreset?(preset)
+        }
+        addSubview(inlineFormatBar)
 
         showMode(.list)
     }
@@ -536,6 +573,9 @@ public final class FileBrowserView: NSView, NSTextFieldDelegate {
             }
             loadStateOverlay.frame = contentFrame
         }
+        if !inlineFormatBar.isHidden {
+            repositionInlineFormatBar()
+        }
     }
 
     private var fileViews: [NSView] {
@@ -582,6 +622,9 @@ public final class FileBrowserView: NSView, NSTextFieldDelegate {
         galleryView.isHidden = isCovered || showingSpecial || (mode != .gallery)
         columnsView.isHidden = isCovered || showingSpecial || (mode != .columns)
         spatialView.isHidden = isCovered || showingSpecial || (mode != .spatial)
+        if modeChanged || isCovered || showingSpecial {
+            dismissInlineFormatBar()
+        }
         if !isCovered && !showingSpecial && pushEntries && (modeChanged || needsEntriesPushOnReveal) {
             needsEntriesPushOnReveal = false
             pushEntriesToActiveView()
@@ -901,19 +944,60 @@ public final class FileBrowserView: NSView, NSTextFieldDelegate {
     }
 
     @discardableResult
-    public func startInlineRename() -> Bool {
+    public func startInlineRename(showFormatPicker: Bool = false) -> Bool {
+        dismissInlineFormatBar()
         switch currentMode {
         case .list:
-            return listView.startInlineRename()
+            return listView.startInlineRename(showFormatPicker: showFormatPicker)
         case .icons:
-            return iconsView.startInlineRename()
+            return iconsView.startInlineRename(showFormatPicker: showFormatPicker)
         case .columns:
-            return columnsView.startInlineRename()
+            return columnsView.startInlineRename(showFormatPicker: showFormatPicker)
         case .gallery:
             return galleryView.startInlineRename()
         case .spatial:
             return false
         }
+    }
+
+    public func dismissInlineFormatBar() {
+        inlineFormatAnchorView = nil
+        inlineFormatApplyPreset = nil
+        inlineFormatBar.isHidden = true
+    }
+
+    private func presentInlineFormatBar(
+        anchoredTo anchorView: NSView,
+        initialName: String,
+        applyPreset: @escaping (NewFileFormatPreset) -> Void
+    ) {
+        inlineFormatAnchorView = anchorView
+        inlineFormatApplyPreset = applyPreset
+        inlineFormatBar.selectedPreset = NewFileFormatPreset.matching(fileName: initialName)
+        inlineFormatBar.isHidden = false
+        repositionInlineFormatBar()
+        inlineFormatBar.layoutSubtreeIfNeeded()
+    }
+
+    private func syncInlineFormatBarSelection(for fileName: String) {
+        guard !inlineFormatBar.isHidden else { return }
+        inlineFormatBar.selectedPreset = NewFileFormatPreset.matching(fileName: fileName)
+    }
+
+    private func repositionInlineFormatBar() {
+        guard let anchorView = inlineFormatAnchorView,
+            !anchorView.isHiddenOrHasHiddenAncestor,
+            anchorView.isDescendant(of: self)
+        else {
+            dismissInlineFormatBar()
+            return
+        }
+        let anchorRect = convert(anchorView.bounds, from: anchorView)
+        inlineFormatBar.frame = InlineNewFileFormatBar.resolvedFrame(
+            anchorRect: anchorRect,
+            containerBounds: bounds,
+            barSize: inlineFormatBar.preferredSize
+        )
     }
 
     public func selectAllEntries() {
@@ -1028,6 +1112,7 @@ public final class FileBrowserView: NSView, NSTextFieldDelegate {
         loadStateOverlay.applyTheme()
         homeStartView.applyTheme()
         aboutThisMacView.applyTheme()
+        inlineFormatBar.applyTheme()
         applyQuickFilterTheme()
     }
 
@@ -1047,6 +1132,7 @@ public final class FileBrowserView: NSView, NSTextFieldDelegate {
 
     internal var quickFilterFieldForTesting: GotooFocusAwareTextField { quickFilterField }
     internal var quickFilterBarForTesting: BackgroundView { quickFilterBar }
+    internal var inlineFormatBarForTesting: InlineNewFileFormatBar { inlineFormatBar }
 
     private func applyQuickFilterTheme() {
         let theme = AppState.shared.resolvedTheme
