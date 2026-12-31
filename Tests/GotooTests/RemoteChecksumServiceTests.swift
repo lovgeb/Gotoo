@@ -336,7 +336,7 @@ struct RemoteChecksumServiceTests {
             directory: URL(string: "sftp://files.example.com/"),
             hasClipboard: false,
             hasOtherPane: false,
-            isRemote: true
+            isRemoteDirectory: true
         )
         #expect(findCalcHashItem(in: remoteFileMenu)?.isEnabled == true)
 
@@ -345,7 +345,7 @@ struct RemoteChecksumServiceTests {
             directory: URL(string: "sftp://files.example.com/"),
             hasClipboard: false,
             hasOtherPane: false,
-            isRemote: true
+            isRemoteDirectory: true
         )
         #expect(findCalcHashItem(in: remoteDirMenu)?.isEnabled == false)
 
@@ -362,7 +362,7 @@ struct RemoteChecksumServiceTests {
             directory: cloudDirURL,
             hasClipboard: false,
             hasOtherPane: false,
-            isCloudDir: true
+            isCloudDirectory: true
         )
         #expect(findCalcHashItem(in: cloudMenu)?.isEnabled == true)
     }
