@@ -516,7 +516,10 @@ public final class MCPServerBridge: @unchecked Sendable {
             ])
             return encodeToolText(id: id, text: resp, isError: false)
         } catch {
-            let mapped = UserFacingErrorCore.map(error, action: "写入待审队列")
+            let mapped = UserFacingErrorCore.map(
+                error,
+                action: GotooAIL10n.text("mcp.action.writePendingQueue", defaultValue: "Write pending approval queue")
+            )
             return encodeToolText(id: id, text: mapped.message, isError: true)
         }
     }

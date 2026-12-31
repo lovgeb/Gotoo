@@ -4717,7 +4717,7 @@ public final class SidebarFavoriteHoverPreviewController: NSObject, NSPopoverDel
     internal var hasPendingScheduleForTesting: Bool { hoverShowTask != nil }
 
     private var popover: NSPopover?
-    private var contentController: SidebarFavoritePreviewPopoverViewController?
+    private var contentController: SidebarFavoritePreviewViewController?
     private weak var activeAnchorView: NSView?
     private var activeNodeID: String?
     private var isPointerInsidePopover = false
@@ -4979,11 +4979,11 @@ public final class SidebarFavoriteHoverPreviewController: NSObject, NSPopoverDel
             return
         }
 
-        let controller: SidebarFavoritePreviewPopoverViewController
+        let controller: SidebarFavoritePreviewViewController
         if let existing = contentController {
             controller = existing
         } else {
-            controller = SidebarFavoritePreviewPopoverViewController()
+            controller = SidebarFavoritePreviewViewController()
             controller.onPointerPresenceChanged = { [weak self] inside in
                 self?.handlePopoverPointerPresenceChanged(inside)
             }
@@ -5177,7 +5177,7 @@ private final class SidebarFavoritePreviewItemRowView: NSView {
 }
 
 @MainActor
-private final class SidebarFavoritePreviewPopoverViewController: NSViewController {
+private final class SidebarFavoritePreviewViewController: NSViewController {
 
     var onPointerPresenceChanged: ((Bool) -> Void)?
     var onDismissByEscape: (() -> Void)?
