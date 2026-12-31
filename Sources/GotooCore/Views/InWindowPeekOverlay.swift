@@ -403,6 +403,7 @@ public final class InWindowPeekOverlayView: NSView, TextScaleResponsive {
                     cancelTopBarFadeTask()
                     revealTopBar(animated: false)
                 }
+                applyTheme()
                 needsLayout = true
             }
         }
