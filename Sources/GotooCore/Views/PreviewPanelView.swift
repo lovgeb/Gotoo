@@ -360,10 +360,10 @@ public final class PreviewPanelView: NSView {
     internal var isFolderTreeVisibleForTesting: Bool { !folderTreeView.isHidden }
     internal var isLazyPreviewVisibleForTesting: Bool { !lazyPreviewBox.isHidden }
     internal var quarantineRowTextForTesting: String {
-        metaRowDataVisible[ObjectIdentifier(quarantineRow)] == true ? quarantineRow.valueText : ""
+        dataVisibleMetaRowIDs.contains(ObjectIdentifier(quarantineRow)) ? quarantineRow.valueText : ""
     }
     internal var xattrCountRowTextForTesting: String {
-        metaRowDataVisible[ObjectIdentifier(xattrCountRow)] == true ? xattrCountRow.valueText : ""
+        dataVisibleMetaRowIDs.contains(ObjectIdentifier(xattrCountRow)) ? xattrCountRow.valueText : ""
     }
     public func triggerOpenInfoFromXattrForTesting() { actOpenInfoForExtendedAttributes() }
     internal var richMetaValuesForTesting: [String: String] {

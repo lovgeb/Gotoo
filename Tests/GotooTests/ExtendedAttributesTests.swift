@@ -48,7 +48,7 @@ struct ExtendedAttributesTests {
         // UTF-8 text
         let utf8 = ExtendedAttributesService.decodeValue(Data("hello world\n".utf8), forAttributeName: "com.example.note")
         #expect(utf8.kind == .utf8Text)
-        #expect(utf8.previewText == "hello world")
+        #expect(utf8.previewText == "hello world\n")
         #expect(!utf8.isTruncated)
 
         // Empty 0-byte value
@@ -113,7 +113,8 @@ struct ExtendedAttributesTests {
         let decoded = try #require(entry.decodedValue)
         #expect(entry.byteSize == oversizedSize)
         #expect(decoded.isTruncated == true)
-        #expect(decoded.previewText.contains("truncated"))
+        #expect(decoded.previewText.contains("preview limit"))
+        #expect(decoded.previewText.contains("64 KiB"))
     }
 
     // MARK: - 2. ExtendedAttributesService Removal & Recursive Quarantine Clear
@@ -132,8 +133,11 @@ struct ExtendedAttributesTests {
         try writeXattr(Data("target-value".utf8), named: attrName, to: targetURL)
 
         let linkRemove = ExtendedAttributesService.removeAttribute(named: attrName, at: linkURL)
-        if case .failure(let err) = linkRemove {
-            Issue.record("Expected ENOATTR-tolerant success on symlink, got \(err)")
+        switch linkRemove {
+        case .success:
+            Issue.record("Expected ENOATTR failure on symlink without attribute")
+        case .failure(let err):
+            #expect(err.errnoCode == ENOATTR)
         }
 
         // Target must retain its attribute because removal used XATTR_NOFOLLOW.
