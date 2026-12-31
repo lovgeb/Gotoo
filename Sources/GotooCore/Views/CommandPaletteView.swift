@@ -605,6 +605,22 @@ public final class CommandPaletteView: AccessibleFloatingPanel, NSTextFieldDeleg
                 "archivebox", "", "browseArchive"
             ),
             (
+                GotooL10n.text("commandPalette.action.splitFile.title", defaultValue: "Split File…"),
+                GotooL10n.text(
+                    "commandPalette.action.splitFile.subtitle",
+                    defaultValue: "Split a local file into raw numbered parts (.001) with optional CRC32 checksum"
+                ),
+                "scissors", "", "splitFile"
+            ),
+            (
+                GotooL10n.text("commandPalette.action.combineFiles.title", defaultValue: "Combine Files…"),
+                GotooL10n.text(
+                    "commandPalette.action.combineFiles.subtitle",
+                    defaultValue: "Recombine numbered part files (.001) with optional CRC32 verification"
+                ),
+                "doc.on.doc.fill", "", "combineFiles"
+            ),
+            (
                 GotooL10n.text("commandPalette.action.matchSelect.title", defaultValue: "Select by Criteria…"),
                 GotooL10n.text("commandPalette.action.matchSelect.subtitle", defaultValue: "Batch select by name, regex, extension, or size"),
                 "checklist", sc(.matchSelect), "matchSelect"

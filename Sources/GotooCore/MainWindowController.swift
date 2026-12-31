@@ -163,6 +163,8 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
     public var currentFileDiffWindow: FileDiffWindowController? { fileDiffWindows.last }
     private lazy var inWindowPeekController: InWindowPeekOverlayController = makeInWindowPeekController()
     private var compressWindow: CompressOptionsWindowController?
+    private var splitFileWindow: SplitFileWindowController?
+    private var combineFilesWindow: CombineFilesWindowController?
     private var serverWindow: ConnectServerWindowController?
     private var sshQuickConnectWindow: SSHQuickConnectWindowController?
     private var transientRemoteServers: [UUID: ServerConnectionConfig] = [:]
@@ -2903,6 +2905,22 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
                 let created = pairs.map(\.to)
                 let name = created.first?.lastPathComponent ?? "归档"
                 self.state.undoService.record(.createdCopies(created, label: "解压 \(name)"))
+            case .split:
+                let created = pairs.map(\.to)
+                let name = created.first?.lastPathComponent ?? ""
+                let label = String(
+                    format: GotooL10n.text("undo.splitFileFormat", defaultValue: "Split %@"),
+                    name
+                )
+                self.state.undoService.record(.createdCopies(created, label: label))
+            case .combine:
+                let created = pairs.map(\.to)
+                let name = created.first?.lastPathComponent ?? ""
+                let label = String(
+                    format: GotooL10n.text("undo.combineFilesFormat", defaultValue: "Combine %@"),
+                    name
+                )
+                self.state.undoService.record(.createdCopies(created, label: label))
             default:
                 break
             }
@@ -3068,6 +3086,10 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
                     self.syncSelectWindow = nil
                 } else if self.compressWindow?.window.map(ObjectIdentifier.init) == closedObjectID {
                     self.compressWindow = nil
+                } else if self.splitFileWindow?.window.map(ObjectIdentifier.init) == closedObjectID {
+                    self.splitFileWindow = nil
+                } else if self.combineFilesWindow?.window.map(ObjectIdentifier.init) == closedObjectID {
+                    self.combineFilesWindow = nil
                 } else if self.serverWindow?.window.map(ObjectIdentifier.init) == closedObjectID {
                     self.serverWindow = nil
                 } else if self.cloudDriveController?.window.map(ObjectIdentifier.init) == closedObjectID {
@@ -12645,6 +12667,113 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
         win.window?.makeKeyAndOrderFront(nil)
     }
 
+    private func defaultSplitCombineDestinationDirectory() -> URL? {
+        if let tab = state.activeTab, tab.isMultiPane, let activePane = state.activePane {
+            let panes = tab.visiblePanes
+            if let srcIdx = panes.firstIndex(where: { $0.id == activePane.id }), panes.count > 1 {
+                let opposite = panes[(srcIdx + 1) % panes.count]
+                if opposite.activeServerID == nil,
+                    opposite.activeCloudAccountID == nil,
+                    !opposite.isBrowsingArchive,
+                    opposite.currentURL.isFileURL
+                {
+                    return opposite.currentURL
+                }
+            }
+        }
+        if let activePane = state.activePane,
+            activePane.activeServerID == nil,
+            activePane.activeCloudAccountID == nil,
+            !activePane.isBrowsingArchive,
+            activePane.currentURL.isFileURL
+        {
+            return activePane.currentURL
+        }
+        return nil
+    }
+
+    public func showSplitFileSheet(entries: [FileEntry]? = nil) {
+        let sel = entries ?? activeSelection
+        guard sel.count == 1, let entry = sel.first else {
+            state.setStatus(
+                GotooL10n.text("fileTools.split.error.selectSingleFile", defaultValue: "Select a single local file to split."),
+                severity: .error
+            )
+            return
+        }
+        guard !entry.isRemote, !entry.isArchiveMember, entry.url.isFileURL else {
+            state.setStatus(
+                GotooL10n.text("fileTools.splitCombine.error.remoteUnsupported", defaultValue: "Split and combine currently support local files only."),
+                severity: .error
+            )
+            return
+        }
+        switch FileSplitCombineService.validateSourceFile(entry.url) {
+        case .failure(let err):
+            state.setStatus(err.message, severity: .error)
+            return
+        case .success(let size):
+            guard size > 0 else {
+                state.setStatus(
+                    GotooL10n.text("fileTools.split.error.emptyFile", defaultValue: "Empty files (0 bytes) cannot be split."),
+                    severity: .error
+                )
+                return
+            }
+            let destDir = defaultSplitCombineDestinationDirectory() ?? entry.url.deletingLastPathComponent()
+            let win = SplitFileWindowController(sourceURL: entry.url, sourceSize: size, defaultDestination: destDir)
+            win.onConfirm = { [weak self] options in
+                TaskQueue.shared.enqueueSplit(options: options)
+                self?.state.setStatus(
+                    GotooL10n.text("fileTools.split.enqueuedStatus", defaultValue: "Added file split job to Task Queue"),
+                    severity: .info
+                )
+            }
+            splitFileWindow = win
+            win.showWindow(nil)
+            win.window?.makeKeyAndOrderFront(nil)
+        }
+    }
+
+    public func showCombineFilesSheet(entries: [FileEntry]? = nil) {
+        let sel = entries ?? activeSelection
+        guard !sel.isEmpty else {
+            state.setStatus(
+                GotooL10n.text("fileTools.combine.error.noPartsSelected", defaultValue: "Select at least one part file to combine."),
+                severity: .error
+            )
+            return
+        }
+        for entry in sel {
+            if entry.isRemote || entry.isArchiveMember || !entry.url.isFileURL {
+                state.setStatus(
+                    GotooL10n.text("fileTools.splitCombine.error.remoteUnsupported", defaultValue: "Split and combine currently support local files only."),
+                    severity: .error
+                )
+                return
+            }
+        }
+        switch FileSplitCombineService.discoverCombineParts(from: sel.map(\.url)) {
+        case .failure(let err):
+            state.setStatus(err.message, severity: .error)
+            return
+        case .success(let discovery):
+            let fallbackDir = discovery.partURLs.first?.deletingLastPathComponent() ?? sel[0].url.deletingLastPathComponent()
+            let destDir = defaultSplitCombineDestinationDirectory() ?? fallbackDir
+            let win = CombineFilesWindowController(discovery: discovery, defaultDestination: destDir)
+            win.onConfirm = { [weak self] options in
+                TaskQueue.shared.enqueueCombine(options: options)
+                self?.state.setStatus(
+                    GotooL10n.text("fileTools.combine.enqueuedStatus", defaultValue: "Added file combine job to Task Queue"),
+                    severity: .info
+                )
+            }
+            combineFilesWindow = win
+            win.showWindow(nil)
+            win.window?.makeKeyAndOrderFront(nil)
+        }
+    }
+
     public func extractSelected() {
         guard let first = activeSelection.first, first.isArchive, let dir = state.activePane?.currentURL else {
             state.setStatus("请选择压缩归档文件", severity: .error)
@@ -16550,6 +16679,8 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
         case .convertImages: showConvertImages(entries: sel)
         case .compress: compressEntries(sel)
         case .compressWithOptions: compressWithOptions()
+        case .splitFile: showSplitFileSheet(entries: sel)
+        case .combineFiles: showCombineFilesSheet(entries: sel)
         case .browseArchive:
             if let f = sel.first, !f.isRemote, f.url.isFileURL {
                 browseArchive(for: f.url, inPane: pid)
@@ -18419,6 +18550,8 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
             case "syncSelect": showSyncSelect()
             case "folderSync": showFolderSync()
             case "browseArchive": browseArchive()
+            case "splitFile": showSplitFileSheet()
+            case "combineFiles": showCombineFilesSheet()
             case "matchSelect": showMatchSelect()
             case "invertSelection": invertSelection()
             case "selectSameType": selectSameType()
