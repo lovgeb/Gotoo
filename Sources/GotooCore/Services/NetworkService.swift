@@ -289,8 +289,8 @@ public enum NetworkService {
         let taskBox = LockedURLSessionTaskBox()
         return await withTaskCancellationHandler {
             await withCheckedContinuation { continuation in
-                let task = lease.session.downloadTask(with: request)
-                lease.delegate.registerTask(
+                let task = lease.session.dataTask(with: request)
+                lease.delegate.registerDownloadTask(
                     task.taskIdentifier,
                     destinationURL: localURL,
                     onProgress: onProgress,
@@ -770,7 +770,7 @@ public enum NetworkService {
             return .failure(FileOpError(message: "本地文件不存在：\(localURL.lastPathComponent)"))
         }
         guard
-            let request = makeWebDAVRequest(
+            var request = makeWebDAVRequest(
                 method: "PUT",
                 config: config,
                 remotePath: remotePath,
@@ -782,14 +782,32 @@ public enum NetworkService {
         else {
             return .failure(FileOpError(message: "无效的 WebDAV 地址"))
         }
+        let fileSize = max(0, (try? FileManager.default.attributesOfItem(atPath: localURL.path)[.size] as? Int64) ?? 0)
+        request.setValue("\(fileSize)", forHTTPHeaderField: "Content-Length")
+
         let lease = sessionPool.acquire(config: config, tailscaleRoute: tailscaleRoute)
         let taskBox = LockedURLSessionTaskBox()
         return await withTaskCancellationHandler {
             await withCheckedContinuation { continuation in
-                let task = lease.session.uploadTask(with: request, fromFile: localURL)
-                lease.delegate.registerTask(
+                let uploadStream: ThrottledUploadStream?
+                let makeUploadStream: (@Sendable () -> ThrottledUploadStream?)?
+                let task: URLSessionUploadTask
+                if fileSize > 0, let stream = ThrottledUploadStream(source: .file(localURL)) {
+                    uploadStream = stream
+                    makeUploadStream = { ThrottledUploadStream(source: .file(localURL)) }
+                    var streamedRequest = request
+                    streamedRequest.httpBodyStream = stream.inputStream
+                    task = lease.session.uploadTask(withStreamedRequest: streamedRequest)
+                } else {
+                    uploadStream = nil
+                    makeUploadStream = nil
+                    task = lease.session.uploadTask(with: request, from: Data())
+                }
+                lease.delegate.registerUploadTask(
                     task.taskIdentifier,
-                    destinationURL: nil,
+                    expectedBytes: fileSize,
+                    uploadStream: uploadStream,
+                    makeUploadStream: makeUploadStream,
                     onProgress: onProgress,
                     onComplete: { res in
                         sessionPool.release(lease)
@@ -5476,11 +5494,130 @@ internal struct WebDAVSessionPolicy: Sendable {
     }
 }
 
-internal final class WebDAVSessionDelegate: NSObject, URLSessionDelegate, URLSessionTaskDelegate, URLSessionDownloadDelegate, @unchecked Sendable {
-    private struct TaskHandler: Sendable {
+internal final class WebDAVSessionDelegate: NSObject, URLSessionDelegate, URLSessionTaskDelegate, URLSessionDataDelegate, URLSessionDownloadDelegate,
+    @unchecked Sendable
+{
+    private final class TaskHandler: @unchecked Sendable {
         let destinationURL: URL?
+        let expectedUploadBytes: Int64
         let onProgress: (@Sendable (Double, Int64, Int64) -> Void)?
         let onComplete: @Sendable (OpResult) -> Void
+        let makeUploadStream: (@Sendable () -> ThrottledUploadStream?)?
+        let downloadThrottle = DownloadThrottleController()
+
+        private let stateLock = NSLock()
+        private var tempFileURL: URL?
+        private var fileHandle: FileHandle?
+        private var bytesWritten: Int64 = 0
+        private var expectedDownloadBytes: Int64 = NSURLSessionTransferSizeUnknown
+        private var writeError: FileOpError?
+        private var activeUploadStream: ThrottledUploadStream?
+
+        init(
+            destinationURL: URL?,
+            expectedUploadBytes: Int64 = 0,
+            uploadStream: ThrottledUploadStream? = nil,
+            makeUploadStream: (@Sendable () -> ThrottledUploadStream?)? = nil,
+            onProgress: (@Sendable (Double, Int64, Int64) -> Void)?,
+            onComplete: @escaping @Sendable (OpResult) -> Void
+        ) {
+            self.destinationURL = destinationURL
+            self.expectedUploadBytes = max(0, expectedUploadBytes)
+            self.activeUploadStream = uploadStream
+            self.makeUploadStream = makeUploadStream
+            self.onProgress = onProgress
+            self.onComplete = onComplete
+        }
+
+        func prepareDownloadStream(expectedLength: Int64) -> FileOpError? {
+            stateLock.withLock {
+                expectedDownloadBytes = expectedLength
+                if fileHandle != nil { return nil }
+                return openTempFileLocked()
+            }
+        }
+
+        func appendDownloadData(_ data: Data) -> Result<(Int64, Int64), FileOpError> {
+            stateLock.withLock {
+                if let existingError = writeError {
+                    return .failure(existingError)
+                }
+                if fileHandle == nil, let openErr = openTempFileLocked() {
+                    writeError = openErr
+                    return .failure(openErr)
+                }
+                guard let handle = fileHandle else {
+                    let err = FileOpError(message: GotooL10n.text("network.transfer.tempFileError", defaultValue: "Failed to open temporary download file"))
+                    writeError = err
+                    return .failure(err)
+                }
+                do {
+                    try handle.write(contentsOf: data)
+                    bytesWritten += Int64(data.count)
+                    return .success((bytesWritten, expectedDownloadBytes))
+                } catch {
+                    let err = FileOpError.from(error)
+                    writeError = err
+                    return .failure(err)
+                }
+            }
+        }
+
+        func finishDownloadStreamForFinalization() -> (tempURL: URL?, writeError: FileOpError?) {
+            downloadThrottle.cancel()
+            return stateLock.withLock {
+                if fileHandle == nil, tempFileURL == nil, writeError == nil {
+                    _ = openTempFileLocked()
+                }
+                try? fileHandle?.close()
+                fileHandle = nil
+                return (tempFileURL, writeError)
+            }
+        }
+
+        func cleanupResources() {
+            downloadThrottle.cancel()
+            let (streamToCancel, urlToRemove): (ThrottledUploadStream?, URL?) = stateLock.withLock {
+                try? fileHandle?.close()
+                fileHandle = nil
+                let temp = tempFileURL
+                tempFileURL = nil
+                let stream = activeUploadStream
+                activeUploadStream = nil
+                return (stream, temp)
+            }
+            streamToCancel?.cancel()
+            if let urlToRemove {
+                try? FileManager.default.removeItem(at: urlToRemove)
+            }
+        }
+
+        func replaceUploadStream() -> InputStream? {
+            let newStream = makeUploadStream?()
+            let previous: ThrottledUploadStream? = stateLock.withLock {
+                let old = activeUploadStream
+                activeUploadStream = newStream
+                return old
+            }
+            previous?.cancel()
+            return newStream?.inputStream
+        }
+
+        private func openTempFileLocked() -> FileOpError? {
+            let url = FileManager.default.temporaryDirectory
+                .appendingPathComponent("gotoo-webdav-dl-\(UUID().uuidString).tmp")
+            guard FileManager.default.createFile(atPath: url.path, contents: nil) else {
+                return FileOpError(message: GotooL10n.text("network.transfer.tempFileError", defaultValue: "Failed to open temporary download file"))
+            }
+            do {
+                fileHandle = try FileHandle(forWritingTo: url)
+                tempFileURL = url
+                return nil
+            } catch {
+                try? FileManager.default.removeItem(at: url)
+                return FileOpError.from(error)
+            }
+        }
     }
 
     private let policy: WebDAVSessionPolicy
@@ -5496,9 +5633,43 @@ internal final class WebDAVSessionDelegate: NSObject, URLSessionDelegate, URLSes
         onProgress: (@Sendable (Double, Int64, Int64) -> Void)?,
         onComplete: @escaping @Sendable (OpResult) -> Void
     ) {
+        registerDownloadTask(
+            taskIdentifier,
+            destinationURL: destinationURL,
+            onProgress: onProgress,
+            onComplete: onComplete
+        )
+    }
+
+    func registerDownloadTask(
+        _ taskIdentifier: Int,
+        destinationURL: URL?,
+        onProgress: (@Sendable (Double, Int64, Int64) -> Void)?,
+        onComplete: @escaping @Sendable (OpResult) -> Void
+    ) {
         handlersByTaskID.withLock {
             $0[taskIdentifier] = TaskHandler(
                 destinationURL: destinationURL,
+                onProgress: onProgress,
+                onComplete: onComplete
+            )
+        }
+    }
+
+    func registerUploadTask(
+        _ taskIdentifier: Int,
+        expectedBytes: Int64,
+        uploadStream: ThrottledUploadStream?,
+        makeUploadStream: (@Sendable () -> ThrottledUploadStream?)?,
+        onProgress: (@Sendable (Double, Int64, Int64) -> Void)?,
+        onComplete: @escaping @Sendable (OpResult) -> Void
+    ) {
+        handlersByTaskID.withLock {
+            $0[taskIdentifier] = TaskHandler(
+                destinationURL: nil,
+                expectedUploadBytes: expectedBytes,
+                uploadStream: uploadStream,
+                makeUploadStream: makeUploadStream,
                 onProgress: onProgress,
                 onComplete: onComplete
             )
@@ -5539,6 +5710,46 @@ internal final class WebDAVSessionDelegate: NSObject, URLSessionDelegate, URLSes
     }
 
     func urlSession(
+        _ session: URLSession, task: URLSessionTask, needNewBodyStream completionHandler: @escaping (InputStream?) -> Void
+    ) {
+        guard let handler = handler(for: task.taskIdentifier) else {
+            completionHandler(nil)
+            return
+        }
+        completionHandler(handler.replaceUploadStream())
+    }
+
+    func urlSession(
+        _ session: URLSession, dataTask: URLSessionDataTask, didReceive response: URLResponse,
+        completionHandler: @escaping (URLSession.ResponseDisposition) -> Void
+    ) {
+        guard let handler = handler(for: dataTask.taskIdentifier), handler.destinationURL != nil else {
+            completionHandler(.allow)
+            return
+        }
+        if handler.prepareDownloadStream(expectedLength: response.expectedContentLength) != nil {
+            completionHandler(.cancel)
+            return
+        }
+        completionHandler(.allow)
+    }
+
+    func urlSession(_ session: URLSession, dataTask: URLSessionDataTask, didReceive data: Data) {
+        guard let handler = handler(for: dataTask.taskIdentifier), handler.destinationURL != nil else { return }
+        switch handler.appendDownloadData(data) {
+        case .success(let (written, expected)):
+            TransferDelegateHelpers.reportInFlightProgress(
+                completedBytes: written,
+                expectedBytes: expected,
+                to: handler.onProgress
+            )
+            handler.downloadThrottle.pace(receivedBytes: data.count, for: dataTask)
+        case .failure:
+            dataTask.cancel()
+        }
+    }
+
+    func urlSession(
         _ session: URLSession, downloadTask: URLSessionDownloadTask, didWriteData bytesWritten: Int64, totalBytesWritten: Int64,
         totalBytesExpectedToWrite: Int64
     ) {
@@ -5552,6 +5763,7 @@ internal final class WebDAVSessionDelegate: NSObject, URLSessionDelegate, URLSes
 
     func urlSession(_ session: URLSession, downloadTask: URLSessionDownloadTask, didFinishDownloadingTo location: URL) {
         guard let handler = takeHandler(for: downloadTask.taskIdentifier) else { return }
+        defer { handler.cleanupResources() }
         guard let dest = handler.destinationURL else {
             let statusResult = TransferDelegateHelpers.validateDownloadHTTPStatus(response: downloadTask.response).map(OpResult.failure) ?? .success(())
             handler.onComplete(statusResult)
@@ -5571,29 +5783,59 @@ internal final class WebDAVSessionDelegate: NSObject, URLSessionDelegate, URLSes
 
     func urlSession(_ session: URLSession, task: URLSessionTask, didSendBodyData bytesSent: Int64, totalBytesSent: Int64, totalBytesExpectedToSend: Int64) {
         guard let handler = handler(for: task.taskIdentifier) else { return }
+        let expected = totalBytesExpectedToSend > 0 ? totalBytesExpectedToSend : handler.expectedUploadBytes
         TransferDelegateHelpers.reportInFlightProgress(
             completedBytes: totalBytesSent,
-            expectedBytes: totalBytesExpectedToSend,
+            expectedBytes: expected,
             to: handler.onProgress
         )
     }
 
     func urlSession(_ session: URLSession, task: URLSessionTask, didCompleteWithError error: Error?) {
         guard let handler = takeHandler(for: task.taskIdentifier) else { return }
+        if let dest = handler.destinationURL {
+            let (tempURL, writeError) = handler.finishDownloadStreamForFinalization()
+            defer { handler.cleanupResources() }
+            if let writeError {
+                handler.onComplete(.failure(writeError))
+                return
+            }
+            if let error {
+                handler.onComplete(.failure(FileOpError.from(error, action: "传输文件")))
+                return
+            }
+            guard let tempURL else {
+                handler.onComplete(
+                    .failure(FileOpError(message: GotooL10n.text("network.transfer.tempFileError", defaultValue: "Failed to open temporary download file")))
+                )
+                return
+            }
+            switch TransferDelegateHelpers.finalizeDownload(
+                from: tempURL, to: dest, response: task.response, currentRequest: task.currentRequest,
+                originalRequest: task.originalRequest)
+            {
+            case .success(let size):
+                handler.onProgress?(1.0, size, size)
+                handler.onComplete(.success(()))
+            case .failure(let err):
+                handler.onComplete(.failure(err))
+            }
+            return
+        }
+
+        defer { handler.cleanupResources() }
         if let error {
             handler.onComplete(.failure(FileOpError.from(error, action: "传输文件")))
             return
         }
-        if handler.destinationURL == nil {
-            if let http = task.response as? HTTPURLResponse, !(200...299).contains(http.statusCode) {
-                handler.onComplete(.failure(FileOpError(message: "上传失败：HTTP \(http.statusCode)")))
-                return
-            }
-            handler.onProgress?(1.0, task.countOfBytesSent, max(task.countOfBytesSent, task.countOfBytesExpectedToSend))
-            handler.onComplete(.success(()))
-        } else {
-            handler.onComplete(.success(()))
+        if let http = task.response as? HTTPURLResponse, !(200...299).contains(http.statusCode) {
+            handler.onComplete(.failure(FileOpError(message: "上传失败：HTTP \(http.statusCode)")))
+            return
         }
+        let sent = max(task.countOfBytesSent, handler.expectedUploadBytes)
+        let expected = max(sent, max(task.countOfBytesExpectedToSend, handler.expectedUploadBytes))
+        handler.onProgress?(1.0, sent, expected)
+        handler.onComplete(.success(()))
     }
 
     func urlSession(_ session: URLSession, didBecomeInvalidWithError error: Error?) {
@@ -5614,6 +5856,7 @@ internal final class WebDAVSessionDelegate: NSObject, URLSessionDelegate, URLSes
             )
         }
         for handler in remaining {
+            handler.cleanupResources()
             handler.onComplete(.failure(opError))
         }
     }

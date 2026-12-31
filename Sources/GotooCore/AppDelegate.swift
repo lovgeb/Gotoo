@@ -67,11 +67,16 @@ public final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate,
     private var systemAppearanceObservation: NSKeyValueObservation?
     private var pendingExternalOpenURLs: [URL] = []
     private var pendingExternalRevealURLs: [URL] = []
+    private var pendingDropletUploadURLs: [URL] = []
+    private var dropletUploadDispatcher: DropletUploadDispatcher?
     private var hasFinishedLaunching = false
     private var isConfirmingTermination = false
     internal var firstResponderOverrideForTesting: NSResponder?
     internal var replyToApplicationShouldTerminateOverrideForTesting: ((Bool) -> Void)?
     internal var pendingTerminationTaskForTesting: Task<Void, Never>?
+    internal var onHandleDropletUploadURLForTesting: ((URL) -> Void)?
+    internal var pendingExternalOpenURLsForTesting: [URL] { pendingExternalOpenURLs }
+    internal var pendingDropletUploadURLsForTesting: [URL] { pendingDropletUploadURLs }
 
     internal func setMainControllerForTesting(_ controller: MainWindowController?) {
         mainController = controller
@@ -143,6 +148,8 @@ public final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate,
                 targetController.showTaskList()
             case .openSyncPreset(let presetID):
                 targetController.showFolderSync(presetID: presetID)
+            case .openConnectServer:
+                targetController.showConnectServer()
             }
         }
         NotificationService.shared.onPluginBadgeReminder = { [weak self] _, pluginName, title, body, _ in
@@ -196,6 +203,11 @@ public final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate,
             let urls = pendingExternalRevealURLs
             pendingExternalRevealURLs.removeAll()
             controller.revealExternalURLs(urls)
+        }
+        if !pendingDropletUploadURLs.isEmpty {
+            let dropletURLs = pendingDropletUploadURLs
+            pendingDropletUploadURLs.removeAll()
+            dispatchDropletUploadURLs(dropletURLs)
         }
 
         if let snapshotPrefix = ProcessInfo.processInfo.environment["GOTOO_SNAPSHOT"] {
@@ -306,6 +318,16 @@ public final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate,
     }
 
     public func application(_ application: NSApplication, open urls: [URL]) {
+        let dropletURLs = urls.filter(DropletUploadDispatcher.isDropletUploadURL)
+        if !dropletURLs.isEmpty {
+            if hasFinishedLaunching || mainController != nil || GotooWindowManager.shared.primaryController != nil || onHandleDropletUploadURLForTesting != nil
+            {
+                dispatchDropletUploadURLs(dropletURLs)
+            } else {
+                pendingDropletUploadURLs.append(contentsOf: dropletURLs)
+            }
+        }
+
         let fileURLs = urls.filter(\.isFileURL).map(Self.normalizeFileURL)
         guard !fileURLs.isEmpty else { return }
         if hasFinishedLaunching || mainController != nil || GotooWindowManager.shared.primaryController != nil {
@@ -313,6 +335,50 @@ public final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate,
             controller.openExternalURLs(fileURLs)
         } else {
             pendingExternalOpenURLs.append(contentsOf: fileURLs)
+        }
+    }
+
+    private func resolveDropletUploadDispatcher() -> DropletUploadDispatcher {
+        if let existing = dropletUploadDispatcher {
+            return existing
+        }
+        let dispatcher = DropletUploadDispatcher(
+            savedServersProvider: { [weak self] in
+                (self?.state ?? AppState.shared).settings.savedServers
+            },
+            tailscaleStatusProvider: { [weak self] in
+                (self?.state ?? AppState.shared).tailscaleStatus
+            },
+            statusReporter: { [weak self] message, severity, action in
+                self?.activeState.setStatus(message, severity: severity, action: action)
+            },
+            onOpenConnectServer: { [weak self] in
+                guard let self else { return }
+                let target = self.ensurePrimaryController()
+                target.showWindow(nil)
+                target.window?.makeKeyAndOrderFront(nil)
+                target.showConnectServer()
+            },
+            hostWindowProvider: { [weak self] in
+                self?.activeController?.window
+            }
+        )
+        dropletUploadDispatcher = dispatcher
+        return dispatcher
+    }
+
+    private func dispatchDropletUploadURLs(_ urls: [URL]) {
+        if let testHandler = onHandleDropletUploadURLForTesting {
+            for url in urls {
+                testHandler(url)
+            }
+            return
+        }
+        let dispatcher = resolveDropletUploadDispatcher()
+        for url in urls {
+            Task { @MainActor in
+                _ = await dispatcher.handleURL(url)
+            }
         }
     }
 
@@ -1815,7 +1881,7 @@ public final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate,
                 return true
             }
         case #selector(calcHash):
-            return sel.contains(where: \.isHashableLocalItem)
+            return sel.contains(where: \.isHashableItem)
         case #selector(convertImages):
             return sel.contains(where: \.isConvertibleMedia)
         case #selector(rotateImageLeft), #selector(rotateImageRight):

@@ -264,6 +264,7 @@ public final class BottomAIPanelView: NSView, TextScaleResponsive {
     private var pendingBadgeMinWidthConstraint: NSLayoutConstraint?
     private var contextLabelHeightConstraint: NSLayoutConstraint?
     private var collapseHintHeightConstraint: NSLayoutConstraint?
+    private var accessoryContainerHeightConstraint: NSLayoutConstraint?
     private var mountedViews: [BottomAIPanelMode: NSView] = [:]
     private var mountedAccessories: [BottomAIPanelMode: NSView] = [:]
     private var dragInitialHeight: CGFloat = BottomAIPanelView.defaultHeight
@@ -345,6 +346,7 @@ public final class BottomAIPanelView: NSView, TextScaleResponsive {
         contextLabelHeightConstraint?.constant = contextHeight
         collapseHintHeightConstraint?.constant = collapseHeight
         modeSegHeightConstraint?.constant = modeSegHeight
+        accessoryContainerHeightConstraint?.constant = modeSegHeight
         headerBarHeightConstraint?.constant = headerHeight
     }
 
@@ -509,6 +511,8 @@ public final class BottomAIPanelView: NSView, TextScaleResponsive {
         let collapseHintH = collapseHintLabel.heightAnchor.constraint(equalToConstant: 22)
         collapseHintHeightConstraint = collapseHintH
         let btnSize = DesignTokens.minPointerTargetSize
+        let accessoryH = accessoryContainer.heightAnchor.constraint(equalToConstant: btnSize)
+        accessoryContainerHeightConstraint = accessoryH
         let btnGap = DesignTokens.compactControlGap
 
         NSLayoutConstraint.activate([
@@ -552,7 +556,7 @@ public final class BottomAIPanelView: NSView, TextScaleResponsive {
             accessoryContainer.leadingAnchor.constraint(equalTo: leftMetaStack.trailingAnchor, constant: 8),
             accessoryContainer.trailingAnchor.constraint(equalTo: heightMenuBtn.leadingAnchor, constant: -6),
             accessoryContainer.centerYAnchor.constraint(equalTo: headerBar.centerYAnchor),
-            accessoryContainer.heightAnchor.constraint(equalToConstant: btnSize),
+            accessoryH,
 
             collapseHintLabel.leadingAnchor.constraint(greaterThanOrEqualTo: headerBar.leadingAnchor, constant: 10),
             collapseHintLabel.trailingAnchor.constraint(equalTo: heightMenuBtn.leadingAnchor, constant: -8),

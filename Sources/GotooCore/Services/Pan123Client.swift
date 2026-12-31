@@ -480,7 +480,7 @@ public final class Pan123Client: Sendable {
             if createData.reuse {
                 onProgress(1.0, fileSize, fileSize)
                 let idStr = createData.fileID.map(String.init) ?? "0"
-                return .success(makeUploadedEntry(account: account, remoteID: idStr, name: resolvedName, size: fileSize))
+                return .success(makeUploadedEntry(account: account, remoteID: idStr, name: resolvedName, size: fileSize, etag: md5Hex))
             }
 
             // 0 字节文件保护：不触发除零或空分片循环
@@ -492,7 +492,7 @@ public final class Pan123Client: Sendable {
                 }
                 onProgress(1.0, 0, 0)
                 let idStr = finalID.map(String.init) ?? "0"
-                return .success(makeUploadedEntry(account: account, remoteID: idStr, name: resolvedName, size: 0))
+                return .success(makeUploadedEntry(account: account, remoteID: idStr, name: resolvedName, size: 0, etag: md5Hex))
             }
 
             guard let preuploadID = createData.preuploadID, !preuploadID.isEmpty else {
@@ -572,7 +572,7 @@ public final class Pan123Client: Sendable {
 
             onProgress(1.0, fileSize, fileSize)
             let idStr = resolvedFileID.map(String.init) ?? "0"
-            return .success(makeUploadedEntry(account: account, remoteID: idStr, name: resolvedName, size: fileSize))
+            return .success(makeUploadedEntry(account: account, remoteID: idStr, name: resolvedName, size: fileSize, etag: md5Hex))
         } catch let err as FileOpError {
             return .failure(err)
         } catch {
@@ -943,7 +943,8 @@ public final class Pan123Client: Sendable {
             remoteID: remoteID,
             mimeType: nil,
             cloudSyncState: syncState,
-            sizeOnDisk: diskSize
+            sizeOnDisk: diskSize,
+            remoteMD5Checksum: isDir ? nil : item.etag
         )
     }
 
@@ -951,7 +952,8 @@ public final class Pan123Client: Sendable {
         account: CloudDriveAccount,
         remoteID: String,
         name: String,
-        size: Int64
+        size: Int64,
+        etag: String? = nil
     ) -> FileEntry {
         FileEntry(
             url: CloudLocationURL.make(provider: .cloud123, accountID: account.id, remoteID: remoteID),
@@ -963,7 +965,8 @@ public final class Pan123Client: Sendable {
             isRemote: true,
             remoteID: remoteID,
             cloudSyncState: .cloudOnly,
-            sizeOnDisk: 0
+            sizeOnDisk: 0,
+            remoteMD5Checksum: etag
         )
     }
 
@@ -1088,6 +1091,7 @@ private struct Pan123FileItem: Decodable {
     let filename: String
     let type: Int
     let size: Int64?
+    let etag: String?
     let trashed: Int?
     let createAt: String?
     let updateAt: String?

@@ -1,0 +1,550 @@
+import AppKit
+import Foundation
+import Testing
+@testable import GotooCore
+
+private actor ConnectionTestGate {
+    private var startedContinuation: CheckedContinuation<Void, Never>?
+    private var hasStarted = false
+    private var resultContinuation: CheckedContinuation<Result<String, FileOpError>, Never>?
+    private var pendingResult: Result<String, FileOpError>?
+
+    func awaitResult() async -> Result<String, FileOpError> {
+        hasStarted = true
+        startedContinuation?.resume()
+        startedContinuation = nil
+        if let pendingResult {
+            self.pendingResult = nil
+            return pendingResult
+        }
+        return await withCheckedContinuation { continuation in
+            resultContinuation = continuation
+        }
+    }
+
+    func waitUntilStarted() async {
+        if hasStarted { return }
+        await withCheckedContinuation { continuation in
+            startedContinuation = continuation
+        }
+    }
+
+    func finish(with result: Result<String, FileOpError>) {
+        if let continuation = resultContinuation {
+            resultContinuation = nil
+            continuation.resume(returning: result)
+        } else {
+            pendingResult = result
+        }
+    }
+}
+
+@Suite("ConnectServerWindowController Hardening Tests", .serialized)
+@MainActor
+struct ConnectServerWindowControllerTests {
+
+    private func makeSampleServer(
+        id: UUID = UUID(),
+        name: String = "Staging SFTP",
+        kind: ServerProtocolKind = .sftp,
+        host: String = "staging.example.com",
+        port: Int = 2222,
+        username: String = "deploy",
+        basePath: String = "/srv/app",
+        proxyJump: String? = "bastion.example.com",
+        groupPath: [String] = ["Infra", "EU"]
+    ) -> ServerConnectionConfig {
+        ServerConnectionConfig(
+            id: id,
+            name: name,
+            kind: kind,
+            host: host,
+            port: port,
+            username: username,
+            basePath: basePath,
+            useTLS: false,
+            allowInsecureTLS: false,
+            sshIdentityFile: nil,
+            proxyJump: proxyJump,
+            useTailscaleSSH: false,
+            groupPath: groupPath,
+            skipRuleOverrideMode: .customOnly,
+            disabledSkipPresetKeys: ["ds_store"],
+            customSkipRules: [
+                TransferSkipRule(
+                    name: "Server Custom Skip",
+                    isEnabled: true,
+                    target: .any,
+                    matchField: .name,
+                    matchMode: .glob,
+                    patterns: ["*.log", ".env"]
+                )
+            ]
+        )
+    }
+
+    private func indexOfServer(named name: String, in controller: ConnectServerWindowController) -> Int? {
+        controller.savedPopUpItemsForTesting.firstIndex { $0.contains(name) }
+    }
+
+    // MARK: - 1. Destructive Delete Confirmation
+
+    @Test("Deleting a saved bookmark requires destructive confirmation and cancelling keeps it intact")
+    func deleteSavedConfirmationCancelLeavesServerIntact() async throws {
+        _ = NSApplication.shared
+        let originalServers = AppState.shared.settings.savedServers
+        let prevConfirmHandler = WindowSheetCoordinator.confirmHandlerForTesting
+        let server = makeSampleServer(name: "Production Vault")
+        defer {
+            WindowSheetCoordinator.confirmHandlerForTesting = prevConfirmHandler
+            AppState.shared.updateSettings { $0.savedServers = originalServers }
+            KeychainHelper.deletePassword(account: server.id.uuidString)
+        }
+
+        AppState.shared.updateSettings { $0.savedServers = [server] }
+
+        var capturedTitle: String?
+        var capturedMessage: String?
+        var capturedStyle: NSAlert.Style?
+        var capturedDestructive: Bool?
+        WindowSheetCoordinator.confirmHandlerForTesting = { title, message, _, _, style, isDestructive in
+            capturedTitle = title
+            capturedMessage = message
+            capturedStyle = style
+            capturedDestructive = isDestructive
+            return false
+        }
+
+        let ctrl = ConnectServerWindowController()
+        defer {
+            ctrl.close()
+            ctrl.window?.orderOut(nil)
+        }
+
+        let idx = try #require(indexOfServer(named: server.name, in: ctrl))
+        ctrl.selectSavedIndexForTesting(idx)
+        #expect(ctrl.isDeleteServerEnabledForTesting)
+
+        await ctrl.triggerDeleteSavedForTesting()
+
+        #expect(capturedStyle == .warning)
+        #expect(capturedDestructive == true)
+        #expect(capturedTitle?.contains(server.name) == true)
+        #expect(capturedMessage?.contains(server.name) == true)
+        #expect(capturedMessage?.localizedCaseInsensitiveContains("Keychain") == true)
+        #expect(AppState.shared.settings.savedServers.contains(where: { $0.id == server.id }))
+        #expect(ctrl.currentHostInputForTesting == server.host)
+    }
+
+    @Test("Confirming delete removes the bookmark and resets all form controls to New Server defaults")
+    func deleteSavedConfirmationConfirmDeletesAndResetsForm() async throws {
+        _ = NSApplication.shared
+        let originalServers = AppState.shared.settings.savedServers
+        let prevConfirmHandler = WindowSheetCoordinator.confirmHandlerForTesting
+        let server = makeSampleServer(name: "Ephemeral Cluster")
+        defer {
+            WindowSheetCoordinator.confirmHandlerForTesting = prevConfirmHandler
+            AppState.shared.updateSettings { $0.savedServers = originalServers }
+            KeychainHelper.deletePassword(account: server.id.uuidString)
+        }
+
+        AppState.shared.updateSettings { $0.savedServers = [server] }
+        WindowSheetCoordinator.confirmHandlerForTesting = { _, _, _, _, _, _ in true }
+
+        let ctrl = ConnectServerWindowController()
+        defer {
+            ctrl.close()
+            ctrl.window?.orderOut(nil)
+        }
+
+        let idx = try #require(indexOfServer(named: server.name, in: ctrl))
+        ctrl.selectSavedIndexForTesting(idx)
+        ctrl.setPasswordInputForTesting("top-secret-pw")
+        ctrl.showStatusForTesting("Prior failure", isError: true)
+
+        await ctrl.triggerDeleteSavedForTesting()
+
+        #expect(!AppState.shared.settings.savedServers.contains(where: { $0.id == server.id }))
+        #expect(ctrl.selectedSavedIndexForTesting == 0)
+        #expect(!ctrl.isDeleteServerEnabledForTesting)
+        #expect(ctrl.currentNameInputForTesting.isEmpty)
+        #expect(ctrl.currentGroupInputForTesting.isEmpty)
+        #expect(ctrl.currentProtocolForTesting == .webdav)
+        #expect(ctrl.currentHostInputForTesting.isEmpty)
+        #expect(ctrl.currentPortInputForTesting == "\(ServerProtocolKind.webdav.defaultPort)")
+        #expect(ctrl.currentUsernameInputForTesting.isEmpty)
+        #expect(ctrl.currentPasswordInputForTesting.isEmpty)
+        #expect(ctrl.currentPathInputForTesting == "/")
+        #expect(ctrl.currentProxyJumpInputForTesting.isEmpty)
+        #expect(ctrl.currentSSHKeyPathForTesting == nil)
+        #expect(ctrl.currentSSHKeySelectedIndexForTesting == 0)
+        #expect(ctrl.tlsCheck.isChecked == true)
+        #expect(ctrl.allowInsecureTLSCheck.isChecked == false)
+        #expect(ctrl.tsSSHCheck.isChecked == false)
+        #expect(ctrl.currentSkipModeForTesting == .inherit)
+        #expect(ctrl.currentSkipCustomInputForTesting.isEmpty)
+        #expect(ctrl.lastValidationError == nil)
+        #expect(ctrl.statusLabel.isHidden == true)
+        #expect(ctrl.viewTranscriptBtn.isHidden == true)
+    }
+
+    // MARK: - 2. Full New Server Form Reset
+
+    @Test("Selecting New Server after viewing a saved bookmark clears every form field and status")
+    func selectingNewServerResetsAllFields() throws {
+        _ = NSApplication.shared
+        let originalServers = AppState.shared.settings.savedServers
+        let server = makeSampleServer(name: "SSH Bastion", kind: .ssh, host: "ssh.example.com", port: 2200)
+        defer {
+            AppState.shared.updateSettings { $0.savedServers = originalServers }
+            KeychainHelper.deletePassword(account: server.id.uuidString)
+        }
+
+        AppState.shared.updateSettings { $0.savedServers = [server] }
+
+        let ctrl = ConnectServerWindowController()
+        defer {
+            ctrl.close()
+            ctrl.window?.orderOut(nil)
+        }
+
+        let idx = try #require(indexOfServer(named: server.name, in: ctrl))
+        ctrl.selectSavedIndexForTesting(idx)
+        ctrl.setPasswordInputForTesting("secret-password")
+        ctrl.setSSHKeyPathForTesting("/tmp/nonexistent_id_ed25519")
+        ctrl.allowInsecureTLSCheck.isChecked = true
+        ctrl.tsSSHCheck.isChecked = true
+        ctrl.setSkipRulesForTesting(mode: .customOnly, custom: "*.tmp, .git")
+        ctrl.showStatusForTesting("Authentication failed", isError: true)
+
+        #expect(ctrl.currentHostInputForTesting == "ssh.example.com")
+        #expect(ctrl.currentPasswordInputForTesting == "secret-password")
+        #expect(!ctrl.viewTranscriptBtn.isHidden)
+
+        ctrl.selectSavedIndexForTesting(0)
+
+        #expect(ctrl.selectedSavedIndexForTesting == 0)
+        #expect(!ctrl.isDeleteServerEnabledForTesting)
+        #expect(ctrl.currentNameInputForTesting.isEmpty)
+        #expect(ctrl.currentGroupInputForTesting.isEmpty)
+        #expect(ctrl.currentProtocolForTesting == .webdav)
+        #expect(ctrl.currentHostInputForTesting.isEmpty)
+        #expect(ctrl.currentPortInputForTesting == "443")
+        #expect(ctrl.currentUsernameInputForTesting.isEmpty)
+        #expect(ctrl.currentPasswordInputForTesting.isEmpty)
+        #expect(ctrl.currentPathInputForTesting == "/")
+        #expect(ctrl.currentProxyJumpInputForTesting.isEmpty)
+        #expect(ctrl.currentSSHKeyPathForTesting == nil)
+        #expect(ctrl.currentSSHKeySelectedIndexForTesting == 0)
+        #expect(ctrl.tlsCheck.isChecked == true)
+        #expect(ctrl.allowInsecureTLSCheck.isChecked == false)
+        #expect(ctrl.tsSSHCheck.isChecked == false)
+        #expect(ctrl.currentSkipModeForTesting == .inherit)
+        #expect(ctrl.currentSkipCustomInputForTesting.isEmpty)
+        #expect(ctrl.lastValidationError == nil)
+        #expect(ctrl.statusLabel.stringValue.isEmpty)
+        #expect(ctrl.statusLabel.isHidden == true)
+        #expect(ctrl.viewTranscriptBtn.isHidden == true)
+    }
+
+    // MARK: - 3. Tracked Async Task Cancellation
+
+    @Test("Switching bookmarks cancels an in-flight connection test and discards stale results and host-key prompts")
+    func switchingBookmarkCancelsActiveConnectionTest() async throws {
+        _ = NSApplication.shared
+        let originalServers = AppState.shared.settings.savedServers
+        let serverA = makeSampleServer(name: "Server A", host: "a.example.com")
+        let serverB = makeSampleServer(name: "Server B", host: "b.example.com")
+        defer {
+            AppState.shared.updateSettings { $0.savedServers = originalServers }
+            KeychainHelper.deletePassword(account: serverA.id.uuidString)
+            KeychainHelper.deletePassword(account: serverB.id.uuidString)
+        }
+
+        AppState.shared.updateSettings { $0.savedServers = [serverA, serverB] }
+
+        let ctrl = ConnectServerWindowController()
+        defer {
+            ctrl.close()
+            ctrl.window?.orderOut(nil)
+        }
+
+        let gate = ConnectionTestGate()
+        var recoveryInvocationCount = 0
+        ctrl.connectionTesterForTesting = { _, _, _, _ in
+            await gate.awaitResult()
+        }
+        ctrl.hostKeyRecoveryRunnerForTesting = { _, _, _ in
+            recoveryInvocationCount += 1
+            return .cancelled
+        }
+
+        let idxA = try #require(indexOfServer(named: "Server A", in: ctrl))
+        let idxB = try #require(indexOfServer(named: "Server B", in: ctrl))
+        ctrl.selectSavedIndexForTesting(idxA)
+
+        ctrl.triggerTestConnectionForTesting()
+        await gate.waitUntilStarted()
+
+        #expect(ctrl.isTestingConnectionForTesting == true)
+        #expect(ctrl.hasActiveTestTaskForTesting == true)
+        #expect(ctrl.testConnectionBtn.isEnabled == false)
+        #expect(ctrl.connectBtn.isEnabled == false)
+
+        ctrl.selectSavedIndexForTesting(idxB)
+
+        #expect(ctrl.isTestingConnectionForTesting == false)
+        #expect(ctrl.hasActiveTestTaskForTesting == false)
+        #expect(ctrl.testConnectionBtn.isEnabled == true)
+        #expect(ctrl.connectBtn.isEnabled == true)
+
+        let staleMismatch = SSHHostKeyMismatchInfo(host: "a.example.com", port: 2222, rawErrorSummary: "Host key changed")
+        await gate.finish(with: .failure(FileOpError(message: "Stale host key mismatch", sshHostKeyMismatch: staleMismatch)))
+        await Task.yield()
+
+        #expect(recoveryInvocationCount == 0)
+        #expect(ctrl.lastValidationError == nil)
+        #expect(!ctrl.statusLabel.stringValue.contains("Stale host key mismatch"))
+    }
+
+    @Test("prefill(from:) and window close cancel an in-flight connection test and discard late completions")
+    func prefillAndWindowCloseCancelActiveTest() async throws {
+        _ = NSApplication.shared
+
+        // 1. prefill(from: ParsedRemoteURI)
+        let ctrl1 = ConnectServerWindowController()
+        defer {
+            ctrl1.close()
+            ctrl1.window?.orderOut(nil)
+        }
+        let gate1 = ConnectionTestGate()
+        ctrl1.connectionTesterForTesting = { _, _, _, _ in
+            await gate1.awaitResult()
+        }
+        ctrl1.setHostInputForTesting("slow.example.com")
+        ctrl1.triggerTestConnectionForTesting()
+        await gate1.waitUntilStarted()
+        #expect(ctrl1.isTestingConnectionForTesting == true)
+
+        let parsed = try RemoteURIParser.parse("sftp://alice@fresh.example.com:2222/srv").get()
+        ctrl1.prefill(from: parsed, saveToSavedServers: false, statusMessage: "Prefilled from URI")
+        #expect(ctrl1.isTestingConnectionForTesting == false)
+        #expect(ctrl1.hasActiveTestTaskForTesting == false)
+
+        await gate1.finish(with: .failure(FileOpError(message: "Late timeout error")))
+        await Task.yield()
+        #expect(ctrl1.statusLabel.stringValue == "Prefilled from URI")
+        #expect(ctrl1.lastValidationError == nil)
+
+        // 2. prefill(from: TailscaleNode)
+        let ctrl2 = ConnectServerWindowController()
+        defer {
+            ctrl2.close()
+            ctrl2.window?.orderOut(nil)
+        }
+        let gate2 = ConnectionTestGate()
+        ctrl2.connectionTesterForTesting = { _, _, _, _ in
+            await gate2.awaitResult()
+        }
+        ctrl2.setHostInputForTesting("slow2.example.com")
+        ctrl2.triggerTestConnectionForTesting()
+        await gate2.waitUntilStarted()
+
+        let tsNode = TailscaleNode(
+            id: "node-1",
+            hostName: "studio-box",
+            dnsName: "studio-box.tail000000.ts.net",
+            ipv4: "100.64.0.10",
+            ipv6: nil,
+            os: "linux",
+            isOnline: true,
+            isActive: true,
+            isExitNode: false,
+            supportsTailscaleSSH: true,
+            tags: [],
+            lastSeen: nil
+        )
+        ctrl2.prefill(from: tsNode)
+        #expect(ctrl2.isTestingConnectionForTesting == false)
+        #expect(ctrl2.hasActiveTestTaskForTesting == false)
+
+        await gate2.finish(with: .failure(FileOpError(message: "Late tailscale test error")))
+        await Task.yield()
+        #expect(ctrl2.lastValidationError == nil)
+
+        // 3. cancelOperation(_:) / windowWillClose(_:)
+        let ctrl3 = ConnectServerWindowController()
+        defer {
+            ctrl3.close()
+            ctrl3.window?.orderOut(nil)
+        }
+        let gate3 = ConnectionTestGate()
+        ctrl3.connectionTesterForTesting = { _, _, _, _ in
+            await gate3.awaitResult()
+        }
+        ctrl3.setHostInputForTesting("closing.example.com")
+        ctrl3.triggerTestConnectionForTesting()
+        await gate3.waitUntilStarted()
+
+        ctrl3.cancelOperation(nil)
+        #expect(ctrl3.isTestingConnectionForTesting == false)
+        #expect(ctrl3.hasActiveTestTaskForTesting == false)
+
+        await gate3.finish(with: .failure(FileOpError(message: "Late close error")))
+        await Task.yield()
+        #expect(ctrl3.lastValidationError == nil)
+    }
+
+    // MARK: - 4. Standalone Save Action
+
+    @Test("Standalone Save button persists a valid bookmark, keeps it selected, and keeps the window open")
+    func standaloneSavePersistsBookmarkWithoutClosing() throws {
+        _ = NSApplication.shared
+        let originalServers = AppState.shared.settings.savedServers
+        var savedID: UUID?
+        defer {
+            AppState.shared.updateSettings { $0.savedServers = originalServers }
+            if let savedID {
+                KeychainHelper.deletePassword(account: savedID.uuidString)
+            }
+        }
+
+        AppState.shared.updateSettings { $0.savedServers = [] }
+
+        let ctrl = ConnectServerWindowController()
+        ctrl.showWindow(nil)
+        defer {
+            ctrl.close()
+            ctrl.window?.orderOut(nil)
+        }
+
+        var didConnect = false
+        ctrl.onConnect = { _, _ in didConnect = true }
+
+        // Invalid input reports validation error
+        ctrl.setHostInputForTesting("")
+        ctrl.triggerSaveServerForTesting()
+        #expect(ctrl.lastValidationError != nil)
+        #expect(AppState.shared.settings.savedServers.isEmpty)
+
+        // Valid input persists and keeps bookmark selected without closing
+        ctrl.setNameInputForTesting("Docs WebDAV")
+        ctrl.setHostInputForTesting("dav.example.com")
+        ctrl.setPortInputForTesting("8443")
+        ctrl.setUsernameInputForTesting("alice")
+        ctrl.setPasswordInputForTesting("pw-save-test")
+        ctrl.triggerSaveServerForTesting()
+
+        let saved = try #require(AppState.shared.settings.savedServers.first(where: { $0.name == "Docs WebDAV" }))
+        savedID = saved.id
+        #expect(saved.host == "dav.example.com")
+        #expect(saved.port == 8443)
+        #expect(ctrl.selectedSavedIndexForTesting > 0)
+        #expect(ctrl.isDeleteServerEnabledForTesting == true)
+        #expect(ctrl.lastValidationError == nil)
+        #expect(ctrl.statusLabel.isHidden == false)
+        #expect(ctrl.statusLabel.stringValue.contains("Docs WebDAV"))
+        #expect(ctrl.viewTranscriptBtn.isHidden == true)
+        #expect(!didConnect)
+        #expect(ctrl.window?.isVisible == true)
+    }
+
+    // MARK: - 5. Verified Connect Flow
+
+    @Test("Connect failure keeps the window open, shows inline error with transcript button, and does not save")
+    func connectFailureRetainsWindowAndDoesNotSave() async {
+        _ = NSApplication.shared
+        let originalServers = AppState.shared.settings.savedServers
+        defer {
+            AppState.shared.updateSettings { $0.savedServers = originalServers }
+        }
+
+        AppState.shared.updateSettings { $0.savedServers = [] }
+
+        let ctrl = ConnectServerWindowController()
+        ctrl.showWindow(nil)
+        defer {
+            ctrl.close()
+            ctrl.window?.orderOut(nil)
+        }
+
+        let gate = ConnectionTestGate()
+        ctrl.connectionTesterForTesting = { _, _, _, _ in
+            await gate.awaitResult()
+        }
+
+        var didConnect = false
+        ctrl.onConnect = { _, _ in didConnect = true }
+
+        ctrl.setNameInputForTesting("Broken Server")
+        ctrl.setHostInputForTesting("unreachable.example.com")
+        ctrl.setSaveToSavedServersForTesting(true)
+        ctrl.triggerConnectForTesting()
+
+        await gate.waitUntilStarted()
+        #expect(ctrl.isTestingConnectionForTesting == true)
+        #expect(ctrl.connectBtn.isEnabled == false)
+        #expect(ctrl.testConnectionBtn.isEnabled == false)
+
+        await gate.finish(with: .failure(FileOpError(message: "Connection refused")))
+        await ctrl.waitForActiveTestTaskForTesting()
+
+        #expect(ctrl.isTestingConnectionForTesting == false)
+        #expect(ctrl.connectBtn.isEnabled == true)
+        #expect(ctrl.testConnectionBtn.isEnabled == true)
+        #expect(!didConnect)
+        #expect(AppState.shared.settings.savedServers.isEmpty)
+        #expect(ctrl.window?.isVisible == true)
+        #expect(ctrl.lastValidationError?.contains("Connection refused") == true)
+        #expect(ctrl.statusLabel.isHidden == false)
+        #expect(ctrl.viewTranscriptBtn.isHidden == false)
+    }
+
+    @Test("Connect success persists the bookmark, invokes onConnect, and closes the window")
+    func connectSuccessSavesInvokesCallbackAndClosesWindow() async throws {
+        _ = NSApplication.shared
+        let originalServers = AppState.shared.settings.savedServers
+        var connectedConfig: ServerConnectionConfig?
+        var connectedPassword: String?
+        defer {
+            AppState.shared.updateSettings { $0.savedServers = originalServers }
+            if let id = connectedConfig?.id {
+                KeychainHelper.deletePassword(account: id.uuidString)
+            }
+        }
+
+        AppState.shared.updateSettings { $0.savedServers = [] }
+
+        let ctrl = ConnectServerWindowController()
+        ctrl.showWindow(nil)
+        defer {
+            ctrl.close()
+            ctrl.window?.orderOut(nil)
+        }
+
+        ctrl.connectionTesterForTesting = { _, _, _, _ in
+            .success("Connected OK")
+        }
+        ctrl.onConnect = { cfg, pwd in
+            connectedConfig = cfg
+            connectedPassword = pwd
+        }
+
+        ctrl.setNameInputForTesting("Verified WebDAV")
+        ctrl.setHostInputForTesting("verified.example.com")
+        ctrl.setPortInputForTesting("443")
+        ctrl.setUsernameInputForTesting("bob")
+        ctrl.setPasswordInputForTesting("verified-pw")
+        ctrl.setSaveToSavedServersForTesting(true)
+
+        ctrl.triggerConnectForTesting()
+        await ctrl.waitForActiveTestTaskForTesting()
+
+        let cfg = try #require(connectedConfig)
+        #expect(cfg.name == "Verified WebDAV")
+        #expect(cfg.host == "verified.example.com")
+        #expect(connectedPassword == "verified-pw")
+        #expect(AppState.shared.settings.savedServers.contains(where: { $0.id == cfg.id }))
+        #expect(ctrl.window?.isVisible == false)
+    }
+}

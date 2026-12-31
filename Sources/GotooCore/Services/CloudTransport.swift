@@ -536,7 +536,7 @@ public final class URLSessionCloudTransport: CloudHTTPTransport, @unchecked Send
                 ) { result in
                     continuation.resume(returning: result)
                 }
-                let task = transferSession.downloadTask(with: request)
+                let task = transferSession.dataTask(with: request)
                 transferDelegate.registerDownload(delegate, for: task.taskIdentifier)
                 taskBox.set(task)
                 task.resume()
@@ -607,25 +607,61 @@ public final class URLSessionCloudTransport: CloudHTTPTransport, @unchecked Send
         if let fileURL, !FileManager.default.fileExists(atPath: fileURL.path) {
             return .failure(FileOpError(message: "待上传文件不存在：\(fileURL.lastPathComponent)"))
         }
+        let expectedBytes: Int64
+        if let fileURL {
+            expectedBytes = max(0, (try? FileManager.default.attributesOfItem(atPath: fileURL.path)[.size] as? Int64) ?? 0)
+        } else {
+            expectedBytes = Int64(bodyData?.count ?? 0)
+        }
+        var mutableUploadRequest = request
+        if mutableUploadRequest.value(forHTTPHeaderField: "Content-Length") == nil {
+            mutableUploadRequest.setValue("\(expectedBytes)", forHTTPHeaderField: "Content-Length")
+        }
+        let uploadRequest = mutableUploadRequest
+
+        let uploadSource: ThrottledUploadStream.Source?
+        if let fileURL, expectedBytes > 0 {
+            uploadSource = .file(fileURL)
+        } else if let bodyData, !bodyData.isEmpty {
+            uploadSource = .data(bodyData)
+        } else {
+            uploadSource = nil
+        }
+
+        let uploadStream: ThrottledUploadStream?
+        let makeUploadStream: (@Sendable () -> ThrottledUploadStream?)?
+        if let uploadSource {
+            uploadStream = ThrottledUploadStream(source: uploadSource)
+            makeUploadStream = { ThrottledUploadStream(source: uploadSource) }
+        } else {
+            uploadStream = nil
+            makeUploadStream = nil
+        }
+
         let taskBox = LockedTaskBox()
         let allowLoopback = allowLoopbackForTesting
         let resolver = dnsResolver
         return await withTaskCancellationHandler {
-            await withCheckedContinuation { continuation in
+            await withCheckedContinuation { (continuation: CheckedContinuation<Result<(Data, HTTPURLResponse), FileOpError>, Never>) in
                 let delegate = CloudUploadTransferDelegate(
                     allowedRedirectHosts: effectiveHosts,
                     allowedRedirectDomainSuffixes: effectiveSuffixes,
                     allowLoopbackForTesting: allowLoopback,
                     dnsResolver: resolver,
+                    expectedUploadBytes: expectedBytes,
+                    uploadStream: uploadStream,
+                    makeUploadStream: makeUploadStream,
                     onProgress: onProgress
                 ) { result in
                     continuation.resume(returning: result)
                 }
                 let task: URLSessionUploadTask
-                if let fileURL {
-                    task = transferSession.uploadTask(with: request, fromFile: fileURL)
+                if let uploadStream {
+                    var streamedRequest = uploadRequest
+                    streamedRequest.httpBodyStream = uploadStream.inputStream
+                    task = transferSession.uploadTask(withStreamedRequest: streamedRequest)
                 } else {
-                    task = transferSession.uploadTask(with: request, from: bodyData ?? Data())
+                    task = transferSession.uploadTask(with: uploadRequest, from: Data())
                 }
                 transferDelegate.registerUpload(delegate, for: task.taskIdentifier)
                 taskBox.set(task)
@@ -781,9 +817,42 @@ private final class CloudTransferDelegateMultiplexer: NSObject, URLSessionDownlo
         )
     }
 
+    func urlSession(
+        _ session: URLSession,
+        task: URLSessionTask,
+        needNewBodyStream completionHandler: @escaping (InputStream?) -> Void
+    ) {
+        let handler = handlers.withLock { $0.upload[task.taskIdentifier] }
+        guard let handler else {
+            completionHandler(nil)
+            return
+        }
+        handler.urlSession(session, task: task, needNewBodyStream: completionHandler)
+    }
+
+    func urlSession(
+        _ session: URLSession,
+        dataTask: URLSessionDataTask,
+        didReceive response: URLResponse,
+        completionHandler: @escaping (URLSession.ResponseDisposition) -> Void
+    ) {
+        let downloadHandler = handlers.withLock { $0.download[dataTask.taskIdentifier] }
+        if let downloadHandler {
+            downloadHandler.urlSession(session, dataTask: dataTask, didReceive: response, completionHandler: completionHandler)
+            return
+        }
+        completionHandler(.allow)
+    }
+
     func urlSession(_ session: URLSession, dataTask: URLSessionDataTask, didReceive data: Data) {
-        let handler = handlers.withLock { $0.upload[dataTask.taskIdentifier] }
-        handler?.urlSession(session, dataTask: dataTask, didReceive: data)
+        let (downloadHandler, uploadHandler) = handlers.withLock {
+            ($0.download[dataTask.taskIdentifier], $0.upload[dataTask.taskIdentifier])
+        }
+        if let downloadHandler {
+            downloadHandler.urlSession(session, dataTask: dataTask, didReceive: data)
+            return
+        }
+        uploadHandler?.urlSession(session, dataTask: dataTask, didReceive: data)
     }
 
     func urlSession(_ session: URLSession, task: URLSessionTask, didCompleteWithError error: Error?) {
@@ -940,10 +1009,18 @@ internal final class CloudTransferGuard<Value>: Sendable {
     }
 }
 
-public final class CloudDownloadTransferDelegate: NSObject, URLSessionDownloadDelegate, URLSessionTaskDelegate, @unchecked Sendable {
+public final class CloudDownloadTransferDelegate: NSObject, URLSessionDownloadDelegate, URLSessionDataDelegate, URLSessionTaskDelegate, @unchecked Sendable {
     private let destinationURL: URL
     private let onProgress: @Sendable (Double, Int64, Int64) -> Void
     private let guardState: CloudTransferGuard<Void>
+    private let downloadThrottle = DownloadThrottleController()
+    private let streamLock = NSLock()
+    private var tempFileURL: URL?
+    private var fileHandle: FileHandle?
+    private var bytesWritten: Int64 = 0
+    private var expectedDownloadBytes: Int64 = NSURLSessionTransferSizeUnknown
+    private var writeError: FileOpError?
+    private var usedStreamedDataPath = false
 
     public init(
         destinationURL: URL,
@@ -973,6 +1050,61 @@ public final class CloudDownloadTransferDelegate: NSObject, URLSessionDownloadDe
     }
 
     public func urlSession(
+        _ session: URLSession,
+        dataTask: URLSessionDataTask,
+        didReceive response: URLResponse,
+        completionHandler: @escaping (URLSession.ResponseDisposition) -> Void
+    ) {
+        let openErr: FileOpError? = streamLock.withLock {
+            usedStreamedDataPath = true
+            expectedDownloadBytes = response.expectedContentLength
+            if fileHandle != nil { return nil }
+            let err = openTempFileLocked()
+            if let err { writeError = err }
+            return err
+        }
+        if openErr != nil {
+            completionHandler(.cancel)
+            return
+        }
+        completionHandler(.allow)
+    }
+
+    public func urlSession(_ session: URLSession, dataTask: URLSessionDataTask, didReceive data: Data) {
+        let writeOutcome: Result<(Int64, Int64), FileOpError> = streamLock.withLock {
+            usedStreamedDataPath = true
+            if let existing = writeError {
+                return .failure(existing)
+            }
+            if fileHandle == nil, let openErr = openTempFileLocked() {
+                writeError = openErr
+                return .failure(openErr)
+            }
+            guard let handle = fileHandle else {
+                let err = FileOpError(message: GotooL10n.text("network.transfer.tempFileError", defaultValue: "Failed to open temporary download file"))
+                writeError = err
+                return .failure(err)
+            }
+            do {
+                try handle.write(contentsOf: data)
+                bytesWritten += Int64(data.count)
+                return .success((bytesWritten, expectedDownloadBytes))
+            } catch {
+                let err = FileOpError.from(error)
+                writeError = err
+                return .failure(err)
+            }
+        }
+        switch writeOutcome {
+        case .success(let (written, expected)):
+            TransferDelegateHelpers.reportInFlightProgress(completedBytes: written, expectedBytes: expected, to: onProgress)
+            downloadThrottle.pace(receivedBytes: data.count, for: dataTask)
+        case .failure:
+            dataTask.cancel()
+        }
+    }
+
+    public func urlSession(
         _ session: URLSession, downloadTask: URLSessionDownloadTask, didWriteData bytesWritten: Int64, totalBytesWritten: Int64,
         totalBytesExpectedToWrite: Int64
     ) {
@@ -980,6 +1112,7 @@ public final class CloudDownloadTransferDelegate: NSObject, URLSessionDownloadDe
     }
 
     public func urlSession(_ session: URLSession, downloadTask: URLSessionDownloadTask, didFinishDownloadingTo location: URL) {
+        downloadThrottle.cancel()
         if let redirectErr = guardState.currentRedirectRejectionError {
             guardState.finish(.failure(redirectErr))
             return
@@ -997,7 +1130,78 @@ public final class CloudDownloadTransferDelegate: NSObject, URLSessionDownloadDe
     }
 
     public func urlSession(_ session: URLSession, task: URLSessionTask, didCompleteWithError error: Error?) {
-        guardState.finish(guardState.mappedCompletionError(error).map(OpResult.failure) ?? .success(()))
+        downloadThrottle.cancel()
+        let (wasStreamed, tempURL, streamWriteError): (Bool, URL?, FileOpError?) = streamLock.withLock {
+            if usedStreamedDataPath, fileHandle == nil, tempFileURL == nil, writeError == nil {
+                _ = openTempFileLocked()
+            }
+            try? fileHandle?.close()
+            fileHandle = nil
+            return (usedStreamedDataPath, tempFileURL, writeError)
+        }
+        defer { cleanupTempFile() }
+
+        if let redirectErr = guardState.currentRedirectRejectionError {
+            guardState.finish(.failure(redirectErr))
+            return
+        }
+        if let streamWriteError {
+            guardState.finish(.failure(streamWriteError))
+            return
+        }
+        if let mappedError = guardState.mappedCompletionError(error) {
+            guardState.finish(.failure(mappedError))
+            return
+        }
+        if wasStreamed {
+            guard let tempURL else {
+                guardState.finish(
+                    .failure(FileOpError(message: GotooL10n.text("network.transfer.tempFileError", defaultValue: "Failed to open temporary download file")))
+                )
+                return
+            }
+            switch TransferDelegateHelpers.finalizeDownload(
+                from: tempURL, to: destinationURL, response: task.response, currentRequest: task.currentRequest,
+                originalRequest: task.originalRequest, includeErrorBodySnippet: true)
+            {
+            case .success(let finalSize):
+                onProgress(1.0, finalSize, finalSize)
+                guardState.finish(.success(()))
+            case .failure(let err):
+                guardState.finish(.failure(err))
+            }
+            return
+        }
+        guardState.finish(.success(()))
+    }
+
+    private func openTempFileLocked() -> FileOpError? {
+        let url = FileManager.default.temporaryDirectory
+            .appendingPathComponent("gotoo-cloud-dl-\(UUID().uuidString).tmp")
+        guard FileManager.default.createFile(atPath: url.path, contents: nil) else {
+            return FileOpError(message: GotooL10n.text("network.transfer.tempFileError", defaultValue: "Failed to open temporary download file"))
+        }
+        do {
+            fileHandle = try FileHandle(forWritingTo: url)
+            tempFileURL = url
+            return nil
+        } catch {
+            try? FileManager.default.removeItem(at: url)
+            return FileOpError.from(error)
+        }
+    }
+
+    private func cleanupTempFile() {
+        let urlToRemove: URL? = streamLock.withLock {
+            try? fileHandle?.close()
+            fileHandle = nil
+            let url = tempFileURL
+            tempFileURL = nil
+            return url
+        }
+        if let urlToRemove {
+            try? FileManager.default.removeItem(at: urlToRemove)
+        }
     }
 }
 
@@ -1005,8 +1209,12 @@ public final class CloudUploadTransferDelegate: NSObject, URLSessionDataDelegate
     private let onProgress: @Sendable (Double, Int64, Int64) -> Void
     private let guardState: CloudTransferGuard<(Data, HTTPURLResponse)>
     private let accumulatedData = OSAllocatedUnfairLock(initialState: Data())
+    private let expectedUploadBytes: Int64
+    private let makeUploadStream: (@Sendable () -> ThrottledUploadStream?)?
+    private let uploadStreamLock = NSLock()
+    private var activeUploadStream: ThrottledUploadStream?
 
-    public init(
+    public convenience init(
         allowedRedirectHosts: Set<String> = [],
         allowedRedirectDomainSuffixes: [String] = [],
         allowLoopbackForTesting: Bool = false,
@@ -1014,6 +1222,33 @@ public final class CloudUploadTransferDelegate: NSObject, URLSessionDataDelegate
         onProgress: @escaping @Sendable (Double, Int64, Int64) -> Void,
         completion: @escaping @Sendable (Result<(Data, HTTPURLResponse), FileOpError>) -> Void
     ) {
+        self.init(
+            allowedRedirectHosts: allowedRedirectHosts,
+            allowedRedirectDomainSuffixes: allowedRedirectDomainSuffixes,
+            allowLoopbackForTesting: allowLoopbackForTesting,
+            dnsResolver: dnsResolver,
+            expectedUploadBytes: 0,
+            uploadStream: nil,
+            makeUploadStream: nil,
+            onProgress: onProgress,
+            completion: completion
+        )
+    }
+
+    internal init(
+        allowedRedirectHosts: Set<String> = [],
+        allowedRedirectDomainSuffixes: [String] = [],
+        allowLoopbackForTesting: Bool = false,
+        dnsResolver: @escaping CloudURLValidator.DNSResolver = CloudURLValidator.systemResolveHost,
+        expectedUploadBytes: Int64 = 0,
+        uploadStream: ThrottledUploadStream? = nil,
+        makeUploadStream: (@Sendable () -> ThrottledUploadStream?)? = nil,
+        onProgress: @escaping @Sendable (Double, Int64, Int64) -> Void,
+        completion: @escaping @Sendable (Result<(Data, HTTPURLResponse), FileOpError>) -> Void
+    ) {
+        self.expectedUploadBytes = max(0, expectedUploadBytes)
+        self.activeUploadStream = uploadStream
+        self.makeUploadStream = makeUploadStream
         self.onProgress = onProgress
         self.guardState = CloudTransferGuard(
             allowedRedirectHosts: allowedRedirectHosts,
@@ -1033,9 +1268,23 @@ public final class CloudUploadTransferDelegate: NSObject, URLSessionDataDelegate
     }
 
     public func urlSession(
+        _ session: URLSession, task: URLSessionTask, needNewBodyStream completionHandler: @escaping (InputStream?) -> Void
+    ) {
+        let newStream = makeUploadStream?()
+        let previous: ThrottledUploadStream? = uploadStreamLock.withLock {
+            let old = activeUploadStream
+            activeUploadStream = newStream
+            return old
+        }
+        previous?.cancel()
+        completionHandler(newStream?.inputStream)
+    }
+
+    public func urlSession(
         _ session: URLSession, task: URLSessionTask, didSendBodyData bytesSent: Int64, totalBytesSent: Int64, totalBytesExpectedToSend: Int64
     ) {
-        TransferDelegateHelpers.reportInFlightProgress(completedBytes: totalBytesSent, expectedBytes: totalBytesExpectedToSend, to: onProgress)
+        let expected = totalBytesExpectedToSend > 0 ? totalBytesExpectedToSend : expectedUploadBytes
+        TransferDelegateHelpers.reportInFlightProgress(completedBytes: totalBytesSent, expectedBytes: expected, to: onProgress)
     }
 
     public func urlSession(_ session: URLSession, dataTask: URLSessionDataTask, didReceive data: Data) {
@@ -1043,6 +1292,13 @@ public final class CloudUploadTransferDelegate: NSObject, URLSessionDataDelegate
     }
 
     public func urlSession(_ session: URLSession, task: URLSessionTask, didCompleteWithError error: Error?) {
+        let streamToCancel: ThrottledUploadStream? = uploadStreamLock.withLock {
+            let current = activeUploadStream
+            activeUploadStream = nil
+            return current
+        }
+        streamToCancel?.cancel()
+
         if let err = guardState.mappedCompletionError(error) {
             guardState.finish(.failure(err))
             return

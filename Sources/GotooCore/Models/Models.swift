@@ -1272,6 +1272,7 @@ public struct FileEntry: Identifiable, Hashable, Sendable {
     public let ownerName: String?
     public let groupName: String?
     public let symlinkTarget: String?
+    public let remoteMD5Checksum: String?
 
     public init(
         url: URL,
@@ -1298,7 +1299,8 @@ public struct FileEntry: Identifiable, Hashable, Sendable {
         posixPermissions: Int? = nil,
         ownerName: String? = nil,
         groupName: String? = nil,
-        symlinkTarget: String? = nil
+        symlinkTarget: String? = nil,
+        remoteMD5Checksum: String? = nil
     ) {
         let resolvedName = name ?? url.lastPathComponent
         let isVirtual = isRemote || !url.isFileURL
@@ -1333,6 +1335,20 @@ public struct FileEntry: Identifiable, Hashable, Sendable {
         self.ownerName = ownerName
         self.groupName = groupName
         self.symlinkTarget = symlinkTarget
+        self.remoteMD5Checksum = Self.normalizedMD5Hex(remoteMD5Checksum)
+    }
+
+    private static func normalizedMD5Hex(_ raw: String?) -> String? {
+        guard let raw else { return nil }
+        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        guard trimmed.count == 32,
+            trimmed.unicodeScalars.allSatisfy({
+                ($0.value >= 0x30 && $0.value <= 0x39) || ($0.value >= 0x61 && $0.value <= 0x66)
+            })
+        else {
+            return nil
+        }
+        return trimmed
     }
 
     public var isEffectiveFolder: Bool { isDirectory && !isPackage }
@@ -1431,6 +1447,21 @@ public struct FileEntry: Identifiable, Hashable, Sendable {
 
     public var isHashableLocalItem: Bool {
         !isRemote && !isArchiveMember && url.isFileURL && cloudSyncState != .cloudOnly
+    }
+
+    public var isHashableItem: Bool {
+        guard !isArchiveMember else { return false }
+        if isHashableLocalItem {
+            return true
+        }
+        if CloudLocationURL.isCloudURL(url) {
+            return !isDirectory && !isGoogleWorkspaceDoc
+        }
+        if isRemote && !isDirectory {
+            let scheme = url.scheme?.lowercased() ?? ""
+            return ["sftp", "ftp", "ftps", "webdav", "webdavs", "http", "https"].contains(scheme)
+        }
+        return false
     }
 
     public func tagColorIndex(for tagName: String) -> Int? {
@@ -1549,6 +1580,112 @@ public struct FileEntry: Identifiable, Hashable, Sendable {
 
     public func hash(into hasher: inout Hasher) {
         hasher.combine(id)
+    }
+}
+
+/// Unified checksum calculation target supporting local files/folders, remote servers (SFTP/FTP/WebDAV),
+/// and cloud drive entries (Google Drive / 123Pan).
+public struct HashTarget: Identifiable, Hashable, Sendable {
+    public enum Location: Hashable, Sendable {
+        case local(url: URL, isDirectory: Bool)
+        case sftp(
+            config: ServerConnectionConfig,
+            remotePath: String,
+            password: String?,
+            tailscaleRoute: TailscaleDialRoute?
+        )
+        case ftp(
+            config: ServerConnectionConfig,
+            remotePath: String,
+            password: String?,
+            tailscaleRoute: TailscaleDialRoute?
+        )
+        case webdav(
+            config: ServerConnectionConfig,
+            remotePath: String,
+            password: String?,
+            tailscaleRoute: TailscaleDialRoute?
+        )
+        case cloud(
+            account: CloudDriveAccount,
+            remoteID: String,
+            mimeType: String?,
+            cachedMD5: String?,
+            materializedLocalURL: URL?
+        )
+    }
+
+    public let id: String
+    public let displayName: String
+    public let url: URL
+    public let byteCount: Int64?
+    public let location: Location
+
+    public init(
+        id: String? = nil,
+        displayName: String,
+        url: URL,
+        byteCount: Int64? = nil,
+        location: Location
+    ) {
+        self.id = id ?? url.absoluteString
+        self.displayName = displayName
+        self.url = url
+        self.byteCount = byteCount
+        self.location = location
+    }
+
+    public static func local(url: URL, isDirectory: Bool? = nil, byteCount: Int64? = nil) -> HashTarget {
+        let resolvedIsDir = isDirectory ?? ((try? url.resourceValues(forKeys: [.isDirectoryKey]).isDirectory) == true)
+        return HashTarget(
+            id: url.standardizedFileURL.path,
+            displayName: url.lastPathComponent,
+            url: url,
+            byteCount: byteCount,
+            location: .local(url: url, isDirectory: resolvedIsDir)
+        )
+    }
+
+    public var isRemote: Bool {
+        switch location {
+        case .local:
+            return false
+        case .sftp, .ftp, .webdav, .cloud:
+            return true
+        }
+    }
+
+    public var isDirectory: Bool {
+        if case .local(_, let isDir) = location {
+            return isDir
+        }
+        return false
+    }
+
+    public var localURL: URL? {
+        switch location {
+        case .local(let url, _):
+            return url
+        case .cloud(_, _, _, _, let materializedLocalURL):
+            return materializedLocalURL
+        case .sftp, .ftp, .webdav:
+            return nil
+        }
+    }
+
+    public var protocolLabel: String {
+        switch location {
+        case .local:
+            return "Local"
+        case .sftp:
+            return "SFTP"
+        case .ftp(let config, _, _, _):
+            return config.useTLS ? "FTPS" : "FTP"
+        case .webdav:
+            return "WebDAV"
+        case .cloud(let account, _, _, _, _):
+            return account.provider.displayName
+        }
     }
 }
 

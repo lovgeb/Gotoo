@@ -38,6 +38,10 @@ public struct RichFileMetadata: Sendable, Equatable {
     // Download origin (com.apple.metadata:kMDItemWhereFroms)
     public let whereFrom: String?
 
+    // Extended attributes & Gatekeeper quarantine (local XATTR_NOFOLLOW)
+    public let extendedAttributeCount: Int?
+    public let quarantineSummary: String?
+
     public static let empty = RichFileMetadata()
 
     public init(
@@ -60,7 +64,9 @@ public struct RichFileMetadata: Sendable, Equatable {
         textCountTruncated: Bool = false,
         appShortVersion: String? = nil,
         appBuildVersion: String? = nil,
-        whereFrom: String? = nil
+        whereFrom: String? = nil,
+        extendedAttributeCount: Int? = nil,
+        quarantineSummary: String? = nil
     ) {
         self.imageSummary = imageSummary
         self.imageDimensions = imageDimensions
@@ -82,6 +88,8 @@ public struct RichFileMetadata: Sendable, Equatable {
         self.appShortVersion = appShortVersion
         self.appBuildVersion = appBuildVersion
         self.whereFrom = whereFrom
+        self.extendedAttributeCount = extendedAttributeCount
+        self.quarantineSummary = quarantineSummary
     }
 
     public var isEmpty: Bool {
@@ -104,6 +112,8 @@ public struct RichFileMetadata: Sendable, Equatable {
             && appShortVersion == nil
             && appBuildVersion == nil
             && whereFrom == nil
+            && extendedAttributeCount == nil
+            && quarantineSummary == nil
     }
 
     public var formattedCaptureDate: String? {
@@ -159,6 +169,11 @@ public struct RichFileMetadata: Sendable, Equatable {
         return String(format: fmt, Int64(words), Int64(lines))
     }
 
+    public var formattedExtendedAttributeCount: String? {
+        guard let count = extendedAttributeCount, count > 0 else { return nil }
+        return count == 1 ? "1 attribute" : "\(count) attributes"
+    }
+
     private static let captureDateFormatStyle = Date.VerbatimFormatStyle(
         format:
             "\(year: .padded(4))-\(month: .twoDigits)-\(day: .twoDigits) \(hour: .twoDigits(clock: .twentyFourHour, hourCycle: .zeroBased)):\(minute: .twoDigits)",
@@ -204,6 +219,11 @@ public enum RichMetadataService: Sendable {
         let whereFrom = extractWhereFrom(for: url)
         if isCancelled?() == true || Task.isCancelled { return .empty }
 
+        let xattrSummary = ExtendedAttributesService.inspectSummary(at: url)
+        let xattrCount: Int? = xattrSummary.attributeCount > 0 ? xattrSummary.attributeCount : nil
+        let quarantineSummary = xattrSummary.quarantine?.compactSummary
+        if isCancelled?() == true || Task.isCancelled { return .empty }
+
         let ext = url.pathExtension.lowercased()
 
         // 1. App bundle (.app)
@@ -212,13 +232,19 @@ public enum RichMetadataService: Sendable {
             return RichFileMetadata(
                 appShortVersion: appVer.shortVersion,
                 appBuildVersion: appVer.buildVersion,
-                whereFrom: whereFrom
+                whereFrom: whereFrom,
+                extendedAttributeCount: xattrCount,
+                quarantineSummary: quarantineSummary
             )
         }
 
-        // Plain directories only surface download origin if present
+        // Plain directories only surface download origin and extended attributes if present
         if isDirectory && !isPackage {
-            return RichFileMetadata(whereFrom: whereFrom)
+            return RichFileMetadata(
+                whereFrom: whereFrom,
+                extendedAttributeCount: xattrCount,
+                quarantineSummary: quarantineSummary
+            )
         }
 
         // 2. Photo (ImageIO)
@@ -231,7 +257,9 @@ public enum RichMetadataService: Sendable {
                 lensModel: imgMeta?.lensModel,
                 colorProfile: imgMeta?.colorProfile,
                 captureDate: imgMeta?.captureDate,
-                whereFrom: whereFrom
+                whereFrom: whereFrom,
+                extendedAttributeCount: xattrCount,
+                quarantineSummary: quarantineSummary
             )
         }
 
@@ -243,7 +271,9 @@ public enum RichMetadataService: Sendable {
                 pdfTitle: pdf.title,
                 pdfAuthor: pdf.author,
                 pdfCreator: pdf.creator,
-                whereFrom: whereFrom
+                whereFrom: whereFrom,
+                extendedAttributeCount: xattrCount,
+                quarantineSummary: quarantineSummary
             )
         }
 
@@ -256,7 +286,9 @@ public enum RichMetadataService: Sendable {
                 videoWidth: video.width,
                 videoHeight: video.height,
                 videoFrameRate: video.frameRate,
-                whereFrom: whereFrom
+                whereFrom: whereFrom,
+                extendedAttributeCount: xattrCount,
+                quarantineSummary: quarantineSummary
             )
         }
 
@@ -267,12 +299,18 @@ public enum RichMetadataService: Sendable {
                     textWordCount: counts.words,
                     textLineCount: counts.lines,
                     textCountTruncated: counts.truncated,
-                    whereFrom: whereFrom
+                    whereFrom: whereFrom,
+                    extendedAttributeCount: xattrCount,
+                    quarantineSummary: quarantineSummary
                 )
             }
         }
 
-        return RichFileMetadata(whereFrom: whereFrom)
+        return RichFileMetadata(
+            whereFrom: whereFrom,
+            extendedAttributeCount: xattrCount,
+            quarantineSummary: quarantineSummary
+        )
     }
 
     // MARK: - PDF (PDFKit)

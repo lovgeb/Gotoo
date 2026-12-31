@@ -1752,4 +1752,129 @@ struct KeyboardFocusAndKeyViewLoopTests {
         let inMaximizedLoop = maximizedLoop.contains(where: { $0 === handle })
         #expect(!inMaximizedLoop)
     }
+
+    @MainActor
+    @Test("Embedded AutoInbox rebuilds key-view loop on tab/data changes, focuses promptField on edit, and restores focus after mutations")
+    func embeddedAutoInboxControllerDrivenLoopAndFocusRestoration() async throws {
+        GotooKeyboardNavigation.fullKeyboardAccessOverrideForTesting = true
+        defer { GotooKeyboardNavigation.fullKeyboardAccessOverrideForTesting = nil }
+
+        let dir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("gotoo-kvl-inbox-focus-\(UUID().uuidString)", isDirectory: true)
+        let watchDir = dir.appendingPathComponent("Watch", isDirectory: true)
+        try FileManager.default.createDirectory(at: watchDir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        try Data("a".utf8).write(to: watchDir.appendingPathComponent("invoice-a.pdf"))
+        try Data("b".utf8).write(to: watchDir.appendingPathComponent("invoice-b.pdf"))
+
+        let db = try SQLiteDatabase(url: dir.appendingPathComponent("focus.sqlite"))
+        let engine = AutoInboxEngine(database: db)
+        let rule1 = WatchRuleCompiler.compile(
+            prompt: "Archive PDF invoices in \(watchDir.path) by year to \(dir.path)/Finance/{YYYY}",
+            executionMode: .reviewFirst
+        )
+        let rule2 = WatchRuleCompiler.compile(
+            prompt: "Move dmg installers in \(watchDir.path) older than 30 days to Trash",
+            executionMode: .reviewFirst
+        )
+        try engine.saveRule(rule1)
+        try engine.saveRule(rule2)
+        _ = await engine.evaluateRule(rule1)
+
+        let panel = BottomAIPanelView(frame: NSRect(x: 0, y: 0, width: 760, height: BottomAIPanelView.defaultHeight))
+        let hostWin = makeTestWindow(contentView: panel)
+
+        let inboxWin = AutoInboxRulesWindowController(engine: engine, embedded: true)
+        inboxWin.confirmAutoExecution = { _ in true }
+        panel.setMode(.inbox)
+        panel.mountContentView(inboxWin.rootView, for: .inbox)
+        panel.mountHeaderAccessory(inboxWin.embeddedHeaderAccessoryView, for: .inbox)
+        panel.layoutSubtreeIfNeeded()
+
+        // 1. Controller-driven key-view-loop rebuild in embedded mode (no manual GotooKeyViewLoop.rebuild)
+        inboxWin.reloadData()
+        let pendingLoop = walkKeyViewLoop(in: hostWin)
+        #expect(pendingLoop.closed)
+        #expect(!pendingLoop.visited.isEmpty)
+
+        // Focus skip button on pending row 0, skip it, verify focus restores to remaining row 0
+        #expect(inboxWin.pendingTableForTesting.numberOfRows == 2)
+        let pendingCell0 = try #require(inboxWin.pendingTableForTesting.view(atColumn: 0, row: 0, makeIfNecessary: true))
+        pendingCell0.layoutSubtreeIfNeeded()
+        let pendingControls0 = GotooKeyViewLoop.focusableViews(in: pendingCell0)
+        let skipBtn0 = try #require(pendingControls0.first)
+        #expect(hostWin.makeFirstResponder(skipBtn0))
+        inboxWin.skipPendingRowForTesting(0)
+        #expect((hostWin.firstResponder as? NSView)?.isDescendant(of: inboxWin.pendingTableForTesting) == true)
+
+        // Clear all remaining pending items: focus falls back cleanly to header/table control
+        inboxWin.clearAllPendingForTesting()
+        #expect(hostWin.firstResponder is NSView)
+
+        // 2. Switch to Rules tab: controller-driven rebuild updates loop automatically
+        inboxWin.switchTab(1)
+        panel.layoutSubtreeIfNeeded()
+        let rulesLoop = walkKeyViewLoop(in: hostWin)
+        #expect(rulesLoop.closed)
+        #expect(rulesLoop.visited.contains(where: { $0 === inboxWin.promptFieldForTesting.textField }))
+
+        // 3. beginEditingRule focuses promptField.textField even in embedded mode
+        inboxWin.editRuleRowForTesting(0)
+        let responderAfterEdit = hostWin.firstResponder
+        let focusedPrompt =
+            (responderAfterEdit === inboxWin.promptFieldForTesting.textField)
+            || ((responderAfterEdit as? NSTextView)?.delegate as? NSTextField === inboxWin.promptFieldForTesting.textField)
+        #expect(focusedPrompt)
+
+        // 4. Focus toggle on rule row 0, toggle & switch mode, verify focus stays on rule row 0
+        let ruleCell0 = try #require(inboxWin.rulesTableForTesting.view(atColumn: 0, row: 0, makeIfNecessary: true))
+        ruleCell0.layoutSubtreeIfNeeded()
+        let ruleToggle0 = try #require(GotooKeyViewLoop.focusableViews(in: ruleCell0).first(where: { $0 is GotooToggleSwitch }))
+        #expect(hostWin.makeFirstResponder(ruleToggle0))
+
+        inboxWin.toggleRuleRowForTesting(0, enabled: false)
+        #expect(hostWin.firstResponder is GotooToggleSwitch)
+
+        inboxWin.switchRuleModeRowForTesting(0)
+        #expect(hostWin.firstResponder is GotooToggleSwitch)
+
+        // 5. Delete rule row 0: focus restores to adjacent remaining row
+        inboxWin.deleteRuleRowForTesting(0)
+        #expect((hostWin.firstResponder as? NSView)?.isDescendant(of: inboxWin.rulesTableForTesting) == true)
+
+        // 6. Delete last rule with Full Keyboard Access disabled: falls back gracefully to promptField or table
+        GotooKeyboardNavigation.fullKeyboardAccessOverrideForTesting = false
+        inboxWin.deleteRuleRowForTesting(0)
+        let fallbackResponder = hostWin.firstResponder
+        let isGracefulFallback =
+            (fallbackResponder === inboxWin.promptFieldForTesting.textField)
+            || ((fallbackResponder as? NSTextView)?.delegate as? NSTextField === inboxWin.promptFieldForTesting.textField)
+            || (fallbackResponder === inboxWin.rulesTableForTesting)
+        #expect(isGracefulFallback)
+
+        // 7. Sibling dual-host controllers rebuild embedded/standalone loops without regressions
+        GotooKeyboardNavigation.fullKeyboardAccessOverrideForTesting = true
+        let dedupeWin = DedupeStudioWindowController(directory: dir, precomputedGroups: [], embedded: true)
+        panel.setMode(.dedupe)
+        panel.mountContentView(dedupeWin.rootView, for: .dedupe)
+        panel.mountHeaderAccessory(dedupeWin.embeddedHeaderAccessoryView, for: .dedupe)
+        panel.layoutSubtreeIfNeeded()
+        dedupeWin.rebuildKeyViewLoop()
+        #expect(walkKeyViewLoop(in: hostWin).closed)
+
+        let timelineWin = TransactionTimelineWindowController(journal: TransactionJournal(database: db), embedded: true)
+        panel.setMode(.timeline)
+        panel.mountContentView(timelineWin.rootView, for: .timeline)
+        panel.mountHeaderAccessory(timelineWin.embeddedHeaderAccessoryView, for: .timeline)
+        panel.layoutSubtreeIfNeeded()
+        timelineWin.rebuildKeyViewLoop()
+        #expect(walkKeyViewLoop(in: hostWin).closed)
+
+        let smartCleanWin = SmartCleanWindowController(undoService: UndoService(), autoScan: false)
+        defer { smartCleanWin.close() }
+        if let scWindow = smartCleanWin.window {
+            #expect(walkKeyViewLoop(in: scWindow).closed)
+        }
+    }
 }

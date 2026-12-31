@@ -57,6 +57,7 @@ public enum NotificationActivationAction: Sendable, Equatable {
     case openTailscalePreferences
     case openTasks
     case openSyncPreset(UUID)
+    case openConnectServer
 }
 
 /// 通知路由决策结果，区分静默屏蔽、仅更新角标/符号、状态栏与角标提示、以及系统通知中心投递。
@@ -191,6 +192,8 @@ public struct SystemNotificationDelivery: NotificationDelivering, Sendable {
             case .openSyncPreset(let presetID):
                 userInfo[activationKindUserInfoKey] = "openSyncPreset"
                 userInfo[syncPresetIDUserInfoKey] = presetID.uuidString
+            case .openConnectServer:
+                userInfo[activationKindUserInfoKey] = "openConnectServer"
             }
         } else if let revealURL = payload.revealURL, revealURL.isFileURL {
             userInfo[revealPathUserInfoKey] = revealURL.standardizedFileURL.path
@@ -450,6 +453,75 @@ public final class NotificationService: NSObject, UNUserNotificationCenterDelega
             isSilentAutoSaveBack: isSilentAutoSaveBack,
             durationSeconds: durationSeconds
         ).deliversSystemNotification
+    }
+
+    /// 路由任务队列清空后的单条汇总完成通知，点击横幅后激活任务队列窗口。
+    @discardableResult
+    public func notifyQueueDrained(
+        completedCount: Int,
+        failedCount: Int,
+        settings overrideSettings: NotificationSettings? = nil,
+        at overrideDate: Date? = nil,
+        isUrgent: Bool = false
+    ) -> NotificationRoutingDecision {
+        let safeCompleted = max(0, completedCount)
+        let safeFailed = max(0, failedCount)
+        guard safeCompleted + safeFailed > 0 else {
+            return .suppressed(reason: "empty_queue_drain")
+        }
+
+        let settings = overrideSettings ?? settingsProvider()
+        let now = overrideDate ?? nowProvider()
+        if !isUrgent && Self.isInQuietHours(settings: settings, at: now, calendar: calendar) {
+            return .suppressed(reason: "quiet_hours")
+        }
+
+        let title = GotooL10n.text(
+            "taskQueue.notification.queueFinishedTitle",
+            defaultValue: "Transfer Queue Completed"
+        )
+        let subtitle = GotooL10n.text(
+            "taskQueue.window.title",
+            defaultValue: "Transfer Queue"
+        )
+        let body: String
+        if safeFailed > 0 && safeCompleted > 0 {
+            body = String(
+                format: GotooL10n.text(
+                    "taskQueue.notification.queueFinishedMixedBodyFormat",
+                    defaultValue: "%lld completed, %lld failed"
+                ),
+                Int64(safeCompleted),
+                Int64(safeFailed)
+            )
+        } else if safeFailed > 0 {
+            body = String(
+                format: GotooL10n.text(
+                    "taskQueue.notification.queueFinishedFailedBodyFormat",
+                    defaultValue: "%lld transfer(s) failed"
+                ),
+                Int64(safeFailed)
+            )
+        } else {
+            body = String(
+                format: GotooL10n.text(
+                    "taskQueue.notification.queueFinishedSuccessBodyFormat",
+                    defaultValue: "%lld transfer(s) completed"
+                ),
+                Int64(safeCompleted)
+            )
+        }
+
+        let payload = NotificationPayload(
+            category: .localFile,
+            title: title,
+            subtitle: subtitle,
+            body: body,
+            silentSound: false,
+            activationAction: .openTasks
+        )
+        dispatchDelivery(payload)
+        return .systemNotification
     }
 
     /// 路由远程连接、服务器、Tailscale 与 SSH 状态通知。
@@ -751,6 +823,8 @@ public final class NotificationService: NSObject, UNUserNotificationCenterDelega
             } else {
                 resolvedAction = nil
             }
+        case "openConnectServer":
+            resolvedAction = .openConnectServer
         case "revealURL":
             if let revealPath, !revealPath.isEmpty {
                 resolvedAction = .revealURL(URL(fileURLWithPath: revealPath).standardizedFileURL)

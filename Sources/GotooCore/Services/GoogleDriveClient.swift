@@ -1660,7 +1660,8 @@ public final class GoogleDriveClient: Sendable {
             remoteParentIDs: file.parents,
             mimeType: file.mimeType,
             cloudSyncState: syncState,
-            sizeOnDisk: diskSize
+            sizeOnDisk: diskSize,
+            remoteMD5Checksum: isDir ? nil : file.md5Checksum
         )
     }
 

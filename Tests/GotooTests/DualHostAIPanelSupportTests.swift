@@ -37,7 +37,10 @@ struct DualHostAIPanelSupportTests {
 
         #expect(overlay.hitTest(NSPoint(x: 160, y: 60)) == nil)
         #expect(overlay.hitTest(.zero) == nil)
-        #expect(overlay.subtitleLabelForTesting.lineBreakMode == .byTruncatingTail)
+        #expect(overlay.titleLabelForTesting.lineBreakMode == .byWordWrapping)
+        #expect(overlay.titleLabelForTesting.maximumNumberOfLines == 0)
+        #expect(overlay.subtitleLabelForTesting.lineBreakMode == .byWordWrapping)
+        #expect(overlay.subtitleLabelForTesting.maximumNumberOfLines == 0)
         #expect(overlay.iconViewForTesting.constraints.contains { $0.firstAttribute == .width && $0.constant == 26 })
         #expect(overlay.iconViewForTesting.constraints.contains { $0.firstAttribute == .height && $0.constant == 26 })
 
@@ -165,5 +168,81 @@ struct DualHostAIPanelSupportTests {
         #expect(timelineCloseCount == 1)
         let embeddedTimelineOverlay = try #require(findFirst(ofType: PanelEmptyOverlayView.self, in: embeddedTimeline.rootView))
         #expect(embeddedTimelineOverlay.hitTest(NSPoint(x: 10, y: 10)) == nil)
+    }
+
+    @MainActor
+    @Test("PanelEmptyOverlayView conforms to TextScaleResponsive and scales icon and wrapping fonts at 200%")
+    func panelEmptyOverlayScalesTo200Percent() {
+        let prevScale = DesignTokens.activeTextScale
+        defer { DesignTokens.configureTextScale(prevScale) }
+
+        DesignTokens.configureTextScale(1.0)
+        let overlay = PanelEmptyOverlayView(
+            symbolName: "tray",
+            title: "No pending suggestions",
+            subtitle: "Click the scan icon above, or switch to Rules to create a natural-language rule",
+            symbolPointSize: 18,
+            iconBoxSize: 22,
+            titleFontSize: 11.5
+        )
+        #expect(overlay is any TextScaleResponsive)
+        let baseTitlePt = overlay.titleLabelForTesting.font?.pointSize ?? 0
+        let baseSubPt = overlay.subtitleLabelForTesting.font?.pointSize ?? 0
+
+        DesignTokens.configureTextScale(2.0)
+        overlay.applyTextScale()
+        overlay.frame = NSRect(x: 0, y: 0, width: 260, height: 180)
+        overlay.layoutSubtreeIfNeeded()
+
+        #expect(overlay.iconViewForTesting.constraints.contains { $0.firstAttribute == .width && $0.constant == DesignTokens.scaledDimension(22) })
+        #expect(overlay.iconViewForTesting.constraints.contains { $0.firstAttribute == .height && $0.constant == DesignTokens.scaledDimension(22) })
+        #expect((overlay.titleLabelForTesting.font?.pointSize ?? 0) > baseTitlePt)
+        #expect((overlay.subtitleLabelForTesting.font?.pointSize ?? 0) > baseSubPt)
+        #expect(overlay.subtitleLabelForTesting.lineBreakMode == .byWordWrapping)
+        #expect(overlay.subtitleLabelForTesting.maximumNumberOfLines == 0)
+    }
+
+    @MainActor
+    @Test("DualHostWindowChrome rebuilds embedded key-view loop via callback or enclosing host window")
+    func dualHostChromeEmbeddedKeyViewLoopRebuild() throws {
+        GotooKeyboardNavigation.fullKeyboardAccessOverrideForTesting = true
+        defer { GotooKeyboardNavigation.fullKeyboardAccessOverrideForTesting = nil }
+
+        let dir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("gotoo-dualhost-kvl-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        let db = try SQLiteDatabase(url: dir.appendingPathComponent("test.sqlite"))
+        let panel = BottomAIPanelView(frame: NSRect(x: 0, y: 0, width: 720, height: BottomAIPanelView.defaultHeight))
+        let hostWin = NSWindow(
+            contentRect: NSRect(x: 0, y: 0, width: 720, height: BottomAIPanelView.defaultHeight),
+            styleMask: [.titled, .closable, .resizable],
+            backing: .buffered,
+            defer: false
+        )
+        hostWin.contentView = panel
+
+        let inbox = AutoInboxRulesWindowController(engine: AutoInboxEngine(database: db), embedded: true)
+        panel.setMode(.inbox)
+        panel.mountContentView(inbox.rootView, for: .inbox)
+        panel.mountHeaderAccessory(inbox.embeddedHeaderAccessoryView, for: .inbox)
+        panel.layoutSubtreeIfNeeded()
+
+        #expect(DualHostWindowChrome.activeWindow(window: inbox.window, rootView: inbox.rootView) === hostWin)
+
+        // Without callback: rebuilds via enclosing BottomAIPanelView
+        let rebuilt = DualHostWindowChrome.rebuildKeyViewLoop(
+            window: inbox.window,
+            rootView: inbox.rootView,
+            isEmbedded: true
+        )
+        #expect(!rebuilt.isEmpty)
+
+        // With callback: routes rebuild request to host controller
+        var callbackCount = 0
+        inbox.onKeyViewLoopNeedsRebuild = { callbackCount += 1 }
+        inbox.switchTab(1)
+        #expect(callbackCount >= 1)
     }
 }
