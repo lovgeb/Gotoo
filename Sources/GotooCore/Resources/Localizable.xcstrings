@@ -24851,6 +24851,54 @@
         }
       }
     },
+    "fileOp.error.finderTrashControlChars": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Path contains unsupported control characters and cannot be moved to Trash via Finder"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "路径包含不支持的控制字符，无法通过访达移到废纸篓"
+          }
+        }
+      }
+    },
+    "fileOp.error.finderTrashFailedCode": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Move to Trash via Finder failed (error code %lld)"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "通过访达移到废纸篓失败（错误码 %lld）"
+          }
+        }
+      }
+    },
+    "fileOp.error.finderTrashScriptFailed": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Unable to build Finder Move to Trash script"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "无法构建访达移到废纸篓脚本"
+          }
+        }
+      }
+    },
     "fileOp.error.getPTYPathFailed": {
       "localizations": {
         "en": {
@@ -34712,166 +34760,6 @@
         }
       }
     },
-    "home.background.dropHint": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Drop image to set Home wallpaper"
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "拖放图片以设为首页壁纸"
-          }
-        }
-      }
-    },
-    "home.background.matchSidebar": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Match the Sidebar"
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "匹配侧栏背景"
-          }
-        }
-      }
-    },
-    "home.background.matchSidebarTooltip": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Tint and frost the sidebar to harmonize with the active Home background"
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "使侧栏呈现磨砂着色效果，与当前首页背景协调统一"
-          }
-        }
-      }
-    },
-    "home.background.style": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Style"
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "样式"
-          }
-        }
-      }
-    },
-    "home.background.style.mosaic": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Mosaic"
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "马赛克"
-          }
-        }
-      }
-    },
-    "home.background.style.mosaicTooltip": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Render custom wallpaper as a geometric coloured-square mosaic"
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "以几何彩色方块马赛克样式渲染自定义壁纸"
-          }
-        }
-      }
-    },
-    "home.background.style.photo": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Photo"
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "照片"
-          }
-        }
-      }
-    },
-    "home.background.style.photoTooltip": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Render custom wallpaper as a full-detail photo"
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "以完整细节的照片样式渲染自定义壁纸"
-          }
-        }
-      }
-    },
-    "home.customize.colorfulSidebarIcons": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Colourful Sidebar Icons"
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "彩色侧栏图标"
-          }
-        }
-      }
-    },
-    "home.customize.colorfulSidebarIconsTooltip": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Tint sidebar locations, volumes, and smart sections with semantic colours"
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "为侧栏位置、磁盘卷和智能分组图标启用语义色彩"
-          }
-        }
-      }
-    },
     "home.background.blur": {
       "localizations": {
         "en": {
@@ -34916,6 +34804,54 @@
           "stringUnit": {
             "state": "translated",
             "value": "选择本地图片作为主页背景"
+          }
+        }
+      }
+    },
+    "home.background.dropHint": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Drop image to set Home wallpaper"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "拖放图片以设为首页壁纸"
+          }
+        }
+      }
+    },
+    "home.background.matchSidebar": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Match the Sidebar"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "匹配侧栏背景"
+          }
+        }
+      }
+    },
+    "home.background.matchSidebarTooltip": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Tint and frost the sidebar to harmonize with the active Home background"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "使侧栏呈现磨砂着色效果，与当前首页背景协调统一"
           }
         }
       }
@@ -35076,6 +35012,86 @@
           "stringUnit": {
             "state": "translated",
             "value": "暖沙"
+          }
+        }
+      }
+    },
+    "home.background.style": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Style"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "样式"
+          }
+        }
+      }
+    },
+    "home.background.style.mosaic": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Mosaic"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "马赛克"
+          }
+        }
+      }
+    },
+    "home.background.style.mosaicTooltip": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Render custom wallpaper as a geometric coloured-square mosaic"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "以几何彩色方块马赛克样式渲染自定义壁纸"
+          }
+        }
+      }
+    },
+    "home.background.style.photo": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Photo"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "照片"
+          }
+        }
+      }
+    },
+    "home.background.style.photoTooltip": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Render custom wallpaper as a full-detail photo"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "以完整细节的照片样式渲染自定义壁纸"
           }
         }
       }
@@ -35268,6 +35284,38 @@
           "stringUnit": {
             "state": "translated",
             "value": "自定义主页组件与背景"
+          }
+        }
+      }
+    },
+    "home.customize.colorfulSidebarIcons": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Colourful Sidebar Icons"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "彩色侧栏图标"
+          }
+        }
+      }
+    },
+    "home.customize.colorfulSidebarIconsTooltip": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Tint sidebar locations, volumes, and smart sections with semantic colours"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "为侧栏位置、磁盘卷和智能分组图标启用语义色彩"
           }
         }
       }
@@ -42946,6 +42994,54 @@
         }
       }
     },
+    "paste.error.remoteCopyFailed": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Remote copy failed"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "远程复制失败"
+          }
+        }
+      }
+    },
+    "paste.error.remoteCopyUnsupported": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Server-side remote copy is not supported for this protocol"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "当前协议不支持服务端远程复制"
+          }
+        }
+      }
+    },
+    "paste.error.remoteCopyUnsupportedFTP": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "FTP does not support server-side copy"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "FTP 协议不支持服务端复制"
+          }
+        }
+      }
+    },
     "paste.error.remoteDeleteUnsupported": {
       "localizations": {
         "en": {
@@ -43134,6 +43230,22 @@
           "stringUnit": {
             "state": "translated",
             "value": "%@：目标路径不安全"
+          }
+        }
+      }
+    },
+    "paste.status.allCopiesSkipped": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Skipped all conflicting copy items"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "已跳过所有冲突的复制项目"
           }
         }
       }
@@ -43394,6 +43506,54 @@
         }
       }
     },
+    "paste.status.remoteCopyCancelled": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Remote copy cancelled"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "已取消远程复制"
+          }
+        }
+      }
+    },
+    "paste.status.remoteCopyCompleted": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Copied %lld items in %@"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "已复制 %lld 项（%@）"
+          }
+        }
+      }
+    },
+    "paste.status.remoteCopyFallingBackToStaged": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Server does not support direct copy; falling back to local staged copy…"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "服务器不支持服务端直接复制，正在回退到本地中转复制…"
+          }
+        }
+      }
+    },
     "paste.status.remoteMoveCancelled": {
       "localizations": {
         "en": {
@@ -43534,6 +43694,22 @@
           "stringUnit": {
             "state": "translated",
             "value": "从云端移动 %lld 项 → %@"
+          }
+        }
+      }
+    },
+    "paste.task.remoteCopy": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Copy %lld remote items in %@"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "复制 %lld 个远程项目（%@）"
           }
         }
       }
@@ -44594,6 +44770,40 @@
         }
       }
     },
+    "plugin.agents.error.embeddedLaunchFailed": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Unable to launch agent in embedded terminal"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "无法在内置终端中启动代理"
+          }
+        }
+      }
+    },
+    "plugin.agents.error.invalidAgent": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Unsupported or missing AI agent identifier"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "不支持或缺少 AI 代理标识"
+          }
+        }
+      }
+    },
     "plugin.agents.error.invalidCopyDirectory": {
       "extractionState": "manual",
       "localizations": {
@@ -44607,6 +44817,40 @@
           "stringUnit": {
             "state": "translated",
             "value": "无法解析源目录或目标目录"
+          }
+        }
+      }
+    },
+    "plugin.agents.error.invalidServerName": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Invalid MCP server name"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "无效的 MCP 服务器名称"
+          }
+        }
+      }
+    },
+    "plugin.agents.error.invalidSharePath": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "MCP configuration path could not be validated"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "无法校验 MCP 配置文件路径"
           }
         }
       }
@@ -44628,6 +44872,40 @@
         }
       }
     },
+    "plugin.agents.error.invalidTargetClient": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Unsupported target MCP client"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "不支持的目标 MCP 客户端"
+          }
+        }
+      }
+    },
+    "plugin.agents.error.invalidTargetJSON": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Target configuration file is not a valid JSON object"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "目标配置文件不是有效的 JSON 对象"
+          }
+        }
+      }
+    },
     "plugin.agents.error.listenerNotFound": {
       "extractionState": "manual",
       "localizations": {
@@ -44641,6 +44919,23 @@
           "stringUnit": {
             "state": "translated",
             "value": "未找到与此进程匹配的活跃本地监听端口"
+          }
+        }
+      }
+    },
+    "plugin.agents.error.mcpConflict": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "MCP server \"%@\" already exists in %@"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "MCP 服务器“%@”已存在于 %@ 中"
           }
         }
       }
@@ -44679,6 +44974,40 @@
         }
       }
     },
+    "plugin.agents.error.sameShareTarget": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Target agent config file is the same as the source config file"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "目标代理配置文件与源配置文件相同"
+          }
+        }
+      }
+    },
+    "plugin.agents.error.serverNotFound": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "MCP server definition was not found in the source config"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "在源配置中未找到该 MCP 服务器定义"
+          }
+        }
+      }
+    },
     "plugin.agents.error.stopFailed": {
       "extractionState": "manual",
       "localizations": {
@@ -44713,6 +45042,57 @@
         }
       }
     },
+    "plugin.agents.error.terminalHostUnavailable": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Terminal host is unavailable in this window"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "当前窗口中终端宿主不可用"
+          }
+        }
+      }
+    },
+    "plugin.agents.error.undoNotFound": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Undo snapshot is no longer available"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "撤销快照已不可用"
+          }
+        }
+      }
+    },
+    "plugin.agents.error.unreadableTargetConfig": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Unable to read existing target MCP configuration file"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "无法读取现有的目标 MCP 配置文件"
+          }
+        }
+      }
+    },
     "plugin.agents.error.unrecognizedConfigPath": {
       "extractionState": "manual",
       "localizations": {
@@ -44730,6 +45110,23 @@
         }
       }
     },
+    "plugin.agents.error.unsafeLaunchPath": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Working directory or executable path contains unsafe control characters"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "工作目录或可执行文件路径包含不安全的控制字符"
+          }
+        }
+      }
+    },
     "plugin.agents.status.alreadyStopped": {
       "extractionState": "manual",
       "localizations": {
@@ -44743,6 +45140,57 @@
           "stringUnit": {
             "state": "translated",
             "value": "进程已停止"
+          }
+        }
+      }
+    },
+    "plugin.agents.status.cliNotInstalled": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%@ CLI (%@) is not installed"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "未安装 %@ CLI（%@）"
+          }
+        }
+      }
+    },
+    "plugin.agents.status.launchedInEmbedded": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Started %@ in embedded terminal"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "已在内置终端中启动 %@"
+          }
+        }
+      }
+    },
+    "plugin.agents.status.launchedInTerminal": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Started %@ in %@"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "已在 %2$@ 中启动 %1$@"
           }
         }
       }
@@ -46418,6 +46866,40 @@
           "stringUnit": {
             "state": "translated",
             "value": "检查 AI 代理与 MCP 配置"
+          }
+        }
+      }
+    },
+    "plugin.permission.agentsConfigWrite": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Modify AI agent and MCP configurations"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "修改 AI 代理与 MCP 配置"
+          }
+        }
+      }
+    },
+    "plugin.permission.agentsLaunch": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Launch AI coding agents in terminal"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "在终端中启动 AI 编程代理"
           }
         }
       }
@@ -54272,38 +54754,6 @@
         }
       }
     },
-    "prefs.locations.colorfulSidebarIconsSub": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Tint sidebar locations, volumes, and smart sections with semantic colours while keeping custom folder and tag colours"
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "为侧栏位置、磁盘卷和智能分组启用语义图标色彩，同时保留自定义文件夹和标签颜色"
-          }
-        }
-      }
-    },
-    "prefs.locations.colorfulSidebarIconsTitle": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Colourful Sidebar Icons"
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "彩色侧栏图标"
-          }
-        }
-      }
-    },
     "prefs.locations.addQuickLaunchBtn": {
       "localizations": {
         "en": {
@@ -54396,6 +54846,38 @@
           "stringUnit": {
             "state": "translated",
             "value": "尚未接入云盘 · 支持 Google Drive 与 123云盘（钥匙串存储）"
+          }
+        }
+      }
+    },
+    "prefs.locations.colorfulSidebarIconsSub": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Tint sidebar locations, volumes, and smart sections with semantic colours while keeping custom folder and tag colours"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "为侧栏位置、磁盘卷和智能分组启用语义图标色彩，同时保留自定义文件夹和标签颜色"
+          }
+        }
+      }
+    },
+    "prefs.locations.colorfulSidebarIconsTitle": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Colourful Sidebar Icons"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "彩色侧栏图标"
           }
         }
       }
@@ -65462,6 +65944,150 @@
         }
       }
     },
+    "remoteCopy.action.sshCopy": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Run remote SSH copy"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "执行远程 SSH 复制"
+          }
+        }
+      }
+    },
+    "remoteCopy.action.webdavCopy": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Copy remote WebDAV item"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "复制远程 WebDAV 项目"
+          }
+        }
+      }
+    },
+    "remoteCopy.error.cannotCopyIntoSelf": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Cannot copy an item into itself or one of its subfolders"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "无法将项目复制到自身或其子文件夹中"
+          }
+        }
+      }
+    },
+    "remoteCopy.error.invalidCopyTarget": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Invalid remote copy source or destination path"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "无效的远程复制源路径或目标路径"
+          }
+        }
+      }
+    },
+    "remoteCopy.error.invalidWebDAVAddress": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Invalid WebDAV address"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "无效的 WebDAV 地址"
+          }
+        }
+      }
+    },
+    "remoteCopy.error.sshShellUnavailable": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "SSH shell access is unavailable on this server for server-side copy"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "该服务器未开放 SSH Shell 访问权限，无法执行服务端复制"
+          }
+        }
+      }
+    },
+    "remoteCopy.error.sshTimeout": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Remote SSH copy timed out"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "远程 SSH 复制超时"
+          }
+        }
+      }
+    },
+    "remoteCopy.error.webdavHTTPFailed": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Remote WebDAV copy failed: HTTP %d"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "远程 WebDAV 复制失败：HTTP %d"
+          }
+        }
+      }
+    },
+    "remoteCopy.error.webdavUnsupportedHTTP": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "WebDAV server does not support server-side COPY (HTTP %d)"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "WebDAV 服务器不支持服务端 COPY（HTTP %d）"
+          }
+        }
+      }
+    },
     "remoteEdit.autoSaveBackTitle": {
       "localizations": {
         "en": {
@@ -69227,6 +69853,118 @@
         }
       }
     },
+    "sidebar.favorite.locatePanelMessage": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Choose the new location for \"%@\"."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "为“%@”选择新位置。"
+          }
+        }
+      }
+    },
+    "sidebar.favorite.locatePanelPrompt": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Locate"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "定位"
+          }
+        }
+      }
+    },
+    "sidebar.favorite.locatePanelTitle": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Locate Favorite"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "定位收藏项目"
+          }
+        }
+      }
+    },
+    "sidebar.favorite.missingShort": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Not Found"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "未找到"
+          }
+        }
+      }
+    },
+    "sidebar.favorite.missingTooltip": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Item cannot be found. Click to locate…"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "找不到此项目，点击重新定位…"
+          }
+        }
+      }
+    },
+    "sidebar.favorite.preview.empty": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "No visible items"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "无可见项目"
+          }
+        }
+      }
+    },
+    "sidebar.favorite.relocatedStatus": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Relocated favorite: %@"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "已重新定位收藏：%@"
+          }
+        }
+      }
+    },
     "sidebar.filter.activeTooltip": {
       "localizations": {
         "en": {
@@ -69833,6 +70571,22 @@
           "stringUnit": {
             "state": "translated",
             "value": "隐藏「%@」分组"
+          }
+        }
+      }
+    },
+    "sidebar.menu.locateBookmark": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Locate…"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "定位…"
           }
         }
       }
@@ -80674,6 +81428,214 @@
         }
       }
     },
+    "trash.failure.action.moveWithFinder": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Move with Finder"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "用访达移到废纸篓"
+          }
+        }
+      }
+    },
+    "trash.failure.action.unlockAndTrash": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Unlock and Move to Trash"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "解锁并移到废纸篓"
+          }
+        }
+      }
+    },
+    "trash.failure.finder.automationDenied": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Allow Gotoo to control Finder in System Settings → Privacy & Security → Automation to move items to Trash with Finder."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "需要在「系统设置 → 隐私与安全性 → 自动化」中允许 Gotoo 控制「访达」以通过访达移到废纸篓。"
+          }
+        }
+      }
+    },
+    "trash.failure.finder.success": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Moved %lld item(s) to Trash with Finder"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "已通过访达移到废纸篓：%lld 项"
+          }
+        }
+      }
+    },
+    "trash.failure.moreItems": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "…and %lld more item(s)"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "……以及其余 %lld 个项目"
+          }
+        }
+      }
+    },
+    "trash.failure.reason.locked": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "One or more items are locked. You can unlock them and try moving them to Trash again, or let Finder move them."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "有一个或多个项目已被锁定。您可以先解锁并重试移到废纸篓，或交给访达处理。"
+          }
+        }
+      }
+    },
+    "trash.failure.reason.other": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Some items could not be moved to Trash directly. You can try moving them with Finder."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "部分项目无法直接移到废纸篓。您可以尝试通过访达移到废纸篓。"
+          }
+        }
+      }
+    },
+    "trash.failure.reason.readOnlyFolder": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "The containing folder is read-only. You can try moving the items to Trash with Finder to authenticate."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "所在文件夹为只读，没有写入权限。您可以尝试通过访达移到废纸篓并进行权限认证。"
+          }
+        }
+      }
+    },
+    "trash.failure.reason.securityBlocked": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "macOS privacy or security software blocked moving these items to Trash. You can try moving them with Finder."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "macOS 隐私保护或安全软件阻止了 Gotoo 将这些项目移到废纸篓。您可以尝试通过访达移到废纸篓。"
+          }
+        }
+      }
+    },
+    "trash.failure.sheet.title": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Could Not Move to Trash"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "无法移到废纸篓"
+          }
+        }
+      }
+    },
+    "trash.failure.unlockRetry.success": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Unlocked and moved %lld item(s) to Trash"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "已解锁并移到废纸篓：%lld 项"
+          }
+        }
+      }
+    },
+    "trash.undo.action": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Undo"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "撤销"
+          }
+        }
+      }
+    },
+    "trash.undo.label": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Move %lld item(s) to Trash"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "移到废纸篓 %lld 项"
+          }
+        }
+      }
+    },
     "undo.action.restoreTimestamps": {
       "localizations": {
         "en": {
@@ -83233,662 +84195,6 @@
           "stringUnit": {
             "state": "translated",
             "value": "当前工作区"
-          }
-        }
-      }
-    },
-    "remoteCopy.error.webdavUnsupportedHTTP": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "WebDAV server does not support server-side COPY (HTTP %d)"
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "WebDAV 服务器不支持服务端 COPY（HTTP %d）"
-          }
-        }
-      }
-    },
-    "remoteCopy.error.webdavHTTPFailed": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Remote WebDAV copy failed: HTTP %d"
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "远程 WebDAV 复制失败：HTTP %d"
-          }
-        }
-      }
-    },
-    "remoteCopy.error.cannotCopyIntoSelf": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Cannot copy an item into itself or one of its subfolders"
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "无法将项目复制到自身或其子文件夹中"
-          }
-        }
-      }
-    },
-    "remoteCopy.error.invalidWebDAVAddress": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Invalid WebDAV address"
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "无效的 WebDAV 地址"
-          }
-        }
-      }
-    },
-    "remoteCopy.action.webdavCopy": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Copy remote WebDAV item"
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "复制远程 WebDAV 项目"
-          }
-        }
-      }
-    },
-    "remoteCopy.error.invalidCopyTarget": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Invalid remote copy source or destination path"
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "无效的远程复制源路径或目标路径"
-          }
-        }
-      }
-    },
-    "remoteCopy.action.sshCopy": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Run remote SSH copy"
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "执行远程 SSH 复制"
-          }
-        }
-      }
-    },
-    "remoteCopy.error.sshTimeout": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Remote SSH copy timed out"
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "远程 SSH 复制超时"
-          }
-        }
-      }
-    },
-    "remoteCopy.error.sshShellUnavailable": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "SSH shell access is unavailable on this server for server-side copy"
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "该服务器未开放 SSH Shell 访问权限，无法执行服务端复制"
-          }
-        }
-      }
-    },
-    "paste.error.remoteCopyUnsupportedFTP": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "FTP does not support server-side copy"
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "FTP 协议不支持服务端复制"
-          }
-        }
-      }
-    },
-    "paste.error.remoteCopyUnsupported": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Server-side remote copy is not supported for this protocol"
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "当前协议不支持服务端远程复制"
-          }
-        }
-      }
-    },
-    "paste.status.remoteCopyCancelled": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Remote copy cancelled"
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "已取消远程复制"
-          }
-        }
-      }
-    },
-    "paste.status.allCopiesSkipped": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Skipped all conflicting copy items"
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "已跳过所有冲突的复制项目"
-          }
-        }
-      }
-    },
-    "paste.status.remoteCopyFallingBackToStaged": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Server does not support direct copy; falling back to local staged copy…"
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "服务器不支持服务端直接复制，正在回退到本地中转复制…"
-          }
-        }
-      }
-    },
-    "paste.task.remoteCopy": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Copy %lld remote items in %@"
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "复制 %lld 个远程项目（%@）"
-          }
-        }
-      }
-    },
-    "paste.error.remoteCopyFailed": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Remote copy failed"
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "远程复制失败"
-          }
-        }
-      }
-    },
-    "paste.status.remoteCopyCompleted": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Copied %lld items in %@"
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "已复制 %lld 项（%@）"
-          }
-        }
-      }
-    },
-    "fileOp.error.finderTrashControlChars": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Path contains unsupported control characters and cannot be moved to Trash via Finder"
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "路径包含不支持的控制字符，无法通过访达移到废纸篓"
-          }
-        }
-      }
-    },
-    "fileOp.error.finderTrashScriptFailed": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Unable to build Finder Move to Trash script"
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "无法构建访达移到废纸篓脚本"
-          }
-        }
-      }
-    },
-    "fileOp.error.finderTrashFailedCode": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Move to Trash via Finder failed (error code %lld)"
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "通过访达移到废纸篓失败（错误码 %lld）"
-          }
-        }
-      }
-    },
-    "trash.failure.sheet.title": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Could Not Move to Trash"
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "无法移到废纸篓"
-          }
-        }
-      }
-    },
-    "trash.failure.reason.locked": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "One or more items are locked. You can unlock them and try moving them to Trash again, or let Finder move them."
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "有一个或多个项目已被锁定。您可以先解锁并重试移到废纸篓，或交给访达处理。"
-          }
-        }
-      }
-    },
-    "trash.failure.reason.readOnlyFolder": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "The containing folder is read-only. You can try moving the items to Trash with Finder to authenticate."
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "所在文件夹为只读，没有写入权限。您可以尝试通过访达移到废纸篓并进行权限认证。"
-          }
-        }
-      }
-    },
-    "trash.failure.reason.securityBlocked": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "macOS privacy or security software blocked moving these items to Trash. You can try moving them with Finder."
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "macOS 隐私保护或安全软件阻止了 Gotoo 将这些项目移到废纸篓。您可以尝试通过访达移到废纸篓。"
-          }
-        }
-      }
-    },
-    "trash.failure.reason.other": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Some items could not be moved to Trash directly. You can try moving them with Finder."
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "部分项目无法直接移到废纸篓。您可以尝试通过访达移到废纸篓。"
-          }
-        }
-      }
-    },
-    "trash.failure.moreItems": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "…and %lld more item(s)"
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "……以及其余 %lld 个项目"
-          }
-        }
-      }
-    },
-    "trash.failure.action.unlockAndTrash": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Unlock and Move to Trash"
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "解锁并移到废纸篓"
-          }
-        }
-      }
-    },
-    "trash.failure.action.moveWithFinder": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Move with Finder"
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "用访达移到废纸篓"
-          }
-        }
-      }
-    },
-    "trash.failure.unlockRetry.success": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Unlocked and moved %lld item(s) to Trash"
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "已解锁并移到废纸篓：%lld 项"
-          }
-        }
-      }
-    },
-    "trash.failure.finder.success": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Moved %lld item(s) to Trash with Finder"
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "已通过访达移到废纸篓：%lld 项"
-          }
-        }
-      }
-    },
-    "trash.failure.finder.automationDenied": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Allow Gotoo to control Finder in System Settings → Privacy & Security → Automation to move items to Trash with Finder."
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "需要在「系统设置 → 隐私与安全性 → 自动化」中允许 Gotoo 控制「访达」以通过访达移到废纸篓。"
-          }
-        }
-      }
-    },
-    "trash.undo.label": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Move %lld item(s) to Trash"
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "移到废纸篓 %lld 项"
-          }
-        }
-      }
-    },
-    "trash.undo.action": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Undo"
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "撤销"
-          }
-        }
-      }
-    },
-    "sidebar.favorite.locatePanelMessage": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Choose the new location for \"%@\"."
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "为“%@”选择新位置。"
-          }
-        }
-      }
-    },
-    "sidebar.favorite.locatePanelPrompt": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Locate"
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "定位"
-          }
-        }
-      }
-    },
-    "sidebar.favorite.locatePanelTitle": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Locate Favorite"
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "定位收藏项目"
-          }
-        }
-      }
-    },
-    "sidebar.favorite.missingShort": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Not Found"
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "未找到"
-          }
-        }
-      }
-    },
-    "sidebar.favorite.missingTooltip": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Item cannot be found. Click to locate…"
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "找不到此项目，点击重新定位…"
-          }
-        }
-      }
-    },
-    "sidebar.favorite.preview.empty": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "No visible items"
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "无可见项目"
-          }
-        }
-      }
-    },
-    "sidebar.favorite.relocatedStatus": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Relocated favorite: %@"
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "已重新定位收藏：%@"
-          }
-        }
-      }
-    },
-    "sidebar.menu.locateBookmark": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Locate…"
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "定位…"
           }
         }
       }

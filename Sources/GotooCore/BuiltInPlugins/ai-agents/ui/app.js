@@ -10,28 +10,48 @@
     app: document.getElementById("app"),
     workspacePill: document.getElementById("workspace-pill"),
     workspaceName: document.getElementById("workspace-name"),
+    launchAgentBtn: document.getElementById("launch-agent-btn"),
     copySetupBtn: document.getElementById("copy-setup-btn"),
     refreshBtn: document.getElementById("refresh-btn"),
+    launcherPopover: document.getElementById("launcher-popover"),
+    launcherCloseBtn: document.getElementById("launcher-close-btn"),
+    launcherList: document.getElementById("launcher-list"),
+    launcherInstallBox: document.getElementById("launcher-install-box"),
+    usageRangeBar: document.getElementById("usage-range-bar"),
+    usageBody: document.getElementById("usage-body"),
     localhostCount: document.getElementById("localhost-count"),
     localhostList: document.getElementById("localhost-list"),
     mcpCount: document.getElementById("mcp-count"),
     mcpList: document.getElementById("mcp-list"),
     configsCount: document.getElementById("configs-count"),
     configsList: document.getElementById("configs-list"),
-    toast: document.getElementById("toast")
+    toast: document.getElementById("toast"),
+    toastMessage: document.getElementById("toast-message"),
+    toastActionBtn: document.getElementById("toast-action-btn")
   };
 
   const state = {
     loading: false,
     localhostError: null,
     agentsError: null,
+    usage: null,
+    usageRange: "today",
+    usageGroup: "agent",
+    launchableAgents: [],
+    shareTargets: [],
+    launcherOpen: false,
+    launcherInstallAgent: null,
     servers: [],
     mcpServers: [],
     configs: [],
     workspacePath: null,
     workspaceName: null,
     pendingStopKey: null,
-    toastTimer: null
+    pendingShareCardId: null,
+    pendingShareTargetId: null,
+    pendingShareConflict: null,
+    toastTimer: null,
+    toastActionHandler: null
   };
 
   function getBridge() {
@@ -42,18 +62,51 @@
     return i18n.t(key, vars);
   }
 
-  function showToast(message, isError) {
+  function hideToast() {
+    if (state.toastTimer) {
+      clearTimeout(state.toastTimer);
+      state.toastTimer = null;
+    }
+    state.toastActionHandler = null;
+    if (els.toastActionBtn) {
+      els.toastActionBtn.hidden = true;
+    }
+    if (els.toast) {
+      els.toast.hidden = true;
+    }
+  }
+
+  function showToast(message, isError, actionOptions) {
     if (!els.toast) return;
     if (state.toastTimer) {
       clearTimeout(state.toastTimer);
       state.toastTimer = null;
     }
-    els.toast.textContent = message;
+    if (els.toastMessage) {
+      els.toastMessage.textContent = message;
+    } else {
+      els.toast.textContent = message;
+    }
     els.toast.classList.toggle("is-error", Boolean(isError));
+
+    if (els.toastActionBtn) {
+      if (actionOptions && typeof actionOptions.onClick === "function") {
+        els.toastActionBtn.textContent = actionOptions.label || t("action.undo");
+        els.toastActionBtn.title = actionOptions.title || t("action.undoTitle");
+        els.toastActionBtn.setAttribute("aria-label", els.toastActionBtn.title);
+        els.toastActionBtn.hidden = false;
+        state.toastActionHandler = actionOptions.onClick;
+      } else {
+        els.toastActionBtn.hidden = true;
+        state.toastActionHandler = null;
+      }
+    }
+
     els.toast.hidden = false;
+    const duration = actionOptions && typeof actionOptions.onClick === "function" ? 8000 : 2800;
     state.toastTimer = setTimeout(function () {
-      els.toast.hidden = true;
-    }, 2800);
+      hideToast();
+    }, duration);
   }
 
   async function copyText(text, toastMessage) {
@@ -116,6 +169,22 @@
     return svg;
   }
 
+  function formatCompactTokens(count) {
+    const num = Number(count) || 0;
+    if (num >= 1_000_000_000) return (num / 1_000_000_000).toFixed(2) + "B";
+    if (num >= 1_000_000) return (num / 1_000_000).toFixed(2) + "M";
+    if (num >= 1_000) return (num / 1_000).toFixed(1) + "K";
+    return String(Math.round(num));
+  }
+
+  function formatUSD(amount) {
+    const num = Number(amount) || 0;
+    if (num > 0 && num < 0.01) {
+      return "$" + num.toFixed(4);
+    }
+    return "$" + num.toFixed(2);
+  }
+
   function renderWorkspaceHeader() {
     if (state.workspacePath) {
       els.workspaceName.textContent = state.workspaceName || state.workspacePath;
@@ -126,6 +195,9 @@
     }
     if (els.copySetupBtn) {
       els.copySetupBtn.disabled = !state.workspacePath || state.configs.length === 0;
+    }
+    if (els.launchAgentBtn) {
+      els.launchAgentBtn.setAttribute("aria-expanded", state.launcherOpen ? "true" : "false");
     }
   }
 
@@ -192,6 +264,317 @@
     note.appendChild(retryBtn);
     return note;
   }
+
+  // MARK: - Launcher Popover
+
+  function setLauncherOpen(open) {
+    state.launcherOpen = Boolean(open);
+    if (!state.launcherOpen) {
+      state.launcherInstallAgent = null;
+    }
+    if (els.launchAgentBtn) {
+      els.launchAgentBtn.setAttribute("aria-expanded", state.launcherOpen ? "true" : "false");
+    }
+    renderLauncherPopover();
+  }
+
+  function renderLauncherPopover() {
+    if (!els.launcherPopover || !els.launcherList || !els.launcherInstallBox) return;
+    els.launcherPopover.hidden = !state.launcherOpen;
+    if (!state.launcherOpen) return;
+
+    els.launcherList.replaceChildren();
+    if (!state.workspacePath) {
+      const note = document.createElement("div");
+      note.className = "empty-note";
+      note.textContent = t("launcher.noFolder");
+      els.launcherList.appendChild(note);
+      els.launcherInstallBox.hidden = true;
+      return;
+    }
+
+    const agents = state.launchableAgents.length > 0
+      ? state.launchableAgents
+      : [
+          { agent: "claudeCode", displayName: "Claude Code", binaryName: "claude", installed: false, installCommand: "npm install -g @anthropic-ai/claude-code" },
+          { agent: "codex", displayName: "Codex", binaryName: "codex", installed: false, installCommand: "npm install -g @openai/codex" },
+          { agent: "geminiCLI", displayName: "Gemini CLI", binaryName: "gemini", installed: false, installCommand: "npm install -g @google/gemini-cli" },
+          { agent: "copilot", displayName: "GitHub Copilot", binaryName: "copilot", installed: false, installCommand: "npm install -g @github/copilot" },
+          { agent: "openCode", displayName: "OpenCode", binaryName: "opencode", installed: false, installCommand: "brew install opencode" }
+        ];
+
+    const frag = document.createDocumentFragment();
+    agents.forEach(function (opt) {
+      const btn = document.createElement("button");
+      btn.type = "button";
+      btn.className = "launcher-item";
+      btn.setAttribute("role", "menuitem");
+      btn.dataset.agent = opt.agent;
+
+      const left = document.createElement("span");
+      left.className = "launcher-item-left";
+
+      const dot = document.createElement("span");
+      dot.className = "status-dot" + (opt.installed ? " is-installed" : "");
+      dot.setAttribute("aria-hidden", "true");
+
+      const name = document.createElement("span");
+      name.className = "card-title";
+      name.textContent = opt.displayName || opt.agent;
+
+      left.appendChild(dot);
+      left.appendChild(name);
+
+      const badge = document.createElement("span");
+      badge.className = "meta-badge";
+      badge.textContent = opt.installed ? t("launcher.installed") : t("launcher.notInstalled");
+
+      btn.appendChild(left);
+      btn.appendChild(badge);
+      btn.addEventListener("click", function () {
+        launchAgent(opt);
+      });
+      frag.appendChild(btn);
+    });
+    els.launcherList.appendChild(frag);
+
+    els.launcherInstallBox.replaceChildren();
+    if (state.launcherInstallAgent) {
+      const info = state.launcherInstallAgent;
+      const prompt = document.createElement("div");
+      prompt.className = "mono-detail";
+      prompt.textContent = t("launcher.installPrompt", {
+        name: info.displayName || info.agent,
+        binary: info.binaryName || info.agent
+      });
+
+      const cmd = document.createElement("div");
+      cmd.className = "launcher-install-cmd";
+      cmd.textContent = info.installCommand || "";
+
+      const copyBtn = document.createElement("button");
+      copyBtn.type = "button";
+      copyBtn.className = "mini-btn has-icon";
+      copyBtn.title = t("launcher.copyInstallTitle", { command: info.installCommand || "" });
+      copyBtn.setAttribute("aria-label", copyBtn.title);
+      copyBtn.appendChild(createIconSVG("M6 3.5h5.5a1.5 1.5 0 0 1 1.5 1.5v5.5M4.5 6H9a1.5 1.5 0 0 1 1.5 1.5V12A1.5 1.5 0 0 1 9 13.5H4.5A1.5 1.5 0 0 1 3 12V7.5A1.5 1.5 0 0 1 4.5 6z"));
+      const lbl = document.createElement("span");
+      lbl.className = "btn-label";
+      lbl.textContent = t("launcher.copyInstall");
+      copyBtn.appendChild(lbl);
+      copyBtn.addEventListener("click", function () {
+        copyText(info.installCommand, t("toast.copiedInstall"));
+      });
+
+      els.launcherInstallBox.appendChild(prompt);
+      els.launcherInstallBox.appendChild(cmd);
+      els.launcherInstallBox.appendChild(copyBtn);
+      els.launcherInstallBox.hidden = false;
+    } else {
+      els.launcherInstallBox.hidden = true;
+    }
+  }
+
+  async function launchAgent(option) {
+    if (!option.installed) {
+      state.launcherInstallAgent = option;
+      renderLauncherPopover();
+      return;
+    }
+    const bridge = getBridge();
+    if (!bridge || !bridge.agents || typeof bridge.agents.launch !== "function") {
+      return;
+    }
+    try {
+      const res = await bridge.agents.launch({ agent: option.agent });
+      if (res && res.installed === false) {
+        state.launcherInstallAgent = res;
+        renderLauncherPopover();
+        return;
+      }
+      setLauncherOpen(false);
+      const folder = state.workspaceName || state.workspacePath || "";
+      const msg = (res && res.message) || t("toast.launchedAgent", { name: option.displayName, folder: folder });
+      showToast(msg, false);
+    } catch (err) {
+      showToast(t("toast.launchFailed", { detail: extractErrorMessage(err) }), true);
+    }
+  }
+
+  // MARK: - Usage Section
+
+  function renderUsageSection() {
+    if (!els.usageBody) return;
+    els.usageBody.replaceChildren();
+
+    if (els.usageRangeBar) {
+      els.usageRangeBar.querySelectorAll(".range-pill").forEach(function (btn) {
+        const active = btn.dataset.range === state.usageRange;
+        btn.classList.toggle("is-active", active);
+        btn.setAttribute("aria-selected", active ? "true" : "false");
+      });
+    }
+
+    if (state.loading && !state.usage && !state.agentsError) {
+      const note = document.createElement("div");
+      note.className = "empty-note";
+      note.textContent = t("state.loading");
+      els.usageBody.appendChild(note);
+      return;
+    }
+
+    if (state.agentsError) {
+      els.usageBody.appendChild(createErrorNote(t("usage.error"), state.agentsError));
+      return;
+    }
+
+    const rangeData = state.usage && state.usage[state.usageRange];
+    const totals = (rangeData && rangeData.totals) || {
+      inputTokens: 0,
+      outputTokens: 0,
+      cacheReadTokens: 0,
+      cacheWriteTokens: 0,
+      totalTokens: 0,
+      estimatedCostUSD: 0,
+      entryCount: 0
+    };
+
+    const card = document.createElement("article");
+    card.className = "item-card";
+
+    const metrics = document.createElement("div");
+    metrics.className = "usage-metrics-row";
+
+    const costBox = document.createElement("div");
+    costBox.className = "usage-metric-box";
+    const costLabel = document.createElement("span");
+    costLabel.className = "usage-metric-label";
+    costLabel.textContent = t("usage.costLabel");
+    const costVal = document.createElement("span");
+    costVal.className = "usage-metric-value";
+    costVal.textContent = formatUSD(totals.estimatedCostUSD);
+    costBox.appendChild(costLabel);
+    costBox.appendChild(costVal);
+
+    const tokenBox = document.createElement("div");
+    tokenBox.className = "usage-metric-box";
+    const tokenLabel = document.createElement("span");
+    tokenLabel.className = "usage-metric-label";
+    tokenLabel.textContent = t("usage.tokensLabel");
+    const tokenVal = document.createElement("span");
+    tokenVal.className = "usage-metric-value";
+    tokenVal.textContent = formatCompactTokens(totals.totalTokens);
+    tokenBox.appendChild(tokenLabel);
+    tokenBox.appendChild(tokenVal);
+
+    metrics.appendChild(costBox);
+    metrics.appendChild(tokenBox);
+    card.appendChild(metrics);
+
+    const cacheTotal = (Number(totals.cacheReadTokens) || 0) + (Number(totals.cacheWriteTokens) || 0);
+    const subline = document.createElement("div");
+    subline.className = "mono-detail";
+    subline.textContent =
+      t("usage.inputShort", { count: formatCompactTokens(totals.inputTokens) }) +
+      " · " +
+      t("usage.outputShort", { count: formatCompactTokens(totals.outputTokens) }) +
+      " · " +
+      t("usage.cacheShort", { count: formatCompactTokens(cacheTotal) });
+    card.appendChild(subline);
+
+    if ((Number(totals.totalTokens) || 0) === 0) {
+      const emptyNote = document.createElement("div");
+      emptyNote.className = "mono-detail";
+      emptyNote.textContent = t("usage.empty");
+      card.appendChild(emptyNote);
+      els.usageBody.appendChild(card);
+      return;
+    }
+
+    const groupLabels = {
+      agent: t("usage.group.agent"),
+      project: t("usage.group.project"),
+      model: t("usage.group.model"),
+      day: t("usage.group.day")
+    };
+    const groupBar = document.createElement("div");
+    groupBar.className = "usage-group-bar";
+    ["agent", "project", "model", "day"].forEach(function (groupKey) {
+      const tab = document.createElement("button");
+      tab.type = "button";
+      tab.className = "group-tab" + (state.usageGroup === groupKey ? " is-active" : "");
+      tab.dataset.group = groupKey;
+      tab.textContent = groupLabels[groupKey] || groupKey;
+      tab.addEventListener("click", function () {
+        state.usageGroup = groupKey;
+        renderUsageSection();
+      });
+      groupBar.appendChild(tab);
+    });
+    card.appendChild(groupBar);
+
+    let rows = [];
+    if (rangeData) {
+      if (state.usageGroup === "agent") rows = Array.isArray(rangeData.byAgent) ? rangeData.byAgent : [];
+      else if (state.usageGroup === "project") rows = Array.isArray(rangeData.byProject) ? rangeData.byProject : [];
+      else if (state.usageGroup === "model") rows = Array.isArray(rangeData.byModel) ? rangeData.byModel : [];
+      else if (state.usageGroup === "day") {
+        rows = Array.isArray(rangeData.byDay)
+          ? rangeData.byDay.map(function (d) {
+              return {
+                key: d.date,
+                label: d.date,
+                totalTokens: d.totalTokens,
+                estimatedCostUSD: d.estimatedCostUSD
+              };
+            })
+          : [];
+      }
+    }
+
+    const list = document.createElement("div");
+    list.className = "usage-breakdown-list";
+    const maxTokens = rows.reduce(function (acc, item) {
+      return Math.max(acc, Number(item.totalTokens) || 0);
+    }, 1);
+
+    rows.slice(0, 6).forEach(function (item) {
+      const row = document.createElement("div");
+      row.className = "usage-row";
+
+      const top = document.createElement("div");
+      top.className = "usage-row-top";
+
+      const lbl = document.createElement("span");
+      lbl.className = "usage-row-label";
+      lbl.textContent = item.label || item.key || "";
+      lbl.title = lbl.textContent;
+
+      const stat = document.createElement("span");
+      stat.className = "usage-row-stat";
+      stat.textContent = formatCompactTokens(item.totalTokens) + " · " + formatUSD(item.estimatedCostUSD);
+
+      top.appendChild(lbl);
+      top.appendChild(stat);
+
+      const track = document.createElement("div");
+      track.className = "usage-bar-track";
+      const fill = document.createElement("div");
+      fill.className = "usage-bar-fill";
+      const pct = Math.max(4, Math.min(100, Math.round(((Number(item.totalTokens) || 0) / maxTokens) * 100)));
+      fill.style.width = pct + "%";
+      track.appendChild(fill);
+
+      row.appendChild(top);
+      row.appendChild(track);
+      list.appendChild(row);
+    });
+
+    card.appendChild(list);
+    els.usageBody.appendChild(card);
+  }
+
+  // MARK: - Localhost Section
 
   function renderLocalhostSection() {
     els.localhostList.replaceChildren();
@@ -336,6 +719,14 @@
     els.localhostList.appendChild(frag);
   }
 
+  // MARK: - MCP Section & Cross-Agent Sharing
+
+  function eligibleShareTargetsFor(srv) {
+    return state.shareTargets.filter(function (target) {
+      return target.configPath !== srv.configPath;
+    });
+  }
+
   function renderMCPSection() {
     els.mcpList.replaceChildren();
     updateCountPill(els.mcpCount, state.mcpServers.length, state.agentsError, "mcp.errorTitle");
@@ -366,12 +757,43 @@
       title.textContent = srv.name || "";
       title.title = srv.name || "";
 
+      const rightActions = document.createElement("div");
+      rightActions.className = "card-actions";
+
       const transport = document.createElement("span");
       transport.className = "meta-badge";
       transport.textContent = srv.transport || "stdio";
+      rightActions.appendChild(transport);
+
+      const eligibleTargets = eligibleShareTargetsFor(srv);
+      if (srv.configPath && eligibleTargets.length > 0) {
+        const shareBtn = document.createElement("button");
+        shareBtn.type = "button";
+        shareBtn.className = "mini-btn has-icon";
+        shareBtn.title = t("mcp.shareTitle", { name: srv.name || "" });
+        shareBtn.setAttribute("aria-label", shareBtn.title);
+        shareBtn.appendChild(createIconSVG("M8 2.8v6.4M5.4 5.4L8 2.8l2.6 2.6M3.5 9.5v2.3a1.2 1.2 0 0 0 1.2 1.2h6.6a1.2 1.2 0 0 0 1.2-1.2V9.5"));
+        const shareLbl = document.createElement("span");
+        shareLbl.className = "btn-label";
+        shareLbl.textContent = t("mcp.share");
+        shareBtn.appendChild(shareLbl);
+        shareBtn.addEventListener("click", function () {
+          if (state.pendingShareCardId === srv.id) {
+            state.pendingShareCardId = null;
+            state.pendingShareTargetId = null;
+            state.pendingShareConflict = null;
+          } else {
+            state.pendingShareCardId = srv.id;
+            state.pendingShareTargetId = eligibleTargets[0].clientId;
+            state.pendingShareConflict = null;
+          }
+          renderMCPSection();
+        });
+        rightActions.appendChild(shareBtn);
+      }
 
       top.appendChild(title);
-      top.appendChild(transport);
+      top.appendChild(rightActions);
       card.appendChild(top);
 
       const badges = document.createElement("div");
@@ -418,10 +840,160 @@
         card.appendChild(revealBtn);
       }
 
+      if (state.pendingShareCardId === srv.id) {
+        const drawer = document.createElement("div");
+        drawer.className = "share-drawer";
+
+        const heading = document.createElement("div");
+        heading.className = "launcher-title";
+        heading.textContent = t("mcp.shareHeading", { name: srv.name || "" });
+        drawer.appendChild(heading);
+
+        const selectedTarget =
+          eligibleTargets.find(function (item) {
+            return item.clientId === state.pendingShareTargetId;
+          }) || eligibleTargets[0];
+
+        const select = document.createElement("select");
+        select.className = "share-select";
+        select.setAttribute("aria-label", t("mcp.shareTargetLabel"));
+        eligibleTargets.forEach(function (target) {
+          const opt = document.createElement("option");
+          opt.value = target.clientId;
+          opt.textContent = target.displayName + " (" + String(target.configFormat || "json").toUpperCase() + ")";
+          if (selectedTarget && target.clientId === selectedTarget.clientId) {
+            opt.selected = true;
+          }
+          select.appendChild(opt);
+        });
+        select.addEventListener("change", function () {
+          state.pendingShareTargetId = select.value;
+          state.pendingShareConflict = null;
+          renderMCPSection();
+        });
+        drawer.appendChild(select);
+
+        if (selectedTarget) {
+          const preview = document.createElement("div");
+          preview.className = "mono-detail";
+          preview.textContent = t("mcp.sharePathPreview", { path: selectedTarget.configPath });
+          preview.title = selectedTarget.configPath;
+          drawer.appendChild(preview);
+        }
+
+        if (state.pendingShareConflict && selectedTarget) {
+          const conflictMsg = document.createElement("div");
+          conflictMsg.className = "confirm-text";
+          conflictMsg.textContent = t("mcp.shareConflict", {
+            name: srv.name || "",
+            client: selectedTarget.displayName
+          });
+          drawer.appendChild(conflictMsg);
+        }
+
+        const drawerActions = document.createElement("div");
+        drawerActions.className = "share-drawer-actions";
+
+        const confirmBtn = document.createElement("button");
+        confirmBtn.type = "button";
+        confirmBtn.className = "mini-btn" + (state.pendingShareConflict ? " is-danger" : "");
+        confirmBtn.textContent = state.pendingShareConflict ? t("mcp.shareOverwrite") : t("mcp.shareConfirm");
+        confirmBtn.addEventListener("click", function () {
+          if (!selectedTarget) return;
+          shareMCPToTarget(srv, selectedTarget, Boolean(state.pendingShareConflict));
+        });
+
+        const cancelBtn = document.createElement("button");
+        cancelBtn.type = "button";
+        cancelBtn.className = "mini-btn";
+        cancelBtn.textContent = t("localhost.cancel");
+        cancelBtn.addEventListener("click", function () {
+          state.pendingShareCardId = null;
+          state.pendingShareTargetId = null;
+          state.pendingShareConflict = null;
+          renderMCPSection();
+        });
+
+        drawerActions.appendChild(confirmBtn);
+        drawerActions.appendChild(cancelBtn);
+        drawer.appendChild(drawerActions);
+        card.appendChild(drawer);
+      }
+
       frag.appendChild(card);
     });
     els.mcpList.appendChild(frag);
   }
+
+  async function shareMCPToTarget(srv, target, overwrite) {
+    const bridge = getBridge();
+    if (!bridge || !bridge.agents || typeof bridge.agents.shareMCP !== "function") {
+      return;
+    }
+    try {
+      const res = await bridge.agents.shareMCP({
+        serverName: srv.name,
+        sourceConfigPath: srv.configPath,
+        targetClientId: target.clientId,
+        overwrite: Boolean(overwrite)
+      });
+      state.pendingShareCardId = null;
+      state.pendingShareTargetId = null;
+      state.pendingShareConflict = null;
+
+      const msg = t("toast.mcpShared", {
+        name: (res && res.serverName) || srv.name,
+        client: (res && res.targetClientDisplayName) || target.displayName
+      });
+      const shareId = res && res.shareId;
+      const clientLabel = (res && res.targetClientDisplayName) || target.displayName;
+      showToast(
+        msg,
+        false,
+        shareId
+          ? {
+              label: t("action.undo"),
+              title: t("action.undoTitle"),
+              onClick: function () {
+                undoMCPShare(shareId, clientLabel);
+              }
+            }
+          : null
+      );
+      if (bridge.ui && typeof bridge.ui.showStatus === "function") {
+        bridge.ui.showStatus(msg, "success").catch(function () {});
+      }
+      await refreshAll();
+    } catch (err) {
+      const detail = extractErrorMessage(err);
+      if (detail.indexOf("conflict:") === 0 || detail.toLowerCase().indexOf("already exists") !== -1) {
+        state.pendingShareConflict = detail;
+        renderMCPSection();
+        return;
+      }
+      showToast(t("toast.mcpShareFailed", { detail: detail }), true);
+    }
+  }
+
+  async function undoMCPShare(shareId, clientLabel) {
+    const bridge = getBridge();
+    if (!bridge || !bridge.agents || typeof bridge.agents.undoMCPShare !== "function") {
+      return;
+    }
+    try {
+      await bridge.agents.undoMCPShare({ shareId: shareId });
+      const msg = t("toast.mcpUndone", { client: clientLabel });
+      showToast(msg, false);
+      if (bridge.ui && typeof bridge.ui.showStatus === "function") {
+        bridge.ui.showStatus(msg, "success").catch(function () {});
+      }
+      await refreshAll();
+    } catch (err) {
+      showToast(t("toast.mcpUndoFailed", { detail: extractErrorMessage(err) }), true);
+    }
+  }
+
+  // MARK: - Project Configs Section
 
   function localizedConfigKind(kind) {
     const key = "configs.kind." + String(kind || "settings");
@@ -505,6 +1077,8 @@
 
   function renderAll() {
     renderWorkspaceHeader();
+    renderLauncherPopover();
+    renderUsageSection();
     renderLocalhostSection();
     renderMCPSection();
     renderConfigsSection();
@@ -590,12 +1164,18 @@
 
     const agentsPromise =
       bridge.agents && typeof bridge.agents.inspect === "function"
-        ? bridge.agents.inspect({ includeGlobalMCP: true })
+        ? bridge.agents.inspect({ includeGlobalMCP: true, includeUsage: false })
         : Promise.resolve(null);
 
-    const results = await Promise.allSettled([localhostPromise, agentsPromise]);
+    const usagePromise =
+      bridge.agents && typeof bridge.agents.usage === "function"
+        ? bridge.agents.usage({})
+        : Promise.resolve(null);
+
+    const results = await Promise.allSettled([localhostPromise, agentsPromise, usagePromise]);
     const localhostOutcome = results[0];
     const agentsOutcome = results[1];
+    const usageOutcome = results[2];
 
     if (localhostOutcome.status === "fulfilled") {
       const localhostRes = localhostOutcome.value;
@@ -615,16 +1195,37 @@
         state.workspaceName = agentsRes.workspaceName || null;
         state.configs = Array.isArray(agentsRes.configs) ? agentsRes.configs : [];
         state.mcpServers = Array.isArray(agentsRes.mcpServers) ? agentsRes.mcpServers : [];
+        state.launchableAgents = Array.isArray(agentsRes.launchableAgents) ? agentsRes.launchableAgents : [];
+        state.shareTargets = Array.isArray(agentsRes.shareTargets) ? agentsRes.shareTargets : [];
+        if (usageOutcome.status === "fulfilled" && !usageOutcome.value && agentsRes.usage) {
+          state.usage = agentsRes.usage;
+        }
       } else {
         state.workspacePath = null;
         state.workspaceName = null;
         state.configs = [];
         state.mcpServers = [];
+        state.launchableAgents = [];
+        state.shareTargets = [];
       }
     } else {
       state.configs = [];
       state.mcpServers = [];
+      state.launchableAgents = [];
+      state.shareTargets = [];
       state.agentsError = extractErrorMessage(agentsOutcome.reason);
+    }
+
+    if (usageOutcome.status === "fulfilled") {
+      state.usageError = null;
+      if (usageOutcome.value) {
+        state.usage = usageOutcome.value;
+      } else if (agentsOutcome.status !== "fulfilled" || !agentsOutcome.value || !agentsOutcome.value.usage) {
+        state.usage = null;
+      }
+    } else {
+      state.usage = null;
+      state.usageError = extractErrorMessage(usageOutcome.reason);
     }
 
     state.loading = false;
@@ -668,12 +1269,45 @@
       });
     }
 
+    if (els.launchAgentBtn) {
+      els.launchAgentBtn.addEventListener("click", function () {
+        setLauncherOpen(!state.launcherOpen);
+      });
+    }
+    if (els.launcherCloseBtn) {
+      els.launcherCloseBtn.addEventListener("click", function () {
+        setLauncherOpen(false);
+      });
+    }
+    if (els.usageRangeBar) {
+      els.usageRangeBar.addEventListener("click", function (ev) {
+        const btn = ev.target && ev.target.closest ? ev.target.closest(".range-pill") : null;
+        if (!btn || !btn.dataset.range) return;
+        state.usageRange = btn.dataset.range;
+        renderUsageSection();
+      });
+    }
+    if (els.toastActionBtn) {
+      els.toastActionBtn.addEventListener("click", function () {
+        const handler = state.toastActionHandler;
+        hideToast();
+        if (typeof handler === "function") {
+          handler();
+        }
+      });
+    }
     if (els.copySetupBtn) {
       els.copySetupBtn.addEventListener("click", copySetupToFolder);
     }
     if (els.refreshBtn) {
       els.refreshBtn.addEventListener("click", refreshAll);
     }
+
+    document.addEventListener("keydown", function (ev) {
+      if (ev.key === "Escape" && state.launcherOpen) {
+        setLauncherOpen(false);
+      }
+    });
 
     applyLayoutClasses();
     if (typeof ResizeObserver === "function" && els.app) {
