@@ -571,6 +571,7 @@ public final class SmartCleanWindowController: NSWindowController, GotooThemeabl
         storageBar.applyTextScale()
         operationBar.applyTextScale()
         operationBarMinHeightConstraint?.constant = operationBar.preferredHeight()
+        emptyStateBox.applyTextScale()
         if table.numberOfRows > 0 {
             table.noteHeightOfRows(withIndexesChanged: IndexSet(integersIn: 0..<table.numberOfRows))
         }

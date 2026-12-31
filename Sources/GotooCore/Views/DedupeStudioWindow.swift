@@ -28,6 +28,7 @@ public final class DedupeStudioWindowController: NSWindowController, GotooThemea
     public var onRevealURL: ((URL) -> Void)?
     public var onSwitchToActiveDirectory: ((URL) -> Void)?
     public var onRequestClose: (() -> Void)?
+    public var onKeyViewLoopNeedsRebuild: (() -> Void)?
     public var announcementService: AccessibilityAnnouncementService = .shared {
         didSet {
             operationBar.announcementService = announcementService
@@ -284,7 +285,12 @@ public final class DedupeStudioWindowController: NSWindowController, GotooThemea
     }
 
     public func rebuildKeyViewLoop() {
-        DualHostWindowChrome.rebuildKeyViewLoop(window: window, rootView: rootView, isEmbedded: isEmbedded)
+        DualHostWindowChrome.rebuildKeyViewLoop(
+            window: window,
+            rootView: rootView,
+            isEmbedded: isEmbedded,
+            onEmbeddedRebuild: onKeyViewLoopNeedsRebuild
+        )
     }
 
     public func setPendingDirectoryHint(_ directory: URL?) {
@@ -347,6 +353,7 @@ public final class DedupeStudioWindowController: NSWindowController, GotooThemea
     public func applyTextScale() {
         operationBar.applyTextScale()
         operationBarMinHeightConstraint?.constant = operationBar.preferredHeight()
+        emptyStateBox.applyTextScale()
         accessoryBar.needsLayout = true
         if table.numberOfRows > 0 {
             table.noteHeightOfRows(withIndexesChanged: IndexSet(integersIn: 0..<table.numberOfRows))
