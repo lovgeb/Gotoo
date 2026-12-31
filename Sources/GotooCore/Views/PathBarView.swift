@@ -727,11 +727,12 @@ public final class PathBarView: GotooFocusableView, NSTextFieldDelegate {
             case .all:
                 break
             case .favourites:
-                crumbs.append((
-                    GotooL10n.text("bookmarks.scope.favourites", defaultValue: "Favourites"),
-                    BookmarksLocationURL.favouritesURL,
-                    "star.fill"
-                ))
+                crumbs.append(
+                    (
+                        GotooL10n.text("bookmarks.scope.favourites", defaultValue: "Favourites"),
+                        BookmarksLocationURL.favouritesURL,
+                        "star.fill"
+                    ))
             case .collection(let colID):
                 let name =
                     AppState.shared.bookmarkCollection(id: colID)?.name

@@ -46,13 +46,13 @@ struct BookmarksWorkspaceTests {
     @Test("Legacy WebLinkMetadata, SavedBookmark, and UserSettings JSON decode with safe defaults")
     func legacyCodableDecodingBackwardCompatibility() throws {
         let legacyMetaJSON = """
-        {
-            "urlString": "https://swift.org/evolution",
-            "title": "Swift Evolution",
-            "host": "swift.org",
-            "fetchedAt": 0
-        }
-        """
+            {
+                "urlString": "https://swift.org/evolution",
+                "title": "Swift Evolution",
+                "host": "swift.org",
+                "fetchedAt": 0
+            }
+            """
         let decodedMeta = try JSONDecoder().decode(WebLinkMetadata.self, from: Data(legacyMetaJSON.utf8))
         #expect(decodedMeta.title == "Swift Evolution")
         #expect(decodedMeta.host == "swift.org")
@@ -60,16 +60,16 @@ struct BookmarksWorkspaceTests {
         #expect(decodedMeta.contentType == nil)
 
         let legacyBookmarkJSON = """
-        {
-            "id": "11111111-2222-3333-4444-555555555555",
-            "title": "Example",
-            "path": "https://example.com/article",
-            "kind": "webLink",
-            "webURL": "https://example.com/article",
-            "tags": ["swift"],
-            "isStarred": true
-        }
-        """
+            {
+                "id": "11111111-2222-3333-4444-555555555555",
+                "title": "Example",
+                "path": "https://example.com/article",
+                "kind": "webLink",
+                "webURL": "https://example.com/article",
+                "tags": ["swift"],
+                "isStarred": true
+            }
+            """
         let decodedBookmark = try JSONDecoder().decode(SavedBookmark.self, from: Data(legacyBookmarkJSON.utf8))
         #expect(decodedBookmark.isWebLink)
         #expect(decodedBookmark.createdAt == nil)
@@ -154,18 +154,18 @@ struct BookmarksWorkspaceTests {
     @Test("LinkMetadataService.parseHTMLDocumentMetadata extracts title, description, og:type, and og:image")
     func parseHTMLDocumentMetadataExtractsFields() {
         let html = """
-        <!doctype html>
-        <html>
-          <head>
-            <title>Fallback Title</title>
-            <meta property="og:title" content="AppKit &amp; Swift 6 Guide" />
-            <meta property="og:site_name" content="Example Docs" />
-            <meta property="og:description" content="Native macOS engineering notes." />
-            <meta property="og:type" content="article" />
-            <meta property="og:image" content="/assets/cover.png" />
-          </head>
-        </html>
-        """
+            <!doctype html>
+            <html>
+              <head>
+                <title>Fallback Title</title>
+                <meta property="og:title" content="AppKit &amp; Swift 6 Guide" />
+                <meta property="og:site_name" content="Example Docs" />
+                <meta property="og:description" content="Native macOS engineering notes." />
+                <meta property="og:type" content="article" />
+                <meta property="og:image" content="/assets/cover.png" />
+              </head>
+            </html>
+            """
         let base = URL(string: "https://docs.example.com/guides/appkit")!
         let parsed = LinkMetadataService.parseHTMLDocumentMetadata(html, baseURL: base)
         #expect(parsed.title == "AppKit & Swift 6 Guide")

@@ -1060,7 +1060,7 @@ internal final class BookmarkItemCardView: NSView, NSDraggingSource, GotooThemea
         let hasTags = !bookmark.tags.isEmpty
         var h: CGFloat = hasPreview ? 136 : 56
         h += bookmark.displayTitle.count > 44 ? 40 : 24
-        h += 18 // domain row
+        h += 18  // domain row
         if hasDesc { h += 38 }
         if hasTags { h += 20 }
         return h + 24

@@ -10,7 +10,7 @@ public final class GlobalBookmarkCaptureService {
     public static let shared = GlobalBookmarkCaptureService()
 
     public static let hotKeyDisplayString = "⌃⌥⌘B"
-    private static let hotKeySignature: OSType = 0x4754_424B // "GTBK"
+    private static let hotKeySignature: OSType = 0x4754_424B  // "GTBK"
     private static let hotKeyIDValue: UInt32 = 1
 
     public struct CapturedLink: Equatable, Sendable {
