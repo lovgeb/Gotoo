@@ -34648,6 +34648,22 @@
         }
       }
     },
+    "goToFolder.status.missingSegmentInParent": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "“%@” not found in %@"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "在 %2$@ 中找不到“%1$@”"
+          }
+        }
+      }
+    },
     "goToFolder.status.notAFolder": {
       "localizations": {
         "en": {
@@ -43243,6 +43259,150 @@
           "stringUnit": {
             "state": "translated",
             "value": "粘贴剪贴板文件 %@"
+          }
+        }
+      }
+    },
+    "pathRecovery.action.createFolder": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Create This Folder"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "创建此文件夹"
+          }
+        }
+      }
+    },
+    "pathRecovery.action.createFolder.tooltip": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Create and open %@"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "创建并打开 %@"
+          }
+        }
+      }
+    },
+    "pathRecovery.action.didYouMean.tooltip": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Jump to %@"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "跳转到 %@"
+          }
+        }
+      }
+    },
+    "pathRecovery.action.didYouMeanFormat": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Did you mean %@?"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "你是不是要找 %@？"
+          }
+        }
+      }
+    },
+    "pathRecovery.error.createFailedFormat": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Could not create folder: %@"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "无法创建文件夹：%@"
+          }
+        }
+      }
+    },
+    "pathRecovery.popover.cannotCreate": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Cannot create folder in this location"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "无法在此位置创建文件夹"
+          }
+        }
+      }
+    },
+    "pathRecovery.popover.iconA11y": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Missing folder"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "找不到文件夹"
+          }
+        }
+      }
+    },
+    "pathRecovery.popover.inParentFormat": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "in %@"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "位于 %@"
+          }
+        }
+      }
+    },
+    "pathRecovery.popover.missingSegmentFormat": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "“%@” not found"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "找不到“%@”"
           }
         }
       }

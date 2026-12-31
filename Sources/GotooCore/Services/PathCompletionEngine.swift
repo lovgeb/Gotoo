@@ -121,9 +121,34 @@ public enum PathCompletionEngine: Sendable {
         }
     }
 
+    public struct MissingSegmentDiagnosis: Sendable, Equatable, Hashable {
+        public let existingParentURL: URL
+        public let missingSegment: String
+        public let remainingSubpath: String
+        public let requestedURL: URL
+        public let suggestedMatchURL: URL?
+        public let canCreateFolder: Bool
+
+        public init(
+            existingParentURL: URL,
+            missingSegment: String,
+            remainingSubpath: String,
+            requestedURL: URL,
+            suggestedMatchURL: URL?,
+            canCreateFolder: Bool
+        ) {
+            self.existingParentURL = existingParentURL
+            self.missingSegment = missingSegment
+            self.remainingSubpath = remainingSubpath
+            self.requestedURL = requestedURL
+            self.suggestedMatchURL = suggestedMatchURL
+            self.canCreateFolder = canCreateFolder
+        }
+    }
+
     public enum DestinationValidation: Sendable, Equatable {
         case validDirectory(URL)
-        case notFound(String)
+        case notFound(String, MissingSegmentDiagnosis?)
         case notADirectory(URL)
     }
 
@@ -500,28 +525,293 @@ public enum PathCompletionEngine: Sendable {
         }
     }
 
+    /// Computes the optimal string alignment (Damerau-Levenshtein) edit distance between two strings,
+    /// treating insertions, deletions, substitutions, and adjacent transpositions as cost 1.
+    public static func damerauLevenshteinDistance(_ lhs: String, _ rhs: String) -> Int {
+        let a = Array(lhs.lowercased())
+        let b = Array(rhs.lowercased())
+        let m = a.count
+        let n = b.count
+        if m == 0 { return n }
+        if n == 0 { return m }
+
+        var dp = Array(repeating: Array(repeating: 0, count: n + 1), count: m + 1)
+        for i in 0...m {
+            dp[i][0] = i
+        }
+        for j in 0...n {
+            dp[0][j] = j
+        }
+
+        for i in 1...m {
+            for j in 1...n {
+                let cost = a[i - 1] == b[j - 1] ? 0 : 1
+                var best = min(
+                    dp[i - 1][j] + 1,
+                    min(dp[i][j - 1] + 1, dp[i - 1][j - 1] + cost)
+                )
+                if i > 1 && j > 1 && a[i - 1] == b[j - 2] && a[i - 2] == b[j - 1] {
+                    best = min(best, dp[i - 2][j - 2] + 1)
+                }
+                dp[i][j] = best
+            }
+        }
+        return dp[m][n]
+    }
+
+    /// Diagnoses the first missing path segment for a local path off `@MainActor` via `BlockingIOExecutor`,
+    /// finding the closest sibling directory match with Damerau-Levenshtein distance and checking whether
+    /// the missing folder can be created.
+    public static func diagnoseMissingLocalPath(
+        for rawInput: String,
+        baseDirectory: URL? = nil,
+        homeDirectory: URL = FileManager.default.homeDirectoryForCurrentUser,
+        showHiddenFiles: Bool = false
+    ) async -> MissingSegmentDiagnosis? {
+        if Task.isCancelled { return nil }
+        let parsed = parsePathInput(rawInput, baseDirectory: baseDirectory, homeDirectory: homeDirectory)
+        let targetURL = parsed.resolvedTargetURL.standardizedFileURL
+        let cancelledFlag = OSAllocatedUnfairLock(initialState: false)
+
+        return await withTaskCancellationHandler {
+            await BlockingIOExecutor.run(qos: .userInitiated) {
+                diagnoseMissingLocalPathSync(
+                    targetURL: targetURL,
+                    showHiddenFiles: showHiddenFiles,
+                    isCancelled: { cancelledFlag.withLock { $0 } }
+                )
+            }
+        } onCancel: {
+            cancelledFlag.withLock { $0 = true }
+        }
+    }
+
+    /// Creates a missing local directory (including intermediate directories) off `@MainActor`
+    /// via `BlockingIOExecutor`.
+    public static func createMissingDirectory(at url: URL) async throws -> URL {
+        let target = url.standardizedFileURL
+        return try await BlockingIOExecutor.runThrowing(qos: .userInitiated) {
+            try FileManager.default.createDirectory(at: target, withIntermediateDirectories: true)
+            return target
+        }
+    }
+
     /// Validates whether a manually entered local path exists and points to a directory,
     /// executed off `@MainActor` via `BlockingIOExecutor`.
     public static func validateLocalDestination(
         for rawInput: String,
         baseDirectory: URL? = nil,
-        homeDirectory: URL = FileManager.default.homeDirectoryForCurrentUser
+        homeDirectory: URL = FileManager.default.homeDirectoryForCurrentUser,
+        showHiddenFiles: Bool = false
     ) async -> DestinationValidation {
         let parsed = parsePathInput(rawInput, baseDirectory: baseDirectory, homeDirectory: homeDirectory)
-        let targetURL = parsed.resolvedTargetURL
+        let targetURL = parsed.resolvedTargetURL.standardizedFileURL
         let displayPath = formatPath(targetURL, homeDirectory: homeDirectory, preferTilde: parsed.hadTilde, appendTrailingSlash: false)
+        let cancelledFlag = OSAllocatedUnfairLock(initialState: false)
 
-        return await BlockingIOExecutor.run(qos: .userInitiated) {
-            var isDir: ObjCBool = false
-            let exists = FileManager.default.fileExists(atPath: targetURL.path, isDirectory: &isDir)
-            if !exists {
-                return .notFound(displayPath)
+        return await withTaskCancellationHandler {
+            await BlockingIOExecutor.run(qos: .userInitiated) {
+                var isDir: ObjCBool = false
+                let exists = FileManager.default.fileExists(atPath: targetURL.path, isDirectory: &isDir)
+                if !exists {
+                    let diagnosis = diagnoseMissingLocalPathSync(
+                        targetURL: targetURL,
+                        showHiddenFiles: showHiddenFiles,
+                        isCancelled: { cancelledFlag.withLock { $0 } }
+                    )
+                    return .notFound(displayPath, diagnosis)
+                }
+                if !isDir.boolValue {
+                    return .notADirectory(targetURL)
+                }
+                return .validDirectory(targetURL)
             }
-            if !isDir.boolValue {
-                return .notADirectory(targetURL)
-            }
-            return .validDirectory(targetURL)
+        } onCancel: {
+            cancelledFlag.withLock { $0 = true }
         }
+    }
+
+    private static func diagnoseMissingLocalPathSync(
+        targetURL: URL,
+        showHiddenFiles: Bool,
+        isCancelled: () -> Bool
+    ) -> MissingSegmentDiagnosis? {
+        guard !isCancelled() else { return nil }
+        let fm = FileManager.default
+        let stdTarget = targetURL.standardizedFileURL
+        let rawComponents = stdTarget.pathComponents.filter { $0 != "/" && !$0.isEmpty }
+        guard !rawComponents.isEmpty else { return nil }
+
+        var currentDir = URL(fileURLWithPath: "/", isDirectory: true)
+        for (index, segment) in rawComponents.enumerated() {
+            if isCancelled() { return nil }
+            let nextURL = currentDir.appendingPathComponent(segment).standardizedFileURL
+            var isDir: ObjCBool = false
+            let exists = fm.fileExists(atPath: nextURL.path, isDirectory: &isDir)
+
+            if exists && isDir.boolValue {
+                currentDir = nextURL
+                continue
+            }
+
+            let remaining = rawComponents.dropFirst(index + 1).joined(separator: "/")
+
+            if exists && !isDir.boolValue {
+                // Target itself is a regular file (handled as .notADirectory), not a missing path.
+                guard !remaining.isEmpty else { return nil }
+                // A regular file blocks an intermediate path segment: cannot create a folder here,
+                // though a sibling directory with a similar name may still be suggested.
+                let suggested = findBestSiblingDirectoryMatch(
+                    for: segment,
+                    in: currentDir,
+                    remainingSubpath: remaining,
+                    showHiddenFiles: showHiddenFiles,
+                    isCancelled: isCancelled
+                )
+                return MissingSegmentDiagnosis(
+                    existingParentURL: currentDir,
+                    missingSegment: segment,
+                    remainingSubpath: remaining,
+                    requestedURL: stdTarget,
+                    suggestedMatchURL: suggested,
+                    canCreateFolder: false
+                )
+            }
+
+            // First missing segment found.
+            let canCreate =
+                !segment.isEmpty
+                && segment != "."
+                && segment != ".."
+                && fm.isWritableFile(atPath: currentDir.path)
+            let suggested = findBestSiblingDirectoryMatch(
+                for: segment,
+                in: currentDir,
+                remainingSubpath: remaining,
+                showHiddenFiles: showHiddenFiles,
+                isCancelled: isCancelled
+            )
+            return MissingSegmentDiagnosis(
+                existingParentURL: currentDir,
+                missingSegment: segment,
+                remainingSubpath: remaining,
+                requestedURL: stdTarget,
+                suggestedMatchURL: suggested,
+                canCreateFolder: canCreate
+            )
+        }
+
+        return nil
+    }
+
+    private static func findBestSiblingDirectoryMatch(
+        for missingSegment: String,
+        in parentDirectory: URL,
+        remainingSubpath: String,
+        showHiddenFiles: Bool,
+        isCancelled: () -> Bool
+    ) -> URL? {
+        guard !missingSegment.isEmpty, !isCancelled() else { return nil }
+        let fm = FileManager.default
+        let includeHidden = shouldIncludeHiddenEntries(querySegment: missingSegment, showHiddenFiles: showHiddenFiles)
+        let options: FileManager.DirectoryEnumerationOptions = includeHidden ? [] : [.skipsHiddenFiles]
+        guard
+            let entries = try? fm.contentsOfDirectory(
+                at: parentDirectory,
+                includingPropertiesForKeys: [.isDirectoryKey, .isSymbolicLinkKey, .isHiddenKey],
+                options: options
+            )
+        else {
+            return nil
+        }
+
+        let lowerQuery = missingSegment.lowercased()
+        let queryCount = lowerQuery.count
+        let maxDistance: Int
+        if queryCount <= 2 {
+            maxDistance = 1
+        } else if queryCount <= 5 {
+            maxDistance = 2
+        } else if queryCount <= 9 {
+            maxDistance = 3
+        } else {
+            maxDistance = max(3, min(4, queryCount / 3))
+        }
+
+        struct CandidateMatch {
+            let url: URL
+            let name: String
+            let distance: Int
+            let sharesPrefix: Bool
+            let lengthDiff: Int
+        }
+
+        var best: CandidateMatch?
+
+        for entry in entries {
+            if isCancelled() { return nil }
+            let name = entry.lastPathComponent
+            if !includeHidden && name.hasPrefix(".") {
+                continue
+            }
+
+            let values = try? entry.resourceValues(forKeys: [.isDirectoryKey, .isSymbolicLinkKey])
+            let isDirectory: Bool
+            if values?.isDirectory == true {
+                isDirectory = true
+            } else if values?.isSymbolicLink == true {
+                var targetIsDir: ObjCBool = false
+                isDirectory = fm.fileExists(atPath: entry.path, isDirectory: &targetIsDir) && targetIsDir.boolValue
+            } else {
+                isDirectory = false
+            }
+            guard isDirectory else { continue }
+
+            let lowerName = name.lowercased()
+            if queryCount <= 2 && lowerName.count < 2 {
+                continue
+            }
+            let distance = damerauLevenshteinDistance(lowerQuery, lowerName)
+            guard distance > 0, distance <= maxDistance, distance < max(queryCount, lowerName.count) else {
+                continue
+            }
+
+            let sharesPrefix = lowerName.first == lowerQuery.first
+            let lengthDiff = abs(lowerName.count - queryCount)
+            let candidate = CandidateMatch(
+                url: entry.standardizedFileURL,
+                name: name,
+                distance: distance,
+                sharesPrefix: sharesPrefix,
+                lengthDiff: lengthDiff
+            )
+
+            if let currentBest = best {
+                if candidate.distance != currentBest.distance {
+                    if candidate.distance < currentBest.distance {
+                        best = candidate
+                    }
+                } else if candidate.sharesPrefix != currentBest.sharesPrefix {
+                    if candidate.sharesPrefix {
+                        best = candidate
+                    }
+                } else if candidate.lengthDiff != currentBest.lengthDiff {
+                    if candidate.lengthDiff < currentBest.lengthDiff {
+                        best = candidate
+                    }
+                } else if candidate.name.localizedStandardCompare(currentBest.name) == .orderedAscending {
+                    best = candidate
+                }
+            } else {
+                best = candidate
+            }
+        }
+
+        guard let matched = best else { return nil }
+        if remainingSubpath.isEmpty {
+            return matched.url
+        }
+        return matched.url.appendingPathComponent(remainingSubpath).standardizedFileURL
     }
 
     /// Builds deduplicated quick-jump candidates in priority order:

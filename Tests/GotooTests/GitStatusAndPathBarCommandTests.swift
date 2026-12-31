@@ -845,6 +845,132 @@ struct GitStatusAndPathBarCommandTests {
         }
     }
 
+    // MARK: - 6. PathBarView & StatusBarPathView Inline Path Recovery
+
+    @Test("PathBarView keeps editing open on missing local path, suggests fuzzy match, creates folder, and bypasses non-local URLs")
+    func pathBarInlineRecoveryAndNonLocalBypass() async throws {
+        let fm = FileManager.default
+        let tempRoot = fm.temporaryDirectory.appendingPathComponent("gotoo-pathbar-recovery-\(UUID().uuidString)", isDirectory: true)
+        let docsDir = tempRoot.appendingPathComponent("Documents", isDirectory: true)
+        try fm.createDirectory(at: docsDir, withIntermediateDirectories: true)
+        defer { try? fm.removeItem(at: tempRoot) }
+
+        let pathBar = PathBarView(frame: NSRect(x: 0, y: 0, width: 420, height: 28))
+        pathBar.homeDirectoryProvider = { tempRoot }
+        pathBar.setURL(tempRoot)
+
+        var routes: [PathBarCommandRoute] = []
+        pathBar.onCommandRoute = { routes.append($0) }
+
+        // 1. Typo in local path keeps editing open and presents recovery popover
+        pathBar.beginEditing()
+        pathBar.submitEditedInput(tempRoot.appendingPathComponent("Docuemnts").path)
+        await pathBar.waitForPendingPathValidationForTesting()
+
+        #expect(pathBar.isEditingForTesting == true)
+        let controller = try #require(pathBar.recoveryPopoverPresenterForTesting.activeController)
+        #expect(controller.diagnosis.missingSegment == "Docuemnts")
+        #expect(controller.hasSuggestionButtonForTesting == true)
+        #expect(controller.hasCreateFolderButtonForTesting == true)
+
+        // Triggering suggestion jumps to Documents and exits editing
+        controller.triggerSuggestionForTesting()
+        await pathBar.waitForPendingPathValidationForTesting()
+        #expect(pathBar.isEditingForTesting == false)
+        #expect(routes.last == .navigate(docsDir.standardizedFileURL))
+
+        // 2. Missing path creation creates directory on disk and navigates to it
+        let createdTarget = tempRoot.appendingPathComponent("FreshFolder/Nested", isDirectory: true)
+        pathBar.beginEditing()
+        pathBar.submitEditedInput(createdTarget.path)
+        await pathBar.waitForPendingPathValidationForTesting()
+
+        let createController = try #require(pathBar.recoveryPopoverPresenterForTesting.activeController)
+        #expect(createController.hasCreateFolderButtonForTesting == true)
+        createController.triggerCreateFolderForTesting()
+        await pathBar.waitForPendingPathValidationForTesting()
+
+        var isDir: ObjCBool = false
+        #expect(fm.fileExists(atPath: createdTarget.path, isDirectory: &isDir) && isDir.boolValue)
+        #expect(pathBar.isEditingForTesting == false)
+        #expect(routes.last == .navigate(createdTarget.standardizedFileURL))
+
+        // 3. Non-local URL schemes bypass local missing-path validation immediately
+        let cloudURL = CloudLocationURL.make(provider: .googleDrive, accountID: UUID(), remoteID: "folder-9")
+        let remoteURL = RemoteLocationURL.make(serverID: UUID(), remotePath: "/srv/data")
+        let archiveURL = ArchiveLocationURL.make(archiveURL: tempRoot.appendingPathComponent("demo.zip"), internalPath: "src")
+        let homeURL = HomeLocationURL.startURL
+
+        for nonLocal in [cloudURL, remoteURL, archiveURL, homeURL] {
+            pathBar.beginEditing()
+            pathBar.submitEditedInput(nonLocal.absoluteString)
+            #expect(pathBar.isEditingForTesting == false)
+            #expect(pathBar.recoveryPopoverPresenterForTesting.activeController == nil)
+            #expect(routes.last == .navigate(nonLocal))
+        }
+    }
+
+    @Test("StatusBarPathView keeps editing open on missing local path, supports recovery actions, and bypasses non-local URLs")
+    func statusBarPathInlineRecoveryAndNonLocalBypass() async throws {
+        let fm = FileManager.default
+        let tempRoot = fm.temporaryDirectory.appendingPathComponent("gotoo-statusbar-recovery-\(UUID().uuidString)", isDirectory: true)
+        let projectsDir = tempRoot.appendingPathComponent("Projects", isDirectory: true)
+        try fm.createDirectory(at: projectsDir, withIntermediateDirectories: true)
+        defer { try? fm.removeItem(at: tempRoot) }
+
+        let statusPath = StatusBarPathView(frame: NSRect(x: 0, y: 0, width: 360, height: 24))
+        statusPath.homeDirectoryProvider = { tempRoot }
+        statusPath.configure(
+            with: PanePathDisplayInfo(
+                url: tempRoot,
+                displayPath: tempRoot.path,
+                editablePath: tempRoot.path,
+                locationSymbol: "folder"
+            )
+        )
+
+        var routes: [PathBarCommandRoute] = []
+        statusPath.onCommandRoute = { routes.append($0) }
+
+        // 1. Typo keeps editing open and offers fuzzy suggestion
+        statusPath.beginPathEditing()
+        statusPath.submitEditedPath(tempRoot.appendingPathComponent("Porjects").path)
+        await statusPath.waitForPendingPathValidationForTesting()
+
+        #expect(statusPath.isEditingPath == true)
+        let controller = try #require(statusPath.recoveryPopoverPresenterForTesting.activeController)
+        #expect(controller.diagnosis.missingSegment == "Porjects")
+        #expect(controller.diagnosis.suggestedMatchURL?.standardizedFileURL == projectsDir.standardizedFileURL)
+
+        controller.triggerSuggestionForTesting()
+        await statusPath.waitForPendingPathValidationForTesting()
+        #expect(statusPath.isEditingPath == false)
+        #expect(routes.last == .navigate(projectsDir.standardizedFileURL))
+
+        // 2. Create This Folder creates directory and navigates
+        let newFolder = tempRoot.appendingPathComponent("CreatedFromStatusBar", isDirectory: true)
+        statusPath.beginPathEditing()
+        statusPath.submitEditedPath(newFolder.path)
+        await statusPath.waitForPendingPathValidationForTesting()
+
+        let createController = try #require(statusPath.recoveryPopoverPresenterForTesting.activeController)
+        createController.triggerCreateFolderForTesting()
+        await statusPath.waitForPendingPathValidationForTesting()
+
+        var isDir: ObjCBool = false
+        #expect(fm.fileExists(atPath: newFolder.path, isDirectory: &isDir) && isDir.boolValue)
+        #expect(statusPath.isEditingPath == false)
+        #expect(routes.last == .navigate(newFolder.standardizedFileURL))
+
+        // 3. Non-local URL bypasses local validation
+        let remoteURL = RemoteLocationURL.make(serverID: UUID(), remotePath: "/var/log")
+        statusPath.beginPathEditing()
+        statusPath.submitEditedPath(remoteURL.absoluteString)
+        #expect(statusPath.isEditingPath == false)
+        #expect(statusPath.recoveryPopoverPresenterForTesting.activeController == nil)
+        #expect(routes.last == .navigate(remoteURL))
+    }
+
     // MARK: - Hardening Test Helpers
 
     private func makeFakeRepo(
