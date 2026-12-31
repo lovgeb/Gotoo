@@ -20,9 +20,12 @@ public final class GoToFolderPanel: AccessibleFloatingPanel, NSTextFieldDelegate
     private var lastDirectoryResult: PathCompletionEngine.DirectoryCompletionResult?
     private var completionTask: Task<Void, Never>?
     private var validationTask: Task<Void, Never>?
+    private var createFolderTask: Task<Void, Never>?
     private var volumesRefreshTask: Task<Void, Never>?
     private var completionGeneration: UInt64 = 0
     private var validationGeneration: UInt64 = 0
+    private var activeMissingDiagnosis: PathCompletionEngine.MissingSegmentDiagnosis?
+    private var activeMissingOpenInNewTab: Bool = false
     private var isEnumerating: Bool = false
     private var isPanelOpen: Bool = false
     private var activeDirectory: URL?
@@ -49,6 +52,19 @@ public final class GoToFolderPanel: AccessibleFloatingPanel, NSTextFieldDelegate
         accessibilityLabel: GotooL10n.text("goToFolder.accessibility.statusHint", defaultValue: "Path status", comment: "Path status icon accessibility label")
     )
     private let statusLabel = NSTextField.gotooOpticallyCenteredLabel("", font: DesignTokens.fontSmall(11), lineBreakMode: .byTruncatingMiddle)
+    private let statusSuggestionButton = GotooPillButton(
+        title: "",
+        symbol: "arrow.turn.down.right",
+        style: .accent
+    )
+    private let statusCreateButton = GotooPillButton(
+        title: GotooL10n.text(
+            "pathRecovery.action.createFolder",
+            defaultValue: "Create This Folder"
+        ),
+        symbol: "folder.badge.plus",
+        style: .neutral
+    )
     private let scrollView = GotooScrollView(frame: .zero)
     private let bottomFade = BottomFadeScrimView(frame: .zero)
     private let table = NSTableView(frame: .zero)
@@ -77,6 +93,8 @@ public final class GoToFolderPanel: AccessibleFloatingPanel, NSTextFieldDelegate
         completionTask = nil
         validationTask?.cancel()
         validationTask = nil
+        createFolderTask?.cancel()
+        createFolderTask = nil
         volumesRefreshTask?.cancel()
         volumesRefreshTask = nil
         NotificationCenter.default.removeObserver(self)
@@ -183,8 +201,24 @@ public final class GoToFolderPanel: AccessibleFloatingPanel, NSTextFieldDelegate
         statusBanner.cornerRadius = DesignTokens.radiusControl
         statusBanner.borderWidth = DesignTokens.strokeHairline
         statusBanner.isHidden = true
+        statusSuggestionButton.font = DesignTokens.fontSmall(11)
+        statusSuggestionButton.horizontalPadding = 8
+        statusSuggestionButton.verticalPadding = 2
+        statusSuggestionButton.symbolPointSize = 10.5
+        statusSuggestionButton.target = self
+        statusSuggestionButton.action = #selector(handleStatusSuggestionClicked)
+        statusSuggestionButton.isHidden = true
+        statusCreateButton.font = DesignTokens.fontSmall(11)
+        statusCreateButton.horizontalPadding = 8
+        statusCreateButton.verticalPadding = 2
+        statusCreateButton.symbolPointSize = 10.5
+        statusCreateButton.target = self
+        statusCreateButton.action = #selector(handleStatusCreateFolderClicked)
+        statusCreateButton.isHidden = true
         statusBanner.addSubview(statusIcon)
         statusBanner.addSubview(statusLabel)
+        statusBanner.addSubview(statusSuggestionButton)
+        statusBanner.addSubview(statusCreateButton)
 
         for view: NSView in [pathContainer, divider, statusBanner, scrollView, bottomFade, emptyLabel, footerDivider, footerHintLabel] {
             container.innerContentView.addSubview(view)
@@ -220,16 +254,50 @@ public final class GoToFolderPanel: AccessibleFloatingPanel, NSTextFieldDelegate
 
         let listTop: CGFloat
         if !statusBanner.isHidden {
-            let bannerH = DesignTokens.scaledDimension(28)
+            let hasActions = !statusSuggestionButton.isHidden || !statusCreateButton.isHidden
+            let bannerH = DesignTokens.scaledDimension(hasActions ? 58 : 28)
             let bannerY = dividerY - 6 - bannerH
             statusBanner.frame = NSRect(x: 10, y: bannerY, width: max(120, w - 20), height: bannerH)
             let bw = statusBanner.bounds.width
             let bh = statusBanner.bounds.height
-            statusIcon.frame = NSRect(x: 8, y: 0, width: 16, height: bh)
-            statusLabel.frame = NSRect(x: 28, y: 0, width: max(40, bw - 36), height: bh)
+            if hasActions {
+                let topRowH = DesignTokens.scaledDimension(24)
+                let topRowY = bh - topRowH - 4
+                statusIcon.frame = NSRect(x: 8, y: topRowY, width: 16, height: topRowH)
+                statusLabel.frame = NSRect(x: 28, y: topRowY, width: max(40, bw - 36), height: topRowH)
+
+                let btnH = DesignTokens.scaledDimension(24)
+                let btnY: CGFloat = 6
+                let maxRowW = max(80, bw - 36)
+                var nextX: CGFloat = 28
+                if !statusSuggestionButton.isHidden {
+                    let createReserve: CGFloat =
+                        statusCreateButton.isHidden ? 0 : min(160, ceil(statusCreateButton.intrinsicContentSize.width)) + 8
+                    let maxSuggestW = max(80, maxRowW - createReserve)
+                    let suggestW = min(maxSuggestW, max(96, ceil(statusSuggestionButton.intrinsicContentSize.width)))
+                    statusSuggestionButton.frame = NSRect(x: nextX, y: btnY, width: suggestW, height: btnH)
+                    nextX += suggestW + 8
+                } else {
+                    statusSuggestionButton.frame = .zero
+                }
+                if !statusCreateButton.isHidden {
+                    let remainingW = max(80, bw - 8 - nextX)
+                    let createW = min(remainingW, max(110, ceil(statusCreateButton.intrinsicContentSize.width)))
+                    statusCreateButton.frame = NSRect(x: nextX, y: btnY, width: createW, height: btnH)
+                } else {
+                    statusCreateButton.frame = .zero
+                }
+            } else {
+                statusIcon.frame = NSRect(x: 8, y: 0, width: 16, height: bh)
+                statusLabel.frame = NSRect(x: 28, y: 0, width: max(40, bw - 36), height: bh)
+                statusSuggestionButton.frame = .zero
+                statusCreateButton.frame = .zero
+            }
             listTop = bannerY - 4
         } else {
             statusBanner.frame = .zero
+            statusSuggestionButton.frame = .zero
+            statusCreateButton.frame = .zero
             listTop = dividerY
         }
 
@@ -273,6 +341,8 @@ public final class GoToFolderPanel: AccessibleFloatingPanel, NSTextFieldDelegate
         emptyLabel.font = DesignTokens.fontBody(13)
         footerHintLabel.font = DesignTokens.fontMicro(10.5)
         statusLabel.font = DesignTokens.fontSmall(11)
+        statusSuggestionButton.font = DesignTokens.fontSmall(11)
+        statusCreateButton.font = DesignTokens.fontSmall(11)
         table.rowHeight = DesignTokens.scaledRowHeight(36)
         if table.numberOfRows > 0 {
             table.noteHeightOfRows(withIndexesChanged: IndexSet(integersIn: 0..<table.numberOfRows))
@@ -345,8 +415,11 @@ public final class GoToFolderPanel: AccessibleFloatingPanel, NSTextFieldDelegate
         completionTask = nil
         validationTask?.cancel()
         validationTask = nil
+        createFolderTask?.cancel()
+        createFolderTask = nil
         volumesRefreshTask?.cancel()
         volumesRefreshTask = nil
+        activeMissingDiagnosis = nil
         setEnumerating(false)
         announcementService.cancelPending(for: .goToFolder)
         isInputFocused = false
@@ -376,14 +449,103 @@ public final class GoToFolderPanel: AccessibleFloatingPanel, NSTextFieldDelegate
     }
 
     private func showStatusHint(_ message: String, announce: Bool = true) {
-        let wasHidden = statusBanner.isHidden
+        activeMissingDiagnosis = nil
+        statusSuggestionButton.isHidden = true
+        statusCreateButton.isHidden = true
         statusLabel.stringValue = message
         statusBanner.isHidden = false
         updateStatusBannerAppearance()
-        if wasHidden {
-            layoutSubtree()
-        }
+        layoutSubtree()
         if announce && (isPanelOpen || isVisible) {
+            announcementService.announce(
+                message,
+                priority: .high,
+                channel: .goToFolder,
+                debounceInterval: 0,
+                element: self
+            )
+        }
+    }
+
+    private func showMissingSegmentRecovery(
+        diagnosis: PathCompletionEngine.MissingSegmentDiagnosis,
+        displayPath: String,
+        openInNewTab: Bool,
+        homeDirectory: URL
+    ) {
+        activeMissingDiagnosis = diagnosis
+        activeMissingOpenInNewTab = openInNewTab
+
+        let formattedParent = PathCompletionEngine.formatPath(
+            diagnosis.existingParentURL,
+            homeDirectory: homeDirectory,
+            preferTilde: true,
+            appendTrailingSlash: false
+        )
+        let message = String(
+            format: GotooL10n.text(
+                "goToFolder.status.missingSegmentInParent",
+                defaultValue: "“%@” not found in %@",
+                comment: "Inline status banner naming missing path segment and existing parent folder"
+            ),
+            diagnosis.missingSegment,
+            formattedParent
+        )
+        statusLabel.stringValue = message
+        statusLabel.toolTip = displayPath
+
+        if let suggestedURL = diagnosis.suggestedMatchURL,
+            let suggestedName = PathRecoveryPopoverController.suggestedDisplayLabel(for: diagnosis)
+        {
+            let formattedSuggested = PathCompletionEngine.formatPath(
+                suggestedURL,
+                homeDirectory: homeDirectory,
+                preferTilde: true,
+                appendTrailingSlash: false
+            )
+            statusSuggestionButton.title = String(
+                format: GotooL10n.text(
+                    "pathRecovery.action.didYouMeanFormat",
+                    defaultValue: "Did you mean %@?"
+                ),
+                suggestedName
+            )
+            statusSuggestionButton.toolTip = String(
+                format: GotooL10n.text(
+                    "pathRecovery.action.didYouMean.tooltip",
+                    defaultValue: "Jump to %@"
+                ),
+                formattedSuggested
+            )
+            statusSuggestionButton.isHidden = false
+        } else {
+            statusSuggestionButton.isHidden = true
+        }
+
+        if diagnosis.canCreateFolder {
+            let formattedTarget = PathCompletionEngine.formatPath(
+                diagnosis.requestedURL,
+                homeDirectory: homeDirectory,
+                preferTilde: true,
+                appendTrailingSlash: false
+            )
+            statusCreateButton.toolTip = String(
+                format: GotooL10n.text(
+                    "pathRecovery.action.createFolder.tooltip",
+                    defaultValue: "Create and open %@"
+                ),
+                formattedTarget
+            )
+            statusCreateButton.isHidden = false
+        } else {
+            statusCreateButton.isHidden = true
+        }
+
+        statusBanner.isHidden = false
+        updateStatusBannerAppearance()
+        layoutSubtree()
+
+        if isPanelOpen || isVisible {
             announcementService.announce(
                 message,
                 priority: .high,
@@ -396,10 +558,73 @@ public final class GoToFolderPanel: AccessibleFloatingPanel, NSTextFieldDelegate
 
     private func hideStatusHint() {
         let wasHidden = statusBanner.isHidden
+        activeMissingDiagnosis = nil
         statusLabel.stringValue = ""
+        statusSuggestionButton.isHidden = true
+        statusCreateButton.isHidden = true
         statusBanner.isHidden = true
         if !wasHidden {
             layoutSubtree()
+        }
+    }
+
+    @objc private func handleStatusSuggestionClicked() {
+        applySuggestedMissingMatch()
+    }
+
+    @objc private func handleStatusCreateFolderClicked() {
+        createMissingFolderFromDiagnosis()
+    }
+
+    private func applySuggestedMissingMatch() {
+        guard let diagnosis = activeMissingDiagnosis, let suggestedURL = diagnosis.suggestedMatchURL else {
+            return
+        }
+        let openInNewTab = activeMissingOpenInNewTab
+        let homeDir = homeDirectoryProvider()
+        let hadTilde = pathField.stringValue.trimmingCharacters(in: .whitespacesAndNewlines).hasPrefix("~")
+        let formatted = PathCompletionEngine.formatPath(
+            suggestedURL,
+            homeDirectory: homeDir,
+            preferTilde: hadTilde,
+            appendTrailingSlash: false
+        )
+        pathField.stringValue = formatted
+        validateAndOpenLocalPath(suggestedURL.path, openInNewTab: openInNewTab)
+    }
+
+    private func createMissingFolderFromDiagnosis() {
+        guard let diagnosis = activeMissingDiagnosis, diagnosis.canCreateFolder else {
+            return
+        }
+        let targetURL = diagnosis.requestedURL
+        let openInNewTab = activeMissingOpenInNewTab
+        createFolderTask?.cancel()
+        validationGeneration &+= 1
+        let generation = validationGeneration
+
+        createFolderTask = Task { @MainActor [weak self] in
+            do {
+                let createdURL = try await PathCompletionEngine.createMissingDirectory(at: targetURL)
+                guard !Task.isCancelled, let self, self.validationGeneration == generation else { return }
+                self.executeAndDismiss {
+                    if openInNewTab {
+                        self.onOpenInNewTab?(createdURL)
+                    } else {
+                        self.onNavigate?(createdURL)
+                    }
+                }
+            } catch {
+                guard !Task.isCancelled, let self, self.validationGeneration == generation else { return }
+                let msg = String(
+                    format: GotooL10n.text(
+                        "pathRecovery.error.createFailedFormat",
+                        defaultValue: "Could not create folder: %@"
+                    ),
+                    error.localizedDescription
+                )
+                self.showStatusHint(msg, announce: true)
+            }
         }
     }
 
@@ -430,6 +655,8 @@ public final class GoToFolderPanel: AccessibleFloatingPanel, NSTextFieldDelegate
         completionTask = nil
         validationTask?.cancel()
         validationTask = nil
+        createFolderTask?.cancel()
+        createFolderTask = nil
         completionGeneration &+= 1
         let generation = completionGeneration
         userSelectedCandidate = false
@@ -742,16 +969,20 @@ public final class GoToFolderPanel: AccessibleFloatingPanel, NSTextFieldDelegate
 
     private func validateAndOpenLocalPath(_ rawPath: String, openInNewTab: Bool) {
         validationTask?.cancel()
+        createFolderTask?.cancel()
+        createFolderTask = nil
         validationGeneration &+= 1
         let generation = validationGeneration
         let baseDir = activeDirectory
         let homeDir = homeDirectoryProvider()
+        let showHidden = AppState.shared.settings.showHiddenFiles
 
         validationTask = Task { @MainActor [weak self] in
             let result = await PathCompletionEngine.validateLocalDestination(
                 for: rawPath,
                 baseDirectory: baseDir,
-                homeDirectory: homeDir
+                homeDirectory: homeDir,
+                showHiddenFiles: showHidden
             )
             guard !Task.isCancelled, let self, self.validationGeneration == generation else { return }
             switch result {
@@ -763,16 +994,25 @@ public final class GoToFolderPanel: AccessibleFloatingPanel, NSTextFieldDelegate
                         self.onNavigate?(url)
                     }
                 }
-            case .notFound(let displayPath):
-                let msg = String(
-                    format: GotooL10n.text(
-                        "goToFolder.status.folderNotFound",
-                        defaultValue: "Folder not found: %@",
-                        comment: "Inline hint when typed directory does not exist"
-                    ),
-                    displayPath
-                )
-                self.showStatusHint(msg, announce: true)
+            case .notFound(let displayPath, let diagnosis):
+                if let diagnosis {
+                    self.showMissingSegmentRecovery(
+                        diagnosis: diagnosis,
+                        displayPath: displayPath,
+                        openInNewTab: openInNewTab,
+                        homeDirectory: homeDir
+                    )
+                } else {
+                    let msg = String(
+                        format: GotooL10n.text(
+                            "goToFolder.status.folderNotFound",
+                            defaultValue: "Folder not found: %@",
+                            comment: "Inline hint when typed directory does not exist"
+                        ),
+                        displayPath
+                    )
+                    self.showStatusHint(msg, announce: true)
+                }
             case .notADirectory(let url):
                 let msg = String(
                     format: GotooL10n.text(
@@ -813,12 +1053,27 @@ public final class GoToFolderPanel: AccessibleFloatingPanel, NSTextFieldDelegate
     public var tableForTesting: NSTableView { table }
     public var statusHintTextForTesting: String { statusLabel.stringValue }
     public var isStatusHintVisibleForTesting: Bool { !statusBanner.isHidden }
+    public var activeMissingDiagnosisForTesting: PathCompletionEngine.MissingSegmentDiagnosis? { activeMissingDiagnosis }
+    public var isSuggestionActionVisibleForTesting: Bool { !statusSuggestionButton.isHidden }
+    public var isCreateFolderActionVisibleForTesting: Bool { !statusCreateButton.isHidden }
+    public var suggestionActionTitleForTesting: String { statusSuggestionButton.title }
     public var footerHintTextForTesting: String { footerHintLabel.stringValue }
 
     public func waitForPendingCompletionForTesting() async {
         await completionTask?.value
         await validationTask?.value
+        await createFolderTask?.value
         await volumesRefreshTask?.value
+    }
+
+    public func triggerSuggestionActionForTesting() async {
+        applySuggestedMissingMatch()
+        await validationTask?.value
+    }
+
+    public func triggerCreateFolderActionForTesting() async {
+        createMissingFolderFromDiagnosis()
+        await createFolderTask?.value
     }
 
     @discardableResult
