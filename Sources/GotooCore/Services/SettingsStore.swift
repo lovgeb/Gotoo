@@ -350,6 +350,45 @@ public struct PluginSystemSettings: Codable, Sendable, Equatable {
     }
 }
 
+/// Persisted layout mode for About This Mac (`Mac Pass` overview + Checkup vs seven-card `Classic` grid).
+public enum AboutMacLayoutMode: String, Codable, CaseIterable, Equatable, Sendable {
+    case macPass
+    case classic
+
+    public var localizedTitle: String {
+        switch self {
+        case .macPass:
+            return GotooL10n.text("aboutMac.layout.macPass", defaultValue: "Mac Pass")
+        case .classic:
+            return GotooL10n.text("aboutMac.layout.classic", defaultValue: "Classic")
+        }
+    }
+
+    public var symbolName: String {
+        switch self {
+        case .macPass:
+            return "person.text.rectangle"
+        case .classic:
+            return "square.grid.2x2"
+        }
+    }
+
+    public var tooltip: String {
+        switch self {
+        case .macPass:
+            return GotooL10n.text(
+                "aboutMac.layout.macPass.tooltip",
+                defaultValue: "Show the shareable Mac Pass card and prioritized health checkup"
+            )
+        case .classic:
+            return GotooL10n.text(
+                "aboutMac.layout.classic.tooltip",
+                defaultValue: "Show all seven diagnostic detail cards"
+            )
+        }
+    }
+}
+
 /// Background rendering mode for the opt-in Home start surface.
 public enum HomeBackgroundMode: String, Codable, CaseIterable, Equatable, Sendable {
     case none
@@ -634,6 +673,7 @@ public struct UserSettings: Codable, Sendable {
     public var tailscaleEmbeddedOutbound: Bool = true
 
     public var defaultViewMode: ViewMode = .list
+    public var aboutMacLayoutMode: AboutMacLayoutMode = .macPass
     public var defaultIconScaleLevel: Int = 0
     public var openHomeOnNewWindow: Bool = false
     public var openHomeOnNewTab: Bool = false
@@ -789,7 +829,8 @@ public struct UserSettings: Codable, Sendable {
         case showTailscaleInSidebar, showSSHConfigHosts, sshPromptOnUnknownHostKey, sshDefaultUsername, sshPreferredUsernames, customTailscaleCLIPath
         case tailscaleConnectionMode, tailscaleEmbeddedEnabled, tailscaleEmbeddedHostname, tailscaleEmbeddedControlURL, tailscaleEmbeddedTags,
             tailscaleEmbeddedOutbound
-        case defaultViewMode, sidebarWidth, sidebarCompactRail, previewWidth, previewCompactWidth, showSidebar, showPreview, alwaysShowPaneHeaders,
+        case defaultViewMode, aboutMacLayoutMode, sidebarWidth, sidebarCompactRail, previewWidth, previewCompactWidth, showSidebar, showPreview,
+            alwaysShowPaneHeaders,
             bottomAIPanelHeight,
             bottomAIPanelMode
         case openHomeOnNewWindow, openHomeOnNewTab
@@ -939,6 +980,7 @@ public struct UserSettings: Codable, Sendable {
         tailscaleEmbeddedOutbound = try c.decodeIfPresent(Bool.self, forKey: .tailscaleEmbeddedOutbound) ?? true
 
         defaultViewMode = try c.decodeIfPresent(ViewMode.self, forKey: .defaultViewMode) ?? .list
+        aboutMacLayoutMode = (try? c.decodeIfPresent(AboutMacLayoutMode.self, forKey: .aboutMacLayoutMode)) ?? .macPass
         let decodedIconScale = try c.decodeIfPresent(Int.self, forKey: .defaultIconScaleLevel) ?? 0
         defaultIconScaleLevel = max(-2, min(4, decodedIconScale))
         openHomeOnNewWindow = try c.decodeIfPresent(Bool.self, forKey: .openHomeOnNewWindow) ?? false

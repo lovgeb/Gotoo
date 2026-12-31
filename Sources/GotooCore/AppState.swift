@@ -1637,6 +1637,7 @@ public final class AppState {
         let prevAutoStashDirs = settings.autoStashDirectories
         let prevHoverBarMenus = settings.hoverBarMenusEnabled
         let prevToolbarActionIDs = settings.toolbarActionIDs
+        let prevAboutMacLayoutMode = settings.aboutMacLayoutMode
         let prevShowSSHConfigHosts = settings.showSSHConfigHosts
         let prevMenuBarEnabled = settings.menuBarEnabled
         let prevMenuBarFolders = settings.menuBarQuickAccessFolders
@@ -1670,6 +1671,7 @@ public final class AppState {
         }
         if settings.hoverBarMenusEnabled != prevHoverBarMenus
             || settings.toolbarActionIDs != prevToolbarActionIDs
+            || settings.aboutMacLayoutMode != prevAboutMacLayoutMode
         {
             emit(.interactionSettings)
         }

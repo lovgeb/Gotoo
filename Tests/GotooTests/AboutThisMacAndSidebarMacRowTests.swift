@@ -557,8 +557,21 @@ struct AboutThisMacAndSidebarMacRowTests {
         browser.focusContentView()
         #expect(window.firstResponder === aboutView)
 
-        // Key-view loop follows visual order through header actions and Free Up Space
-        #expect(aboutView.nextKeyView === aboutView.hideNamesButtonForTesting)
+        // Key-view loop follows visual order in Mac Pass mode
+        aboutView.setLayoutMode(.macPass)
+        #expect(aboutView.nextKeyView === aboutView.layoutModePillForTesting)
+        #expect(aboutView.layoutModePillForTesting.nextKeyView === aboutView.hideNamesButtonForTesting)
+        #expect(aboutView.hideNamesButtonForTesting.nextKeyView === aboutView.copyAsTextButtonForTesting)
+        #expect(aboutView.copyAsTextButtonForTesting.nextKeyView === aboutView.refreshButtonForTesting)
+        #expect(aboutView.refreshButtonForTesting.nextKeyView === aboutView.copyPictureButtonForTesting)
+        #expect(aboutView.copyPictureButtonForTesting.nextKeyView === aboutView.savePNGButtonForTesting)
+        #expect(aboutView.savePNGButtonForTesting.nextKeyView === aboutView.shareButtonForTesting)
+        #expect(aboutView.shareButtonForTesting.nextKeyView === aboutView)
+
+        // Switching to Classic mode preserves visual-order key-view loop through header and Free Up Space
+        aboutView.setLayoutMode(.classic)
+        #expect(aboutView.nextKeyView === aboutView.layoutModePillForTesting)
+        #expect(aboutView.layoutModePillForTesting.nextKeyView === aboutView.hideNamesButtonForTesting)
         #expect(aboutView.hideNamesButtonForTesting.nextKeyView === aboutView.copyAsTextButtonForTesting)
         #expect(aboutView.copyAsTextButtonForTesting.nextKeyView === aboutView.refreshButtonForTesting)
         #expect(aboutView.refreshButtonForTesting.nextKeyView === aboutView.freeUpSpaceButtonForTesting)
@@ -715,5 +728,180 @@ struct AboutThisMacAndSidebarMacRowTests {
         #expect(secondAnnouncement.message.contains("50"))
         #expect(secondAnnouncement.priority == .medium)
         #expect(window.firstResponder !== aboutView)
+    }
+
+    @Test("SystemDiagnosticsSnapshot.checkupItems prioritizes critical and warning findings ahead of healthy items")
+    func checkupItemsPrioritizesCriticalAndWarningAheadOfHealthy() {
+        let healthySnapshot = makeSampleSnapshot(diskAvailableBytes: 250_000_000_000)
+        let healthyItems = healthySnapshot.checkupItems()
+        #expect(!healthyItems.isEmpty)
+        let allHealthy = healthyItems.allSatisfy { $0.severity == .healthy }
+        #expect(allHealthy == true)
+        let hasFreeUpActionWhenHealthy = healthyItems.contains { $0.action == .freeUpSpace }
+        #expect(hasFreeUpActionWhenHealthy == false)
+
+        let urgentSnapshot = SystemDiagnosticsSnapshot(
+            hostName: "Alices-MacBook-Pro",
+            userName: "alice",
+            disk: DiskUsageSnapshot(volumeName: "Macintosh HD", totalBytes: 1_000_000_000_000, availableBytes: 70_000_000_000),
+            battery: BatterySnapshot(hasBattery: true, chargePercent: 84, isCharging: true, isPluggedIn: true, conditionDescription: "Good"),
+            memory: MemorySnapshot(
+                physicalBytes: 32 * 1024 * 1024 * 1024,
+                usedBytes: 30 * 1024 * 1024 * 1024,
+                activeBytes: 18 * 1024 * 1024 * 1024,
+                wiredBytes: 6 * 1024 * 1024 * 1024,
+                compressedBytes: 6 * 1024 * 1024 * 1024,
+                freeBytes: 2 * 1024 * 1024 * 1024,
+                swapUsedBytes: 4 * 1024 * 1024 * 1024,
+                swapTotalBytes: 4 * 1024 * 1024 * 1024,
+                pressureLevel: .critical
+            ),
+            chipThermal: ChipThermalSnapshot(
+                chipName: "Apple M3 Max",
+                modelIdentifier: "Mac15,9",
+                totalCores: 14,
+                performanceCores: 10,
+                efficiencyCores: 4,
+                thermalState: .serious
+            ),
+            displays: [],
+            security: SecuritySnapshot(fileVault: .disabled, firewall: .enabled, sip: .enabled, gatekeeper: .enabled),
+            software: SoftwareSnapshot(osVersionString: "Version 15.3", kernelVersion: "24.3.0")
+        )
+
+        let urgentItems = urgentSnapshot.checkupItems()
+        #expect(urgentItems.count == 5)
+        // Severities must be strictly non-decreasing: critical (0) <= warning (1) <= healthy (2)
+        for idx in 1..<urgentItems.count {
+            #expect(urgentItems[idx - 1].severity <= urgentItems[idx].severity)
+        }
+        #expect(urgentItems.first?.category == .memory)
+        #expect(urgentItems.first?.severity == .critical)
+        #expect(urgentItems.last?.category == .battery)
+        #expect(urgentItems.last?.severity == .healthy)
+
+        let diskItem = urgentItems.first { $0.category == .startupDisk }
+        #expect(diskItem?.severity == .warning)
+        #expect(diskItem?.action == .freeUpSpace)
+
+        let thermalItem = urgentItems.first { $0.category == .thermal }
+        #expect(thermalItem?.severity == .warning)
+
+        let securityItem = urgentItems.first { $0.category == .security }
+        #expect(securityItem?.severity == .warning)
+        #expect(securityItem?.detail.contains("FileVault") == true)
+    }
+
+    @MainActor
+    @Test("MacPassCardRenderer produces valid @2x PNG data in light and dark themes with Hide Names redaction")
+    func macPassCardRendererProduces2xPNGForLightAndDarkThemesWithRedaction() throws {
+        _ = NSApplication.shared
+        let snapshot = makeSampleSnapshot(diskAvailableBytes: 50_000_000_000)
+        let lightTheme = ResolvedTheme.resolve(preset: .nordic, isDark: false)
+        let darkTheme = ResolvedTheme.resolve(preset: .nordic, isDark: true)
+
+        let lightRendered = try #require(MacPassCardRenderer.render(snapshot: snapshot, hideNames: false, theme: lightTheme))
+        let darkRendered = try #require(MacPassCardRenderer.render(snapshot: snapshot, hideNames: false, theme: darkTheme))
+        let redactedRendered = try #require(MacPassCardRenderer.render(snapshot: snapshot, hideNames: true, theme: lightTheme))
+
+        let pngSignature = Data([0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A])
+        #expect(lightRendered.pngData.prefix(8) == pngSignature)
+        #expect(darkRendered.pngData.prefix(8) == pngSignature)
+        #expect(redactedRendered.pngData.prefix(8) == pngSignature)
+
+        #expect(lightRendered.pixelWidth == 1360)
+        #expect(lightRendered.pixelHeight == 840)
+        #expect(darkRendered.pixelWidth == 1360)
+        #expect(darkRendered.pixelHeight == 840)
+
+        #expect(lightRendered.pngData != darkRendered.pngData)
+        #expect(lightRendered.pngData != redactedRendered.pngData)
+
+        let unredactedFilename = MacPassCardRenderer.suggestedFilename(for: snapshot, hideNames: false)
+        let redactedFilename = MacPassCardRenderer.suggestedFilename(for: snapshot, hideNames: true)
+        #expect(unredactedFilename == "mac-pass-alices-macbook-pro.png")
+        #expect(redactedFilename == "mac-pass-this-mac.png")
+        #expect(!unredactedFilename.lowercased().contains("serial"))
+        #expect(!redactedFilename.lowercased().contains("alice"))
+    }
+
+    @MainActor
+    @Test("AboutThisMacView switches between Mac Pass and Classic, exports PNG via Copy/Save/Share, and persists layout mode")
+    func aboutThisMacLayoutSwitcherExportActionsAndPersistence() throws {
+        _ = NSApplication.shared
+        let prevMode = AppState.shared.settings.aboutMacLayoutMode
+        defer { AppState.shared.updateSettings { $0.aboutMacLayoutMode = prevMode } }
+
+        // UserSettings Codable persistence for aboutMacLayoutMode
+        var settings = UserSettings()
+        #expect(settings.aboutMacLayoutMode == .macPass)
+        settings.aboutMacLayoutMode = .classic
+        let encoded = try JSONEncoder().encode(settings)
+        let decoded = try JSONDecoder().decode(UserSettings.self, from: encoded)
+        #expect(decoded.aboutMacLayoutMode == .classic)
+
+        AppState.shared.updateSettings { $0.aboutMacLayoutMode = .macPass }
+        let aboutView = AboutThisMacView(frame: NSRect(x: 0, y: 0, width: 920, height: 680))
+        let urgentSnapshot = makeSampleSnapshot(diskAvailableBytes: 45_000_000_000)
+        aboutView.applySnapshot(urgentSnapshot)
+        aboutView.layoutSubtreeIfNeeded()
+
+        #expect(aboutView.layoutMode == .macPass)
+        #expect(aboutView.macPassContainerCardForTesting.isHidden == false)
+        #expect(aboutView.checkupCardForTesting.isHidden == false)
+        #expect(aboutView.sectionCardsForTesting.allSatisfy(\.isHidden))
+
+        // Checkup Free Up Space action is shown when disk >= 90% and wired to Smart Clean
+        let checkupFreeBtn = try #require(aboutView.checkupFreeUpSpaceButtonForTesting)
+        var smartCleanCalls = 0
+        aboutView.onOpenSmartClean = { smartCleanCalls += 1 }
+        checkupFreeBtn.performClick(nil)
+        #expect(smartCleanCalls == 1)
+
+        // Copy Picture writes PNG to NSPasteboard.general and invokes onCopiedPicture
+        var copiedPictureBytes = 0
+        aboutView.onCopiedPicture = { copiedPictureBytes = $0.count }
+        let pastedPNG = try #require(aboutView.triggerCopyPictureForTesting())
+        #expect(pastedPNG.prefix(8) == Data([0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A]))
+        #expect(copiedPictureBytes == pastedPNG.count)
+
+        // Save as PNG writes PNG file and invokes onSavedPNG
+        let saveURL = FileManager.default.temporaryDirectory.appendingPathComponent("gotoo-test-mac-pass-\(UUID().uuidString).png")
+        defer { try? FileManager.default.removeItem(at: saveURL) }
+        var savedURL: URL?
+        aboutView.onSavedPNG = { savedURL = $0 }
+        aboutView.savePanelHandlerForTesting = { _, suggestedName in
+            #expect(suggestedName.hasSuffix(".png"))
+            return saveURL
+        }
+        aboutView.triggerSavePNGForTesting()
+        #expect(savedURL == saveURL)
+        let savedData = try Data(contentsOf: saveURL)
+        #expect(savedData.prefix(8) == Data([0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A]))
+
+        // Share creates NSSharingServicePicker anchored to shareButton and cleans up temp PNG after dismissal
+        var sharedAnchorView: NSView?
+        var sharedTempURL: URL?
+        aboutView.sharePickerPresenterForTesting = { _, _, anchorView, tempURL in
+            sharedAnchorView = anchorView
+            sharedTempURL = tempURL
+        }
+        aboutView.triggerShareForTesting()
+        #expect(sharedAnchorView === aboutView.shareButtonForTesting)
+        let tempURL = try #require(sharedTempURL)
+        #expect(FileManager.default.fileExists(atPath: tempURL.path) == true)
+        aboutView.simulateSharePickerDismissedForTesting()
+        #expect(FileManager.default.fileExists(atPath: tempURL.path) == false)
+
+        // Switch to Classic mode via header switcher callback
+        var reportedMode: AboutMacLayoutMode?
+        aboutView.onLayoutModeChanged = { reportedMode = $0 }
+        aboutView.setLayoutMode(.classic, notify: true)
+        #expect(reportedMode == .classic)
+        #expect(aboutView.layoutMode == .classic)
+        #expect(aboutView.macPassContainerCardForTesting.isHidden == true)
+        #expect(aboutView.checkupCardForTesting.isHidden == true)
+        let allClassicVisible = aboutView.sectionCardsForTesting.allSatisfy { !$0.isHidden }
+        #expect(allClassicVisible == true)
     }
 }
