@@ -4505,7 +4505,8 @@ public enum NewFileFormatPreset: String, CaseIterable, Hashable, Sendable {
     }
 
     public static func matching(fileExtension: String) -> NewFileFormatPreset? {
-        let normalized = fileExtension
+        let normalized =
+            fileExtension
             .trimmingCharacters(in: .whitespacesAndNewlines)
             .trimmingCharacters(in: CharacterSet(charactersIn: "."))
             .lowercased()
