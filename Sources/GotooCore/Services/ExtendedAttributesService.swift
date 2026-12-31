@@ -277,7 +277,8 @@ public enum ExtendedAttributesService: Sendable {
                 let data = POSIXExtendedAttributes.read(named: quarantineAttributeName, atPath: path, options: options),
                 let raw = String(data: data, encoding: .utf8)
             {
-                quarantineInfo = parseQuarantineValue(raw)
+                quarantineInfo =
+                    parseQuarantineValue(raw)
                     ?? QuarantineInfo(
                         rawValue: raw.trimmingCharacters(in: .whitespacesAndNewlines),
                         flagsHex: "0000",
@@ -367,7 +368,8 @@ public enum ExtendedAttributesService: Sendable {
 
     /// Parses a macOS `com.apple.quarantine` string (`flags;timestampHex;agentName;eventUUID`).
     public static func parseQuarantineValue(_ raw: String) -> QuarantineInfo? {
-        let cleaned = raw
+        let cleaned =
+            raw
             .replacingOccurrences(of: "\0", with: "")
             .trimmingCharacters(in: .whitespacesAndNewlines)
         guard !cleaned.isEmpty else { return nil }
