@@ -747,16 +747,17 @@ struct AccessibilityHelpersAndFormsTests {
         let toggle = try #require(toggles.first)
         #expect(toggle.frame.width >= 36)
         #expect(toggle.frame.height >= DesignTokens.minPointerTarget)
+        let expectedRuleName = rule.name.trimmingCharacters(in: .whitespacesAndNewlines)
         let toggleLabel = toggle.accessibilityLabel()?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
         #expect(!toggleLabel.isEmpty)
-        #expect(toggleLabel.contains(rule.name))
+        #expect(toggleLabel.contains(expectedRuleName))
 
         let ruleButtons = collectViews(ofType: GotooPillButton.self, in: ruleCell)
         #expect(ruleButtons.count == 3)
         for btn in ruleButtons {
             let label = btn.accessibilityLabel()?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
             #expect(!label.isEmpty)
-            #expect(label.contains(rule.name))
+            #expect(label.contains(expectedRuleName))
             #expect(btn.frame.width >= DesignTokens.minPointerTarget)
             #expect(btn.frame.height >= DesignTokens.minPointerTarget)
         }

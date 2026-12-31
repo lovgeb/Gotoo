@@ -1974,10 +1974,8 @@ private final class InboxRuleCell: NSTableCellView {
         deleteAction: Selector,
         theme: ResolvedTheme
     ) {
-        let ruleName =
-            rule.name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-            ? rule.naturalPrompt
-            : rule.name
+        let trimmedRuleName = rule.name.trimmingCharacters(in: .whitespacesAndNewlines)
+        let ruleName = trimmedRuleName.isEmpty ? rule.naturalPrompt : trimmedRuleName
         let toggleStateText =
             rule.isEnabled
             ? GotooL10n.text("autoInbox.ruleCell.stateEnabled", defaultValue: "Enabled")

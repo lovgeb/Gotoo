@@ -1765,8 +1765,8 @@ struct KeyboardFocusAndKeyViewLoopTests {
         try FileManager.default.createDirectory(at: watchDir, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: dir) }
 
-        try Data("a".utf8).write(to: watchDir.appendingPathComponent("doc-a.pdf"))
-        try Data("b".utf8).write(to: watchDir.appendingPathComponent("doc-b.pdf"))
+        try Data("a".utf8).write(to: watchDir.appendingPathComponent("invoice-a.pdf"))
+        try Data("b".utf8).write(to: watchDir.appendingPathComponent("invoice-b.pdf"))
 
         let db = try SQLiteDatabase(url: dir.appendingPathComponent("focus.sqlite"))
         let engine = AutoInboxEngine(database: db)
@@ -1799,6 +1799,7 @@ struct KeyboardFocusAndKeyViewLoopTests {
         #expect(!pendingLoop.visited.isEmpty)
 
         // Focus skip button on pending row 0, skip it, verify focus restores to remaining row 0
+        #expect(inboxWin.pendingTableForTesting.numberOfRows == 2)
         let pendingCell0 = try #require(inboxWin.pendingTableForTesting.view(atColumn: 0, row: 0, makeIfNecessary: true))
         pendingCell0.layoutSubtreeIfNeeded()
         let pendingControls0 = GotooKeyViewLoop.focusableViews(in: pendingCell0)

@@ -4709,6 +4709,10 @@ public class GotooBinaryToggleControl: NSControl {
 
     public override var acceptsFirstResponder: Bool { isEnabled && !isCurrentEventMouseClick() }
 
+    public override var canBecomeKeyView: Bool {
+        isEnabled && !isHiddenOrHasHiddenAncestor && alphaValue > 0.01 && GotooKeyboardNavigation.isFullKeyboardAccessEnabled
+    }
+
     public override func becomeFirstResponder() -> Bool {
         showsKeyboardFocusRing = !isCurrentEventMouseClick()
         needsDisplay = true
