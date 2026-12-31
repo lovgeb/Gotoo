@@ -158,9 +158,11 @@ public final class PluginBridgeHandler: NSObject, WKScriptMessageHandlerWithRepl
     private var openedFilePayload: [String: Any]?
     private var openedFileCanonicalURL: URL?
     private var inFlightPackageInspections: [String: Task<PackageInspectionReport, Never>] = [:]
+    private var lastPackageInspectionReport: PackageInspectionReport?
     public private(set) var dirtyState = PluginDirtyState()
     public var onDirtyStateChanged: ((PluginDirtyState) -> Void)?
     public var packagesInspectorForTesting: (@Sendable ([PackageManagerKind]) async -> PackageInspectionReport)?
+    public var packagesExportSavePanelForTesting: (@MainActor (NSSavePanel) -> URL?)?
     public var localhostListerForTesting: (@Sendable () async -> [LocalhostServerItem])?
     public var localhostStopperForTesting: (@Sendable (Int32, Int?) async -> LocalhostStopResult)?
     public var agentSetupCopierForTesting: (@Sendable (URL, URL, [String]?, Bool) -> Result<AgentSetupCopyResult, PluginBridgeError>)?
@@ -808,6 +810,9 @@ public final class PluginBridgeHandler: NSObject, WKScriptMessageHandlerWithRepl
                 packages: Object.freeze({
                   inspect: function(options) {
                     return invoke("packages.inspect", options || {});
+                  },
+                  exportList: function(options) {
+                    return invoke("packages.exportList", options || {});
                   }
                 }),
                 localhost: Object.freeze({
@@ -1205,6 +1210,14 @@ public final class PluginBridgeHandler: NSObject, WKScriptMessageHandlerWithRepl
                 return .failure(error)
             case .success:
                 return await handlePackagesInspect(params: params)
+            }
+
+        case "packages.exportList":
+            switch requirePermission(.systemPackagesRead) {
+            case .failure(let error):
+                return .failure(error)
+            case .success:
+                return await handlePackagesExportList(params: params)
             }
 
         case "localhost.list":
@@ -2196,7 +2209,143 @@ public final class PluginBridgeHandler: NSObject, WKScriptMessageHandlerWithRepl
         }
 
         let report = await task.value
+        lastPackageInspectionReport = report
         return .success(report.toBridgePayload())
+    }
+
+    private func handlePackagesExportList(params: [String: Any]) async -> Result<[String: Any], PluginBridgeError> {
+        let forceRefresh = (params["refresh"] as? Bool) ?? false
+        let report: PackageInspectionReport
+        if !forceRefresh, let cached = lastPackageInspectionReport {
+            report = cached
+        } else {
+            let inspectResult = await handlePackagesInspect(params: [:])
+            switch inspectResult {
+            case .failure(let error):
+                return .failure(error)
+            case .success:
+                guard let latest = lastPackageInspectionReport else {
+                    return .failure(
+                        PluginBridgeError(
+                            code: "export_failed",
+                            message: GotooL10n.text(
+                                "plugin.bridge.error.packagesExportUnavailable",
+                                defaultValue: "No package inspection report is available to export"
+                            )
+                        )
+                    )
+                }
+                report = latest
+            }
+        }
+
+        let content = DeveloperPackageInspectorService.formatSetupList(from: report)
+        let hasHomebrewExports = report.packages.contains {
+            $0.manager == .homebrew && ($0.installReason == "explicit" || $0.installReason == "cask")
+        }
+        let requestedName = (params["defaultFileName"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines)
+        let defaultFileName: String
+        if requestedName == "Brewfile" || requestedName == "packages-list.txt" {
+            defaultFileName = requestedName!
+        } else {
+            defaultFileName = hasHomebrewExports ? "Brewfile" : "packages-list.txt"
+        }
+
+        let action = (params["action"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() ?? "save"
+        if action == "format" {
+            return .success([
+                "saved": false,
+                "cancelled": false,
+                "defaultFileName": defaultFileName,
+                "content": content,
+            ])
+        }
+
+        let panel = NSSavePanel()
+        panel.nameFieldStringValue = defaultFileName
+        panel.canCreateDirectories = true
+        panel.isExtensionHidden = false
+        panel.title = GotooL10n.text(
+            "packages.export.panelTitle",
+            defaultValue: "Save Package List"
+        )
+        panel.prompt = GotooL10n.text(
+            "packages.export.panelPrompt",
+            defaultValue: "Save"
+        )
+        panel.message = GotooL10n.text(
+            "packages.export.panelMessage",
+            defaultValue: "Export installed packages as a Brewfile and setup list."
+        )
+        if let activeDir = hostContext?.activeLocalDirectory() {
+            panel.directoryURL = activeDir
+        }
+
+        let chosenURL: URL?
+        if let testHook = packagesExportSavePanelForTesting {
+            chosenURL = testHook(panel)
+        } else {
+            chosenURL = await WindowSheetCoordinator.presentSavePanel(panel, in: nil)
+        }
+
+        guard let destinationURL = chosenURL else {
+            return .success([
+                "saved": false,
+                "cancelled": true,
+            ])
+        }
+
+        let parentDir = destinationURL.deletingLastPathComponent()
+        if Self.isBlockedSystemDirectory(destinationURL)
+            || Self.isBlockedSystemDirectory(parentDir)
+            || PrivacyGuard.isSensitive(url: destinationURL)
+        {
+            return .failure(
+                PluginBridgeError(
+                    code: "unsafe_path",
+                    message: GotooL10n.text(
+                        "plugin.bridge.error.blockedSaveDir",
+                        defaultValue: "Refused to save file into a system or sensitive directory"
+                    )
+                )
+            )
+        }
+
+        let payloadData = Data(content.utf8)
+        let writeError: Error? = await BlockingIOExecutor.run(qos: .userInitiated) {
+            do {
+                try payloadData.write(to: destinationURL, options: [.atomic])
+                return nil
+            } catch {
+                return error
+            }
+        }
+        if let writeError {
+            return .failure(
+                PluginBridgeError(
+                    code: "write_failed",
+                    message: String(
+                        format: GotooL10n.text(
+                            "plugin.bridge.error.packagesExportWriteFailed",
+                            defaultValue: "Failed to save package list: %@"
+                        ),
+                        writeError.localizedDescription
+                    )
+                )
+            )
+        }
+
+        if (params["reveal"] as? Bool) == true {
+            hostContext?.revealFileInMiddlePane(at: destinationURL)
+        }
+
+        return .success([
+            "saved": true,
+            "cancelled": false,
+            "path": destinationURL.path,
+            "fileName": destinationURL.lastPathComponent,
+            "byteCount": payloadData.count,
+        ])
     }
 
     private func handleLocalhostList() async -> Result<[String: Any], PluginBridgeError> {
