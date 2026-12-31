@@ -39327,6 +39327,22 @@
         }
       }
     },
+    "network.transfer.tempFileError": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Failed to open temporary download file"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "无法创建或打开临时下载文件"
+          }
+        }
+      }
+    },
     "palette.action.newProjectHub": {
       "extractionState": "manual",
       "localizations": {
@@ -50380,13 +50396,13 @@
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "Maximum SFTP and FTP download bandwidth in KB/s; set 0 or leave blank for unlimited"
+            "value": "Maximum download bandwidth in KB/s for WebDAV, cloud drives, SFTP, and FTP; set 0 or leave blank for unlimited"
           }
         },
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "SFTP 与 FTP 下载带宽上限（单位 KB/s），设为 0 或留空表示不限速"
+            "value": "所有远程协议（WebDAV、云盘、SFTP 与 FTP）下载带宽上限（单位 KB/s），设为 0 或留空表示不限速"
           }
         }
       }
@@ -50476,13 +50492,13 @@
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "Maximum SFTP and FTP upload bandwidth in KB/s; set 0 or leave blank for unlimited"
+            "value": "Maximum upload bandwidth in KB/s for WebDAV, cloud drives, SFTP, and FTP; set 0 or leave blank for unlimited"
           }
         },
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "SFTP 与 FTP 上传带宽上限（单位 KB/s），设为 0 或留空表示不限速"
+            "value": "所有远程协议（WebDAV、云盘、SFTP 与 FTP）上传带宽上限（单位 KB/s），设为 0 或留空表示不限速"
           }
         }
       }
@@ -74304,6 +74320,246 @@
           "stringUnit": {
             "state": "translated",
             "value": "已跳过 %lld 项"
+          }
+        }
+      }
+    },
+    "taskQueue.speedLimit.buttonTooltipFormat": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Transfer Speed Limit · Upload: %@ · Download: %@"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "传输限速 · 上传：%@ · 下载：%@"
+          }
+        }
+      }
+    },
+    "taskQueue.speedLimit.buttonUnlimited": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Speed"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "限速"
+          }
+        }
+      }
+    },
+    "taskQueue.speedLimit.downloadAccessibilityLabel": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Download speed limit in KB/s"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "下载限速（KB/s）"
+          }
+        }
+      }
+    },
+    "taskQueue.speedLimit.downloadLabel": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Download"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "下载"
+          }
+        }
+      }
+    },
+    "taskQueue.speedLimit.popoverTitle": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Transfer Speed Limit"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "传输限速"
+          }
+        }
+      }
+    },
+    "taskQueue.speedLimit.preset.10m": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "10 MB/s"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "10 MB/s"
+          }
+        }
+      }
+    },
+    "taskQueue.speedLimit.preset.1m": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "1 MB/s"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "1 MB/s"
+          }
+        }
+      }
+    },
+    "taskQueue.speedLimit.preset.512k": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "512 KB/s"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "512 KB/s"
+          }
+        }
+      }
+    },
+    "taskQueue.speedLimit.preset.5m": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "5 MB/s"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "5 MB/s"
+          }
+        }
+      }
+    },
+    "taskQueue.speedLimit.preset.unlimited": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Unlimited"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "不限速"
+          }
+        }
+      }
+    },
+    "taskQueue.speedLimit.presetsLabel": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Quick Presets"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "快捷预设"
+          }
+        }
+      }
+    },
+    "taskQueue.speedLimit.subprocessActiveNote": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Active SFTP and FTP subprocesses apply the new cap on the next file. WebDAV and cloud transfers update immediately."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "运行中的 SFTP 与 FTP 传输将在下一个文件生效；WebDAV 与云盘传输立即生效。"
+          }
+        }
+      }
+    },
+    "taskQueue.speedLimit.subprocessDefaultNote": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "WebDAV and cloud transfers update immediately. SFTP and FTP subprocesses apply changes on the next file."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "WebDAV 与云盘传输立即生效；SFTP 与 FTP 传输将在下一个文件生效。"
+          }
+        }
+      }
+    },
+    "taskQueue.speedLimit.uploadAccessibilityLabel": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Upload speed limit in KB/s"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "上传限速（KB/s）"
+          }
+        }
+      }
+    },
+    "taskQueue.speedLimit.uploadLabel": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Upload"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "上传"
           }
         }
       }
