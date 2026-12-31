@@ -86,6 +86,17 @@ public enum UserFacingErrorMapper {
             return mapPluginBridgeError(bridgeError, action: action)
         }
 
+        if let presetError = error as? SyncPresetPersistenceError {
+            if let underlying = presetError.underlyingError {
+                return UserFacingErrorCore.map(underlying, action: action)
+            }
+            return UserFacingError(
+                message: applyActionPrefix(presetError.localizedDescription, action: action),
+                recoverySuggestion: nil,
+                technicalDetail: nil
+            )
+        }
+
         return UserFacingErrorCore.map(error, action: action)
     }
 

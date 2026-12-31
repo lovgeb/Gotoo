@@ -30215,6 +30215,102 @@
         }
       }
     },
+    "folderSync.preset.confirmDelete.confirmButton": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Delete Preset"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "删除预设"
+          }
+        }
+      }
+    },
+    "folderSync.preset.confirmDelete.message": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "This will remove the saved Synclet preset and its schedule. Your local and remote files will not be affected."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "此操作将移除已保存的同步预设及其定时计划，不会影响您的本地或远程文件。"
+          }
+        }
+      }
+    },
+    "folderSync.preset.confirmDelete.title": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Delete Synclet \"%@\"?"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "删除同步预设「%@」？"
+          }
+        }
+      }
+    },
+    "folderSync.preset.confirmOverwrite.confirmButton": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Replace Preset"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "替换预设"
+          }
+        }
+      }
+    },
+    "folderSync.preset.confirmOverwrite.message": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "A Synclet preset with this name already exists. Replacing it will overwrite its saved folders, sync options, and schedule."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "已存在同名同步预设。替换后将覆盖其保存的文件夹、同步选项与定时计划。"
+          }
+        }
+      }
+    },
+    "folderSync.preset.confirmOverwrite.title": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Replace Synclet \"%@\"?"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "替换同步预设「%@」？"
+          }
+        }
+      }
+    },
     "folderSync.preset.delete": {
       "localizations": {
         "en": {
@@ -30263,6 +30359,38 @@
         }
       }
     },
+    "folderSync.preset.deleteFailedAction": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Delete Synclet \"%@\""
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "删除同步预设「%@」"
+          }
+        }
+      }
+    },
+    "folderSync.preset.deleteFailedTitle": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Could Not Delete Preset"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "无法删除预设"
+          }
+        }
+      }
+    },
     "folderSync.preset.empty": {
       "localizations": {
         "en": {
@@ -30275,6 +30403,38 @@
           "stringUnit": {
             "state": "translated",
             "value": "无已保存预设"
+          }
+        }
+      }
+    },
+    "folderSync.preset.error.cacheUnavailable": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Sync preset cache is unavailable."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "同步预设缓存不可用。"
+          }
+        }
+      }
+    },
+    "folderSync.preset.error.emptyName": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Preset name cannot be empty."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "预设名称不能为空。"
           }
         }
       }
@@ -30455,6 +30615,38 @@
         }
       }
     },
+    "folderSync.preset.saveFailedAction": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Save Synclet \"%@\""
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "保存同步预设「%@」"
+          }
+        }
+      }
+    },
+    "folderSync.preset.saveFailedTitle": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Could Not Save Preset"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "无法保存预设"
+          }
+        }
+      }
+    },
     "folderSync.preset.unsupportedEndpoint": {
       "localizations": {
         "en": {
@@ -30563,6 +30755,22 @@
           "stringUnit": {
             "state": "translated",
             "value": "允许后台静默永久删除远程文件"
+          }
+        }
+      }
+    },
+    "folderSync.saveSheet.allowUnattendedRemoteDeleteWarning": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Warning: Scheduled runs will permanently delete remote files without confirmation or Trash recovery."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "警告：定时运行将永久删除远程文件，且不会弹出确认提示或移入废纸篓。"
           }
         }
       }
