@@ -2312,13 +2312,22 @@ public enum FileService {
         return failures.isEmpty ? .success(()) : .failure(FileOpError(message: failures.joined(separator: "\n")))
     }
 
+    public enum TrashFailureReason: Sendable, Equatable {
+        case locked
+        case readOnlyFolder
+        case securityBlocked
+        case other
+    }
+
     public struct PartialTrashFailure: Sendable, Equatable {
         public let url: URL
         public let message: String
+        public let reason: TrashFailureReason
 
-        public init(url: URL, message: String) {
+        public init(url: URL, message: String, reason: TrashFailureReason = .other) {
             self.url = url
             self.message = message
+            self.reason = reason
         }
     }
 
@@ -2339,6 +2348,51 @@ public enum FileService {
         }
     }
 
+    public static func classifyTrashFailure(
+        for url: URL,
+        error: Error,
+        fileManager: FileManager = .default
+    ) -> TrashFailureReason {
+        if isLocked(at: url) {
+            return .locked
+        }
+
+        let nsError = error as NSError
+        let underlying = nsError.userInfo[NSUnderlyingErrorKey] as? NSError
+
+        let isReadOnlyVolume =
+            (nsError.domain == NSCocoaErrorDomain && nsError.code == CocoaError.fileWriteVolumeReadOnly.rawValue)
+            || isPOSIXError(nsError, code: .EROFS)
+            || (underlying.map { isPOSIXError($0, code: .EROFS) } ?? false)
+        if isReadOnlyVolume {
+            return .readOnlyFolder
+        }
+
+        if url.isFileURL {
+            let parentURL = url.deletingLastPathComponent()
+            if fileManager.fileExists(atPath: parentURL.path),
+                !fileManager.isWritableFile(atPath: parentURL.path)
+            {
+                return .readOnlyFolder
+            }
+        }
+
+        let isPermissionBlocked =
+            isPOSIXError(nsError, code: .EPERM)
+            || isPOSIXError(nsError, code: .EACCES)
+            || (underlying.map { isPOSIXError($0, code: .EPERM) || isPOSIXError($0, code: .EACCES) } ?? false)
+            || (nsError.domain == NSCocoaErrorDomain && nsError.code == CocoaError.fileWriteNoPermission.rawValue)
+        if isPermissionBlocked {
+            return .securityBlocked
+        }
+
+        return .other
+    }
+
+    private static func isPOSIXError(_ error: NSError, code: POSIXErrorCode) -> Bool {
+        error.domain == NSPOSIXErrorDomain && error.code == Int(code.rawValue)
+    }
+
     public static func trashURLsReturningPartialResult(_ urls: [URL]) -> PartialTrashResult {
         let fm = FileManager.default
         var trashed: [(original: URL, trashed: URL)] = []
@@ -2352,7 +2406,8 @@ public enum FileService {
                 }
             } catch {
                 let message = "\(url.lastPathComponent)：\(UserFacingErrorMapper.map(error).message)"
-                failures.append(PartialTrashFailure(url: url, message: message))
+                let reason = classifyTrashFailure(for: url, error: error, fileManager: fm)
+                failures.append(PartialTrashFailure(url: url, message: message, reason: reason))
             }
         }
         return PartialTrashResult(trashed: trashed, failures: failures)
@@ -6087,6 +6142,88 @@ public enum FileService {
             return .failed(message)
         }
         return .restored
+    }
+
+    public enum FinderTrashStatus: Sendable, Equatable {
+        case trashed
+        case automationDenied
+        case failed(String)
+    }
+
+    /// 构建通过访达 AppleEvent 将项目移到废纸篓的脚本；拒绝包含控制字符或 Unicode 行分隔符的路径。
+    public static func buildFinderTrashAppleScript(for urls: [URL]) -> String? {
+        guard !urls.isEmpty else { return nil }
+        var itemExpressions: [String] = []
+        itemExpressions.reserveCapacity(urls.count)
+        for url in urls {
+            guard url.isFileURL else { return nil }
+            let path = url.path
+            let hasControlChars = path.unicodeScalars.contains { scalar in
+                scalar.value < 0x20 || scalar.value == 0x7F || scalar.value == 0x2028 || scalar.value == 0x2029
+            }
+            guard !hasControlChars, !url.absoluteString.localizedCaseInsensitiveContains("%00") else {
+                return nil
+            }
+            let escapedPath =
+                path
+                .replacingOccurrences(of: "\\", with: "\\\\")
+                .replacingOccurrences(of: "\"", with: "\\\"")
+            itemExpressions.append("POSIX file \"\(escapedPath)\" as alias")
+        }
+        let listBody = itemExpressions.joined(separator: ", ")
+        return """
+            set targetItems to {\(listBody)}
+            tell application "Finder"
+                delete targetItems
+            end tell
+            """
+    }
+
+    public static func trashViaFinderAppleEvent(
+        _ urls: [URL],
+        scriptExecutor: ((String) -> [AnyHashable: Any]?)? = nil
+    ) -> FinderTrashStatus {
+        guard let source = buildFinderTrashAppleScript(for: urls) else {
+            return .failed(
+                GotooL10n.text(
+                    "fileOp.error.finderTrashControlChars",
+                    defaultValue: "Path contains unsupported control characters and cannot be moved to Trash via Finder"
+                )
+            )
+        }
+        let errorDict: [AnyHashable: Any]?
+        if let scriptExecutor {
+            errorDict = scriptExecutor(source)
+        } else {
+            guard let script = NSAppleScript(source: source) else {
+                return .failed(
+                    GotooL10n.text(
+                        "fileOp.error.finderTrashScriptFailed",
+                        defaultValue: "Unable to build Finder Move to Trash script"
+                    )
+                )
+            }
+            var rawError: NSDictionary?
+            script.executeAndReturnError(&rawError)
+            errorDict = rawError as? [AnyHashable: Any]
+        }
+        if let errorDict {
+            let errorNumber = (errorDict[NSAppleScript.errorNumber] as? NSNumber)?.intValue ?? 0
+            if errorNumber == -1743 || errorNumber == -1744 {
+                return .automationDenied
+            }
+            let message =
+                (errorDict[NSAppleScript.errorMessage] as? String)
+                ?? String(
+                    format: GotooL10n.text(
+                        "fileOp.error.finderTrashFailedCode",
+                        defaultValue: "Move to Trash via Finder failed (error code %lld)"
+                    ),
+                    Int64(errorNumber)
+                )
+            return .failed(message)
+        }
+        return .trashed
     }
 
     public static func emptyTrash(in trashURL: URL? = nil) -> Result<Int, FileOpError> {

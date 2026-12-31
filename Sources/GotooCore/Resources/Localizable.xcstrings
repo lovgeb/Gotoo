@@ -82831,6 +82831,262 @@
           }
         }
       }
+    },
+    "fileOp.error.finderTrashControlChars": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Path contains unsupported control characters and cannot be moved to Trash via Finder"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "路径包含不支持的控制字符，无法通过访达移到废纸篓"
+          }
+        }
+      }
+    },
+    "fileOp.error.finderTrashScriptFailed": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Unable to build Finder Move to Trash script"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "无法构建访达移到废纸篓脚本"
+          }
+        }
+      }
+    },
+    "fileOp.error.finderTrashFailedCode": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Move to Trash via Finder failed (error code %lld)"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "通过访达移到废纸篓失败（错误码 %lld）"
+          }
+        }
+      }
+    },
+    "trash.failure.sheet.title": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Could Not Move to Trash"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "无法移到废纸篓"
+          }
+        }
+      }
+    },
+    "trash.failure.reason.locked": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "One or more items are locked. You can unlock them and try moving them to Trash again, or let Finder move them."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "有一个或多个项目已被锁定。您可以先解锁并重试移到废纸篓，或交给访达处理。"
+          }
+        }
+      }
+    },
+    "trash.failure.reason.readOnlyFolder": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "The containing folder is read-only. You can try moving the items to Trash with Finder to authenticate."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "所在文件夹为只读，没有写入权限。您可以尝试通过访达移到废纸篓并进行权限认证。"
+          }
+        }
+      }
+    },
+    "trash.failure.reason.securityBlocked": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "macOS privacy or security software blocked moving these items to Trash. You can try moving them with Finder."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "macOS 隐私保护或安全软件阻止了 Gotoo 将这些项目移到废纸篓。您可以尝试通过访达移到废纸篓。"
+          }
+        }
+      }
+    },
+    "trash.failure.reason.other": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Some items could not be moved to Trash directly. You can try moving them with Finder."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "部分项目无法直接移到废纸篓。您可以尝试通过访达移到废纸篓。"
+          }
+        }
+      }
+    },
+    "trash.failure.moreItems": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "…and %lld more item(s)"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "……以及其余 %lld 个项目"
+          }
+        }
+      }
+    },
+    "trash.failure.action.unlockAndTrash": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Unlock and Move to Trash"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "解锁并移到废纸篓"
+          }
+        }
+      }
+    },
+    "trash.failure.action.moveWithFinder": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Move with Finder"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "用访达移到废纸篓"
+          }
+        }
+      }
+    },
+    "trash.failure.unlockRetry.success": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Unlocked and moved %lld item(s) to Trash"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "已解锁并移到废纸篓：%lld 项"
+          }
+        }
+      }
+    },
+    "trash.failure.finder.success": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Moved %lld item(s) to Trash with Finder"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "已通过访达移到废纸篓：%lld 项"
+          }
+        }
+      }
+    },
+    "trash.failure.finder.automationDenied": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Allow Gotoo to control Finder in System Settings → Privacy & Security → Automation to move items to Trash with Finder."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "需要在「系统设置 → 隐私与安全性 → 自动化」中允许 Gotoo 控制「访达」以通过访达移到废纸篓。"
+          }
+        }
+      }
+    },
+    "trash.undo.label": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Move %lld item(s) to Trash"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "移到废纸篓 %lld 项"
+          }
+        }
+      }
+    },
+    "trash.undo.action": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Undo"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "撤销"
+          }
+        }
+      }
     }
   },
   "version": "1.0"
