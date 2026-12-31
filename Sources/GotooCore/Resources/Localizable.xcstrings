@@ -32536,6 +32536,38 @@
         }
       }
     },
+    "git.popover.fileRow.a11y": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Reveal %@ (%@)"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "在文件夹中显示 %@（%@）"
+          }
+        }
+      }
+    },
+    "git.popover.fileRow.tooltip": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%@ · Click to reveal in folder"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%@ · 点击在文件夹中显示"
+          }
+        }
+      }
+    },
     "git.popover.headOnlyFallback": {
       "localizations": {
         "en": {

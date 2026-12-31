@@ -434,8 +434,10 @@ struct GitStatusAndPathBarCommandTests {
 
         var openedTerminalURL: URL?
         var copiedBranch: String?
+        var selectedGitFileURL: URL?
         statusPath.onOpenGitTerminal = { openedTerminalURL = $0 }
         statusPath.onCopyGitBranch = { copiedBranch = $0 }
+        statusPath.onSelectGitFile = { selectedGitFileURL = $0 }
         statusPath.toggleGitStatusPopover()
 
         let controller = statusPath.gitPopoverPresenterForTesting.activeController
@@ -443,6 +445,7 @@ struct GitStatusAndPathBarCommandTests {
         #expect(controller?.displayedModifiedCountForTesting == 1)
         #expect(controller?.displayedUntrackedCountForTesting == 1)
         #expect(controller?.displayedDeletedCountForTesting == 1)
+        #expect(controller?.fileRowViewsForTesting.count == 3)
 
         controller?.copyBranchName()
         #expect(copiedBranch == "main")
@@ -451,6 +454,12 @@ struct GitStatusAndPathBarCommandTests {
         statusPath.toggleGitStatusPopover()
         statusPath.gitPopoverPresenterForTesting.activeController?.openInTerminal()
         #expect(openedTerminalURL == repoRoot)
+
+        statusPath.toggleGitStatusPopover()
+        let firstRow = statusPath.gitPopoverPresenterForTesting.activeController?.fileRowViewsForTesting.first
+        #expect(firstRow?.handleKeyboardPrimaryAction() == true)
+        #expect(selectedGitFileURL == repoRoot.appendingPathComponent("Sources/App.swift").standardizedFileURL)
+        #expect(statusPath.gitPopoverPresenterForTesting.activeController == nil)
 
         // Switching to archive immediately hides chip
         let archiveURL = ArchiveLocationURL.make(archiveURL: URL(fileURLWithPath: "/tmp/test.zip"), internalPath: "")
@@ -468,10 +477,18 @@ struct GitStatusAndPathBarCommandTests {
 
         // PathBarView
         let pathBar = PathBarView(frame: NSRect(x: 0, y: 0, width: 420, height: 28))
+        var pathBarSelectedGitFileURL: URL?
+        pathBar.onSelectGitFile = { pathBarSelectedGitFileURL = $0 }
         pathBar.setURL(repoRoot)
         pathBar.setGitStatus(sampleStatus)
         pathBar.layoutSubtreeIfNeeded()
         #expect(pathBar.isShowingGitStatusChip)
+
+        pathBar.toggleGitStatusPopover()
+        let pathBarRow = pathBar.gitPopoverPresenterForTesting.activeController?.fileRowViewsForTesting.first
+        #expect(pathBarRow?.accessibilityPerformPress() == true)
+        #expect(pathBarSelectedGitFileURL == repoRoot.appendingPathComponent("Sources/App.swift").standardizedFileURL)
+        #expect(pathBar.gitPopoverPresenterForTesting.activeController == nil)
 
         pathBar.frame = NSRect(x: 0, y: 0, width: 160, height: 28)
         pathBar.layoutSubtreeIfNeeded()
@@ -481,6 +498,155 @@ struct GitStatusAndPathBarCommandTests {
         pathBar.setURL(CloudLocationURL.make(provider: .googleDrive, accountID: UUID(), remoteID: "root"))
         pathBar.layoutSubtreeIfNeeded()
         #expect(!pathBar.isShowingGitStatusChip)
+    }
+
+    @Test("GitStatusPopoverController file rows activate modified, renamed, untracked, and deleted entries and close the popover")
+    func popoverFileRowsActivateAndDismiss() throws {
+        let repoRoot = URL(fileURLWithPath: "/tmp/demo-git-repo-rows")
+        let modified = GitChangedFile(path: "Sources/App.swift", kind: .modified, statusCode: "M")
+        let renamed = GitChangedFile(
+            path: "Sources/Renamed.swift",
+            originalPath: "Sources/Legacy.swift",
+            kind: .modified,
+            statusCode: "R"
+        )
+        let untracked = GitChangedFile(path: "Sources/New.swift", kind: .untracked, statusCode: "?")
+        let deleted = GitChangedFile(path: "Docs/Old.md", kind: .deleted, statusCode: "D")
+
+        let status = GitRepositoryStatus(
+            repositoryRoot: repoRoot,
+            branchName: "feature/clickable-rows",
+            modifiedFiles: [modified, renamed],
+            untrackedFiles: [untracked],
+            deletedFiles: [deleted]
+        )
+
+        let controller = GitStatusPopoverController(status: status)
+        var selectedURLs: [URL] = []
+        var closeCount = 0
+        controller.onSelectFile = { selectedURLs.append($0) }
+        controller.onRequestClose = { closeCount += 1 }
+        _ = controller.view
+
+        let rows = controller.fileRowViewsForTesting
+        try #require(rows.count == 4)
+
+        for row in rows {
+            #expect(row.accessibilityRole() == .button)
+            let label = row.accessibilityLabel() ?? ""
+            #expect(!label.isEmpty)
+            let tip = row.toolTip ?? ""
+            #expect(!tip.isEmpty)
+        }
+
+        #expect(rows[0].handleKeyboardPrimaryAction() == true)
+        #expect(rows[1].accessibilityPerformPress() == true)
+        #expect(rows[2].handleKeyboardPrimaryAction() == true)
+        #expect(rows[3].accessibilityPerformPress() == true)
+
+        let expectedURLs = [
+            repoRoot.appendingPathComponent("Sources/App.swift").standardizedFileURL,
+            repoRoot.appendingPathComponent("Sources/Renamed.swift").standardizedFileURL,
+            repoRoot.appendingPathComponent("Sources/New.swift").standardizedFileURL,
+            repoRoot.appendingPathComponent("Docs/Old.md").standardizedFileURL,
+        ]
+        #expect(selectedURLs == expectedURLs)
+        #expect(closeCount == 4)
+    }
+
+    @Test("GitStatusPopoverController rejects file paths that escape repositoryRoot")
+    func popoverRejectsPathsEscapingRepositoryRoot() {
+        let repoRoot = URL(fileURLWithPath: "/tmp/demo-git-repo")
+        let escapingFiles = [
+            GitChangedFile(path: "../outside.txt", kind: .modified, statusCode: "M"),
+            GitChangedFile(path: "Sources/../../outside.txt", kind: .modified, statusCode: "M"),
+            GitChangedFile(path: "../demo-git-repo-evil/secret.txt", kind: .untracked, statusCode: "?"),
+            GitChangedFile(path: "/etc/passwd", kind: .modified, statusCode: "M"),
+            GitChangedFile(path: ".", kind: .modified, statusCode: "M"),
+            GitChangedFile(path: "", kind: .deleted, statusCode: "D"),
+        ]
+
+        let status = GitRepositoryStatus(
+            repositoryRoot: repoRoot,
+            branchName: "main",
+            modifiedFiles: escapingFiles
+        )
+        let controller = GitStatusPopoverController(status: status)
+        var selectedCount = 0
+        var closeCount = 0
+        controller.onSelectFile = { _ in selectedCount += 1 }
+        controller.onRequestClose = { closeCount += 1 }
+
+        for file in escapingFiles {
+            #expect(GitStatusPopoverController.resolvedFileURL(for: file, in: repoRoot) == nil)
+            controller.selectFile(file)
+        }
+
+        #expect(selectedCount == 0)
+        #expect(closeCount == 0)
+    }
+
+    @Test("MainWindowController.resolveGitRevealTarget falls back to nearest existing ancestor inside repositoryRoot")
+    func resolveGitRevealTargetAncestorFallback() throws {
+        let fm = FileManager.default
+        let tempRoot = fm.temporaryDirectory.appendingPathComponent("gotoo-git-reveal-\(UUID().uuidString)", isDirectory: true)
+        let repoRoot = tempRoot.appendingPathComponent("repo", isDirectory: true)
+        let sourcesDir = repoRoot.appendingPathComponent("Sources", isDirectory: true)
+        let docsNestedDir = repoRoot.appendingPathComponent("Docs/Nested", isDirectory: true)
+        try fm.createDirectory(at: sourcesDir, withIntermediateDirectories: true)
+        try fm.createDirectory(at: docsNestedDir, withIntermediateDirectories: true)
+        defer { try? fm.removeItem(at: tempRoot) }
+
+        let existingFile = sourcesDir.appendingPathComponent("App.swift")
+        try "// app\n".write(to: existingFile, atomically: true, encoding: .utf8)
+
+        // Existing file reveals itself in parent folder
+        #expect(
+            MainWindowController.resolveGitRevealTarget(for: existingFile, repositoryRoot: repoRoot)
+                == .revealFile(existingFile.standardizedFileURL)
+        )
+
+        // Deleted file whose immediate parent still exists reveals in that parent folder
+        let deletedInExistingParent = docsNestedDir.appendingPathComponent("Old.md")
+        #expect(
+            MainWindowController.resolveGitRevealTarget(for: deletedInExistingParent, repositoryRoot: repoRoot)
+                == .revealFile(deletedInExistingParent.standardizedFileURL)
+        )
+
+        // Deleted file whose nested parent folders were removed falls back to nearest existing ancestor inside repo
+        let deletedInRemovedNestedDir =
+            docsNestedDir
+            .appendingPathComponent("RemovedA", isDirectory: true)
+            .appendingPathComponent("RemovedB", isDirectory: true)
+            .appendingPathComponent("Gone.md")
+        #expect(
+            MainWindowController.resolveGitRevealTarget(for: deletedInRemovedNestedDir, repositoryRoot: repoRoot)
+                == .openFolder(docsNestedDir.standardizedFileURL)
+        )
+
+        // Deleted file whose entire top-level folder was removed falls back to repositoryRoot
+        let deletedInRemovedTopDir =
+            repoRoot
+            .appendingPathComponent("VanishedDir", isDirectory: true)
+            .appendingPathComponent("Sub", isDirectory: true)
+            .appendingPathComponent("Gone.md")
+        #expect(
+            MainWindowController.resolveGitRevealTarget(for: deletedInRemovedTopDir, repositoryRoot: repoRoot)
+                == .openFolder(repoRoot.standardizedFileURL)
+        )
+
+        // Escaping path outside repositoryRoot is rejected
+        let escapingFile = tempRoot.appendingPathComponent("outside.txt")
+        #expect(
+            MainWindowController.resolveGitRevealTarget(for: escapingFile, repositoryRoot: repoRoot) == nil
+        )
+
+        // Missing repositoryRoot never walks above repositoryRoot
+        let missingRepoRoot = tempRoot.appendingPathComponent("nonexistent-repo", isDirectory: true)
+        let fileInMissingRepo = missingRepoRoot.appendingPathComponent("Sub/Gone.md")
+        #expect(
+            MainWindowController.resolveGitRevealTarget(for: fileInMissingRepo, repositoryRoot: missingRepoRoot) == nil
+        )
     }
 
     // MARK: - 5. Untrusted Config & Quarantine Hardening
