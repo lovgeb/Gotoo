@@ -431,6 +431,102 @@ struct FileSplitCombineTests {
         #expect(try Data(contentsOf: existingPart) == Data([0x01, 0x02]))
     }
 
+    @Test("Crafted .crc manifest with path traversal or invalid component is rejected")
+    func craftedCRCManifestWithPathTraversalRejected() throws {
+        let dir = try makeTempDir()
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        let invalidNames = ["../../secret", "sub/file.bin", "sub\\file.bin", ".", "..", "bad\0name", ""]
+        for name in invalidNames {
+            #expect(!FileSplitCombineService.isValidSinglePathComponent(name))
+            let manifestText = "filename=\(name)\nsize=16\ncrc32=12345678\n"
+            if case .success = FileSplitCombineService.CRCFileManifest.parse(text: manifestText) {
+                Issue.record("Expected CRCFileManifest.parse to reject filename: \(name)")
+            }
+        }
+        #expect(FileSplitCombineService.isValidSinglePathComponent("valid-archive.bin"))
+
+        // Create a sibling file outside `partsDir` that a traversal `.crc` attempts to reference.
+        let secretPart = dir.appendingPathComponent("secret.001")
+        try Data([0xAA, 0xBB, 0xCC]).write(to: secretPart)
+
+        let partsDir = dir.appendingPathComponent("parts", isDirectory: true)
+        try FileManager.default.createDirectory(at: partsDir, withIntermediateDirectories: true)
+        let craftedCRC = partsDir.appendingPathComponent("crafted.crc")
+        try Data("filename=../secret\nsize=3\ncrc32=12345678\n".utf8).write(to: craftedCRC)
+
+        if case .success = FileSplitCombineService.discoverCombineParts(from: [craftedCRC]) {
+            Issue.record("Expected discoverCombineParts to reject crafted .crc with ../ path traversal")
+        }
+
+        let slashCRC = partsDir.appendingPathComponent("slash.crc")
+        try Data("filename=nested/payload.bin\nsize=3\ncrc32=12345678\n".utf8).write(to: slashCRC)
+        if case .success = FileSplitCombineService.discoverCombineParts(from: [slashCRC]) {
+            Issue.record("Expected discoverCombineParts to reject crafted .crc containing /")
+        }
+    }
+
+    @Test("Combine rejects dot, dot-dot, slash, backslash, and NUL output file names")
+    func combineRejectsInvalidOutputNames() throws {
+        let dir = try makeTempDir()
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        let partURL = dir.appendingPathComponent("chunk.bin.001")
+        try Data([0x01, 0x02, 0x03, 0x04]).write(to: partURL)
+        let outDir = dir.appendingPathComponent("out", isDirectory: true)
+        try FileManager.default.createDirectory(at: outDir, withIntermediateDirectories: true)
+
+        for invalidName in [".", "..", " . ", " .. ", "nested/out.bin", "nested\\out.bin", "bad\0out.bin", ""] {
+            let result = FileSplitCombineService.combine(
+                options: FileSplitCombineService.CombineOptions(
+                    partURLs: [partURL],
+                    destinationDirectory: outDir,
+                    outputFileName: invalidName,
+                    verifyCRC: false,
+                    allowOverwrite: true
+                )
+            )
+            if case .success = result {
+                Issue.record("Expected combine to reject invalid output name: \(invalidName)")
+            }
+        }
+        // Verify destination directory itself was untouched.
+        var isDir: ObjCBool = false
+        #expect(FileManager.default.fileExists(atPath: outDir.path, isDirectory: &isDir) && isDir.boolValue)
+    }
+
+    @Test("planSplit handles customBytes(Int64.max) and large custom GB sizes without arithmetic overflow")
+    func planSplitHandlesInt64MaxWithoutOverflow() throws {
+        let dir = try makeTempDir()
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        let srcURL = dir.appendingPathComponent("sample.bin")
+        try makeDeterministicData(byteCount: 256).write(to: srcURL)
+        let outDir = dir.appendingPathComponent("out", isDirectory: true)
+
+        let maxBytesPlan = try FileSplitCombineService.planSplit(
+            options: FileSplitCombineService.SplitOptions(
+                sourceURL: srcURL,
+                destinationDirectory: outDir,
+                sizingMode: .customBytes(Int64.max)
+            )
+        ).get()
+        #expect(maxBytesPlan.partCount == 1)
+        #expect(maxBytesPlan.partSize == Int64.max)
+        #expect(maxBytesPlan.partURLs.map(\.lastPathComponent) == ["sample.bin.001"])
+
+        // 8,589,934,591 GB * 1,073,741,824 fits in Int64 right near Int64.max.
+        let largeGBPlan = try FileSplitCombineService.planSplit(
+            options: FileSplitCombineService.SplitOptions(
+                sourceURL: srcURL,
+                destinationDirectory: outDir,
+                sizingMode: .custom(value: 8_589_934_591, unit: .gb)
+            )
+        ).get()
+        #expect(largeGBPlan.partCount == 1)
+        #expect(largeGBPlan.partURLs.map(\.lastPathComponent) == ["sample.bin.001"])
+    }
+
     // MARK: - 5. TaskQueue Integration
 
     @Test("TaskQueue enqueues and executes split and combine jobs to completion")

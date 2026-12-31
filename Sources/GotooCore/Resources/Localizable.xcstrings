@@ -25765,6 +25765,22 @@
         }
       }
     },
+    "fileTools.combine.error.totalSizeOverflow": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Combined file size exceeds the maximum supported limit."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "合并后文件大小超出最大支持限制。"
+          }
+        }
+      }
+    },
     "fileTools.combine.label.crc": {
       "localizations": {
         "en": {

@@ -178,9 +178,17 @@ public enum FileSplitCombineService {
                 let value = line[line.index(after: eqIdx)...].trimmingCharacters(in: .whitespaces)
                 switch key {
                 case "filename":
-                    if !value.isEmpty {
-                        filename = value
+                    guard FileSplitCombineService.isValidSinglePathComponent(value) else {
+                        return .failure(
+                            FileOpError(
+                                message: GotooL10n.text(
+                                    "fileTools.combine.error.invalidCRCFile",
+                                    defaultValue: "Invalid or incomplete .crc checksum file."
+                                )
+                            )
+                        )
                     }
+                    filename = value
                 case "size":
                     if let parsed = Int64(value), parsed >= 0 {
                         size = parsed
@@ -264,6 +272,14 @@ public enum FileSplitCombineService {
 
     // MARK: - Selection Helpers
 
+    /// Returns `true` if `name` is a safe single path component (non-empty, not `.` or `..`,
+    /// and free of `/`, `\`, and NUL `\0`).
+    public static func isValidSinglePathComponent(_ name: String) -> Bool {
+        guard !name.isEmpty, name != ".", name != ".." else { return false }
+        guard !name.contains("/"), !name.contains("\\"), !name.contains("\0") else { return false }
+        return true
+    }
+
     /// Returns `true` if `url` points to an existing local regular file (rejecting directories,
     /// symlinks resolving to directories, and non-file/remote URLs).
     public static func isLocalRegularFile(_ url: URL, fileManager: FileManager = .default) -> Bool {
@@ -299,7 +315,7 @@ public enum FileSplitCombineService {
         guard let dotIndex = fileName.lastIndex(of: ".") else { return nil }
         let baseName = String(fileName[..<dotIndex])
         let ext = String(fileName[fileName.index(after: dotIndex)...])
-        guard !baseName.isEmpty, ext.count >= 3, ext.allSatisfy(\.isASCII), ext.allSatisfy(\.isNumber) else {
+        guard isValidSinglePathComponent(baseName), ext.count >= 3, ext.allSatisfy(\.isASCII), ext.allSatisfy(\.isNumber) else {
             return nil
         }
         guard let index = Int(ext), index >= 1 else { return nil }
@@ -554,11 +570,11 @@ public enum FileSplitCombineService {
                 )
             }
             let requested = Int64(count)
-            // Ceiling division so `count` parts cover `sourceSize` cleanly (at least 1 byte per part).
-            partSize = max(1, (sourceSize + requested - 1) / requested)
+            // Overflow-free ceiling division (`sourceSize > 0 && requested > 0`).
+            partSize = ((sourceSize - 1) / requested) + 1
         }
 
-        let computedParts64 = (sourceSize + partSize - 1) / partSize
+        let computedParts64 = ((sourceSize - 1) / partSize) + 1
         guard computedParts64 >= 1, computedParts64 <= Int64(maxPartCount) else {
             return .failure(
                 FileOpError(
@@ -592,7 +608,9 @@ public enum FileSplitCombineService {
         let conflictingURLs = allOutputs.filter { fileManager.fileExists(atPath: $0.path) }
 
         let availableBytes = availableBytesOverride ?? availableDiskSpace(at: options.destinationDirectory)
-        let requiredBytes = sourceSize + (options.generateCRCFile ? 4_096 : 0)
+        let crcOverhead: Int64 = options.generateCRCFile ? 4_096 : 0
+        let (sumRequired, requiredOverflow) = sourceSize.addingReportingOverflow(crcOverhead)
+        let requiredBytes = requiredOverflow ? Int64.max : sumRequired
         if let availableBytes, availableBytes < requiredBytes {
             return .failure(
                 FileOpError(
@@ -869,11 +887,22 @@ public enum FileSplitCombineService {
             if isCRCFileName(fileName) {
                 crcURL = first
                 let baseName: String
-                if case .success(let manifest) = CRCFileManifest.parse(from: first) {
+                switch CRCFileManifest.parse(from: first) {
+                case .success(let manifest):
+                    guard isValidSinglePathComponent(manifest.filename) else {
+                        return .failure(
+                            FileOpError(
+                                message: GotooL10n.text(
+                                    "fileTools.combine.error.invalidCRCFile",
+                                    defaultValue: "Invalid or incomplete .crc checksum file."
+                                )
+                            )
+                        )
+                    }
                     crcManifest = manifest
                     baseName = manifest.filename
-                } else {
-                    baseName = (fileName as NSString).deletingPathExtension
+                case .failure(let err):
+                    return .failure(err)
                 }
                 let contiguous = discoverContiguousParts(in: parent, baseName: baseName, fileManager: fileManager)
                 guard !contiguous.isEmpty else {
@@ -964,11 +993,33 @@ public enum FileSplitCombineService {
             }
         }
 
+        guard isValidSinglePathComponent(suggestedName) else {
+            return .failure(
+                FileOpError(
+                    message: GotooL10n.text(
+                        "fileTools.combine.error.invalidOutputName",
+                        defaultValue: "Output file name is invalid."
+                    )
+                )
+            )
+        }
+
         var totalBytes: Int64 = 0
         for part in discoveredParts {
             switch validateSourceFile(part, fileManager: fileManager) {
             case .success(let size):
-                totalBytes += size
+                let (sum, overflow) = totalBytes.addingReportingOverflow(size)
+                guard !overflow else {
+                    return .failure(
+                        FileOpError(
+                            message: GotooL10n.text(
+                                "fileTools.combine.error.totalSizeOverflow",
+                                defaultValue: "Combined file size exceeds the maximum supported limit."
+                            )
+                        )
+                    )
+                }
+                totalBytes = sum
             case .failure(let err):
                 return .failure(err)
             }
@@ -991,6 +1042,7 @@ public enum FileSplitCombineService {
         preferredWidth: Int? = nil,
         fileManager: FileManager
     ) -> [URL] {
+        guard isValidSinglePathComponent(baseName) else { return [] }
         let candidateWidths: [Int]
         if let preferredWidth {
             candidateWidths = [preferredWidth]
@@ -1056,7 +1108,7 @@ public enum FileSplitCombineService {
         }
 
         let trimmedName = options.outputFileName.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmedName.isEmpty, !trimmedName.contains("/"), !trimmedName.contains("\0") else {
+        guard isValidSinglePathComponent(trimmedName) else {
             return .failure(
                 FileOpError(
                     message: GotooL10n.text(
@@ -1071,7 +1123,18 @@ public enum FileSplitCombineService {
         for part in options.partURLs {
             switch validateSourceFile(part, fileManager: fileManager) {
             case .success(let bytes):
-                totalBytes += bytes
+                let (sum, overflow) = totalBytes.addingReportingOverflow(bytes)
+                guard !overflow else {
+                    return .failure(
+                        FileOpError(
+                            message: GotooL10n.text(
+                                "fileTools.combine.error.totalSizeOverflow",
+                                defaultValue: "Combined file size exceeds the maximum supported limit."
+                            )
+                        )
+                    )
+                }
+                totalBytes = sum
             case .failure(let err):
                 return .failure(err)
             }
@@ -1211,7 +1274,17 @@ public enum FileSplitCombineService {
                 }
 
                 crc = FileService.updateCRC32(crc, data: chunk)
-                totalWritten += Int64(chunk.count)
+                let (nextWritten, writeOverflow) = totalWritten.addingReportingOverflow(Int64(chunk.count))
+                if writeOverflow {
+                    partError = FileOpError(
+                        message: GotooL10n.text(
+                            "fileTools.combine.error.totalSizeOverflow",
+                            defaultValue: "Combined file size exceeds the maximum supported limit."
+                        )
+                    )
+                    break
+                }
+                totalWritten = nextWritten
                 progress?(totalWritten, totalBytes)
             }
 

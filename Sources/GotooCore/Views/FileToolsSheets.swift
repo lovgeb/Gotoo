@@ -7370,7 +7370,7 @@ public final class CombineFilesWindowController:
     public func currentCombineOptions() -> FileSplitCombineService.CombineOptions? {
         let trimmedName = outputNameField.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
         let destPath = destinationField.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !partURLs.isEmpty, !trimmedName.isEmpty, !destPath.isEmpty else { return nil }
+        guard !partURLs.isEmpty, FileSplitCombineService.isValidSinglePathComponent(trimmedName), !destPath.isEmpty else { return nil }
         return FileSplitCombineService.CombineOptions(
             partURLs: partURLs,
             destinationDirectory: URL(fileURLWithPath: destPath),
@@ -7503,7 +7503,7 @@ public final class CombineFilesWindowController:
             okBtn.isEnabled = false
             return
         }
-        if trimmedName.isEmpty || trimmedName.contains("/") || trimmedName.contains("\0") {
+        if !FileSplitCombineService.isValidSinglePathComponent(trimmedName) {
             showValidationError(
                 GotooL10n.text("fileTools.combine.error.invalidOutputName", defaultValue: "Output file name is invalid."),
                 announce: false
