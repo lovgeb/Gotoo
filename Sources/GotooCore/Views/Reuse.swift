@@ -740,6 +740,9 @@ public final class OpticallyCenteredTextFieldCell: NSTextFieldCell {
     }
 
     private func shiftedRect(for rect: NSRect, clampTop: Bool = false, forEditor: Bool = false) -> NSRect {
+        if wraps && forEditor {
+            return rect
+        }
         let activeFont = self.font ?? DesignTokens.fontBody(13)
         let offset: CGFloat =
             if forEditor {
@@ -756,6 +759,10 @@ public final class OpticallyCenteredTextFieldCell: NSTextFieldCell {
                 forBounds: NSRect(x: 0, y: 0, width: max(1, rect.width), height: .greatestFiniteMagnitude)
             ).height)
         return NSRect(x: rect.origin.x, y: topY, width: rect.width, height: max(lineH, rect.maxY - topY))
+    }
+
+    internal func shiftedRectForTesting(for rect: NSRect, clampTop: Bool = false, forEditor: Bool = false) -> NSRect {
+        shiftedRect(for: rect, clampTop: clampTop, forEditor: forEditor)
     }
 
     public override func drawInterior(withFrame cellFrame: NSRect, in controlView: NSView) {
