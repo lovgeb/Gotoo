@@ -796,7 +796,9 @@ struct ServerBookmarkImportAndGroupsTests {
 
         harness.scheduler.advance(by: 0.5)
         #expect(harness.poster.posted.isEmpty)
-    // MARK: - 9. Read-Only Installed Bookmark Source Detection
+    }
+
+    // MARK: - 10. Read-Only Installed Bookmark Source Detection
 
     @Test("detectInstalledBookmarkSources resolves FileZilla, Cyberduck, and ~/.ssh/config and degrades cleanly on empty/missing paths")
     func detectInstalledBookmarkSourcesPathResolutionAndGracefulDegradation() throws {
