@@ -4782,6 +4782,32 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
         }
     }
 
+    private func notifyMissingRuleEditorFallback(missingPaths: [String], fallbackAppURL: URL?) {
+        guard let firstMissing = missingPaths.first else { return }
+        let missingName = QuickLaunchService.displayNameForApp(at: firstMissing)
+        if let fallbackAppURL {
+            let fallbackName = QuickLaunchService.displayNameForApp(at: fallbackAppURL.path)
+            let msg = String(
+                format: GotooL10n.text(
+                    "editor.ruleAppMissingFallback",
+                    defaultValue: "Configured editor \"%@\" was not found; opened with %@ instead"
+                ),
+                missingName,
+                fallbackName
+            )
+            state.setStatus(msg, severity: .info)
+        } else {
+            let msg = String(
+                format: GotooL10n.text(
+                    "editor.ruleAppMissing",
+                    defaultValue: "Configured editor \"%@\" was not found"
+                ),
+                missingName
+            )
+            state.setStatus(msg, severity: .info)
+        }
+    }
+
     private func openMaterializedLocalFile(_ localURL: URL, preferredApplicationURL: URL? = nil) {
         let fm = FileManager.default
         if let appURL = preferredApplicationURL {
@@ -4797,30 +4823,52 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
                 return
             }
         }
-        let configuredEditor = state.settings.customEditorApp.trimmingCharacters(in: .whitespacesAndNewlines)
-        if !configuredEditor.isEmpty {
-            let expandedEditor = (configuredEditor as NSString).expandingTildeInPath
-            if fm.fileExists(atPath: expandedEditor),
-                QuickLaunchService.openInEditor(urls: [localURL], configuredPath: expandedEditor)
-            {
+        let resolution = ExternalEditorResolver.resolve(
+            for: localURL,
+            rules: state.settings.fileTypeEditorRules,
+            customEditorApp: state.settings.customEditorApp
+        )
+        if !resolution.missingRuleAppPaths.isEmpty {
+            notifyMissingRuleEditorFallback(
+                missingPaths: resolution.missingRuleAppPaths,
+                fallbackAppURL: resolution.applicationURL
+            )
+            if let fallbackURL = resolution.applicationURL {
+                let cfg = NSWorkspace.OpenConfiguration()
+                NSWorkspace.shared.open(
+                    [localURL],
+                    withApplicationAt: fallbackURL,
+                    configuration: cfg,
+                    completionHandler: nil
+                )
                 return
             }
+        }
+        switch resolution.source {
+        case .fileTypeRule, .customDefault:
+            if let appURL = resolution.applicationURL {
+                let cfg = NSWorkspace.OpenConfiguration()
+                NSWorkspace.shared.open(
+                    [localURL],
+                    withApplicationAt: appURL,
+                    configuration: cfg,
+                    completionHandler: nil
+                )
+                return
+            }
+        case .detectedDefault:
+            break
         }
         NSWorkspace.shared.open(localURL)
     }
 
-    private func resolvedDefaultEditorAppURL() -> URL? {
-        let fm = FileManager.default
-        let configuredEditor = state.settings.customEditorApp.trimmingCharacters(in: .whitespacesAndNewlines)
-        if !configuredEditor.isEmpty {
-            let expanded = (configuredEditor as NSString).expandingTildeInPath
-            if fm.fileExists(atPath: expanded) {
-                return URL(fileURLWithPath: expanded)
-            }
-        }
-        let fallbackPath = QuickLaunchService.defaultEditorPath()
-        guard fm.fileExists(atPath: fallbackPath) else { return nil }
-        return URL(fileURLWithPath: fallbackPath)
+    private func resolvedDefaultEditorAppURL(for fileURL: URL? = nil) -> URL? {
+        let rawExtension = fileURL.map { ExternalEditorResolver.normalizedExtension(for: $0) } ?? ""
+        return ExternalEditorResolver.resolve(
+            forExtension: rawExtension,
+            rules: state.settings.fileTypeEditorRules,
+            customEditorApp: state.settings.customEditorApp
+        ).applicationURL
     }
 
     private func openEntries(_ entries: [FileEntry], inPane paneID: UUID, withApplicationAt appURL: URL) {
@@ -16337,6 +16385,10 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
             openEntries(sel, inPane: pid, withApplicationAt: appURL)
         case .openWithOther:
             openSelectedWithOtherApp(entries: sel, inPane: pid)
+        case .pinEditorAppForExtension(let appURL, let fileExtension):
+            pinEditorApp(appURL, forExtension: fileExtension, entries: sel, inPane: pid)
+        case .pinOtherEditorAppForExtension(let fileExtension):
+            pinOtherEditorApp(forExtension: fileExtension, entries: sel, inPane: pid)
         case .openInNewTab:
             if let first = sel.first {
                 let tab = state.addTab(url: first.url)
@@ -17023,9 +17075,25 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
                 )
                 return
             }
-            let editorURL = resolvedDefaultEditorAppURL()
+            var missingRuleAppPaths: [String] = []
+            var seenMissing: Set<String> = []
+            var fallbackAppURL: URL?
             for entry in selectedFiles {
-                openEntry(entry, inPane: pane.id, preferredApplicationURL: editorURL)
+                let resolution = ExternalEditorResolver.resolve(
+                    for: entry,
+                    rules: state.settings.fileTypeEditorRules,
+                    customEditorApp: state.settings.customEditorApp
+                )
+                for missing in resolution.missingRuleAppPaths where seenMissing.insert(missing).inserted {
+                    missingRuleAppPaths.append(missing)
+                    if fallbackAppURL == nil {
+                        fallbackAppURL = resolution.applicationURL
+                    }
+                }
+                openEntry(entry, inPane: pane.id, preferredApplicationURL: resolution.applicationURL)
+            }
+            if !missingRuleAppPaths.isEmpty {
+                notifyMissingRuleEditorFallback(missingPaths: missingRuleAppPaths, fallbackAppURL: fallbackAppURL)
             }
             return
         }
@@ -17035,8 +17103,23 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
         }
         let localSel = (overrideEntries ?? activeSelection).filter { !$0.isRemote && $0.url.isFileURL }.map(\.url)
         let targets = localSel.isEmpty ? [pane.currentURL] : localSel
-        _ = QuickLaunchService.openInEditor(urls: targets, configuredPath: state.settings.customEditorApp)
-        state.setStatus("已在编辑器中打开 \(targets.count) 项", severity: .success)
+        let launchResult = QuickLaunchService.openInEditors(
+            urls: targets,
+            rules: state.settings.fileTypeEditorRules,
+            customEditorApp: state.settings.customEditorApp
+        )
+        if !launchResult.missingRuleAppPaths.isEmpty {
+            notifyMissingRuleEditorFallback(
+                missingPaths: launchResult.missingRuleAppPaths,
+                fallbackAppURL: resolvedDefaultEditorAppURL()
+            )
+        } else {
+            let openedStatus = String(
+                format: GotooL10n.text("editor.openedItems", defaultValue: "Opened %d item(s) in editor"),
+                targets.count
+            )
+            state.setStatus(openedStatus, severity: .success)
+        }
     }
 
     internal func resolveOtherPaneCompareTarget(for entry: FileEntry, fromPaneID paneID: UUID) -> URL? {
@@ -17232,6 +17315,63 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
             guard let appURL = await WindowSheetCoordinator.presentSingleOpenPanel(panel, in: hostWindow) else { return }
             guard let self else { return }
             self.openEntries(targetEntries, inPane: pid, withApplicationAt: appURL)
+        }
+    }
+
+    private func pinEditorApp(
+        _ appURL: URL,
+        forExtension rawExtension: String,
+        entries overrideEntries: [FileEntry]? = nil,
+        inPane paneID: UUID? = nil
+    ) {
+        let normalizedExt = FileTypeEditorRule.normalizeExtension(rawExtension)
+        guard !normalizedExt.isEmpty else { return }
+        state.updateSettings {
+            _ = $0.upsertFileTypeEditorRule(forExtension: normalizedExt, applicationPath: appURL.path)
+        }
+        let appName = QuickLaunchService.displayNameForApp(at: appURL.path)
+        let pinnedStatus = String(
+            format: GotooL10n.text(
+                "editor.pinnedAppForExtension",
+                defaultValue: "Always opening \".%@\" files in %@"
+            ),
+            normalizedExt,
+            appName
+        )
+        state.setStatus(pinnedStatus, severity: .success)
+
+        let targetEntries = (overrideEntries ?? activeSelection).filter { !$0.isEffectiveFolder }
+        guard !targetEntries.isEmpty, let pid = paneID ?? state.activePane?.id else { return }
+        openEntries(targetEntries, inPane: pid, withApplicationAt: appURL)
+    }
+
+    private func pinOtherEditorApp(
+        forExtension rawExtension: String,
+        entries overrideEntries: [FileEntry]? = nil,
+        inPane paneID: UUID? = nil
+    ) {
+        let normalizedExt = FileTypeEditorRule.normalizeExtension(rawExtension)
+        guard !normalizedExt.isEmpty else { return }
+        let targetEntries = (overrideEntries ?? activeSelection).filter { !$0.isEffectiveFolder }
+        let panel = NSOpenPanel()
+        panel.title = String(
+            format: GotooL10n.text(
+                "editor.chooseDefaultAppForExtensionTitle",
+                defaultValue: "Choose Default Editor for \".%@\" Files"
+            ),
+            normalizedExt
+        )
+        panel.canChooseFiles = true
+        panel.canChooseDirectories = false
+        panel.allowsMultipleSelection = false
+        panel.treatsFilePackagesAsDirectories = false
+        panel.allowedContentTypes = [.applicationBundle]
+        panel.directoryURL = URL(fileURLWithPath: "/Applications")
+        let hostWindow = window
+        Task { @MainActor [weak self] in
+            guard let appURL = await WindowSheetCoordinator.presentSingleOpenPanel(panel, in: hostWindow) else { return }
+            guard let self else { return }
+            self.pinEditorApp(appURL, forExtension: normalizedExt, entries: targetEntries, inPane: paneID)
         }
     }
 

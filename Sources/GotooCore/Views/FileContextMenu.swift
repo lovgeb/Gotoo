@@ -16,6 +16,8 @@ public final class FileContextMenu: NSObject {
         case uninstallApp
         case openWithApp(URL)
         case openWithOther
+        case pinEditorAppForExtension(appURL: URL, fileExtension: String)
+        case pinOtherEditorAppForExtension(fileExtension: String)
         case openInTerminal
         case openInEmbeddedTerminal
         case openInExternalTerminal
@@ -961,6 +963,48 @@ public final class FileContextMenu: NSObject {
 
     private static var openWithCache: [String: (timestamp: TimeInterval, apps: [URL])] = [:]
 
+    private struct PinEditorAppPayload {
+        let appURL: URL
+        let fileExtension: String
+    }
+
+    private func singleSharedExtension(for entries: [FileEntry]) -> String? {
+        let files = entries.filter { !$0.isEffectiveFolder }
+        guard !files.isEmpty else { return nil }
+        var shared: String?
+        for entry in files {
+            let raw = entry.fileExtension.isEmpty ? (entry.name as NSString).pathExtension : entry.fileExtension
+            let normalized = FileTypeEditorRule.normalizeExtension(raw)
+            guard !normalized.isEmpty else { return nil }
+            if let existing = shared {
+                guard existing == normalized else { return nil }
+            } else {
+                shared = normalized
+            }
+        }
+        return shared
+    }
+
+    private func candidateAppsForPinning(recommended: [URL]) -> [URL] {
+        var result: [URL] = []
+        var seenPaths: Set<String> = []
+        for url in recommended.prefix(12) {
+            let stdPath = url.standardizedFileURL.path
+            if seenPaths.insert(stdPath).inserted {
+                result.append(url)
+            }
+        }
+        let installedEditors = QuickLaunchService.detectInstalledEditors(including: AppState.shared.settings.customEditorApp)
+        for editor in installedEditors {
+            let url = URL(fileURLWithPath: editor.path)
+            let stdPath = url.standardizedFileURL.path
+            if seenPaths.insert(stdPath).inserted {
+                result.append(url)
+            }
+        }
+        return result
+    }
+
     private func addOpenWithSubmenu(to menu: NSMenu, entries: [FileEntry]) {
         let openWithItem = NSMenuItem(
             title: GotooL10n.text("contextMenu.openWith", defaultValue: "Open With"),
@@ -992,6 +1036,57 @@ public final class FileContextMenu: NSObject {
         }
         sub.addItem(.separator())
         add(sub, GotooL10n.text("contextMenu.otherAppEllipsis", defaultValue: "Other…"), #selector(actOpenWithOther), enabled: true)
+
+        if let pinExt = singleSharedExtension(for: entries) {
+            sub.addItem(.separator())
+            let pinTitle = String(
+                format: GotooL10n.text(
+                    "contextMenu.alwaysOpenExtensionInEditorWith",
+                    defaultValue: "Always Open \".%@\" in Editor With"
+                ),
+                pinExt
+            )
+            let pinRoot = NSMenuItem(title: pinTitle, action: nil, keyEquivalent: "")
+            let pinSub = NSMenu()
+            pinSub.autoenablesItems = false
+
+            let currentPinnedPath: String? = {
+                let rules = AppState.shared.settings.fileTypeEditorRules
+                guard let matched = rules.first(where: { $0.matches(fileExtension: pinExt) }) else { return nil }
+                let expanded = (matched.applicationPath as NSString).expandingTildeInPath
+                return URL(fileURLWithPath: expanded).standardizedFileURL.path
+            }()
+
+            let pinCandidates = candidateAppsForPinning(recommended: appURLs)
+            for appURL in pinCandidates {
+                let name = QuickLaunchService.displayNameForApp(at: appURL.path)
+                let item = NSMenuItem(title: name, action: #selector(actPinEditorAppForExtension(_:)), keyEquivalent: "")
+                item.target = self
+                item.representedObject = PinEditorAppPayload(appURL: appURL, fileExtension: pinExt)
+                let icon = NSWorkspace.shared.icon(forFile: appURL.path)
+                icon.size = NSSize(width: 16, height: 16)
+                item.image = icon
+                if let currentPinnedPath, appURL.standardizedFileURL.path == currentPinnedPath {
+                    item.state = .on
+                }
+                pinSub.addItem(item)
+            }
+            if !pinCandidates.isEmpty {
+                pinSub.addItem(.separator())
+            }
+            let pinOther = NSMenuItem(
+                title: GotooL10n.text("contextMenu.otherAppEllipsis", defaultValue: "Other…"),
+                action: #selector(actPinOtherEditorAppForExtension(_:)),
+                keyEquivalent: ""
+            )
+            pinOther.target = self
+            pinOther.representedObject = pinExt
+            pinSub.addItem(pinOther)
+
+            pinRoot.submenu = pinSub
+            sub.addItem(pinRoot)
+        }
+
         openWithItem.submenu = sub
         menu.addItem(openWithItem)
     }
@@ -1913,6 +2008,14 @@ public final class FileContextMenu: NSObject {
         if let urls = sender.representedObject as? [URL], let appURL = urls.last {
             onAction?(.openWithApp(appURL))
         }
+    }
+    @objc private func actPinEditorAppForExtension(_ sender: NSMenuItem) {
+        guard let payload = sender.representedObject as? PinEditorAppPayload else { return }
+        onAction?(.pinEditorAppForExtension(appURL: payload.appURL, fileExtension: payload.fileExtension))
+    }
+    @objc private func actPinOtherEditorAppForExtension(_ sender: NSMenuItem) {
+        guard let fileExtension = sender.representedObject as? String, !fileExtension.isEmpty else { return }
+        onAction?(.pinOtherEditorAppForExtension(fileExtension: fileExtension))
     }
     @objc private func actRename() { onAction?(.rename) }
     @objc private func actBatchRename() { onAction?(.batchRename) }
