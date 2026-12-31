@@ -1479,26 +1479,31 @@ public final class BatchRenameWindowController: GotooAccessibleWindowController,
         NSWorkspace.shared.open(RenamePresetStore.logsDirectory)
     }
 
+    private enum NumericFieldValidation {
+        case valid(Int)
+        case invalid(String)
+    }
+
     private func validateNumericField(
         _ raw: String,
         fieldName: String,
         min: Int,
         max: Int? = nil
-    ) -> Result<Int, String> {
+    ) -> NumericFieldValidation {
         let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
         guard let value = Int(trimmed) else {
-            return .failure("Invalid \(fieldName): enter a whole number")
+            return .invalid("Invalid \(fieldName): enter a whole number")
         }
         if let max {
             guard value >= min && value <= max else {
-                return .failure("\(fieldName) must be between \(min) and \(max)")
+                return .invalid("\(fieldName) must be between \(min) and \(max)")
             }
         } else {
             guard value >= min else {
-                return .failure("\(fieldName) must be \(min) or greater")
+                return .invalid("\(fieldName) must be \(min) or greater")
             }
         }
-        return .success(value)
+        return .valid(value)
     }
 
     private func firstValidationError() -> String? {
@@ -1561,9 +1566,9 @@ public final class BatchRenameWindowController: GotooAccessibleWindowController,
                 fieldName: rangeStartLbl.stringValue,
                 min: 0
             ) {
-            case .success(let value):
+            case .valid(let value):
                 edited.rangeStart = value
-            case .failure(let message):
+            case .invalid(let message):
                 numericError = numericError ?? message
             }
             switch validateNumericField(
@@ -1571,9 +1576,9 @@ public final class BatchRenameWindowController: GotooAccessibleWindowController,
                 fieldName: rangeLengthLbl.stringValue,
                 min: 0
             ) {
-            case .success(let value):
+            case .valid(let value):
                 edited.rangeLength = value
-            case .failure(let message):
+            case .invalid(let message):
                 numericError = numericError ?? message
             }
         }
@@ -1586,9 +1591,9 @@ public final class BatchRenameWindowController: GotooAccessibleWindowController,
                 fieldName: seqStartLbl.stringValue,
                 min: 0
             ) {
-            case .success(let value):
+            case .valid(let value):
                 edited.sequenceStart = value
-            case .failure(let message):
+            case .invalid(let message):
                 numericError = numericError ?? message
             }
             switch validateNumericField(
@@ -1596,9 +1601,9 @@ public final class BatchRenameWindowController: GotooAccessibleWindowController,
                 fieldName: seqStepLbl.stringValue,
                 min: 1
             ) {
-            case .success(let value):
+            case .valid(let value):
                 edited.sequenceStep = value
-            case .failure(let message):
+            case .invalid(let message):
                 numericError = numericError ?? message
             }
             switch validateNumericField(
@@ -1607,9 +1612,9 @@ public final class BatchRenameWindowController: GotooAccessibleWindowController,
                 min: 1,
                 max: 12
             ) {
-            case .success(let value):
+            case .valid(let value):
                 edited.sequenceDigits = value
-            case .failure(let message):
+            case .invalid(let message):
                 numericError = numericError ?? message
             }
         }
