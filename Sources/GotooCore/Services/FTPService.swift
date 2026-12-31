@@ -2826,6 +2826,84 @@ public enum FTPService {
         return res
     }
 
+    internal struct FTPQuoteTranscriptResult: Sendable {
+        let stdout: String
+        let stderr: String
+        let exitCode: Int32
+        let timedOut: Bool
+        let cancelled: Bool
+    }
+
+    internal static func runFTPQuoteTranscriptAsync(
+        config: ServerConnectionConfig,
+        quoteCommands: [String],
+        password: String?,
+        tailscaleRoute: TailscaleDialRoute?,
+        timeoutSeconds: TimeInterval = 20
+    ) async -> Result<FTPQuoteTranscriptResult, FileOpError> {
+        guard !quoteCommands.isEmpty else {
+            return .success(FTPQuoteTranscriptResult(stdout: "", stderr: "", exitCode: 0, timedOut: false, cancelled: false))
+        }
+        guard let baseURL = buildFTPURL(config: config, remotePath: "/", ensureTrailingSlash: true) else {
+            return .failure(FileOpError(message: GotooL10n.text("remoteChecksum.error.invalidFTPURL", defaultValue: "Invalid FTP server address or port")))
+        }
+        let authFile = writeAuthConfigFile(username: config.username, password: password)
+        defer {
+            if let dir = authFile?.dirURL {
+                try? FileManager.default.removeItem(at: dir)
+            }
+        }
+
+        var args = commonCurlBaseArguments(
+            config: config,
+            authConfigPath: authFile?.configPath,
+            tailscaleRoute: tailscaleRoute
+        )
+        let clampedTimeout = Int(max(5, min(60, timeoutSeconds)))
+        args.append(contentsOf: ["--silent", "--show-error", "--verbose", "--head", "--max-time", "\(clampedTimeout)"])
+        for cmd in quoteCommands {
+            args.append(contentsOf: ["-Q", cmd])
+        }
+        args.append(contentsOf: ["--", baseURL.absoluteString])
+
+        let hostLabel = config.port == 21 ? config.host : "\(config.host):\(config.port)"
+        let summary = "QUOTE(\(quoteCommands.count))"
+        ProtocolTranscriptStore.shared.record(
+            protocolKind: .ftp,
+            direction: .command,
+            host: hostLabel,
+            message: summary
+        )
+
+        let result = await AsyncProcessRunner.run(
+            executableURL: URL(fileURLWithPath: curlExecutablePath),
+            arguments: args,
+            useNullStdin: true,
+            timeoutSeconds: max(5.0, timeoutSeconds + 2.0),
+            terminationGraceSeconds: 0.8
+        )
+        if let launchError = result.launchError {
+            return .failure(mapRawCurlLaunchError(launchError))
+        }
+        let stdout = String(data: result.stdout, encoding: .utf8) ?? ""
+        let stderr = String(data: result.stderr, encoding: .utf8) ?? ""
+        ProtocolTranscriptStore.shared.record(
+            protocolKind: .ftp,
+            direction: result.timedOut ? .error : .response,
+            host: hostLabel,
+            message: result.timedOut ? "TIMEOUT \(summary)" : "QUOTE exit=\(result.terminationStatus) (\(stderr.utf8.count) bytes)"
+        )
+        return .success(
+            FTPQuoteTranscriptResult(
+                stdout: stdout,
+                stderr: stderr,
+                exitCode: result.terminationStatus,
+                timedOut: result.timedOut,
+                cancelled: result.cancelled
+            )
+        )
+    }
+
     private static func runRawCurlProcessAsync(
         arguments: [String],
         timeoutSeconds: TimeInterval,

@@ -257,12 +257,20 @@ public struct SyncFileSnapshot: Sendable, Hashable {
     public let modified: Date
     public let remoteID: String?
     public let mimeType: String?
+    public let remoteMD5: String?
 
-    public init(size: Int64, modified: Date, remoteID: String? = nil, mimeType: String? = nil) {
+    public init(
+        size: Int64,
+        modified: Date,
+        remoteID: String? = nil,
+        mimeType: String? = nil,
+        remoteMD5: String? = nil
+    ) {
         self.size = size
         self.modified = modified
         self.remoteID = remoteID
         self.mimeType = mimeType
+        self.remoteMD5 = remoteMD5
     }
 }
 
@@ -403,6 +411,12 @@ public protocol SyncEndpoint: Sendable {
         isCancelled: @escaping @Sendable () -> Bool
     ) async throws
     func deleteFile(relativePath: String, snapshot: SyncFileSnapshot?, isCancelled: @escaping @Sendable () -> Bool) async throws
+    func remoteChecksum(
+        relativePath: String,
+        snapshot: SyncFileSnapshot?,
+        algorithm: ChecksumAlgorithm,
+        isCancelled: @escaping @Sendable () -> Bool
+    ) async -> String?
 }
 
 public extension SyncEndpoint {
@@ -412,6 +426,16 @@ public extension SyncEndpoint {
     var requiresSnapshotForReadOrDelete: Bool { false }
     var maxConcurrentOperations: Int { 4 }
     var skipRuleServerConfig: ServerConnectionConfig? { nil }
+
+    func remoteChecksum(
+        relativePath: String,
+        snapshot: SyncFileSnapshot?,
+        algorithm: ChecksumAlgorithm,
+        isCancelled: @escaping @Sendable () -> Bool
+    ) async -> String? {
+        _ = (relativePath, snapshot, algorithm, isCancelled)
+        return nil
+    }
 
     func listSnapshotsWithSkipCount(
         options: FolderSyncOptions,
@@ -868,6 +892,30 @@ public struct WebDAVSyncEndpoint: SyncEndpoint, PathBasedRemoteSyncEndpoint {
         ).get()
     }
 
+    public func remoteChecksum(
+        relativePath: String,
+        snapshot: SyncFileSnapshot?,
+        algorithm: ChecksumAlgorithm,
+        isCancelled: @escaping @Sendable () -> Bool
+    ) async -> String? {
+        guard !isCancelled(), !Task.isCancelled else { return nil }
+        guard case .success = FolderSyncService.validatedRelativeSegments(for: relativePath) else { return nil }
+        let targetPath = remotePath(for: relativePath)
+        let resolution = await RemoteChecksumService.resolveWebDAVChecksums(
+            config: config,
+            remotePath: targetPath,
+            displayName: URL(fileURLWithPath: targetPath).lastPathComponent,
+            byteCount: snapshot?.size,
+            password: password,
+            tailscaleRoute: tailscaleRoute,
+            isCancelled: isCancelled
+        )
+        if case .resolved(let result) = resolution {
+            return result.digests[algorithm]
+        }
+        return nil
+    }
+
     func downloadRemoteFile(remotePath: String, to destinationURL: URL) async throws {
         try await NetworkService.downloadWebDAV(
             config: config,
@@ -1029,6 +1077,31 @@ public struct SFTPSyncEndpoint: SyncEndpoint, PathBasedRemoteSyncEndpoint {
     var urlScheme: String { "sftp" }
     var tempDirPrefix: String { "gotoo-sftp-sync-" }
     var skipSymlinks: Bool { true }
+
+    public func remoteChecksum(
+        relativePath: String,
+        snapshot: SyncFileSnapshot?,
+        algorithm: ChecksumAlgorithm,
+        isCancelled: @escaping @Sendable () -> Bool
+    ) async -> String? {
+        guard !isCancelled(), !Task.isCancelled else { return nil }
+        guard case .success = FolderSyncService.validatedRelativeSegments(for: relativePath) else { return nil }
+        let targetPath = remotePath(for: relativePath)
+        let resolution = await RemoteChecksumService.resolveSFTPChecksums(
+            config: config,
+            remotePath: targetPath,
+            displayName: URL(fileURLWithPath: targetPath).lastPathComponent,
+            byteCount: snapshot?.size,
+            password: password,
+            tailscaleRoute: tailscaleRoute,
+            algorithms: [algorithm],
+            isCancelled: isCancelled
+        )
+        if case .resolved(let result) = resolution {
+            return result.digests[algorithm]
+        }
+        return nil
+    }
 
     public func listSnapshots(options: FolderSyncOptions, isCancelled: @escaping @Sendable () -> Bool) async throws -> [String: SyncFileSnapshot] {
         let endpoint = self
@@ -1402,6 +1475,31 @@ public struct FTPSyncEndpoint: SyncEndpoint {
 
     public var skipRuleServerConfig: ServerConnectionConfig? { config }
 
+    public func remoteChecksum(
+        relativePath: String,
+        snapshot: SyncFileSnapshot?,
+        algorithm: ChecksumAlgorithm,
+        isCancelled: @escaping @Sendable () -> Bool
+    ) async -> String? {
+        guard !isCancelled(), !Task.isCancelled else { return nil }
+        guard (try? validatedSanitizedSegments(for: relativePath)) != nil else { return nil }
+        let targetPath = remotePath(for: relativePath)
+        let resolution = await RemoteChecksumService.resolveFTPChecksums(
+            config: config,
+            remotePath: targetPath,
+            displayName: URL(fileURLWithPath: targetPath).lastPathComponent,
+            byteCount: snapshot?.size,
+            password: password,
+            tailscaleRoute: tailscaleRoute,
+            algorithms: [algorithm],
+            isCancelled: isCancelled
+        )
+        if case .resolved(let result) = resolution {
+            return result.digests[algorithm]
+        }
+        return nil
+    }
+
     public func listSnapshots(options: FolderSyncOptions, isCancelled: @escaping @Sendable () -> Bool) async throws -> [String: SyncFileSnapshot] {
         try await listSnapshotsWithSkipCount(options: options, isCancelled: isCancelled).snapshots
     }
@@ -1671,10 +1769,23 @@ public struct CloudSyncEndpoint: SyncEndpoint {
                     size: max(0, entry.fileSize ?? 0),
                     modified: entry.modificationDate ?? Date.distantPast,
                     remoteID: remoteID.isEmpty ? nil : remoteID,
-                    mimeType: entry.mimeType
+                    mimeType: entry.mimeType,
+                    remoteMD5: entry.remoteMD5Checksum
                 )
             }
         )
+    }
+
+    public func remoteChecksum(
+        relativePath: String,
+        snapshot: SyncFileSnapshot?,
+        algorithm: ChecksumAlgorithm,
+        isCancelled: @escaping @Sendable () -> Bool
+    ) async -> String? {
+        _ = relativePath
+        guard !isCancelled(), !Task.isCancelled else { return nil }
+        guard algorithm == .md5, let rawMD5 = snapshot?.remoteMD5 else { return nil }
+        return RemoteChecksumService.normalizedHexDigest(rawMD5, for: .md5)
     }
 
     public func readToLocalTempFile(relativePath: String, snapshot: SyncFileSnapshot?, isCancelled: @escaping @Sendable () -> Bool) async throws -> URL {
@@ -2029,6 +2140,14 @@ public enum FolderSyncService {
                 taskCancelled.withLock { $0 = true }
             }
         }
+        if let remoteSHA256 = await endpoint.remoteChecksum(
+            relativePath: relativePath,
+            snapshot: snapshot,
+            algorithm: .sha256,
+            isCancelled: isCancelled
+        ) {
+            return remoteSHA256
+        }
         guard let tempFile = try? await endpoint.readToLocalTempFile(relativePath: relativePath, snapshot: snapshot, isCancelled: isCancelled) else {
             return nil
         }
@@ -2080,6 +2199,11 @@ public enum FolderSyncService {
             } onCancel: {
                 taskCancelled.withLock { $0 = true }
             }
+        }
+        if let leftMD5 = leftSnapshot.remoteMD5.flatMap({ RemoteChecksumService.normalizedHexDigest($0, for: .md5) }),
+            let rightMD5 = rightSnapshot.remoteMD5.flatMap({ RemoteChecksumService.normalizedHexDigest($0, for: .md5) })
+        {
+            return leftMD5 != rightMD5
         }
         async let leftHash = computeDigestForEndpoint(
             endpoint: left,

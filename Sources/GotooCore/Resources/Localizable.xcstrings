@@ -26053,6 +26053,182 @@
         }
       }
     },
+    "fileTools.hash.remote.failedFormat": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Hash calculation failed: %@"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "计算失败：%@"
+          }
+        }
+      }
+    },
+    "fileTools.hash.remote.queryingFormat": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Querying server checksum (%@)…"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "正在查询服务器校验和（%@）…"
+          }
+        }
+      }
+    },
+    "fileTools.hash.remote.resolvedSummaryFormat": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Resolved via %@ · %d/6 algorithms"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "已通过%@获取 · %d/6 种算法"
+          }
+        }
+      }
+    },
+    "fileTools.hash.remote.streamLocally": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Stream locally…"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "本地流式计算…"
+          }
+        }
+      }
+    },
+    "fileTools.hash.remote.streamingStatus": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Streaming remote file locally to calculate hashes…"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "正在流式下载远程文件以在本地计算哈希…"
+          }
+        }
+      }
+    },
+    "fileTools.hash.remote.unavailableOnServer": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Unavailable on server"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "服务器未提供"
+          }
+        }
+      }
+    },
+    "fileTools.hash.report.copiedAll": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Copied checksum report"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "已复制哈希报告"
+          }
+        }
+      }
+    },
+    "fileTools.hash.report.fileLabel": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "File"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "文件"
+          }
+        }
+      }
+    },
+    "fileTools.hash.report.sourceLabel": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Source"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "来源"
+          }
+        }
+      }
+    },
+    "fileTools.hash.status.noHashableSelection": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Select one or more local, remote, or cloud files to calculate hashes."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "请选择一个或多个本地、远程或云盘文件以计算哈希。"
+          }
+        }
+      }
+    },
+    "fileTools.hash.status.noHashableStash": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "No hashable files or folders in Stash to calculate hashes."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "暂存区中没有可计算哈希的文件或文件夹。"
+          }
+        }
+      }
+    },
     "fileTools.hash.status.noLocalSelection": {
       "localizations": {
         "en": {
@@ -26081,6 +26257,22 @@
           "stringUnit": {
             "state": "translated",
             "value": "暂存架中没有可计算哈希值的本地文件或文件夹。"
+          }
+        }
+      }
+    },
+    "fileTools.hash.windowTitlePrefix": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "File Hash"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "文件哈希值"
           }
         }
       }
@@ -61801,6 +61993,294 @@
           "stringUnit": {
             "state": "translated",
             "value": "正在服务器上解压：%@…"
+          }
+        }
+      }
+    },
+    "remoteChecksum.cloud.md5OnlyNote": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Only MD5 is provided by cloud metadata. Stream locally to calculate SHA-1/SHA-256/SHA-512/CRC32."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "云盘元数据仅提供 MD5。如需计算 SHA-1/SHA-256/SHA-512/CRC32，请选择本地流式计算。"
+          }
+        }
+      }
+    },
+    "remoteChecksum.cloud.noMetadataDigest": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "This cloud item does not expose a server-side checksum. Stream the file locally to compute hashes."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "该云盘文件未提供服务端校验和。请流式下载到本地以计算哈希。"
+          }
+        }
+      }
+    },
+    "remoteChecksum.error.invalidFTPURL": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Invalid FTP server URL"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "无效的 FTP 服务器地址"
+          }
+        }
+      }
+    },
+    "remoteChecksum.error.invalidWebDAVURL": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Invalid WebDAV file URL"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "无效的 WebDAV 文件地址"
+          }
+        }
+      }
+    },
+    "remoteChecksum.error.remoteFileNotFound": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Remote file not found"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "远程文件不存在"
+          }
+        }
+      }
+    },
+    "remoteChecksum.error.timeout": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Remote checksum request timed out"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "远程校验和请求超时"
+          }
+        }
+      }
+    },
+    "remoteChecksum.ftp.noDigestReturned": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "FTP server did not return a parseable checksum digest."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "FTP 服务器未返回可解析的校验和摘要。"
+          }
+        }
+      }
+    },
+    "remoteChecksum.ftp.partialNote": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Some algorithms are not advertised by this FTP server. Stream locally to compute all digests."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "此 FTP 服务器未声明支持部分算法。如需计算全部摘要，请选择本地流式计算。"
+          }
+        }
+      }
+    },
+    "remoteChecksum.ftp.unsupported": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "FTP server does not advertise checksum extensions (HASH / XSHA256 / XSHA1 / XMD5 / XCRC)."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "FTP 服务器不支持校验和扩展命令（HASH / XSHA256 / XSHA1 / XMD5 / XCRC）。"
+          }
+        }
+      }
+    },
+    "remoteChecksum.sftp.noHashTools": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Remote SSH host does not provide standard checksum tools (sha256sum, shasum, md5sum, cksum, or openssl)."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "远程 SSH 主机未提供标准校验和工具（sha256sum、shasum、md5sum、cksum 或 openssl）。"
+          }
+        }
+      }
+    },
+    "remoteChecksum.sftp.partialNote": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Some hash algorithms are unavailable on the remote host. Stream locally to compute all digests."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "远程主机缺少部分哈希算法工具。如需计算全部摘要，请选择本地流式计算。"
+          }
+        }
+      }
+    },
+    "remoteChecksum.sftp.shellUnavailable": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Server does not allow SSH shell execution for remote hashing (SFTP-only subsystem)."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "服务器不允许执行 SSH Shell 命令进行远程哈希计算（仅启用 SFTP 子系统）。"
+          }
+        }
+      }
+    },
+    "remoteChecksum.source.local": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Local"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "本地"
+          }
+        }
+      }
+    },
+    "remoteChecksum.source.serverFormat": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Server (%@)"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "服务器（%@）"
+          }
+        }
+      }
+    },
+    "remoteChecksum.source.streamed": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Streamed locally"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "本地流式计算"
+          }
+        }
+      }
+    },
+    "remoteChecksum.webdav.httpErrorFormat": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "WebDAV server returned HTTP %lld"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "WebDAV 服务器返回 HTTP %lld"
+          }
+        }
+      }
+    },
+    "remoteChecksum.webdav.partialNote": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "WebDAV server only returned a subset of checksum headers. Stream locally to compute all digests."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "WebDAV 服务器仅返回了部分校验和响应头。如需计算全部摘要，请选择本地流式计算。"
+          }
+        }
+      }
+    },
+    "remoteChecksum.webdav.unsupported": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "WebDAV server does not expose checksum headers (OC-Checksum, Digest, Repr-Digest, or strong hex ETag)."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "WebDAV 服务器未提供校验和响应头（OC-Checksum、Digest、Repr-Digest 或强十六进制 ETag）。"
           }
         }
       }
