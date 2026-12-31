@@ -2525,6 +2525,7 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
         workspaceGrid.paneActionProxy = paneProxy
 
         previewPanel.onCalculateHash = { [weak self] entry in self?.showHashWindow(for: entry) }
+        previewPanel.onCalculateHashes = { [weak self] entries in self?.showHashWindow(for: entries) }
         previewPanel.onSetTag = { [weak self] entries, tag in self?.applyTag(tag, to: entries) }
         previewPanel.onCommitTags = { [weak self] entries, previousCommon, newTags in
             self?.commitTokenFieldTags(previousCommon: previousCommon, newTags: newTags, to: entries)
@@ -2638,14 +2639,14 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
         }
         stashShelf.onCalculateHash = { [weak self] in
             guard let self else { return }
-            let hashable = self.state.stashEntries.filter(\.isHashableLocalItem)
+            let hashable = self.state.stashEntries.filter(\.isHashableItem)
             if !hashable.isEmpty {
                 self.showHashWindow(for: hashable)
             } else {
                 self.state.setStatus(
                     GotooL10n.text(
-                        "fileTools.hash.status.noLocalStash",
-                        defaultValue: "No local files or folders in Stash to calculate hashes."
+                        "fileTools.hash.status.noHashableStash",
+                        defaultValue: "No hashable files or folders in Stash to calculate hashes."
                     ),
                     severity: .info
                 )
@@ -18513,13 +18514,86 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
         }
     }
 
+    private func buildHashTarget(for entry: FileEntry, pane: PaneState?) -> HashTarget? {
+        guard entry.isHashableItem else { return nil }
+        if !entry.isRemote && !CloudLocationURL.isCloudURL(entry.url) {
+            return HashTarget.local(
+                url: entry.url,
+                isDirectory: entry.isDirectory,
+                byteCount: entry.fileSize
+            )
+        }
+        if let parsedCloud = CloudLocationURL.parse(entry.url),
+            let account = state.cloudAccount(id: parsedCloud.accountID)
+        {
+            let remoteID = entry.remoteID ?? parsedCloud.remoteID
+            let materializedURL: URL? =
+                state.cloudDriveService.isMaterialized(account: account, entry: entry)
+                ? state.cloudDriveService.cachedFileURL(account: account, entry: entry)
+                : nil
+            return HashTarget(
+                id: entry.url.absoluteString,
+                displayName: entry.name,
+                url: entry.url,
+                byteCount: entry.fileSize,
+                location: .cloud(
+                    account: account,
+                    remoteID: remoteID,
+                    mimeType: entry.mimeType,
+                    cachedMD5: entry.remoteMD5Checksum,
+                    materializedLocalURL: materializedURL
+                )
+            )
+        }
+        if entry.isRemote, let cfg = resolveRemoteServerConfig(for: entry, pane: pane) {
+            let password = resolveServerPassword(for: cfg.id)
+            let route = TailscaleService.resolveDialRoute(forHost: cfg.host, snapshot: state.tailscaleStatus)
+            let remotePath = entry.url.path.isEmpty ? "/\(entry.name)" : entry.url.path
+            let location: HashTarget.Location
+            switch cfg.kind {
+            case .sftp, .ssh:
+                location = .sftp(
+                    config: cfg,
+                    remotePath: remotePath,
+                    password: password,
+                    tailscaleRoute: route
+                )
+            case .ftp:
+                location = .ftp(
+                    config: cfg,
+                    remotePath: remotePath,
+                    password: password,
+                    tailscaleRoute: route
+                )
+            case .webdav:
+                location = .webdav(
+                    config: cfg,
+                    remotePath: remotePath,
+                    password: password,
+                    tailscaleRoute: route
+                )
+            case .smb:
+                return nil
+            }
+            return HashTarget(
+                id: entry.url.absoluteString,
+                displayName: entry.name,
+                url: entry.url,
+                byteCount: entry.fileSize,
+                location: location
+            )
+        }
+        return nil
+    }
+
     public func showHashWindow(for entries: [FileEntry]) {
-        let targets = entries.filter(\.isHashableLocalItem)
-        guard !targets.isEmpty else {
+        let pane = state.activePane
+        let hashTargets = entries.compactMap { buildHashTarget(for: $0, pane: pane) }
+        guard !hashTargets.isEmpty else {
             state.setStatus(
                 GotooL10n.text(
-                    "fileTools.hash.status.noLocalSelection",
-                    defaultValue: "Select one or more local files or folders to calculate hashes."
+                    "fileTools.hash.status.noHashableSelection",
+                    defaultValue: "Select one or more local, remote, or cloud files to calculate hashes."
                 ),
                 severity: .info
             )
@@ -18527,14 +18601,21 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
         }
 
         let ctrl: FileHashWindowController
-        if targets.count == 1,
-            let single = targets.first,
-            !single.isDirectory,
-            !ChecksumManifestService.isRecognizedManifestURL(single.url)
-        {
-            ctrl = FileHashWindowController(url: single.url)
+        if hashTargets.count == 1, let single = hashTargets.first {
+            if !single.isRemote,
+                !single.isDirectory,
+                !ChecksumManifestService.isRecognizedManifestURL(single.url)
+            {
+                ctrl = FileHashWindowController(url: single.url)
+            } else if single.isRemote {
+                ctrl = FileHashWindowController(target: single)
+            } else {
+                ctrl = FileHashWindowController(urls: [single.url])
+            }
+        } else if hashTargets.allSatisfy({ !$0.isRemote }) {
+            ctrl = FileHashWindowController(urls: hashTargets.map(\.url))
         } else {
-            ctrl = FileHashWindowController(urls: targets.map(\.url))
+            ctrl = FileHashWindowController(targets: hashTargets)
         }
         hashWindow = ctrl
         ctrl.showWindow(nil)

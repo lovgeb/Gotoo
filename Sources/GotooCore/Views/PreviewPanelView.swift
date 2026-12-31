@@ -5,6 +5,7 @@ import AppKit
 public final class PreviewPanelView: NSView {
 
     public var onCalculateHash: ((FileEntry) -> Void)?
+    public var onCalculateHashes: (([FileEntry]) -> Void)?
     public var onSetTag: (([FileEntry], String?) -> Void)?
     public var onCommitTags: (([FileEntry], [String], [String]) -> Void)?
     public var onBatchRename: (([FileEntry]) -> Void)?
@@ -1699,7 +1700,7 @@ public final class PreviewPanelView: NSView {
             let hasLocalMaterialized = !QuickActionsService.localMaterializedURLs(from: entries).isEmpty
             shareBtn.isEnabled = hasLocalMaterialized
             quickActionsBtn.isEnabled = hasLocalMaterialized
-            hashBtn.isEnabled = false
+            hashBtn.isEnabled = entries.contains(where: \.isHashableItem)
             similarBtn.isEnabled = false
             return
         }
@@ -1796,7 +1797,7 @@ public final class PreviewPanelView: NSView {
         let isLocalMaterialized = QuickActionsService.isLocalMaterializedEntry(entry)
         shareBtn.isEnabled = isLocalMaterialized
         quickActionsBtn.isEnabled = isLocalMaterialized
-        hashBtn.isEnabled = !entry.isDirectory && (localMaterializedURL != nil)
+        hashBtn.isEnabled = entry.isHashableItem
         similarBtn.isEnabled = !entry.isDirectory && !entry.isRemote
 
         if entry.isDirectory {
@@ -2233,7 +2234,13 @@ public final class PreviewPanelView: NSView {
         guard !currentEntries.isEmpty else { return }
         onQuickActions?(currentEntries, quickActionsBtn)
     }
-    @objc private func actHash() { if let first = currentEntries.first { onCalculateHash?(first) } }
+    @objc private func actHash() {
+        if let onCalculateHashes {
+            onCalculateHashes(currentEntries)
+        } else if let first = currentEntries.first {
+            onCalculateHash?(first)
+        }
+    }
     @objc private func actSimilar() { if let first = currentEntries.first { onFindSimilar?(first) } }
     @objc private func actDownloadForPreview() { if let first = currentEntries.first { onDownloadForPreview?(first) } }
 

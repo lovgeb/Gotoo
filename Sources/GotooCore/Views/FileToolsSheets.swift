@@ -54,7 +54,8 @@ public struct BatchHashRow: Identifiable, Equatable, Sendable {
 
     public func digestText(for algorithm: ChecksumAlgorithm) -> String {
         guard let hashResult else { return "—" }
-        return algorithm.digest(from: hashResult)
+        let digest = algorithm.digest(from: hashResult)
+        return digest.isEmpty ? "—" : digest
     }
 }
 
@@ -157,9 +158,12 @@ public final class FileHashWindowController:
     public let isBatchMode: Bool
     private let fileURL: URL
     private let sourceURLs: [URL]
+    private let singleTarget: HashTarget
+    private let sourceTargets: [HashTarget]
     private var batchRootURL: URL
     private var activeManifestURL: URL?
     private var result: FileHashResult?
+    private var remoteResult: RemoteChecksumService.RemoteChecksumResult?
 
     public private(set) var selectedAlgorithm: ChecksumAlgorithm = .sha256
     public private(set) var showMismatchesOnly: Bool = false
@@ -181,6 +185,11 @@ public final class FileHashWindowController:
     private let footerDivider = HairlineView(frame: .zero)
     private let compareField = GotooCapsuleTextField(frame: .zero)
     private let matchBadge = GotooStatusBadge(frame: .zero)
+    private let streamFallbackBtn = GotooPillButton(
+        title: GotooL10n.text("fileTools.hash.remote.streamLocally", defaultValue: "Stream & Hash Locally"),
+        symbol: "arrow.down.circle",
+        style: .neutral
+    )
     private let operationBar = ToolOperationBar(frame: .zero)
     private let closeBtn = GotooPillButton(title: "关闭", style: .neutral)
     private let copyAllBtn = GotooPillButton(title: "复制全部报告", symbol: "doc.on.doc", style: .accent)
@@ -222,24 +231,34 @@ public final class FileHashWindowController:
         self.init(singleFileURL: url)
     }
 
-    public init(urls: [URL]) {
-        let localURLs = urls.filter(\.isFileURL)
-        if localURLs.count == 1,
-            let single = localURLs.first,
-            !Self.isDirectoryURL(single),
-            !ChecksumManifestService.isRecognizedManifestURL(single)
+    public convenience init(target: HashTarget) {
+        self.init(targets: [target])
+    }
+
+    public convenience init(urls: [URL]) {
+        let localTargets = urls.filter(\.isFileURL).map { HashTarget.local(url: $0) }
+        self.init(targets: localTargets)
+    }
+
+    public init(targets: [HashTarget]) {
+        if targets.count == 1,
+            let single = targets.first,
+            !single.isDirectory,
+            !(single.localURL.map(ChecksumManifestService.isRecognizedManifestURL) ?? false)
         {
             self.isBatchMode = false
-            self.fileURL = single
-            self.sourceURLs = [single]
-            self.batchRootURL = single.deletingLastPathComponent()
+            self.singleTarget = single
+            self.sourceTargets = [single]
+            self.fileURL = single.url
+            self.sourceURLs = single.isRemote ? [] : [single.url]
+            self.batchRootURL = single.localURL?.deletingLastPathComponent() ?? URL(fileURLWithPath: "/")
             let win = NSWindow(
                 contentRect: NSRect(x: 0, y: 0, width: 680, height: 422),
                 styleMask: [.titled, .closable],
                 backing: .buffered,
                 defer: false
             )
-            win.title = "文件哈希值 · \(single.lastPathComponent)"
+            win.title = "\(GotooL10n.text("fileTools.hash.windowTitlePrefix", defaultValue: "File Hash")) · \(single.displayName)"
             win.isReleasedWhenClosed = false
             super.init(window: win)
             win.delegate = self
@@ -247,15 +266,27 @@ public final class FileHashWindowController:
             registerForThemeUpdates()
             applyTheme()
             rebuildKeyViewLoop()
-            computeAsync()
+            if single.isRemote {
+                computeRemoteAsync()
+            } else {
+                computeAsync()
+            }
             return
         }
 
         self.isBatchMode = true
-        let fallbackURL = localURLs.first ?? URL(fileURLWithPath: "/")
+        let localURLs = targets.compactMap { target -> URL? in
+            if case .local(let url, _) = target.location {
+                return url
+            }
+            return nil
+        }
+        let fallbackURL = targets.first?.url ?? URL(fileURLWithPath: "/")
+        self.singleTarget = targets.first ?? HashTarget.local(url: fallbackURL, isDirectory: false)
+        self.sourceTargets = targets
         self.fileURL = fallbackURL
         self.sourceURLs = localURLs
-        if localURLs.count == 1, let only = localURLs.first {
+        if targets.count == 1, let only = localURLs.first {
             if ChecksumManifestService.isRecognizedManifestURL(only) {
                 self.activeManifestURL = only
                 self.batchRootURL = only.deletingLastPathComponent()
@@ -264,8 +295,10 @@ public final class FileHashWindowController:
             } else {
                 self.batchRootURL = only.deletingLastPathComponent()
             }
+        } else if let firstLocal = localURLs.first {
+            self.batchRootURL = firstLocal.deletingLastPathComponent()
         } else {
-            self.batchRootURL = fallbackURL.deletingLastPathComponent()
+            self.batchRootURL = FileManager.default.homeDirectoryForCurrentUser
         }
 
         let win = NSWindow(
@@ -292,7 +325,10 @@ public final class FileHashWindowController:
     }
 
     private init(singleFileURL url: URL) {
+        let target = HashTarget.local(url: url, isDirectory: false)
         self.isBatchMode = false
+        self.singleTarget = target
+        self.sourceTargets = [target]
         self.fileURL = url
         self.sourceURLs = [url]
         self.batchRootURL = url.deletingLastPathComponent()
@@ -442,11 +478,14 @@ public final class FileHashWindowController:
         let H = content.bounds.height
 
         fileIconView.imageScaling = .scaleProportionallyUpOrDown
-        fileIconView.image = ThumbnailService.shared.immediateIcon(for: FileEntry(url: fileURL, isDirectory: false), size: 22)
+        fileIconView.image = ThumbnailService.shared.immediateIcon(
+            for: FileEntry(url: fileURL, name: singleTarget.displayName, isDirectory: false, isRemote: singleTarget.isRemote),
+            size: 22
+        )
         fileIconView.frame = NSRect(x: 18, y: H - 44, width: 22, height: 22)
         content.addSubview(fileIconView)
 
-        fileNameLabel.stringValue = fileURL.lastPathComponent
+        fileNameLabel.stringValue = singleTarget.displayName
         fileNameLabel.font = DesignTokens.fontMedium(13)
         fileNameLabel.textColor = theme.inkPrimary
         fileNameLabel.lineBreakMode = .byTruncatingMiddle
@@ -514,6 +553,14 @@ public final class FileHashWindowController:
 
         matchBadge.frame = NSRect(x: 90, y: 74, width: 156, height: 18)
         content.addSubview(matchBadge)
+
+        streamFallbackBtn.controlSize = .small
+        streamFallbackBtn.target = self
+        streamFallbackBtn.action = #selector(startStreamingFallback)
+        let streamBtnW = max(148, ceil(streamFallbackBtn.intrinsicContentSize.width) + 12)
+        streamFallbackBtn.frame = NSRect(x: W - 28 - streamBtnW, y: 70, width: streamBtnW, height: 24)
+        streamFallbackBtn.isHidden = true
+        content.addSubview(streamFallbackBtn)
 
         footerDivider.frame = NSRect(x: 0, y: 50, width: W, height: DesignTokens.strokeHairline)
         footerDivider.lineColor = theme.hairline.scalingAlpha(by: theme.isDark ? 1.05 : 0.75)
@@ -956,12 +1003,12 @@ public final class FileHashWindowController:
         if let manifestURL = activeManifestURL {
             return manifestURL.lastPathComponent
         }
-        if sourceURLs.count == 1, let only = sourceURLs.first {
-            return only.lastPathComponent
+        if sourceTargets.count == 1, let only = sourceTargets.first {
+            return only.displayName
         }
         return String(
             format: GotooL10n.text("fileTools.hash.batch.headerItemsFormat", defaultValue: "%lld Selected Items"),
-            Int64(sourceURLs.count)
+            Int64(sourceTargets.count)
         )
     }
 
@@ -1077,7 +1124,16 @@ public final class FileHashWindowController:
     internal var exportManifestBtnForTesting: GotooPillButton { exportManifestBtn }
     internal var closeBtnForTesting: GotooPillButton { closeBtn }
     internal var copyAllBtnForTesting: GotooPillButton { copyAllBtn }
+    internal var streamFallbackBtnForTesting: GotooPillButton { streamFallbackBtn }
+    internal var remoteResultForTesting: RemoteChecksumService.RemoteChecksumResult? { remoteResult }
     internal private(set) var batchTableReloadCountForTesting: Int = 0
+    internal var remoteChecksumResolverForTesting: (@Sendable (HashTarget) async -> RemoteChecksumService.RemoteChecksumResolution)?
+    internal var streamingFallbackResolverForTesting: (@Sendable (HashTarget) async -> RemoteChecksumService.RemoteChecksumResolution)?
+
+    internal func applyRemoteResolutionForTesting(_ resolution: RemoteChecksumService.RemoteChecksumResolution) {
+        stopActiveHashTask()
+        handleRemoteResolution(resolution)
+    }
 
     internal func copyAllHashesForTesting() {
         copyAllHashes()
@@ -1107,6 +1163,173 @@ public final class FileHashWindowController:
     }
 
     // MARK: - Single-File Computation
+
+    private func computeRemoteAsync() {
+        stopActiveHashTask()
+        let target = singleTarget
+        let generation = hashGeneration
+        let token = ToolOperationCancelToken()
+        let customResolver = remoteChecksumResolverForTesting
+        hashCancelToken = token
+        streamFallbackBtn.isHidden = true
+
+        let queryStatus = String(
+            format: GotooL10n.text("fileTools.hash.remote.queryingFormat", defaultValue: "Querying %@ server checksum…"),
+            target.protocolLabel
+        )
+        statusLabel.textColor = AppState.shared.resolvedTheme.inkTertiary
+        statusLabel.stringValue = queryStatus
+        operationBar.startIndeterminate(status: queryStatus)
+
+        hashTask = Task { @MainActor [weak self] in
+            let resolution: RemoteChecksumService.RemoteChecksumResolution
+            if let customResolver {
+                resolution = await customResolver(target)
+            } else {
+                resolution = await RemoteChecksumService.resolveChecksums(
+                    for: target,
+                    isCancelled: token.isCancelledClosure
+                )
+            }
+            guard let self, !token.isCancelled, !Task.isCancelled, self.hashGeneration == generation else { return }
+            self.hashTask = nil
+            self.hashCancelToken = nil
+            self.operationBar.stop(hide: true)
+            self.handleRemoteResolution(resolution)
+        }
+    }
+
+    @objc public func startStreamingFallback() {
+        guard !isBatchMode else { return }
+        stopActiveHashTask()
+        let target = singleTarget
+        let generation = hashGeneration
+        let token = ToolOperationCancelToken()
+        let throttler = ToolOperationProgressThrottler(minInterval: 0.05)
+        let customFallback = streamingFallbackResolverForTesting
+        hashCancelToken = token
+        streamFallbackBtn.isHidden = true
+
+        let streamingStatus = GotooL10n.text(
+            "fileTools.hash.remote.streamingStatus",
+            defaultValue: "Streaming remote file for local hashing…"
+        )
+        statusLabel.textColor = AppState.shared.resolvedTheme.inkTertiary
+        statusLabel.stringValue = streamingStatus
+        operationBar.startDeterminate(status: streamingStatus, fraction: 0.0)
+
+        hashTask = Task { @MainActor [weak self] in
+            let resolution: RemoteChecksumService.RemoteChecksumResolution
+            if let customFallback {
+                resolution = await customFallback(target)
+            } else {
+                resolution = await RemoteChecksumService.computeViaStreamingFallback(
+                    for: target,
+                    isCancelled: token.isCancelledClosure,
+                    onProgress: { completedBytes, totalBytes in
+                        let progressText =
+                            totalBytes > 0
+                            ? "\(FileSizeFormatter.formatCompact(completedBytes)) / \(FileSizeFormatter.formatCompact(totalBytes))"
+                            : FileSizeFormatter.formatCompact(completedBytes)
+                        let snapshot = ToolOperationProgress.determinate(
+                            completed: completedBytes,
+                            total: totalBytes,
+                            message: progressText
+                        )
+                        throttler.emit(snapshot) { progress in
+                            guard let self, !token.isCancelled, self.hashGeneration == generation else { return }
+                            self.operationBar.update(progress: progress)
+                        }
+                    }
+                )
+            }
+            guard let self, !token.isCancelled, !Task.isCancelled, self.hashGeneration == generation else { return }
+            self.hashTask = nil
+            self.hashCancelToken = nil
+            self.operationBar.stop(hide: true)
+            self.handleRemoteResolution(resolution)
+        }
+    }
+
+    private func handleRemoteResolution(_ resolution: RemoteChecksumService.RemoteChecksumResolution) {
+        let theme = AppState.shared.resolvedTheme
+        switch resolution {
+        case .resolved(let remoteRes):
+            remoteResult = remoteRes
+            result = remoteRes.asFileHashResult
+            let orderedAlgos: [ChecksumAlgorithm] = [.md5, .sha1, .sha256, .sha384, .sha512, .crc32]
+            let unavailableText = GotooL10n.text("fileTools.hash.remote.unavailableOnServer", defaultValue: "Unavailable on server")
+            for (i, pair) in valueFields.enumerated() {
+                if let algo = orderedAlgos[safe: i], let digest = remoteRes.digest(for: algo) {
+                    pair.1.stringValue = digest
+                } else {
+                    pair.1.stringValue = unavailableText
+                }
+            }
+            let sizePart = remoteRes.byteCount.map { "\(FileSizeFormatter.formatCompact($0)) · " } ?? ""
+            let summary = String(
+                format: GotooL10n.text("fileTools.hash.remote.resolvedSummaryFormat", defaultValue: "%@%@ · %lld/6 algorithms"),
+                sizePart,
+                remoteRes.source.badgeText,
+                Int64(remoteRes.digests.count)
+            )
+            statusLabel.textColor = theme.inkTertiary
+            statusLabel.setAccessibleStatus(
+                summary,
+                priority: .medium,
+                channel: .fileTools,
+                service: announcementService,
+                element: window
+            )
+            streamFallbackBtn.isHidden = remoteRes.isComplete
+            streamFallbackBtn.toolTip = remoteRes.unavailableReason
+            evaluateComparison(announce: !compareField.stringValue.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+
+        case .serverUnsupported(let reason):
+            remoteResult = nil
+            result = nil
+            let unavailableText = GotooL10n.text("fileTools.hash.remote.unavailableOnServer", defaultValue: "Unavailable on server")
+            for pair in valueFields {
+                pair.1.stringValue = unavailableText
+            }
+            statusLabel.textColor = theme.inkSecondary
+            statusLabel.setAccessibleStatus(
+                reason,
+                priority: .medium,
+                channel: .fileTools,
+                service: announcementService,
+                element: window
+            )
+            streamFallbackBtn.isHidden = false
+            streamFallbackBtn.toolTip = reason
+
+        case .cancelled:
+            statusLabel.textColor = theme.inkTertiary
+            statusLabel.setAccessibleStatus(
+                GotooL10n.text("fileTools.hash.batch.status.cancelled", defaultValue: "Hash calculation cancelled"),
+                priority: .medium,
+                channel: .fileTools,
+                service: announcementService,
+                element: window
+            )
+            streamFallbackBtn.isHidden = !singleTarget.isRemote
+
+        case .failed(let err):
+            statusLabel.textColor = theme.danger
+            statusLabel.setAccessibleStatus(
+                String(
+                    format: GotooL10n.text("fileTools.hash.remote.failedFormat", defaultValue: "Hash calculation failed: %@"),
+                    err.message
+                ),
+                priority: .high,
+                channel: .fileTools,
+                service: announcementService,
+                element: window
+            )
+            streamFallbackBtn.isHidden = !singleTarget.isRemote
+        }
+        rebuildKeyViewLoop()
+    }
 
     private func computeAsync() {
         stopActiveHashTask()
@@ -1179,14 +1402,26 @@ public final class FileHashWindowController:
     private func evaluateComparison(announce: Bool = true) {
         let theme = AppState.shared.resolvedTheme
         let needle = compareField.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !needle.isEmpty, let r = result else {
+        let matchedName: String?
+        if let remote = remoteResult {
+            matchedName = remote.matchingAlgorithm(for: needle)?.displayName
+        } else if let r = result {
+            matchedName = r.matchingAlgorithm(for: needle)
+        } else {
             matchBadge.configure(text: "", tint: theme.inkSecondary)
             if announce {
                 announcementService.cancelPending(for: .fileTools)
             }
             return
         }
-        if let matched = r.matchingAlgorithm(for: needle) {
+        guard !needle.isEmpty else {
+            matchBadge.configure(text: "", tint: theme.inkSecondary)
+            if announce {
+                announcementService.cancelPending(for: .fileTools)
+            }
+            return
+        }
+        if let matched = matchedName {
             matchBadge.configure(text: "✓ 匹配 \(matched)", tint: theme.success)
             matchBadge.frame.size.width = max(72, ceil(matchBadge.intrinsicContentSize.width) + 4)
             if announce {
@@ -1216,9 +1451,11 @@ public final class FileHashWindowController:
     private func startBatchHashingAsync() {
         stopActiveHashTask()
         let inputs = sourceURLs
+        let remoteTargets = sourceTargets.filter(\.isRemote)
         let generation = hashGeneration
         let token = ToolOperationCancelToken()
         let throttler = ToolOperationProgressThrottler(minInterval: 0.05)
+        let customRemoteResolver = remoteChecksumResolverForTesting
         hashCancelToken = token
 
         statusLabel.textColor = AppState.shared.resolvedTheme.inkTertiary
@@ -1228,12 +1465,24 @@ public final class FileHashWindowController:
         )
 
         hashTask = Task { @MainActor [weak self] in
-            let enumeration = await BlockingIOExecutor.run(qos: .userInitiated) {
-                FileService.enumerateHashableFiles(from: inputs, isCancelled: token.isCancelledClosure)
+            let enumeration: BatchHashEnumerationResult
+            if !inputs.isEmpty {
+                enumeration = await BlockingIOExecutor.run(qos: .userInitiated) {
+                    FileService.enumerateHashableFiles(from: inputs, isCancelled: token.isCancelledClosure)
+                }
+            } else {
+                enumeration = BatchHashEnumerationResult(
+                    rootURL: self?.batchRootURL ?? FileManager.default.homeDirectoryForCurrentUser,
+                    targets: [],
+                    errors: [],
+                    wasCancelled: false
+                )
             }
             guard let self, !token.isCancelled, !Task.isCancelled, self.hashGeneration == generation else { return }
 
-            self.batchRootURL = enumeration.rootURL
+            if !inputs.isEmpty {
+                self.batchRootURL = enumeration.rootURL
+            }
             var initialRows: [BatchHashRow] = enumeration.targets.enumerated().map { idx, target in
                 BatchHashRow(
                     id: "target-\(idx)-\(target.relativePath)",
@@ -1241,6 +1490,18 @@ public final class FileHashWindowController:
                     relativePath: target.relativePath,
                     byteCount: target.byteCount,
                     state: .pending
+                )
+            }
+            let remoteRowStartIndex = initialRows.count
+            for (remoteIdx, remoteTarget) in remoteTargets.enumerated() {
+                initialRows.append(
+                    BatchHashRow(
+                        id: "remote-\(remoteIdx)-\(remoteTarget.id)",
+                        url: remoteTarget.url,
+                        relativePath: remoteTarget.displayName,
+                        byteCount: remoteTarget.byteCount,
+                        state: .pending
+                    )
                 )
             }
             for (errIdx, enumErr) in enumeration.errors.enumerated() {
@@ -1257,7 +1518,7 @@ public final class FileHashWindowController:
             self.batchRows = initialRows
             self.rebuildDisplayedBatchRowsAndReload()
 
-            guard !enumeration.targets.isEmpty else {
+            guard !enumeration.targets.isEmpty || !remoteTargets.isEmpty else {
                 self.hashTask = nil
                 self.hashCancelToken = nil
                 self.operationBar.stop(hide: true)
@@ -1265,68 +1526,163 @@ public final class FileHashWindowController:
                 return
             }
 
-            let targets = enumeration.targets
-            let itemCoalescer = BatchItemUpdateCoalescer(minInterval: 0.05)
-            self.activeBatchItemCoalescer = itemCoalescer
-            self.operationBar.startDeterminate(
-                status: GotooL10n.text("fileTools.hash.batch.status.hashing", defaultValue: "Calculating batch hashes…"),
-                fraction: 0.0
-            )
+            if !enumeration.targets.isEmpty {
+                let targets = enumeration.targets
+                let itemCoalescer = BatchItemUpdateCoalescer(minInterval: 0.05)
+                self.activeBatchItemCoalescer = itemCoalescer
+                self.operationBar.startDeterminate(
+                    status: GotooL10n.text("fileTools.hash.batch.status.hashing", defaultValue: "Calculating batch hashes…"),
+                    fraction: 0.0
+                )
 
-            let progressHandler: @MainActor @Sendable (ToolOperationProgress) -> Void = { [weak self] snap in
-                guard let self, !token.isCancelled, self.hashGeneration == generation else { return }
-                self.operationBar.update(progress: snap)
-            }
-            let batchFlushHandler: @MainActor @Sendable ([BatchItemUpdateCoalescer.Entry]) -> Void = { [weak self] batch in
-                guard let self, !token.isCancelled, self.hashGeneration == generation else { return }
-                for entry in batch {
-                    self.applyBatchItemResult(entry.item, atRowIndex: entry.rowIndex)
+                let progressHandler: @MainActor @Sendable (ToolOperationProgress) -> Void = { [weak self] snap in
+                    guard let self, !token.isCancelled, self.hashGeneration == generation else { return }
+                    self.operationBar.update(progress: snap)
                 }
-                self.rebuildDisplayedBatchRowsAndReload()
+                let batchFlushHandler: @MainActor @Sendable ([BatchItemUpdateCoalescer.Entry]) -> Void = { [weak self] batch in
+                    guard let self, !token.isCancelled, self.hashGeneration == generation else { return }
+                    for entry in batch {
+                        self.applyBatchItemResult(entry.item, atRowIndex: entry.rowIndex)
+                    }
+                    self.rebuildDisplayedBatchRowsAndReload()
+                }
+                let results = await BlockingIOExecutor.run(qos: .userInitiated) {
+                    FileService.computeBatchHashes(
+                        for: targets,
+                        isCancelled: token.isCancelledClosure,
+                        onProgress: { progress in
+                            let message = String(
+                                format: GotooL10n.text(
+                                    "fileTools.hash.batch.progressFormat",
+                                    defaultValue: "%lld / %lld · %@"
+                                ),
+                                Int64(progress.completedFiles),
+                                Int64(progress.totalFiles),
+                                progress.currentRelativePath
+                            )
+                            let completedUnit = progress.totalBytes > 0 ? progress.completedBytes : Int64(progress.completedFiles)
+                            let totalUnit = progress.totalBytes > 0 ? progress.totalBytes : Int64(progress.totalFiles)
+                            let snapshot = ToolOperationProgress.determinate(
+                                completed: completedUnit,
+                                total: totalUnit,
+                                message: message
+                            )
+                            throttler.emit(snapshot, handler: progressHandler)
+                        },
+                        onItemCompleted: { idx, item in
+                            itemCoalescer.enqueue(rowIndex: idx, item: item, flushHandler: batchFlushHandler)
+                        }
+                    )
+                }
+
+                guard !token.isCancelled, !Task.isCancelled, self.hashGeneration == generation else { return }
+                itemCoalescer.cancelAndClear()
+                if self.activeBatchItemCoalescer === itemCoalescer {
+                    self.activeBatchItemCoalescer = nil
+                }
+                for (idx, item) in results.enumerated() {
+                    self.applyBatchItemResult(item, atRowIndex: idx)
+                }
             }
-            let results = await BlockingIOExecutor.run(qos: .userInitiated) {
-                FileService.computeBatchHashes(
-                    for: targets,
-                    isCancelled: token.isCancelledClosure,
-                    onProgress: { progress in
+
+            if !remoteTargets.isEmpty {
+                let totalRemote = remoteTargets.count
+                self.operationBar.startDeterminate(
+                    status: GotooL10n.text("fileTools.hash.batch.status.hashing", defaultValue: "Calculating batch hashes…"),
+                    fraction: 0.0
+                )
+                let maxConcurrent = min(4, totalRemote)
+                var completedRemote = 0
+                await withTaskGroup(of: (Int, RemoteChecksumService.RemoteChecksumResolution).self) { group in
+                    var nextIndex = 0
+                    while nextIndex < maxConcurrent {
+                        let idx = nextIndex
+                        let target = remoteTargets[idx]
+                        nextIndex += 1
+                        group.addTask {
+                            let res: RemoteChecksumService.RemoteChecksumResolution
+                            if let customRemoteResolver {
+                                res = await customRemoteResolver(target)
+                            } else {
+                                res = await RemoteChecksumService.resolveChecksums(
+                                    for: target,
+                                    isCancelled: token.isCancelledClosure
+                                )
+                            }
+                            return (idx, res)
+                        }
+                    }
+
+                    for await (idx, resolution) in group {
+                        if token.isCancelled || Task.isCancelled || self.hashGeneration != generation {
+                            group.cancelAll()
+                            break
+                        }
+                        completedRemote += 1
+                        let rowIndex = remoteRowStartIndex + idx
+                        self.applyRemoteBatchResolution(resolution, atRowIndex: rowIndex)
                         let message = String(
                             format: GotooL10n.text(
                                 "fileTools.hash.batch.progressFormat",
                                 defaultValue: "%lld / %lld · %@"
                             ),
-                            Int64(progress.completedFiles),
-                            Int64(progress.totalFiles),
-                            progress.currentRelativePath
+                            Int64(completedRemote),
+                            Int64(totalRemote),
+                            remoteTargets[idx].displayName
                         )
-                        let completedUnit = progress.totalBytes > 0 ? progress.completedBytes : Int64(progress.completedFiles)
-                        let totalUnit = progress.totalBytes > 0 ? progress.totalBytes : Int64(progress.totalFiles)
-                        let snapshot = ToolOperationProgress.determinate(
-                            completed: completedUnit,
-                            total: totalUnit,
-                            message: message
+                        self.operationBar.update(
+                            progress: ToolOperationProgress.determinate(
+                                completed: Int64(completedRemote),
+                                total: Int64(totalRemote),
+                                message: message
+                            )
                         )
-                        throttler.emit(snapshot, handler: progressHandler)
-                    },
-                    onItemCompleted: { idx, item in
-                        itemCoalescer.enqueue(rowIndex: idx, item: item, flushHandler: batchFlushHandler)
+                        self.rebuildDisplayedBatchRowsAndReload()
+
+                        if nextIndex < totalRemote {
+                            let nextIdx = nextIndex
+                            let target = remoteTargets[nextIdx]
+                            nextIndex += 1
+                            group.addTask {
+                                let res: RemoteChecksumService.RemoteChecksumResolution
+                                if let customRemoteResolver {
+                                    res = await customRemoteResolver(target)
+                                } else {
+                                    res = await RemoteChecksumService.resolveChecksums(
+                                        for: target,
+                                        isCancelled: token.isCancelledClosure
+                                    )
+                                }
+                                return (nextIdx, res)
+                            }
+                        }
                     }
-                )
+                }
             }
 
             guard !token.isCancelled, !Task.isCancelled, self.hashGeneration == generation else { return }
-            itemCoalescer.cancelAndClear()
-            if self.activeBatchItemCoalescer === itemCoalescer {
-                self.activeBatchItemCoalescer = nil
-            }
-            for (idx, item) in results.enumerated() {
-                self.applyBatchItemResult(item, atRowIndex: idx)
-            }
             self.hashTask = nil
             self.hashCancelToken = nil
             self.operationBar.stop(hide: true)
             self.rebuildDisplayedBatchRowsAndReload()
             self.updateSelectedRowDetail(relayout: true)
             self.updateBatchSummaryStatus(announce: true)
+        }
+    }
+
+    private func applyRemoteBatchResolution(_ resolution: RemoteChecksumService.RemoteChecksumResolution, atRowIndex rowIndex: Int) {
+        guard batchRows.indices.contains(rowIndex) else { return }
+        switch resolution {
+        case .resolved(let remoteRes):
+            batchRows[rowIndex].hashResult = remoteRes.asFileHashResult
+            batchRows[rowIndex].byteCount = remoteRes.byteCount ?? batchRows[rowIndex].byteCount
+            batchRows[rowIndex].state = .computed
+        case .serverUnsupported(let reason):
+            batchRows[rowIndex].state = .error(reason)
+        case .failed(let err):
+            batchRows[rowIndex].state = .error(err.message)
+        case .cancelled:
+            break
         }
     }
 
@@ -1873,6 +2229,29 @@ public final class FileHashWindowController:
             return
         }
 
+        if let remote = remoteResult {
+            let unavailableText = GotooL10n.text("fileTools.hash.remote.unavailableOnServer", defaultValue: "Unavailable on server")
+            let fileLabel = GotooL10n.text("fileTools.hash.report.fileLabel", defaultValue: "File")
+            let sourceLabel = GotooL10n.text("fileTools.hash.report.sourceLabel", defaultValue: "Source")
+            let txt = """
+                \(fileLabel): \(remote.fileName)
+                \(sourceLabel): \(remote.source.badgeText)
+                MD5: \(remote.digest(for: .md5) ?? unavailableText)
+                SHA-1: \(remote.digest(for: .sha1) ?? unavailableText)
+                SHA-256: \(remote.digest(for: .sha256) ?? unavailableText)
+                SHA-384: \(remote.digest(for: .sha384) ?? unavailableText)
+                SHA-512: \(remote.digest(for: .sha512) ?? unavailableText)
+                CRC32: \(remote.digest(for: .crc32) ?? unavailableText)
+                """
+            NSPasteboard.general.clearContents()
+            NSPasteboard.general.setString(txt, forType: .string)
+            AppState.shared.setStatus(
+                GotooL10n.text("fileTools.hash.report.copiedAll", defaultValue: "Copied checksum report"),
+                severity: .success
+            )
+            return
+        }
+
         guard let h = result else { return }
         let txt = """
             文件: \(h.fileName)
@@ -1890,7 +2269,11 @@ public final class FileHashWindowController:
     }
 
     @objc private func copyHash(_ sender: NSButton) {
-        guard let text = valueFields[safe: sender.tag]?.1.stringValue, !text.isEmpty else { return }
+        let unavailableText = GotooL10n.text("fileTools.hash.remote.unavailableOnServer", defaultValue: "Unavailable on server")
+        guard let text = valueFields[safe: sender.tag]?.1.stringValue,
+            !text.isEmpty,
+            text != unavailableText
+        else { return }
         NSPasteboard.general.clearContents()
         NSPasteboard.general.setString(text, forType: .string)
         AppState.shared.setStatus("已复制 \(valueFields[sender.tag].0) 哈希值", severity: .success)

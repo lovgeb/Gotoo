@@ -1815,7 +1815,7 @@ public final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate,
                 return true
             }
         case #selector(calcHash):
-            return sel.contains(where: \.isHashableLocalItem)
+            return sel.contains(where: \.isHashableItem)
         case #selector(convertImages):
             return sel.contains(where: \.isConvertibleMedia)
         case #selector(rotateImageLeft), #selector(rotateImageRight):

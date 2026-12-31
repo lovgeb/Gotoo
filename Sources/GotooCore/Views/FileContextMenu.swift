@@ -272,6 +272,13 @@ public final class FileContextMenu: NSObject {
                 add(copyPathSub, GotooL10n.text("contextMenu.copyCloudURL", defaultValue: "Copy Cloud URL"), #selector(actCopyURL), enabled: true)
                 copyPathItem.submenu = copyPathSub
                 menu.addItem(copyPathItem)
+                add(
+                    menu,
+                    GotooL10n.text("contextMenu.calcHash", defaultValue: "Calculate Hash (MD5 / SHA / CRC32)…"),
+                    #selector(actCalcHash),
+                    enabled: entries.contains(where: \.isHashableItem),
+                    actionID: .calcHash
+                )
                 menu.addItem(.separator())
             }
             add(menu, GotooL10n.text("contextMenu.paste", defaultValue: "Paste"), #selector(actPaste), enabled: hasClipboard, actionID: .paste)
@@ -414,6 +421,13 @@ public final class FileContextMenu: NSObject {
                 )
                 copyPathItem.submenu = copyPathSub
                 menu.addItem(copyPathItem)
+                add(
+                    menu,
+                    GotooL10n.text("contextMenu.calcHash", defaultValue: "Calculate Hash (MD5 / SHA / CRC32)…"),
+                    #selector(actCalcHash),
+                    enabled: entries.contains(where: \.isHashableItem),
+                    actionID: .calcHash
+                )
                 menu.addItem(.separator())
             }
             add(menu, GotooL10n.text("contextMenu.paste", defaultValue: "Paste"), #selector(actPaste), enabled: hasClipboard, actionID: .paste)
@@ -1589,7 +1603,7 @@ public final class FileContextMenu: NSObject {
             moreSub,
             GotooL10n.text("contextMenu.calcHash", defaultValue: "Calculate Hash (MD5 / SHA / CRC32)…"),
             #selector(actCalcHash),
-            enabled: entries.contains(where: \.isHashableLocalItem),
+            enabled: entries.contains(where: \.isHashableItem),
             actionID: .calcHash
         )
 
