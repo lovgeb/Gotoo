@@ -28,7 +28,7 @@ public final class BatchRenameWindowController: GotooAccessibleWindowController,
     private var presetActionTaskForTesting: Task<Void, Never>?
     private var presets: [RenamePresetStore.Preset] = []
     internal var presetStoreURL: URL = RenamePresetStore.defaultFileURL
-    internal var aiSemanticAnalysisHandlerForTesting: (@MainActor ([URL], String) async -> AIRenameResult)?
+    internal var aiSemanticAnalysisHandlerForTesting: (@MainActor @Sendable ([URL], String) async -> AIRenameResult)?
 
     public var onComplete: (([(from: URL, to: URL)]) -> Void)?
     public var onBatchComplete: ((BatchRenameExecutionResult) -> Void)?
