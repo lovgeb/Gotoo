@@ -1999,8 +1999,17 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
         sidebarView.onDuplicateSmartFolder = { [weak self] sf in self?.duplicateSmartFolder(sf) }
         sidebarView.onDeleteSmartFolder = { [weak self] id in self?.state.deleteSmartFolder(id: id) }
         sidebarView.onRemoveBookmark = { [weak self] id in self?.state.removeBookmark(id: id) }
+        sidebarView.onLocateBookmark = { [weak self] id in self?.promptLocateBookmark(id: id) }
         sidebarView.onAddBookmarkPath = { [weak self] url in self?.state.addBookmark(url: url) }
         sidebarView.onToggleBookmarkStar = { [weak self] id in self?.state.toggleBookmarkStar(id: id) }
+        sidebarView.onSelectHoverPreviewItem = { [weak self] url, isDirectory in
+            guard let self else { return }
+            if isDirectory {
+                self.navigate(to: url)
+            } else {
+                self.revealFileInMiddlePane(at: url)
+            }
+        }
         sidebarView.onCreateProjectHub = { [weak self] in self?.promptCreateProjectHub() }
         sidebarView.onRenameProjectHub = { [weak self] id in self?.promptRenameProjectHub(id: id) }
         sidebarView.onArchiveProjectHub = { [weak self] id in
@@ -15020,6 +15029,7 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
     // MARK: - 侧栏点击 & 远程服务器
 
     private func handleSidebarNode(_ node: SidebarNode) {
+        sidebarView.dismissHoverPreview()
         switch node.kind {
         case .workspace:
             if let wid = node.workspaceID {
@@ -15036,6 +15046,8 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
         case .bookmark:
             if let bm = node.bookmark, bm.isWebLink, let webURL = bm.resolvedWebURL {
                 NSWorkspace.shared.open(webURL)
+            } else if node.isUnavailable, let bid = node.bookmarkID {
+                promptLocateBookmark(id: bid)
             } else if let path = node.path {
                 navigate(to: URL(fileURLWithPath: path))
             }
@@ -15092,13 +15104,101 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
         case .smartClean:
             showSmartClean()
         default:
-            if let path = node.path {
+            if node.kind == .location,
+                node.isUnavailable,
+                node.id.hasPrefix("finder-fav-"),
+                let oldPath = node.path
+            {
+                promptLocateFinderFavorite(oldPath: oldPath, title: node.title)
+            } else if let path = node.path {
                 if path.hasPrefix("\(HomeLocationURL.scheme)://") {
                     navigate(to: HomeLocationURL.startURL)
                 } else {
                     navigate(to: URL(fileURLWithPath: path))
                 }
             }
+        }
+    }
+
+    private func nearestExistingDirectory(forPath path: String) -> URL {
+        var candidate = URL(fileURLWithPath: path).standardizedFileURL.deletingLastPathComponent()
+        let fm = FileManager.default
+        var isDir: ObjCBool = false
+        while candidate.path != "/" {
+            if fm.fileExists(atPath: candidate.path, isDirectory: &isDir), isDir.boolValue {
+                return candidate
+            }
+            let parent = candidate.deletingLastPathComponent()
+            if parent.path == candidate.path { break }
+            candidate = parent
+        }
+        return fm.homeDirectoryForCurrentUser
+    }
+
+    private func promptLocateBookmark(id: UUID) {
+        sidebarView.dismissHoverPreview()
+        guard let bookmark = state.settings.bookmarks.first(where: { $0.id == id }),
+            !bookmark.isWebLink
+        else {
+            return
+        }
+        let isFileBookmark = (bookmark.kind == .localFile)
+        let startDir = nearestExistingDirectory(forPath: bookmark.path)
+        let title = bookmark.displayTitle
+        Task { @MainActor [weak self] in
+            guard let self else { return }
+            let panel = NSOpenPanel()
+            panel.title = GotooL10n.text("sidebar.favorite.locatePanelTitle", defaultValue: "Locate Favorite")
+            panel.message = String(
+                format: GotooL10n.text(
+                    "sidebar.favorite.locatePanelMessage",
+                    defaultValue: "Choose the new location for \"%@\"."
+                ),
+                title
+            )
+            panel.prompt = GotooL10n.text("sidebar.favorite.locatePanelPrompt", defaultValue: "Locate")
+            panel.canChooseFiles = isFileBookmark
+            panel.canChooseDirectories = !isFileBookmark
+            panel.allowsMultipleSelection = false
+            panel.directoryURL = startDir
+            guard let chosenURL = await WindowSheetCoordinator.presentSingleOpenPanel(panel, in: self.window) else {
+                return
+            }
+            let stdURL = chosenURL.standardizedFileURL
+            self.state.relocateBookmark(id: id, to: stdURL)
+            if isFileBookmark {
+                self.revealFileInMiddlePane(at: stdURL)
+            } else {
+                self.navigate(to: stdURL)
+            }
+        }
+    }
+
+    private func promptLocateFinderFavorite(oldPath: String, title: String) {
+        sidebarView.dismissHoverPreview()
+        let startDir = nearestExistingDirectory(forPath: oldPath)
+        Task { @MainActor [weak self] in
+            guard let self else { return }
+            let panel = NSOpenPanel()
+            panel.title = GotooL10n.text("sidebar.favorite.locatePanelTitle", defaultValue: "Locate Favorite")
+            panel.message = String(
+                format: GotooL10n.text(
+                    "sidebar.favorite.locatePanelMessage",
+                    defaultValue: "Choose the new location for \"%@\"."
+                ),
+                title
+            )
+            panel.prompt = GotooL10n.text("sidebar.favorite.locatePanelPrompt", defaultValue: "Locate")
+            panel.canChooseFiles = false
+            panel.canChooseDirectories = true
+            panel.allowsMultipleSelection = false
+            panel.directoryURL = startDir
+            guard let chosenURL = await WindowSheetCoordinator.presentSingleOpenPanel(panel, in: self.window) else {
+                return
+            }
+            let stdURL = chosenURL.standardizedFileURL
+            self.state.relocateFinderFavorite(oldPath: oldPath, title: title, to: stdURL)
+            self.navigate(to: stdURL)
         }
     }
 
