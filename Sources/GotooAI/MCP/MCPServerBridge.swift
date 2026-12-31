@@ -323,6 +323,7 @@ public final class MCPServerBridge: @unchecked Sendable {
     }
 
     private static let emptyIndexedRootsPolicyError = "安全策略拒绝：未配置任何允许的索引根目录（indexedRoots 为空）"
+    private static let outOfScopeDirectoryPolicyError = "安全策略拒绝：目录不在允许的索引根目录（indexedRoots）内或命中隐私忽略规则"
     private static let maxSemanticSearchLimit = 200
 
     private func isProtectedByPrivacyOrIgnore(_ url: URL, settings: AISettings, isDirectory: Bool = false) -> Bool {
@@ -365,7 +366,7 @@ public final class MCPServerBridge: @unchecked Sendable {
                 else {
                     return encodeToolText(
                         id: id,
-                        text: "Policy rejected: directory is outside allowed indexedRoots or matches privacy ignore rules",
+                        text: Self.outOfScopeDirectoryPolicyError,
                         isError: true
                     )
                 }

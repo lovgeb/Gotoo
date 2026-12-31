@@ -1190,7 +1190,9 @@ extension SmartCleanWindowController: NSTableViewDataSource, NSTableViewDelegate
 extension SmartCleanWindowController: @preconcurrency QLPreviewPanelDataSource, @preconcurrency QLPreviewPanelDelegate {
 
     public override func acceptsPreviewPanelControl(_ panel: QLPreviewPanel!) -> Bool {
-        quickLookPreviewURL != nil
+        MainActor.assumeIsolated {
+            quickLookPreviewURL != nil
+        }
     }
 
     public override func beginPreviewPanelControl(_ panel: QLPreviewPanel!) {
