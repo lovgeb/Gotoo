@@ -82559,6 +82559,278 @@
           }
         }
       }
+    },
+    "remoteCopy.error.webdavUnsupportedHTTP": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "WebDAV server does not support server-side COPY (HTTP %d)"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "WebDAV 服务器不支持服务端 COPY（HTTP %d）"
+          }
+        }
+      }
+    },
+    "remoteCopy.error.webdavHTTPFailed": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Remote WebDAV copy failed: HTTP %d"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "远程 WebDAV 复制失败：HTTP %d"
+          }
+        }
+      }
+    },
+    "remoteCopy.error.cannotCopyIntoSelf": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Cannot copy an item into itself or one of its subfolders"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "无法将项目复制到自身或其子文件夹中"
+          }
+        }
+      }
+    },
+    "remoteCopy.error.invalidWebDAVAddress": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Invalid WebDAV address"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "无效的 WebDAV 地址"
+          }
+        }
+      }
+    },
+    "remoteCopy.action.webdavCopy": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Copy remote WebDAV item"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "复制远程 WebDAV 项目"
+          }
+        }
+      }
+    },
+    "remoteCopy.error.invalidCopyTarget": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Invalid remote copy source or destination path"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "无效的远程复制源路径或目标路径"
+          }
+        }
+      }
+    },
+    "remoteCopy.action.sshCopy": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Run remote SSH copy"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "执行远程 SSH 复制"
+          }
+        }
+      }
+    },
+    "remoteCopy.error.sshTimeout": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Remote SSH copy timed out"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "远程 SSH 复制超时"
+          }
+        }
+      }
+    },
+    "remoteCopy.error.sshShellUnavailable": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "SSH shell access is unavailable on this server for server-side copy"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "该服务器未开放 SSH Shell 访问权限，无法执行服务端复制"
+          }
+        }
+      }
+    },
+    "paste.error.remoteCopyUnsupportedFTP": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "FTP does not support server-side copy"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "FTP 协议不支持服务端复制"
+          }
+        }
+      }
+    },
+    "paste.error.remoteCopyUnsupported": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Server-side remote copy is not supported for this protocol"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "当前协议不支持服务端远程复制"
+          }
+        }
+      }
+    },
+    "paste.status.remoteCopyCancelled": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Remote copy cancelled"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "已取消远程复制"
+          }
+        }
+      }
+    },
+    "paste.status.allCopiesSkipped": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Skipped all conflicting copy items"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "已跳过所有冲突的复制项目"
+          }
+        }
+      }
+    },
+    "paste.status.remoteCopyFallingBackToStaged": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Server does not support direct copy; falling back to local staged copy…"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "服务器不支持服务端直接复制，正在回退到本地中转复制…"
+          }
+        }
+      }
+    },
+    "paste.task.remoteCopy": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Copy %lld remote items in %@"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "复制 %lld 个远程项目（%@）"
+          }
+        }
+      }
+    },
+    "paste.error.remoteCopyFailed": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Remote copy failed"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "远程复制失败"
+          }
+        }
+      }
+    },
+    "paste.status.remoteCopyCompleted": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Copied %lld items in %@"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "已复制 %lld 项（%@）"
+          }
+        }
+      }
     }
   },
   "version": "1.0"

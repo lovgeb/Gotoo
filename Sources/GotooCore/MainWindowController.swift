@@ -9554,6 +9554,22 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
                 expectedCutPaths: expectedCutPaths
             )
 
+        case .copySameServerRemote(let sources, let serverID, let destRemotePath):
+            guard let cfg = resolveServerConfig(id: serverID) else {
+                state.setStatus(
+                    GotooL10n.text("paste.error.missingRemoteServer", defaultValue: "Target remote server configuration not found"),
+                    severity: .error
+                )
+                return
+            }
+            copySameServerRemoteSources(
+                sources,
+                config: cfg,
+                destinationRemotePath: destRemotePath,
+                paneID: paneID,
+                appendCopySuffix: false
+            )
+
         case .stagedCopyRemoteToRemote(let sources, let destServerID, let destRemotePath, let deleteSourceOnSuccess):
             guard let cfg = resolveServerConfig(id: destServerID) else {
                 state.setStatus(
@@ -10326,6 +10342,260 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
         }
     }
 
+    private func copySameServerRemoteSources(
+        _ sources: [RemotePasteSource],
+        config cfg: ServerConnectionConfig,
+        destinationRemotePath: String,
+        paneID: UUID,
+        appendCopySuffix: Bool
+    ) {
+        struct CopyCandidate: Sendable {
+            let source: RemotePasteSource
+            let entry: FileEntry
+        }
+
+        struct PlannedRemoteCopyTarget: Sendable {
+            let source: RemotePasteSource
+            let entry: FileEntry
+            let fromPath: String
+            let toPath: String
+            let resolvedName: String
+            let overwrite: Bool
+        }
+
+        guard !sources.isEmpty else { return }
+        let pwd = resolveServerPassword(for: cfg.id)
+        let tailscaleRoute = TailscaleService.resolveDialRoute(forHost: cfg.host, snapshot: state.tailscaleStatus)
+        let policyOption = state.settings.defaultConflictPolicy
+        let entriesBySource = sources.map { CopyCandidate(source: $0, entry: resolveRemoteEntry(for: $0)) }
+        state.setStatus(
+            GotooL10n.text("paste.status.checkingRemoteConflicts", defaultValue: "Checking remote folder conflicts…"),
+            severity: .info
+        )
+
+        Task { [weak self] in
+            let existingEntries = await PasteRoutingService.listRemoteEntries(
+                config: cfg,
+                remotePath: destinationRemotePath,
+                password: pwd,
+                tailscaleRoute: tailscaleRoute
+            )
+            await Task { @MainActor [weak self] in
+                guard let self else { return }
+                let copyTargets: [PlannedRemoteCopyTarget]
+                if appendCopySuffix {
+                    var reservedNames = Set(existingEntries.map(\.name))
+                    copyTargets = entriesBySource.map { candidate in
+                        let resolvedName = RemoteTransferConflictPlanner.uniqueRemoteCopyName(
+                            candidate.entry.name,
+                            existingNames: reservedNames,
+                            isDirectory: candidate.entry.isDirectory
+                        )
+                        reservedNames.insert(resolvedName)
+                        return PlannedRemoteCopyTarget(
+                            source: candidate.source,
+                            entry: candidate.entry,
+                            fromPath: candidate.source.remotePath,
+                            toPath: self.joinedRemotePath(parent: destinationRemotePath, child: resolvedName),
+                            resolvedName: resolvedName,
+                            overwrite: false
+                        )
+                    }
+                } else {
+                    let existingByName = Dictionary(existingEntries.map { ($0.name, $0) }, uniquingKeysWith: { first, _ in first })
+                    guard
+                        let planned = await RemoteTransferConflictPlanner.resolveAsync(
+                            in: self.window,
+                            items: entriesBySource,
+                            nameForItem: { $0.entry.name },
+                            entryForItem: { $0.entry },
+                            existingByName: existingByName,
+                            policyOption: policyOption
+                        )
+                    else {
+                        self.state.setStatus(
+                            GotooL10n.text("paste.status.remoteCopyCancelled", defaultValue: "Remote copy cancelled"),
+                            severity: .info
+                        )
+                        return
+                    }
+                    guard !planned.isEmpty else {
+                        self.state.setStatus(
+                            GotooL10n.text("paste.status.allCopiesSkipped", defaultValue: "Skipped all conflicting copy items"),
+                            severity: .info
+                        )
+                        return
+                    }
+                    copyTargets = planned.map { item in
+                        PlannedRemoteCopyTarget(
+                            source: item.item.source,
+                            entry: item.item.entry,
+                            fromPath: item.item.source.remotePath,
+                            toPath: self.joinedRemotePath(parent: destinationRemotePath, child: item.resolvedName),
+                            resolvedName: item.resolvedName,
+                            overwrite: item.policy == .overwrite
+                        )
+                    }
+                }
+
+                if cfg.kind == .ftp {
+                    self.state.setStatus(
+                        GotooL10n.text(
+                            "paste.status.remoteCopyFallingBackToStaged",
+                            defaultValue: "Server does not support direct copy; falling back to local staged copy…"
+                        ),
+                        severity: .info
+                    )
+                    self.stagedTransferRemoteToRemote(
+                        copyTargets.map(\.source),
+                        destinationConfig: cfg,
+                        destinationRemotePath: destinationRemotePath,
+                        paneID: paneID,
+                        deleteSourceOnSuccess: false,
+                        expectedCutPaths: [],
+                        preplannedResolvedNames: copyTargets.map(\.resolvedName)
+                    )
+                    return
+                }
+
+                let copyTitle = String(
+                    format: GotooL10n.text("paste.task.remoteCopy", defaultValue: "Copy %lld remote items in %@"),
+                    Int64(copyTargets.count),
+                    cfg.name
+                )
+                self.state.setStatus(copyTitle, severity: .info)
+                _ = TaskQueue.shared.enqueueAsyncRemoteTransfer(
+                    kind: .copy,
+                    title: copyTitle,
+                    destination: FileManager.default.temporaryDirectory
+                ) { [weak self] taskItem, onProgress in
+                    let total = copyTargets.count
+                    var completed = 0
+                    var failures: [String] = []
+                    var errorEntries: [TaskQueue.TaskErrorEntry] = []
+                    var fallbackTargets: [PlannedRemoteCopyTarget] = []
+
+                    for (idx, target) in copyTargets.enumerated() {
+                        let canContinue =
+                            taskItem.isPaused
+                            ? await BlockingIOExecutor.run { taskItem.pauseGate.waitIfPaused() }
+                            : taskItem.pauseGate.waitIfPaused()
+                        if !canContinue || taskItem.isCancelled || Task.isCancelled {
+                            return .failure(
+                                FileOpError(message: GotooL10n.text("paste.error.taskCancelled", defaultValue: "Task cancelled"))
+                            )
+                        }
+
+                        let res = await PasteRoutingService.copyRemoteItem(
+                            config: cfg,
+                            fromPath: target.fromPath,
+                            toPath: target.toPath,
+                            overwrite: target.overwrite,
+                            password: pwd,
+                            tailscaleRoute: tailscaleRoute,
+                            isCancelled: { taskItem.isCancelled }
+                        )
+                        switch res {
+                        case .success:
+                            completed += 1
+                            onProgress(Double(completed) / Double(max(1, total)), Int64(completed), Int64(total))
+                        case .failure(.cancelled):
+                            return .failure(
+                                FileOpError(message: GotooL10n.text("paste.error.taskCancelled", defaultValue: "Task cancelled"))
+                            )
+                        case .failure(.unsupported):
+                            fallbackTargets = Array(copyTargets[idx...])
+                        case .failure(.failed(let err)):
+                            failures.append("\(target.entry.name): \(err.message)")
+                            errorEntries.append(
+                                TaskQueue.TaskErrorEntry(
+                                    itemName: target.entry.name,
+                                    sourcePath: target.fromPath,
+                                    message: err.message
+                                )
+                            )
+                        }
+                        if !fallbackTargets.isEmpty {
+                            break
+                        }
+                    }
+
+                    if taskItem.isCancelled || Task.isCancelled {
+                        return .failure(
+                            FileOpError(message: GotooL10n.text("paste.error.taskCancelled", defaultValue: "Task cancelled"))
+                        )
+                    }
+
+                    if !fallbackTargets.isEmpty {
+                        let remainingSources = fallbackTargets.map(\.source)
+                        let remainingNames = fallbackTargets.map(\.resolvedName)
+                        let completedCount = completed
+                        await MainActor.run { [weak self] in
+                            guard let self, !taskItem.isCancelled else { return }
+                            if completedCount > 0 {
+                                self.reloadAllVisiblePanes()
+                            }
+                            self.state.setStatus(
+                                GotooL10n.text(
+                                    "paste.status.remoteCopyFallingBackToStaged",
+                                    defaultValue: "Server does not support direct copy; falling back to local staged copy…"
+                                ),
+                                severity: .info
+                            )
+                            self.stagedTransferRemoteToRemote(
+                                remainingSources,
+                                destinationConfig: cfg,
+                                destinationRemotePath: destinationRemotePath,
+                                paneID: paneID,
+                                deleteSourceOnSuccess: false,
+                                expectedCutPaths: [],
+                                preplannedResolvedNames: remainingNames
+                            )
+                        }
+                        if !failures.isEmpty {
+                            taskItem.stagedErrorEntries = errorEntries
+                            return .failure(FileOpError(message: failures.joined(separator: "\n")))
+                        }
+                        return .success(())
+                    }
+
+                    if !failures.isEmpty {
+                        taskItem.stagedErrorEntries = errorEntries
+                        let completedCount = completed
+                        let firstFailure = failures.first
+                        await MainActor.run { [weak self] in
+                            if !taskItem.isCancelled {
+                                self?.state.setStatus(
+                                    firstFailure ?? GotooL10n.text("paste.error.remoteCopyFailed", defaultValue: "Remote copy failed"),
+                                    severity: .error
+                                )
+                                if completedCount > 0 {
+                                    self?.reloadAllVisiblePanes()
+                                }
+                            }
+                        }
+                        return .failure(FileOpError(message: failures.joined(separator: "\n")))
+                    }
+
+                    let completedCount = completed
+                    await MainActor.run { [weak self] in
+                        guard let self, !taskItem.isCancelled else { return }
+                        self.reloadAllVisiblePanes()
+                        self.state.setStatus(
+                            String(
+                                format: GotooL10n.text("paste.status.remoteCopyCompleted", defaultValue: "Copied %lld items in %@"),
+                                Int64(completedCount),
+                                cfg.name
+                            ),
+                            severity: .success
+                        )
+                    }
+                    return .success(())
+                }
+            }.value
+        }
+    }
+
     private struct PlannedRemoteStagedTarget<Item: Sendable>: Sendable {
         let item: Item
         let remoteTarget: String
@@ -10737,7 +11007,8 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
         destinationRemotePath: String,
         paneID: UUID,
         deleteSourceOnSuccess: Bool,
-        expectedCutPaths: Set<String>
+        expectedCutPaths: Set<String>,
+        preplannedResolvedNames: [String]? = nil
     ) {
         struct StagedRemoteItem: Sendable {
             let source: RemotePasteSource
@@ -10745,16 +11016,24 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
             let sourceConfig: ServerConnectionConfig
             let sourcePassword: String?
             let sourceRoute: TailscaleDialRoute?
+            let preplannedName: String?
         }
 
-        let resolved: [StagedRemoteItem] = sources.compactMap { source in
+        let resolved: [StagedRemoteItem] = sources.enumerated().compactMap { idx, source in
             guard let srcCfg = resolveServerConfig(id: source.serverID) else { return nil }
+            let preplannedName: String?
+            if let preplannedResolvedNames, idx < preplannedResolvedNames.count {
+                preplannedName = preplannedResolvedNames[idx]
+            } else {
+                preplannedName = nil
+            }
             return StagedRemoteItem(
                 source: source,
                 entry: resolveRemoteEntry(for: source),
                 sourceConfig: srcCfg,
                 sourcePassword: resolveServerPassword(for: srcCfg.id),
-                sourceRoute: TailscaleService.resolveDialRoute(forHost: srcCfg.host, snapshot: state.tailscaleStatus)
+                sourceRoute: TailscaleService.resolveDialRoute(forHost: srcCfg.host, snapshot: state.tailscaleStatus),
+                preplannedName: preplannedName
             )
         }
         guard !resolved.isEmpty else {
@@ -10771,14 +11050,7 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
         let sourceConcurrency = resolved.map { PasteRoutingService.defaultBatchConcurrency(for: $0.sourceConfig.kind) }.min() ?? destConcurrency
         let outerConcurrency = min(destConcurrency, sourceConcurrency)
 
-        planRemoteStagedTransfer(
-            items: resolved,
-            entryForItem: { $0.entry },
-            destinationConfig: destCfg,
-            destinationRemotePath: destinationRemotePath,
-            password: destPassword,
-            tailscaleRoute: destRoute
-        ) { [weak self] transferTargets in
+        let startTransfer: @MainActor ([PlannedRemoteStagedTarget<StagedRemoteItem>]) -> Void = { [weak self] transferTargets in
             guard let self else { return }
             self.enqueueStagedTransfer(
                 items: transferTargets,
@@ -10866,6 +11138,29 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
                 }
             )
         }
+
+        if preplannedResolvedNames != nil, resolved.allSatisfy({ $0.preplannedName != nil }) {
+            let preplannedTargets = resolved.map { item -> PlannedRemoteStagedTarget<StagedRemoteItem> in
+                let targetName = item.preplannedName ?? item.entry.name
+                return PlannedRemoteStagedTarget(
+                    item: item,
+                    remoteTarget: joinedRemotePath(parent: destinationRemotePath, child: targetName),
+                    stagedName: sanitizedLocalDownloadFilename(targetName)
+                )
+            }
+            startTransfer(preplannedTargets)
+            return
+        }
+
+        planRemoteStagedTransfer(
+            items: resolved,
+            entryForItem: { $0.entry },
+            destinationConfig: destCfg,
+            destinationRemotePath: destinationRemotePath,
+            password: destPassword,
+            tailscaleRoute: destRoute,
+            onPlanned: startTransfer
+        )
     }
 
     private func stagedTransferRemoteToCloud(
@@ -11491,8 +11786,39 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
             copyCloudEntries(sel, toAccount: account, folderID: targetFolderID, paneID: pane.id, appendCopySuffix: true)
             return nil
         }
-        if let pane = state.activePane, pane.activeServerID != nil {
-            state.setStatus("远程目录暂不支持制作副本", severity: .info)
+        if let pane = state.activePane, let serverID = pane.activeServerID {
+            let sel = activeSelection
+            guard !sel.isEmpty else { return nil }
+            guard let cfg = resolveServerConfig(id: serverID) else {
+                state.setStatus(
+                    GotooL10n.text("paste.error.missingRemoteServer", defaultValue: "Target remote server configuration not found"),
+                    severity: .error
+                )
+                return nil
+            }
+            guard PasteRoutingService.isSupportedRemotePasteProtocol(cfg.kind) else {
+                state.setStatus(
+                    GotooL10n.text(
+                        "paste.error.remoteCopyUnsupported",
+                        defaultValue: "Server-side remote copy is not supported for this protocol"
+                    ),
+                    severity: .info
+                )
+                return nil
+            }
+            let destRemotePath = pane.remotePath ?? "/"
+            let sources = sel.map { entry -> RemotePasteSource in
+                let parsedPath = RemoteLocationURL.parse(entry.url)?.remotePath
+                let remotePath = parsedPath ?? joinedRemotePath(parent: destRemotePath, child: entry.name)
+                return RemotePasteSource(url: entry.url, serverID: serverID, remotePath: remotePath)
+            }
+            copySameServerRemoteSources(
+                sources,
+                config: cfg,
+                destinationRemotePath: destRemotePath,
+                paneID: pane.id,
+                appendCopySuffix: true
+            )
             return nil
         }
         let sel = activeSelection

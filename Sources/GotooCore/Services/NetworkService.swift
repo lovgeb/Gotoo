@@ -1260,6 +1260,187 @@ public enum NetworkService {
         }
     }
 
+    public enum RemoteServerCopyError: Error, Sendable, Equatable {
+        case unsupported(String)
+        case cancelled
+        case failed(FileOpError)
+
+        public var message: String {
+            switch self {
+            case .unsupported(let msg):
+                return msg
+            case .cancelled:
+                return GotooL10n.text("paste.error.taskCancelled", defaultValue: "Task cancelled")
+            case .failed(let err):
+                return err.message
+            }
+        }
+
+        public static func == (lhs: RemoteServerCopyError, rhs: RemoteServerCopyError) -> Bool {
+            switch (lhs, rhs) {
+            case (.unsupported(let l), .unsupported(let r)):
+                return l == r
+            case (.cancelled, .cancelled):
+                return true
+            case (.failed(let l), .failed(let r)):
+                return l.message == r.message
+                    && l.recoverySuggestion == r.recoverySuggestion
+                    && l.technicalDetail == r.technicalDetail
+                    && l.archiveErrorKind == r.archiveErrorKind
+            default:
+                return false
+            }
+        }
+    }
+
+    public static func makeWebDAVCopyRequest(
+        config: ServerConnectionConfig,
+        fromPath: String,
+        toPath: String,
+        password: String?,
+        overwrite: Bool = true,
+        timeoutInterval: TimeInterval = 60
+    ) -> URLRequest? {
+        guard let destURL = buildWebDAVURL(config: config, remotePath: toPath) else {
+            return nil
+        }
+        return makeWebDAVRequest(
+            method: "COPY",
+            config: config,
+            remotePath: fromPath,
+            password: password,
+            headers: [
+                "Destination": destURL.absoluteString,
+                "Depth": "infinity",
+                "Overwrite": overwrite ? "T" : "F",
+            ],
+            timeoutInterval: timeoutInterval
+        )
+    }
+
+    public static func classifyWebDAVCopyHTTPStatus(_ statusCode: Int) -> Result<Void, RemoteServerCopyError> {
+        if (200...299).contains(statusCode) {
+            return .success(())
+        }
+        if statusCode == 405 || statusCode == 501 {
+            return .failure(
+                .unsupported(
+                    String(
+                        format: GotooL10n.text(
+                            "remoteCopy.error.webdavUnsupportedHTTP",
+                            defaultValue: "WebDAV server does not support server-side COPY (HTTP %d)"
+                        ),
+                        statusCode
+                    )
+                )
+            )
+        }
+        return .failure(
+            .failed(
+                FileOpError(
+                    message: String(
+                        format: GotooL10n.text(
+                            "remoteCopy.error.webdavHTTPFailed",
+                            defaultValue: "Remote WebDAV copy failed: HTTP %d"
+                        ),
+                        statusCode
+                    )
+                )
+            )
+        )
+    }
+
+    public static func copyWebDAV(
+        config: ServerConnectionConfig,
+        fromPath: String,
+        toPath: String,
+        password: String?,
+        overwrite: Bool = true,
+        tailscaleRoute: TailscaleDialRoute? = nil
+    ) async -> Result<Void, RemoteServerCopyError> {
+        await copyWebDAV(
+            config: config,
+            fromPath: fromPath,
+            toPath: toPath,
+            password: password,
+            overwrite: overwrite,
+            tailscaleRoute: tailscaleRoute,
+            sessionPool: .shared
+        )
+    }
+
+    internal static func copyWebDAV(
+        config: ServerConnectionConfig,
+        fromPath: String,
+        toPath: String,
+        password: String?,
+        overwrite: Bool = true,
+        tailscaleRoute: TailscaleDialRoute? = nil,
+        sessionPool: WebDAVSessionPool
+    ) async -> Result<Void, RemoteServerCopyError> {
+        if Task.isCancelled {
+            return .failure(.cancelled)
+        }
+        if isRemotePathSelfOrDescendant(source: fromPath, destination: toPath) {
+            return .failure(
+                .failed(
+                    FileOpError(
+                        message: GotooL10n.text(
+                            "remoteCopy.error.cannotCopyIntoSelf",
+                            defaultValue: "Cannot copy an item into itself or one of its subfolders"
+                        )
+                    )
+                )
+            )
+        }
+        guard
+            let request = makeWebDAVCopyRequest(
+                config: config,
+                fromPath: fromPath,
+                toPath: toPath,
+                password: password,
+                overwrite: overwrite
+            )
+        else {
+            return .failure(
+                .failed(
+                    FileOpError(
+                        message: GotooL10n.text(
+                            "remoteCopy.error.invalidWebDAVAddress",
+                            defaultValue: "Invalid WebDAV address"
+                        )
+                    )
+                )
+            )
+        }
+        do {
+            let (_, response) = try await performWebDAVDataRequest(
+                request,
+                config: config,
+                tailscaleRoute: tailscaleRoute,
+                sessionPool: sessionPool
+            )
+            if let http = response as? HTTPURLResponse {
+                return classifyWebDAVCopyHTTPStatus(http.statusCode)
+            }
+            return .success(())
+        } catch is CancellationError {
+            return .failure(.cancelled)
+        } catch {
+            if (error as NSError).code == NSURLErrorCancelled || Task.isCancelled {
+                return .failure(.cancelled)
+            }
+            return .failure(
+                .failed(
+                    FileOpError.from(
+                        error,
+                        action: GotooL10n.text("remoteCopy.action.webdavCopy", defaultValue: "Copy remote WebDAV item")
+                    )
+                )
+            )
+        }
+    }
+
     /// 纯 Swift XMLParser 解析 WebDAV multistatus 响应（可直接离线单元测试）。
     public static func parseWebDAVMultiStatus(data: Data, requestURL: URL) -> [FileEntry] {
         let parser = WebDAVXMLParser(baseURL: requestURL)
@@ -3811,6 +3992,78 @@ public enum NetworkService {
         }
     }
 
+    public static func isRemotePathSelfOrDescendant(source: String, destination: String) -> Bool {
+        let normalizedSource = normalizeRemoteCopyComparisonPath(source)
+        let normalizedDest = normalizeRemoteCopyComparisonPath(destination)
+        guard !normalizedSource.isEmpty, !normalizedDest.isEmpty else {
+            return false
+        }
+        if normalizedDest == normalizedSource {
+            return true
+        }
+        if normalizedSource == "/" {
+            return normalizedDest.hasPrefix("/")
+        }
+        return normalizedDest.hasPrefix(normalizedSource + "/")
+    }
+
+    private static func normalizeRemoteCopyComparisonPath(_ path: String) -> String {
+        var normalized = path.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !normalized.isEmpty else { return "" }
+        while normalized.contains("//") {
+            normalized = normalized.replacingOccurrences(of: "//", with: "/")
+        }
+        while normalized.count > 1 && normalized.hasSuffix("/") {
+            normalized.removeLast()
+        }
+        return normalized
+    }
+
+    public static func buildRemoteCopyCommand(
+        fromPath: String,
+        toPath: String,
+        overwrite: Bool = false
+    ) -> Result<String, FileOpError> {
+        let validFrom: String
+        switch validateRemoteShellPath(fromPath) {
+        case .success(let path): validFrom = path
+        case .failure(let err): return .failure(err)
+        }
+        let validTo: String
+        switch validateRemoteShellPath(toPath) {
+        case .success(let path): validTo = path
+        case .failure(let err): return .failure(err)
+        }
+        let normalizedFrom = normalizeRemoteCopyComparisonPath(validFrom)
+        let normalizedTo = normalizeRemoteCopyComparisonPath(validTo)
+        if normalizedFrom == "/" || normalizedTo == "/" || normalizedFrom == "~" || normalizedTo == "~" {
+            return .failure(
+                FileOpError(
+                    message: GotooL10n.text(
+                        "remoteCopy.error.invalidCopyTarget",
+                        defaultValue: "Invalid remote copy source or destination path"
+                    )
+                )
+            )
+        }
+        if isRemotePathSelfOrDescendant(source: validFrom, destination: validTo) {
+            return .failure(
+                FileOpError(
+                    message: GotooL10n.text(
+                        "remoteCopy.error.cannotCopyIntoSelf",
+                        defaultValue: "Cannot copy an item into itself or one of its subfolders"
+                    )
+                )
+            )
+        }
+        let quotedFrom = QuickLaunchService.shellQuote(validFrom)
+        let quotedTo = QuickLaunchService.shellQuote(validTo)
+        if overwrite {
+            return .success("rm -rf -- \(quotedTo) && cp -Rp -- \(quotedFrom) \(quotedTo)")
+        }
+        return .success("cp -Rp -- \(quotedFrom) \(quotedTo)")
+    }
+
     public static func buildRemoteReadPrefixCommand(
         remotePath: String,
         maxBytes: Int
@@ -3896,14 +4149,38 @@ public enum NetworkService {
             || lower.contains("sftp-only")
             || lower.contains("shell access is not enabled")
             || lower.contains("shell access is disabled")
+            || lower.contains("shell is disabled")
+            || lower.contains("shell not allowed")
+            || lower.contains("restricted shell")
+            || lower.contains("rssh")
+            || lower.contains("scponly")
             || lower.contains("no shell")
             || lower.contains("nologin")
             || lower.contains("/bin/false")
             || lower.contains("command not allowed")
+            || lower.contains("exec not allowed")
             || lower.contains("exec request failed")
             || lower.contains("subsystem request failed")
             || lower.contains("interactive shell")
             || lower.contains("pty allocation request failed")
+    }
+
+    public static func isRemoteCopySSHUnsupportedError(
+        stderr rawStderr: String,
+        stdout: String = "",
+        exitCode: Int32 = 1
+    ) -> Bool {
+        if isSSHShellUnavailableError(stderr: rawStderr, stdout: stdout) {
+            return true
+        }
+        let combined = [rawStderr, stdout]
+            .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
+            .filter { !$0.isEmpty }
+            .joined(separator: "\n")
+        let lower = combined.lowercased()
+        return exitCode == 127
+            || lower.contains("cp: command not found")
+            || lower.contains("cp: not found")
     }
 
     public static func friendlySSHRemoteCommandError(
@@ -4220,6 +4497,164 @@ public enum NetworkService {
             password: password,
             tailscaleRoute: tailscaleRoute
         ).map { _ in () }
+    }
+
+    public static func copyRemoteSFTP(
+        config: ServerConnectionConfig,
+        fromPath: String,
+        toPath: String,
+        overwrite: Bool = false,
+        password: String? = nil,
+        tailscaleRoute: TailscaleDialRoute? = nil,
+        timeoutSeconds: TimeInterval = 180,
+        retryOnStaleSocket: Bool = true,
+        isCancelled: @escaping @Sendable () -> Bool = { false }
+    ) async -> Result<Void, RemoteServerCopyError> {
+        await copyRemoteSFTPUsingExecutable(
+            config: config,
+            fromPath: fromPath,
+            toPath: toPath,
+            overwrite: overwrite,
+            password: password,
+            tailscaleRoute: tailscaleRoute,
+            timeoutSeconds: timeoutSeconds,
+            retryOnStaleSocket: retryOnStaleSocket,
+            executableURL: URL(fileURLWithPath: "/usr/bin/ssh"),
+            isCancelled: isCancelled
+        )
+    }
+
+    internal static func copyRemoteSFTPUsingExecutable(
+        config: ServerConnectionConfig,
+        fromPath: String,
+        toPath: String,
+        overwrite: Bool = false,
+        password: String? = nil,
+        tailscaleRoute: TailscaleDialRoute? = nil,
+        timeoutSeconds: TimeInterval = 180,
+        retryOnStaleSocket: Bool = true,
+        executableURL: URL,
+        isCancelled: @escaping @Sendable () -> Bool = { false }
+    ) async -> Result<Void, RemoteServerCopyError> {
+        guard !isCancelled(), !Task.isCancelled else {
+            return .failure(.cancelled)
+        }
+
+        let remoteCommand: String
+        switch buildRemoteCopyCommand(fromPath: fromPath, toPath: toPath, overwrite: overwrite) {
+        case .success(let cmd): remoteCommand = cmd
+        case .failure(let err): return .failure(.failed(err))
+        }
+
+        let targetSpec: String
+        switch validateSSHHostAndUser(config: config) {
+        case .success(let spec): targetSpec = spec
+        case .failure(let err): return .failure(.failed(err))
+        }
+
+        let controlSocketPath = SSHControlMasterPool.shared.controlSocketPath(
+            for: config,
+            targetSpec: targetSpec,
+            tailscaleRoute: tailscaleRoute
+        )
+        let hasPassword = (password?.isEmpty == false)
+        let args: [String]
+        switch buildSSHCommandArguments(
+            for: config,
+            remoteCommand: remoteCommand,
+            usePasswordAuth: hasPassword,
+            tailscaleRoute: tailscaleRoute,
+            controlSocketPath: controlSocketPath
+        ) {
+        case .success(let built): args = built
+        case .failure(let err): return .failure(.failed(err))
+        }
+
+        let (env, askpassDir) = makeAskpassEnvironment(password: password)
+        defer {
+            if let askpassDir {
+                try? FileManager.default.removeItem(at: askpassDir)
+            }
+        }
+
+        let result = await AsyncProcessRunner.runCancellable(
+            executableURL: executableURL,
+            arguments: args,
+            environment: env,
+            captureStdout: true,
+            captureStderr: true,
+            useNullStdin: true,
+            timeoutSeconds: max(5.0, timeoutSeconds),
+            terminationGraceSeconds: 0.8,
+            isCancelled: isCancelled
+        )
+
+        if let error = result.launchError {
+            return .failure(
+                .failed(
+                    FileOpError.from(
+                        error,
+                        action: GotooL10n.text("remoteCopy.action.sshCopy", defaultValue: "Run remote SSH copy")
+                    )
+                )
+            )
+        }
+        if result.cancelled || isCancelled() || Task.isCancelled {
+            return .failure(.cancelled)
+        }
+        if result.timedOut {
+            return .failure(
+                .failed(
+                    FileOpError(
+                        message: GotooL10n.text("remoteCopy.error.sshTimeout", defaultValue: "Remote SSH copy timed out")
+                    )
+                )
+            )
+        }
+        if result.terminationStatus != 0 {
+            let outText = String(data: result.stdout, encoding: .utf8) ?? ""
+            let errText = String(data: result.stderr, encoding: .utf8) ?? ""
+            if let controlSocketPath,
+                retryOnStaleSocket && SSHControlMasterPool.isStaleControlSocketError(errText),
+                !isCancelled(),
+                !Task.isCancelled
+            {
+                SSHControlMasterPool.shared.evictStaleSocket(at: controlSocketPath)
+                return await copyRemoteSFTPUsingExecutable(
+                    config: config,
+                    fromPath: fromPath,
+                    toPath: toPath,
+                    overwrite: overwrite,
+                    password: password,
+                    tailscaleRoute: tailscaleRoute,
+                    timeoutSeconds: timeoutSeconds,
+                    retryOnStaleSocket: false,
+                    executableURL: executableURL,
+                    isCancelled: isCancelled
+                )
+            }
+            if isRemoteCopySSHUnsupportedError(
+                stderr: errText,
+                stdout: outText,
+                exitCode: result.terminationStatus
+            ) {
+                return .failure(
+                    .unsupported(
+                        GotooL10n.text(
+                            "remoteCopy.error.sshShellUnavailable",
+                            defaultValue: "SSH shell access is unavailable on this server for server-side copy"
+                        )
+                    )
+                )
+            }
+            let message = friendlySSHRemoteCommandError(
+                from: errText,
+                stdout: outText,
+                exitCode: result.terminationStatus
+            )
+            return .failure(.failed(FileOpError(message: message)))
+        }
+        return .success(())
     }
 
     // MARK: - On-Demand Remote Directory Size Calculation

@@ -2122,6 +2122,42 @@ public enum RemoteTransferConflictPlanner {
         }
     }
 
+    public static func uniqueRemoteCopyName(
+        _ name: String,
+        existingNames: Set<String>,
+        isDirectory: Bool = false,
+        copySuffix: String = GotooL10n.text("fileService.copySuffix", defaultValue: "copy")
+    ) -> String {
+        let ext: String
+        let base: String
+        if isDirectory {
+            ext = ""
+            base = name
+        } else {
+            let rawExt = (name as NSString).pathExtension
+            let rawBase = rawExt.isEmpty ? name : (name as NSString).deletingPathExtension
+            if rawExt.isEmpty || rawBase.isEmpty {
+                ext = ""
+                base = name
+            } else {
+                ext = rawExt
+                base = rawBase
+            }
+        }
+        let firstAlt = "\(base) \(copySuffix)" + (ext.isEmpty ? "" : ".\(ext)")
+        if !existingNames.contains(firstAlt) {
+            return firstAlt
+        }
+        var index = 2
+        while true {
+            let candidate = "\(base) \(copySuffix) \(index)" + (ext.isEmpty ? "" : ".\(ext)")
+            if !existingNames.contains(candidate) {
+                return candidate
+            }
+            index += 1
+        }
+    }
+
     /// 返回 `nil` 表示用户在冲突弹窗中点击了「取消」并中止整批传输。
     @MainActor
     public static func resolve<Item: Sendable>(
