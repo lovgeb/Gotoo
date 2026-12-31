@@ -1,5 +1,6 @@
 import AppKit
 import Foundation
+import GotooAI
 import Testing
 @testable import GotooCore
 
