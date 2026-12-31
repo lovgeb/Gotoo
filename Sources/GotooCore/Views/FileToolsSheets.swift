@@ -3866,6 +3866,7 @@ public final class CompressOptionsWindowController: GotooAccessibleWindowControl
 public final class ConnectServerWindowController: GotooAccessibleWindowController, NSWindowDelegate, GotooThemeable, TextScaleResponsive {
 
     public var onConnect: ((ServerConnectionConfig, String?) -> Void)?
+    public var onExportDroplet: ((ServerConnectionConfig) -> Void)?
     public var onOpenTailscaleSettings: (() -> Void)?
     public var onUserDidMove: (() -> Void)?
 
@@ -3921,10 +3922,34 @@ public final class ConnectServerWindowController: GotooAccessibleWindowControlle
             defaultValue: "Import bookmarks from FileZilla, Cyberduck, Transmit, ForkLift, or ~/.ssh/config"
         )
     )
+    internal let saveDropletBtn = GotooPillButton(
+        title: GotooL10n.text("connectServer.saveAsDropletBtn", defaultValue: "Save as Droplet…"),
+        symbol: "arrow.up.doc",
+        style: .neutral,
+        tooltip: GotooL10n.text(
+            "connectServer.saveAsDropletTip",
+            defaultValue: "Export a standalone macOS upload droplet app for Desktop or Dock"
+        )
+    )
     private let cancelBtn = GotooPillButton(title: "取消", style: .neutral)
-    private let connectBtn = GotooPillButton(title: "连接", style: .accent)
+    internal let saveServerBtn = GotooPillButton(
+        title: GotooL10n.text("common.save", defaultValue: "Save"),
+        style: .neutral
+    )
+    internal let connectBtn = GotooPillButton(title: "连接", style: .accent)
     public var announcementService: AccessibilityAnnouncementService = .shared
     public private(set) var lastValidationError: String?
+
+    public typealias ConnectionTestHandler =
+        @Sendable (
+            ServerConnectionConfig,
+            String?,
+            TailscaleDialRoute?,
+            LocalMachineIdentitySnapshot?
+        ) async -> Result<String, FileOpError>
+
+    internal var connectionTesterForTesting: ConnectionTestHandler?
+    internal var hostKeyRecoveryRunnerForTesting: (@MainActor (SSHHostKeyMismatchInfo, NSWindow?, (() -> Void)?) async -> SSHHostKeyRecoveryOutcome)?
 
     private var savedServers: [ServerConnectionConfig] = []
     private var savedPopUpEntries: [ServerConnectionConfig?] = [nil]
@@ -3935,6 +3960,8 @@ public final class ConnectServerWindowController: GotooAccessibleWindowControlle
     private var editingCustomSkipRules: [TransferSkipRule] = []
     private var sshCandidates: [NetworkService.SSHIdentityCandidate] = []
     private var selectedSSHKeyPath: String?
+    private var activeTestTask: Task<Void, Never>?
+    private var testGeneration: UInt64 = 0
     private var isTestingConnection = false
     private var isApplyingParsedURI = false
     private var headerTitleLabel: NSTextField?
@@ -4041,7 +4068,9 @@ public final class ConnectServerWindowController: GotooAccessibleWindowControlle
         viewTranscriptBtn.font = footerBtnFont
         testConnectionBtn.font = footerBtnFont
         importBookmarksBtn.font = footerBtnFont
+        saveDropletBtn.font = footerBtnFont
         cancelBtn.font = footerBtnFont
+        saveServerBtn.font = footerBtnFont
         connectBtn.font = footerBtnFont
 
         for field in [nameField, groupField, hostField, portField, userField, passField, pathField, proxyJumpField, skipCustomField] {
@@ -4106,9 +4135,11 @@ public final class ConnectServerWindowController: GotooAccessibleWindowControlle
         let transcriptBtnW = GotooScaledSheetLayout.buttonWidth(for: viewTranscriptBtn, minimum: 120, extraPadding: 8)
         let testW = GotooScaledSheetLayout.buttonWidth(for: testConnectionBtn, minimum: 92, extraPadding: 10)
         let importW = GotooScaledSheetLayout.buttonWidth(for: importBookmarksBtn, minimum: 136, extraPadding: 10)
+        let dropletW = GotooScaledSheetLayout.buttonWidth(for: saveDropletBtn, minimum: 136, extraPadding: 10)
         let cancelW = GotooScaledSheetLayout.buttonWidth(for: cancelBtn, minimum: 82, extraPadding: 10)
+        let saveW = GotooScaledSheetLayout.buttonWidth(for: saveServerBtn, minimum: 76, extraPadding: 10)
         let connectW = GotooScaledSheetLayout.buttonWidth(for: connectBtn, minimum: 84, extraPadding: 10)
-        let footerRequiredW = 16 + testW + 8 + importW + 16 + cancelW + 8 + connectW + 16
+        let footerRequiredW = 16 + testW + 8 + importW + 8 + dropletW + 16 + cancelW + 8 + saveW + 8 + connectW + 16
 
         let tlsW = max(ceil(tlsCheck.intrinsicContentSize.width), ceil(tsSSHCheck.intrinsicContentSize.width)) + 6
         let allowInsecureW = ceil(allowInsecureTLSCheck.intrinsicContentSize.width) + 6
@@ -4182,8 +4213,10 @@ public final class ConnectServerWindowController: GotooAccessibleWindowControlle
         footerDivider.frame = NSRect(x: 0, y: footerHeight, width: width, height: DesignTokens.strokeHairline)
         testConnectionBtn.frame = NSRect(x: 16, y: footerBottom, width: testW, height: btnH)
         importBookmarksBtn.frame = NSRect(x: testConnectionBtn.frame.maxX + 8, y: footerBottom, width: importW, height: btnH)
+        saveDropletBtn.frame = NSRect(x: importBookmarksBtn.frame.maxX + 8, y: footerBottom, width: dropletW, height: btnH)
         connectBtn.frame = NSRect(x: width - 16 - connectW, y: footerBottom, width: connectW, height: btnH)
-        cancelBtn.frame = NSRect(x: connectBtn.frame.minX - 8 - cancelW, y: footerBottom, width: cancelW, height: btnH)
+        saveServerBtn.frame = NSRect(x: connectBtn.frame.minX - 8 - saveW, y: footerBottom, width: saveW, height: btnH)
+        cancelBtn.frame = NSRect(x: saveServerBtn.frame.minX - 8 - cancelW, y: footerBottom, width: cancelW, height: btnH)
 
         let cardBottomY = footerHeight + 8
         let cardTopY = subY - headerBottomPad
@@ -4310,6 +4343,7 @@ public final class ConnectServerWindowController: GotooAccessibleWindowControlle
     }
 
     public func windowWillClose(_ notification: Notification) {
+        cancelActiveTestTask()
         announcementService.cancelPending(for: .fileTools)
     }
 
@@ -4492,14 +4526,21 @@ public final class ConnectServerWindowController: GotooAccessibleWindowControlle
         importBookmarksBtn.target = self
         importBookmarksBtn.action = #selector(openImportBookmarksClicked)
 
+        saveDropletBtn.target = self
+        saveDropletBtn.action = #selector(saveAsDropletClicked)
+
         cancelBtn.target = self
         cancelBtn.action = #selector(cancel)
+        saveServerBtn.target = self
+        saveServerBtn.action = #selector(saveServerClicked)
         connectBtn.target = self
         connectBtn.action = #selector(connect)
         connectBtn.keyEquivalent = "\r"
         content.addSubview(testConnectionBtn)
         content.addSubview(importBookmarksBtn)
+        content.addSubview(saveDropletBtn)
         content.addSubview(cancelBtn)
+        content.addSubview(saveServerBtn)
         content.addSubview(connectBtn)
     }
 
@@ -4534,6 +4575,7 @@ public final class ConnectServerWindowController: GotooAccessibleWindowControlle
         saveToSavedServers: Bool = false,
         statusMessage: String? = nil
     ) {
+        cancelActiveTestTask()
         applyParsedRemoteURI(parsed)
         saveServerCheck.isChecked = saveToSavedServers
         if let statusMessage, !statusMessage.isEmpty {
@@ -4591,12 +4633,90 @@ public final class ConnectServerWindowController: GotooAccessibleWindowControlle
 
     public var savedPopUpItemsForTesting: [String] { savedPopUp.items }
     public var savedPopUpDisabledIndicesForTesting: Set<Int> { savedPopUp.disabledIndices }
+    internal var selectedSavedIndexForTesting: Int { savedPopUp.indexOfSelectedItem }
+    internal var isDeleteServerEnabledForTesting: Bool { deleteServerBtn.isEnabled }
+    internal var isTestingConnectionForTesting: Bool { isTestingConnection }
+    internal var hasActiveTestTaskForTesting: Bool { activeTestTask != nil }
+    internal var currentNameInputForTesting: String { nameField.stringValue }
+    internal var currentGroupInputForTesting: String { groupField.stringValue }
+    internal var currentProxyJumpInputForTesting: String { proxyJumpField.stringValue }
+    internal var currentSSHKeyPathForTesting: String? { selectedSSHKeyPath }
+    internal var currentSSHKeySelectedIndexForTesting: Int { sshKeyPopUp.indexOfSelectedItem }
+    internal var currentSkipModeForTesting: ServerSkipRuleOverrideMode {
+        skipModePopUp.selectedCase(from: ServerSkipRuleOverrideMode.allCases) ?? .inherit
+    }
+    internal var currentSkipCustomInputForTesting: String { skipCustomField.stringValue }
+
+    internal func setNameInputForTesting(_ name: String) {
+        nameField.stringValue = name
+    }
+
+    internal func setGroupInputForTesting(_ group: String) {
+        groupField.stringValue = group
+    }
+
+    internal func setUsernameInputForTesting(_ username: String) {
+        userField.stringValue = username
+    }
+
+    internal func setPasswordInputForTesting(_ password: String) {
+        passField.stringValue = password
+    }
+
+    internal func setPathInputForTesting(_ path: String) {
+        pathField.stringValue = path
+    }
+
+    internal func setProxyJumpInputForTesting(_ jump: String) {
+        proxyJumpField.stringValue = jump
+    }
+
+    internal func setSkipRulesForTesting(mode: ServerSkipRuleOverrideMode, custom: String) {
+        skipModePopUp.selectCase(mode, in: ServerSkipRuleOverrideMode.allCases)
+        skipCustomField.stringValue = custom
+        updateSkipOverrideControls()
+    }
+
+    internal func selectSavedIndexForTesting(_ index: Int) {
+        savedPopUp.selectItem(at: index)
+        pickSaved()
+    }
+
+    internal func triggerTestConnectionForTesting() {
+        testConnectionClicked()
+    }
+
+    internal func triggerSaveServerForTesting() {
+        saveServerClicked()
+    }
+
+    internal func triggerDeleteSavedForTesting() async {
+        guard let id = editingServerID else { return }
+        cancelActiveTestTask()
+        let generation = testGeneration
+        await confirmAndDeleteServer(id: id, generation: generation)
+    }
+
+    internal func waitForActiveTestTaskForTesting() async {
+        await activeTestTask?.value
+    }
 
     public func triggerConnectForTesting() {
-        connect()
+        if connectionTesterForTesting != nil {
+            connect()
+            return
+        }
+        let theme = AppState.shared.resolvedTheme
+        switch buildValidatedConfig() {
+        case .failure(let err):
+            showStatus(err.message, color: theme.danger, isError: true)
+        case .success(let (cfg, pwd)):
+            completeConnect(config: cfg, password: pwd)
+        }
     }
 
     public func prefill(from tailscaleNode: TailscaleNode) {
+        cancelActiveTestTask()
         editingServerID = nil
         savedPopUp.selectItem(at: 0)
         deleteServerBtn.isEnabled = false
@@ -4650,6 +4770,10 @@ public final class ConnectServerWindowController: GotooAccessibleWindowControlle
     }
 
     public func reloadSaved() {
+        reloadSaved(selectingServerID: nil)
+    }
+
+    private func reloadSaved(selectingServerID: UUID?) {
         savedServers = AppState.shared.settings.savedServers
         var titles: [String] = ["新建服务器配置"]
         var entries: [ServerConnectionConfig?] = [nil]
@@ -4698,8 +4822,16 @@ public final class ConnectServerWindowController: GotooAccessibleWindowControlle
         }
 
         savedPopUpEntries = entries
-        savedPopUp.setItems(titles, selectedIndex: 0, disabledIndices: disabledIndices)
-        deleteServerBtn.isEnabled = false
+        let selectedIndex: Int
+        if let selectingServerID,
+            let matchedIndex = entries.firstIndex(where: { $0?.id == selectingServerID })
+        {
+            selectedIndex = matchedIndex
+        } else {
+            selectedIndex = 0
+        }
+        savedPopUp.setItems(titles, selectedIndex: selectedIndex, disabledIndices: disabledIndices)
+        deleteServerBtn.isEnabled = (selectedIndex > 0)
     }
 
     @objc private func openImportBookmarksClicked() {
@@ -4808,6 +4940,15 @@ public final class ConnectServerWindowController: GotooAccessibleWindowControlle
         if usesSSH {
             updateSSHPermissionBadge(announce: announce)
         }
+        let dropletSupported = DropletExportService.isSupportedProtocol(k)
+        saveDropletBtn.isEnabled = dropletSupported
+        saveDropletBtn.toolTip =
+            dropletSupported
+            ? GotooL10n.text(
+                "connectServer.saveAsDropletTip",
+                defaultValue: "Export a standalone macOS upload droplet app for Desktop or Dock"
+            )
+            : DropletExportService.unsupportedReason(for: k)
         refreshLocalityStatusHint(announce: announce)
         rebuildKeyViewLoopPreservingFirstResponder()
     }
@@ -4969,6 +5110,64 @@ public final class ConnectServerWindowController: GotooAccessibleWindowControlle
         onOpenTailscaleSettings?()
     }
 
+    private func cancelActiveTestTask() {
+        testGeneration &+= 1
+        activeTestTask?.cancel()
+        activeTestTask = nil
+        isTestingConnection = false
+        testConnectionBtn.isEnabled = true
+        connectBtn.isEnabled = true
+    }
+
+    internal func resetFormFields() {
+        editingServerID = nil
+        editingDisabledSkipPresetKeys = []
+        editingCustomSkipRules = []
+        deleteServerBtn.isEnabled = false
+        nameField.stringValue = ""
+        groupField.stringValue = ""
+        kindPopUp.selectCase(.webdav, in: ServerProtocolKind.allCases)
+        hostField.stringValue = ""
+        portField.stringValue = "\(ServerProtocolKind.webdav.defaultPort)"
+        userField.stringValue = ""
+        passField.stringValue = ""
+        pathField.stringValue = "/"
+        proxyJumpField.stringValue = ""
+        selectedSSHKeyPath = nil
+        reloadSSHKeys(selecting: nil, announce: false)
+        tlsCheck.isChecked = true
+        allowInsecureTLSCheck.isChecked = false
+        tsSSHCheck.isChecked = false
+        saveServerCheck.isChecked = true
+        skipModePopUp.selectCase(.inherit, in: ServerSkipRuleOverrideMode.allCases)
+        skipCustomField.stringValue = ""
+        updateSkipOverrideControls()
+        lastValidationError = nil
+        statusLabel.stringValue = ""
+        statusLabel.toolTip = nil
+        statusLabel.isHidden = true
+        viewTranscriptBtn.isHidden = true
+        updateProtocolControls(announce: false)
+    }
+
+    private func runHostKeyRecovery(
+        mismatch: SSHHostKeyMismatchInfo
+    ) async -> SSHHostKeyRecoveryOutcome {
+        let onViewTranscript: () -> Void = { [weak self] in
+            MainActor.assumeIsolated {
+                self?.viewTranscriptClicked()
+            }
+        }
+        if let runner = hostKeyRecoveryRunnerForTesting {
+            return await runner(mismatch, window, onViewTranscript)
+        }
+        return await SSHHostKeyRecoveryCoordinator.run(
+            info: mismatch,
+            in: window,
+            onViewTranscript: onViewTranscript
+        )
+    }
+
     @objc private func testConnectionClicked() {
         let theme = AppState.shared.resolvedTheme
         switch buildValidatedConfig() {
@@ -4976,22 +5175,33 @@ public final class ConnectServerWindowController: GotooAccessibleWindowControlle
             showStatus(err.message, color: theme.danger, isError: true)
             return
         case .success(let (cfg, pwd)):
+            cancelActiveTestTask()
+            let generation = testGeneration
             isTestingConnection = true
             testConnectionBtn.isEnabled = false
+            connectBtn.isEnabled = false
             showStatus("正在测试 \(cfg.kind.rawValue) 连接…", color: theme.inkSecondary, priority: .low)
             let tsStatus = AppState.shared.tailscaleStatus
             let route = TailscaleService.resolveDialRoute(forHost: cfg.host, snapshot: tsStatus)
             let localIdentity = LocalHostIdentity.current(tailscale: tsStatus)
-            Task { @MainActor [weak self] in
-                let res = await NetworkService.testConnection(
-                    config: cfg,
-                    password: pwd,
-                    tailscaleRoute: route,
-                    localIdentity: localIdentity
-                )
-                guard let self else { return }
+            let tester = connectionTesterForTesting
+            activeTestTask = Task { @MainActor [weak self] in
+                let res: Result<String, FileOpError>
+                if let tester {
+                    res = await tester(cfg, pwd, route, localIdentity)
+                } else {
+                    res = await NetworkService.testConnection(
+                        config: cfg,
+                        password: pwd,
+                        tailscaleRoute: route,
+                        localIdentity: localIdentity
+                    )
+                }
+                guard let self, !Task.isCancelled, self.testGeneration == generation else { return }
+                self.activeTestTask = nil
                 self.isTestingConnection = false
                 self.testConnectionBtn.isEnabled = true
+                self.connectBtn.isEnabled = true
                 let t = AppState.shared.resolvedTheme
                 switch res {
                 case .success(let summary):
@@ -4999,13 +5209,8 @@ public final class ConnectServerWindowController: GotooAccessibleWindowControlle
                 case .failure(let err):
                     self.showStatus("✗ \(err.message)", color: t.danger, isError: true)
                     if let mismatch = err.sshHostKeyMismatch {
-                        let outcome = await SSHHostKeyRecoveryCoordinator.run(
-                            info: mismatch,
-                            in: self.window,
-                            onViewTranscript: { [weak self] in
-                                self?.viewTranscriptClicked()
-                            }
-                        )
+                        let outcome = await self.runHostKeyRecovery(mismatch: mismatch)
+                        guard !Task.isCancelled, self.testGeneration == generation else { return }
                         switch outcome {
                         case .cancelled:
                             break
@@ -5028,16 +5233,10 @@ public final class ConnectServerWindowController: GotooAccessibleWindowControlle
     }
 
     @objc private func pickSaved() {
+        cancelActiveTestTask()
         let idx = savedPopUp.indexOfSelectedItem
         guard idx >= 0, let entry = savedPopUpEntries[safe: idx], let cfg = entry else {
-            editingServerID = nil
-            editingDisabledSkipPresetKeys = []
-            editingCustomSkipRules = []
-            groupField.stringValue = ""
-            skipModePopUp.selectCase(.inherit, in: ServerSkipRuleOverrideMode.allCases)
-            skipCustomField.stringValue = ""
-            updateSkipOverrideControls()
-            deleteServerBtn.isEnabled = false
+            resetFormFields()
             return
         }
         editingServerID = cfg.id
@@ -5066,22 +5265,36 @@ public final class ConnectServerWindowController: GotooAccessibleWindowControlle
 
     @objc private func deleteSaved() {
         guard let id = editingServerID else { return }
+        cancelActiveTestTask()
+        let generation = testGeneration
+        Task { @MainActor [weak self] in
+            await self?.confirmAndDeleteServer(id: id, generation: generation)
+        }
+    }
+
+    private func confirmAndDeleteServer(id: UUID, generation: UInt64) async {
+        let rawName =
+            savedServers.first(where: { $0.id == id })?.name
+            ?? {
+                let trimmedName = nameField.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
+                return trimmedName.isEmpty ? hostField.stringValue.trimmingCharacters(in: .whitespacesAndNewlines) : trimmedName
+            }()
+        let displayName = rawName.isEmpty ? "this server" : rawName
+        let confirmMessage =
+            "Deleting \"\(displayName)\" will remove this saved bookmark and permanently erase its stored Keychain password. This action cannot be undone."
+        let confirmed = await WindowSheetCoordinator.confirm(
+            in: window,
+            title: "Delete Saved Server \"\(displayName)\"?",
+            message: confirmMessage,
+            confirmTitle: "Delete",
+            cancelTitle: GotooL10n.text("common.cancel", defaultValue: "Cancel"),
+            style: .warning,
+            isDestructive: true
+        )
+        guard confirmed, editingServerID == id, testGeneration == generation else { return }
         AppState.shared.deleteServer(id: id)
-        editingServerID = nil
-        editingDisabledSkipPresetKeys = []
-        editingCustomSkipRules = []
-        nameField.stringValue = ""
-        groupField.stringValue = ""
-        hostField.stringValue = ""
-        userField.stringValue = ""
-        passField.stringValue = ""
-        pathField.stringValue = "/"
-        skipModePopUp.selectCase(.inherit, in: ServerSkipRuleOverrideMode.allCases)
-        skipCustomField.stringValue = ""
-        updateSkipOverrideControls()
-        allowInsecureTLSCheck.isChecked = false
         reloadSaved()
-        refreshLocalityStatusHint()
+        resetFormFields()
     }
 
     @objc private func kindChanged() {
@@ -5144,15 +5357,68 @@ public final class ConnectServerWindowController: GotooAccessibleWindowControlle
     }
 
     public override func cancelOperation(_ sender: Any?) {
+        cancelActiveTestTask()
         announcementService.cancelPending(for: .fileTools)
         window?.close()
     }
 
     @objc private func cancel() {
+        cancelActiveTestTask()
         announcementService.cancelPending(for: .fileTools)
         window?.close()
     }
 
+    @objc private func saveServerClicked() {
+        let theme = AppState.shared.resolvedTheme
+        switch buildValidatedConfig() {
+        case .failure(let err):
+            showStatus(err.message, color: theme.danger, isError: true)
+            return
+        case .success(let (cfg, pwd)):
+            AppState.shared.saveServer(cfg, password: pwd)
+            editingServerID = cfg.id
+            editingDisabledSkipPresetKeys = cfg.disabledSkipPresetKeys
+            editingCustomSkipRules = cfg.customSkipRules
+            reloadSaved(selectingServerID: cfg.id)
+            showStatus("✓ Saved \"\(cfg.name)\"", color: theme.success, isError: false, priority: .medium)
+        }
+    }
+
+    private func completeConnect(config: ServerConnectionConfig, password: String?) {
+        lastValidationError = nil
+        if saveServerCheck.isChecked {
+            AppState.shared.saveServer(config, password: password)
+        }
+        onConnect?(config, password)
+        window?.close()
+    }
+
+    @objc private func saveAsDropletClicked() {
+        let theme = AppState.shared.resolvedTheme
+        switch buildValidatedConfig() {
+        case .failure(let err):
+            showStatus(err.message, color: theme.danger, isError: true)
+            return
+        case .success(let (cfg, pwd)):
+            guard DropletExportService.isSupportedProtocol(cfg.kind) else {
+                let reason =
+                    DropletExportService.unsupportedReason(for: cfg.kind)
+                    ?? GotooL10n.text(
+                        "droplet.error.unsupportedProtocolGeneric",
+                        defaultValue: "Upload droplets are only supported for SFTP, WebDAV, and FTP servers."
+                    )
+                showStatus(reason, color: theme.danger, isError: true)
+                return
+            }
+            lastValidationError = nil
+            AppState.shared.saveServer(cfg, password: pwd)
+            editingServerID = cfg.id
+            editingDisabledSkipPresetKeys = cfg.disabledSkipPresetKeys
+            editingCustomSkipRules = cfg.customSkipRules
+            reloadSaved(selectingServerID: cfg.id)
+            onExportDroplet?(cfg)
+        }
+    }
     @objc private func connect() {
         let theme = AppState.shared.resolvedTheme
         switch buildValidatedConfig() {
@@ -5160,13 +5426,130 @@ public final class ConnectServerWindowController: GotooAccessibleWindowControlle
             showStatus(err.message, color: theme.danger, isError: true)
             return
         case .success(let (cfg, pwd)):
-            lastValidationError = nil
-            if saveServerCheck.isChecked {
-                AppState.shared.saveServer(cfg, password: pwd)
+            cancelActiveTestTask()
+            let generation = testGeneration
+            isTestingConnection = true
+            testConnectionBtn.isEnabled = false
+            connectBtn.isEnabled = false
+            showStatus("Verifying \(cfg.kind.rawValue) connection…", color: theme.inkSecondary, priority: .low)
+            let tsStatus = AppState.shared.tailscaleStatus
+            let route = TailscaleService.resolveDialRoute(forHost: cfg.host, snapshot: tsStatus)
+            let localIdentity = LocalHostIdentity.current(tailscale: tsStatus)
+            let tester = connectionTesterForTesting
+            activeTestTask = Task { @MainActor [weak self] in
+                let res: Result<String, FileOpError>
+                if let tester {
+                    res = await tester(cfg, pwd, route, localIdentity)
+                } else {
+                    res = await NetworkService.testConnection(
+                        config: cfg,
+                        password: pwd,
+                        tailscaleRoute: route,
+                        localIdentity: localIdentity
+                    )
+                }
+                guard let self, !Task.isCancelled, self.testGeneration == generation else { return }
+                self.activeTestTask = nil
+                self.isTestingConnection = false
+                self.testConnectionBtn.isEnabled = true
+                self.connectBtn.isEnabled = true
+                switch res {
+                case .success:
+                    self.completeConnect(config: cfg, password: pwd)
+                case .failure(let err):
+                    self.showStatus("✗ \(err.message)", color: AppState.shared.resolvedTheme.danger, isError: true)
+                    if let mismatch = err.sshHostKeyMismatch {
+                        let outcome = await self.runHostKeyRecovery(mismatch: mismatch)
+                        guard !Task.isCancelled, self.testGeneration == generation else { return }
+                        switch outcome {
+                        case .cancelled:
+                            break
+                        case .succeeded:
+                            self.connect()
+                        case .failed(let recoveryErr):
+                            self.showStatus("✗ \(recoveryErr.message)", color: AppState.shared.resolvedTheme.danger, isError: true)
+                        }
+                    }
+                }
             }
-            onConnect?(cfg, pwd)
-            window?.close()
         }
+    }
+}
+
+/// Accessory view embedded in the droplet export `NSSavePanel` for configuring optional remote path override and conflict policy.
+@MainActor
+public final class DropletSaveAccessoryView: NSView {
+    private let remotePathLabel: NSTextField
+    private let remotePathField = GotooCapsuleTextField(frame: .zero)
+    private let conflictLabel: NSTextField
+    private let conflictPopUp = GotooPopUpButton(frame: .zero)
+
+    public var remotePathOverride: String? {
+        let trimmed = remotePathField.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
+        return trimmed.isEmpty ? nil : trimmed
+    }
+
+    public var selectedConflictPolicy: ConflictPolicyOption {
+        conflictPopUp.selectedCase(from: ConflictPolicyOption.allCases) ?? .ask
+    }
+
+    public init(
+        defaultRemotePath: String,
+        defaultConflictPolicy: ConflictPolicyOption
+    ) {
+        remotePathLabel = NSTextField.gotooOpticallyCenteredLabel(
+            GotooL10n.text("droplet.savePanel.remotePathLabel", defaultValue: "Remote Path"),
+            font: DesignTokens.fontSmall(11.5),
+            alignment: .right
+        )
+        conflictLabel = NSTextField.gotooOpticallyCenteredLabel(
+            GotooL10n.text("droplet.savePanel.conflictPolicyLabel", defaultValue: "Conflict Policy"),
+            font: DesignTokens.fontSmall(11.5),
+            alignment: .right
+        )
+        super.init(frame: NSRect(x: 0, y: 0, width: 420, height: 84))
+
+        let theme = AppState.shared.resolvedTheme
+        remotePathLabel.textColor = theme.inkSecondary
+        conflictLabel.textColor = theme.inkSecondary
+
+        remotePathField.placeholderString = defaultRemotePath.isEmpty ? "/" : defaultRemotePath
+        remotePathField.applyTheme()
+        conflictPopUp.setCases(ConflictPolicyOption.allCases, selected: defaultConflictPolicy, title: \.localizedTitle)
+
+        GotooAccessibilityHelpers.associateLabel(remotePathLabel, with: remotePathField)
+        GotooAccessibilityHelpers.associateLabel(conflictLabel, with: conflictPopUp)
+
+        addSubview(remotePathLabel)
+        addSubview(remotePathField)
+        addSubview(conflictLabel)
+        addSubview(conflictPopUp)
+        layoutControls()
+    }
+
+    required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
+
+    public override func layout() {
+        super.layout()
+        layoutControls()
+    }
+
+    private func layoutControls() {
+        let padX: CGFloat = 14
+        let padY: CGFloat = 12
+        let rowGap: CGFloat = 8
+        let fieldH: CGFloat = 26
+        let labelW: CGFloat = 112
+        let fieldX = padX + labelW + 8
+        let fieldW = max(160, bounds.width - fieldX - padX)
+
+        let bottomRowY = padY
+        conflictLabel.frame = NSRect(x: padX, y: bottomRowY, width: labelW, height: fieldH)
+        conflictPopUp.frame = NSRect(x: fieldX, y: bottomRowY, width: fieldW, height: fieldH)
+
+        let topRowY = bottomRowY + fieldH + rowGap
+        remotePathLabel.frame = NSRect(x: padX, y: topRowY, width: labelW, height: fieldH)
+        remotePathField.frame = NSRect(x: fieldX, y: topRowY, width: fieldW, height: fieldH)
     }
 }
 

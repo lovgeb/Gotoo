@@ -1,6 +1,16 @@
 import AppKit
 import GotooAI
 
+@MainActor
+private final class AutoInboxLayoutObserverView: NSView {
+    var onLayout: (() -> Void)?
+
+    override func layout() {
+        super.layout()
+        onLayout?()
+    }
+}
+
 /// 自然语言「智能收件箱（Auto-Inbox）」窗口：待审变更收件箱 + 自然语言声明式规则管理器。
 @MainActor
 public final class AutoInboxRulesWindowController: NSWindowController, NSWindowDelegate, GotooThemeable, TextScaleResponsive {
@@ -18,6 +28,7 @@ public final class AutoInboxRulesWindowController: NSWindowController, NSWindowD
     public var journal: TransactionJournal?
     public var onUserDidMove: (() -> Void)?
     public var onRequestClose: (() -> Void)?
+    public var onKeyViewLoopNeedsRebuild: (() -> Void)?
     public var announcementService: AccessibilityAnnouncementService = .shared
     var confirmAutoTrashMode: ((WatchRule) -> Bool)?
 
@@ -73,7 +84,7 @@ public final class AutoInboxRulesWindowController: NSWindowController, NSWindowD
     )
 
     // Tab 1: Natural Language Rules
-    private let rulesContainer = NSView(frame: .zero)
+    private let rulesContainer = AutoInboxLayoutObserverView(frame: .zero)
     private let rulesInputStrip = BackgroundView(frame: .zero)
     private let rulesInputHairline = HairlineView(frame: .zero)
     private let astPreviewStrip = BackgroundView(frame: .zero)
@@ -104,6 +115,7 @@ public final class AutoInboxRulesWindowController: NSWindowController, NSWindowD
             defaultValue: "No auto-monitoring rules yet"
         )
     )
+    private let emptyRulesPresetStack = NSStackView(frame: .zero)
     private let presetInvoiceBtn = GotooPillButton(
         title: GotooL10n.text("autoInbox.preset.invoiceTitle", defaultValue: "Archive PDF invoices by year"),
         symbol: "sparkles",
@@ -117,6 +129,25 @@ public final class AutoInboxRulesWindowController: NSWindowController, NSWindowD
 
     private var embeddedRulesScrollTopToAstConstraint: NSLayoutConstraint?
     private var embeddedRulesScrollTopToInputConstraint: NSLayoutConstraint?
+    private var tabSegHeightConstraint: NSLayoutConstraint?
+    private var inlineStatusHeightConstraint: NSLayoutConstraint?
+    private var scanErrorsBtnHeightConstraint: NSLayoutConstraint?
+    private var scanNowWidthConstraint: NSLayoutConstraint?
+    private var scanNowHeightConstraint: NSLayoutConstraint?
+    private var dismissAllWidthConstraint: NSLayoutConstraint?
+    private var dismissAllHeightConstraint: NSLayoutConstraint?
+    private var approveAllBtnHeightConstraint: NSLayoutConstraint?
+    private var rulesInputStripMinHeightConstraint: NSLayoutConstraint?
+    private var promptFieldHeightConstraint: NSLayoutConstraint?
+    private var execModePopWidthConstraint: NSLayoutConstraint?
+    private var execModePopHeightConstraint: NSLayoutConstraint?
+    private var cancelEditBtnHeightConstraint: NSLayoutConstraint?
+    private var addRuleBtnHeightConstraint: NSLayoutConstraint?
+    private var astPreviewStripMinHeightConstraint: NSLayoutConstraint?
+    private var emptyRulesIconWidthConstraint: NSLayoutConstraint?
+    private var emptyRulesIconHeightConstraint: NSLayoutConstraint?
+    private var presetInvoiceBtnHeightConstraint: NSLayoutConstraint?
+    private var presetInstallerBtnHeightConstraint: NSLayoutConstraint?
 
     public init(engine: AutoInboxEngine, embedded: Bool = true) {
         _ = embedded
@@ -195,7 +226,11 @@ public final class AutoInboxRulesWindowController: NSWindowController, NSWindowD
         inlineStatusLabel.isHidden = true
         inlineStatusLabel.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
         inlineStatusLabel.translatesAutoresizingMaskIntoConstraints = false
-        inlineStatusLabel.heightAnchor.constraint(equalToConstant: 22).isActive = true
+        let inlineStatusH = inlineStatusLabel.heightAnchor.constraint(equalToConstant: 22)
+        inlineStatusHeightConstraint = inlineStatusH
+        inlineStatusH.isActive = true
+
+        let minTarget = DesignTokens.minPointerTarget
 
         scanErrorsBtn.font = DesignTokens.fontMicro(10.5)
         scanErrorsBtn.cornerRadius = DesignTokens.radiusControl
@@ -209,17 +244,20 @@ public final class AutoInboxRulesWindowController: NSWindowController, NSWindowD
         scanErrorsBtn.target = self
         scanErrorsBtn.action = #selector(showScanErrorDetails)
         scanErrorsBtn.translatesAutoresizingMaskIntoConstraints = false
-        scanErrorsBtn.heightAnchor.constraint(equalToConstant: 22).isActive = true
+        let scanErrorsH = scanErrorsBtn.heightAnchor.constraint(equalToConstant: minTarget)
+        scanErrorsBtnHeightConstraint = scanErrorsH
+        scanErrorsH.isActive = true
 
         scanNowIconBtn.symbolPointSize = 11
         scanNowIconBtn.onClick = { [weak self] in
             self?.scanAllNow()
         }
         scanNowIconBtn.translatesAutoresizingMaskIntoConstraints = false
-        NSLayoutConstraint.activate([
-            scanNowIconBtn.widthAnchor.constraint(equalToConstant: 22),
-            scanNowIconBtn.heightAnchor.constraint(equalToConstant: 22),
-        ])
+        let scanNowW = scanNowIconBtn.widthAnchor.constraint(equalToConstant: minTarget)
+        let scanNowH = scanNowIconBtn.heightAnchor.constraint(equalToConstant: minTarget)
+        scanNowWidthConstraint = scanNowW
+        scanNowHeightConstraint = scanNowH
+        NSLayoutConstraint.activate([scanNowW, scanNowH])
 
         dismissAllIconBtn.symbolPointSize = 10.5
         dismissAllIconBtn.isHidden = true
@@ -227,10 +265,11 @@ public final class AutoInboxRulesWindowController: NSWindowController, NSWindowD
             self?.clearAllPending()
         }
         dismissAllIconBtn.translatesAutoresizingMaskIntoConstraints = false
-        NSLayoutConstraint.activate([
-            dismissAllIconBtn.widthAnchor.constraint(equalToConstant: 22),
-            dismissAllIconBtn.heightAnchor.constraint(equalToConstant: 22),
-        ])
+        let dismissAllW = dismissAllIconBtn.widthAnchor.constraint(equalToConstant: minTarget)
+        let dismissAllH = dismissAllIconBtn.heightAnchor.constraint(equalToConstant: minTarget)
+        dismissAllWidthConstraint = dismissAllW
+        dismissAllHeightConstraint = dismissAllH
+        NSLayoutConstraint.activate([dismissAllW, dismissAllH])
 
         approveAllBtn.title = GotooL10n.text("autoInbox.reviewChanges", defaultValue: "Review Changes")
         approveAllBtn.symbolName = "checkmark.circle"
@@ -247,7 +286,9 @@ public final class AutoInboxRulesWindowController: NSWindowController, NSWindowD
         approveAllBtn.target = self
         approveAllBtn.action = #selector(approveAllPending)
         approveAllBtn.translatesAutoresizingMaskIntoConstraints = false
-        approveAllBtn.heightAnchor.constraint(equalToConstant: 22).isActive = true
+        let approveAllH = approveAllBtn.heightAnchor.constraint(equalToConstant: minTarget)
+        approveAllBtnHeightConstraint = approveAllH
+        approveAllH.isActive = true
 
         let rightStack = NSStackView(views: [inlineStatusLabel, scanErrorsBtn, scanNowIconBtn, dismissAllIconBtn, approveAllBtn])
         rightStack.orientation = .horizontal
@@ -255,12 +296,15 @@ public final class AutoInboxRulesWindowController: NSWindowController, NSWindowD
         rightStack.spacing = 4
         rightStack.translatesAutoresizingMaskIntoConstraints = false
 
+        let tabSegH = tabSeg.heightAnchor.constraint(equalToConstant: minTarget)
+        tabSegHeightConstraint = tabSegH
+
         embeddedHeaderAccessoryView.addSubview(tabSeg)
         embeddedHeaderAccessoryView.addSubview(rightStack)
         NSLayoutConstraint.activate([
             tabSeg.leadingAnchor.constraint(equalTo: embeddedHeaderAccessoryView.leadingAnchor),
             tabSeg.centerYAnchor.constraint(equalTo: embeddedHeaderAccessoryView.centerYAnchor),
-            tabSeg.heightAnchor.constraint(equalToConstant: 22),
+            tabSegH,
 
             rightStack.trailingAnchor.constraint(equalTo: embeddedHeaderAccessoryView.trailingAnchor),
             rightStack.centerYAnchor.constraint(equalTo: embeddedHeaderAccessoryView.centerYAnchor),
@@ -379,19 +423,24 @@ public final class AutoInboxRulesWindowController: NSWindowController, NSWindowD
         astPreviewStrip.translatesAutoresizingMaskIntoConstraints = false
         astPreviewHairline.translatesAutoresizingMaskIntoConstraints = false
         astPreviewLbl.font = DesignTokens.fontSmall(10.5)
-        astPreviewLbl.lineBreakMode = .byTruncatingTail
+        astPreviewLbl.maximumNumberOfLines = 0
+        astPreviewLbl.lineBreakMode = .byWordWrapping
         astPreviewLbl.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
         astPreviewLbl.translatesAutoresizingMaskIntoConstraints = false
         astPreviewStrip.addSubview(astPreviewLbl)
         astPreviewStrip.addSubview(astPreviewHairline)
 
-        configureTable(rulesTable, identifier: "rule", rowHeight: 40)
+        configureTable(rulesTable, identifier: "rule", rowHeight: 48)
         GotooAccessibilityHelpers.labelTable(
             rulesTable,
             label: GotooL10n.text("autoInbox.rulesTable.accessibilityLabel", defaultValue: "Auto-organize rules list")
         )
         let rulesScroll = DualHostWindowChrome.makeBorderlessScrollView(documentView: rulesTable)
         configureEmptyRulesBox()
+
+        rulesContainer.onLayout = { [weak self] in
+            self?.updateEmptyRulesPresetLayout()
+        }
 
         for v: NSView in [rulesInputStrip, astPreviewStrip, rulesScroll, emptyRulesBox] {
             rulesContainer.addSubview(v)
@@ -404,25 +453,48 @@ public final class AutoInboxRulesWindowController: NSWindowController, NSWindowD
         topToAst.isActive = false
         topToInput.isActive = true
 
+        let rulesInputMinH = rulesInputStrip.heightAnchor.constraint(greaterThanOrEqualToConstant: 34)
+        rulesInputStripMinHeightConstraint = rulesInputMinH
+        let promptH = promptField.heightAnchor.constraint(equalToConstant: minTarget)
+        promptFieldHeightConstraint = promptH
+        let execPopW = execModePop.widthAnchor.constraint(equalToConstant: 148)
+        execPopW.priority = .defaultHigh
+        execModePopWidthConstraint = execPopW
+        let execPopH = execModePop.heightAnchor.constraint(equalToConstant: minTarget)
+        execModePopHeightConstraint = execPopH
+        let cancelH = cancelEditBtn.heightAnchor.constraint(equalToConstant: minTarget)
+        cancelEditBtnHeightConstraint = cancelH
+        let addH = addRuleBtn.heightAnchor.constraint(equalToConstant: minTarget)
+        addRuleBtnHeightConstraint = addH
+        let astStripMinH = astPreviewStrip.heightAnchor.constraint(greaterThanOrEqualToConstant: 22)
+        astPreviewStripMinHeightConstraint = astStripMinH
+
         NSLayoutConstraint.activate([
             rulesInputStrip.topAnchor.constraint(equalTo: rulesContainer.topAnchor),
             rulesInputStrip.leadingAnchor.constraint(equalTo: rulesContainer.leadingAnchor),
             rulesInputStrip.trailingAnchor.constraint(equalTo: rulesContainer.trailingAnchor),
-            rulesInputStrip.heightAnchor.constraint(equalToConstant: 34),
+            rulesInputMinH,
 
             promptField.leadingAnchor.constraint(equalTo: rulesInputStrip.leadingAnchor, constant: 10),
             promptField.centerYAnchor.constraint(equalTo: rulesInputStrip.centerYAnchor),
+            promptField.topAnchor.constraint(greaterThanOrEqualTo: rulesInputStrip.topAnchor, constant: 5),
+            promptField.bottomAnchor.constraint(lessThanOrEqualTo: rulesInputStrip.bottomAnchor, constant: -5),
             promptField.trailingAnchor.constraint(equalTo: execModePop.leadingAnchor, constant: -6),
-            promptField.heightAnchor.constraint(equalToConstant: 24),
+            promptH,
 
             execModePop.centerYAnchor.constraint(equalTo: rulesInputStrip.centerYAnchor),
+            execModePop.topAnchor.constraint(greaterThanOrEqualTo: rulesInputStrip.topAnchor, constant: 5),
+            execModePop.bottomAnchor.constraint(lessThanOrEqualTo: rulesInputStrip.bottomAnchor, constant: -5),
             execModePop.trailingAnchor.constraint(equalTo: ruleActionStack.leadingAnchor, constant: -6),
-            execModePop.widthAnchor.constraint(equalToConstant: 148),
-            execModePop.heightAnchor.constraint(equalToConstant: 22),
+            execPopW,
+            execModePop.widthAnchor.constraint(lessThanOrEqualTo: rulesInputStrip.widthAnchor, multiplier: 0.45),
+            execPopH,
 
-            cancelEditBtn.heightAnchor.constraint(equalToConstant: 22),
-            addRuleBtn.heightAnchor.constraint(equalToConstant: 22),
+            cancelH,
+            addH,
             ruleActionStack.centerYAnchor.constraint(equalTo: rulesInputStrip.centerYAnchor),
+            ruleActionStack.topAnchor.constraint(greaterThanOrEqualTo: rulesInputStrip.topAnchor, constant: 5),
+            ruleActionStack.bottomAnchor.constraint(lessThanOrEqualTo: rulesInputStrip.bottomAnchor, constant: -5),
             ruleActionStack.trailingAnchor.constraint(equalTo: rulesInputStrip.trailingAnchor, constant: -10),
 
             rulesInputHairline.leadingAnchor.constraint(equalTo: rulesInputStrip.leadingAnchor),
@@ -433,11 +505,12 @@ public final class AutoInboxRulesWindowController: NSWindowController, NSWindowD
             astPreviewStrip.topAnchor.constraint(equalTo: rulesInputStrip.bottomAnchor),
             astPreviewStrip.leadingAnchor.constraint(equalTo: rulesContainer.leadingAnchor),
             astPreviewStrip.trailingAnchor.constraint(equalTo: rulesContainer.trailingAnchor),
-            astPreviewStrip.heightAnchor.constraint(equalToConstant: 22),
+            astStripMinH,
 
             astPreviewLbl.leadingAnchor.constraint(equalTo: astPreviewStrip.leadingAnchor, constant: 10),
             astPreviewLbl.trailingAnchor.constraint(equalTo: astPreviewStrip.trailingAnchor, constant: -10),
-            astPreviewLbl.centerYAnchor.constraint(equalTo: astPreviewStrip.centerYAnchor),
+            astPreviewLbl.topAnchor.constraint(equalTo: astPreviewStrip.topAnchor, constant: 4),
+            astPreviewLbl.bottomAnchor.constraint(equalTo: astPreviewStrip.bottomAnchor, constant: -4),
 
             astPreviewHairline.leadingAnchor.constraint(equalTo: astPreviewStrip.leadingAnchor),
             astPreviewHairline.trailingAnchor.constraint(equalTo: astPreviewStrip.trailingAnchor),
@@ -470,15 +543,13 @@ public final class AutoInboxRulesWindowController: NSWindowController, NSWindowD
     }
 
     private func configureEmptyRulesBox() {
-        if let img = NSImage(systemSymbolName: "wand.and.stars", accessibilityDescription: nil) {
-            let cfg = NSImage.SymbolConfiguration(pointSize: 18, weight: .light)
-            let styled = img.withSymbolConfiguration(cfg) ?? img
-            styled.isTemplate = true
-            emptyRulesIcon.image = styled
-        }
+        updateEmptyRulesIconImage()
         emptyRulesIcon.imageScaling = .scaleProportionallyUpOrDown
         emptyRulesTitle.font = DesignTokens.fontMedium(11.5)
         emptyRulesTitle.alignment = .center
+        emptyRulesTitle.maximumNumberOfLines = 0
+        emptyRulesTitle.lineBreakMode = .byWordWrapping
+        emptyRulesTitle.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
 
         for (btn, sel, tip) in [
             (
@@ -506,33 +577,96 @@ public final class AutoInboxRulesWindowController: NSWindowController, NSWindowD
             btn.toolTip = tip
             btn.target = self
             btn.action = sel
+            btn.translatesAutoresizingMaskIntoConstraints = false
         }
 
+        emptyRulesPresetStack.orientation = .horizontal
+        emptyRulesPresetStack.alignment = .centerY
+        emptyRulesPresetStack.spacing = 6
+        emptyRulesPresetStack.setViews([presetInvoiceBtn, presetInstallerBtn], in: .leading)
+        emptyRulesPresetStack.translatesAutoresizingMaskIntoConstraints = false
+
+        let presetInvoiceH = presetInvoiceBtn.heightAnchor.constraint(greaterThanOrEqualToConstant: DesignTokens.minPointerTarget)
+        let presetInstallerH = presetInstallerBtn.heightAnchor.constraint(greaterThanOrEqualToConstant: DesignTokens.minPointerTarget)
+        presetInvoiceBtnHeightConstraint = presetInvoiceH
+        presetInstallerBtnHeightConstraint = presetInstallerH
+
         emptyRulesBox.translatesAutoresizingMaskIntoConstraints = false
-        for v: NSView in [emptyRulesIcon, emptyRulesTitle, presetInvoiceBtn, presetInstallerBtn] {
+        for v: NSView in [emptyRulesIcon, emptyRulesTitle, emptyRulesPresetStack] {
             v.translatesAutoresizingMaskIntoConstraints = false
             emptyRulesBox.addSubview(v)
         }
-        let iconSz: CGFloat = 20
+        let iconSz = DesignTokens.scaledDimension(20)
+        let iconW = emptyRulesIcon.widthAnchor.constraint(equalToConstant: iconSz)
+        let iconH = emptyRulesIcon.heightAnchor.constraint(equalToConstant: iconSz)
+        emptyRulesIconWidthConstraint = iconW
+        emptyRulesIconHeightConstraint = iconH
         NSLayoutConstraint.activate([
             emptyRulesIcon.topAnchor.constraint(equalTo: emptyRulesBox.topAnchor),
             emptyRulesIcon.centerXAnchor.constraint(equalTo: emptyRulesBox.centerXAnchor),
-            emptyRulesIcon.widthAnchor.constraint(equalToConstant: iconSz),
-            emptyRulesIcon.heightAnchor.constraint(equalToConstant: iconSz),
+            iconW,
+            iconH,
             emptyRulesTitle.topAnchor.constraint(equalTo: emptyRulesIcon.bottomAnchor, constant: 3),
             emptyRulesTitle.centerXAnchor.constraint(equalTo: emptyRulesBox.centerXAnchor),
-            presetInvoiceBtn.topAnchor.constraint(equalTo: emptyRulesTitle.bottomAnchor, constant: 6),
-            presetInvoiceBtn.leadingAnchor.constraint(equalTo: emptyRulesBox.leadingAnchor),
-            presetInvoiceBtn.bottomAnchor.constraint(equalTo: emptyRulesBox.bottomAnchor),
-            presetInstallerBtn.centerYAnchor.constraint(equalTo: presetInvoiceBtn.centerYAnchor),
-            presetInstallerBtn.leadingAnchor.constraint(equalTo: presetInvoiceBtn.trailingAnchor, constant: 6),
-            presetInstallerBtn.trailingAnchor.constraint(equalTo: emptyRulesBox.trailingAnchor),
+            emptyRulesTitle.leadingAnchor.constraint(greaterThanOrEqualTo: emptyRulesBox.leadingAnchor),
+            emptyRulesTitle.trailingAnchor.constraint(lessThanOrEqualTo: emptyRulesBox.trailingAnchor),
+            emptyRulesPresetStack.topAnchor.constraint(equalTo: emptyRulesTitle.bottomAnchor, constant: 6),
+            emptyRulesPresetStack.centerXAnchor.constraint(equalTo: emptyRulesBox.centerXAnchor),
+            emptyRulesPresetStack.leadingAnchor.constraint(greaterThanOrEqualTo: emptyRulesBox.leadingAnchor),
+            emptyRulesPresetStack.trailingAnchor.constraint(lessThanOrEqualTo: emptyRulesBox.trailingAnchor),
+            emptyRulesPresetStack.bottomAnchor.constraint(equalTo: emptyRulesBox.bottomAnchor),
+            presetInvoiceH,
+            presetInstallerH,
         ])
+        updateEmptyRulesPresetLayout()
         rebuildKeyViewLoop()
     }
 
+    private func updateEmptyRulesIconImage() {
+        if let img = NSImage(systemSymbolName: "wand.and.stars", accessibilityDescription: nil) {
+            let cfg = NSImage.SymbolConfiguration(pointSize: DesignTokens.scaledDimension(18), weight: .light)
+            let styled = img.withSymbolConfiguration(cfg) ?? img
+            styled.isTemplate = true
+            emptyRulesIcon.image = styled
+        }
+    }
+
+    private func updateEmptyRulesPresetLayout() {
+        let invoiceW = ceil(presetInvoiceBtn.intrinsicContentSize.width)
+        let installerW = ceil(presetInstallerBtn.intrinsicContentSize.width)
+        let horizontalNeeded = invoiceW + installerW + emptyRulesPresetStack.spacing + 24
+        let availableW = rulesContainer.bounds.width
+        let shouldStackVertically =
+            DesignTokens.activeTextScale > 1.0
+            || (availableW > 0 && availableW < horizontalNeeded)
+        let targetOrientation: NSUserInterfaceLayoutOrientation = shouldStackVertically ? .vertical : .horizontal
+        if emptyRulesPresetStack.orientation != targetOrientation {
+            emptyRulesPresetStack.orientation = targetOrientation
+            emptyRulesPresetStack.alignment = shouldStackVertically ? .centerX : .centerY
+            emptyRulesBox.needsLayout = true
+        }
+    }
+
+    private func scaledExecModePopWidth() -> CGFloat {
+        let font = DesignTokens.fontSmall(12)
+        let maxTitleW = RuleExecutionMode.allCases.reduce(CGFloat(0)) { partial, mode in
+            let w = (mode.localizedTitle as NSString).size(withAttributes: [.font: font]).width
+            return max(partial, ceil(w))
+        }
+        let baseWidth: CGFloat = 148
+        if DesignTokens.activeTextScale <= 1.0 {
+            return max(baseWidth, maxTitleW + 34)
+        }
+        return max(DesignTokens.scaledDimension(baseWidth), maxTitleW + 40)
+    }
+
     public func rebuildKeyViewLoop() {
-        DualHostWindowChrome.rebuildKeyViewLoop(window: window, rootView: rootView, isEmbedded: isEmbedded)
+        DualHostWindowChrome.rebuildKeyViewLoop(
+            window: window,
+            rootView: rootView,
+            isEmbedded: isEmbedded,
+            onEmbeddedRebuild: onKeyViewLoopNeedsRebuild
+        )
     }
 
     public func applyTheme() {
@@ -574,8 +708,99 @@ public final class AutoInboxRulesWindowController: NSWindowController, NSWindowD
     }
 
     public func applyTextScale() {
+        let isScaled = DesignTokens.activeTextScale > 1.0
+        let scaledTarget = DesignTokens.scaledDimension(DesignTokens.minPointerTarget)
+
+        tabSeg.applyTextScale()
+        tabSegHeightConstraint?.constant =
+            isScaled
+            ? max(scaledTarget, ceil(tabSeg.intrinsicContentSize.height))
+            : DesignTokens.minPointerTarget
+
+        let inlineFont = DesignTokens.fontSmall(10.5)
+        inlineStatusLabel.font = inlineFont
+        let inlineLineH = ceil(inlineFont.ascender - inlineFont.descender)
+        inlineStatusHeightConstraint?.constant =
+            isScaled
+            ? max(DesignTokens.scaledDimension(22), inlineLineH + 6)
+            : 22
+
+        scanErrorsBtn.font = DesignTokens.fontMicro(10.5)
+        scanErrorsBtn.invalidateIntrinsicContentSize()
+        scanErrorsBtnHeightConstraint?.constant =
+            isScaled
+            ? max(scaledTarget, ceil(scanErrorsBtn.intrinsicContentSize.height))
+            : DesignTokens.minPointerTarget
+
+        scanNowIconBtn.symbolPointSize = DesignTokens.scaledDimension(11)
+        scanNowWidthConstraint?.constant = scaledTarget
+        scanNowHeightConstraint?.constant = scaledTarget
+
+        dismissAllIconBtn.symbolPointSize = DesignTokens.scaledDimension(10.5)
+        dismissAllWidthConstraint?.constant = scaledTarget
+        dismissAllHeightConstraint?.constant = scaledTarget
+
+        approveAllBtn.font = DesignTokens.fontMicro(10.5)
+        approveAllBtn.symbolPointSize = DesignTokens.scaledDimension(10)
+        approveAllBtn.invalidateIntrinsicContentSize()
+        approveAllBtnHeightConstraint?.constant =
+            isScaled
+            ? max(scaledTarget, ceil(approveAllBtn.intrinsicContentSize.height))
+            : DesignTokens.minPointerTarget
+
+        rulesInputStripMinHeightConstraint?.constant = DesignTokens.scaledDimension(34)
+
+        promptField.font = DesignTokens.fontBody(12)
+        promptField.applyTextScale()
+        promptFieldHeightConstraint?.constant =
+            isScaled
+            ? max(scaledTarget, ceil(promptField.intrinsicContentSize.height))
+            : DesignTokens.minPointerTarget
+
+        execModePop.applyTextScale()
+        execModePopWidthConstraint?.constant = scaledExecModePopWidth()
+        execModePopHeightConstraint?.constant =
+            isScaled
+            ? max(scaledTarget, ceil(execModePop.intrinsicContentSize.height))
+            : DesignTokens.minPointerTarget
+
+        cancelEditBtn.font = DesignTokens.fontMicro(10.5)
+        cancelEditBtn.invalidateIntrinsicContentSize()
+        cancelEditBtnHeightConstraint?.constant =
+            isScaled
+            ? max(scaledTarget, ceil(cancelEditBtn.intrinsicContentSize.height))
+            : DesignTokens.minPointerTarget
+
+        addRuleBtn.font = DesignTokens.fontMicro(10.5)
+        addRuleBtn.symbolPointSize = DesignTokens.scaledDimension(9.5)
+        addRuleBtn.invalidateIntrinsicContentSize()
+        addRuleBtnHeightConstraint?.constant =
+            isScaled
+            ? max(scaledTarget, ceil(addRuleBtn.intrinsicContentSize.height))
+            : DesignTokens.minPointerTarget
+
+        astPreviewStripMinHeightConstraint?.constant = DesignTokens.scaledDimension(22)
+        astPreviewLbl.font = DesignTokens.fontSmall(10.5)
+
+        emptyPendingBox.applyTextScale()
+
+        let emptyIconSize = DesignTokens.scaledDimension(20)
+        emptyRulesIconWidthConstraint?.constant = emptyIconSize
+        emptyRulesIconHeightConstraint?.constant = emptyIconSize
+        updateEmptyRulesIconImage()
+        emptyRulesTitle.font = DesignTokens.fontMedium(11.5)
+        presetInvoiceBtn.font = DesignTokens.fontMicro(10.5)
+        presetInvoiceBtn.symbolPointSize = DesignTokens.scaledDimension(10)
+        presetInvoiceBtn.invalidateIntrinsicContentSize()
+        presetInvoiceBtnHeightConstraint?.constant = scaledTarget
+        presetInstallerBtn.font = DesignTokens.fontMicro(10.5)
+        presetInstallerBtn.symbolPointSize = DesignTokens.scaledDimension(10)
+        presetInstallerBtn.invalidateIntrinsicContentSize()
+        presetInstallerBtnHeightConstraint?.constant = scaledTarget
+        updateEmptyRulesPresetLayout()
+
         pendingTable.rowHeight = DesignTokens.scaledRowHeight(38)
-        rulesTable.rowHeight = DesignTokens.scaledRowHeight(40)
+        rulesTable.rowHeight = DesignTokens.scaledRowHeight(48)
         if pendingTable.numberOfRows > 0 {
             pendingTable.noteHeightOfRows(withIndexesChanged: IndexSet(integersIn: 0..<pendingTable.numberOfRows))
         }
@@ -584,6 +809,8 @@ public final class AutoInboxRulesWindowController: NSWindowController, NSWindowD
         }
         pendingTable.reloadData()
         rulesTable.reloadData()
+        embeddedHeaderAccessoryView.needsLayout = true
+        rootView.needsLayout = true
     }
 
     private func updateAstPreviewVisibility() {
@@ -718,15 +945,19 @@ public final class AutoInboxRulesWindowController: NSWindowController, NSWindowD
 
     private func beginEditingRule(_ rule: WatchRule) {
         editingRule = rule
+        promptField.showsValidationError = false
         promptField.stringValue = rule.naturalPrompt
         execModePop.selectCase(rule.executionMode, in: RuleExecutionMode.allCases)
         updateEditingButtonState()
         promptTextChanged()
-        window?.makeFirstResponder(promptField)
+        if let activeWindow = DualHostWindowChrome.activeWindow(window: window, rootView: rootView) {
+            activeWindow.makeFirstResponder(promptField.textField)
+        }
     }
 
     private func cancelEditingRule() {
         editingRule = nil
+        promptField.showsValidationError = false
         promptField.stringValue = ""
         execModePop.selectItem(at: 0)
         updateEditingButtonState()
@@ -861,6 +1092,7 @@ public final class AutoInboxRulesWindowController: NSWindowController, NSWindowD
         let p = promptField.stringValue
         hasCompiledMessage = false
         hasPreviewError = false
+        promptField.showsValidationError = false
         guard !p.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
             astPreviewLbl.textColor = theme.inkTertiary
             astPreviewLbl.stringValue = GotooL10n.text(
@@ -889,7 +1121,28 @@ public final class AutoInboxRulesWindowController: NSWindowController, NSWindowD
 
     @objc private func addRuleClicked() {
         let prompt = promptField.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !prompt.isEmpty else { return }
+        guard !prompt.isEmpty else {
+            let errorMessage = GotooL10n.text(
+                "autoInbox.error.emptyPrompt",
+                defaultValue: "Enter a rule description before adding a rule"
+            )
+            hasPreviewError = true
+            hasCompiledMessage = true
+            promptField.showsValidationError = true
+            astPreviewLbl.textColor = AppState.shared.resolvedTheme.danger
+            astPreviewLbl.setAccessibleStatus(
+                errorMessage,
+                priority: .high,
+                channel: .autoInbox,
+                service: announcementService,
+                element: announcementElement
+            )
+            updateAstPreviewVisibility()
+            if let activeWindow = DualHostWindowChrome.activeWindow(window: window, rootView: rootView) {
+                activeWindow.makeFirstResponder(promptField.textField)
+            }
+            return
+        }
         let mode = execModePop.selectedCase(from: RuleExecutionMode.allCases) ?? .reviewFirst
         let fallbackDir = editingRule.map { URL(fileURLWithPath: $0.watchDirectory) } ?? AppState.activeWindowState.activePane?.currentURL
         let compiled = WatchRuleCompiler.compile(
@@ -944,6 +1197,7 @@ public final class AutoInboxRulesWindowController: NSWindowController, NSWindowD
             return
         }
         hasPreviewError = false
+        promptField.showsValidationError = false
         editingRule = nil
         promptField.stringValue = ""
         updateEditingButtonState()
@@ -1119,7 +1373,29 @@ public final class AutoInboxRulesWindowController: NSWindowController, NSWindowD
         }
     }
 
+    private func announceMutationStatus(_ message: String) {
+        announcementService.announce(
+            message,
+            priority: .medium,
+            channel: .autoInbox,
+            element: announcementElement
+        )
+    }
+
+    private func isFocusInPendingSection() -> Bool {
+        guard let activeWindow = DualHostWindowChrome.activeWindow(window: window, rootView: rootView),
+            let responder = activeWindow.firstResponder as? NSView
+        else {
+            return false
+        }
+        return responder.isDescendant(of: pendingTable)
+            || responder === dismissAllIconBtn
+            || responder === approveAllBtn
+    }
+
     @objc private func clearAllPending() {
+        let clearedCount = pendingItems.count
+        let shouldRestoreFocus = isFocusInPendingSection()
         do {
             try engine.dismissAllPending()
         } catch {
@@ -1134,6 +1410,19 @@ public final class AutoInboxRulesWindowController: NSWindowController, NSWindowD
         }
         clearInlineErrorIfNeeded()
         reloadData()
+        announceMutationStatus(
+            String(
+                format: GotooL10n.text("autoInbox.status.clearedAllPending", defaultValue: "Cleared %d pending suggestions"),
+                clearedCount
+            )
+        )
+        if shouldRestoreFocus {
+            DualHostWindowChrome.restoreFallbackFocus(
+                in: window,
+                rootView: rootView,
+                fallbackControls: [scanNowIconBtn, tabSeg, pendingTable]
+            )
+        }
         onPendingChanged?()
     }
 
@@ -1148,6 +1437,8 @@ public final class AutoInboxRulesWindowController: NSWindowController, NSWindowD
 
     @objc private func skipSinglePending(_ sender: NSButton) {
         guard let item = pendingItems[safe: sender.tag] else { return }
+        let fileName = item.matchedURL.lastPathComponent
+        let focusSnapshot = DualHostWindowChrome.captureTableFocus(in: pendingTable, window: window, rootView: rootView)
         do {
             try engine.dismissPendingItem(id: item.id)
         } catch {
@@ -1162,6 +1453,19 @@ public final class AutoInboxRulesWindowController: NSWindowController, NSWindowD
         }
         clearInlineErrorIfNeeded()
         reloadData()
+        announceMutationStatus(
+            String(
+                format: GotooL10n.text("autoInbox.status.skippedPending", defaultValue: "Skipped suggestion for %@"),
+                fileName
+            )
+        )
+        DualHostWindowChrome.restoreTableFocus(
+            focusSnapshot,
+            in: pendingTable,
+            window: window,
+            rootView: rootView,
+            fallbackControls: [scanNowIconBtn, tabSeg, pendingTable]
+        )
         onPendingChanged?()
     }
 
@@ -1185,6 +1489,7 @@ public final class AutoInboxRulesWindowController: NSWindowController, NSWindowD
     }
 
     private func applySwitchedRuleMode(rule: WatchRule, nextMode: RuleExecutionMode) {
+        let focusSnapshot = DualHostWindowChrome.captureTableFocus(in: rulesTable, window: window, rootView: rootView)
         var updatedRule = rule
         updatedRule.executionMode = nextMode
         do {
@@ -1205,11 +1510,26 @@ public final class AutoInboxRulesWindowController: NSWindowController, NSWindowD
         }
         clearInlineErrorIfNeeded()
         reloadData()
+        announceMutationStatus(
+            String(
+                format: GotooL10n.text("autoInbox.status.ruleModeSwitched", defaultValue: "Switched \"%@\" to %@"),
+                rule.name,
+                nextMode.localizedTitle
+            )
+        )
+        DualHostWindowChrome.restoreTableFocus(
+            focusSnapshot,
+            in: rulesTable,
+            window: window,
+            rootView: rootView,
+            fallbackControls: [promptField.textField, rulesTable]
+        )
         onRulesChanged?()
     }
 
     @objc private func deleteRuleRow(_ sender: NSButton) {
         guard let rule = rules[safe: sender.tag] else { return }
+        let focusSnapshot = DualHostWindowChrome.captureTableFocus(in: rulesTable, window: window, rootView: rootView)
         do {
             try engine.deleteRule(id: rule.id)
         } catch {
@@ -1227,12 +1547,26 @@ public final class AutoInboxRulesWindowController: NSWindowController, NSWindowD
         }
         clearInlineErrorIfNeeded()
         reloadData()
+        announceMutationStatus(
+            String(
+                format: GotooL10n.text("autoInbox.status.ruleDeleted", defaultValue: "Deleted rule \"%@\""),
+                rule.name
+            )
+        )
+        DualHostWindowChrome.restoreTableFocus(
+            focusSnapshot,
+            in: rulesTable,
+            window: window,
+            rootView: rootView,
+            fallbackControls: [promptField.textField, rulesTable]
+        )
         onPendingChanged?()
         onRulesChanged?()
     }
 
     @objc private func toggleRuleRow(_ sender: GotooToggleSwitch) {
         guard let rule = rules[safe: sender.tag] else { return }
+        let focusSnapshot = DualHostWindowChrome.captureTableFocus(in: rulesTable, window: window, rootView: rootView)
         do {
             try engine.toggleRule(id: rule.id, enabled: sender.isOn)
         } catch {
@@ -1251,6 +1585,18 @@ public final class AutoInboxRulesWindowController: NSWindowController, NSWindowD
         }
         clearInlineErrorIfNeeded()
         reloadData()
+        let toggleStatusFormat =
+            sender.isOn
+            ? GotooL10n.text("autoInbox.status.ruleEnabled", defaultValue: "Enabled rule \"%@\"")
+            : GotooL10n.text("autoInbox.status.ruleDisabled", defaultValue: "Disabled rule \"%@\"")
+        announceMutationStatus(String(format: toggleStatusFormat, rule.name))
+        DualHostWindowChrome.restoreTableFocus(
+            focusSnapshot,
+            in: rulesTable,
+            window: window,
+            rootView: rootView,
+            fallbackControls: [promptField.textField, rulesTable]
+        )
         onRulesChanged?()
     }
 
@@ -1349,6 +1695,25 @@ public final class AutoInboxRulesWindowController: NSWindowController, NSWindowD
     internal func triggerShowScanErrorDetailsForTesting() {
         showScanErrorDetails()
     }
+
+    internal var pendingTableForTesting: NSTableView { pendingTable }
+    internal var rulesTableForTesting: NSTableView { rulesTable }
+    internal var promptFieldForTesting: GotooCapsuleTextField { promptField }
+    internal var execModePopForTesting: GotooPopUpButton { execModePop }
+    internal var tabSegForTesting: GotooSegmentedPill { tabSeg }
+    internal var scanErrorsBtnForTesting: GotooPillButton { scanErrorsBtn }
+    internal var scanNowIconBtnForTesting: IconToolButton { scanNowIconBtn }
+    internal var dismissAllIconBtnForTesting: IconToolButton { dismissAllIconBtn }
+    internal var approveAllBtnForTesting: GotooPillButton { approveAllBtn }
+    internal var cancelEditBtnForTesting: GotooPillButton { cancelEditBtn }
+    internal var addRuleBtnForTesting: GotooPillButton { addRuleBtn }
+    internal var astPreviewStripForTesting: BackgroundView { astPreviewStrip }
+    internal var astPreviewLabelForTesting: NSTextField { astPreviewLbl }
+    internal var rulesInputStripForTesting: BackgroundView { rulesInputStrip }
+    internal var emptyPendingBoxForTesting: PanelEmptyOverlayView { emptyPendingBox }
+    internal var emptyRulesPresetStackForTesting: NSStackView { emptyRulesPresetStack }
+    internal var presetInvoiceBtnForTesting: GotooPillButton { presetInvoiceBtn }
+    internal var presetInstallerBtnForTesting: GotooPillButton { presetInstallerBtn }
 }
 
 extension AutoInboxRulesWindowController: NSTableViewDataSource, NSTableViewDelegate {
@@ -1392,6 +1757,9 @@ extension AutoInboxRulesWindowController: NSTableViewDataSource, NSTableViewDele
 
 @MainActor
 private final class InboxPendingCell: NSTableCellView {
+    static let skipControlIdentifier = NSUserInterfaceItemIdentifier("autoInbox.pendingCell.skip")
+    static let reviewControlIdentifier = NSUserInterfaceItemIdentifier("autoInbox.pendingCell.review")
+
     private let titleLbl = NSTextField(labelWithString: "")
     private let subLbl = NSTextField(labelWithString: "")
     private let skipBtn = GotooPillButton(
@@ -1418,7 +1786,12 @@ private final class InboxPendingCell: NSTableCellView {
         skipBtn.font = DesignTokens.fontMicro(10.5)
         skipBtn.horizontalPadding = 7
         skipBtn.verticalPadding = 2
+        skipBtn.identifier = Self.skipControlIdentifier
         reviewBtn.controlSize = .small
+        reviewBtn.font = DesignTokens.fontMicro(10.5)
+        reviewBtn.horizontalPadding = 7
+        reviewBtn.verticalPadding = 2
+        reviewBtn.identifier = Self.reviewControlIdentifier
         for v: NSView in [titleLbl, subLbl, skipBtn, reviewBtn, divider] { addSubview(v) }
     }
 
@@ -1428,13 +1801,14 @@ private final class InboxPendingCell: NSTableCellView {
         super.layout()
         let w = bounds.width
         let h = bounds.height
+        let minTarget = DesignTokens.scaledDimension(DesignTokens.minPointerTarget)
         let reviewSize = reviewBtn.intrinsicContentSize
-        let reviewW = max(74, ceil(reviewSize.width))
-        let reviewH = min(h - 4, max(22, ceil(reviewSize.height)))
+        let reviewW = max(DesignTokens.scaledDimension(74), max(minTarget, ceil(reviewSize.width)))
+        let reviewH = min(max(minTarget, h - 4), max(minTarget, ceil(reviewSize.height)))
         reviewBtn.frame = NSRect(x: w - 12 - reviewW, y: floor((h - reviewH) / 2), width: reviewW, height: reviewH)
         let skipSize = skipBtn.intrinsicContentSize
-        let skipW = max(48, ceil(skipSize.width))
-        let skipH = min(h - 4, max(22, ceil(skipSize.height)))
+        let skipW = max(DesignTokens.scaledDimension(48), max(minTarget, ceil(skipSize.width)))
+        let skipH = min(max(minTarget, h - 4), max(minTarget, ceil(skipSize.height)))
         skipBtn.frame = NSRect(x: reviewBtn.frame.minX - 6 - skipW, y: floor((h - skipH) / 2), width: skipW, height: skipH)
         let textW = max(80, skipBtn.frame.minX - 20)
         let titleH = max(15, ceil(titleLbl.intrinsicContentSize.height))
@@ -1444,7 +1818,7 @@ private final class InboxPendingCell: NSTableCellView {
         let bottomY = max(2, floor((h - totalTextH) / 2))
         subLbl.frame = NSRect(x: 12, y: bottomY, width: textW, height: subH)
         titleLbl.frame = NSRect(x: 12, y: bottomY + subH + gap, width: textW, height: titleH)
-        divider.frame = NSRect(x: 12, y: 0, width: max(0, w - 24), height: 0.5)
+        divider.frame = NSRect(x: 12, y: 0, width: max(0, w - 24), height: DesignTokens.strokeHairline)
     }
 
     func configure(
@@ -1456,8 +1830,11 @@ private final class InboxPendingCell: NSTableCellView {
         approveAction: Selector,
         theme: ResolvedTheme
     ) {
-        titleLbl.stringValue = item.matchedURL.lastPathComponent
+        let fileName = item.matchedURL.lastPathComponent
+        titleLbl.font = DesignTokens.fontMedium(12)
+        titleLbl.stringValue = fileName
         titleLbl.textColor = theme.inkPrimary
+        subLbl.font = DesignTokens.fontSmall(10.5)
         subLbl.stringValue = String(
             format: GotooL10n.text("autoInbox.pendingCell.subtitle", defaultValue: "Rule \"%@\" · %@"),
             item.ruleName,
@@ -1466,9 +1843,25 @@ private final class InboxPendingCell: NSTableCellView {
         subLbl.textColor = theme.inkTertiary
         divider.isHidden = isLastRow
         divider.lineColor = theme.hairline.scalingAlpha(by: 0.95)
+        skipBtn.font = DesignTokens.fontMicro(10.5)
+        skipBtn.invalidateIntrinsicContentSize()
+        skipBtn.setAccessibilityLabel(
+            String(
+                format: GotooL10n.text("autoInbox.pendingCell.skipA11y", defaultValue: "Skip suggestion for %@"),
+                fileName
+            )
+        )
         skipBtn.tag = row
         skipBtn.target = target
         skipBtn.action = skipAction
+        reviewBtn.font = DesignTokens.fontMicro(10.5)
+        reviewBtn.invalidateIntrinsicContentSize()
+        reviewBtn.setAccessibilityLabel(
+            String(
+                format: GotooL10n.text("autoInbox.pendingCell.reviewA11y", defaultValue: "Review changes for %@"),
+                fileName
+            )
+        )
         reviewBtn.tag = row
         reviewBtn.target = target
         reviewBtn.action = approveAction
@@ -1478,6 +1871,11 @@ private final class InboxPendingCell: NSTableCellView {
 
 @MainActor
 private final class InboxRuleCell: NSTableCellView {
+    static let toggleControlIdentifier = NSUserInterfaceItemIdentifier("autoInbox.ruleCell.toggle")
+    static let modeControlIdentifier = NSUserInterfaceItemIdentifier("autoInbox.ruleCell.mode")
+    static let editControlIdentifier = NSUserInterfaceItemIdentifier("autoInbox.ruleCell.edit")
+    static let deleteControlIdentifier = NSUserInterfaceItemIdentifier("autoInbox.ruleCell.delete")
+
     private let toggle = GotooToggleSwitch(isOn: false)
     private let titleLbl = NSTextField(labelWithString: "")
     private let modeBtn = GotooPillButton(
@@ -1507,17 +1905,21 @@ private final class InboxRuleCell: NSTableCellView {
 
     override init(frame frameRect: NSRect) {
         super.init(frame: frameRect)
+        toggle.identifier = Self.toggleControlIdentifier
         titleLbl.font = DesignTokens.fontMedium(12)
         titleLbl.lineBreakMode = .byTruncatingTail
         modeBtn.controlSize = .small
         modeBtn.font = DesignTokens.fontMicro(10)
         modeBtn.cornerRadius = 5
         modeBtn.horizontalPadding = 6
-        modeBtn.verticalPadding = 1
+        modeBtn.verticalPadding = 2
+        modeBtn.identifier = Self.modeControlIdentifier
         astLbl.font = DesignTokens.fontSmall(10.5)
         astLbl.lineBreakMode = .byTruncatingTail
         editBtn.controlSize = .small
+        editBtn.identifier = Self.editControlIdentifier
         deleteBtn.controlSize = .small
+        deleteBtn.identifier = Self.deleteControlIdentifier
         for v: NSView in [toggle, titleLbl, modeBtn, astLbl, editBtn, deleteBtn, divider] { addSubview(v) }
     }
 
@@ -1527,20 +1929,28 @@ private final class InboxRuleCell: NSTableCellView {
         super.layout()
         let w = bounds.width
         let h = bounds.height
-        let iconBtnY = floor((h - 24) / 2)
-        toggle.frame = NSRect(x: 12, y: floor((h - 19) / 2), width: 34, height: 19)
-        deleteBtn.frame = NSRect(x: w - 36, y: iconBtnY, width: 24, height: 24)
-        editBtn.frame = NSRect(x: deleteBtn.frame.minX - 28, y: iconBtnY, width: 24, height: 24)
+        let minTarget = DesignTokens.scaledDimension(DesignTokens.minPointerTarget)
+        let toggleIntrinsic = toggle.intrinsicContentSize
+        let toggleW = max(toggleIntrinsic.width, DesignTokens.scaledDimension(toggleIntrinsic.width))
+        let toggleH = max(toggleIntrinsic.height, minTarget)
+        toggle.frame = NSRect(x: 12, y: floor((h - toggleH) / 2), width: toggleW, height: toggleH)
+
+        let iconBtnSize = minTarget
+        let iconBtnY = floor((h - iconBtnSize) / 2)
+        deleteBtn.frame = NSRect(x: w - 12 - iconBtnSize, y: iconBtnY, width: iconBtnSize, height: iconBtnSize)
+        editBtn.frame = NSRect(x: deleteBtn.frame.minX - 4 - iconBtnSize, y: iconBtnY, width: iconBtnSize, height: iconBtnSize)
+
+        let textX = toggle.frame.maxX + 8
         let titleH = max(15, ceil(titleLbl.intrinsicContentSize.height))
         let modeSize = modeBtn.intrinsicContentSize
-        let badgeW = max(72, ceil(modeSize.width))
-        let modeH = max(18, ceil(modeSize.height))
+        let badgeW = max(DesignTokens.scaledDimension(72), max(minTarget, ceil(modeSize.width)))
+        let modeH = max(minTarget, ceil(modeSize.height))
         let astH = max(14, ceil(astLbl.intrinsicContentSize.height))
         let bottomRowH = max(modeH, astH)
         let gap: CGFloat = 2
         let totalTextH = titleH + gap + bottomRowH
         let bottomY = max(2, floor((h - totalTextH) / 2))
-        modeBtn.frame = NSRect(x: 54, y: bottomY + floor((bottomRowH - modeH) / 2), width: badgeW, height: modeH)
+        modeBtn.frame = NSRect(x: textX, y: bottomY + floor((bottomRowH - modeH) / 2), width: badgeW, height: modeH)
         let astX = modeBtn.frame.maxX + 6
         astLbl.frame = NSRect(
             x: astX,
@@ -1548,8 +1958,8 @@ private final class InboxRuleCell: NSTableCellView {
             width: max(60, editBtn.frame.minX - astX - 8),
             height: astH
         )
-        titleLbl.frame = NSRect(x: 54, y: bottomY + bottomRowH + gap, width: max(80, editBtn.frame.minX - 62), height: titleH)
-        divider.frame = NSRect(x: 54, y: 0, width: max(0, w - 66), height: 0.5)
+        titleLbl.frame = NSRect(x: textX, y: bottomY + bottomRowH + gap, width: max(80, editBtn.frame.minX - textX - 8), height: titleH)
+        divider.frame = NSRect(x: textX, y: 0, width: max(0, w - textX - 12), height: DesignTokens.strokeHairline)
     }
 
     func configure(
@@ -1564,30 +1974,73 @@ private final class InboxRuleCell: NSTableCellView {
         deleteAction: Selector,
         theme: ResolvedTheme
     ) {
+        let trimmedRuleName = rule.name.trimmingCharacters(in: .whitespacesAndNewlines)
+        let ruleName = trimmedRuleName.isEmpty ? rule.naturalPrompt : trimmedRuleName
+        let toggleStateText =
+            rule.isEnabled
+            ? GotooL10n.text("autoInbox.ruleCell.stateEnabled", defaultValue: "Enabled")
+            : GotooL10n.text("autoInbox.ruleCell.stateDisabled", defaultValue: "Disabled")
+
         toggle.isOn = rule.isEnabled
+        toggle.setAccessibilityLabel(
+            GotooAccessibilityHelpers.stateAwareLabel(
+                baseLabel: String(
+                    format: GotooL10n.text("autoInbox.ruleCell.toggleA11y", defaultValue: "Toggle rule %@"),
+                    ruleName
+                ),
+                stateSuffix: toggleStateText
+            )
+        )
         toggle.tag = row
         toggle.target = target
         toggle.action = toggleAction
 
+        titleLbl.font = DesignTokens.fontMedium(12)
         titleLbl.stringValue = rule.naturalPrompt
         titleLbl.textColor = rule.isEnabled ? theme.inkPrimary : theme.inkTertiary
 
+        modeBtn.font = DesignTokens.fontMicro(10)
         modeBtn.title = rule.executionMode.localizedTitle
         modeBtn.style = (rule.executionMode == .autoWithJournal) ? .accent : .neutral
+        modeBtn.invalidateIntrinsicContentSize()
+        modeBtn.setAccessibilityLabel(
+            GotooAccessibilityHelpers.stateAwareLabel(
+                baseLabel: String(
+                    format: GotooL10n.text("autoInbox.ruleCell.modeA11y", defaultValue: "Execution mode for %@"),
+                    ruleName
+                ),
+                stateSuffix: rule.executionMode.localizedTitle
+            )
+        )
         modeBtn.tag = row
         modeBtn.target = target
         modeBtn.action = modeAction
 
+        astLbl.font = DesignTokens.fontSmall(10.5)
         astLbl.stringValue = astSummary.replacingOccurrences(of: " · →", with: " →")
         astLbl.textColor = theme.inkTertiary
 
         divider.isHidden = isLastRow
         divider.lineColor = theme.hairline.scalingAlpha(by: 0.95)
 
+        editBtn.symbolPointSize = DesignTokens.scaledDimension(11.5)
+        editBtn.setAccessibilityLabel(
+            String(
+                format: GotooL10n.text("autoInbox.ruleCell.editA11y", defaultValue: "Edit rule %@"),
+                ruleName
+            )
+        )
         editBtn.tag = row
         editBtn.target = target
         editBtn.action = editAction
 
+        deleteBtn.symbolPointSize = DesignTokens.scaledDimension(11.5)
+        deleteBtn.setAccessibilityLabel(
+            String(
+                format: GotooL10n.text("autoInbox.ruleCell.deleteA11y", defaultValue: "Delete rule %@"),
+                ruleName
+            )
+        )
         deleteBtn.tag = row
         deleteBtn.target = target
         deleteBtn.action = deleteAction

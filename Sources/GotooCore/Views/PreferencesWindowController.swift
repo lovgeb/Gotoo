@@ -34,6 +34,27 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
     public var currentDefaultFileManagerSummaryText: String? { defaultFileManagerStatusLabel?.stringValue }
     public var currentBodyScrollY: CGFloat { bodyScroll.contentView.bounds.origin.y }
     public var currentEditorChoiceNamesForTesting: [String] { editorChoices.map(\.name) }
+    internal var uploadBandwidthLimitFieldForTesting: GotooCapsuleTextField? { uploadBandwidthLimitField }
+    internal var downloadBandwidthLimitFieldForTesting: GotooCapsuleTextField? { downloadBandwidthLimitField }
+
+    internal func commitBandwidthLimitsForTesting(uploadText: String, downloadText: String) {
+        uploadBandwidthLimitDebounce?.cancel()
+        uploadBandwidthLimitDebounce = nil
+        downloadBandwidthLimitDebounce?.cancel()
+        downloadBandwidthLimitDebounce = nil
+        uploadBandwidthLimitField?.stringValue = uploadText
+        downloadBandwidthLimitField?.stringValue = downloadText
+        let uploadLimit = Self.parsedBandwidthLimitKBps(from: uploadText)
+        let downloadLimit = Self.parsedBandwidthLimitKBps(from: downloadText)
+        isCommittingBandwidthLimits = true
+        defer { isCommittingBandwidthLimits = false }
+        AppState.shared.updateSettings {
+            $0.uploadBandwidthLimitKBps = uploadLimit
+            $0.downloadBandwidthLimitKBps = downloadLimit
+        }
+        TaskQueue.shared.uploadBandwidthLimitKBps = uploadLimit
+        TaskQueue.shared.downloadBandwidthLimitKBps = downloadLimit
+    }
 
     public var renderedTextsInBodyForTesting: [String] {
         var result: [String] = []
@@ -199,10 +220,12 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
     private var uploadBandwidthLimitDebounce: DispatchWorkItem?
     private var downloadBandwidthLimitField: GotooCapsuleTextField?
     private var downloadBandwidthLimitDebounce: DispatchWorkItem?
+    private var isCommittingBandwidthLimits = false
     private var sshDefaultUsernameField: GotooCapsuleTextField?
     private var sshDefaultUsernameDebounce: DispatchWorkItem?
     private var newColorRuleExtField: GotooCapsuleTextField?
     private var newSkipRulePatternField: GotooCapsuleTextField?
+    private var newEditorRuleExtensionsField: GotooCapsuleTextField?
     private var newTemplatePatternField: GotooCapsuleTextField?
     private var newQuickLaunchNameField: GotooCapsuleTextField?
     private var newQuickLaunchTargetField: GotooCapsuleTextField?
@@ -422,6 +445,12 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
             self,
             selector: #selector(handleProfileSyncStatusNotification),
             name: ProfileSyncCoordinator.statusDidChangeNotification,
+            object: nil
+        )
+        NotificationCenter.default.addObserver(
+            self,
+            selector: #selector(handleBandwidthLimitsDidChangeNotification),
+            name: TaskQueue.bandwidthLimitsDidChangeNotification,
             object: nil
         )
     }
@@ -2720,7 +2749,7 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
                     title: GotooL10n.text("prefs.general.tasks.uploadLimitTitle", defaultValue: "Upload Speed Limit (KB/s)"),
                     subtitle: GotooL10n.text(
                         "prefs.general.tasks.uploadLimitSub",
-                        defaultValue: "Maximum SFTP and FTP upload bandwidth in KB/s; set 0 or leave blank for unlimited"
+                        defaultValue: "Maximum upload bandwidth in KB/s for WebDAV, cloud drives, SFTP, and FTP; set 0 or leave blank for unlimited"
                     ),
                     field: uploadLimitField
                 ),
@@ -2728,7 +2757,7 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
                     title: GotooL10n.text("prefs.general.tasks.downloadLimitTitle", defaultValue: "Download Speed Limit (KB/s)"),
                     subtitle: GotooL10n.text(
                         "prefs.general.tasks.downloadLimitSub",
-                        defaultValue: "Maximum SFTP and FTP download bandwidth in KB/s; set 0 or leave blank for unlimited"
+                        defaultValue: "Maximum download bandwidth in KB/s for WebDAV, cloud drives, SFTP, and FTP; set 0 or leave blank for unlimited"
                     ),
                     field: downloadLimitField
                 ),
@@ -2774,6 +2803,132 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
                     field: diffCmdField
                 ),
             ], to: doc, x: cardX, y: y, width: cardW, theme: theme)
+
+        var editorRuleRows: [SettingRow] = []
+        let editorRulesHeaderTitle = GotooL10n.text(
+            "prefs.general.editorRules.title",
+            defaultValue: "Per-Extension Editor Rules"
+        )
+        let editorRulesHeaderSub = GotooL10n.text(
+            "prefs.general.editorRules.subtitle",
+            defaultValue: "Map file extensions (e.g. md, swift, sql) to specific apps for \"Open in Editor\". Unmatched files use the default editor above."
+        )
+        let editorRulesHeaderH = scaledManageRowHeight(
+            title: editorRulesHeaderTitle,
+            subtitle: editorRulesHeaderSub,
+            width: cardW,
+            hasSwatch: false,
+            extraTrailingWidth: 0
+        )
+        editorRuleRows.append(
+            .customView(height: editorRulesHeaderH) { [weak self] rowView, rowW, t in
+                self?.addRowLabelsFlipped(
+                    title: editorRulesHeaderTitle,
+                    subtitle: editorRulesHeaderSub,
+                    in: rowView,
+                    x: 14,
+                    rowH: editorRulesHeaderH,
+                    textW: max(120, rowW - 28),
+                    wrapSubtitle: true,
+                    theme: t
+                )
+            }
+        )
+
+        for rule in settings.fileTypeEditorRules {
+            let ruleID = rule.id
+            let ruleTitle =
+                rule.displayExtensions.isEmpty
+                ? GotooL10n.text("prefs.general.editorRules.noExtensions", defaultValue: "(No extensions)")
+                : rule.displayExtensions
+            let expandedAppPath = (rule.applicationPath as NSString).expandingTildeInPath
+            let abbreviatedAppPath = (expandedAppPath as NSString).abbreviatingWithTildeInPath
+            let appExists = !expandedAppPath.isEmpty && FileManager.default.fileExists(atPath: expandedAppPath)
+            let appDisplayName = QuickLaunchService.displayNameForApp(at: rule.applicationPath)
+            let ruleSub: String
+            if appExists {
+                ruleSub = "\(appDisplayName) · \(abbreviatedAppPath)"
+            } else {
+                ruleSub = String(
+                    format: GotooL10n.text(
+                        "prefs.general.editorRules.missingAppSub",
+                        defaultValue: "%@ (App not found — will fall back to default editor)"
+                    ),
+                    abbreviatedAppPath.isEmpty ? appDisplayName : abbreviatedAppPath
+                )
+            }
+            let editExtraW = max(24, DesignTokens.scaledDimension(24)) + 6
+            let manageRowH = scaledManageRowHeight(
+                title: ruleTitle,
+                subtitle: ruleSub,
+                width: cardW,
+                hasSwatch: false,
+                extraTrailingWidth: editExtraW
+            )
+            editorRuleRows.append(
+                .customView(height: manageRowH) { [weak self] rowView, rowW, t in
+                    self?.populateEditorRuleManageRow(
+                        in: rowView,
+                        width: rowW,
+                        height: manageRowH,
+                        title: ruleTitle,
+                        subtitle: ruleSub,
+                        ruleID: ruleID,
+                        isOn: rule.isEnabled,
+                        onToggle: { on in
+                            AppState.shared.updateSettings { s in
+                                if let idx = s.fileTypeEditorRules.firstIndex(where: { $0.id == ruleID }) {
+                                    s.fileTypeEditorRules[idx].isEnabled = on
+                                }
+                            }
+                        },
+                        theme: t
+                    )
+                }
+            )
+        }
+
+        let editorRuleAddField = GotooCapsuleTextField()
+        editorRuleAddField.font = DesignTokens.fontMonoDigits(11.5)
+        editorRuleAddField.placeholderString = GotooL10n.text(
+            "prefs.general.editorRules.placeholder",
+            defaultValue: "Extensions, e.g. md, markdown, sql"
+        )
+        editorRuleAddField.setAccessibilityLabel(
+            GotooL10n.text("prefs.accessibility.newEditorRuleExtensions", defaultValue: "New per-extension editor rule extensions")
+        )
+        assignDeterministicIdentifier(to: editorRuleAddField.textField, kind: "textField", key: "newEditorRuleExtensions")
+        self.newEditorRuleExtensionsField = editorRuleAddField
+
+        let addEditorRuleBtn = GotooPillButton(
+            title: GotooL10n.text("prefs.general.editorRules.addBtn", defaultValue: "Choose App & Add…"),
+            style: .accent
+        )
+        addEditorRuleBtn.controlSize = .small
+        addEditorRuleBtn.target = self
+        addEditorRuleBtn.action = #selector(addEditorRuleClicked)
+        assignDeterministicIdentifier(to: addEditorRuleBtn, kind: "button", key: "addEditorRule")
+
+        let editorAddFieldH = max(DesignTokens.scaledDimension(28), ceil(editorRuleAddField.intrinsicContentSize.height))
+        let editorAddBtnH = max(DesignTokens.scaledDimension(26), ceil(addEditorRuleBtn.intrinsicContentSize.height))
+        let editorAddRowH = max(DesignTokens.scaledDimension(44), max(editorAddFieldH, editorAddBtnH) + 16)
+        editorRuleRows.append(
+            .customView(height: editorAddRowH) { rowView, rowW, _ in
+                let addW = max(112, ceil(addEditorRuleBtn.intrinsicContentSize.width) + 12)
+                let btnY = max(4, floor((editorAddRowH - editorAddBtnH) / 2))
+                let fieldY = max(4, floor((editorAddRowH - editorAddFieldH) / 2))
+                addEditorRuleBtn.frame = NSRect(x: rowW - 14 - addW, y: btnY, width: addW, height: editorAddBtnH)
+                editorRuleAddField.frame = NSRect(
+                    x: 14,
+                    y: fieldY,
+                    width: max(120, addEditorRuleBtn.frame.minX - 10 - 14),
+                    height: editorAddFieldH
+                )
+                rowView.addSubview(editorRuleAddField)
+                rowView.addSubview(addEditorRuleBtn)
+            }
+        )
+        y = addSettingGroup(editorRuleRows, to: doc, x: cardX, y: y, width: cardW, theme: theme)
 
         y = addSectionHeading(
             GotooL10n.text("prefs.section.general.accessibility", defaultValue: "Accessibility Announcements"), to: doc, x: cardX, y: y, width: cardW,
@@ -6830,6 +6985,50 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
         addRowLabelsFlipped(title: title, subtitle: subtitle, in: rowView, x: 14, rowH: height, textW: textW, wrapSubtitle: true, theme: theme)
     }
 
+    private func populateEditorRuleManageRow(
+        in rowView: NSView,
+        width: CGFloat,
+        height: CGFloat,
+        title: String,
+        subtitle: String,
+        ruleID: UUID,
+        isOn: Bool,
+        onToggle: @escaping (Bool) -> Void,
+        theme: ResolvedTheme
+    ) {
+        let btnSize = max(24, DesignTokens.scaledDimension(24))
+        let swH: CGFloat = 20
+
+        let delBtn = GotooPillButton(
+            title: "", symbol: "trash", style: .ghost, compactIconOnly: true,
+            tooltip: GotooL10n.text("prefs.common.remove", defaultValue: "Remove"))
+        delBtn.controlSize = .small
+        delBtn.frame = NSRect(x: width - 14 - btnSize, y: max(2, floor((height - btnSize) / 2)), width: btnSize, height: btnSize)
+        delBtn.identifier = NSUserInterfaceItemIdentifier("editorrule:\(ruleID.uuidString)")
+        delBtn.target = self
+        delBtn.action = #selector(deleteManageItemClicked(_:))
+        rowView.addSubview(delBtn)
+
+        let editBtn = GotooPillButton(
+            title: "", symbol: "pencil", style: .ghost, compactIconOnly: true,
+            tooltip: GotooL10n.text("prefs.general.editorRules.editTooltip", defaultValue: "Edit editor rule"))
+        editBtn.controlSize = .small
+        editBtn.frame = NSRect(x: delBtn.frame.minX - 6 - btnSize, y: max(2, floor((height - btnSize) / 2)), width: btnSize, height: btnSize)
+        editBtn.identifier = NSUserInterfaceItemIdentifier("editorruleedit:\(ruleID.uuidString)")
+        editBtn.target = self
+        editBtn.action = #selector(editEditorRuleClicked(_:))
+        rowView.addSubview(editBtn)
+
+        let sw = GotooToggleSwitch(isOn: isOn, onToggle: onToggle)
+        sw.setAccessibilityLabel(title)
+        sw.identifier = NSUserInterfaceItemIdentifier("editorrule:\(ruleID.uuidString).toggle")
+        sw.frame = NSRect(x: editBtn.frame.minX - 10 - 36, y: max(2, floor((height - swH) / 2)), width: 36, height: swH)
+        rowView.addSubview(sw)
+
+        let textW = max(100, sw.frame.minX - 14 - 10)
+        addRowLabelsFlipped(title: title, subtitle: subtitle, in: rowView, x: 14, rowH: height, textW: textW, wrapSubtitle: true, theme: theme)
+    }
+
     private func layoutFlippedRow(
         in container: NSView,
         y: CGFloat,
@@ -8016,6 +8215,8 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
         uploadBandwidthLimitDebounce = nil
         guard let uploadBandwidthLimitField else { return }
         let limit = Self.parsedBandwidthLimitKBps(from: uploadBandwidthLimitField.stringValue)
+        isCommittingBandwidthLimits = true
+        defer { isCommittingBandwidthLimits = false }
         AppState.shared.updateSettings { $0.uploadBandwidthLimitKBps = limit }
         TaskQueue.shared.uploadBandwidthLimitKBps = limit
     }
@@ -8030,10 +8231,39 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.30, execute: item)
     }
 
+    @objc private func handleBandwidthLimitsDidChangeNotification() {
+        syncBandwidthLimitFieldsFromTaskQueue()
+    }
+
+    private func syncBandwidthLimitFieldsFromTaskQueue() {
+        guard !isCommittingBandwidthLimits else { return }
+        let up = TaskQueue.shared.uploadBandwidthLimitKBps
+        let down = TaskQueue.shared.downloadBandwidthLimitKBps
+        if let field = uploadBandwidthLimitField, uploadBandwidthLimitDebounce == nil, !isEditingCapsuleField(field) {
+            let expected = up > 0 ? "\(up)" : ""
+            if field.stringValue != expected {
+                field.stringValue = expected
+            }
+        }
+        if let field = downloadBandwidthLimitField, downloadBandwidthLimitDebounce == nil, !isEditingCapsuleField(field) {
+            let expected = down > 0 ? "\(down)" : ""
+            if field.stringValue != expected {
+                field.stringValue = expected
+            }
+        }
+    }
+
+    private func isEditingCapsuleField(_ capsule: GotooCapsuleTextField) -> Bool {
+        guard let editor = capsule.window?.firstResponder as? NSTextView else { return false }
+        return editor.delegate as AnyObject? === capsule.textField
+    }
+
     private func commitDownloadBandwidthLimit() {
         downloadBandwidthLimitDebounce = nil
         guard let downloadBandwidthLimitField else { return }
         let limit = Self.parsedBandwidthLimitKBps(from: downloadBandwidthLimitField.stringValue)
+        isCommittingBandwidthLimits = true
+        defer { isCommittingBandwidthLimits = false }
         AppState.shared.updateSettings { $0.downloadBandwidthLimitKBps = limit }
         TaskQueue.shared.downloadBandwidthLimitKBps = limit
     }
@@ -8659,6 +8889,143 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
         }
     }
 
+    @objc private func addEditorRuleClicked() {
+        let raw = newEditorRuleExtensionsField?.stringValue ?? ""
+        let parsedExtensions = FileTypeEditorRule.parseExtensions(raw)
+        if parsedExtensions.isEmpty {
+            presentEditorRuleModal(existingRule: nil, initialExtensions: "")
+            return
+        }
+        let panel = NSOpenPanel()
+        panel.title = GotooL10n.text("prefs.general.editorRules.chooseAppTitle", defaultValue: "Choose Editor App for Rule")
+        panel.canChooseFiles = true
+        panel.canChooseDirectories = false
+        panel.allowsMultipleSelection = false
+        panel.treatsFilePackagesAsDirectories = false
+        panel.allowedContentTypes = [.applicationBundle]
+        panel.directoryURL = URL(fileURLWithPath: "/Applications")
+        let hostWindow = window
+        Task { @MainActor [weak self] in
+            guard let appURL = await WindowSheetCoordinator.presentSingleOpenPanel(panel, in: hostWindow) else { return }
+            let rule = FileTypeEditorRule(extensions: parsedExtensions, applicationPath: appURL.path, isEnabled: true)
+            AppState.shared.updateSettings { $0.fileTypeEditorRules.append(rule) }
+            self?.showPage(.general, preserveScroll: true)
+        }
+    }
+
+    @objc private func editEditorRuleClicked(_ sender: NSButton) {
+        guard let raw = sender.identifier?.rawValue,
+            raw.hasPrefix("editorruleedit:"),
+            let ruleID = UUID(uuidString: String(raw.dropFirst("editorruleedit:".count))),
+            let existing = AppState.shared.settings.fileTypeEditorRules.first(where: { $0.id == ruleID })
+        else { return }
+        presentEditorRuleModal(existingRule: existing, initialExtensions: existing.extensions.joined(separator: ", "))
+    }
+
+    private func presentEditorRuleModal(existingRule: FileTypeEditorRule?, initialExtensions: String) {
+        let alert = NSAlert()
+        alert.messageText =
+            existingRule == nil
+            ? GotooL10n.text("prefs.general.editorRules.addModalTitle", defaultValue: "Add Per-Extension Editor Rule")
+            : GotooL10n.text("prefs.general.editorRules.editModalTitle", defaultValue: "Edit Per-Extension Editor Rule")
+        alert.informativeText = GotooL10n.text(
+            "prefs.general.editorRules.modalSub",
+            defaultValue: "Separate multiple file extensions with commas (leading dots are optional)."
+        )
+        alert.addButton(withTitle: GotooL10n.text("prefs.common.save", defaultValue: "Save"))
+        alert.addButton(withTitle: GotooL10n.text("prefs.common.cancel", defaultValue: "Cancel"))
+
+        let container = NSView(frame: NSRect(x: 0, y: 0, width: 380, height: 68))
+
+        let extLabel = NSTextField(
+            labelWithString: GotooL10n.text("prefs.general.editorRules.fieldExtensions", defaultValue: "Extensions")
+        )
+        extLabel.font = DesignTokens.fontSmall(11.5)
+        extLabel.alignment = .right
+        extLabel.frame = NSRect(x: 0, y: 42, width: 100, height: 18)
+        container.addSubview(extLabel)
+
+        let extField = NSTextField(string: initialExtensions)
+        extField.font = DesignTokens.fontSmall(11.5)
+        extField.placeholderString = "md, markdown, txt"
+        extField.frame = NSRect(x: 108, y: 40, width: 268, height: 22)
+        container.addSubview(extField)
+
+        let appLabel = NSTextField(
+            labelWithString: GotooL10n.text("prefs.general.editorRules.fieldApp", defaultValue: "Application")
+        )
+        appLabel.font = DesignTokens.fontSmall(11.5)
+        appLabel.alignment = .right
+        appLabel.frame = NSRect(x: 0, y: 12, width: 100, height: 18)
+        container.addSubview(appLabel)
+
+        let choices = QuickLaunchService.detectInstalledEditors(including: existingRule?.applicationPath ?? AppState.shared.settings.customEditorApp)
+        let appPop = NSPopUpButton(frame: NSRect(x: 108, y: 9, width: 268, height: 24), pullsDown: false)
+        appPop.addItems(
+            withTitles: choices.map(\.name) + [GotooL10n.text("prefs.general.editor.chooseOther", defaultValue: "Choose Another App…")]
+        )
+        if let existingPath = existingRule?.applicationPath, !existingPath.isEmpty {
+            let stdExisting = URL(fileURLWithPath: (existingPath as NSString).expandingTildeInPath).standardizedFileURL.path
+            if let idx = choices.firstIndex(where: { URL(fileURLWithPath: $0.path).standardizedFileURL.path == stdExisting }) {
+                appPop.selectItem(at: idx)
+            }
+        }
+        container.addSubview(appPop)
+        alert.accessoryView = container
+
+        let hostWindow = window
+        Task { @MainActor [weak self] in
+            let response = await WindowSheetCoordinator.presentConfiguredAlert(alert, in: hostWindow)
+            guard response == .alertFirstButtonReturn else { return }
+            let parsed = FileTypeEditorRule.parseExtensions(extField.stringValue)
+            guard !parsed.isEmpty else {
+                WindowSheetCoordinator.inform(
+                    in: self?.window,
+                    title: GotooL10n.text("prefs.general.editorRules.invalidExtTitle", defaultValue: "Enter at Least One Extension"),
+                    message: GotooL10n.text(
+                        "prefs.general.editorRules.invalidExtSub",
+                        defaultValue: "Please specify one or more file extensions such as md, swift, or sql."
+                    ),
+                    style: .warning
+                )
+                return
+            }
+
+            let selectedIdx = appPop.indexOfSelectedItem
+            let resolvedAppPath: String
+            if selectedIdx == choices.count {
+                let panel = NSOpenPanel()
+                panel.title = GotooL10n.text("prefs.general.editorRules.chooseAppTitle", defaultValue: "Choose Editor App for Rule")
+                panel.canChooseFiles = true
+                panel.canChooseDirectories = false
+                panel.allowsMultipleSelection = false
+                panel.treatsFilePackagesAsDirectories = false
+                panel.allowedContentTypes = [.applicationBundle]
+                panel.directoryURL = URL(fileURLWithPath: "/Applications")
+                guard let appURL = await WindowSheetCoordinator.presentSingleOpenPanel(panel, in: hostWindow) else { return }
+                resolvedAppPath = appURL.path
+            } else if let choice = choices[safe: selectedIdx] {
+                resolvedAppPath = choice.path
+            } else {
+                return
+            }
+
+            AppState.shared.updateSettings { s in
+                if let existingID = existingRule?.id,
+                    let idx = s.fileTypeEditorRules.firstIndex(where: { $0.id == existingID })
+                {
+                    s.fileTypeEditorRules[idx].extensions = parsed
+                    s.fileTypeEditorRules[idx].applicationPath = resolvedAppPath
+                } else {
+                    s.fileTypeEditorRules.append(
+                        FileTypeEditorRule(extensions: parsed, applicationPath: resolvedAppPath, isEnabled: true)
+                    )
+                }
+            }
+            self?.showPage(.general, preserveScroll: true)
+        }
+    }
+
     @objc private func addTemplateClicked() {
         let pat = newTemplatePatternField?.stringValue.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
         guard !pat.isEmpty else { return }
@@ -8696,6 +9063,9 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
             showPage(.themes, preserveScroll: true)
         } else if raw.hasPrefix("skiprule:"), let id = UUID(uuidString: String(raw.dropFirst("skiprule:".count))) {
             AppState.shared.updateSettings { $0.transferSkipRules.removeAll { $0.id == id } }
+            showPage(.general, preserveScroll: true)
+        } else if raw.hasPrefix("editorrule:"), let id = UUID(uuidString: String(raw.dropFirst("editorrule:".count))) {
+            AppState.shared.updateSettings { $0.fileTypeEditorRules.removeAll { $0.id == id } }
             showPage(.general, preserveScroll: true)
         } else if raw.hasPrefix("tpl:"), let id = UUID(uuidString: String(raw.dropFirst("tpl:".count))) {
             AppState.shared.updateSettings { $0.newFileTemplates.removeAll { $0.id == id } }

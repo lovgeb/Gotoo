@@ -853,6 +853,69 @@ struct AccessibilityAnnouncementTests {
         #expect(h.poster.posted.count == 3)
     }
 
+    @MainActor
+    @Test("AutoInboxRulesWindowController announces row mutations at medium priority and empty prompt error at high priority")
+    func autoInboxMutationAndValidationAnnouncements() async throws {
+        let h = makeHarness()
+        let dir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("gotoo-a11y-inbox-mutations-\(UUID().uuidString)", isDirectory: true)
+        let watchDir = dir.appendingPathComponent("Watch", isDirectory: true)
+        try FileManager.default.createDirectory(at: watchDir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        try Data("a".utf8).write(to: watchDir.appendingPathComponent("invoice-1.pdf"))
+        try Data("b".utf8).write(to: watchDir.appendingPathComponent("invoice-2.pdf"))
+
+        let db = try SQLiteDatabase(url: dir.appendingPathComponent("mutations.sqlite"))
+        let engine = AutoInboxEngine(database: db)
+        let rule = WatchRuleCompiler.compile(
+            prompt: "Archive PDF invoices in \(watchDir.path) by year to \(dir.path)/Finance/{YYYY}",
+            executionMode: .reviewFirst
+        )
+        try engine.saveRule(rule)
+        _ = await engine.evaluateRule(rule)
+
+        let controller = AutoInboxRulesWindowController(engine: engine, embedded: true)
+        controller.announcementService = h.service
+        controller.confirmAutoExecution = { _ in true }
+
+        // 1. Empty prompt submission announces immediately at .high priority
+        controller.setPromptTextForTesting("")
+        controller.triggerAddRuleForTesting()
+        #expect(h.poster.posted.count == 1)
+        #expect(h.poster.posted[0].priority == .high)
+
+        // 2. skipSinglePending announces at .medium priority
+        controller.skipPendingRowForTesting(0)
+        h.scheduler.advance(by: 0.31)
+        #expect(h.poster.posted.count == 2)
+        #expect(h.poster.posted[1].priority == .medium)
+
+        // 3. clearAllPending announces at .medium priority
+        controller.clearAllPendingForTesting()
+        h.scheduler.advance(by: 0.31)
+        #expect(h.poster.posted.count == 3)
+        #expect(h.poster.posted[2].priority == .medium)
+
+        // 4. toggleRuleRow announces at .medium priority
+        controller.toggleRuleRowForTesting(0, enabled: false)
+        h.scheduler.advance(by: 0.31)
+        #expect(h.poster.posted.count == 4)
+        #expect(h.poster.posted[3].priority == .medium)
+
+        // 5. applySwitchedRuleMode announces at .medium priority
+        controller.switchRuleModeRowForTesting(0)
+        h.scheduler.advance(by: 0.31)
+        #expect(h.poster.posted.count == 5)
+        #expect(h.poster.posted[4].priority == .medium)
+
+        // 6. deleteRuleRow announces at .medium priority
+        controller.deleteRuleRowForTesting(0)
+        h.scheduler.advance(by: 0.31)
+        #expect(h.poster.posted.count == 6)
+        #expect(h.poster.posted[5].priority == .medium)
+    }
+
     // MARK: - 14. FileToolsSheets (FileHash, ConnectServer, SSHQuickConnect)
 
     @MainActor

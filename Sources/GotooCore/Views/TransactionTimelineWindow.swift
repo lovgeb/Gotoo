@@ -22,6 +22,7 @@ public final class TransactionTimelineWindowController: NSWindowController, Goto
     public let embeddedHeaderAccessoryView = NSView(frame: .zero)
     public var onRolledBack: ((String) -> Void)?
     public var onRequestClose: (() -> Void)?
+    public var onKeyViewLoopNeedsRebuild: (() -> Void)?
     public var announcementService: AccessibilityAnnouncementService = .shared
     private var records: [TransactionRecord] = []
     private var loadError: UserFacingError?
@@ -358,10 +359,16 @@ public final class TransactionTimelineWindowController: NSWindowController, Goto
     }
 
     public func rebuildKeyViewLoop() {
-        DualHostWindowChrome.rebuildKeyViewLoop(window: window, rootView: timelineRoot, isEmbedded: isEmbedded)
+        DualHostWindowChrome.rebuildKeyViewLoop(
+            window: window,
+            rootView: timelineRoot,
+            isEmbedded: isEmbedded,
+            onEmbeddedRebuild: onKeyViewLoopNeedsRebuild
+        )
     }
 
     public func applyTextScale() {
+        emptyTxBox.applyTextScale()
         txTable.rowHeight = DesignTokens.scaledRowHeight(38)
         opsTable.rowHeight = DesignTokens.scaledRowHeight(38)
         if txTable.numberOfRows > 0 {

@@ -945,8 +945,13 @@ public enum RemoteChecksumService {
             try? FileManager.default.removeItem(at: tempDir)
         }
 
-        let safeName = target.displayName.replacingOccurrences(of: "/", with: "_")
-        let localTempFile = tempDir.appendingPathComponent(safeName.isEmpty ? "payload.bin" : safeName)
+        let rawSafeName = target.displayName
+            .replacingOccurrences(of: "/", with: "_")
+            .replacingOccurrences(of: "\\", with: "_")
+            .replacingOccurrences(of: "\0", with: "")
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        let safeName = (rawSafeName.isEmpty || rawSafeName == "." || rawSafeName == "..") ? "payload.bin" : rawSafeName
+        let localTempFile = tempDir.appendingPathComponent(safeName)
         let activeProcess = OSAllocatedUnfairLock<Process?>(uncheckedState: nil)
         let activeURLTask = OSAllocatedUnfairLock<URLSessionTask?>(uncheckedState: nil)
         let expectedSize = target.byteCount ?? 0

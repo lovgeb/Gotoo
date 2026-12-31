@@ -3593,6 +3593,22 @@
         }
       }
     },
+    "autoInbox.error.emptyPrompt": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Enter a rule description before adding a rule"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "请先输入规则描述，再添加规则"
+          }
+        }
+      }
+    },
     "autoInbox.error.loadFailed": {
       "localizations": {
         "en": {
@@ -3689,6 +3705,22 @@
         }
       }
     },
+    "autoInbox.pendingCell.reviewA11y": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Review changes for %@"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "预览「%@」的变更"
+          }
+        }
+      }
+    },
     "autoInbox.pendingCell.skip": {
       "localizations": {
         "en": {
@@ -3701,6 +3733,22 @@
           "stringUnit": {
             "state": "translated",
             "value": "忽略"
+          }
+        }
+      }
+    },
+    "autoInbox.pendingCell.skipA11y": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Skip suggestion for %@"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "跳过「%@」的整理建议"
           }
         }
       }
@@ -3945,6 +3993,22 @@
         }
       }
     },
+    "autoInbox.ruleCell.deleteA11y": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Delete rule %@"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "删除规则「%@」"
+          }
+        }
+      }
+    },
     "autoInbox.ruleCell.deleteTooltip": {
       "localizations": {
         "en": {
@@ -3957,6 +4021,22 @@
           "stringUnit": {
             "state": "translated",
             "value": "删除规则"
+          }
+        }
+      }
+    },
+    "autoInbox.ruleCell.editA11y": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Edit rule %@"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "编辑规则「%@」"
           }
         }
       }
@@ -3977,6 +4057,22 @@
         }
       }
     },
+    "autoInbox.ruleCell.modeA11y": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Execution mode for %@"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "规则「%@」执行方式"
+          }
+        }
+      }
+    },
     "autoInbox.ruleCell.modeTooltip": {
       "localizations": {
         "en": {
@@ -3989,6 +4085,54 @@
           "stringUnit": {
             "state": "translated",
             "value": "点击切换执行模式（先审后执 / 自动执行）"
+          }
+        }
+      }
+    },
+    "autoInbox.ruleCell.stateDisabled": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Disabled"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "已停用"
+          }
+        }
+      }
+    },
+    "autoInbox.ruleCell.stateEnabled": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Enabled"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "已启用"
+          }
+        }
+      }
+    },
+    "autoInbox.ruleCell.toggleA11y": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Toggle rule %@"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "切换规则「%@」开关"
           }
         }
       }
@@ -4137,6 +4281,22 @@
         }
       }
     },
+    "autoInbox.status.clearedAllPending": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Cleared %d pending suggestions"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "已清空 %d 条待审建议"
+          }
+        }
+      }
+    },
     "autoInbox.status.ruleAdded": {
       "localizations": {
         "en": {
@@ -4153,6 +4313,70 @@
         }
       }
     },
+    "autoInbox.status.ruleDeleted": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Deleted rule \"%@\""
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "已删除规则「%@」"
+          }
+        }
+      }
+    },
+    "autoInbox.status.ruleDisabled": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Disabled rule \"%@\""
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "已停用规则「%@」"
+          }
+        }
+      }
+    },
+    "autoInbox.status.ruleEnabled": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Enabled rule \"%@\""
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "已启用规则「%@」"
+          }
+        }
+      }
+    },
+    "autoInbox.status.ruleModeSwitched": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Switched \"%@\" to %@"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "已将规则「%@」切换为%@"
+          }
+        }
+      }
+    },
     "autoInbox.status.ruleUpdated": {
       "localizations": {
         "en": {
@@ -4165,6 +4389,22 @@
           "stringUnit": {
             "state": "translated",
             "value": "已更新规则：%@"
+          }
+        }
+      }
+    },
+    "autoInbox.status.skippedPending": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Skipped suggestion for %@"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "已跳过「%@」的整理建议"
           }
         }
       }
@@ -11643,6 +11883,38 @@
         }
       }
     },
+    "connectServer.saveAsDropletBtn": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Save as Droplet…"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "存储为上传小应用…"
+          }
+        }
+      }
+    },
+    "connectServer.saveAsDropletTip": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Export a standalone macOS upload droplet app for Desktop or Dock"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "导出独立的 macOS 上传小应用到桌面或程序坞"
+          }
+        }
+      }
+    },
     "connectServer.saveToSavedServers": {
       "localizations": {
         "en": {
@@ -11976,6 +12248,22 @@
           "stringUnit": {
             "state": "translated",
             "value": "AI 智能"
+          }
+        }
+      }
+    },
+    "contextMenu.alwaysOpenExtensionInEditorWith": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Always Open \".%@\" in Editor With"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "始终在编辑器中用此应用打开“.%@”"
           }
         }
       }
@@ -17058,6 +17346,86 @@
         }
       }
     },
+    "editor.chooseDefaultAppForExtensionTitle": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Choose Default Editor for \".%@\" Files"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "为“.%@”文件选择默认编辑器"
+          }
+        }
+      }
+    },
+    "editor.openedItems": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Opened %d item(s) in editor"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "已在编辑器中打开 %d 项"
+          }
+        }
+      }
+    },
+    "editor.pinnedAppForExtension": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Always opening \".%@\" files in %@"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "已将“.%@”文件的默认编辑器设为 %@"
+          }
+        }
+      }
+    },
+    "editor.ruleAppMissing": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Configured editor \"%@\" was not found"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "未找到已配置的编辑器“%@”"
+          }
+        }
+      }
+    },
+    "editor.ruleAppMissingFallback": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Configured editor \"%@\" was not found; opened with %@ instead"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "未找到已配置的编辑器“%@”，已改用 %@ 打开"
+          }
+        }
+      }
+    },
     "editor.selectRemoteOrCloudFile": {
       "localizations": {
         "en": {
@@ -17582,6 +17950,646 @@
           "stringUnit": {
             "state": "translated",
             "value": "没有搜索结果"
+          }
+        }
+      }
+    },
+    "droplet.action.openConnectServer": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Connect Server…"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "连接服务器…"
+          }
+        }
+      }
+    },
+    "droplet.action.revealInFinder": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Show in Finder"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "在访达中显示"
+          }
+        }
+      }
+    },
+    "droplet.confirm.body": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Upload %d item(s) to %@ (%@://%@)\nRemote folder: %@\nConflict policy: %@\n\nFiles:\n%@"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "上传 %d 个项目到 %@（%@://%@）\n远程目录：%@\n冲突策略：%@\n\n文件：\n%@"
+          }
+        }
+      }
+    },
+    "droplet.confirm.cancelButton": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Cancel"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "取消"
+          }
+        }
+      }
+    },
+    "droplet.confirm.moreFiles": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "… and %d more item(s)"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "……以及另外 %d 个项目"
+          }
+        }
+      }
+    },
+    "droplet.confirm.title": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Confirm Droplet Upload"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "确认小应用上传"
+          }
+        }
+      }
+    },
+    "droplet.confirm.uploadButton": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Upload"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "上传"
+          }
+        }
+      }
+    },
+    "droplet.error.assemblyFailed": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Failed to assemble droplet bundle: %@"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "组装上传小应用失败：%@"
+          }
+        }
+      }
+    },
+    "droplet.error.cancelled": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Upload cancelled."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "上传已取消。"
+          }
+        }
+      }
+    },
+    "droplet.error.codesignFailed": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Failed to ad-hoc sign droplet bundle: %@"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "本地签名上传小应用失败：%@"
+          }
+        }
+      }
+    },
+    "droplet.error.handoffUnreadable": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Could not read the droplet upload request. Please drop the files onto the droplet again."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "无法读取上传小应用请求，请重新将文件拖放到小应用图标上。"
+          }
+        }
+      }
+    },
+    "droplet.error.invalidDirectory": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "The droplet handoff directory is invalid."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "上传小应用交接目录无效。"
+          }
+        }
+      }
+    },
+    "droplet.error.invalidFilePath": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "The droplet upload request contains an invalid or unsupported local file path."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "上传小应用请求包含无效或不受支持的本地文件路径。"
+          }
+        }
+      }
+    },
+    "droplet.error.invalidName": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Please enter a valid droplet name."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "请输入有效的上传小应用名称。"
+          }
+        }
+      }
+    },
+    "droplet.error.invalidRemotePath": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "The remote path override cannot contain '..' segments or control characters."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "远程路径覆盖不能包含“..”路径段或控制字符。"
+          }
+        }
+      }
+    },
+    "droplet.error.missingLauncher": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "GotooDropletLauncher helper binary was not found. Rebuild or reinstall Gotoo.app."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "未找到 GotooDropletLauncher 助手程序，请重新构建或安装 Gotoo.app。"
+          }
+        }
+      }
+    },
+    "droplet.error.noValidFiles": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "None of the dropped files could be found on disk."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "磁盘上未找到任何拖放的本地文件。"
+          }
+        }
+      }
+    },
+    "droplet.error.notRegularFile": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "The droplet handoff payload must be a regular file."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "上传小应用交接文件必须是常规文件。"
+          }
+        }
+      }
+    },
+    "droplet.error.payloadTooLarge": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "The droplet upload request exceeds the maximum allowed size."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "上传小应用请求超过了允许的最大大小。"
+          }
+        }
+      }
+    },
+    "droplet.error.requestIDMismatch": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "The droplet upload request identifier does not match."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "上传小应用请求标识符不匹配。"
+          }
+        }
+      }
+    },
+    "droplet.error.stalePayload": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "The droplet upload request has expired. Please drop the files onto the droplet again."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "上传小应用请求已过期，请重新将文件拖放到小应用图标上。"
+          }
+        }
+      }
+    },
+    "droplet.error.symlinkRejected": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Symbolic links are not allowed in droplet upload requests."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "上传小应用请求中不允许包含符号链接。"
+          }
+        }
+      }
+    },
+    "droplet.error.unsupportedProtocolGeneric": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Upload droplets are only supported for SFTP, WebDAV, and FTP servers."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "上传小应用仅支持 SFTP、WebDAV 和 FTP 服务器。"
+          }
+        }
+      }
+    },
+    "droplet.notification.completedBody": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Uploaded %d item(s) to %@ (%@)."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "已上传 %d 个项目到 %@（%@）。"
+          }
+        }
+      }
+    },
+    "droplet.notification.completedTitle": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Droplet Upload Completed"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "小应用上传完成"
+          }
+        }
+      }
+    },
+    "droplet.notification.errorBody": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%@: %@"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%@：%@"
+          }
+        }
+      }
+    },
+    "droplet.notification.failedTitle": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Droplet Upload Failed"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "小应用上传失败"
+          }
+        }
+      }
+    },
+    "droplet.notification.missingServerBody": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "The saved server linked to this droplet was deleted. Open Connect Server to reconnect or recreate the droplet."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "该小应用关联的已存服务器已被删除。请打开“连接服务器”重新连接或重新导出小应用。"
+          }
+        }
+      }
+    },
+    "droplet.notification.missingServerTitle": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Droplet Server Not Found"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "未找到小应用关联服务器"
+          }
+        }
+      }
+    },
+    "droplet.notification.subtitle": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Upload Droplet"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "上传小应用"
+          }
+        }
+      }
+    },
+    "droplet.savePanel.conflictPolicyLabel": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Conflict Policy"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "冲突策略"
+          }
+        }
+      }
+    },
+    "droplet.savePanel.prompt": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Export Droplet"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "导出小应用"
+          }
+        }
+      }
+    },
+    "droplet.savePanel.remotePathLabel": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Remote Path"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "远程路径"
+          }
+        }
+      }
+    },
+    "droplet.savePanel.title": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Save Upload Droplet"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "导出上传小应用"
+          }
+        }
+      }
+    },
+    "droplet.status.allSkipped": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "All dropped items were skipped due to conflicts."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "所有拖放项目均因冲突已跳过。"
+          }
+        }
+      }
+    },
+    "droplet.status.exported": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Exported upload droplet: %@"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "已导出上传小应用：%@"
+          }
+        }
+      }
+    },
+    "droplet.status.queued": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Queued droplet upload (%d items) to %@"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "已加入队列上传 %d 个项目到 %@"
+          }
+        }
+      }
+    },
+    "droplet.task.title": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Droplet Upload (%d) → %@"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "小应用上传（%d 项）→ %@"
+          }
+        }
+      }
+    },
+    "droplet.unsupported.smb": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Unmounted SMB shares cannot be exported as upload droplets. Supported protocols: SFTP, WebDAV, and FTP."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "未挂载的 SMB 共享不支持导出为上传小应用，目前支持 SFTP、WebDAV 和 FTP。"
+          }
+        }
+      }
+    },
+    "droplet.unsupported.ssh": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "SSH servers are terminal-only. Save an SFTP, WebDAV, or FTP server to export an upload droplet."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "SSH 仅支持终端连接。请保存为 SFTP、WebDAV 或 FTP 服务器后再导出上传小应用。"
           }
         }
       }
@@ -22860,6 +23868,326 @@
           "stringUnit": {
             "state": "translated",
             "value": "时间"
+          }
+        }
+      }
+    },
+    "fileInfo.xattr.clearFolderOnly": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Clear Folder Only"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "仅清除文件夹"
+          }
+        }
+      }
+    },
+    "fileInfo.xattr.clearQuarantine": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Clear Quarantine"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "清除隔离属性"
+          }
+        }
+      }
+    },
+    "fileInfo.xattr.clearRecursively": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Clear Recursively"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "递归清除"
+          }
+        }
+      }
+    },
+    "fileInfo.xattr.confirmQuarantineDirMessage": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Removing com.apple.quarantine bypasses macOS Gatekeeper security checks. Only proceed if you trust this source. Clearing recursively skips symbolic links."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "移除 com.apple.quarantine 将绕过 macOS Gatekeeper 安全检查。仅在信任此来源时继续。递归清除会自动跳过符号链接。"
+          }
+        }
+      }
+    },
+    "fileInfo.xattr.confirmQuarantineMultiMessage": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Removing com.apple.quarantine bypasses macOS Gatekeeper security checks for these %d items. Only proceed if you trust the source."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "移除 com.apple.quarantine 将为这 %d 个项目绕过 macOS Gatekeeper 安全检查。仅在信任来源时继续。"
+          }
+        }
+      }
+    },
+    "fileInfo.xattr.confirmQuarantineSingleMessage": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Removing com.apple.quarantine bypasses macOS Gatekeeper security checks for this item. Only proceed if you trust the source."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "移除 com.apple.quarantine 将为此项目绕过 macOS Gatekeeper 安全检查。仅在信任来源时继续。"
+          }
+        }
+      }
+    },
+    "fileInfo.xattr.confirmQuarantineTitle": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Clear Gatekeeper Quarantine?"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "清除 Gatekeeper 隔离属性？"
+          }
+        }
+      }
+    },
+    "fileInfo.xattr.copyValue": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Copy Value"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "复制值"
+          }
+        }
+      }
+    },
+    "fileInfo.xattr.empty": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "No extended attributes"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "无扩展属性"
+          }
+        }
+      }
+    },
+    "fileInfo.xattr.multiSummary": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%d extended attributes across %d items"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%2$d 个项目共 %1$d 项扩展属性"
+          }
+        }
+      }
+    },
+    "fileInfo.xattr.multiSummaryEmpty": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "No extended attributes across %d items"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%d 个项目均无扩展属性"
+          }
+        }
+      }
+    },
+    "fileInfo.xattr.multiSummaryQuarantined": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%d extended attributes across %d items · %d quarantined"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%2$d 个项目共 %1$d 项扩展属性 · %3$d 项已隔离"
+          }
+        }
+      }
+    },
+    "fileInfo.xattr.removeAttribute": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Remove Attribute"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "移除属性"
+          }
+        }
+      }
+    },
+    "fileInfo.xattr.statusClearingQuarantine": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Clearing Gatekeeper quarantine…"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "正在清除 Gatekeeper 隔离属性…"
+          }
+        }
+      }
+    },
+    "fileInfo.xattr.statusCopied": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Copied value for %@"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "已复制 %@ 的值"
+          }
+        }
+      }
+    },
+    "fileInfo.xattr.statusRemoveFailed": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Failed to remove %@: %@"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "移除 %@ 失败：%@"
+          }
+        }
+      }
+    },
+    "fileInfo.xattr.statusRemoved": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Removed extended attribute %@"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "已移除扩展属性 %@"
+          }
+        }
+      }
+    },
+    "fileInfo.xattr.statusRemoving": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Removing %@…"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "正在移除 %@…"
+          }
+        }
+      }
+    },
+    "fileInfo.xattr.title": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Extended Attributes"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "扩展属性"
+          }
+        }
+      }
+    },
+    "fileInfo.xattr.titleWithCount": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Extended Attributes (%d)"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "扩展属性 (%d)"
           }
         }
       }
@@ -38671,6 +39999,22 @@
         }
       }
     },
+    "network.transfer.tempFileError": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Failed to open temporary download file"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "无法创建或打开临时下载文件"
+          }
+        }
+      }
+    },
     "palette.action.newProjectHub": {
       "extractionState": "manual",
       "localizations": {
@@ -43535,6 +44879,22 @@
         }
       }
     },
+    "prefs.accessibility.newEditorRuleExtensions": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "New per-extension editor rule extensions"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "新增按扩展名编辑器规则的扩展名列表"
+          }
+        }
+      }
+    },
     "prefs.accessibility.newQuickLaunchKind": {
       "localizations": {
         "en": {
@@ -48003,6 +49363,246 @@
         }
       }
     },
+    "prefs.general.editorRules.addBtn": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Choose App & Add…"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "选择应用并添加…"
+          }
+        }
+      }
+    },
+    "prefs.general.editorRules.addModalTitle": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Add Per-Extension Editor Rule"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "添加按扩展名编辑器规则"
+          }
+        }
+      }
+    },
+    "prefs.general.editorRules.chooseAppTitle": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Choose Editor App for Rule"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "为规则选择编辑器应用"
+          }
+        }
+      }
+    },
+    "prefs.general.editorRules.editModalTitle": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Edit Per-Extension Editor Rule"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "编辑按扩展名编辑器规则"
+          }
+        }
+      }
+    },
+    "prefs.general.editorRules.editTooltip": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Edit editor rule"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "编辑编辑器规则"
+          }
+        }
+      }
+    },
+    "prefs.general.editorRules.fieldApp": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Application"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "应用程序"
+          }
+        }
+      }
+    },
+    "prefs.general.editorRules.fieldExtensions": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Extensions"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "扩展名"
+          }
+        }
+      }
+    },
+    "prefs.general.editorRules.invalidExtSub": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Please specify one or more file extensions such as md, swift, or sql."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "请输入一个或多个文件扩展名，例如 md、swift 或 sql。"
+          }
+        }
+      }
+    },
+    "prefs.general.editorRules.invalidExtTitle": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Enter at Least One Extension"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "请至少输入一个扩展名"
+          }
+        }
+      }
+    },
+    "prefs.general.editorRules.missingAppSub": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%@ (App not found — will fall back to default editor)"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%@（未找到应用，将回退到默认编辑器）"
+          }
+        }
+      }
+    },
+    "prefs.general.editorRules.modalSub": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Separate multiple file extensions with commas (leading dots are optional)."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "多个扩展名请用逗号分隔（开头的点号可省略）。"
+          }
+        }
+      }
+    },
+    "prefs.general.editorRules.noExtensions": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "(No extensions)"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "（无扩展名）"
+          }
+        }
+      }
+    },
+    "prefs.general.editorRules.placeholder": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Extensions, e.g. md, markdown, sql"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "扩展名，如 md, markdown, sql"
+          }
+        }
+      }
+    },
+    "prefs.general.editorRules.subtitle": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Map file extensions (e.g. md, swift, sql) to specific apps for \"Open in Editor\". Unmatched files use the default editor above."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "为指定文件扩展名（如 md、swift、sql）分配「在编辑器中打开」使用的应用；未匹配的文件将使用上方默认编辑器。"
+          }
+        }
+      }
+    },
+    "prefs.general.editorRules.title": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Per-Extension Editor Rules"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "按扩展名指定编辑器"
+          }
+        }
+      }
+    },
     "prefs.general.installer.autoEjectSub": {
       "localizations": {
         "en": {
@@ -49468,13 +51068,13 @@
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "Maximum SFTP and FTP download bandwidth in KB/s; set 0 or leave blank for unlimited"
+            "value": "Maximum download bandwidth in KB/s for WebDAV, cloud drives, SFTP, and FTP; set 0 or leave blank for unlimited"
           }
         },
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "SFTP 与 FTP 下载带宽上限（单位 KB/s），设为 0 或留空表示不限速"
+            "value": "所有远程协议（WebDAV、云盘、SFTP 与 FTP）下载带宽上限（单位 KB/s），设为 0 或留空表示不限速"
           }
         }
       }
@@ -49564,13 +51164,13 @@
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "Maximum SFTP and FTP upload bandwidth in KB/s; set 0 or leave blank for unlimited"
+            "value": "Maximum upload bandwidth in KB/s for WebDAV, cloud drives, SFTP, and FTP; set 0 or leave blank for unlimited"
           }
         },
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "SFTP 与 FTP 上传带宽上限（单位 KB/s），设为 0 或留空表示不限速"
+            "value": "所有远程协议（WebDAV、云盘、SFTP 与 FTP）上传带宽上限（单位 KB/s），设为 0 或留空表示不限速"
           }
         }
       }
@@ -60111,6 +61711,22 @@
         }
       }
     },
+    "preview.meta.openGetInfo": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Open Get Info"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "打开简介"
+          }
+        }
+      }
+    },
     "preview.meta.pdfAuthor": {
       "localizations": {
         "en": {
@@ -60171,6 +61787,22 @@
           "stringUnit": {
             "state": "translated",
             "value": "标题"
+          }
+        }
+      }
+    },
+    "preview.meta.quarantine": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Quarantine"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "隔离状态"
           }
         }
       }
@@ -60283,6 +61915,38 @@
           "stringUnit": {
             "state": "translated",
             "value": "下载来源"
+          }
+        }
+      }
+    },
+    "preview.meta.xattrInspectTooltip": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Inspect Extended Attributes in Get Info (⌘I)"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "在简介中检查扩展属性 (⌘I)"
+          }
+        }
+      }
+    },
+    "preview.meta.xattrs": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Xattrs"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "扩展属性"
           }
         }
       }
@@ -62441,6 +64105,22 @@
           "stringUnit": {
             "state": "translated",
             "value": "自定义内置终端 Shell"
+          }
+        }
+      }
+    },
+    "settings.import.stripped.fileTypeEditorRules": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Per-extension editor rules (%d)"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "按扩展名编辑器规则 (%d)"
           }
         }
       }
@@ -65440,6 +67120,22 @@
           "stringUnit": {
             "state": "translated",
             "value": "删除项目主页"
+          }
+        }
+      }
+    },
+    "sidebar.menu.saveAsDroplet": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Save as Droplet…"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "存储为上传小应用…"
           }
         }
       }
@@ -72531,6 +74227,134 @@
         }
       }
     },
+    "taskQueue.completionAction.label": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "After Queue:"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "完成后："
+          }
+        }
+      }
+    },
+    "taskQueue.completionAction.none": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Do Nothing"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "无操作"
+          }
+        }
+      }
+    },
+    "taskQueue.completionAction.notifyQueueFinished": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Send Notification"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "发送完成通知"
+          }
+        }
+      }
+    },
+    "taskQueue.completionAction.playSound": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Play Sound"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "播放提示音"
+          }
+        }
+      }
+    },
+    "taskQueue.completionAction.quitApp": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Quit Gotoo (Once)"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "退出 Gotoo（仅一次）"
+          }
+        }
+      }
+    },
+    "taskQueue.completionAction.requestAttention": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Bounce Dock Icon"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "程序坞图标跳动"
+          }
+        }
+      }
+    },
+    "taskQueue.completionAction.sleepSystem": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Sleep Mac (Once)"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "休眠 Mac（仅一次）"
+          }
+        }
+      }
+    },
+    "taskQueue.completionAction.tooltip": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Action to run when all queued transfers finish. Quit and Sleep reset to Do Nothing after running once."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "全部传输任务完成后执行的操作。退出和休眠仅执行一次，执行后将自动重置为无操作。"
+          }
+        }
+      }
+    },
     "taskQueue.copyErrors.accessibilityAnnouncement": {
       "localizations": {
         "en": {
@@ -72979,6 +74803,70 @@
         }
       }
     },
+    "taskQueue.notification.queueFinishedFailedBodyFormat": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%lld transfer(s) failed"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%lld 项传输失败"
+          }
+        }
+      }
+    },
+    "taskQueue.notification.queueFinishedMixedBodyFormat": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%lld completed, %lld failed"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%lld 项已完成，%lld 项失败"
+          }
+        }
+      }
+    },
+    "taskQueue.notification.queueFinishedSuccessBodyFormat": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%lld transfer(s) completed"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%lld 项传输已完成"
+          }
+        }
+      }
+    },
+    "taskQueue.notification.queueFinishedTitle": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Transfer Queue Completed"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "传输队列已完成"
+          }
+        }
+      }
+    },
     "taskQueue.rowAction.cancel": {
       "localizations": {
         "en": {
@@ -73120,6 +75008,246 @@
           "stringUnit": {
             "state": "translated",
             "value": "已跳过 %lld 项"
+          }
+        }
+      }
+    },
+    "taskQueue.speedLimit.buttonTooltipFormat": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Transfer Speed Limit · Upload: %@ · Download: %@"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "传输限速 · 上传：%@ · 下载：%@"
+          }
+        }
+      }
+    },
+    "taskQueue.speedLimit.buttonUnlimited": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Speed"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "限速"
+          }
+        }
+      }
+    },
+    "taskQueue.speedLimit.downloadAccessibilityLabel": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Download speed limit in KB/s"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "下载限速（KB/s）"
+          }
+        }
+      }
+    },
+    "taskQueue.speedLimit.downloadLabel": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Download"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "下载"
+          }
+        }
+      }
+    },
+    "taskQueue.speedLimit.popoverTitle": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Transfer Speed Limit"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "传输限速"
+          }
+        }
+      }
+    },
+    "taskQueue.speedLimit.preset.10m": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "10 MB/s"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "10 MB/s"
+          }
+        }
+      }
+    },
+    "taskQueue.speedLimit.preset.1m": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "1 MB/s"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "1 MB/s"
+          }
+        }
+      }
+    },
+    "taskQueue.speedLimit.preset.512k": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "512 KB/s"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "512 KB/s"
+          }
+        }
+      }
+    },
+    "taskQueue.speedLimit.preset.5m": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "5 MB/s"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "5 MB/s"
+          }
+        }
+      }
+    },
+    "taskQueue.speedLimit.preset.unlimited": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Unlimited"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "不限速"
+          }
+        }
+      }
+    },
+    "taskQueue.speedLimit.presetsLabel": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Quick Presets"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "快捷预设"
+          }
+        }
+      }
+    },
+    "taskQueue.speedLimit.subprocessActiveNote": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Active SFTP and FTP subprocesses apply the new cap on the next file. WebDAV and cloud transfers update immediately."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "运行中的 SFTP 与 FTP 传输将在下一个文件生效；WebDAV 与云盘传输立即生效。"
+          }
+        }
+      }
+    },
+    "taskQueue.speedLimit.subprocessDefaultNote": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "WebDAV and cloud transfers update immediately. SFTP and FTP subprocesses apply changes on the next file."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "WebDAV 与云盘传输立即生效；SFTP 与 FTP 传输将在下一个文件生效。"
+          }
+        }
+      }
+    },
+    "taskQueue.speedLimit.uploadAccessibilityLabel": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Upload speed limit in KB/s"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "上传限速（KB/s）"
+          }
+        }
+      }
+    },
+    "taskQueue.speedLimit.uploadLabel": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Upload"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "上传"
           }
         }
       }

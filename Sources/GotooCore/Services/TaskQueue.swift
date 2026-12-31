@@ -89,6 +89,41 @@ public final class TaskQueue {
         }
     }
 
+    public enum CompletionAction: String, CaseIterable, Sendable, Equatable {
+        case none
+        case playSound
+        case requestAttention
+        case notifyQueueFinished
+        case quitApp
+        case sleepSystem
+
+        public var isOneShot: Bool {
+            switch self {
+            case .quitApp, .sleepSystem:
+                return true
+            case .none, .playSound, .requestAttention, .notifyQueueFinished:
+                return false
+            }
+        }
+
+        public var localizedTitle: String {
+            switch self {
+            case .none:
+                return GotooL10n.text("taskQueue.completionAction.none", defaultValue: "Do Nothing")
+            case .playSound:
+                return GotooL10n.text("taskQueue.completionAction.playSound", defaultValue: "Play Sound")
+            case .requestAttention:
+                return GotooL10n.text("taskQueue.completionAction.requestAttention", defaultValue: "Bounce Dock Icon")
+            case .notifyQueueFinished:
+                return GotooL10n.text("taskQueue.completionAction.notifyQueueFinished", defaultValue: "Send Notification")
+            case .quitApp:
+                return GotooL10n.text("taskQueue.completionAction.quitApp", defaultValue: "Quit Gotoo (Once)")
+            case .sleepSystem:
+                return GotooL10n.text("taskQueue.completionAction.sleepSystem", defaultValue: "Sleep Mac (Once)")
+            }
+        }
+    }
+
     public enum State: Sendable {
         case waiting
         case running
@@ -569,6 +604,8 @@ public final class TaskQueue {
         didSet { pump() }
     }
 
+    public static let bandwidthLimitsDidChangeNotification = Notification.Name("Gotoo.TaskQueue.bandwidthLimitsDidChange")
+
     public var uploadBandwidthLimitKBps: Int = 0 {
         didSet {
             let clamped = max(0, uploadBandwidthLimitKBps)
@@ -577,6 +614,11 @@ public final class TaskQueue {
             }
             if self === Self.shared {
                 Self.sharedBandwidthLimits.setUpload(clamped)
+                TransferBandwidthLimiter.shared.notifyLimitsChanged()
+                if oldValue != clamped {
+                    emitChange()
+                    NotificationCenter.default.post(name: Self.bandwidthLimitsDidChangeNotification, object: self)
+                }
             }
         }
     }
@@ -589,8 +631,17 @@ public final class TaskQueue {
             }
             if self === Self.shared {
                 Self.sharedBandwidthLimits.setDownload(clamped)
+                TransferBandwidthLimiter.shared.notifyLimitsChanged()
+                if oldValue != clamped {
+                    emitChange()
+                    NotificationCenter.default.post(name: Self.bandwidthLimitsDidChangeNotification, object: self)
+                }
             }
         }
+    }
+
+    public var hasActiveSubprocessTransfer: Bool {
+        tasks.contains { $0.state.isActive && $0.activeProcess != nil }
     }
 
     public var autoRetryMaxAttempts: Int = 3 {
@@ -611,6 +662,17 @@ public final class TaskQueue {
         }
     }
 
+    public var completionAction: CompletionAction = .none {
+        didSet {
+            if completionAction != oldValue {
+                emitChange()
+            }
+        }
+    }
+
+    /// Injectable hook for deterministic testing of queue completion actions without quitting or sleeping macOS.
+    public var completionActionExecutor: ((CompletionAction, Int, Int) -> Void)?
+
     public let journalURL: URL?
 
     public var serverLookup: ((UUID) -> ServerConnectionConfig?)?
@@ -630,6 +692,8 @@ public final class TaskQueue {
     }
 
     private var runningCount = 0
+    private var batchCompletedCount = 0
+    private var batchFailedCount = 0
     private var batchUpdateDepth = 0
     private var pendingBatchPersistJournal = false
     private var pendingBatchEmitChange = false
@@ -1499,6 +1563,9 @@ public final class TaskQueue {
                     isSilentAutoSaveBack: task.isSilentAutoSaveBack,
                     durationSeconds: elapsed
                 )
+                if !task.isSilentAutoSaveBack {
+                    batchCompletedCount += 1
+                }
             case .failure(let err):
                 let pairs = task.completedPairs
                 task.completedPairs = []
@@ -1530,6 +1597,9 @@ public final class TaskQueue {
                         isSilentAutoSaveBack: task.isSilentAutoSaveBack,
                         durationSeconds: elapsed
                     )
+                    if !task.isSilentAutoSaveBack {
+                        batchFailedCount += 1
+                    }
                 }
             }
         }
@@ -1548,6 +1618,53 @@ public final class TaskQueue {
             }
         }
         pump()
+        if activeCount == 0 && pendingRetryTasks.isEmpty {
+            let completedCount = batchCompletedCount
+            let failedCount = batchFailedCount
+            batchCompletedCount = 0
+            batchFailedCount = 0
+            if !task.isCancelled && completedCount + failedCount > 0 {
+                handleQueueDrained(completedCount: completedCount, failedCount: failedCount)
+            }
+        }
+    }
+
+    private func handleQueueDrained(completedCount: Int, failedCount: Int) {
+        let action = completionAction
+        guard action != .none else { return }
+        if action.isOneShot {
+            completionAction = .none
+            persistJournalSync()
+        }
+        if let executor = completionActionExecutor {
+            executor(action, completedCount, failedCount)
+            return
+        }
+        executeDefaultCompletionAction(action, completedCount: completedCount, failedCount: failedCount)
+    }
+
+    private func executeDefaultCompletionAction(_ action: CompletionAction, completedCount: Int, failedCount: Int) {
+        switch action {
+        case .none:
+            break
+        case .playSound:
+            if let sound = NSSound(named: NSSound.Name("Glass")) {
+                sound.play()
+            } else {
+                NSSound.beep()
+            }
+        case .requestAttention:
+            NSApp?.requestUserAttention(.informationalRequest)
+        case .notifyQueueFinished:
+            notificationService.notifyQueueDrained(completedCount: completedCount, failedCount: failedCount)
+        case .quitApp:
+            NSApp?.terminate(nil)
+        case .sleepSystem:
+            let process = Process()
+            process.executableURL = URL(fileURLWithPath: "/usr/bin/pmset")
+            process.arguments = ["sleepnow"]
+            try? process.run()
+        }
     }
 
     private func pruneCompletedIfNeeded() {
@@ -2377,9 +2494,15 @@ public final class TaskQueue {
         default:
             break
         }
+        if activeCount == 0 && pendingRetryTasks.isEmpty {
+            batchCompletedCount = 0
+            batchFailedCount = 0
+        }
     }
 
     public func cancelAll() {
+        batchCompletedCount = 0
+        batchFailedCount = 0
         performBatchUpdates {
             for task in tasks where task.state.isActive || pendingRetryTasks[task.id] != nil {
                 cancel(task)
@@ -2426,7 +2549,15 @@ public final class TaskListWindowController: GotooAccessibleWindowController, Go
     private let errorScrollView = NSScrollView(frame: .zero)
     private let errorTextView = NSTextView(frame: .zero)
     private let summaryLabel = NSTextField(labelWithString: "")
+    private let completionActionLabel = NSTextField.gotooOpticallyCenteredLabel("")
+    private let completionActionPopUp = GotooPopUpButton(frame: .zero)
     private let footerButtonStack = NSStackView()
+    private let speedLimitButton = GotooPillButton(
+        title: GotooL10n.text("taskQueue.speedLimit.buttonUnlimited", defaultValue: "Speed"),
+        symbol: "speedometer",
+        style: .neutral
+    )
+    private let speedLimitPopoverPresenter = TransferSpeedLimitPopoverPresenter()
     private let exportLogsButton = GotooPillButton(
         title: GotooL10n.text("taskQueue.button.exportLogs", defaultValue: "Export Logs"),
         style: .neutral
@@ -2458,6 +2589,7 @@ public final class TaskListWindowController: GotooAccessibleWindowController, Go
     private var isRefreshScheduled = false
     private var copyFeedbackResetWork: AccessibilityScheduledWork?
     private var footerButtonHeightConstraints: [NSLayoutConstraint] = []
+    private var completionActionPopUpWidthConstraint: NSLayoutConstraint?
     private var drawerButtonHeightConstraints: [NSLayoutConstraint] = []
 
     public init() {
@@ -2543,6 +2675,30 @@ public final class TaskListWindowController: GotooAccessibleWindowController, Go
     public var tableColumnTitlesForTesting: [String] { table.tableColumns.map(\.title) }
     public var footerButtonTitlesForTesting: [String] {
         [exportLogsButton, retryFailedButton, pauseAllButton, stopAllButton, clearButton].map(\.title)
+    }
+    public var completionActionLabelTextForTesting: String { completionActionLabel.stringValue }
+    public var completionActionTitlesForTesting: [String] { completionActionPopUp.items }
+    public var selectedCompletionActionForTesting: TaskQueue.CompletionAction? {
+        flushScheduledRefreshIfNeeded()
+        return completionActionPopUp.selectedCase(from: TaskQueue.CompletionAction.allCases)
+    }
+    public var completionActionPopUpForTesting: GotooPopUpButton { completionActionPopUp }
+
+    public func selectCompletionActionForTesting(_ action: TaskQueue.CompletionAction) {
+        guard let idx = TaskQueue.CompletionAction.allCases.firstIndex(of: action) else { return }
+        completionActionPopUp.selectItem(at: idx)
+        completionActionPopUp.onSelect?(idx, action.localizedTitle)
+    }
+    public var speedLimitButtonForTesting: GotooPillButton { speedLimitButton }
+    public var speedLimitButtonTitleForTesting: String {
+        flushScheduledRefreshIfNeeded()
+        return speedLimitButton.title
+    }
+    public var speedLimitPopoverPresenterForTesting: TransferSpeedLimitPopoverPresenter { speedLimitPopoverPresenter }
+
+    public func openSpeedLimitPopoverForTesting() {
+        speedLimitPopoverPresenter.animatesForTesting = false
+        speedLimitClicked()
     }
 
     public func triggerRetryAllFailedForTesting() {
@@ -2784,6 +2940,27 @@ public final class TaskListWindowController: GotooAccessibleWindowController, Go
         summaryLabel.setContentHuggingPriority(.defaultLow, for: .horizontal)
         content.addSubview(summaryLabel)
 
+        completionActionLabel.translatesAutoresizingMaskIntoConstraints = false
+        completionActionLabel.font = DesignTokens.fontSmall()
+        completionActionLabel.textColor = theme.inkSecondary
+        completionActionLabel.setContentHuggingPriority(.required, for: .horizontal)
+        completionActionLabel.setContentCompressionResistancePriority(.required, for: .horizontal)
+        content.addSubview(completionActionLabel)
+
+        completionActionPopUp.translatesAutoresizingMaskIntoConstraints = false
+        completionActionPopUp.setContentHuggingPriority(.required, for: .horizontal)
+        completionActionPopUp.setContentCompressionResistancePriority(.required, for: .horizontal)
+        completionActionPopUp.onSelect = { [weak self] index, _ in
+            guard let self,
+                let action = TaskQueue.CompletionAction.allCases[safe: index]
+            else { return }
+            self.queue.completionAction = action
+        }
+        content.addSubview(completionActionPopUp)
+
+        speedLimitButton.target = self
+        speedLimitButton.action = #selector(speedLimitClicked)
+
         exportLogsButton.target = self
         exportLogsButton.action = #selector(exportLogsClicked)
 
@@ -2799,9 +2976,14 @@ public final class TaskListWindowController: GotooAccessibleWindowController, Go
         clearButton.target = self
         clearButton.action = #selector(clear)
 
-        let footerButtons = [exportLogsButton, retryFailedButton, pauseAllButton, stopAllButton, clearButton]
+        let footerButtons = [speedLimitButton, exportLogsButton, retryFailedButton, pauseAllButton, stopAllButton, clearButton]
         let footerBtnHeight = DesignTokens.scaledDimension(26)
         footerButtonHeightConstraints = []
+
+        let popUpHeightConstraint = completionActionPopUp.heightAnchor.constraint(greaterThanOrEqualToConstant: footerBtnHeight)
+        footerButtonHeightConstraints.append(popUpHeightConstraint)
+        let popUpWidthConstraint = completionActionPopUp.widthAnchor.constraint(equalToConstant: DesignTokens.scaledDimension(180))
+        completionActionPopUpWidthConstraint = popUpWidthConstraint
 
         footerButtonStack.orientation = .horizontal
         footerButtonStack.alignment = .centerY
@@ -2820,11 +3002,17 @@ public final class TaskListWindowController: GotooAccessibleWindowController, Go
 
         NSLayoutConstraint.activate(
             footerButtonHeightConstraints + [
+                popUpWidthConstraint,
                 footerButtonStack.trailingAnchor.constraint(equalTo: content.trailingAnchor, constant: -14),
                 footerButtonStack.bottomAnchor.constraint(equalTo: content.bottomAnchor, constant: -11),
+                completionActionPopUp.trailingAnchor.constraint(equalTo: content.trailingAnchor, constant: -14),
+                completionActionPopUp.bottomAnchor.constraint(equalTo: footerButtonStack.topAnchor, constant: -8),
+                completionActionLabel.trailingAnchor.constraint(equalTo: completionActionPopUp.leadingAnchor, constant: -6),
+                completionActionLabel.centerYAnchor.constraint(equalTo: completionActionPopUp.centerYAnchor),
+                completionActionLabel.heightAnchor.constraint(equalTo: completionActionPopUp.heightAnchor),
                 summaryLabel.leadingAnchor.constraint(equalTo: content.leadingAnchor, constant: 16),
-                summaryLabel.trailingAnchor.constraint(lessThanOrEqualTo: footerButtonStack.leadingAnchor, constant: -12),
-                summaryLabel.centerYAnchor.constraint(equalTo: footerButtonStack.centerYAnchor),
+                summaryLabel.trailingAnchor.constraint(lessThanOrEqualTo: completionActionLabel.leadingAnchor, constant: -12),
+                summaryLabel.centerYAnchor.constraint(equalTo: completionActionPopUp.centerYAnchor),
             ]
         )
     }
@@ -2860,19 +3048,34 @@ public final class TaskListWindowController: GotooAccessibleWindowController, Go
         if !isErrorDrawerVisible {
             errorHeaderLabel.stringValue = GotooL10n.text("taskQueue.errorDrawer.title", defaultValue: "Error Details")
         }
+        completionActionLabel.stringValue = GotooL10n.text(
+            "taskQueue.completionAction.label",
+            defaultValue: "After Queue:"
+        )
+        completionActionPopUp.setCases(
+            TaskQueue.CompletionAction.allCases,
+            selected: queue.completionAction,
+            title: \.localizedTitle
+        )
+        completionActionPopUp.toolTip = GotooL10n.text(
+            "taskQueue.completionAction.tooltip",
+            defaultValue: "Action to run when all queued transfers finish. Quit and Sleep reset to Do Nothing after running once."
+        )
+        GotooAccessibilityHelpers.associateLabel(completionActionLabel, with: completionActionPopUp)
         copyErrorsButton.title = GotooL10n.text("taskQueue.button.copyErrors", defaultValue: "Copy Errors")
         closeDrawerButton.title = GotooL10n.text("taskQueue.button.closeDrawer", defaultValue: "Hide")
         exportLogsButton.title = GotooL10n.text("taskQueue.button.exportLogs", defaultValue: "Export Logs")
         retryFailedButton.title = GotooL10n.text("taskQueue.button.retryAllFailed", defaultValue: "Retry All Failed")
         stopAllButton.title = GotooL10n.text("taskQueue.button.stopAll", defaultValue: "Stop All")
         clearButton.title = GotooL10n.text("taskQueue.button.clearFinished", defaultValue: "Clear Finished")
+        updateSpeedLimitControls()
     }
 
     private func layoutPanels() {
         guard let content = window?.contentView else { return }
         let w = content.bounds.width
         let h = content.bounds.height
-        let footerH = max(50, ceil(DesignTokens.scaledDimension(26) + 24))
+        let footerH = max(84, ceil(DesignTokens.scaledDimension(26) * 2 + 32))
         let drawerH: CGFloat = isErrorDrawerVisible ? max(128, DesignTokens.scaledDimension(128)) : 0
         let drawerGap: CGFloat = isErrorDrawerVisible ? 8 : 0
 
@@ -3021,6 +3224,10 @@ public final class TaskListWindowController: GotooAccessibleWindowController, Go
         stopAllButton.isEnabled = !isEmpty && active > 0
         retryFailedButton.isEnabled = counts.retryableFailed > 0
         exportLogsButton.isEnabled = !isEmpty
+        if completionActionPopUp.selectedCase(from: TaskQueue.CompletionAction.allCases) != queue.completionAction {
+            completionActionPopUp.selectCase(queue.completionAction, in: TaskQueue.CompletionAction.allCases)
+        }
+        updateSpeedLimitControls()
 
         if emptyStateVisibilityChanged {
             rebuildKeyViewLoop()
@@ -3037,6 +3244,7 @@ public final class TaskListWindowController: GotooAccessibleWindowController, Go
             DesignTokens.refreshFonts(in: content)
         }
         summaryLabel.font = smallFont
+        completionActionLabel.font = smallFont
         errorHeaderLabel.font = DesignTokens.fontMedium(11.5)
         copyFeedbackLabel.font = smallFont
         errorTextView.font = DesignTokens.fontMonoDigits(11)
@@ -3050,14 +3258,17 @@ public final class TaskListWindowController: GotooAccessibleWindowController, Go
         for constraint in footerButtonHeightConstraints {
             constraint.constant = footerBtnHeight
         }
+        completionActionPopUpWidthConstraint?.constant = DesignTokens.scaledDimension(180)
+        completionActionPopUp.applyTextScale()
         let drawerBtnHeight = DesignTokens.scaledDimension(22)
         for constraint in drawerButtonHeightConstraints {
             constraint.constant = drawerBtnHeight
         }
 
-        for button in [exportLogsButton, retryFailedButton, pauseAllButton, stopAllButton, clearButton, copyErrorsButton, closeDrawerButton] {
+        for button in [speedLimitButton, exportLogsButton, retryFailedButton, pauseAllButton, stopAllButton, clearButton, copyErrorsButton, closeDrawerButton] {
             button.invalidateIntrinsicContentSize()
         }
+        speedLimitPopoverPresenter.activeController?.applyTextScale()
 
         layoutPanels()
         if table.numberOfRows > 0 {
@@ -3087,6 +3298,10 @@ public final class TaskListWindowController: GotooAccessibleWindowController, Go
         copyErrorsButton.applyTheme()
         closeDrawerButton.applyTheme()
         summaryLabel.textColor = theme.inkSecondary
+        completionActionLabel.textColor = theme.inkSecondary
+        completionActionPopUp.applyTheme()
+        speedLimitButton.applyTheme()
+        speedLimitPopoverPresenter.activeController?.applyTheme()
         exportLogsButton.applyTheme()
         retryFailedButton.applyTheme()
         pauseAllButton.applyTheme()
@@ -3096,6 +3311,42 @@ public final class TaskListWindowController: GotooAccessibleWindowController, Go
     }
 
     @objc private func clear() { queue.clearFinished() }
+
+    private func updateSpeedLimitControls() {
+        let upload = queue.uploadBandwidthLimitKBps
+        let download = queue.downloadBandwidthLimitKBps
+        speedLimitButton.title = TransferSpeedLimitFormatter.compactButtonLabel(uploadKBps: upload, downloadKBps: download)
+        speedLimitButton.style = (upload > 0 || download > 0) ? .accent : .neutral
+        let tooltip = TransferSpeedLimitFormatter.tooltipText(uploadKBps: upload, downloadKBps: download)
+        speedLimitButton.toolTip = tooltip
+        speedLimitButton.setAccessibilityLabel(tooltip)
+        speedLimitPopoverPresenter.update(
+            uploadKBps: upload,
+            downloadKBps: download,
+            hasActiveSubprocessTransfers: queue.hasActiveSubprocessTransfer
+        )
+    }
+
+    @objc private func speedLimitClicked() {
+        speedLimitPopoverPresenter.toggle(
+            uploadKBps: queue.uploadBandwidthLimitKBps,
+            downloadKBps: queue.downloadBandwidthLimitKBps,
+            hasActiveSubprocessTransfers: queue.hasActiveSubprocessTransfer,
+            relativeTo: speedLimitButton,
+            preferredEdge: .minY
+        ) { [weak self] newUpload, newDownload in
+            guard let self else { return }
+            let clampedUpload = max(0, newUpload)
+            let clampedDownload = max(0, newDownload)
+            AppState.shared.updateSettings {
+                $0.uploadBandwidthLimitKBps = clampedUpload
+                $0.downloadBandwidthLimitKBps = clampedDownload
+            }
+            self.queue.uploadBandwidthLimitKBps = clampedUpload
+            self.queue.downloadBandwidthLimitKBps = clampedDownload
+            self.updateSpeedLimitControls()
+        }
+    }
 
     @objc private func stopAll() {
         let activeCount = queue.activeCount

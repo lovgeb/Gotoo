@@ -13306,4 +13306,280 @@ struct GotooTests {
         #expect(archiveInfo.isCreatedDatePickerEnabled == false)
         #expect(archiveInfo.isModifiedDatePickerEnabled == false)
     }
+
+    // MARK: - Per-Extension Editor Rules & Open With Pinning
+
+    @Test("FileTypeEditorRule normalizes and parses extension tokens")
+    func fileTypeEditorRuleNormalization() {
+        #expect(FileTypeEditorRule.normalizeExtension(" .SWIFT ") == "swift")
+        #expect(FileTypeEditorRule.normalizeExtension("..Md\n") == "md")
+        #expect(FileTypeEditorRule.normalizeExtension("   .   ") == "")
+        #expect(FileTypeEditorRule.normalizeExtension("") == "")
+
+        let normalized = FileTypeEditorRule.normalizeExtensions([".SWIFT", "  ts ", "", "...", "swift", ".TS", "md"])
+        #expect(normalized == ["swift", "ts", "md"])
+
+        let parsed = FileTypeEditorRule.parseExtensions(" .md, markdown;  .TXT   , , md ")
+        #expect(parsed == ["md", "markdown", "txt"])
+
+        let rule = FileTypeEditorRule(extensions: [".MD", "  markdown ", ""], applicationPath: " /Applications/Nova.app ")
+        #expect(rule.extensions == ["md", "markdown"])
+        #expect(rule.applicationPath == "/Applications/Nova.app")
+        #expect(rule.displayExtensions == ".md, .markdown")
+        #expect(rule.matches(fileExtension: ".MD") == true)
+        #expect(rule.matches(fileExtension: "swift") == false)
+
+        var disabledRule = rule
+        disabledRule.isEnabled = false
+        #expect(disabledRule.matches(fileExtension: "md") == false)
+    }
+
+    @Test("ExternalEditorResolver respects enabled rule order and missing-app fallback")
+    func externalEditorResolverPrecedenceAndFallback() {
+        let cursorPath = "/Applications/Cursor.app"
+        let novaPath = "/Applications/Nova.app"
+        let missingAppPath = "/Applications/DeletedEditor.app"
+        let customDefaultPath = "/Applications/Zed.app"
+        let systemDefaultPath = "/System/Applications/TextEdit.app"
+
+        let installedApps: Set<String> = [cursorPath, novaPath, customDefaultPath, systemDefaultPath]
+        let exists: (String) -> Bool = { installedApps.contains($0) }
+
+        let disabledFirst = FileTypeEditorRule(extensions: ["md"], applicationPath: cursorPath, isEnabled: false)
+        let missingSecond = FileTypeEditorRule(extensions: ["md"], applicationPath: missingAppPath, isEnabled: true)
+        let novaRule = FileTypeEditorRule(extensions: ["md", "markdown"], applicationPath: novaPath, isEnabled: true)
+        let cursorRule = FileTypeEditorRule(extensions: ["swift", "ts"], applicationPath: cursorPath, isEnabled: true)
+
+        // Disabled rule is skipped; missing rule is recorded and falls through to next matching enabled rule
+        let mdResolution = ExternalEditorResolver.resolve(
+            for: URL(fileURLWithPath: "/tmp/README.MD"),
+            rules: [disabledFirst, missingSecond, novaRule, cursorRule],
+            customEditorApp: customDefaultPath,
+            defaultEditorPathProvider: { systemDefaultPath },
+            fileExists: exists
+        )
+        #expect(mdResolution.applicationURL?.path == novaPath)
+        #expect(mdResolution.source == .fileTypeRule(ruleID: novaRule.id, matchedExtension: "md"))
+        #expect(mdResolution.missingRuleAppPaths == [missingAppPath])
+
+        // When only matching rule app is missing, falls back to customEditorApp and records missing path
+        let missingFallbackCustom = ExternalEditorResolver.resolve(
+            for: URL(fileURLWithPath: "/tmp/notes.md"),
+            rules: [missingSecond],
+            customEditorApp: customDefaultPath,
+            defaultEditorPathProvider: { systemDefaultPath },
+            fileExists: exists
+        )
+        #expect(missingFallbackCustom.applicationURL?.path == customDefaultPath)
+        #expect(missingFallbackCustom.source == .customDefault)
+        #expect(missingFallbackCustom.missingRuleAppPaths == [missingAppPath])
+
+        // When customEditorApp is empty or missing, falls back to detected default editor
+        let missingFallbackSystem = ExternalEditorResolver.resolve(
+            for: URL(fileURLWithPath: "/tmp/notes.md"),
+            rules: [missingSecond],
+            customEditorApp: "/Applications/AlsoMissing.app",
+            defaultEditorPathProvider: { systemDefaultPath },
+            fileExists: exists
+        )
+        #expect(missingFallbackSystem.applicationURL?.path == systemDefaultPath)
+        #expect(missingFallbackSystem.source == .detectedDefault)
+        #expect(missingFallbackSystem.missingRuleAppPaths == [missingAppPath])
+
+        // Unmatched extension falls back to customEditorApp with no missing rule paths
+        let unmatched = ExternalEditorResolver.resolve(
+            for: URL(fileURLWithPath: "/tmp/data.json"),
+            rules: [novaRule, cursorRule],
+            customEditorApp: customDefaultPath,
+            defaultEditorPathProvider: { systemDefaultPath },
+            fileExists: exists
+        )
+        #expect(unmatched.applicationURL?.path == customDefaultPath)
+        #expect(unmatched.source == .customDefault)
+        #expect(unmatched.missingRuleAppPaths.isEmpty)
+
+        // Remote FileEntry resolution uses entry.name / fileExtension
+        let remoteMarkdown = FileEntry(
+            url: URL(string: "sftp://example.com/docs/guide.markdown")!,
+            name: "guide.markdown",
+            isDirectory: false,
+            isRemote: true
+        )
+        let remoteRes = ExternalEditorResolver.resolve(
+            for: remoteMarkdown,
+            rules: [novaRule, cursorRule],
+            customEditorApp: customDefaultPath,
+            defaultEditorPathProvider: { systemDefaultPath },
+            fileExists: exists
+        )
+        #expect(remoteRes.applicationURL?.path == novaPath)
+        #expect(remoteRes.source == .fileTypeRule(ruleID: novaRule.id, matchedExtension: "markdown"))
+    }
+
+    @Test("ExternalEditorResolver groups multi-file selections by resolved editor preserving order")
+    func externalEditorResolverMultiFileGrouping() {
+        let cursorPath = "/Applications/Cursor.app"
+        let previewPath = "/System/Applications/Preview.app"
+        let customDefaultPath = "/Applications/Nova.app"
+        let installedApps: Set<String> = [cursorPath, previewPath, customDefaultPath]
+
+        let rules = [
+            FileTypeEditorRule(extensions: ["ts", "swift"], applicationPath: cursorPath, isEnabled: true),
+            FileTypeEditorRule(extensions: ["svg", "png"], applicationPath: previewPath, isEnabled: true),
+        ]
+
+        let htmlURL = URL(fileURLWithPath: "/tmp/index.html")
+        let tsURL = URL(fileURLWithPath: "/tmp/app.ts")
+        let svgURL = URL(fileURLWithPath: "/tmp/logo.svg")
+        let swiftURL = URL(fileURLWithPath: "/tmp/main.swift")
+        let dirURL = URL(fileURLWithPath: "/tmp/project.ts", isDirectory: true)
+
+        let grouped = ExternalEditorResolver.groupFilesByEditor(
+            urls: [htmlURL, tsURL, svgURL, swiftURL, dirURL],
+            rules: rules,
+            customEditorApp: customDefaultPath,
+            defaultEditorPathProvider: { "/System/Applications/TextEdit.app" },
+            fileExists: { installedApps.contains($0) }
+        )
+
+        #expect(grouped.missingRuleAppPaths.isEmpty)
+        #expect(grouped.batches.count == 3)
+        #expect(grouped.batches[0].applicationURL.path == customDefaultPath)
+        #expect(grouped.batches[0].fileURLs == [htmlURL, dirURL])
+        #expect(grouped.batches[1].applicationURL.path == cursorPath)
+        #expect(grouped.batches[1].fileURLs == [tsURL, swiftURL])
+        #expect(grouped.batches[2].applicationURL.path == previewPath)
+        #expect(grouped.batches[2].fileURLs == [svgURL])
+    }
+
+    @Test("UserSettings fileTypeEditorRules Codable round-trip, backward compatibility, upsert, and import sanitization")
+    func fileTypeEditorRulesCodableUpsertAndSanitization() throws {
+        let dir = try makeTempDir()
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        // 1. Backward-compatible decoding when fileTypeEditorRules is missing
+        let legacyJSON = Data("{\"customEditorApp\":\"/System/Applications/TextEdit.app\"}".utf8)
+        let decodedLegacy = try JSONDecoder().decode(UserSettings.self, from: legacyJSON)
+        #expect(decodedLegacy.customEditorApp == "/System/Applications/TextEdit.app")
+        #expect(decodedLegacy.fileTypeEditorRules.isEmpty)
+
+        // 2. Round-trip with rules
+        var settings = UserSettings()
+        let mdRule = FileTypeEditorRule(extensions: [".MD", "markdown"], applicationPath: "/Applications/Nova.app", isEnabled: true)
+        let sqlRule = FileTypeEditorRule(extensions: ["sql"], applicationPath: "/Applications/TablePlus.app", isEnabled: false)
+        settings.fileTypeEditorRules = [mdRule, sqlRule]
+
+        let encoded = try JSONEncoder().encode(settings)
+        let roundTripped = try JSONDecoder().decode(UserSettings.self, from: encoded)
+        #expect(roundTripped.fileTypeEditorRules == [mdRule, sqlRule])
+
+        // 3. Upsert updates existing single-extension rule and removes shadowed extension from multi-extension rules
+        var pinned = settings
+        let updatedSQL = pinned.upsertFileTypeEditorRule(forExtension: ".SQL", applicationPath: "/Applications/DataGrip.app")
+        #expect(updatedSQL?.id == sqlRule.id)
+        #expect(updatedSQL?.isEnabled == true)
+        #expect(updatedSQL?.applicationPath == "/Applications/DataGrip.app")
+        #expect(pinned.fileTypeEditorRules.count == 2)
+
+        let pinnedMD = pinned.upsertFileTypeEditorRule(forExtension: "md", applicationPath: "/Applications/Cursor.app")
+        #expect(pinnedMD?.extensions == ["md"])
+        #expect(pinnedMD?.applicationPath == "/Applications/Cursor.app")
+        #expect(pinned.fileTypeEditorRules.first(where: { $0.id == mdRule.id })?.extensions == ["markdown"])
+
+        // 4. Import sanitization strips fileTypeEditorRules and reports localized count
+        let exportURL = dir.appendingPathComponent("editor-rules-import.json")
+        if case .failure(let err) = SettingsStore.exportJSON(settings, to: exportURL) {
+            Issue.record("exportJSON failed: \(err.message)")
+            return
+        }
+        guard case .success(let report) = SettingsStore.importJSONWithReport(from: exportURL) else {
+            Issue.record("importJSONWithReport failed")
+            return
+        }
+        #expect(report.settings.fileTypeEditorRules.isEmpty)
+        let expectedDescription = String(
+            format: GotooL10n.text(
+                "settings.import.stripped.fileTypeEditorRules",
+                defaultValue: "Per-extension editor rules (%d)"
+            ),
+            2
+        )
+        #expect(report.strippedFields.contains(expectedDescription))
+    }
+
+    @MainActor
+    @Test("FileContextMenu Open With submenu exposes per-extension editor pinning action")
+    func fileContextMenuOpenWithExtensionPinning() throws {
+        let menuBuilder = FileContextMenu()
+        var pinnedEvents: [(appURL: URL, ext: String)] = []
+        var pinnedOtherExts: [String] = []
+        menuBuilder.onAction = { action in
+            switch action {
+            case .pinEditorAppForExtension(let appURL, let ext):
+                pinnedEvents.append((appURL, ext))
+            case .pinOtherEditorAppForExtension(let ext):
+                pinnedOtherExts.append(ext)
+            default:
+                break
+            }
+        }
+
+        let openWithTitle = GotooL10n.text("contextMenu.openWith", defaultValue: "Open With")
+        let expectedPinTitle = String(
+            format: GotooL10n.text(
+                "contextMenu.alwaysOpenExtensionInEditorWith",
+                defaultValue: "Always Open \".%@\" in Editor With"
+            ),
+            "sql"
+        )
+        let otherTitle = GotooL10n.text("contextMenu.otherAppEllipsis", defaultValue: "Other…")
+
+        let serverID = UUID()
+        let remoteDir = RemoteLocationURL.make(serverID: serverID, remotePath: "/db")
+        let sqlFile = FileEntry(
+            url: RemoteLocationURL.make(serverID: serverID, remotePath: "/db/schema.sql"),
+            name: "schema.sql",
+            isDirectory: false,
+            isRemote: true
+        )
+        let menu = menuBuilder.buildMenu(
+            for: [sqlFile],
+            directory: remoteDir,
+            hasClipboard: false,
+            hasOtherPane: false,
+            isRemoteDirectory: true
+        )
+        let openWithItem = try #require(menu.items.first(where: { $0.title == openWithTitle }))
+        let openWithSub = try #require(openWithItem.submenu)
+        let pinItem = try #require(openWithSub.items.first(where: { $0.title == expectedPinTitle }))
+        let pinSub = try #require(pinItem.submenu)
+
+        let firstAppItem = try #require(pinSub.items.first(where: { !$0.isSeparatorItem && $0.title != otherTitle }))
+        let appAction = try #require(firstAppItem.action)
+        _ = menuBuilder.perform(appAction, with: firstAppItem)
+        #expect(pinnedEvents.count == 1)
+        #expect(pinnedEvents.first?.ext == "sql")
+
+        let pinOtherItem = try #require(pinSub.items.first(where: { $0.title == otherTitle }))
+        let otherAction = try #require(pinOtherItem.action)
+        _ = menuBuilder.perform(otherAction, with: pinOtherItem)
+        #expect(pinnedOtherExts == ["sql"])
+
+        // Mixed extensions should omit the single-extension pinning submenu
+        let mdFile = FileEntry(
+            url: RemoteLocationURL.make(serverID: serverID, remotePath: "/db/readme.md"),
+            name: "readme.md",
+            isDirectory: false,
+            isRemote: true
+        )
+        let mixedMenu = menuBuilder.buildMenu(
+            for: [sqlFile, mdFile],
+            directory: remoteDir,
+            hasClipboard: false,
+            hasOtherPane: false,
+            isRemoteDirectory: true
+        )
+        let mixedOpenWithSub = try #require(mixedMenu.items.first(where: { $0.title == openWithTitle })?.submenu)
+        #expect(mixedOpenWithSub.items.contains(where: { $0.title == expectedPinTitle }) == false)
+    }
 }
