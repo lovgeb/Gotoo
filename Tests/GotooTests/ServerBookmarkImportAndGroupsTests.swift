@@ -796,5 +796,240 @@ struct ServerBookmarkImportAndGroupsTests {
 
         harness.scheduler.advance(by: 0.5)
         #expect(harness.poster.posted.isEmpty)
+    // MARK: - 9. Read-Only Installed Bookmark Source Detection
+
+    @Test("detectInstalledBookmarkSources resolves FileZilla, Cyberduck, and ~/.ssh/config and degrades cleanly on empty/missing paths")
+    func detectInstalledBookmarkSourcesPathResolutionAndGracefulDegradation() throws {
+        let fakeHome = FileManager.default.temporaryDirectory
+            .appendingPathComponent("gotoo-detect-home-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: fakeHome, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: fakeHome) }
+
+        // Empty home directory detects nothing
+        #expect(ServerBookmarkImporter.detectInstalledBookmarkSources(homeDirectory: fakeHome).isEmpty)
+
+        // Create FileZilla sitemanager.xml
+        let fzDir = fakeHome.appendingPathComponent(".config/filezilla", isDirectory: true)
+        try FileManager.default.createDirectory(at: fzDir, withIntermediateDirectories: true)
+        let fzURL = fzDir.appendingPathComponent("sitemanager.xml")
+        try Data("<FileZilla3><Servers></Servers></FileZilla3>".utf8).write(to: fzURL)
+
+        // Create Cyberduck Bookmarks directory with two .duck files (one nested)
+        let duckRoot = fakeHome.appendingPathComponent("Library/Application Support/Cyberduck/Bookmarks", isDirectory: true)
+        let duckNested = duckRoot.appendingPathComponent("Team", isDirectory: true)
+        try FileManager.default.createDirectory(at: duckNested, withIntermediateDirectories: true)
+        try Data("placeholder".utf8).write(to: duckRoot.appendingPathComponent("one.duck"))
+        try Data("placeholder".utf8).write(to: duckNested.appendingPathComponent("two.duck"))
+        try Data("ignore".utf8).write(to: duckRoot.appendingPathComponent("notes.txt"))
+
+        // Create ~/.ssh/config
+        let sshDir = fakeHome.appendingPathComponent(".ssh", isDirectory: true)
+        try FileManager.default.createDirectory(at: sshDir, withIntermediateDirectories: true)
+        let sshURL = sshDir.appendingPathComponent("config")
+        try Data("Host prod\n  HostName prod.example.com\n".utf8).write(to: sshURL)
+
+        let detected = ServerBookmarkImporter.detectInstalledBookmarkSources(homeDirectory: fakeHome)
+        #expect(detected.count == 3)
+
+        let fz = try #require(detected.first(where: { $0.format == .fileZilla }))
+        #expect(fz.url == fzURL.standardizedFileURL)
+        #expect(fz.displayPath == "~/.config/filezilla/sitemanager.xml")
+
+        let duck = try #require(detected.first(where: { $0.format == .cyberduck }))
+        #expect(duck.url == duckRoot.standardizedFileURL)
+        #expect(duck.displayPath == "~/Library/Application Support/Cyberduck/Bookmarks")
+        #expect(duck.estimatedItemCount == 2)
+
+        let ssh = try #require(detected.first(where: { $0.format == .sshConfig }))
+        #expect(ssh.url == sshURL.standardizedFileURL)
+        #expect(ssh.displayPath == "~/.ssh/config")
+
+        // Empty Cyberduck directory without .duck files should be skipped
+        let emptyDuckHome = FileManager.default.temporaryDirectory
+            .appendingPathComponent("gotoo-detect-empty-duck-\(UUID().uuidString)", isDirectory: true)
+        let emptyDuckDir = emptyDuckHome.appendingPathComponent("Library/Application Support/Cyberduck/Bookmarks", isDirectory: true)
+        try FileManager.default.createDirectory(at: emptyDuckDir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: emptyDuckHome) }
+        #expect(ServerBookmarkImporter.detectInstalledBookmarkSources(homeDirectory: emptyDuckHome).isEmpty)
+    }
+
+    // MARK: - 10. Command Palette Indexing & MainWindowController Routing
+
+    @Test("CommandPaletteView indexes all 5 ServerProtocolKind cases with protocol, host, and group subtitles and exposes Import Server Bookmarks")
+    @MainActor
+    func commandPaletteSavedServerCommandsAllProtocolsAndSubtitles() throws {
+        let webdav = ServerConnectionConfig(
+            name: "Docs DAV",
+            kind: .webdav,
+            host: "dav.example.com",
+            port: 443,
+            username: "alice",
+            groupPath: ["Work", "Docs"]
+        )
+        let sftp = ServerConnectionConfig(
+            name: "Prod SFTP",
+            kind: .sftp,
+            host: "sftp.example.com",
+            port: 2222,
+            username: "deploy",
+            groupPath: ["Production", "EU"]
+        )
+        let ssh = ServerConnectionConfig(
+            name: "Bastion SSH",
+            kind: .ssh,
+            host: "bastion.example.com",
+            port: 22,
+            username: "ops",
+            groupPath: ["Infra"]
+        )
+        let smb = ServerConnectionConfig(
+            name: "Office NAS",
+            kind: .smb,
+            host: "nas.local",
+            port: 445,
+            username: "media",
+            groupPath: ["Studio"]
+        )
+        let ftp = ServerConnectionConfig(
+            name: "Legacy FTP",
+            kind: .ftp,
+            host: "ftp.example.com",
+            port: 21,
+            username: "pub",
+            groupPath: ["Archive"]
+        )
+
+        let commands = CommandPaletteView.savedServerCommands(for: [webdav, sftp, ssh, smb, ftp])
+
+        // WebDAV, SMB, FTP => 1 browse command each; SFTP => 1 browse + 1 SSH; SSH => 1 SSH only => 6 total
+        #expect(commands.count == 6)
+
+        func command(forAction action: String) -> CommandPaletteView.Command? {
+            commands.first(where: {
+                if case .action(let key) = $0.payload {
+                    return key == action
+                }
+                return false
+            })
+        }
+
+        let davCmd = try #require(command(forAction: "connectSavedServer:\(webdav.id.uuidString)"))
+        #expect(davCmd.subtitle.contains("WebDAV"))
+        #expect(davCmd.subtitle.contains("alice@dav.example.com:443"))
+        #expect(davCmd.subtitle.contains("Work / Docs"))
+
+        let sftpBrowseCmd = try #require(command(forAction: "connectSavedServer:\(sftp.id.uuidString)"))
+        #expect(sftpBrowseCmd.subtitle.contains("SFTP"))
+        #expect(sftpBrowseCmd.subtitle.contains("deploy@sftp.example.com:2222"))
+        #expect(sftpBrowseCmd.subtitle.contains("Production / EU"))
+
+        let sftpSSHCmd = try #require(command(forAction: "sshSavedServer:\(sftp.id.uuidString)"))
+        #expect(sftpSSHCmd.subtitle.contains("SFTP"))
+        #expect(sftpSSHCmd.subtitle.contains("Production / EU"))
+
+        #expect(command(forAction: "connectSavedServer:\(ssh.id.uuidString)") == nil)
+        let sshCmd = try #require(command(forAction: "sshSavedServer:\(ssh.id.uuidString)"))
+        #expect(sshCmd.subtitle.contains("SSH"))
+        #expect(sshCmd.subtitle.contains("bastion.example.com:22"))
+        #expect(sshCmd.subtitle.contains("Infra"))
+
+        let smbCmd = try #require(command(forAction: "connectSavedServer:\(smb.id.uuidString)"))
+        #expect(smbCmd.subtitle.contains("SMB"))
+        #expect(smbCmd.subtitle.contains("nas.local:445"))
+        #expect(smbCmd.subtitle.contains("Studio"))
+
+        let ftpCmd = try #require(command(forAction: "connectSavedServer:\(ftp.id.uuidString)"))
+        #expect(ftpCmd.subtitle.contains("FTP"))
+        #expect(ftpCmd.subtitle.contains("ftp.example.com:21"))
+        #expect(ftpCmd.subtitle.contains("Archive"))
+
+        // Verify Import Server Bookmarks command appears in CommandPaletteView
+        let palette = CommandPaletteView()
+        palette.open(relativeTo: nil, activeEntries: [], initialQuery: "Import Server Bookmarks", activeDirectory: nil)
+        defer { palette.dismiss(restoreFocus: false) }
+        let importTitle = GotooL10n.text(
+            "commandPalette.action.importServerBookmarks.title",
+            defaultValue: "Import Server Bookmarks…"
+        )
+        #expect(palette.filteredTitlesForTesting.contains(importTitle))
+    }
+
+    @Test("MainWindowController routes palette importServerBookmarks, connectSavedServer, and sshSavedServer actions")
+    @MainActor
+    func mainWindowControllerRoutesPaletteBookmarkImportAndSavedServers() throws {
+        let tmpDir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("gotoo-mwc-palette-route-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: tmpDir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: tmpDir) }
+
+        let state = AppState(settingsURL: tmpDir.appendingPathComponent("settings.json"), monitorVolumes: false)
+        let webdav = ServerConnectionConfig(name: "DAV", kind: .webdav, host: "dav.example.com")
+        let sftp = ServerConnectionConfig(name: "SFTP", kind: .sftp, host: "sftp.example.com")
+        let smb = ServerConnectionConfig(name: "SMB", kind: .smb, host: "smb.example.com")
+        let ftp = ServerConnectionConfig(name: "FTP", kind: .ftp, host: "ftp.example.com")
+        let ssh = ServerConnectionConfig(name: "SSH", kind: .ssh, host: "ssh.example.com")
+        state.updateSettings { settings in
+            settings.savedServers = [webdav, sftp, smb, ftp, ssh]
+        }
+
+        let controller = MainWindowController(state: state)
+        defer {
+            controller.bookmarkImportWindowForTesting?.close()
+            controller.close()
+        }
+
+        var connectedServerIDs: [UUID] = []
+        controller.connectSavedServerOverrideForTesting = { id in
+            connectedServerIDs.append(id)
+        }
+
+        var openedSSHTargets: [UUID] = []
+        controller.embeddedSSHLauncherOverrideForTesting = { target, _ in
+            if case .savedServer(let cfg) = target {
+                openedSSHTargets.append(cfg.id)
+            }
+            return true
+        }
+
+        // 1. Browse actions route to connectSavedServer(id:) for WebDAV, SFTP, SMB, FTP
+        for srv in [webdav, sftp, smb, ftp] {
+            controller.executePaletteCommand(
+                CommandPaletteView.Command(
+                    title: srv.name,
+                    subtitle: srv.host,
+                    icon: "server.rack",
+                    shortcut: "",
+                    payload: .action("connectSavedServer:\(srv.id.uuidString)")
+                )
+            )
+        }
+        #expect(connectedServerIDs == [webdav.id, sftp.id, smb.id, ftp.id])
+
+        // 2. SSH actions route to openEmbeddedSSHSession(target:) for SSH and SFTP
+        for srv in [ssh, sftp] {
+            controller.executePaletteCommand(
+                CommandPaletteView.Command(
+                    title: srv.name,
+                    subtitle: srv.host,
+                    icon: "terminal",
+                    shortcut: "",
+                    payload: .action("sshSavedServer:\(srv.id.uuidString)")
+                )
+            )
+        }
+        #expect(openedSSHTargets == [ssh.id, sftp.id])
+
+        // 3. Import Server Bookmarks opens BookmarkImportWindowController
+        #expect(controller.bookmarkImportWindowForTesting == nil)
+        controller.executePaletteCommand(
+            CommandPaletteView.Command(
+                title: "Import Server Bookmarks…",
+                subtitle: "Import",
+                icon: "square.and.arrow.down",
+                shortcut: "",
+                payload: .action("importServerBookmarks")
+            )
+        )
+        #expect(controller.bookmarkImportWindowForTesting != nil)
     }
 }

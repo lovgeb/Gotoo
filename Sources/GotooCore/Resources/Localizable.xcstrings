@@ -80383,6 +80383,310 @@
           }
         }
       }
+    },
+    "bookmarkImport.status.importedCount": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Imported %lld server bookmark(s)"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "已导入 %lld 个服务器书签"
+          }
+        }
+      }
+    },
+    "commandPalette.action.importServerBookmarks.subtitle": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Import from FileZilla, Cyberduck, Transmit, ForkLift, or ~/.ssh/config"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "从 FileZilla、Cyberduck、Transmit、ForkLift 或 ~/.ssh/config 导入"
+          }
+        }
+      }
+    },
+    "commandPalette.action.importServerBookmarks.title": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Import Server Bookmarks…"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "导入服务器书签…"
+          }
+        }
+      }
+    },
+    "commandPalette.remote.savedServerTitle": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Open Server: %@"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "打开服务器：%@"
+          }
+        }
+      }
+    },
+    "welcome.a11y.bookmarkSourcesDetected": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Bookmark source check complete: %lld detected."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "书签来源检测完成：发现 %lld 个。"
+          }
+        }
+      }
+    },
+    "welcome.a11y.bookmarkSourcesNone": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Bookmark source check complete: no local stores detected."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "书签来源检测完成：未发现本地来源。"
+          }
+        }
+      }
+    },
+    "welcome.a11y.bookmarksImported": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Imported %lld server bookmark(s)."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "已导入 %lld 个服务器书签。"
+          }
+        }
+      }
+    },
+    "welcome.bookmarks.checking": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Checking installed bookmark stores…"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "正在检测已安装的书签来源…"
+          }
+        }
+      }
+    },
+    "welcome.bookmarks.description": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Migrate saved SFTP, WebDAV, SMB, FTP, and SSH bookmarks from FileZilla, Cyberduck, Transmit, ForkLift, or ~/.ssh/config."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "从 FileZilla、Cyberduck、Transmit、ForkLift 或 ~/.ssh/config 迁移已保存的 SFTP、WebDAV、SMB、FTP 和 SSH 书签。"
+          }
+        }
+      }
+    },
+    "welcome.bookmarks.importButton": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Import Bookmarks…"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "导入书签…"
+          }
+        }
+      }
+    },
+    "welcome.bookmarks.importButtonTooltip": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Choose a FileZilla, Cyberduck, Transmit, ForkLift export, or ~/.ssh/config file"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "选择 FileZilla、Cyberduck、Transmit、ForkLift 导出文件或 ~/.ssh/config"
+          }
+        }
+      }
+    },
+    "welcome.bookmarks.importRowA11yLabel": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Import bookmarks from %@"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "从 %@ 导入书签"
+          }
+        }
+      }
+    },
+    "welcome.bookmarks.importRowButton": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Import"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "导入"
+          }
+        }
+      }
+    },
+    "welcome.bookmarks.importRowTooltip": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Preview and import bookmarks from %@"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "预览并从 %@ 导入书签"
+          }
+        }
+      }
+    },
+    "welcome.bookmarks.noneDetected": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "No local bookmark stores detected. Use Import Bookmarks to select an exported ForkLift, Transmit, FileZilla, or Cyberduck file."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "未检测到本地书签来源。可点击「导入书签…」手动选择 ForkLift、Transmit、FileZilla 或 Cyberduck 导出文件。"
+          }
+        }
+      }
+    },
+    "welcome.bookmarks.noneSavedBadge": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "0 Saved"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "0 个已保存"
+          }
+        }
+      }
+    },
+    "welcome.bookmarks.rowTitleWithCount": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%@ · %lld"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%@ · %lld"
+          }
+        }
+      }
+    },
+    "welcome.bookmarks.savedCountBadge": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%lld Saved"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "已保存 %lld 个"
+          }
+        }
+      }
+    },
+    "welcome.bookmarks.title": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Remote Servers & Bookmarks"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "远程服务器与书签"
+          }
+        }
+      }
     }
   },
   "version": "1.0"
