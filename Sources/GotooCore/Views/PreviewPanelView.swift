@@ -128,8 +128,11 @@ public final class PreviewPanelView: NSView {
     private let textStatsRow = MetaRowView(key: GotooL10n.text("preview.meta.textStatsLabel", defaultValue: "Content"))
     private let appVersionRow = MetaRowView(key: GotooL10n.text("preview.meta.appVersion", defaultValue: "Version"))
     private let whereFromRow = MetaRowView(key: GotooL10n.text("preview.meta.whereFrom", defaultValue: "Where from"))
-    private let quarantineRow = MetaRowView(key: "Quarantine", emphasizeWarning: true)
-    private let xattrCountRow = MetaRowView(key: "Extended Attrs")
+    private let quarantineRow = MetaRowView(
+        key: GotooL10n.text("preview.meta.quarantine", defaultValue: "Quarantine"),
+        emphasizeWarning: true
+    )
+    private let xattrCountRow = MetaRowView(key: GotooL10n.text("preview.meta.xattrs", defaultValue: "Xattrs"))
     private let permRow = MetaRowView(key: "权限")
     private let modifiedRow = MetaRowView(key: "修改时间")
     private let createdRow = MetaRowView(key: "创建时间")
@@ -735,17 +738,22 @@ public final class PreviewPanelView: NSView {
         ] {
             metaStack.addArrangedSubview(row)
         }
+        let xattrInspectTooltip = GotooL10n.text(
+            "preview.meta.xattrInspectTooltip",
+            defaultValue: "Inspect Extended Attributes in Get Info (⌘I)"
+        )
+        let openGetInfoA11y = GotooL10n.text("preview.meta.openGetInfo", defaultValue: "Open Get Info")
         quarantineRow.setAction(
             symbolName: "info.circle",
-            tooltip: "Inspect Extended Attributes in Get Info (⌘I)",
-            accessibilityLabel: "Open Get Info"
+            tooltip: xattrInspectTooltip,
+            accessibilityLabel: openGetInfoA11y
         ) { [weak self] in
             self?.actOpenInfoForExtendedAttributes()
         }
         xattrCountRow.setAction(
             symbolName: "info.circle",
-            tooltip: "Inspect Extended Attributes in Get Info (⌘I)",
-            accessibilityLabel: "Open Get Info"
+            tooltip: xattrInspectTooltip,
+            accessibilityLabel: openGetInfoA11y
         ) { [weak self] in
             self?.actOpenInfoForExtendedAttributes()
         }
@@ -2426,6 +2434,7 @@ private final class MetaRowView: NSView {
     private var keyWidthConstraint: NSLayoutConstraint?
     private var valTrailingToEdgeConstraint: NSLayoutConstraint?
     private var valTrailingToActionConstraint: NSLayoutConstraint?
+    private var actionRowMinHeightConstraint: NSLayoutConstraint?
     private var onAction: (() -> Void)?
 
     var valueFontSize: CGFloat { valLabel.font?.pointSize ?? 0 }
@@ -2471,10 +2480,13 @@ private final class MetaRowView: NSView {
         let keyW = keyLabel.widthAnchor.constraint(equalToConstant: 56)
         keyWidthConstraint = keyW
         let valToEdge = valLabel.trailingAnchor.constraint(equalTo: trailingAnchor)
-        let valToAction = valLabel.trailingAnchor.constraint(equalTo: actionBtn.leadingAnchor, constant: -4)
+        let valToAction = valLabel.trailingAnchor.constraint(equalTo: actionBtn.leadingAnchor, constant: -2)
         valToAction.isActive = false
+        let actionMinH = heightAnchor.constraint(greaterThanOrEqualToConstant: DesignTokens.minPointerTarget)
+        actionMinH.isActive = false
         valTrailingToEdgeConstraint = valToEdge
         valTrailingToActionConstraint = valToAction
+        actionRowMinHeightConstraint = actionMinH
         NSLayoutConstraint.activate([
             heightAnchor.constraint(greaterThanOrEqualToConstant: 14),
             keyLabel.leadingAnchor.constraint(equalTo: leadingAnchor),
@@ -2484,12 +2496,13 @@ private final class MetaRowView: NSView {
             keyW,
             valLabel.leadingAnchor.constraint(equalTo: keyLabel.trailingAnchor, constant: 6),
             valToEdge,
-            valLabel.topAnchor.constraint(equalTo: topAnchor),
-            valLabel.bottomAnchor.constraint(equalTo: bottomAnchor),
+            valLabel.centerYAnchor.constraint(equalTo: centerYAnchor),
+            valLabel.topAnchor.constraint(greaterThanOrEqualTo: topAnchor),
+            valLabel.bottomAnchor.constraint(lessThanOrEqualTo: bottomAnchor),
             actionBtn.trailingAnchor.constraint(equalTo: trailingAnchor),
             actionBtn.centerYAnchor.constraint(equalTo: centerYAnchor),
-            actionBtn.widthAnchor.constraint(equalToConstant: 16),
-            actionBtn.heightAnchor.constraint(equalToConstant: 16),
+            actionBtn.widthAnchor.constraint(equalToConstant: DesignTokens.minPointerTarget),
+            actionBtn.heightAnchor.constraint(equalToConstant: DesignTokens.minPointerTarget),
         ])
         applyTheme()
     }
@@ -2509,6 +2522,7 @@ private final class MetaRowView: NSView {
         actionBtn.isHidden = false
         valTrailingToEdgeConstraint?.isActive = false
         valTrailingToActionConstraint?.isActive = true
+        actionRowMinHeightConstraint?.isActive = true
         applyTheme()
     }
 

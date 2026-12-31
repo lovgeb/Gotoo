@@ -381,9 +381,19 @@ public final class FileInfoWindowController: GotooAccessibleWindowController, NS
 
     // Collapsible Extended Attributes section (local items only)
     private let divXattr = HairlineView(frame: .zero)
-    private let xattrToggleBtn = GotooPillButton(title: "Extended Attributes", symbol: "chevron.right", style: .ghost)
-    private let clearQuarantineBtn = GotooPillButton(title: "Clear Quarantine", symbol: "shield.slash", style: .destructive)
-    private let xattrEmptyLabel = NSTextField(labelWithString: "No extended attributes")
+    private let xattrToggleBtn = GotooPillButton(
+        title: GotooL10n.text("fileInfo.xattr.title", defaultValue: "Extended Attributes"),
+        symbol: "chevron.right",
+        style: .ghost
+    )
+    private let clearQuarantineBtn = GotooPillButton(
+        title: GotooL10n.text("fileInfo.xattr.clearQuarantine", defaultValue: "Clear Quarantine"),
+        symbol: "shield.slash",
+        style: .destructive
+    )
+    private let xattrEmptyLabel = NSTextField(
+        labelWithString: GotooL10n.text("fileInfo.xattr.empty", defaultValue: "No extended attributes")
+    )
     private let xattrMultiSummaryLabel = NSTextField(labelWithString: "")
     private let xattrListCard = BackgroundView(frame: .zero)
     private let xattrListScrollView = GotooScrollView(frame: .zero)
@@ -392,8 +402,16 @@ public final class FileInfoWindowController: GotooAccessibleWindowController, NS
     private let xattrPreviewCard = BackgroundView(frame: .zero)
     private let xattrPreviewScrollView = GotooScrollView(frame: .zero)
     private let xattrPreviewTextView = NSTextView(frame: .zero)
-    private let xattrCopyValueBtn = GotooPillButton(title: "Copy Value", symbol: "doc.on.doc", style: .neutral)
-    private let xattrRemoveBtn = GotooPillButton(title: "Remove Attribute", symbol: "trash", style: .destructive)
+    private let xattrCopyValueBtn = GotooPillButton(
+        title: GotooL10n.text("fileInfo.xattr.copyValue", defaultValue: "Copy Value"),
+        symbol: "doc.on.doc",
+        style: .neutral
+    )
+    private let xattrRemoveBtn = GotooPillButton(
+        title: GotooL10n.text("fileInfo.xattr.removeAttribute", defaultValue: "Remove Attribute"),
+        symbol: "trash",
+        style: .destructive
+    )
 
     // Shared footer views
     private let footerDivider = HairlineView(frame: .zero)
@@ -1070,7 +1088,9 @@ public final class FileInfoWindowController: GotooAccessibleWindowController, NS
         xattrToggleBtn.verticalPadding = 2
         xattrToggleBtn.target = self
         xattrToggleBtn.action = #selector(toggleExtendedAttributesSection)
-        xattrToggleBtn.setAccessibilityLabel("Extended Attributes")
+        xattrToggleBtn.setAccessibilityLabel(
+            GotooL10n.text("fileInfo.xattr.title", defaultValue: "Extended Attributes")
+        )
         metadataContainer.addSubview(xattrToggleBtn)
 
         clearQuarantineBtn.controlSize = .small
@@ -4388,8 +4408,14 @@ public final class FileInfoWindowController: GotooAccessibleWindowController, NS
     }
 
     private func syncExtendedAttributesUI() {
-        let countSuffix = xattrTotalCount > 0 ? " (\(xattrTotalCount))" : ""
-        xattrToggleBtn.title = "Extended Attributes\(countSuffix)"
+        if xattrTotalCount > 0 {
+            xattrToggleBtn.title = String(
+                format: GotooL10n.text("fileInfo.xattr.titleWithCount", defaultValue: "Extended Attributes (%d)"),
+                xattrTotalCount
+            )
+        } else {
+            xattrToggleBtn.title = GotooL10n.text("fileInfo.xattr.title", defaultValue: "Extended Attributes")
+        }
         xattrToggleBtn.symbolName = isXattrExpanded ? "chevron.down" : "chevron.right"
         xattrToggleBtn.invalidateIntrinsicContentSize()
         xattrToggleBtn.needsDisplay = true
@@ -4400,15 +4426,33 @@ public final class FileInfoWindowController: GotooAccessibleWindowController, NS
 
         if isMultiSelectionMode {
             let itemCount = localEditableEntries.count
-            let attrWord = xattrTotalCount == 1 ? "attribute" : "attributes"
             if xattrQuarantinedItemCount > 0 {
-                xattrMultiSummaryLabel.stringValue =
-                    "\(xattrTotalCount) extended \(attrWord) across \(itemCount) items · \(xattrQuarantinedItemCount) quarantined"
+                xattrMultiSummaryLabel.stringValue = String(
+                    format: GotooL10n.text(
+                        "fileInfo.xattr.multiSummaryQuarantined",
+                        defaultValue: "%d extended attributes across %d items · %d quarantined"
+                    ),
+                    xattrTotalCount,
+                    itemCount,
+                    xattrQuarantinedItemCount
+                )
             } else if xattrTotalCount > 0 {
-                xattrMultiSummaryLabel.stringValue =
-                    "\(xattrTotalCount) extended \(attrWord) across \(itemCount) items"
+                xattrMultiSummaryLabel.stringValue = String(
+                    format: GotooL10n.text(
+                        "fileInfo.xattr.multiSummary",
+                        defaultValue: "%d extended attributes across %d items"
+                    ),
+                    xattrTotalCount,
+                    itemCount
+                )
             } else {
-                xattrMultiSummaryLabel.stringValue = "No extended attributes across \(itemCount) items"
+                xattrMultiSummaryLabel.stringValue = String(
+                    format: GotooL10n.text(
+                        "fileInfo.xattr.multiSummaryEmpty",
+                        defaultValue: "No extended attributes across %d items"
+                    ),
+                    itemCount
+                )
             }
             xattrTableAdapter.attributes = []
             xattrTableView.reloadData()
@@ -4482,7 +4526,13 @@ public final class FileInfoWindowController: GotooAccessibleWindowController, NS
         guard !valueText.isEmpty else { return }
         NSPasteboard.general.clearContents()
         NSPasteboard.general.setString(valueText, forType: .string)
-        setStatusHint("Copied value for \(selected.name)", severity: .success)
+        setStatusHint(
+            String(
+                format: GotooL10n.text("fileInfo.xattr.statusCopied", defaultValue: "Copied value for %@"),
+                selected.name
+            ),
+            severity: .success
+        )
     }
 
     @objc private func removeSelectedExtendedAttribute() {
@@ -4504,7 +4554,13 @@ public final class FileInfoWindowController: GotooAccessibleWindowController, NS
         isWritingXattr = true
         xattrRemoveBtn.isEnabled = false
         clearQuarantineBtn.isEnabled = false
-        setStatusHint("Removing \(attrName)…", severity: .info)
+        setStatusHint(
+            String(
+                format: GotooL10n.text("fileInfo.xattr.statusRemoving", defaultValue: "Removing %@…"),
+                attrName
+            ),
+            severity: .info
+        )
 
         trackWriteTask { [weak self] in
             let result = await Task.detached(priority: .utility) {
@@ -4519,7 +4575,16 @@ public final class FileInfoWindowController: GotooAccessibleWindowController, NS
             switch result {
             case .success:
                 if isSameSelection {
-                    self.setStatusHint("Removed extended attribute \(attrName)", severity: .success)
+                    self.setStatusHint(
+                        String(
+                            format: GotooL10n.text(
+                                "fileInfo.xattr.statusRemoved",
+                                defaultValue: "Removed extended attribute %@"
+                            ),
+                            attrName
+                        ),
+                        severity: .success
+                    )
                     self.scheduleBackgroundLoads(debounced: false)
                 }
                 self.onMetadataChanged?()
@@ -4527,7 +4592,17 @@ public final class FileInfoWindowController: GotooAccessibleWindowController, NS
                 if isSameSelection {
                     self.updateExtendedAttributePreview()
                     self.clearQuarantineBtn.isEnabled = self.xattrQuarantinedItemCount > 0
-                    self.setStatusHint("Failed to remove \(attrName): \(failure.message)", severity: .error)
+                    self.setStatusHint(
+                        String(
+                            format: GotooL10n.text(
+                                "fileInfo.xattr.statusRemoveFailed",
+                                defaultValue: "Failed to remove %@: %@"
+                            ),
+                            attrName,
+                            failure.message
+                        ),
+                        severity: .error
+                    )
                 }
             }
         }
@@ -4542,15 +4617,31 @@ public final class FileInfoWindowController: GotooAccessibleWindowController, NS
         }
 
         let cancelTitle = GotooL10n.text("common.cancel", defaultValue: "Cancel")
+        let alertTitle = GotooL10n.text(
+            "fileInfo.xattr.confirmQuarantineTitle",
+            defaultValue: "Clear Gatekeeper Quarantine?"
+        )
         if includesDirectory {
-            let dirMessage =
-                "Removing com.apple.quarantine bypasses macOS Gatekeeper security checks. "
-                + "Only proceed if you trust this source. Clearing recursively skips symbolic links."
+            let dirMessage = GotooL10n.text(
+                "fileInfo.xattr.confirmQuarantineDirMessage",
+                defaultValue: """
+                    Removing com.apple.quarantine bypasses macOS Gatekeeper security checks. \
+                    Only proceed if you trust this source. Clearing recursively skips symbolic links.
+                    """
+            )
+            let clearRecursivelyTitle = GotooL10n.text(
+                "fileInfo.xattr.clearRecursively",
+                defaultValue: "Clear Recursively"
+            )
+            let clearFolderOnlyTitle = GotooL10n.text(
+                "fileInfo.xattr.clearFolderOnly",
+                defaultValue: "Clear Folder Only"
+            )
             let response = await WindowSheetCoordinator.presentAlert(
                 in: window,
-                title: "Clear Gatekeeper Quarantine?",
+                title: alertTitle,
                 message: dirMessage,
-                buttons: ["Clear Recursively", "Clear Folder Only", cancelTitle],
+                buttons: [clearRecursivelyTitle, clearFolderOnlyTitle, cancelTitle],
                 style: .warning,
                 destructiveButtonIndices: [0, 1]
             )
@@ -4564,13 +4655,28 @@ public final class FileInfoWindowController: GotooAccessibleWindowController, NS
             }
         }
 
-        let itemDesc = itemCount > 1 ? "these \(itemCount) items" : "this item"
+        let itemMessage: String
+        if itemCount > 1 {
+            itemMessage = String(
+                format: GotooL10n.text(
+                    "fileInfo.xattr.confirmQuarantineMultiMessage",
+                    defaultValue:
+                        "Removing com.apple.quarantine bypasses macOS Gatekeeper security checks for these %d items. Only proceed if you trust the source."
+                ),
+                itemCount
+            )
+        } else {
+            itemMessage = GotooL10n.text(
+                "fileInfo.xattr.confirmQuarantineSingleMessage",
+                defaultValue:
+                    "Removing com.apple.quarantine bypasses macOS Gatekeeper security checks for this item. Only proceed if you trust the source."
+            )
+        }
         let confirmed = await WindowSheetCoordinator.confirm(
             in: window,
-            title: "Clear Gatekeeper Quarantine?",
-            message:
-                "Removing com.apple.quarantine bypasses macOS Gatekeeper security checks for \(itemDesc). Only proceed if you trust the source.",
-            confirmTitle: "Clear Quarantine",
+            title: alertTitle,
+            message: itemMessage,
+            confirmTitle: GotooL10n.text("fileInfo.xattr.clearQuarantine", defaultValue: "Clear Quarantine"),
             cancelTitle: cancelTitle,
             style: .warning,
             isDestructive: true
@@ -4599,7 +4705,13 @@ public final class FileInfoWindowController: GotooAccessibleWindowController, NS
             self.isWritingXattr = true
             self.clearQuarantineBtn.isEnabled = false
             self.xattrRemoveBtn.isEnabled = false
-            self.setStatusHint("Clearing Gatekeeper quarantine…", severity: .info)
+            self.setStatusHint(
+                GotooL10n.text(
+                    "fileInfo.xattr.statusClearingQuarantine",
+                    defaultValue: "Clearing Gatekeeper quarantine…"
+                ),
+                severity: .info
+            )
 
             let report = await Task.detached(priority: .utility) {
                 ExtendedAttributesService.clearQuarantine(at: targetURLs, recursive: recursive)
@@ -4655,15 +4767,19 @@ private final class FileInfoXattrTableAdapter: NSObject, NSTableViewDataSource, 
 
 @MainActor
 private final class FileInfoXattrRowCell: NSTableCellView {
-    private let nameLabel = NSTextField(labelWithString: "")
-    private let sizeLabel = NSTextField(labelWithString: "")
+    private let nameLabel = NSTextField.gotooOpticallyCenteredLabel(
+        "",
+        alignment: .left,
+        lineBreakMode: .byTruncatingMiddle
+    )
+    private let sizeLabel = NSTextField.gotooOpticallyCenteredLabel(
+        "",
+        alignment: .right,
+        lineBreakMode: .byTruncatingTail
+    )
 
     override init(frame frameRect: NSRect) {
         super.init(frame: frameRect)
-        nameLabel.lineBreakMode = .byTruncatingMiddle
-        nameLabel.usesSingleLineMode = true
-        sizeLabel.alignment = .right
-        sizeLabel.usesSingleLineMode = true
         addSubview(nameLabel)
         addSubview(sizeLabel)
     }
@@ -4673,11 +4789,9 @@ private final class FileInfoXattrRowCell: NSTableCellView {
     override func layout() {
         super.layout()
         let h = bounds.height
-        let labelH = min(h, DesignTokens.scaledDimension(16))
-        let y = floor((h - labelH) / 2)
         let sizeW = min(max(52, ceil(sizeLabel.intrinsicContentSize.width) + 4), bounds.width * 0.38)
-        sizeLabel.frame = NSRect(x: bounds.width - sizeW - 8, y: y, width: sizeW, height: labelH)
-        nameLabel.frame = NSRect(x: 8, y: y, width: max(40, sizeLabel.frame.minX - 14), height: labelH)
+        sizeLabel.frame = NSRect(x: bounds.width - sizeW - 8, y: 0, width: sizeW, height: h)
+        nameLabel.frame = NSRect(x: 8, y: 0, width: max(40, sizeLabel.frame.minX - 14), height: h)
     }
 
     func configure(entry: ExtendedAttributesService.AttributeEntry) {

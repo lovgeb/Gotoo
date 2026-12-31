@@ -237,7 +237,7 @@ struct ExtendedAttributesTests {
         preview.onShowInfo = { infoRequestedEntries = $0 }
 
         let localEntry = FileService.makeEntry(for: fileURL)
-        preview.update(entries: [localEntry])
+        preview.setEntries([localEntry])
 
         let loaded = try await waitUntil {
             !preview.quarantineRowTextForTesting.isEmpty && !preview.xattrCountRowTextForTesting.isEmpty
@@ -266,7 +266,7 @@ struct ExtendedAttributesTests {
             isDirectory: false,
             isRemote: true
         )
-        preview.update(entries: [remoteEntry])
+        preview.setEntries([remoteEntry])
         try await Task.sleep(for: .milliseconds(80))
         #expect(preview.quarantineRowTextForTesting.isEmpty)
         #expect(preview.xattrCountRowTextForTesting.isEmpty)
@@ -277,7 +277,7 @@ struct ExtendedAttributesTests {
         let archiveMemberURL = ArchiveLocationURL.make(archiveURL: archiveURL, internalPath: "inside.txt")
         let archiveEntry = FileEntry(url: archiveMemberURL, name: "inside.txt", isDirectory: false)
         #expect(archiveEntry.isArchiveMember)
-        preview.update(entries: [archiveEntry])
+        preview.setEntries([archiveEntry])
         try await Task.sleep(for: .milliseconds(80))
         #expect(preview.quarantineRowTextForTesting.isEmpty)
         #expect(preview.xattrCountRowTextForTesting.isEmpty)

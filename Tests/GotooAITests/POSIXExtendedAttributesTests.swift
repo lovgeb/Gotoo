@@ -181,4 +181,28 @@ struct POSIXExtendedAttributesTests {
         #expect(!afterRemoval.contains(attrA))
         #expect(!afterRemoval.contains(attrB))
     }
+
+    @Test("Read and list enforce maxBytes upper bounds without allocating past the cap")
+    func readAndListEnforceMaxBytesCaps() throws {
+        let dir = try makeTempDir()
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        let fileURL = dir.appendingPathComponent("bounded.txt")
+        try Data("bounded".utf8).write(to: fileURL)
+
+        let attrName = "com.gotoo.test.bounded.payload"
+        let payload = Data(repeating: 0x41, count: 64)
+        #expect(isSuccess(POSIXExtendedAttributes.write(payload, named: attrName, atPath: fileURL.path)))
+
+        // Read succeeds at or above payload length, and returns nil when capped below payload length.
+        #expect(POSIXExtendedAttributes.read(named: attrName, atPath: fileURL.path, maxBytes: 64) == payload)
+        #expect(POSIXExtendedAttributes.read(named: attrName, atPath: fileURL.path, maxBytes: 63) == nil)
+        #expect(POSIXExtendedAttributes.read(named: attrName, atPath: fileURL.path, maxBytes: 0) == nil)
+        #expect(POSIXExtendedAttributes.read(named: attrName, atPath: fileURL.path, maxBytes: -1) == nil)
+
+        // List returns empty when maxBytes is smaller than the raw attribute name buffer.
+        #expect(POSIXExtendedAttributes.list(atPath: fileURL.path, maxBytes: 4).isEmpty)
+        #expect(POSIXExtendedAttributes.list(atPath: fileURL.path, maxBytes: 0).isEmpty)
+        #expect(POSIXExtendedAttributes.list(atPath: fileURL.path, maxBytes: 4096).contains(attrName))
+    }
 }

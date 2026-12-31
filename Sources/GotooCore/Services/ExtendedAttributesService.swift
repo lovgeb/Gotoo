@@ -231,32 +231,49 @@ public enum ExtendedAttributesService: Sendable {
             let size = POSIXExtendedAttributes.size(named: name, atPath: path, options: options)
             guard size >= 0 else { continue }
 
+            var effectiveSize = size
             let decoded: DecodedValue?
             if includeValues {
                 if size == 0 {
                     decoded = decodeValue(Data(), forAttributeName: name, totalByteSize: 0, maxBytes: maxValueBytes)
                 } else if size > maxValueBytes {
-                    let formattedSize = FileSizeFormatter.formatSystem(Int64(size))
-                    let capKiB = max(1, maxValueBytes / 1024)
-                    decoded = DecodedValue(
-                        kind: .binaryHex,
-                        previewText: "Value (\(formattedSize), \(size) bytes) exceeds the \(capKiB) KiB preview limit.",
-                        isTruncated: true,
-                        quarantineInfo: nil
-                    )
-                } else if let data = POSIXExtendedAttributes.read(named: name, atPath: path, options: options) {
-                    decoded = decodeValue(data, forAttributeName: name, totalByteSize: size, maxBytes: maxValueBytes)
+                    decoded = makeOversizedDecodedValue(byteSize: size, maxValueBytes: maxValueBytes)
+                } else if let data = POSIXExtendedAttributes.read(
+                    named: name,
+                    atPath: path,
+                    options: options,
+                    maxBytes: maxValueBytes
+                ) {
+                    effectiveSize = data.count
+                    decoded = decodeValue(data, forAttributeName: name, totalByteSize: data.count, maxBytes: maxValueBytes)
                 } else {
-                    decoded = nil
+                    let currentSize = POSIXExtendedAttributes.size(named: name, atPath: path, options: options)
+                    if currentSize > maxValueBytes {
+                        effectiveSize = currentSize
+                        decoded = makeOversizedDecodedValue(byteSize: currentSize, maxValueBytes: maxValueBytes)
+                    } else {
+                        decoded = nil
+                    }
                 }
             } else {
                 decoded = nil
             }
 
-            entries.append(AttributeEntry(name: name, byteSize: size, decodedValue: decoded))
+            entries.append(AttributeEntry(name: name, byteSize: effectiveSize, decodedValue: decoded))
         }
 
         return entries
+    }
+
+    private static func makeOversizedDecodedValue(byteSize: Int, maxValueBytes: Int) -> DecodedValue {
+        let formattedSize = FileSizeFormatter.formatSystem(Int64(byteSize))
+        let capKiB = max(1, maxValueBytes / 1024)
+        return DecodedValue(
+            kind: .binaryHex,
+            previewText: "Value (\(formattedSize), \(byteSize) bytes) exceeds the \(capKiB) KiB preview limit.",
+            isTruncated: true,
+            quarantineInfo: nil
+        )
     }
 
     /// Lightweight summary of extended attribute count and Gatekeeper quarantine status for a local path.
@@ -274,7 +291,12 @@ public enum ExtendedAttributesService: Sendable {
         if names.contains(quarantineAttributeName) {
             let size = POSIXExtendedAttributes.size(named: quarantineAttributeName, atPath: path, options: options)
             if size > 0 && size <= maxValueBytes,
-                let data = POSIXExtendedAttributes.read(named: quarantineAttributeName, atPath: path, options: options),
+                let data = POSIXExtendedAttributes.read(
+                    named: quarantineAttributeName,
+                    atPath: path,
+                    options: options,
+                    maxBytes: maxValueBytes
+                ),
                 let raw = String(data: data, encoding: .utf8)
             {
                 quarantineInfo =
