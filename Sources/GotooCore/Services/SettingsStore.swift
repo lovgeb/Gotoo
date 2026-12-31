@@ -718,6 +718,8 @@ public struct UserSettings: Codable, Sendable {
     public var contextMenuItemOrder: [String] = []
     public var profileSyncEnabled: Bool = false
     public var profileSyncFolderPath: String = ""
+    public var peekSizingMode: PeekSizingMode = .fixed
+    public var peekWindowFrame: SavedWindowFrame? = nil
 
     public static let maxMenuBarQuickAccessFolders: Int = 6
     public static let maxMenuBarRecentFolders: Int = 2
@@ -773,6 +775,7 @@ public struct UserSettings: Codable, Sendable {
         case menuBarEnabled, menuBarQuickAccessFolders, menuBarPinnedWorkspaceIDs
         case pinnedQuickActionIDs, hiddenContextMenuItemIDs, contextMenuItemOrder
         case profileSyncEnabled, profileSyncFolderPath
+        case peekSizingMode, peekWindowFrame
     }
 
     private enum LegacyCodingKeys: String, CodingKey {
@@ -1000,6 +1003,8 @@ public struct UserSettings: Codable, Sendable {
         profileSyncEnabled = try c.decodeIfPresent(Bool.self, forKey: .profileSyncEnabled) ?? false
         profileSyncFolderPath = (try c.decodeIfPresent(String.self, forKey: .profileSyncFolderPath) ?? "")
             .trimmingCharacters(in: .whitespacesAndNewlines)
+        peekSizingMode = try c.decodeIfPresent(PeekSizingMode.self, forKey: .peekSizingMode) ?? .fixed
+        peekWindowFrame = try c.decodeIfPresent(SavedWindowFrame.self, forKey: .peekWindowFrame)
     }
 
     public static let maxRecentLocationsCount: Int = 50

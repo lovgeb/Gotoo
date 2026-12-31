@@ -848,7 +848,9 @@ struct InWindowPeekOverlayTests {
         controller.toggleQuickLookPanel()
         let peekCtrl = controller.inWindowPeekOverlayControllerForTesting
         let overlay = try #require(controller.inWindowPeekOverlayViewForTesting)
-        let window = try #require(controller.window)
+        let mainWindow = try #require(controller.window)
+        let peekWindow = try #require(peekCtrl.window)
+        #expect(peekWindow !== mainWindow)
 
         // Modal accessibility semantics (WCAG 2.2 SC 4.1.2)
         #expect(overlay.isAccessibilityElement() == true)
@@ -858,7 +860,7 @@ struct InWindowPeekOverlayTests {
         #expect((overlay.accessibilityTitleUIElement() as? NSView) === overlay.titleLabelForTesting)
         #expect((overlay.accessibilityLabel() ?? "").isEmpty == false)
 
-        // Key-view loop stays strictly contained inside the overlay (WCAG 2.2 SC 2.1.1 / SC 2.4.3)
+        // Key-view loop stays strictly contained inside the standalone Peek window (WCAG 2.2 SC 2.1.1 / SC 2.4.3)
         func assertLoopContained(in root: NSView, start: NSView) {
             var visited: [NSView] = []
             var seen = Set<ObjectIdentifier>()
@@ -879,29 +881,29 @@ struct InWindowPeekOverlayTests {
         let initialNext = try #require(overlay.nextKeyView)
         assertLoopContained(in: overlay, start: initialNext)
 
-        // MainWindowController.rebuildKeyViewLoop() must not leak focus out while Peek is visible
+        // MainWindowController.rebuildKeyViewLoop() must not disturb the standalone Peek window's key-view loop
         controller.rebuildKeyViewLoop()
         let guardedNext = try #require(overlay.nextKeyView)
         assertLoopContained(in: overlay, start: guardedNext)
 
         // Stepping to Markdown and toggling Info drawer rebuilds loop without dropping first responder
-        window.makeFirstResponder(overlay)
+        peekWindow.makeFirstResponder(overlay)
         #expect(peekCtrl.stepNext() == true)
         #expect(overlay.markdownSourceButtonForTesting.isHidden == false)
-        #expect(window.firstResponder === overlay)
+        #expect(peekWindow.firstResponder === overlay)
         let mdLoop = overlay.rebuildKeyViewLoop()
         #expect(mdLoop.contains(where: { $0 === overlay.markdownSourceButtonForTesting }))
         assertLoopContained(in: overlay, start: overlay.markdownSourceButtonForTesting)
 
         overlay.toggleInfoDrawer()
         #expect(overlay.isInfoDrawerVisible == true)
-        #expect(window.firstResponder === overlay)
+        #expect(peekWindow.firstResponder === overlay)
         assertLoopContained(in: overlay, start: try #require(overlay.nextKeyView))
 
-        // Dismiss restores the main window's key-view loop
+        // Dismiss closes standalone Peek window and restores the main window's key-view loop
         peekCtrl.dismiss()
         #expect(controller.isInWindowPeekVisible == false)
-        if let restoredInitial = window.initialFirstResponder as? NSView {
+        if let restoredInitial = mainWindow.initialFirstResponder as? NSView {
             #expect(restoredInitial.isDescendant(of: overlay) == false)
         }
     }
@@ -1123,6 +1125,318 @@ struct InWindowPeekOverlayTests {
         #expect(overlay.stepNextButtonForTesting.frame.maxX <= overlay.bottomBarViewForTesting.bounds.width)
         #expect(overlay.counterLabelForTesting.frame.intersects(overlay.stepPreviousButtonForTesting.frame) == false)
         #expect(overlay.counterLabelForTesting.frame.intersects(overlay.stepNextButtonForTesting.frame) == false)
+        overlay.cancelAllBackgroundTasks()
+    }
+
+    // MARK: - 8. Standalone Peek Window, Sizing Modes & Sibling Filmstrip
+
+    @Test("PeekWindowController presents a movable, resizable standalone NSPanel independent of main window bounds")
+    func standalonePeekWindowLifecycleAndIndependence() throws {
+        _ = NSApplication.shared
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent("gotoo-peek-window-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        let fileURL = dir.appendingPathComponent("standalone.txt")
+        try "Standalone Peek".write(to: fileURL, atomically: true, encoding: .utf8)
+        let entry = FileEntry(url: fileURL, isDirectory: false, fileSize: 15)
+
+        let state = AppState.shared
+        let origSettings = state.settings
+        let origTabs = state.currentWorkspaceTabsSnapshot()
+        let origActiveIdx = state.activeTabIndex ?? 0
+
+        let controller = MainWindowController()
+        controller.previewPanel.disableLiveQuickLookView = true
+        defer {
+            controller.peekWindowControllerForTesting.dismiss()
+            controller.terminalPanel.terminateSession()
+            controller.window?.orderOut(nil)
+            state.updateSettings { $0 = origSettings }
+            if !origTabs.isEmpty {
+                state.revertToWorkspaceSnapshot(tabs: origTabs, activeTabIndex: origActiveIdx)
+            }
+        }
+
+        controller.bootstrap()
+        let paneID = try #require(state.activePane?.id)
+        state.updatePane(id: paneID) { pane in
+            pane.currentURL = dir
+            pane.entries = [entry]
+            pane.selection = [entry.url]
+            pane.resolvedSelectedEntries = [entry]
+        }
+
+        controller.toggleQuickLookPanel()
+        let peekCtrl = controller.peekWindowControllerForTesting
+        let peekWindow = try #require(peekCtrl.window as? NSPanel)
+        let mainWindow = try #require(controller.window)
+
+        #expect(controller.isInWindowPeekVisible == true)
+        #expect(controller.isPeekWindow(peekWindow) == true)
+        #expect(peekWindow !== mainWindow)
+        #expect(peekWindow.styleMask.contains(.resizable) == true)
+        #expect(peekWindow.isMovableByWindowBackground == true)
+        #expect(controller.inWindowPeekOverlayViewForTesting?.superview !== mainWindow.contentView)
+
+        // Resizing the main window must not overwrite the standalone Peek window frame
+        let customPeekFrame = NSRect(x: 240, y: 180, width: 720, height: 540)
+        peekWindow.setFrame(customPeekFrame, display: false)
+        controller.layoutWindowSubtree()
+        #expect(peekWindow.frame.size == customPeekFrame.size)
+
+        // Dismiss closes the standalone panel
+        peekCtrl.dismiss()
+        #expect(controller.isInWindowPeekVisible == false)
+        #expect(peekWindow.isVisible == false)
+    }
+
+    @Test("Peek sizing modes clamp frames to screen bounds, persist SavedWindowFrame, and adapt per file")
+    func sizingModesPersistenceClampingAndPerFileAdaptation() throws {
+        _ = NSApplication.shared
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent("gotoo-peek-sizing-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        let wideURL = dir.appendingPathComponent("wide.png")
+        let mdURL = dir.appendingPathComponent("doc.md")
+        try "# Document".write(to: mdURL, atomically: true, encoding: .utf8)
+        try Data().write(to: wideURL)
+
+        let wideEntry = FileEntry(url: wideURL, isDirectory: false, fileSize: 100)
+        let mdEntry = FileEntry(url: mdURL, isDirectory: false, fileSize: 10)
+        let visibleFrame = NSRect(x: 0, y: 0, width: 1440, height: 900)
+
+        // Screen bounds clamping enforces minSize and keeps frame within visible screen
+        let offscreen = NSRect(x: 2000, y: -300, width: 200, height: 180)
+        let clamped = InWindowPeekPolicy.clampWindowFrame(offscreen, to: visibleFrame)
+        #expect(clamped.width == InWindowPeekPolicy.minWindowSize.width)
+        #expect(clamped.height == InWindowPeekPolicy.minWindowSize.height)
+        #expect(clamped.maxX <= visibleFrame.maxX)
+        #expect(clamped.minY >= visibleFrame.minY)
+
+        // Fixed mode restores SavedWindowFrame
+        let saved = SavedWindowFrame(x: 160, y: 120, width: 820, height: 590)
+        let restoredFrame = InWindowPeekPolicy.preferredWindowFrame(
+            for: mdEntry,
+            contentKind: .markdown(mdURL),
+            sizingMode: .fixed,
+            savedFrame: saved,
+            currentFrame: nil,
+            anchorFrame: visibleFrame,
+            visibleFrame: visibleFrame,
+            chromeHeight: 36
+        )
+        #expect(restoredFrame == saved.nsRect)
+
+        // Per-file mode adapts to natural aspect ratio within screen bounds
+        let wideFrame = InWindowPeekPolicy.preferredWindowFrame(
+            for: wideEntry,
+            contentKind: .quickLook(wideURL),
+            sizingMode: .perFile,
+            savedFrame: saved,
+            currentFrame: nil,
+            anchorFrame: visibleFrame,
+            visibleFrame: visibleFrame,
+            chromeHeight: 96,
+            naturalContentSize: NSSize(width: 2400, height: 1200)
+        )
+        #expect(wideFrame.width > wideFrame.height)
+        #expect(wideFrame.width <= visibleFrame.width)
+        #expect(wideFrame.height <= visibleFrame.height)
+
+        // UserSettings Codable round-trip preserves peekSizingMode and peekWindowFrame
+        var settings = UserSettings()
+        settings.peekSizingMode = .perFile
+        settings.peekWindowFrame = saved
+        let encoded = try JSONEncoder().encode(settings)
+        let decoded = try JSONDecoder().decode(UserSettings.self, from: encoded)
+        #expect(decoded.peekSizingMode == .perFile)
+        #expect(decoded.peekWindowFrame == saved)
+    }
+
+    @Test("Bottom sibling filmstrip jumps to clicked item, syncs selection, and never downloads cloud/remote/archive items")
+    func filmstripJumpNavigationAndNonDownloadingSafety() throws {
+        _ = NSApplication.shared
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent("gotoo-peek-filmstrip-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        let urls = try (1...4).map { idx -> URL in
+            let url = dir.appendingPathComponent("shot-\(idx).txt")
+            try "Shot \(idx)".write(to: url, atomically: true, encoding: .utf8)
+            return url
+        }
+        let entries = urls.map { FileEntry(url: $0, isDirectory: false, fileSize: 6) }
+
+        // Non-downloading thumbnail eligibility checks
+        let cloudStub = FileEntry(url: dir.appendingPathComponent("stub.png"), isDirectory: false, cloudSyncState: .cloudOnly)
+        let remoteFile = FileEntry(
+            url: try #require(URL(string: "sftp://example.com/photo.png")),
+            name: "photo.png",
+            isDirectory: false,
+            isRemote: true
+        )
+        let archiveMember = FileEntry(
+            url: ArchiveLocationURL.make(archiveURL: dir.appendingPathComponent("a.zip"), internalPath: "img.png"),
+            name: "img.png",
+            isDirectory: false
+        )
+        #expect(InWindowPeekPolicy.isEligibleForFilmstripThumbnail(cloudStub) == false)
+        #expect(InWindowPeekPolicy.isEligibleForFilmstripThumbnail(remoteFile) == false)
+        #expect(InWindowPeekPolicy.isEligibleForFilmstripThumbnail(archiveMember) == false)
+        #expect(InWindowPeekPolicy.isEligibleForFilmstripThumbnail(entries[0]) == true)
+
+        let state = AppState.shared
+        let origSettings = state.settings
+        let origTabs = state.currentWorkspaceTabsSnapshot()
+        let origActiveIdx = state.activeTabIndex ?? 0
+
+        let controller = MainWindowController()
+        controller.previewPanel.disableLiveQuickLookView = true
+        defer {
+            controller.peekWindowControllerForTesting.dismiss()
+            controller.terminalPanel.terminateSession()
+            controller.window?.orderOut(nil)
+            state.updateSettings { $0 = origSettings }
+            if !origTabs.isEmpty {
+                state.revertToWorkspaceSnapshot(tabs: origTabs, activeTabIndex: origActiveIdx)
+            }
+        }
+
+        controller.bootstrap()
+        let paneID = try #require(state.activePane?.id)
+        state.updatePane(id: paneID) { pane in
+            pane.currentURL = dir
+            pane.entries = entries
+            pane.selection = [entries[0].url]
+            pane.resolvedSelectedEntries = [entries[0]]
+        }
+
+        controller.toggleQuickLookPanel()
+        let overlay = try #require(controller.inWindowPeekOverlayViewForTesting)
+        #expect(overlay.filmstripContainerForTesting.isHidden == false)
+        #expect(overlay.filmstripEntriesForTesting.count == 4)
+        #expect(overlay.filmstripCollectionViewForTesting.numberOfItems(inSection: 0) == 4)
+
+        // Clicking tile index 3 jumps directly and syncs the main browser selection
+        overlay.simulateFilmstripClickForTesting(index: 3)
+        #expect(overlay.currentIndex == 3)
+        #expect(overlay.currentEntry?.url == entries[3].url)
+        #expect(state.activePane?.selection == [entries[3].url])
+        #expect(overlay.counterTextForTesting == InWindowPeekPolicy.formatCounter(index: 3, total: 4))
+    }
+
+    @Test("Standalone top bar fades on idle, reveals on demand, and sizingModeBtn maintains Retina 2x optical alignment")
+    func topBarFadeRevealAndSizingButtonOpticalAlignment() throws {
+        _ = NSApplication.shared
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent("gotoo-peek-topbar-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        let fileURL = dir.appendingPathComponent("preview.txt")
+        try "hello".write(to: fileURL, atomically: true, encoding: .utf8)
+        let entry = FileEntry(url: fileURL, isDirectory: false, fileSize: 5)
+
+        let overlay = InWindowPeekOverlayView(frame: NSRect(x: 0, y: 0, width: 1120, height: 700))
+        overlay.isStandaloneWindowMode = true
+        overlay.disableLiveQuickLookView = true
+        overlay.display(entry: entry, index: 0, total: 1)
+        overlay.layoutSubtreeIfNeeded()
+
+        // Fade and reveal top bar
+        #expect(overlay.isTopBarFaded == false)
+        overlay.fadeTopBarForIdle(animated: false)
+        #expect(overlay.isTopBarFaded == true)
+        #expect(overlay.topBarViewForTesting.alphaValue == 0.0)
+        overlay.revealTopBar(animated: false)
+        #expect(overlay.isTopBarFaded == false)
+        #expect(overlay.topBarViewForTesting.alphaValue == 1.0)
+
+        // Retina 2x optical centering check on sizingModeBtn
+        let btn = overlay.sizingModeButtonForTesting
+        #expect(btn.compactIconOnly == false)
+        let w = Int(ceil(btn.bounds.width))
+        let h = Int(ceil(btn.bounds.height))
+        let pw = w * 2
+        let ph = h * 2
+        let rep = try #require(
+            NSBitmapImageRep(
+                bitmapDataPlanes: nil,
+                pixelsWide: pw,
+                pixelsHigh: ph,
+                bitsPerSample: 8,
+                samplesPerPixel: 4,
+                hasAlpha: true,
+                isPlanar: false,
+                colorSpaceName: .deviceRGB,
+                bytesPerRow: 0,
+                bitsPerPixel: 0
+            )
+        )
+        rep.size = NSSize(width: w, height: h)
+        NSGraphicsContext.saveGraphicsState()
+        let ctx = try #require(NSGraphicsContext(bitmapImageRep: rep))
+        NSGraphicsContext.current = ctx
+        btn.displayIgnoringOpacity(btn.bounds, in: ctx)
+        NSGraphicsContext.restoreGraphicsState()
+
+        if let bg = rep.colorAt(x: 2, y: 2)?.usingColorSpace(.deviceRGB) {
+            var colYs: [[Int]] = Array(repeating: [], count: pw)
+            for x in 0..<pw {
+                for y in 0..<ph {
+                    guard let c = rep.colorAt(x: x, y: y)?.usingColorSpace(.deviceRGB) else { continue }
+                    let diff = abs(c.redComponent - bg.redComponent) + abs(c.greenComponent - bg.greenComponent) + abs(c.blueComponent - bg.blueComponent)
+                    if diff > 0.12 {
+                        colYs[x].append(y)
+                    }
+                }
+            }
+            var clusters: [(minX: Int, maxX: Int, minY: Int, maxY: Int)] = []
+            var inCluster = false
+            var startIdx = 0
+            var gap = 0
+            for idx in 0..<pw {
+                if !colYs[idx].isEmpty {
+                    if !inCluster {
+                        inCluster = true
+                        startIdx = idx
+                    }
+                    gap = 0
+                } else if inCluster {
+                    gap += 1
+                    if gap >= 4 {
+                        let endIdx = idx - gap
+                        let allY = colYs[startIdx...endIdx].flatMap { $0 }
+                        if let loY = allY.min(), let hiY = allY.max() {
+                            clusters.append((startIdx, endIdx, loY, hiY))
+                        }
+                        inCluster = false
+                    }
+                }
+            }
+            if inCluster {
+                let allY = colYs[startIdx..<pw].flatMap { $0 }
+                if let loY = allY.min(), let hiY = allY.max() {
+                    clusters.append((startIdx, pw - 1, loY, hiY))
+                }
+            }
+            if clusters.count >= 2, let icon = clusters.first {
+                let textCluster = clusters.dropFirst().reduce(clusters[1]) { acc, cur in
+                    (min(acc.minX, cur.minX), max(acc.maxX, cur.maxX), min(acc.minY, cur.minY), max(acc.maxY, cur.maxY))
+                }
+                let iconMidY = Double(icon.minY + icon.maxY) / 2.0
+                let textMidY = Double(textCluster.minY + textCluster.maxY) / 2.0
+                #expect(abs(iconMidY - textMidY) <= 0.5)
+            }
+        }
+
+        // Narrow width collapses sizingModeBtn to icon-only while preserving tooltip
+        overlay.frame = NSRect(x: 0, y: 0, width: 640, height: 480)
+        overlay.layoutSubtreeIfNeeded()
+        #expect(overlay.isActionBarCompactIconOnly == true)
+        #expect(btn.compactIconOnly == true)
+        #expect((btn.toolTip ?? "").isEmpty == false)
         overlay.cancelAllBackgroundTasks()
     }
 }

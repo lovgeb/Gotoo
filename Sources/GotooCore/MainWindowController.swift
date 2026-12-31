@@ -603,10 +603,6 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
     /// 按确定性逻辑阅读顺序重建主窗口键视图循环（侧栏开关 → 工作区切换 → 侧栏[+ 活跃筛选栏] → 工具栏 → 标签栏 → 工作区窗格 → 右侧栏 → 暂存架 → 底部 AI 面板 → 状态栏）。
     public func rebuildKeyViewLoop() {
         guard let window else { return }
-        if isInWindowPeekVisible, let overlay = inWindowPeekController.overlayView {
-            overlay.rebuildKeyViewLoop()
-            return
-        }
         var orderedRoots: [NSView] = [
             sidebarZoomButton,
             workspaceSwitcher,
@@ -794,6 +790,9 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
         pruneRemoteSessionsWork = nil
         cancelSidebarSnapAnimation()
         cancelRemoteQuickLookDownload()
+        if inWindowPeekController.isVisible {
+            inWindowPeekController.dismiss()
+        }
         archiveQuickLookTask?.cancel()
         archiveQuickLookTask = nil
         for pane in state.tabs.flatMap(\.panes) {
@@ -1105,7 +1104,6 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
         mainSplitView.frame = root.bounds
         mainSplitView.layoutSubtreeIfNeeded()
         layoutRightColumn()
-        inWindowPeekController.syncFrame(to: root.bounds)
     }
 
     private func maxBottomAIPanelHeight() -> CGFloat {
@@ -3251,6 +3249,7 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
         }
         goToFolderPanel.applyTextScale()
         quickActionsBarPanel.applyTextScale()
+        inWindowPeekController.applyTextScale()
         viewOptionsPanelController?.applyTextScale()
         toolbarView.hoverCoordinator.applyTextScale()
         statusBar.hoverCoordinator.applyTextScale()
@@ -8154,6 +8153,15 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
         inWindowPeekController.isVisible
     }
 
+    public func isPeekWindow(_ candidate: NSWindow?) -> Bool {
+        guard let candidate else { return false }
+        return inWindowPeekController.isVisible && inWindowPeekController.window === candidate
+    }
+
+    internal var peekWindowControllerForTesting: PeekWindowController {
+        inWindowPeekController
+    }
+
     internal var inWindowPeekOverlayControllerForTesting: InWindowPeekOverlayController {
         inWindowPeekController
     }
@@ -8240,10 +8248,10 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
             panel.orderOut(nil)
             return
         }
-        guard !activeSelection.isEmpty, let hostView = window?.contentView else { return }
+        guard !activeSelection.isEmpty else { return }
         inWindowPeekController.disableLiveQuickLookView = previewPanel.disableLiveQuickLookView
         inWindowPeekController.present(
-            in: hostView,
+            relativeTo: window,
             selection: activeSelection,
             folderEntries: state.activePane?.entries ?? activeSelection
         )

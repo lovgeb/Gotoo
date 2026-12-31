@@ -2521,6 +2521,12 @@ public struct SavedWindowFrame: Codable, Hashable, Sendable {
     }
 }
 
+/// Sizing behavior for the standalone Peek window.
+public enum PeekSizingMode: String, Codable, CaseIterable, Sendable {
+    case fixed
+    case perFile
+}
+
 public struct WorkspaceWindowLayout: Codable, Hashable, Sendable {
     public var windowFrame: SavedWindowFrame?
     public var showSidebar: Bool
