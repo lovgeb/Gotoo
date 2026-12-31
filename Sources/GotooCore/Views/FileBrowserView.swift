@@ -60,6 +60,10 @@ public final class FileBrowserView: NSView, NSTextFieldDelegate {
     public var onOpenSmartClean: (() -> Void)?
     public var onAboutMacRefreshRequested: (() -> Void)?
     public var onAboutMacCopiedText: ((String) -> Void)?
+    public var onAboutMacCopiedPicture: ((Data) -> Void)?
+    public var onAboutMacSavedPNG: ((URL) -> Void)?
+    public var onAboutMacSavePNGFailed: ((String) -> Void)?
+    public var onAboutMacLayoutModeChanged: ((AboutMacLayoutMode) -> Void)?
     public var onHomeCustomizationChanged: ((HomeCustomizationSettings) -> Void)?
     public var announcementService: AccessibilityAnnouncementService = .shared {
         didSet {
@@ -431,6 +435,10 @@ public final class FileBrowserView: NSView, NSTextFieldDelegate {
         aboutThisMacView.onOpenSmartClean = { [weak self] in self?.onOpenSmartClean?() }
         aboutThisMacView.onRefreshRequested = { [weak self] in self?.onAboutMacRefreshRequested?() }
         aboutThisMacView.onCopiedText = { [weak self] text in self?.onAboutMacCopiedText?(text) }
+        aboutThisMacView.onCopiedPicture = { [weak self] data in self?.onAboutMacCopiedPicture?(data) }
+        aboutThisMacView.onSavedPNG = { [weak self] url in self?.onAboutMacSavedPNG?(url) }
+        aboutThisMacView.onSavePNGFailed = { [weak self] message in self?.onAboutMacSavePNGFailed?(message) }
+        aboutThisMacView.onLayoutModeChanged = { [weak self] mode in self?.onAboutMacLayoutModeChanged?(mode) }
         aboutThisMacView.onFocused = { [weak self] in self?.onFocused?() }
 
         let handleEmptyStateAction: (PaneEmptyAction) -> Void = { [weak self] action in
@@ -577,6 +585,9 @@ public final class FileBrowserView: NSView, NSTextFieldDelegate {
         }
         homeStartView.isHidden = isCovered || isHub || !showingHome
         aboutThisMacView.isHidden = isCovered || isHub || showingHome || !showingAboutMac
+        if !aboutThisMacView.isHidden {
+            aboutThisMacView.setLayoutMode(AppState.shared.settings.aboutMacLayoutMode)
+        }
         listView.isHidden = isCovered || showingSpecial || (mode != .list)
         iconsView.isHidden = isCovered || showingSpecial || (mode != .icons)
         galleryView.isHidden = isCovered || showingSpecial || (mode != .gallery)

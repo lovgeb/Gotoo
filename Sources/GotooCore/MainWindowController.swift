@@ -2506,6 +2506,33 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
                 severity: .success
             )
         }
+        paneProxy.onAboutMacCopiedPicture = { [weak self] _ in
+            self?.state.setStatus(
+                GotooL10n.text("aboutMac.status.copiedPicture", defaultValue: "Copied Mac Pass image to clipboard"),
+                severity: .success
+            )
+        }
+        paneProxy.onAboutMacSavedPNG = { [weak self] url in
+            self?.state.setStatus(
+                String(
+                    format: GotooL10n.text("aboutMac.status.savedPNG", defaultValue: "Saved Mac Pass PNG to %@"),
+                    url.lastPathComponent
+                ),
+                severity: .success
+            )
+        }
+        paneProxy.onAboutMacSavePNGFailed = { [weak self] message in
+            self?.state.setStatus(
+                String(
+                    format: GotooL10n.text("aboutMac.status.savePNGFailed", defaultValue: "Failed to save Mac Pass PNG: %@"),
+                    message
+                ),
+                severity: .error
+            )
+        }
+        paneProxy.onAboutMacLayoutModeChanged = { [weak self] mode in
+            self?.state.updateSettings { $0.aboutMacLayoutMode = mode }
+        }
         paneProxy.onHomeCustomizationChanged = { [weak self] pid, newCustomization in
             guard let self else { return }
             let previousPinnedPath = self.state.settings.homePinnedFolderPath
@@ -2955,6 +2982,7 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
         observerIDs.append(
             state.observe(.interactionSettings) { [weak self] in
                 self?.syncHoverBarMenusEnabled()
+                self?.syncAboutMacLayoutMode()
             })
         observerIDs.append(
             state.observe(.pluginSettings) { [weak self] in
@@ -4543,7 +4571,10 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
                 pane.isShowingAboutMac
             else { return }
 
-            self.workspaceGrid.paneView(for: paneID)?.browserView.aboutThisMacView.applySnapshot(fastSnapshot)
+            if let aboutView = self.workspaceGrid.paneView(for: paneID)?.browserView.aboutThisMacView {
+                aboutView.setLayoutMode(self.state.settings.aboutMacLayoutMode)
+                aboutView.applySnapshot(fastSnapshot)
+            }
             self.sidebarView.updateMacSummary(
                 SidebarMacSummary(
                     hostName: fastSnapshot.hostName,
@@ -4572,6 +4603,14 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
             self.workspaceGrid.paneView(for: paneID)?.browserView.aboutThisMacView.updateSoftware(updatedSoftware)
         }
         aboutMacLoadTaskByPane[paneID] = task
+    }
+
+    private func syncAboutMacLayoutMode() {
+        let mode = state.settings.aboutMacLayoutMode
+        guard let tab = state.activeTab else { return }
+        for pane in tab.visiblePanes where pane.isShowingAboutMac {
+            workspaceGrid.paneView(for: pane.id)?.browserView.aboutThisMacView.setLayoutMode(mode)
+        }
     }
 
     internal func resyncVisibleLocalPanes() {

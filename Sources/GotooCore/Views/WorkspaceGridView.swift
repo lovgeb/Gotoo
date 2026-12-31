@@ -497,6 +497,10 @@ public final class PaneView: GotooFocusableView {
     public var onOpenSmartClean: (() -> Void)?
     public var onAboutMacRefreshRequested: ((UUID) -> Void)?
     public var onAboutMacCopiedText: ((String) -> Void)?
+    public var onAboutMacCopiedPicture: ((Data) -> Void)?
+    public var onAboutMacSavedPNG: ((URL) -> Void)?
+    public var onAboutMacSavePNGFailed: ((String) -> Void)?
+    public var onAboutMacLayoutModeChanged: ((AboutMacLayoutMode) -> Void)?
     public var onHomeCustomizationChanged: ((UUID, HomeCustomizationSettings) -> Void)?
     public var onEmptyStateAction: ((UUID, PaneEmptyAction) -> Void)?
     public var onBeginPaneDrag: ((UUID, NSPoint, NSPoint) -> Void)?
@@ -862,6 +866,18 @@ public final class PaneView: GotooFocusableView {
         }
         browserView.onAboutMacCopiedText = { [weak self] text in
             self?.onAboutMacCopiedText?(text)
+        }
+        browserView.onAboutMacCopiedPicture = { [weak self] data in
+            self?.onAboutMacCopiedPicture?(data)
+        }
+        browserView.onAboutMacSavedPNG = { [weak self] url in
+            self?.onAboutMacSavedPNG?(url)
+        }
+        browserView.onAboutMacSavePNGFailed = { [weak self] message in
+            self?.onAboutMacSavePNGFailed?(message)
+        }
+        browserView.onAboutMacLayoutModeChanged = { [weak self] mode in
+            self?.onAboutMacLayoutModeChanged?(mode)
         }
         browserView.onHomeCustomizationChanged = { [weak self] settings in
             guard let self else { return }
@@ -3606,6 +3622,10 @@ public final class WorkspaceGridView: NSView, NSSplitViewDelegate {
         pv.onOpenSmartClean = { [weak self] in self?.paneActionProxy?.onOpenSmartClean?() }
         pv.onAboutMacRefreshRequested = { [weak self] pid in self?.paneActionProxy?.onAboutMacRefreshRequested?(pid) }
         pv.onAboutMacCopiedText = { [weak self] text in self?.paneActionProxy?.onAboutMacCopiedText?(text) }
+        pv.onAboutMacCopiedPicture = { [weak self] data in self?.paneActionProxy?.onAboutMacCopiedPicture?(data) }
+        pv.onAboutMacSavedPNG = { [weak self] url in self?.paneActionProxy?.onAboutMacSavedPNG?(url) }
+        pv.onAboutMacSavePNGFailed = { [weak self] message in self?.paneActionProxy?.onAboutMacSavePNGFailed?(message) }
+        pv.onAboutMacLayoutModeChanged = { [weak self] mode in self?.paneActionProxy?.onAboutMacLayoutModeChanged?(mode) }
         pv.onHomeCustomizationChanged = { [weak self] pid, settings in
             self?.paneActionProxy?.onHomeCustomizationChanged?(pid, settings)
         }
@@ -3721,6 +3741,10 @@ public final class PaneViewActionProxy {
     public var onOpenSmartClean: (() -> Void)?
     public var onAboutMacRefreshRequested: ((UUID) -> Void)?
     public var onAboutMacCopiedText: ((String) -> Void)?
+    public var onAboutMacCopiedPicture: ((Data) -> Void)?
+    public var onAboutMacSavedPNG: ((URL) -> Void)?
+    public var onAboutMacSavePNGFailed: ((String) -> Void)?
+    public var onAboutMacLayoutModeChanged: ((AboutMacLayoutMode) -> Void)?
     public var onHomeCustomizationChanged: ((UUID, HomeCustomizationSettings) -> Void)?
     public var onEmptyStateAction: ((UUID, PaneEmptyAction) -> Void)?
     public var onBeginPaneDrag: ((UUID, NSPoint, NSPoint) -> Void)?

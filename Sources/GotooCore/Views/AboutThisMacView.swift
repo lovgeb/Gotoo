@@ -1,29 +1,39 @@
 import AppKit
 import Foundation
+import UniformTypeIdentifiers
 
 /// Pure AppKit in-window About This Mac diagnostics view hosted inside `FileBrowserView`
 /// for the virtual `gotoo-about-mac://overview` location.
 ///
-/// Displays seven read-only diagnostic cards (Startup Disk with Free Up Space, Battery,
-/// Memory & Swap, Chip & Thermal, Displays, Security, and Software) plus Hide Names
-/// (`you@this-mac`) and Copy as Text header actions.
+/// Supports two persisted layouts via the header `GotooSegmentedPill`:
+/// - **Mac Pass**: Shareable `@2x` CoreGraphics hardware pass with `Copy Picture`, `Save as PNG`,
+///   and `Share` (`NSSharingServicePicker`) actions alongside a prioritized health Checkup card.
+/// - **Classic**: Seven read-only diagnostic cards (Startup Disk with Free Up Space, Battery,
+///   Memory & Swap, Chip & Thermal, Displays, Security, and Software).
 @MainActor
 public final class AboutThisMacView: NSView, TextScaleResponsive {
 
     public var onOpenSmartClean: (() -> Void)?
     public var onRefreshRequested: (() -> Void)?
     public var onCopiedText: ((String) -> Void)?
+    public var onCopiedPicture: ((Data) -> Void)?
+    public var onSavedPNG: ((URL) -> Void)?
+    public var onSavePNGFailed: ((String) -> Void)?
+    public var onLayoutModeChanged: ((AboutMacLayoutMode) -> Void)?
     public var onFocused: (() -> Void)?
     public var announcementService: AccessibilityAnnouncementService = .shared
 
     public private(set) var snapshot: SystemDiagnosticsSnapshot?
     public private(set) var isHidingNames: Bool = false
+    public private(set) var layoutMode: AboutMacLayoutMode = AppState.shared.settings.aboutMacLayoutMode
     public private(set) var typographyTier: TypographyTier = .standard
 
     private let scrollView = GotooScrollView(frame: .zero)
     private let documentView = FlippedView(frame: .zero)
 
     private let headerCard = AboutMacCardView(frame: .zero)
+    private let macPassContainerCard = AboutMacCardView(frame: .zero)
+    private let checkupCard = AboutMacCardView(frame: .zero)
     private let diskCard = AboutMacCardView(frame: .zero)
     private let batteryCard = AboutMacCardView(frame: .zero)
     private let memoryCard = AboutMacCardView(frame: .zero)
@@ -36,6 +46,7 @@ public final class AboutThisMacView: NSView, TextScaleResponsive {
     private let headerIcon = GotooCenteredSymbolView(symbol: "desktopcomputer", pointSize: 18, weight: .medium)
     private let headerTitleLabel = NSTextField.gotooOpticallyCenteredLabel("", font: DesignTokens.fontTitle(16))
     private let headerIdentityLabel = NSTextField.gotooOpticallyCenteredLabel("", font: DesignTokens.fontMonoDigits(11.5))
+    private let layoutModePill = GotooSegmentedPill(frame: .zero)
     private let hideNamesButton = GotooPillButton(
         title: GotooL10n.text("aboutMac.action.hideNames", defaultValue: "Hide Names"),
         symbol: "eye.slash",
@@ -56,6 +67,35 @@ public final class AboutThisMacView: NSView, TextScaleResponsive {
         compactIconOnly: true,
         tooltip: GotooL10n.text("aboutMac.action.refresh.tooltip", defaultValue: "Refresh Diagnostics")
     )
+
+    // Mac Pass & Checkup subviews
+    private let macPassCanvasView = AboutMacPassCanvasView(frame: .zero)
+    private let copyPictureButton = GotooPillButton(
+        title: GotooL10n.text("aboutMac.action.copyPicture", defaultValue: "Copy Picture"),
+        symbol: "photo.on.rectangle",
+        style: .accent,
+        tooltip: GotooL10n.text("aboutMac.action.copyPicture.tooltip", defaultValue: "Copy a Retina @2x Mac Pass PNG image to the clipboard")
+    )
+    private let savePNGButton = GotooPillButton(
+        title: GotooL10n.text("aboutMac.action.savePNG", defaultValue: "Save as PNG"),
+        symbol: "square.and.arrow.down",
+        style: .neutral,
+        tooltip: GotooL10n.text("aboutMac.action.savePNG.tooltip", defaultValue: "Save the Retina @2x Mac Pass card as a PNG file")
+    )
+    private let shareButton = GotooPillButton(
+        title: GotooL10n.text("aboutMac.action.share", defaultValue: "Share"),
+        symbol: "square.and.arrow.up",
+        style: .neutral,
+        tooltip: GotooL10n.text("aboutMac.action.share.tooltip", defaultValue: "Share the Mac Pass PNG via AirDrop, Messages, or Mail")
+    )
+
+    private let checkupHeader = AboutMacSectionHeaderView(
+        symbol: "stethoscope",
+        title: GotooL10n.text("aboutMac.section.checkup", defaultValue: "Checkup")
+    )
+    private let checkupBadgeView = AboutMacCheckupBadgeView(frame: .zero)
+    private var checkupRows: [AboutMacCheckupRowView] = []
+    private var activeShareDelegate: MacPassShareCleanupDelegate?
 
     // Startup Disk card subviews
     private let diskIcon = GotooCenteredSymbolView(symbol: "internaldrive", pointSize: 13, weight: .medium)
@@ -112,14 +152,25 @@ public final class AboutThisMacView: NSView, TextScaleResponsive {
     // MARK: - Testing Accessors
 
     internal var headerCardForTesting: NSView { headerCard }
+    internal var macPassContainerCardForTesting: NSView { macPassContainerCard }
+    internal var macPassCanvasViewForTesting: NSView { macPassCanvasView }
+    internal var checkupCardForTesting: NSView { checkupCard }
+    internal var checkupBadgeViewForTesting: NSView { checkupBadgeView }
+    internal var checkupFreeUpSpaceButtonForTesting: GotooPillButton? {
+        checkupRows.compactMap(\.actionButtonForTesting).first
+    }
     internal var sectionCardsForTesting: [NSView] {
         [diskCard, batteryCard, memoryCard, chipCard, displaysCard, securityCard, softwareCard]
     }
     internal var scrollViewForTesting: GotooScrollView { scrollView }
     internal var headerTitleLabelForTesting: NSTextField { headerTitleLabel }
     internal var headerIdentityLabelForTesting: NSTextField { headerIdentityLabel }
+    internal var layoutModePillForTesting: GotooSegmentedPill { layoutModePill }
     internal var hideNamesButtonForTesting: GotooPillButton { hideNamesButton }
     internal var copyAsTextButtonForTesting: GotooPillButton { copyAsTextButton }
+    internal var copyPictureButtonForTesting: GotooPillButton { copyPictureButton }
+    internal var savePNGButtonForTesting: GotooPillButton { savePNGButton }
+    internal var shareButtonForTesting: GotooPillButton { shareButton }
     internal var refreshButtonForTesting: GotooPillButton { refreshButton }
     internal var freeUpSpaceButtonForTesting: GotooPillButton { freeUpSpaceButton }
     internal var identityTextForTesting: String { headerIdentityLabel.stringValue }
@@ -129,6 +180,8 @@ public final class AboutThisMacView: NSView, TextScaleResponsive {
         let allRows = diskRows + batteryRows + memoryRows + chipRows + displayRows + securityRows + softwareRows
         return allRows.map { ($0.keyLabelForTesting, $0.valueLabelForTesting) }
     }
+    internal var savePanelHandlerForTesting: ((Data, String) -> URL?)?
+    internal var sharePickerPresenterForTesting: ((NSSharingServicePicker, NSRect, NSView, URL) -> Void)?
 
     internal func toggleHideNamesForTesting() {
         handleHideNamesClicked()
@@ -137,6 +190,24 @@ public final class AboutThisMacView: NSView, TextScaleResponsive {
     internal func triggerCopyAsTextForTesting() -> String {
         handleCopyAsTextClicked()
         return snapshot?.formattedPlainText(hideNames: isHidingNames) ?? ""
+    }
+
+    internal func triggerCopyPictureForTesting() -> Data? {
+        handleCopyPictureClicked()
+        return NSPasteboard.general.data(forType: .png)
+    }
+
+    internal func triggerSavePNGForTesting() {
+        handleSavePNGClicked()
+    }
+
+    internal func triggerShareForTesting() {
+        handleShareClicked()
+    }
+
+    internal func simulateSharePickerDismissedForTesting() {
+        activeShareDelegate?.cleanupTemporaryFile()
+        activeShareDelegate = nil
     }
 
     internal func triggerFreeUpSpaceForTesting() {
@@ -164,13 +235,18 @@ public final class AboutThisMacView: NSView, TextScaleResponsive {
         scrollView.documentView = documentView
         addSubview(scrollView)
 
-        let allCards = [headerCard, diskCard, batteryCard, memoryCard, chipCard, displaysCard, securityCard, softwareCard]
+        let allCards = [
+            headerCard, macPassContainerCard, checkupCard,
+            diskCard, batteryCard, memoryCard, chipCard, displaysCard, securityCard, softwareCard,
+        ]
         for card in allCards {
             card.cornerRadius = DesignTokens.radiusCard
             documentView.addSubview(card)
         }
 
         headerCard.configureAccessibility(title: GotooL10n.text("aboutMac.title", defaultValue: "About This Mac"))
+        macPassContainerCard.configureAccessibility(title: GotooL10n.text("aboutMac.layout.macPass", defaultValue: "Mac Pass"))
+        checkupCard.configureAccessibility(title: GotooL10n.text("aboutMac.section.checkup", defaultValue: "Checkup"))
         diskCard.configureAccessibility(title: GotooL10n.text("aboutMac.section.startupDisk", defaultValue: "Startup Disk"))
         batteryCard.configureAccessibility(title: GotooL10n.text("aboutMac.section.battery", defaultValue: "Battery"))
         memoryCard.configureAccessibility(title: GotooL10n.text("aboutMac.section.memory", defaultValue: "Memory & Swap"))
@@ -182,6 +258,19 @@ public final class AboutThisMacView: NSView, TextScaleResponsive {
         // Header setup
         headerTitleLabel.stringValue = GotooL10n.text("aboutMac.title", defaultValue: "About This Mac")
         headerIdentityLabel.lineBreakMode = .byTruncatingTail
+        layoutModePill.configure(
+            items: AboutMacLayoutMode.allCases.map {
+                GotooSegmentedPill.Item(title: $0.localizedTitle, symbol: $0.symbolName, tooltip: $0.tooltip)
+            })
+        layoutModePill.setAccessibilityLabel(
+            GotooL10n.text("aboutMac.layout.switcherA11y", defaultValue: "About This Mac layout mode")
+        )
+        layoutModePill.selectedIndex = AboutMacLayoutMode.allCases.firstIndex(of: layoutMode) ?? 0
+        layoutModePill.onSelect = { [weak self] idx in
+            guard let self, let mode = AboutMacLayoutMode.allCases[safe: idx] else { return }
+            self.onFocused?()
+            self.setLayoutMode(mode, notify: true)
+        }
         hideNamesButton.target = self
         hideNamesButton.action = #selector(handleHideNamesClicked)
         copyAsTextButton.target = self
@@ -189,9 +278,24 @@ public final class AboutThisMacView: NSView, TextScaleResponsive {
         refreshButton.target = self
         refreshButton.action = #selector(handleRefreshClicked)
 
-        for v: NSView in [headerIcon, headerTitleLabel, headerIdentityLabel, hideNamesButton, copyAsTextButton, refreshButton] {
+        for v: NSView in [headerIcon, headerTitleLabel, headerIdentityLabel, layoutModePill, hideNamesButton, copyAsTextButton, refreshButton] {
             headerCard.addSubview(v)
         }
+
+        // Mac Pass card setup
+        copyPictureButton.target = self
+        copyPictureButton.action = #selector(handleCopyPictureClicked)
+        savePNGButton.target = self
+        savePNGButton.action = #selector(handleSavePNGClicked)
+        shareButton.target = self
+        shareButton.action = #selector(handleShareClicked)
+        for v: NSView in [macPassCanvasView, copyPictureButton, savePNGButton, shareButton] {
+            macPassContainerCard.addSubview(v)
+        }
+
+        // Checkup card setup
+        checkupCard.addSubview(checkupHeader)
+        checkupCard.addSubview(checkupBadgeView)
 
         // Disk card setup
         diskTitleLabel.stringValue = GotooL10n.text("aboutMac.section.startupDisk", defaultValue: "Startup Disk")
@@ -212,6 +316,7 @@ public final class AboutThisMacView: NSView, TextScaleResponsive {
         softwareCard.addSubview(softwareHeader)
 
         applyTheme()
+        applyLayoutModeVisibility()
         renderPlaceholderState()
     }
 
@@ -365,11 +470,38 @@ public final class AboutThisMacView: NSView, TextScaleResponsive {
         }
     }
 
+    public func setLayoutMode(_ mode: AboutMacLayoutMode, notify: Bool = false) {
+        let targetIdx = AboutMacLayoutMode.allCases.firstIndex(of: mode) ?? 0
+        if layoutModePill.selectedIndex != targetIdx {
+            layoutModePill.selectedIndex = targetIdx
+        }
+        let changed = layoutMode != mode
+        layoutMode = mode
+        applyLayoutModeVisibility()
+        needsLayout = true
+        layoutSubtreeIfNeeded()
+        rebuildKeyViewLoopIfVisible()
+        if changed, notify {
+            onLayoutModeChanged?(mode)
+        }
+    }
+
+    private func applyLayoutModeVisibility() {
+        let showMacPass = (layoutMode == .macPass)
+        macPassContainerCard.isHidden = !showMacPass
+        checkupCard.isHidden = !showMacPass
+        let classicCards: [NSView] = [diskCard, batteryCard, memoryCard, chipCard, displaysCard, securityCard, softwareCard]
+        for card in classicCards {
+            card.isHidden = showMacPass
+        }
+    }
+
     public func setHideNames(_ hide: Bool) {
         guard isHidingNames != hide else { return }
         isHidingNames = hide
         hideNamesButton.isToggledOn = hide
         updateIdentityPresentation()
+        macPassCanvasView.update(snapshot: snapshot, hideNames: isHidingNames, theme: currentTheme)
         needsLayout = true
     }
 
@@ -388,6 +520,106 @@ public final class AboutThisMacView: NSView, TextScaleResponsive {
         onCopiedText?(text)
     }
 
+    @objc private func handleCopyPictureClicked() {
+        onFocused?()
+        guard let snapshot,
+            let rendered = MacPassCardRenderer.render(
+                snapshot: snapshot,
+                hideNames: isHidingNames,
+                theme: currentTheme
+            )
+        else { return }
+        let item = NSPasteboardItem()
+        item.setData(rendered.pngData, forType: .png)
+        if let tiff = rendered.image.tiffRepresentation {
+            item.setData(tiff, forType: .tiff)
+        }
+        let pb = NSPasteboard.general
+        pb.clearContents()
+        pb.writeObjects([item])
+        onCopiedPicture?(rendered.pngData)
+    }
+
+    @objc private func handleSavePNGClicked() {
+        onFocused?()
+        guard let snapshot,
+            let pngData = MacPassCardRenderer.renderPNGData(
+                snapshot: snapshot,
+                hideNames: isHidingNames,
+                theme: currentTheme
+            )
+        else { return }
+        let suggestedName = MacPassCardRenderer.suggestedFilename(for: snapshot, hideNames: isHidingNames)
+
+        if let hook = savePanelHandlerForTesting {
+            if let url = hook(pngData, suggestedName) {
+                writePNGData(pngData, to: url)
+            }
+            return
+        }
+
+        let panel = NSSavePanel()
+        panel.allowedContentTypes = [.png]
+        panel.canCreateDirectories = true
+        panel.isExtensionHidden = false
+        panel.nameFieldStringValue = suggestedName
+        panel.title = GotooL10n.text("aboutMac.action.savePNG", defaultValue: "Save as PNG")
+
+        let hostWindow = window
+        Task { @MainActor [weak self] in
+            guard let url = await WindowSheetCoordinator.presentSavePanel(panel, in: hostWindow) else {
+                return
+            }
+            self?.writePNGData(pngData, to: url)
+        }
+    }
+
+    private func writePNGData(_ pngData: Data, to url: URL) {
+        do {
+            try pngData.write(to: url, options: .atomic)
+            onSavedPNG?(url)
+        } catch {
+            onSavePNGFailed?(error.localizedDescription)
+        }
+    }
+
+    @objc private func handleShareClicked() {
+        onFocused?()
+        guard let snapshot,
+            let pngData = MacPassCardRenderer.renderPNGData(
+                snapshot: snapshot,
+                hideNames: isHidingNames,
+                theme: currentTheme
+            )
+        else { return }
+
+        activeShareDelegate?.cleanupTemporaryFile()
+        activeShareDelegate = nil
+
+        let tempFileName = "gotoo-mac-pass-\(UUID().uuidString).png"
+        let tempURL = FileManager.default.temporaryDirectory.appendingPathComponent(tempFileName)
+        do {
+            try pngData.write(to: tempURL, options: .atomic)
+        } catch {
+            onSavePNGFailed?(error.localizedDescription)
+            return
+        }
+
+        let cleanupDelegate = MacPassShareCleanupDelegate(temporaryFileURL: tempURL) { [weak self] in
+            self?.activeShareDelegate = nil
+        }
+        activeShareDelegate = cleanupDelegate
+
+        let picker = NSSharingServicePicker(items: [tempURL])
+        picker.delegate = cleanupDelegate
+
+        if let presenter = sharePickerPresenterForTesting {
+            presenter(picker, shareButton.bounds, shareButton, tempURL)
+            return
+        }
+        picker.show(relativeTo: shareButton.bounds, of: shareButton, preferredEdge: .maxY)
+    }
+
     @objc private func handleRefreshClicked() {
         onFocused?()
         onRefreshRequested?()
@@ -401,6 +633,8 @@ public final class AboutThisMacView: NSView, TextScaleResponsive {
     private func renderPlaceholderState() {
         let loading = GotooL10n.text("aboutMac.loading", defaultValue: "Loading diagnostics…")
         headerIdentityLabel.stringValue = loading
+        macPassCanvasView.update(snapshot: nil, hideNames: isHidingNames, theme: currentTheme)
+        rebuildCheckupRows(items: [])
         replaceRows(&diskRows, in: diskCard, specs: [(GotooL10n.text("aboutMac.status", defaultValue: "Status"), loading, .neutral)])
         replaceRows(&batteryRows, in: batteryCard, specs: [(GotooL10n.text("aboutMac.status", defaultValue: "Status"), loading, .neutral)])
         replaceRows(&memoryRows, in: memoryCard, specs: [(GotooL10n.text("aboutMac.status", defaultValue: "Status"), loading, .neutral)])
@@ -579,6 +813,28 @@ public final class AboutThisMacView: NSView, TextScaleResponsive {
 
         // 7. Software
         rebuildSoftwareRows()
+
+        // 8. Mac Pass & Prioritized Checkup
+        macPassCanvasView.update(snapshot: snapshot, hideNames: isHidingNames, theme: currentTheme)
+        rebuildCheckupRows(items: snapshot.checkupItems())
+    }
+
+    private func rebuildCheckupRows(items: [SystemCheckupItem]) {
+        for existing in checkupRows {
+            existing.removeFromSuperview()
+        }
+        checkupRows = items.map { item in
+            let row = AboutMacCheckupRowView(item: item)
+            if item.action == .freeUpSpace {
+                row.onAction = { [weak self] in
+                    self?.handleFreeUpSpaceClicked()
+                }
+            }
+            row.applyTheme(currentTheme, typographyTier: typographyTier)
+            checkupCard.addSubview(row)
+            return row
+        }
+        checkupBadgeView.configure(items: items, theme: currentTheme)
     }
 
     private func rebuildSoftwareRows() {
@@ -658,7 +914,10 @@ public final class AboutThisMacView: NSView, TextScaleResponsive {
         layer?.backgroundColor = theme.canvasBackground.cgColor
         scrollView.applyThemeToScrollers()
 
-        let allCards = [headerCard, diskCard, batteryCard, memoryCard, chipCard, displaysCard, securityCard, softwareCard]
+        let allCards = [
+            headerCard, macPassContainerCard, checkupCard,
+            diskCard, batteryCard, memoryCard, chipCard, displaysCard, securityCard, softwareCard,
+        ]
         for card in allCards {
             card.applyTheme(theme)
         }
@@ -671,10 +930,21 @@ public final class AboutThisMacView: NSView, TextScaleResponsive {
         headerIdentityLabel.font = scale.listMetaFont
         headerIdentityLabel.textColor = theme.inkSecondary
 
+        layoutModePill.applyTheme()
         hideNamesButton.applyTheme()
         copyAsTextButton.applyTheme()
         refreshButton.applyTheme()
+        copyPictureButton.applyTheme()
+        savePNGButton.applyTheme()
+        shareButton.applyTheme()
         freeUpSpaceButton.applyTheme()
+
+        macPassCanvasView.update(snapshot: snapshot, hideNames: isHidingNames, theme: theme)
+        checkupHeader.applyTheme(theme, typographyTier: typographyTier)
+        checkupBadgeView.configure(items: snapshot?.checkupItems() ?? [], theme: theme)
+        for row in checkupRows {
+            row.applyTheme(theme, typographyTier: typographyTier)
+        }
 
         let isDiskWarning = snapshot?.disk.isWarningThreshold == true
         diskIcon.pointSize = DesignTokens.scaledDimension(13)
@@ -713,11 +983,16 @@ public final class AboutThisMacView: NSView, TextScaleResponsive {
         let headerH = layoutHeaderCard(width: contentW)
         headerCard.frame = NSRect(x: originX, y: padTop, width: contentW, height: headerH)
 
-        // Startup Disk card (full width for prominence & progress bar)
-        var y = headerCard.frame.maxY + gap
+        let bodyStartY = headerCard.frame.maxY + gap
+
+        // Lay out Mac Pass + Prioritized Checkup cards
+        let macPassEndY = layoutMacPassAndCheckup(originX: originX, startY: bodyStartY, contentW: contentW, gap: gap)
+
+        // Lay out Classic seven-card grid (always kept sized so text-scale & testing hooks remain valid)
+        var classicY = bodyStartY
         let diskH = layoutDiskCard(width: contentW)
-        diskCard.frame = NSRect(x: originX, y: y, width: contentW, height: diskH)
-        y = diskCard.frame.maxY + gap
+        diskCard.frame = NSRect(x: originX, y: classicY, width: contentW, height: diskH)
+        classicY = diskCard.frame.maxY + gap
 
         let useTwoColumns = contentW >= 640
         let colW = useTwoColumns ? floor((contentW - gap) / 2) : contentW
@@ -740,30 +1015,112 @@ public final class AboutThisMacView: NSView, TextScaleResponsive {
                     let right = sectionPairs[index + 1]
                     let rightH = measureSectionCardHeight(rowCount: right.2.count)
                     let rowH = max(leftH, rightH)
-                    left.0.frame = NSRect(x: originX, y: y, width: colW, height: rowH)
-                    right.0.frame = NSRect(x: originX + colW + gap, y: y, width: colW, height: rowH)
+                    left.0.frame = NSRect(x: originX, y: classicY, width: colW, height: rowH)
+                    right.0.frame = NSRect(x: originX + colW + gap, y: classicY, width: colW, height: rowH)
                     layoutSectionCard(left.0, header: left.1, rows: left.2)
                     layoutSectionCard(right.0, header: right.1, rows: right.2)
-                    y += rowH + gap
+                    classicY += rowH + gap
                     index += 2
                 } else {
-                    left.0.frame = NSRect(x: originX, y: y, width: contentW, height: leftH)
+                    left.0.frame = NSRect(x: originX, y: classicY, width: contentW, height: leftH)
                     layoutSectionCard(left.0, header: left.1, rows: left.2)
-                    y += leftH + gap
+                    classicY += leftH + gap
                     index += 1
                 }
             }
         } else {
             for (card, header, rows) in sectionPairs {
                 let cardH = measureSectionCardHeight(rowCount: rows.count)
-                card.frame = NSRect(x: originX, y: y, width: colW, height: cardH)
+                card.frame = NSRect(x: originX, y: classicY, width: colW, height: cardH)
                 layoutSectionCard(card, header: header, rows: rows)
-                y += cardH + gap
+                classicY += cardH + gap
             }
         }
 
-        let totalH = max(bounds.height, y + 10)
+        let activeEndY = (layoutMode == .macPass) ? macPassEndY : classicY
+        let totalH = max(bounds.height, activeEndY + 10)
         documentView.frame = NSRect(x: 0, y: 0, width: viewportW, height: totalH)
+    }
+
+    private func layoutMacPassAndCheckup(originX: CGFloat, startY: CGFloat, contentW: CGFloat, gap: CGFloat) -> CGFloat {
+        let sideBySide = contentW >= 840
+        if sideBySide {
+            let passCardW = floor((contentW - gap) * 0.60)
+            let checkupCardW = contentW - gap - passCardW
+            let passH = layoutMacPassCard(width: passCardW)
+            let checkupH = layoutCheckupCard(width: checkupCardW)
+            let rowH = max(passH, checkupH)
+            macPassContainerCard.frame = NSRect(x: originX, y: startY, width: passCardW, height: rowH)
+            checkupCard.frame = NSRect(x: originX + passCardW + gap, y: startY, width: checkupCardW, height: rowH)
+            return startY + rowH + gap
+        } else {
+            let passH = layoutMacPassCard(width: contentW)
+            macPassContainerCard.frame = NSRect(x: originX, y: startY, width: contentW, height: passH)
+            let checkupY = macPassContainerCard.frame.maxY + gap
+            let checkupH = layoutCheckupCard(width: contentW)
+            checkupCard.frame = NSRect(x: originX, y: checkupY, width: contentW, height: checkupH)
+            return checkupCard.frame.maxY + gap
+        }
+    }
+
+    private func layoutMacPassCard(width: CGFloat) -> CGFloat {
+        let pad: CGFloat = 14
+        let innerW = max(240, width - pad * 2)
+        let aspect = MacPassCardRenderer.logicalSize.height / MacPassCardRenderer.logicalSize.width
+        let canvasW = min(innerW, MacPassCardRenderer.logicalSize.width)
+        let canvasH = round(canvasW * aspect)
+        let canvasX = pad + floor((innerW - canvasW) / 2)
+        macPassCanvasView.frame = NSRect(x: canvasX, y: pad, width: canvasW, height: canvasH)
+
+        let btnH = max(
+            DesignTokens.scaledDimension(26),
+            ceil(max(copyPictureButton.fittingSize.height, max(savePNGButton.fittingSize.height, shareButton.fittingSize.height)))
+        )
+        let copyPicW = max(DesignTokens.scaledDimension(114), ceil(copyPictureButton.fittingSize.width) + 6)
+        let saveW = max(DesignTokens.scaledDimension(112), ceil(savePNGButton.fittingSize.width) + 6)
+        let shareW = max(DesignTokens.scaledDimension(84), ceil(shareButton.fittingSize.width) + 6)
+        let btnGap: CGFloat = 8
+        let totalBtnsW = copyPicW + btnGap + saveW + btnGap + shareW
+        let btnY = macPassCanvasView.frame.maxY + 12
+
+        if totalBtnsW <= innerW {
+            let startX = pad + floor((innerW - totalBtnsW) / 2)
+            copyPictureButton.frame = NSRect(x: startX, y: btnY, width: copyPicW, height: btnH)
+            savePNGButton.frame = NSRect(x: copyPictureButton.frame.maxX + btnGap, y: btnY, width: saveW, height: btnH)
+            shareButton.frame = NSRect(x: savePNGButton.frame.maxX + btnGap, y: btnY, width: shareW, height: btnH)
+            return btnY + btnH + pad
+        } else {
+            copyPictureButton.frame = NSRect(x: pad, y: btnY, width: min(innerW, copyPicW), height: btnH)
+            let row2Y = btnY + btnH + 6
+            savePNGButton.frame = NSRect(x: pad, y: row2Y, width: min(innerW, saveW), height: btnH)
+            shareButton.frame = NSRect(x: savePNGButton.frame.maxX + btnGap, y: row2Y, width: min(max(60, innerW - saveW - btnGap), shareW), height: btnH)
+            return row2Y + btnH + pad
+        }
+    }
+
+    private func layoutCheckupCard(width: CGFloat) -> CGFloat {
+        let pad: CGFloat = 14
+        let innerW = max(120, width - pad * 2)
+        let badgeSize = checkupBadgeView.intrinsicContentSize
+        let headerH = max(DesignTokens.scaledRowHeight(24), badgeSize.height)
+        let badgeW = min(max(80, innerW * 0.55), badgeSize.width)
+        checkupBadgeView.frame = NSRect(
+            x: width - pad - badgeW,
+            y: pad + floor((headerH - badgeSize.height) / 2),
+            width: badgeW,
+            height: badgeSize.height
+        )
+        checkupHeader.frame = NSRect(x: pad, y: pad, width: max(60, checkupBadgeView.frame.minX - pad - 8), height: headerH)
+        checkupHeader.needsLayout = true
+
+        var y = pad + headerH + 10
+        for row in checkupRows {
+            let rowH = row.preferredHeight(forWidth: innerW)
+            row.frame = NSRect(x: pad, y: y, width: innerW, height: rowH)
+            row.needsLayout = true
+            y += rowH + 6
+        }
+        return max(pad + headerH + pad, y + 6)
     }
 
     private func layoutHeaderCard(width: CGFloat) -> CGFloat {
@@ -772,26 +1129,37 @@ public final class AboutThisMacView: NSView, TextScaleResponsive {
         let identityH = max(DesignTokens.scaledRowHeight(18), ceil(headerIdentityLabel.fittingSize.height))
         let btnH = max(
             DesignTokens.scaledDimension(26),
-            ceil(max(hideNamesButton.fittingSize.height, copyAsTextButton.fittingSize.height))
+            ceil(max(hideNamesButton.fittingSize.height, max(copyAsTextButton.fittingSize.height, layoutModePill.intrinsicContentSize.height)))
         )
+        let pillW = max(DesignTokens.scaledDimension(148), ceil(layoutModePill.intrinsicContentSize.width) + 6)
         let refreshW = max(DesignTokens.scaledDimension(28), btnH)
         let copyW = max(DesignTokens.scaledDimension(108), ceil(copyAsTextButton.fittingSize.width) + 4)
         let hideW = max(DesignTokens.scaledDimension(104), ceil(hideNamesButton.fittingSize.width) + 4)
-        let buttonsTotalW = hideW + 6 + copyW + 6 + refreshW
+        let buttonsTotalW = pillW + 8 + hideW + 6 + copyW + 6 + refreshW
         let iconSide = DesignTokens.scaledDimension(22)
         let textX = pad + iconSide + 6
         let textBlockH = titleH + identityH
 
-        let stacked = width < max(520, textX + 120 + 10 + buttonsTotalW + pad)
+        let stacked = width < max(640, textX + 140 + 10 + buttonsTotalW + pad)
         if stacked {
             headerIcon.frame = NSRect(x: pad, y: pad, width: iconSide, height: titleH)
             headerTitleLabel.frame = NSRect(x: textX, y: pad, width: max(40, width - textX - pad), height: titleH)
             headerIdentityLabel.frame = NSRect(x: textX, y: pad + titleH + 1, width: max(40, width - textX - pad), height: identityH)
             let btnY = pad + textBlockH + 8
-            hideNamesButton.frame = NSRect(x: pad, y: btnY, width: hideW, height: btnH)
-            copyAsTextButton.frame = NSRect(x: hideNamesButton.frame.maxX + 6, y: btnY, width: copyW, height: btnH)
-            refreshButton.frame = NSRect(x: copyAsTextButton.frame.maxX + 6, y: btnY, width: refreshW, height: btnH)
-            return btnY + btnH + pad
+            if buttonsTotalW <= width - pad * 2 {
+                layoutModePill.frame = NSRect(x: pad, y: btnY, width: pillW, height: btnH)
+                hideNamesButton.frame = NSRect(x: layoutModePill.frame.maxX + 8, y: btnY, width: hideW, height: btnH)
+                copyAsTextButton.frame = NSRect(x: hideNamesButton.frame.maxX + 6, y: btnY, width: copyW, height: btnH)
+                refreshButton.frame = NSRect(x: copyAsTextButton.frame.maxX + 6, y: btnY, width: refreshW, height: btnH)
+                return btnY + btnH + pad
+            } else {
+                layoutModePill.frame = NSRect(x: pad, y: btnY, width: min(width - pad * 2, pillW), height: btnH)
+                let row2Y = btnY + btnH + 6
+                hideNamesButton.frame = NSRect(x: pad, y: row2Y, width: hideW, height: btnH)
+                copyAsTextButton.frame = NSRect(x: hideNamesButton.frame.maxX + 6, y: row2Y, width: copyW, height: btnH)
+                refreshButton.frame = NSRect(x: copyAsTextButton.frame.maxX + 6, y: row2Y, width: refreshW, height: btnH)
+                return row2Y + btnH + pad
+            }
         } else {
             let contentH = max(textBlockH, btnH)
             let rightStart = width - pad - buttonsTotalW
@@ -801,7 +1169,8 @@ public final class AboutThisMacView: NSView, TextScaleResponsive {
             headerIdentityLabel.frame = NSRect(x: textX, y: pad + titleH, width: textW, height: identityH)
 
             let btnY = pad + floor((contentH - btnH) / 2)
-            hideNamesButton.frame = NSRect(x: rightStart, y: btnY, width: hideW, height: btnH)
+            layoutModePill.frame = NSRect(x: rightStart, y: btnY, width: pillW, height: btnH)
+            hideNamesButton.frame = NSRect(x: layoutModePill.frame.maxX + 8, y: btnY, width: hideW, height: btnH)
             copyAsTextButton.frame = NSRect(x: hideNamesButton.frame.maxX + 6, y: btnY, width: copyW, height: btnH)
             refreshButton.frame = NSRect(x: copyAsTextButton.frame.maxX + 6, y: btnY, width: refreshW, height: btnH)
             return pad + contentH + pad
@@ -1012,5 +1381,341 @@ private final class AboutMacKeyValueRowView: NSView {
         keyLabel.frame = NSRect(x: 0, y: 0, width: keyW, height: h)
         let valX = keyW + 8
         valueLabel.frame = NSRect(x: valX, y: 0, width: max(20, w - valX), height: h)
+    }
+}
+
+@MainActor
+private final class AboutMacPassCanvasView: NSView {
+    private var snapshot: SystemDiagnosticsSnapshot?
+    private var hideNames: Bool = false
+    private var theme: ResolvedTheme = AppState.shared.resolvedTheme
+
+    override var isFlipped: Bool { true }
+
+    override init(frame frameRect: NSRect) {
+        super.init(frame: frameRect)
+        wantsLayer = true
+    }
+
+    required init?(coder: NSCoder) {
+        fatalError("init(coder:) has not been implemented")
+    }
+
+    func update(snapshot: SystemDiagnosticsSnapshot?, hideNames: Bool, theme: ResolvedTheme) {
+        self.snapshot = snapshot
+        self.hideNames = hideNames
+        self.theme = theme
+        needsDisplay = true
+    }
+
+    override func draw(_ dirtyRect: NSRect) {
+        guard let snapshot else {
+            let radius: CGFloat = 14
+            theme.canvasBackground.setFill()
+            NSBezierPath(roundedRect: bounds, xRadius: radius, yRadius: radius).fill()
+            let loading = GotooL10n.text("aboutMac.loading", defaultValue: "Loading diagnostics…")
+            GotooTextMetrics.drawOpticallyCenteredText(
+                loading,
+                attributes: [
+                    .font: DesignTokens.fontSmall(12),
+                    .foregroundColor: theme.inkSecondary,
+                ],
+                in: bounds,
+                alignment: .center,
+                isFlipped: true,
+                backingScale: window?.backingScaleFactor ?? 2.0
+            )
+            return
+        }
+        MacPassCardRenderer.drawPass(
+            snapshot: snapshot,
+            hideNames: hideNames,
+            theme: theme,
+            in: bounds,
+            backingScale: window?.backingScaleFactor ?? 2.0,
+            isFlipped: true
+        )
+    }
+}
+
+@MainActor
+private final class AboutMacCheckupBadgeView: NSView {
+    private var title: String = GotooL10n.text("aboutMac.checkup.allHealthy", defaultValue: "All Checks Healthy")
+    private var symbolName: String = SystemCheckupSeverity.healthy.symbolName
+    private var severity: SystemCheckupSeverity = .healthy
+    private var theme: ResolvedTheme = AppState.shared.resolvedTheme
+
+    override var isFlipped: Bool { true }
+
+    override init(frame frameRect: NSRect) {
+        super.init(frame: frameRect)
+        wantsLayer = true
+    }
+
+    required init?(coder: NSCoder) {
+        fatalError("init(coder:) has not been implemented")
+    }
+
+    func configure(items: [SystemCheckupItem], theme: ResolvedTheme) {
+        self.theme = theme
+        let urgentCount = items.filter { $0.severity != .healthy }.count
+        let highest = items.first?.severity ?? .healthy
+        self.severity = highest
+        self.symbolName = highest.symbolName
+        if urgentCount == 0 {
+            self.title = GotooL10n.text("aboutMac.checkup.allHealthy", defaultValue: "All Checks Healthy")
+        } else {
+            self.title = String(
+                format: GotooL10n.text("aboutMac.checkup.needsAttentionCount", defaultValue: "%d Needs Attention"),
+                urgentCount
+            )
+        }
+        setAccessibilityElement(true)
+        setAccessibilityRole(.staticText)
+        setAccessibilityLabel(title)
+        invalidateIntrinsicContentSize()
+        needsDisplay = true
+    }
+
+    private var badgeTint: NSColor {
+        switch severity {
+        case .critical: return theme.danger
+        case .warning: return theme.warning
+        case .healthy: return theme.success
+        }
+    }
+
+    override var intrinsicContentSize: NSSize {
+        let font = DesignTokens.fontMedium(11)
+        let textW = ceil((title as NSString).size(withAttributes: [.font: font]).width)
+        let h = DesignTokens.scaledDimension(22)
+        return NSSize(width: max(96, textW + 32), height: h)
+    }
+
+    override func draw(_ dirtyRect: NSRect) {
+        let tint = badgeTint
+        let radius = bounds.height / 2
+        let bg = NSBezierPath(roundedRect: bounds, xRadius: radius, yRadius: radius)
+        tint.withAlphaComponent(theme.isDark ? 0.16 : 0.10).setFill()
+        bg.fill()
+
+        let borderW = theme.isIncreasedContrast ? DesignTokens.strokeRegular : DesignTokens.strokeHairline
+        let inset = borderW / 2
+        let stroke = NSBezierPath(roundedRect: bounds.insetBy(dx: inset, dy: inset), xRadius: radius, yRadius: radius)
+        stroke.lineWidth = borderW
+        (theme.isIncreasedContrast ? tint : tint.withAlphaComponent(0.32)).setStroke()
+        stroke.stroke()
+
+        GotooTextMetrics.drawOpticallyCenteredIconAndText(
+            symbolName: symbolName,
+            symbolPointSize: DesignTokens.scaledDimension(11),
+            symbolWeight: .medium,
+            title: title,
+            attributes: [
+                .font: DesignTokens.fontMedium(11),
+                .foregroundColor: tint,
+            ],
+            tint: tint,
+            in: bounds,
+            horizontalInset: 8,
+            spacing: 5,
+            isFlipped: true,
+            backingScale: window?.backingScaleFactor ?? 2.0
+        )
+    }
+}
+
+@MainActor
+private final class AboutMacCheckupRowView: NSView {
+    let item: SystemCheckupItem
+    var onAction: (() -> Void)?
+
+    private let severityIcon: GotooCenteredSymbolView
+    private let titleLabel = NSTextField.gotooOpticallyCenteredLabel("", font: DesignTokens.fontMedium(12))
+    private let detailLabel = NSTextField.gotooOpticallyCenteredLabel("", font: DesignTokens.fontMonoDigits(11))
+    private let actionButton: GotooPillButton?
+    private var theme: ResolvedTheme = AppState.shared.resolvedTheme
+
+    var actionButtonForTesting: GotooPillButton? { actionButton }
+
+    override var isFlipped: Bool { true }
+
+    init(item: SystemCheckupItem) {
+        self.item = item
+        self.severityIcon = GotooCenteredSymbolView(symbol: item.severity.symbolName, pointSize: 13, weight: .medium)
+        if item.action == .freeUpSpace {
+            let btn = GotooPillButton(
+                title: GotooL10n.text("aboutMac.disk.freeUpSpace", defaultValue: "Free Up Space"),
+                symbol: "sparkles.rectangle.stack",
+                style: .accent,
+                tooltip: GotooL10n.text("aboutMac.disk.freeUpSpace.tooltip", defaultValue: "Open Smart Clean to reclaim startup disk space")
+            )
+            self.actionButton = btn
+        } else {
+            self.actionButton = nil
+        }
+        super.init(frame: .zero)
+        wantsLayer = true
+        titleLabel.stringValue = item.title
+        titleLabel.lineBreakMode = .byTruncatingTail
+        detailLabel.stringValue = item.detail
+        detailLabel.lineBreakMode = .byTruncatingTail
+        GotooAccessibilityHelpers.associateLabel(titleLabel, with: detailLabel, fallbackLabel: item.title)
+
+        addSubview(severityIcon)
+        addSubview(titleLabel)
+        addSubview(detailLabel)
+        if let actionButton {
+            actionButton.target = self
+            actionButton.action = #selector(handleActionClicked)
+            addSubview(actionButton)
+        }
+    }
+
+    required init?(coder: NSCoder) {
+        fatalError("init(coder:) has not been implemented")
+    }
+
+    @objc private func handleActionClicked() {
+        onAction?()
+    }
+
+    func applyTheme(_ theme: ResolvedTheme, typographyTier: TypographyTier) {
+        self.theme = theme
+        let scale = DesignTokens.typography(for: typographyTier)
+        let tint: NSColor =
+            switch item.severity {
+            case .critical: theme.danger
+            case .warning: theme.warning
+            case .healthy: theme.success
+            }
+        severityIcon.pointSize = DesignTokens.scaledDimension(13)
+        severityIcon.tintColor = tint
+        titleLabel.font = scale.listMetaFont
+        titleLabel.textColor = theme.inkPrimary
+        detailLabel.font = DesignTokens.fontMonoDigits(scale.listMetaFont.pointSize)
+        detailLabel.textColor = item.severity == .healthy ? theme.inkSecondary : tint
+        actionButton?.applyTheme()
+        needsDisplay = true
+    }
+
+    func preferredHeight(forWidth width: CGFloat) -> CGFloat {
+        let baseH = DesignTokens.scaledRowHeight(40)
+        guard let actionButton else { return baseH }
+        let btnW = max(DesignTokens.scaledDimension(114), ceil(actionButton.fittingSize.width) + 6)
+        let needsStack = width < (btnW + 170)
+        if needsStack {
+            return baseH + DesignTokens.scaledDimension(28) + 6
+        }
+        return max(baseH, DesignTokens.scaledDimension(44))
+    }
+
+    override func draw(_ dirtyRect: NSRect) {
+        let radius: CGFloat = 8
+        let bgPath = NSBezierPath(roundedRect: bounds, xRadius: radius, yRadius: radius)
+        let fill: NSColor
+        switch item.severity {
+        case .critical:
+            fill = theme.danger.withAlphaComponent(theme.isDark ? 0.14 : 0.08)
+        case .warning:
+            fill = theme.warning.withAlphaComponent(theme.isDark ? 0.14 : 0.08)
+        case .healthy:
+            fill = theme.canvasBackground.withAlphaComponent(theme.isDark ? 0.45 : 0.65)
+        }
+        fill.setFill()
+        bgPath.fill()
+
+        let borderW = theme.isIncreasedContrast ? DesignTokens.strokeRegular : DesignTokens.strokeHairline
+        let borderColor = theme.isIncreasedContrast ? theme.strokeStrong : theme.hairline
+        let inset = borderW / 2
+        let stroke = NSBezierPath(roundedRect: bounds.insetBy(dx: inset, dy: inset), xRadius: radius, yRadius: radius)
+        stroke.lineWidth = borderW
+        borderColor.setStroke()
+        stroke.stroke()
+    }
+
+    override func layout() {
+        super.layout()
+        let padX: CGFloat = 10
+        let padY: CGFloat = 6
+        let iconW = DesignTokens.scaledDimension(18)
+        let textX = padX + iconW + 8
+        let titleH = DesignTokens.scaledRowHeight(16)
+        let detailH = DesignTokens.scaledRowHeight(15)
+
+        if let actionButton {
+            let btnH = max(DesignTokens.scaledDimension(24), ceil(actionButton.fittingSize.height))
+            let btnW = max(DesignTokens.scaledDimension(114), ceil(actionButton.fittingSize.width) + 6)
+            let stacked = bounds.width < (btnW + 170)
+            if stacked {
+                let textW = max(40, bounds.width - textX - padX)
+                severityIcon.frame = NSRect(x: padX, y: padY, width: iconW, height: titleH + detailH)
+                titleLabel.frame = NSRect(x: textX, y: padY, width: textW, height: titleH)
+                detailLabel.frame = NSRect(x: textX, y: padY + titleH, width: textW, height: detailH)
+                actionButton.frame = NSRect(x: textX, y: detailLabel.frame.maxY + 4, width: min(textW, btnW), height: btnH)
+            } else {
+                let textW = max(40, bounds.width - padX - btnW - 8 - textX)
+                severityIcon.frame = NSRect(x: padX, y: 0, width: iconW, height: bounds.height)
+                let textTop = floor((bounds.height - (titleH + detailH)) / 2)
+                titleLabel.frame = NSRect(x: textX, y: textTop, width: textW, height: titleH)
+                detailLabel.frame = NSRect(x: textX, y: textTop + titleH, width: textW, height: detailH)
+                actionButton.frame = NSRect(
+                    x: bounds.width - padX - btnW,
+                    y: floor((bounds.height - btnH) / 2),
+                    width: btnW,
+                    height: btnH
+                )
+            }
+        } else {
+            let textW = max(40, bounds.width - textX - padX)
+            severityIcon.frame = NSRect(x: padX, y: 0, width: iconW, height: bounds.height)
+            let textTop = floor((bounds.height - (titleH + detailH)) / 2)
+            titleLabel.frame = NSRect(x: textX, y: textTop, width: textW, height: titleH)
+            detailLabel.frame = NSRect(x: textX, y: textTop + titleH, width: textW, height: detailH)
+        }
+    }
+}
+
+@MainActor
+private final class MacPassShareCleanupDelegate: NSObject, NSSharingServicePickerDelegate, NSSharingServiceDelegate {
+    private let temporaryFileURL: URL
+    private let onFinished: () -> Void
+    private var didCleanUp = false
+
+    init(temporaryFileURL: URL, onFinished: @escaping () -> Void) {
+        self.temporaryFileURL = temporaryFileURL
+        self.onFinished = onFinished
+        super.init()
+    }
+
+    func cleanupTemporaryFile() {
+        guard !didCleanUp else { return }
+        didCleanUp = true
+        try? FileManager.default.removeItem(at: temporaryFileURL)
+        onFinished()
+    }
+
+    func sharingServicePicker(
+        _ sharingServicePicker: NSSharingServicePicker,
+        delegateFor sharingService: NSSharingService
+    ) -> NSSharingServiceDelegate? {
+        self
+    }
+
+    func sharingServicePicker(
+        _ sharingServicePicker: NSSharingServicePicker,
+        didChoose service: NSSharingService?
+    ) {
+        if service == nil {
+            cleanupTemporaryFile()
+        }
+    }
+
+    func sharingService(_ sharingService: NSSharingService, didShareItems items: [Any]) {
+        cleanupTemporaryFile()
+    }
+
+    func sharingService(_ sharingService: NSSharingService, didFailToShareItems items: [Any], error: Error) {
+        cleanupTemporaryFile()
     }
 }

@@ -258,6 +258,38 @@
         }
       }
     },
+    "aboutMac.action.copyPicture": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Copy Picture"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "复制图片"
+          }
+        }
+      }
+    },
+    "aboutMac.action.copyPicture.tooltip": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Copy a Retina @2x Mac Pass PNG image to the clipboard"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "将 Retina @2x Mac 通行证 PNG 图片复制到剪贴板"
+          }
+        }
+      }
+    },
     "aboutMac.action.copyText": {
       "localizations": {
         "en": {
@@ -334,6 +366,70 @@
           "stringUnit": {
             "state": "translated",
             "value": "刷新系统诊断"
+          }
+        }
+      }
+    },
+    "aboutMac.action.savePNG": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Save as PNG"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "存为 PNG"
+          }
+        }
+      }
+    },
+    "aboutMac.action.savePNG.tooltip": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Save the Retina @2x Mac Pass card as a PNG file"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "将 Retina @2x Mac 通行证卡片保存为 PNG 文件"
+          }
+        }
+      }
+    },
+    "aboutMac.action.share": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Share"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "共享"
+          }
+        }
+      }
+    },
+    "aboutMac.action.share.tooltip": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Share the Mac Pass PNG via AirDrop, Messages, or Mail"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "通过隔空投送、信息或邮件共享 Mac 通行证 PNG"
           }
         }
       }
@@ -478,6 +574,150 @@
           "stringUnit": {
             "state": "translated",
             "value": "剩余时间"
+          }
+        }
+      }
+    },
+    "aboutMac.checkup.allHealthy": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "All Checks Healthy"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "所有检查均正常"
+          }
+        }
+      }
+    },
+    "aboutMac.checkup.disk.detail": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%d%% used · %@ free"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "已用 %d%% · 可用 %@"
+          }
+        }
+      }
+    },
+    "aboutMac.checkup.needsAttentionCount": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%d Needs Attention"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%d 项需要关注"
+          }
+        }
+      }
+    },
+    "aboutMac.checkup.security.allEnabled": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "All protections enabled"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "所有安全保护均已启用"
+          }
+        }
+      }
+    },
+    "aboutMac.checkup.security.disabledList": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Disabled: %@"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "已停用：%@"
+          }
+        }
+      }
+    },
+    "aboutMac.checkup.security.noneDisabled": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "No disabled protections"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "未发现已停用的安全保护"
+          }
+        }
+      }
+    },
+    "aboutMac.checkup.severity.critical": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Critical"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "严重"
+          }
+        }
+      }
+    },
+    "aboutMac.checkup.severity.healthy": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Healthy"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "正常"
+          }
+        }
+      }
+    },
+    "aboutMac.checkup.severity.warning": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Attention"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "需关注"
           }
         }
       }
@@ -674,6 +914,86 @@
         }
       }
     },
+    "aboutMac.layout.classic": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Classic"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "经典"
+          }
+        }
+      }
+    },
+    "aboutMac.layout.classic.tooltip": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Show all seven diagnostic detail cards"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "显示全部七张系统诊断详情卡片"
+          }
+        }
+      }
+    },
+    "aboutMac.layout.macPass": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Mac Pass"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Mac 通行证"
+          }
+        }
+      }
+    },
+    "aboutMac.layout.macPass.tooltip": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Show the shareable Mac Pass card and prioritized health checkup"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "显示可共享的 Mac 通行证卡片与优先健康体检"
+          }
+        }
+      }
+    },
+    "aboutMac.layout.switcherA11y": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "About This Mac layout mode"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "关于本机布局模式"
+          }
+        }
+      }
+    },
     "aboutMac.loading": {
       "localizations": {
         "en": {
@@ -686,6 +1006,54 @@
           "stringUnit": {
             "state": "translated",
             "value": "正在加载系统诊断…"
+          }
+        }
+      }
+    },
+    "aboutMac.macPass.privacyFooter": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "No Serial Number · Gotoo"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "不含序列号 · Gotoo"
+          }
+        }
+      }
+    },
+    "aboutMac.macPass.securityDisabledCount": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%d Disabled"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%d 项已停用"
+          }
+        }
+      }
+    },
+    "aboutMac.macPass.securityEnabledCount": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%d/4 Enabled"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "已启用 %d/4"
           }
         }
       }
@@ -830,6 +1198,22 @@
           "stringUnit": {
             "state": "translated",
             "value": "电池"
+          }
+        }
+      }
+    },
+    "aboutMac.section.checkup": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Checkup"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "健康体检"
           }
         }
       }
@@ -1026,6 +1410,22 @@
         }
       }
     },
+    "aboutMac.security.sipShort": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "SIP"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "SIP"
+          }
+        }
+      }
+    },
     "aboutMac.security.unavailable": {
       "localizations": {
         "en": {
@@ -1166,6 +1566,54 @@
           "stringUnit": {
             "state": "translated",
             "value": "已将硬件摘要复制到剪贴板"
+          }
+        }
+      }
+    },
+    "aboutMac.status.copiedPicture": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Copied Mac Pass image to clipboard"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "已将 Mac 通行证图片复制到剪贴板"
+          }
+        }
+      }
+    },
+    "aboutMac.status.savePNGFailed": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Failed to save Mac Pass PNG: %@"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "保存 Mac 通行证 PNG 失败：%@"
+          }
+        }
+      }
+    },
+    "aboutMac.status.savedPNG": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Saved Mac Pass PNG to %@"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "已将 Mac 通行证 PNG 保存至 %@"
           }
         }
       }
@@ -51187,6 +51635,38 @@
           "stringUnit": {
             "state": "translated",
             "value": "上传限速 (KB/s)"
+          }
+        }
+      }
+    },
+    "prefs.interface.aboutMacLayout.sub": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Choose between the shareable Mac Pass with prioritized Checkup or the seven-card Classic grid"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "在可共享的 Mac 通行证与优先体检视图或七卡片经典网格之间选择默认布局"
+          }
+        }
+      }
+    },
+    "prefs.interface.aboutMacLayout.title": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "About This Mac Layout"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "关于本机默认布局"
           }
         }
       }

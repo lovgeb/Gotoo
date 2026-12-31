@@ -441,6 +441,238 @@ public struct SystemDiagnosticsSnapshot: Equatable, Sendable {
 
         return lines.joined(separator: "\n")
     }
+
+    /// Evaluates the diagnostic snapshot and returns prioritized health checkup items
+    /// with critical and warning findings ordered ahead of healthy items.
+    public func checkupItems() -> [SystemCheckupItem] {
+        var rawItems: [SystemCheckupItem] = []
+
+        // 1. Startup Disk
+        let diskPercent = Int((disk.usageFraction * 100).rounded())
+        let diskAvailText = ByteCountFormatter.string(fromByteCount: disk.availableBytes, countStyle: .file)
+        let diskSeverity: SystemCheckupSeverity
+        let diskAction: SystemCheckupAction?
+        if disk.usageFraction >= 0.95 {
+            diskSeverity = .critical
+            diskAction = .freeUpSpace
+        } else if disk.isWarningThreshold {
+            diskSeverity = .warning
+            diskAction = .freeUpSpace
+        } else {
+            diskSeverity = .healthy
+            diskAction = nil
+        }
+        let diskDetail = String(
+            format: GotooL10n.text("aboutMac.checkup.disk.detail", defaultValue: "%d%% used · %@ free"),
+            diskPercent,
+            diskAvailText
+        )
+        rawItems.append(
+            SystemCheckupItem(
+                id: "checkup.startupDisk",
+                category: .startupDisk,
+                severity: diskSeverity,
+                title: GotooL10n.text("aboutMac.section.startupDisk", defaultValue: "Startup Disk"),
+                detail: diskDetail,
+                symbolName: "internaldrive",
+                action: diskAction
+            ))
+
+        // 2. Memory Pressure
+        let memUsedText = ByteCountFormatter.string(fromByteCount: memory.usedBytes, countStyle: .memory)
+        let memPhysText = ByteCountFormatter.string(fromByteCount: memory.physicalBytes, countStyle: .memory)
+        let memSeverity: SystemCheckupSeverity =
+            switch memory.pressureLevel {
+            case .critical: .critical
+            case .warning: .warning
+            case .normal: .healthy
+            }
+        rawItems.append(
+            SystemCheckupItem(
+                id: "checkup.memory",
+                category: .memory,
+                severity: memSeverity,
+                title: GotooL10n.text("aboutMac.memory.pressure", defaultValue: "Memory Pressure"),
+                detail: "\(memory.pressureLevel.localizedTitle) · \(memUsedText) / \(memPhysText)",
+                symbolName: "memorychip",
+                action: nil
+            ))
+
+        // 3. Thermal State
+        let thermalSeverity: SystemCheckupSeverity =
+            switch chipThermal.thermalState {
+            case .critical: .critical
+            case .serious: .warning
+            case .nominal, .fair: .healthy
+            }
+        rawItems.append(
+            SystemCheckupItem(
+                id: "checkup.thermal",
+                category: .thermal,
+                severity: thermalSeverity,
+                title: GotooL10n.text("aboutMac.chip.thermal", defaultValue: "Thermal State"),
+                detail: chipThermal.thermalState.localizedTitle,
+                symbolName: "thermometer.medium",
+                action: nil
+            ))
+
+        // 4. Security
+        var disabledChecks: [String] = []
+        if security.fileVault == .disabled {
+            disabledChecks.append(GotooL10n.text("aboutMac.security.fileVault", defaultValue: "FileVault"))
+        }
+        if security.firewall == .disabled {
+            disabledChecks.append(GotooL10n.text("aboutMac.security.firewall", defaultValue: "Firewall"))
+        }
+        if security.sip == .disabled {
+            disabledChecks.append(GotooL10n.text("aboutMac.security.sipShort", defaultValue: "SIP"))
+        }
+        if security.gatekeeper == .disabled {
+            disabledChecks.append(GotooL10n.text("aboutMac.security.gatekeeper", defaultValue: "Gatekeeper"))
+        }
+
+        let securitySeverity: SystemCheckupSeverity
+        let securityDetail: String
+        if !disabledChecks.isEmpty {
+            securitySeverity = security.sip == .disabled ? .critical : .warning
+            securityDetail = String(
+                format: GotooL10n.text("aboutMac.checkup.security.disabledList", defaultValue: "Disabled: %@"),
+                disabledChecks.joined(separator: ", ")
+            )
+        } else {
+            securitySeverity = .healthy
+            let allEnabled =
+                security.fileVault == .enabled
+                && security.firewall == .enabled
+                && security.sip == .enabled
+                && security.gatekeeper == .enabled
+            securityDetail =
+                allEnabled
+                ? GotooL10n.text("aboutMac.checkup.security.allEnabled", defaultValue: "All protections enabled")
+                : GotooL10n.text("aboutMac.checkup.security.noneDisabled", defaultValue: "No disabled protections")
+        }
+        rawItems.append(
+            SystemCheckupItem(
+                id: "checkup.security",
+                category: .security,
+                severity: securitySeverity,
+                title: GotooL10n.text("aboutMac.section.security", defaultValue: "Security"),
+                detail: securityDetail,
+                symbolName: "lock.shield",
+                action: nil
+            ))
+
+        // 5. Battery (only on portable Macs with internal battery)
+        if battery.hasBattery {
+            let chargeText = battery.chargePercent.map { "\($0)%" } ?? GotooL10n.text("aboutMac.security.unavailable", defaultValue: "Unavailable")
+            let isLowUnplugged = (battery.chargePercent ?? 100) <= 15 && !battery.isPluggedIn
+            let conditionLower = (battery.conditionDescription ?? "").lowercased()
+            let hasDegradedCondition =
+                !conditionLower.isEmpty
+                && conditionLower != "good"
+                && conditionLower != "normal"
+            let batterySeverity: SystemCheckupSeverity = (isLowUnplugged || hasDegradedCondition) ? .warning : .healthy
+            let batteryDetail: String
+            if let condition = battery.conditionDescription, !condition.isEmpty {
+                batteryDetail = "\(chargeText) · \(condition)"
+            } else {
+                batteryDetail = chargeText
+            }
+            rawItems.append(
+                SystemCheckupItem(
+                    id: "checkup.battery",
+                    category: .battery,
+                    severity: batterySeverity,
+                    title: GotooL10n.text("aboutMac.section.battery", defaultValue: "Battery"),
+                    detail: batteryDetail,
+                    symbolName: "battery.100",
+                    action: nil
+                ))
+        }
+
+        return rawItems.enumerated()
+            .sorted { lhs, rhs in
+                if lhs.element.severity != rhs.element.severity {
+                    return lhs.element.severity < rhs.element.severity
+                }
+                return lhs.offset < rhs.offset
+            }
+            .map(\.element)
+    }
+}
+
+// MARK: - Prioritized Health Checkup Models
+
+public enum SystemCheckupSeverity: Int, Comparable, Equatable, Sendable {
+    case critical = 0
+    case warning = 1
+    case healthy = 2
+
+    public static func < (lhs: SystemCheckupSeverity, rhs: SystemCheckupSeverity) -> Bool {
+        lhs.rawValue < rhs.rawValue
+    }
+
+    public var localizedTitle: String {
+        switch self {
+        case .critical:
+            return GotooL10n.text("aboutMac.checkup.severity.critical", defaultValue: "Critical")
+        case .warning:
+            return GotooL10n.text("aboutMac.checkup.severity.warning", defaultValue: "Attention")
+        case .healthy:
+            return GotooL10n.text("aboutMac.checkup.severity.healthy", defaultValue: "Healthy")
+        }
+    }
+
+    public var symbolName: String {
+        switch self {
+        case .critical:
+            return "exclamationmark.octagon.fill"
+        case .warning:
+            return "exclamationmark.triangle.fill"
+        case .healthy:
+            return "checkmark.circle.fill"
+        }
+    }
+}
+
+public enum SystemCheckupCategory: String, Equatable, Sendable {
+    case startupDisk
+    case memory
+    case thermal
+    case security
+    case battery
+}
+
+public enum SystemCheckupAction: Equatable, Sendable {
+    case freeUpSpace
+}
+
+public struct SystemCheckupItem: Equatable, Identifiable, Sendable {
+    public let id: String
+    public let category: SystemCheckupCategory
+    public let severity: SystemCheckupSeverity
+    public let title: String
+    public let detail: String
+    public let symbolName: String
+    public let action: SystemCheckupAction?
+
+    public init(
+        id: String,
+        category: SystemCheckupCategory,
+        severity: SystemCheckupSeverity,
+        title: String,
+        detail: String,
+        symbolName: String,
+        action: SystemCheckupAction? = nil
+    ) {
+        self.id = id
+        self.category = category
+        self.severity = severity
+        self.title = title
+        self.detail = detail
+        self.symbolName = symbolName
+        self.action = action
+    }
 }
 
 // MARK: - Read-Only System Diagnostics Service

@@ -1696,6 +1696,17 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
                     AppState.shared.updateSettings { $0.defaultViewMode = mode }
                 },
                 .segmented(
+                    title: GotooL10n.text("prefs.interface.aboutMacLayout.title", defaultValue: "About This Mac Layout"),
+                    subtitle: GotooL10n.text(
+                        "prefs.interface.aboutMacLayout.sub",
+                        defaultValue: "Choose between the shareable Mac Pass with prioritized Checkup or the seven-card Classic grid"),
+                    titles: AboutMacLayoutMode.allCases.map(\.localizedTitle),
+                    selectedIndex: AboutMacLayoutMode.allCases.firstIndex(of: settings.aboutMacLayoutMode) ?? 0
+                ) { idx in
+                    guard let mode = AboutMacLayoutMode.allCases[safe: idx] else { return }
+                    AppState.shared.updateSettings { $0.aboutMacLayoutMode = mode }
+                },
+                .segmented(
                     title: GotooL10n.text("prefs.interface.density.title", defaultValue: "List & Sidebar Density"),
                     subtitle: GotooL10n.text("prefs.interface.density.sub", defaultValue: "Compact fits more items; spacious provides larger click targets"),
                     titles: DensityMode.allCases.map(\.localizedTitle),

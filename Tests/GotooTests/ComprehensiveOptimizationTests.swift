@@ -5434,4 +5434,217 @@ struct ComprehensiveOptimizationTests {
             #expect(abs(titleSpan.midY - pillSpan.midY) <= 1.0)
         }
     }
+
+    @MainActor
+    @Test("AboutThisMacView Mac Pass switcher, export pills, and Checkup badge maintain Retina 2x optical centering")
+    func aboutThisMacPassControlsRetina2xOpticalAlignment() throws {
+        _ = NSApplication.shared
+
+        func render2x(_ view: NSView) throws -> NSBitmapImageRep {
+            let size = view.bounds.size
+            let rep = try #require(
+                NSBitmapImageRep(
+                    bitmapDataPlanes: nil,
+                    pixelsWide: max(2, Int(ceil(size.width * 2))),
+                    pixelsHigh: max(2, Int(ceil(size.height * 2))),
+                    bitsPerSample: 8,
+                    samplesPerPixel: 4,
+                    hasAlpha: true,
+                    isPlanar: false,
+                    colorSpaceName: .deviceRGB,
+                    bytesPerRow: 0,
+                    bitsPerPixel: 0
+                ))
+            rep.size = size
+
+            NSGraphicsContext.saveGraphicsState()
+            defer { NSGraphicsContext.restoreGraphicsState() }
+            let ctx = try #require(NSGraphicsContext(bitmapImageRep: rep))
+            let cg = ctx.cgContext
+            cg.translateBy(x: 0, y: size.height)
+            cg.scaleBy(x: 1, y: -1)
+            NSGraphicsContext.current = NSGraphicsContext(cgContext: cg, flipped: true)
+            AppState.shared.resolvedTheme.surfaceBackground.setFill()
+            view.bounds.fill()
+
+            cg.saveGState()
+            if !view.isFlipped {
+                cg.translateBy(x: 0, y: size.height)
+                cg.scaleBy(x: 1, y: -1)
+            }
+            NSGraphicsContext.current = NSGraphicsContext(cgContext: cg, flipped: view.isFlipped)
+            view.draw(view.bounds)
+            cg.restoreGState()
+            return rep
+        }
+
+        func analyzeClusters(
+            in rep: NSBitmapImageRep,
+            minX: Int,
+            maxX: Int,
+            xInset: Int = 8,
+            yPad: Int = 6
+        ) throws -> (clusters: [(minX: Int, maxX: Int, minY: Int, maxY: Int)], midTargetY: Double) {
+            let data = try #require(rep.bitmapData)
+            let bpr = rep.bytesPerRow
+            let spp = rep.samplesPerPixel
+            let ph = rep.pixelsHigh
+            let bgX = min(rep.pixelsWide - 1, max(0, minX + xInset))
+            let bgY = ph / 2
+            let bgOff = bgY * bpr + bgX * spp
+            let bgR = Int(data[bgOff])
+            let bgG = Int(data[bgOff + 1])
+            let bgB = Int(data[bgOff + 2])
+
+            let xStart = max(0, minX + xInset)
+            let xEnd = min(rep.pixelsWide - 1, maxX - xInset)
+            let yStart = min(ph - 1, max(0, yPad))
+            let yEnd = max(yStart, ph - 1 - yPad)
+
+            var colYs: [[Int]] = Array(repeating: [], count: max(0, xEnd - xStart + 1))
+            for x in xStart...xEnd {
+                var ys: [Int] = []
+                for y in yStart...yEnd {
+                    let off = y * bpr + x * spp
+                    let diff = abs(Int(data[off]) - bgR) + abs(Int(data[off + 1]) - bgG) + abs(Int(data[off + 2]) - bgB)
+                    if diff > 90 && data[off + 3] > 60 {
+                        ys.append(y)
+                    }
+                }
+                colYs[x - xStart] = ys
+            }
+
+            var clusters: [(minX: Int, maxX: Int, minY: Int, maxY: Int)] = []
+            var inCluster = false
+            var startIdx = 0
+            var gap = 0
+            for (idx, ys) in colYs.enumerated() {
+                if !ys.isEmpty {
+                    if !inCluster {
+                        startIdx = idx
+                        inCluster = true
+                    }
+                    gap = 0
+                } else if inCluster {
+                    gap += 1
+                    if gap >= 4 {
+                        let endIdx = idx - gap
+                        let allY = colYs[startIdx...endIdx].flatMap { $0 }
+                        if let loY = allY.min(), let hiY = allY.max() {
+                            clusters.append((xStart + startIdx, xStart + endIdx, loY, hiY))
+                        }
+                        inCluster = false
+                    }
+                }
+            }
+            if inCluster {
+                let endIdx = colYs.count - 1
+                let allY = colYs[startIdx...endIdx].flatMap { $0 }
+                if let loY = allY.min(), let hiY = allY.max() {
+                    clusters.append((xStart + startIdx, xStart + endIdx, loY, hiY))
+                }
+            }
+            return (clusters, Double(ph - 1) / 2.0)
+        }
+
+        func mergeClusters(_ clusters: [(minX: Int, maxX: Int, minY: Int, maxY: Int)]) -> (minX: Int, maxX: Int, minY: Int, maxY: Int)? {
+            guard let first = clusters.first else { return nil }
+            return clusters.dropFirst().reduce(first) { acc, cur in
+                (min(acc.minX, cur.minX), max(acc.maxX, cur.maxX), min(acc.minY, cur.minY), max(acc.maxY, cur.maxY))
+            }
+        }
+
+        let aboutView = AboutThisMacView(frame: NSRect(x: 0, y: 0, width: 960, height: 680))
+        let snapshot = SystemDiagnosticsSnapshot(
+            hostName: "Test-Mac",
+            userName: "alice",
+            disk: DiskUsageSnapshot(volumeName: "Macintosh HD", totalBytes: 1_000_000_000_000, availableBytes: 50_000_000_000),
+            battery: BatterySnapshot(hasBattery: true, chargePercent: 80, isCharging: false, isPluggedIn: true, conditionDescription: "Good"),
+            memory: MemorySnapshot(
+                physicalBytes: 32 * 1024 * 1024 * 1024,
+                usedBytes: 16 * 1024 * 1024 * 1024,
+                activeBytes: 8 * 1024 * 1024 * 1024,
+                wiredBytes: 4 * 1024 * 1024 * 1024,
+                compressedBytes: 4 * 1024 * 1024 * 1024,
+                freeBytes: 16 * 1024 * 1024 * 1024,
+                swapUsedBytes: 0,
+                swapTotalBytes: 2 * 1024 * 1024 * 1024,
+                pressureLevel: .normal
+            ),
+            chipThermal: ChipThermalSnapshot(
+                chipName: "Apple M3 Max",
+                modelIdentifier: "Mac15,9",
+                totalCores: 14,
+                performanceCores: 10,
+                efficiencyCores: 4,
+                thermalState: .nominal
+            ),
+            displays: [],
+            security: SecuritySnapshot(fileVault: .enabled, firewall: .enabled, sip: .enabled, gatekeeper: .enabled),
+            software: SoftwareSnapshot(osVersionString: "Version 15.3", kernelVersion: "24.3.0")
+        )
+        aboutView.setLayoutMode(.macPass)
+        aboutView.applySnapshot(snapshot)
+        aboutView.layoutSubtreeIfNeeded()
+
+        // 1. Header layoutModePill (Mac Pass / Classic) @2x optical centering
+        let pill = aboutView.layoutModePillForTesting
+        for selected in 0..<AboutMacLayoutMode.allCases.count {
+            pill.selectedIndex = selected
+            let rep = try render2x(pill)
+            let segW = (pill.bounds.width - 4) / CGFloat(AboutMacLayoutMode.allCases.count)
+            for idx in 0..<AboutMacLayoutMode.allCases.count {
+                let sMinX = Int(round((2 + CGFloat(idx) * segW) * 2))
+                let sMaxX = Int(round((2 + CGFloat(idx + 1) * segW) * 2)) - 1
+                let analysis = try analyzeClusters(in: rep, minX: sMinX, maxX: sMaxX)
+                #expect(analysis.clusters.count >= 2)
+                if let icon = analysis.clusters.first,
+                    let text = mergeClusters(Array(analysis.clusters.dropFirst()))
+                {
+                    let leftMargin = icon.minX - sMinX
+                    let rightMargin = sMaxX - text.maxX
+                    #expect(abs(leftMargin - rightMargin) <= 2)
+                    let iconMidY = Double(icon.minY + icon.maxY) / 2.0
+                    let textMidY = Double(text.minY + text.maxY) / 2.0
+                    #expect(abs(iconMidY - textMidY) <= 0.5)
+                    #expect(abs(textMidY - analysis.midTargetY) <= 1.0)
+                }
+            }
+        }
+
+        // 2. Mac Pass export pill buttons (Copy Picture, Save as PNG, Share) @2x optical centering
+        for btn in [aboutView.copyPictureButtonForTesting, aboutView.savePNGButtonForTesting, aboutView.shareButtonForTesting] {
+            let rep = try render2x(btn)
+            let analysis = try analyzeClusters(in: rep, minX: 0, maxX: rep.pixelsWide - 1)
+            #expect(analysis.clusters.count >= 2)
+            if let icon = analysis.clusters.first,
+                let text = mergeClusters(Array(analysis.clusters.dropFirst()))
+            {
+                let leftMargin = icon.minX
+                let rightMargin = (rep.pixelsWide - 1) - text.maxX
+                #expect(abs(leftMargin - rightMargin) <= 2)
+                let iconMidY = Double(icon.minY + icon.maxY) / 2.0
+                let textMidY = Double(text.minY + text.maxY) / 2.0
+                #expect(abs(iconMidY - textMidY) <= 0.5)
+                #expect(abs(textMidY - analysis.midTargetY) <= 1.0)
+            }
+        }
+
+        // 3. Custom-drawn Checkup summary badge @2x optical centering
+        let badge = aboutView.checkupBadgeViewForTesting
+        let badgeRep = try render2x(badge)
+        let badgeAnalysis = try analyzeClusters(in: badgeRep, minX: 0, maxX: badgeRep.pixelsWide - 1)
+        #expect(badgeAnalysis.clusters.count >= 2)
+        if let icon = badgeAnalysis.clusters.first,
+            let text = mergeClusters(Array(badgeAnalysis.clusters.dropFirst()))
+        {
+            let leftMargin = icon.minX
+            let rightMargin = (badgeRep.pixelsWide - 1) - text.maxX
+            #expect(abs(leftMargin - rightMargin) <= 2)
+            let iconMidY = Double(icon.minY + icon.maxY) / 2.0
+            let textMidY = Double(text.minY + text.maxY) / 2.0
+            #expect(abs(iconMidY - textMidY) <= 0.5)
+            #expect(abs(textMidY - badgeAnalysis.midTargetY) <= 1.0)
+        }
+    }
 }
