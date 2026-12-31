@@ -63,6 +63,7 @@ public enum PasteRouteAction: Equatable, Sendable {
     case transferLocalToLocal(urls: [URL], destination: URL, isMove: Bool)
     case uploadLocalToRemote(urls: [URL], serverID: UUID, remotePath: String, deleteSourceOnSuccess: Bool)
     case moveSameServerRemote(sources: [RemotePasteSource], serverID: UUID, destinationRemotePath: String)
+    case copySameServerRemote(sources: [RemotePasteSource], serverID: UUID, destinationRemotePath: String)
     case stagedCopyRemoteToRemote(
         sources: [RemotePasteSource],
         destinationServerID: UUID,
@@ -239,11 +240,10 @@ public enum PasteRoutingService {
                         )
                     } else {
                         actions.append(
-                            .stagedCopyRemoteToRemote(
+                            .copySameServerRemote(
                                 sources: sameServer,
-                                destinationServerID: destServerID,
-                                destinationRemotePath: destRemotePath,
-                                deleteSourceOnSuccess: false
+                                serverID: destServerID,
+                                destinationRemotePath: destRemotePath
                             )
                         )
                     }
@@ -596,6 +596,56 @@ public enum PasteRoutingService {
             return (try? res.get()) ?? []
         default:
             return []
+        }
+    }
+
+    public static func copyRemoteItem(
+        config: ServerConnectionConfig,
+        fromPath: String,
+        toPath: String,
+        overwrite: Bool = false,
+        password: String?,
+        tailscaleRoute: TailscaleDialRoute?,
+        isCancelled: @escaping @Sendable () -> Bool = { false }
+    ) async -> Result<Void, NetworkService.RemoteServerCopyError> {
+        switch config.kind {
+        case .webdav:
+            return await NetworkService.copyWebDAV(
+                config: config,
+                fromPath: fromPath,
+                toPath: toPath,
+                password: password,
+                overwrite: overwrite,
+                tailscaleRoute: tailscaleRoute
+            )
+        case .sftp:
+            return await NetworkService.copyRemoteSFTP(
+                config: config,
+                fromPath: fromPath,
+                toPath: toPath,
+                overwrite: overwrite,
+                password: password,
+                tailscaleRoute: tailscaleRoute,
+                isCancelled: isCancelled
+            )
+        case .ftp:
+            return .failure(
+                .unsupported(
+                    GotooL10n.text(
+                        "paste.error.remoteCopyUnsupportedFTP",
+                        defaultValue: "FTP does not support server-side copy"
+                    )
+                )
+            )
+        default:
+            return .failure(
+                .unsupported(
+                    GotooL10n.text(
+                        "paste.error.remoteCopyUnsupported",
+                        defaultValue: "Server-side remote copy is not supported for this protocol"
+                    )
+                )
+            )
         }
     }
 
