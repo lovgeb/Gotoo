@@ -322,6 +322,21 @@ public final class MCPServerBridge: @unchecked Sendable {
         }
     }
 
+    private static let emptyIndexedRootsPolicyError = "安全策略拒绝：未配置任何允许的索引根目录（indexedRoots 为空）"
+    private static let maxSemanticSearchLimit = 200
+
+    private func isProtectedByPrivacyOrIgnore(_ url: URL, settings: AISettings, isDirectory: Bool = false) -> Bool {
+        let std = url.standardizedFileURL
+        let res = url.resolvingSymlinksInPath().standardizedFileURL
+        let stdDir = isDirectory ? std : std.deletingLastPathComponent()
+        let resDir = isDirectory ? res : res.deletingLastPathComponent()
+        var ignore = PrivacyGuard.loadGotooIgnore(around: stdDir)
+        if resDir.path != stdDir.path {
+            ignore.append(contentsOf: PrivacyGuard.loadGotooIgnore(around: resDir))
+        }
+        return PrivacyGuard.isSensitive(url: url, customPatterns: settings.customIgnorePatterns, ignorePatterns: ignore)
+    }
+
     private func handleToolCall(id: Any?, name: String, args: [String: Any]) async -> String? {
         switch name {
         case "gotoo_search_semantic":
@@ -330,20 +345,42 @@ public final class MCPServerBridge: @unchecked Sendable {
             guard !query.isEmpty else {
                 return encodeError(id: id, code: -32602, message: "Missing required parameter: query")
             }
-            let dirStr = args["directory"] as? String
-            let rawLimit = (args["limit"] as? Int) ?? 20
-            let limit = max(1, min(200, rawLimit))
-            let scopeURL = dirStr.flatMap { $0.isEmpty ? nil : URL(fileURLWithPath: $0) }
-            let rawHits = await indexStore.search(query: query, scopeDirectory: scopeURL, limit: limit)
-            let hits = rawHits.filter { hit in
-                let std = hit.url.standardizedFileURL
-                let res = hit.url.resolvingSymlinksInPath().standardizedFileURL
-                var ignore = PrivacyGuard.loadGotooIgnore(around: std.deletingLastPathComponent())
-                if res.path != std.path {
-                    ignore.append(contentsOf: PrivacyGuard.loadGotooIgnore(around: res.deletingLastPathComponent()))
-                }
-                return !PrivacyGuard.isSensitive(url: hit.url, customPatterns: activeSettings.customIgnorePatterns, ignorePatterns: ignore)
+            let allowedRootURLs = PrivacyGuard.allowedRootURLs(from: activeSettings)
+            guard !allowedRootURLs.isEmpty else {
+                return encodeToolText(
+                    id: id,
+                    text: Self.emptyIndexedRootsPolicyError,
+                    isError: true
+                )
             }
+            let dirStr = (args["directory"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines)
+            let rawLimit = (args["limit"] as? Int) ?? 20
+            let limit = max(1, min(Self.maxSemanticSearchLimit, rawLimit))
+            let scopeURL = dirStr.flatMap {
+                $0.isEmpty ? nil : URL(fileURLWithPath: ($0 as NSString).expandingTildeInPath, isDirectory: true)
+            }
+            if let scopeURL {
+                guard PrivacyGuard.isWithinAllowedRoots(scopeURL, allowedRoots: allowedRootURLs),
+                    !isProtectedByPrivacyOrIgnore(scopeURL, settings: activeSettings, isDirectory: true)
+                else {
+                    return encodeToolText(
+                        id: id,
+                        text: "Policy rejected: directory is outside allowed indexedRoots or matches privacy ignore rules",
+                        isError: true
+                    )
+                }
+            }
+            let rawHits = await indexStore.search(
+                query: query,
+                scopeDirectory: scopeURL,
+                limit: Self.maxSemanticSearchLimit
+            )
+            let hits = Array(
+                rawHits.filter { hit in
+                    PrivacyGuard.isWithinAllowedRoots(hit.url, allowedRoots: allowedRootURLs)
+                        && !isProtectedByPrivacyOrIgnore(hit.url, settings: activeSettings)
+                }.prefix(limit)
+            )
             let payload: [[String: Any]] = hits.map {
                 [
                     "path": $0.url.path,
@@ -382,19 +419,9 @@ public final class MCPServerBridge: @unchecked Sendable {
         guard !allowedRootURLs.isEmpty else {
             return encodeToolText(
                 id: id,
-                text: "安全策略拒绝：未配置任何允许的索引根目录（indexedRoots 为空）",
+                text: Self.emptyIndexedRootsPolicyError,
                 isError: true
             )
-        }
-
-        func isProtectedByPrivacyOrIgnore(_ url: URL) -> Bool {
-            let std = url.standardizedFileURL
-            let res = url.resolvingSymlinksInPath().standardizedFileURL
-            var ignore = PrivacyGuard.loadGotooIgnore(around: std.deletingLastPathComponent())
-            if res.path != std.path {
-                ignore.append(contentsOf: PrivacyGuard.loadGotooIgnore(around: res.deletingLastPathComponent()))
-            }
-            return PrivacyGuard.isSensitive(url: url, customPatterns: activeSettings.customIgnorePatterns, ignorePatterns: ignore)
         }
 
         var ops: [AIFileOperation] = []
@@ -417,11 +444,11 @@ public final class MCPServerBridge: @unchecked Sendable {
                 $0.isEmpty ? nil : URL(fileURLWithPath: ($0 as NSString).expandingTildeInPath)
             }
 
-            if let src, isProtectedByPrivacyOrIgnore(src) {
+            if let src, isProtectedByPrivacyOrIgnore(src, settings: activeSettings) {
                 rejectedSensitive += 1
                 continue
             }
-            if let dst, isProtectedByPrivacyOrIgnore(dst) {
+            if let dst, isProtectedByPrivacyOrIgnore(dst, settings: activeSettings) {
                 rejectedSensitive += 1
                 continue
             }
