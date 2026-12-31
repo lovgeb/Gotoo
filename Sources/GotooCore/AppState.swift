@@ -3628,6 +3628,84 @@ public final class AppState {
         rebuildSidebarNodes()
     }
 
+    @discardableResult
+    public func relocateBookmark(id: UUID, to newURL: URL) -> SavedBookmark? {
+        if let sharedParent {
+            return sharedParent.relocateBookmark(id: id, to: newURL)
+        }
+        let stdURL = newURL.standardizedFileURL
+        let newPath = stdURL.path
+        var updatedBookmark: SavedBookmark?
+        updateSettings { s in
+            guard let idx = s.bookmarks.firstIndex(where: { $0.id == id }) else { return }
+            s.bookmarks[idx].path = newPath
+            s.bookmarks[idx].updatedAt = Date()
+            if s.bookmarks[idx].title.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                s.bookmarks[idx].title = stdURL.lastPathComponent.isEmpty ? newPath : stdURL.lastPathComponent
+            }
+            updatedBookmark = s.bookmarks[idx]
+        }
+        guard let updatedBookmark else { return nil }
+        pruneCachedPathExists()
+        cachedPathExists[newPath] = true
+        rebuildSidebarNodes()
+        refreshPathAvailabilityAsync(force: true)
+        setStatus(
+            String(
+                format: GotooL10n.text("sidebar.favorite.relocatedStatus", defaultValue: "Relocated favorite: %@"),
+                updatedBookmark.displayTitle
+            ),
+            severity: .success
+        )
+        return updatedBookmark
+    }
+
+    @discardableResult
+    public func relocateFinderFavorite(oldPath: String, title: String, to newURL: URL) -> SavedBookmark {
+        if let sharedParent {
+            return sharedParent.relocateFinderFavorite(oldPath: oldPath, title: title, to: newURL)
+        }
+        let oldStdPath = URL(fileURLWithPath: oldPath).standardizedFileURL.path
+        let hideKey = SidebarNode.finderFavoriteHideKey(path: oldStdPath)
+        let stdURL = newURL.standardizedFileURL
+        let newPath = stdURL.path
+        var isDir: ObjCBool = false
+        let exists = FileManager.default.fileExists(atPath: newPath, isDirectory: &isDir)
+        let isFolder = !exists || isDir.boolValue
+        let resolvedTitle =
+            title.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+            ? (stdURL.lastPathComponent.isEmpty ? newPath : stdURL.lastPathComponent)
+            : title
+        var resultBookmark = SavedBookmark(
+            title: resolvedTitle,
+            path: newPath,
+            iconName: isFolder ? "bookmark.fill" : "doc.fill",
+            kind: isFolder ? .localFolder : .localFile
+        )
+        updateSettings { s in
+            if !s.hiddenSidebarItemIDs.contains(hideKey) {
+                s.hiddenSidebarItemIDs.append(hideKey)
+            }
+            if let existingIdx = s.bookmarks.firstIndex(where: { !$0.isWebLink && $0.path == newPath }) {
+                resultBookmark = s.bookmarks[existingIdx]
+            } else {
+                s.bookmarks.append(resultBookmark)
+            }
+        }
+        pruneCachedPathExists()
+        cachedPathExists[newPath] = true
+        rebuildSidebarNodes()
+        refreshPathAvailabilityAsync(force: true)
+        setStatus(
+            String(
+                format: GotooL10n.text("sidebar.favorite.relocatedStatus", defaultValue: "Relocated favorite: %@"),
+                resultBookmark.displayTitle
+            ),
+            severity: .success
+        )
+        return resultBookmark
+    }
+
     // MARK: - 项目集线器 (Project Hubs)
 
     public func projectHub(id: UUID) -> ProjectHub? {
@@ -5417,12 +5495,17 @@ public final class AppState {
             seenFavPaths.insert(URL(fileURLWithPath: bm.path).standardizedFileURL.path)
         }
 
+        let missingFavoriteTooltip = GotooL10n.text(
+            "sidebar.favorite.missingTooltip",
+            defaultValue: "Item cannot be found. Click to locate…"
+        )
         for fav in cachedFinderFavorites {
             let stdPath = URL(fileURLWithPath: fav.path).standardizedFileURL.path
             guard seenFavPaths.insert(stdPath).inserted else { continue }
             let hideKey = SidebarNode.finderFavoriteHideKey(path: stdPath)
             let isHidden = hiddenItemSet.contains(hideKey)
             if isHidden && !showHiddenItems { continue }
+            let unavailable = !pathExists(stdPath)
             favChildren.append(
                 SidebarNode(
                     id: "finder-fav-\(stdPath)",
@@ -5431,8 +5514,11 @@ public final class AppState {
                     iconName: fav.iconName,
                     path: stdPath,
                     subtitle: isHidden ? "已隐藏" : nil,
-                    isUnavailable: !pathExists(stdPath),
-                    isHiddenItem: isHidden
+                    isUnavailable: unavailable,
+                    isHiddenItem: isHidden,
+                    statusIndicatorTone: unavailable ? .warning : nil,
+                    statusSymbolName: unavailable ? "questionmark.circle" : nil,
+                    statusTooltip: unavailable ? missingFavoriteTooltip : nil
                 ))
         }
 
@@ -5448,7 +5534,10 @@ public final class AppState {
                     subtitle: bm.displaySubtitle,
                     bookmarkID: bm.id,
                     bookmark: bm,
-                    isUnavailable: unavailable
+                    isUnavailable: unavailable,
+                    statusIndicatorTone: unavailable ? .warning : nil,
+                    statusSymbolName: unavailable ? "questionmark.circle" : nil,
+                    statusTooltip: unavailable ? missingFavoriteTooltip : nil
                 ))
         }
         favChildren.append(SidebarNode(id: "loc-trash", kind: .trash, title: "废纸篓", iconName: "trash.fill", path: trashURL.path))

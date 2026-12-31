@@ -22,8 +22,10 @@ public final class SidebarView: NSView, NSTextFieldDelegate {
     public var onDeleteProjectHub: ((UUID) -> Void)?
     public var onDropToProjectHub: ((UUID, [URL]) -> Void)?
     public var onRemoveBookmark: ((UUID) -> Void)?
+    public var onLocateBookmark: ((UUID) -> Void)?
     public var onToggleBookmarkStar: ((UUID) -> Void)?
     public var onAddBookmarkPath: ((URL) -> Void)?
+    public var onSelectHoverPreviewItem: ((URL, Bool) -> Void)?
     public var onRenameSmartFolder: ((UUID) -> Void)?
     public var onEditSmartFolder: ((UUID) -> Void)?
     public var onDuplicateSmartFolder: ((SmartFolder) -> Void)?
@@ -457,6 +459,13 @@ public final class SidebarView: NSView, NSTextFieldDelegate {
 
         let clipView = VerticalOnlyClipView()
         clipView.drawsBackground = false
+        clipView.postsBoundsChangedNotifications = true
+        NotificationCenter.default.addObserver(
+            self,
+            selector: #selector(handleScrollBoundsChanged(_:)),
+            name: NSView.boundsDidChangeNotification,
+            object: clipView
+        )
         scrollView.contentView = clipView
         scrollView.documentView = outline
         scrollView.hasVerticalScroller = true
@@ -482,8 +491,20 @@ public final class SidebarView: NSView, NSTextFieldDelegate {
         applyTheme()
     }
 
+    private let hoverPreviewController = SidebarFavoriteHoverPreviewController()
+    internal var hoverPreviewControllerForTesting: SidebarFavoriteHoverPreviewController { hoverPreviewController }
+
+    public func dismissHoverPreview() {
+        hoverPreviewController.dismissImmediately()
+    }
+
+    @objc private func handleScrollBoundsChanged(_ notification: Notification) {
+        dismissHoverPreview()
+    }
+
     private func activateNode(_ node: SidebarNode) {
         guard node.isSelectable else { return }
+        dismissHoverPreview()
         hasTemporaryFocusSelection = false
         selectedPath = node.path
         if let onSelectNode {
@@ -967,6 +988,7 @@ public final class SidebarView: NSView, NSTextFieldDelegate {
         updateSearchPlaceholder(forFieldWidth: max(80, searchField.bounds.width), force: true)
         searchTriggerBtn.applyTheme()
         addIntegrationBtn.applyTheme()
+        hoverPreviewController.applyTheme(theme)
         macStatusRow.typographyTier = typographyTier
         macStatusRow.applyTheme(theme)
         compactSearchHost.applyThemeAndRefreshFonts()
@@ -1029,6 +1051,7 @@ public final class SidebarView: NSView, NSTextFieldDelegate {
 
         isCompactRail = compact
         outline.isCompactRail = compact
+        dismissHoverPreview()
         cancelHoverTimers()
         hoverExpandedSectionID = nil
         pendingHoverExpandSectionID = nil
@@ -1931,6 +1954,21 @@ extension SidebarView: NSOutlineViewDataSource, NSOutlineViewDelegate {
         cell.onEjectVolume = { [weak self] url in
             self?.onEjectVolume?(url)
         }
+        cell.onHoverPreviewEnter = { [weak self] hoveredNode, anchorCell in
+            guard let self, !self.isCompactRail, !self.isContextMenuOpen else { return }
+            self.hoverPreviewController.schedulePreview(
+                for: hoveredNode,
+                anchorView: anchorCell
+            ) { [weak self] url, isDirectory in
+                self?.onSelectHoverPreviewItem?(url, isDirectory)
+            }
+        }
+        cell.onHoverPreviewExit = { [weak self] anchorCell in
+            self?.hoverPreviewController.scheduleHide(for: anchorCell)
+        }
+        cell.onHoverPreviewDismiss = { [weak self] in
+            self?.dismissHoverPreview()
+        }
         return cell
     }
 
@@ -2017,6 +2055,7 @@ extension SidebarView: NSOutlineViewDataSource, NSOutlineViewDelegate {
     public func outlineView(_ outlineView: NSOutlineView, validateDrop info: NSDraggingInfo, proposedItem item: Any?, proposedChildIndex index: Int)
         -> NSDragOperation
     {
+        dismissHoverPreview()
         guard let node = item as? SidebarNode else {
             return []
         }
@@ -2124,6 +2163,7 @@ extension SidebarView: NSOutlineViewDataSource, NSOutlineViewDelegate {
 extension SidebarView: NSMenuDelegate {
     public func menuWillOpen(_ menu: NSMenu) {
         isContextMenuOpen = true
+        dismissHoverPreview()
         hoverCollapseTask?.cancel()
         hoverCollapseTask = nil
     }
@@ -2195,6 +2235,17 @@ extension SidebarView: NSMenuDelegate {
         switch node.kind {
         case .bookmark:
             if let bid = node.bookmarkID {
+                if node.isUnavailable && node.bookmark?.isWebLink != true {
+                    let locateItem = NSMenuItem(
+                        title: GotooL10n.text("sidebar.menu.locateBookmark", defaultValue: "Locate…"),
+                        action: #selector(ctxLocateBookmark(_:)),
+                        keyEquivalent: ""
+                    )
+                    locateItem.target = self
+                    locateItem.representedObject = bid
+                    menu.addItem(locateItem)
+                    menu.addItem(.separator())
+                }
                 let starTitle =
                     (node.bookmark?.isStarred == true)
                     ? GotooL10n.text("sidebar.menu.unstarBookmark", defaultValue: "Remove Star")
@@ -2217,7 +2268,7 @@ extension SidebarView: NSMenuDelegate {
                 rm.representedObject = bid
                 menu.addItem(rm)
             }
-            if node.bookmark?.isWebLink != true, let path = node.path {
+            if node.bookmark?.isWebLink != true, !node.isUnavailable, let path = node.path {
                 let reveal = NSMenuItem(
                     title: GotooL10n.text("contextMenu.revealInFinder", defaultValue: "Reveal in Finder"),
                     action: #selector(ctxRevealPath(_:)),
@@ -2873,36 +2924,47 @@ extension SidebarView: NSMenuDelegate {
             menu.addItem(openItem)
 
         case .location, .cloud, .recent:
-            if node.kind == .location {
-                let openItem = NSMenuItem(
-                    title: GotooL10n.text("contextMenu.open", defaultValue: "Open"),
+            if node.kind == .location && node.isUnavailable && node.id.hasPrefix("finder-fav-") {
+                let locateItem = NSMenuItem(
+                    title: GotooL10n.text("sidebar.menu.locateBookmark", defaultValue: "Locate…"),
                     action: #selector(ctxOpenNode(_:)),
                     keyEquivalent: ""
                 )
-                openItem.target = self
-                openItem.representedObject = node
-                menu.addItem(openItem)
+                locateItem.target = self
+                locateItem.representedObject = node
+                menu.addItem(locateItem)
+            } else {
+                if node.kind == .location {
+                    let openItem = NSMenuItem(
+                        title: GotooL10n.text("contextMenu.open", defaultValue: "Open"),
+                        action: #selector(ctxOpenNode(_:)),
+                        keyEquivalent: ""
+                    )
+                    openItem.target = self
+                    openItem.representedObject = node
+                    menu.addItem(openItem)
 
-                let openTabItem = NSMenuItem(
-                    title: GotooL10n.text("contextMenu.openInNewTab", defaultValue: "Open in New Tab"),
-                    action: #selector(ctxOpenInNewTab(_:)),
-                    keyEquivalent: ""
-                )
-                openTabItem.target = self
-                openTabItem.representedObject = node
-                menu.addItem(openTabItem)
+                    let openTabItem = NSMenuItem(
+                        title: GotooL10n.text("contextMenu.openInNewTab", defaultValue: "Open in New Tab"),
+                        action: #selector(ctxOpenInNewTab(_:)),
+                        keyEquivalent: ""
+                    )
+                    openTabItem.target = self
+                    openTabItem.representedObject = node
+                    menu.addItem(openTabItem)
 
-                menu.addItem(.separator())
-            }
-            if let path = node.path {
-                let reveal = NSMenuItem(
-                    title: GotooL10n.text("contextMenu.revealInFinder", defaultValue: "Reveal in Finder"),
-                    action: #selector(ctxRevealPath(_:)),
-                    keyEquivalent: ""
-                )
-                reveal.target = self
-                reveal.representedObject = path
-                menu.addItem(reveal)
+                    menu.addItem(.separator())
+                }
+                if !node.isUnavailable, let path = node.path {
+                    let reveal = NSMenuItem(
+                        title: GotooL10n.text("contextMenu.revealInFinder", defaultValue: "Reveal in Finder"),
+                        action: #selector(ctxRevealPath(_:)),
+                        keyEquivalent: ""
+                    )
+                    reveal.target = self
+                    reveal.representedObject = path
+                    menu.addItem(reveal)
+                }
             }
             if node.kind == .location, let toggleItem = makeHideOrUnhideItemMenuItem(for: node) {
                 menu.addItem(.separator())
@@ -3128,6 +3190,7 @@ extension SidebarView: NSMenuDelegate {
     @objc private func ctxRestoreProjectHub(_ s: NSMenuItem) { if let id = s.representedObject as? UUID { onRestoreProjectHub?(id) } }
     @objc private func ctxDeleteProjectHub(_ s: NSMenuItem) { if let id = s.representedObject as? UUID { onDeleteProjectHub?(id) } }
     @objc private func ctxToggleBookmarkStar(_ s: NSMenuItem) { if let id = s.representedObject as? UUID { onToggleBookmarkStar?(id) } }
+    @objc private func ctxLocateBookmark(_ s: NSMenuItem) { if let id = s.representedObject as? UUID { onLocateBookmark?(id) } }
     @objc private func ctxRemoveBookmark(_ s: NSMenuItem) { if let id = s.representedObject as? UUID { onRemoveBookmark?(id) } }
     @objc private func ctxDeleteWorkspace(_ s: NSMenuItem) { if let id = s.representedObject as? UUID { onDeleteWorkspace?(id) } }
     @objc private func ctxRunSynclet(_ s: NSMenuItem) { if let id = s.representedObject as? UUID { onRunSynclet?(id) } }
@@ -3517,6 +3580,9 @@ public final class SidebarCellView: NSTableCellView {
 
     public var onSectionAction: ((SidebarNode) -> Void)?
     public var onEjectVolume: ((URL) -> Void)?
+    internal var onHoverPreviewEnter: ((SidebarNode, SidebarCellView) -> Void)?
+    internal var onHoverPreviewExit: ((SidebarCellView) -> Void)?
+    internal var onHoverPreviewDismiss: (() -> Void)?
     private var currentNode: SidebarNode?
     private var usesUsageBarLayout = false
     private var usesStackedSubtitleLayout = false
@@ -3536,6 +3602,8 @@ public final class SidebarCellView: NSTableCellView {
     internal var statusIndicatorHiddenForTesting: Bool { statusIndicatorView.isHidden }
     internal var statusIndicatorTextForTesting: String { statusIndicatorView.badgeText }
     internal var statusIndicatorToneForTesting: GotooIndicatorTone { statusIndicatorView.tone }
+    internal var statusIndicatorSymbolNameForTesting: String? { statusIndicatorView.symbolName }
+    internal func compactTooltipTextForTesting(for node: SidebarNode) -> String { compactTooltipText(for: node) }
 
     private let iconView = SidebarNonInteractiveImageView()
     private let titleLabel = SidebarNonInteractiveTextField(labelWithString: "")
@@ -3680,17 +3748,21 @@ public final class SidebarCellView: NSTableCellView {
 
     public override func mouseEntered(with event: NSEvent) {
         super.mouseEntered(with: event)
-        guard isCompactRail, let node = currentNode else { return }
-        if node.kind == .section && isSectionExpanded {
+        guard let node = currentNode else { return }
+        if isCompactRail {
+            if node.kind == .section && isSectionExpanded {
+                return
+            }
+            let tip = compactTooltipText(for: node)
+            GotooTooltipController.shared.schedule(
+                text: tip,
+                for: self,
+                anchorRect: compactTooltipAnchorRect(for: node),
+                preferredSide: .trailing
+            )
             return
         }
-        let tip = compactTooltipText(for: node)
-        GotooTooltipController.shared.schedule(
-            text: tip,
-            for: self,
-            anchorRect: compactTooltipAnchorRect(for: node),
-            preferredSide: .trailing
-        )
+        onHoverPreviewEnter?(node, self)
     }
 
     public func showCompactFocusTooltipIfNeeded() {
@@ -3717,12 +3789,17 @@ public final class SidebarCellView: NSTableCellView {
     }
 
     public override func mouseExited(with event: NSEvent) {
-        GotooTooltipController.shared.scheduleHoverHide(for: self)
+        if isCompactRail {
+            GotooTooltipController.shared.scheduleHoverHide(for: self)
+        } else {
+            onHoverPreviewExit?(self)
+        }
         super.mouseExited(with: event)
     }
 
     public override func mouseDown(with event: NSEvent) {
         GotooTooltipController.shared.hide(for: self)
+        onHoverPreviewDismiss?()
         super.mouseDown(with: event)
     }
 
@@ -3734,6 +3811,7 @@ public final class SidebarCellView: NSTableCellView {
         super.viewWillMove(toWindow: newWindow)
         if newWindow == nil {
             GotooTooltipController.shared.hide(for: self)
+            onHoverPreviewDismiss?()
         }
     }
 
@@ -3748,10 +3826,21 @@ public final class SidebarCellView: NSTableCellView {
         if node.kind == .tag {
             return FileService.finderTagAccessibilityLabel(for: node.title)
         }
+        let base: String
         if let sub = node.subtitle?.trimmingCharacters(in: .whitespacesAndNewlines), !sub.isEmpty {
-            return "\(node.title) · \(sub)"
+            base = "\(node.title) · \(sub)"
+        } else {
+            base = node.title
         }
-        return node.title
+        if node.isUnavailable && node.kind != .tailscaleNode {
+            let missingSuffix =
+                node.statusTooltip?.trimmingCharacters(in: .whitespacesAndNewlines)
+                ?? GotooL10n.text("sidebar.favorite.missingShort", defaultValue: "Not Found")
+            if !missingSuffix.isEmpty {
+                return "\(base) · \(missingSuffix)"
+            }
+        }
+        return base
     }
 
     public override func layout() {
@@ -4203,10 +4292,10 @@ public final class SidebarCellView: NSTableCellView {
                     subLabel.isHidden = false
                     subLabel.stringValue = sub
                     subLabel.textColor = theme.inkTertiary
-                    toolTip = stacked ? "\(node.title)\n\(sub)" : nil
+                    toolTip = stacked ? "\(node.title)\n\(sub)" : (node.isUnavailable ? node.statusTooltip : nil)
                 } else {
                     subLabel.isHidden = true
-                    toolTip = nil
+                    toolTip = node.isUnavailable ? node.statusTooltip : nil
                 }
             }
         }
@@ -4588,5 +4677,622 @@ private final class SidebarNonInteractiveTextField: NSTextField {
 private final class SidebarNonInteractiveImageView: NSImageView {
     override func hitTest(_ point: NSPoint) -> NSView? {
         nil
+    }
+}
+
+// MARK: - Favorite Hover Preview Popover
+
+public struct SidebarFavoritePreviewItem: Sendable, Equatable {
+    public let url: URL
+    public let name: String
+    public let modifiedAt: Date?
+    public let isDirectory: Bool
+    public let symbolName: String
+
+    public init(
+        url: URL,
+        name: String,
+        modifiedAt: Date?,
+        isDirectory: Bool,
+        symbolName: String
+    ) {
+        self.url = url
+        self.name = name
+        self.modifiedAt = modifiedAt
+        self.isDirectory = isDirectory
+        self.symbolName = symbolName
+    }
+}
+
+@MainActor
+public final class SidebarFavoriteHoverPreviewController: NSObject, NSPopoverDelegate {
+
+    internal var dwellDurationForTesting: Duration = .milliseconds(400)
+    internal var hideGraceDurationForTesting: Duration = .milliseconds(140)
+    internal var animatesForTesting: Bool = true
+    internal var fetchItemsOverrideForTesting: ((String, Int) async -> [SidebarFavoritePreviewItem])?
+
+    internal var isPopoverShownForTesting: Bool { popover?.isShown == true }
+    internal var displayedItemsForTesting: [SidebarFavoritePreviewItem] { contentController?.items ?? [] }
+    internal var hasPendingScheduleForTesting: Bool { hoverShowTask != nil }
+
+    private var popover: NSPopover?
+    private var contentController: SidebarFavoritePreviewPopoverViewController?
+    private weak var activeAnchorView: NSView?
+    private var activeNodeID: String?
+    private var isPointerInsidePopover = false
+    private var hoverShowTask: Task<Void, Never>?
+    private var hoverHideTask: Task<Void, Never>?
+
+    public static func isEligibleForHoverPreview(_ node: SidebarNode) -> Bool {
+        guard !node.isUnavailable else { return false }
+        guard let rawPath = node.path?.trimmingCharacters(in: .whitespacesAndNewlines),
+            !rawPath.isEmpty,
+            !rawPath.contains("://")
+        else {
+            return false
+        }
+        switch node.kind {
+        case .bookmark:
+            if let bm = node.bookmark {
+                return !bm.isWebLink && bm.kind != .localFile
+            }
+            return true
+        case .location:
+            return true
+        default:
+            return false
+        }
+    }
+
+    nonisolated public static func fetchNewestItems(
+        atPath path: String,
+        maxCount: Int = 5
+    ) async -> [SidebarFavoritePreviewItem] {
+        guard maxCount > 0, !Task.isCancelled else { return [] }
+        let items = await BlockingIOExecutor.run(qos: .utility) { () -> [SidebarFavoritePreviewItem] in
+            let dirURL = URL(fileURLWithPath: path)
+            let dirKeys: Set<URLResourceKey> = [
+                .isDirectoryKey,
+                .isReadableKey,
+                .volumeIsLocalKey,
+                .isUbiquitousItemKey,
+                .ubiquitousItemDownloadingStatusKey,
+            ]
+            guard let dirValues = try? dirURL.resourceValues(forKeys: dirKeys),
+                dirValues.isDirectory == true,
+                dirValues.isReadable != false
+            else {
+                return []
+            }
+            if dirValues.volumeIsLocal == false {
+                return []
+            }
+            if dirValues.isUbiquitousItem == true,
+                dirValues.ubiquitousItemDownloadingStatus == .notDownloaded
+            {
+                return []
+            }
+
+            let entryKeys: [URLResourceKey] = [
+                .contentModificationDateKey,
+                .isDirectoryKey,
+                .isHiddenKey,
+                .isUbiquitousItemKey,
+                .ubiquitousItemDownloadingStatusKey,
+                .localizedNameKey,
+            ]
+            guard
+                let contents = try? FileManager.default.contentsOfDirectory(
+                    at: dirURL,
+                    includingPropertiesForKeys: entryKeys,
+                    options: [.skipsHiddenFiles, .skipsPackageDescendants]
+                )
+            else {
+                return []
+            }
+
+            var candidates: [SidebarFavoritePreviewItem] = []
+            candidates.reserveCapacity(contents.count)
+            for itemURL in contents {
+                if itemURL.lastPathComponent.hasSuffix(".icloud") {
+                    continue
+                }
+                let values = try? itemURL.resourceValues(forKeys: Set(entryKeys))
+                if values?.isHidden == true {
+                    continue
+                }
+                if values?.isUbiquitousItem == true,
+                    values?.ubiquitousItemDownloadingStatus == .notDownloaded
+                {
+                    continue
+                }
+                let isDir = values?.isDirectory ?? false
+                let displayName = values?.localizedName ?? itemURL.lastPathComponent
+                let modifiedAt = values?.contentModificationDate
+                candidates.append(
+                    SidebarFavoritePreviewItem(
+                        url: itemURL.standardizedFileURL,
+                        name: displayName,
+                        modifiedAt: modifiedAt,
+                        isDirectory: isDir,
+                        symbolName: isDir ? "folder.fill" : "doc"
+                    )
+                )
+            }
+
+            candidates.sort { lhs, rhs in
+                let leftDate = lhs.modifiedAt ?? .distantPast
+                let rightDate = rhs.modifiedAt ?? .distantPast
+                if leftDate != rightDate {
+                    return leftDate > rightDate
+                }
+                return lhs.name.localizedStandardCompare(rhs.name) == .orderedAscending
+            }
+            if candidates.count > maxCount {
+                return Array(candidates.prefix(maxCount))
+            }
+            return candidates
+        }
+        guard !Task.isCancelled else { return [] }
+        return items
+    }
+
+    public func schedulePreview(
+        for node: SidebarNode,
+        anchorView: NSView,
+        onSelectItem: @escaping (URL, Bool) -> Void
+    ) {
+        guard Self.isEligibleForHoverPreview(node), let path = node.path else {
+            dismissImmediately()
+            return
+        }
+        hoverHideTask?.cancel()
+        hoverHideTask = nil
+
+        if activeNodeID == node.id, activeAnchorView === anchorView, popover?.isShown == true {
+            return
+        }
+
+        hoverShowTask?.cancel()
+        hoverShowTask = nil
+
+        if activeNodeID != node.id, popover?.isShown == true {
+            popover?.close()
+        }
+
+        let targetNodeID = node.id
+        let targetTitle = node.title
+        let dwell = dwellDurationForTesting
+        let fetchOverride = fetchItemsOverrideForTesting
+        activeAnchorView = anchorView
+        activeNodeID = targetNodeID
+
+        hoverShowTask = Task { @MainActor [weak self, weak anchorView] in
+            do {
+                try await Task.sleep(for: dwell)
+            } catch {
+                return
+            }
+            guard let self,
+                !Task.isCancelled,
+                let anchorView,
+                self.activeAnchorView === anchorView,
+                self.activeNodeID == targetNodeID,
+                anchorView.window != nil,
+                !anchorView.isHiddenOrHasHiddenAncestor
+            else {
+                return
+            }
+
+            let items: [SidebarFavoritePreviewItem]
+            if let fetchOverride {
+                items = await fetchOverride(path, 5)
+            } else {
+                items = await Self.fetchNewestItems(atPath: path, maxCount: 5)
+            }
+
+            guard !Task.isCancelled,
+                self.activeAnchorView === anchorView,
+                self.activeNodeID == targetNodeID,
+                anchorView.window != nil,
+                !anchorView.isHiddenOrHasHiddenAncestor
+            else {
+                return
+            }
+            self.hoverShowTask = nil
+            self.presentPopover(
+                title: targetTitle,
+                items: items,
+                anchorView: anchorView,
+                onSelectItem: onSelectItem
+            )
+        }
+    }
+
+    public func scheduleHide(for anchorView: NSView) {
+        if activeAnchorView === anchorView {
+            hoverShowTask?.cancel()
+            hoverShowTask = nil
+        }
+        guard popover?.isShown == true else { return }
+        hoverHideTask?.cancel()
+        let grace = hideGraceDurationForTesting
+        hoverHideTask = Task { @MainActor [weak self] in
+            do {
+                try await Task.sleep(for: grace)
+            } catch {
+                return
+            }
+            guard let self, !Task.isCancelled, !self.isPointerInsidePopover else { return }
+            self.dismissImmediately()
+        }
+    }
+
+    public func dismissImmediately() {
+        hoverShowTask?.cancel()
+        hoverShowTask = nil
+        hoverHideTask?.cancel()
+        hoverHideTask = nil
+        isPointerInsidePopover = false
+        activeAnchorView = nil
+        activeNodeID = nil
+        if let popover, popover.isShown {
+            popover.close()
+        }
+    }
+
+    public func applyTheme(_ theme: ResolvedTheme = AppState.shared.resolvedTheme) {
+        contentController?.applyTheme(theme)
+        if let popover, let contentController {
+            popover.contentSize = contentController.preferredContentSize
+        }
+    }
+
+    public func popoverDidClose(_ notification: Notification) {
+        isPointerInsidePopover = false
+    }
+
+    private func handlePopoverPointerPresenceChanged(_ inside: Bool) {
+        isPointerInsidePopover = inside
+        if inside {
+            hoverHideTask?.cancel()
+            hoverHideTask = nil
+        } else if let anchor = activeAnchorView {
+            scheduleHide(for: anchor)
+        } else {
+            dismissImmediately()
+        }
+    }
+
+    private func presentPopover(
+        title: String,
+        items: [SidebarFavoritePreviewItem],
+        anchorView: NSView,
+        onSelectItem: @escaping (URL, Bool) -> Void
+    ) {
+        guard anchorView.window != nil,
+            !anchorView.isHiddenOrHasHiddenAncestor,
+            anchorView.bounds.width > 4,
+            anchorView.bounds.height > 4
+        else {
+            return
+        }
+
+        let controller: SidebarFavoritePreviewPopoverViewController
+        if let existing = contentController {
+            controller = existing
+        } else {
+            controller = SidebarFavoritePreviewPopoverViewController()
+            controller.onPointerPresenceChanged = { [weak self] inside in
+                self?.handlePopoverPointerPresenceChanged(inside)
+            }
+            controller.onDismissByEscape = { [weak self] in
+                self?.dismissImmediately()
+            }
+            contentController = controller
+        }
+
+        controller.onSelectItem = { [weak self] url, isDirectory in
+            self?.dismissImmediately()
+            onSelectItem(url, isDirectory)
+        }
+        controller.update(folderTitle: title, items: items)
+        controller.applyTheme(AppState.shared.resolvedTheme)
+
+        let pop: NSPopover
+        if let existing = popover {
+            pop = existing
+        } else {
+            pop = NSPopover()
+            pop.behavior = .applicationDefined
+            pop.delegate = self
+            pop.contentViewController = controller
+            popover = pop
+        }
+        pop.animates = animatesForTesting
+        pop.contentSize = controller.preferredContentSize
+        if !pop.isShown {
+            pop.show(relativeTo: anchorView.bounds, of: anchorView, preferredEdge: .maxX)
+        }
+    }
+}
+
+@MainActor
+private final class SidebarFavoritePreviewRootView: NSView {
+    var onPointerPresenceChanged: ((Bool) -> Void)?
+    var onDismissByEscape: (() -> Void)?
+
+    override var isFlipped: Bool { true }
+
+    override func updateTrackingAreas() {
+        super.updateTrackingAreas()
+        trackingAreas.forEach(removeTrackingArea)
+        addTrackingArea(
+            NSTrackingArea(
+                rect: bounds,
+                options: [.mouseEnteredAndExited, .activeInActiveApp, .inVisibleRect],
+                owner: self,
+                userInfo: nil
+            )
+        )
+    }
+
+    override func mouseEntered(with event: NSEvent) {
+        onPointerPresenceChanged?(true)
+    }
+
+    override func mouseExited(with event: NSEvent) {
+        onPointerPresenceChanged?(false)
+    }
+
+    override func keyDown(with event: NSEvent) {
+        let mods = event.modifierFlags.intersection([.command, .control, .option, .shift])
+        if mods.isEmpty && event.keyCode == 53 {
+            onDismissByEscape?()
+            return
+        }
+        super.keyDown(with: event)
+    }
+
+    override func cancelOperation(_ sender: Any?) {
+        onDismissByEscape?()
+    }
+}
+
+@MainActor
+private final class SidebarFavoritePreviewItemRowView: NSView {
+    private let item: SidebarFavoritePreviewItem
+    private let onClick: () -> Void
+    private let iconView: GotooCenteredSymbolView
+    private let nameLabel: NSTextField
+    private let dateLabel: NSTextField
+    private var isHovered = false
+    private var currentTheme: ResolvedTheme = AppState.shared.resolvedTheme
+
+    init(item: SidebarFavoritePreviewItem, dateText: String, onClick: @escaping () -> Void) {
+        self.item = item
+        self.onClick = onClick
+        self.iconView = GotooCenteredSymbolView(
+            symbol: item.symbolName,
+            pointSize: 12,
+            weight: .medium,
+            tintColor: AppState.shared.resolvedTheme.inkSecondary,
+            accessibilityLabel: item.name
+        )
+        self.nameLabel = NSTextField.gotooOpticallyCenteredLabel(
+            item.name,
+            font: DesignTokens.fontMedium(12),
+            textColor: AppState.shared.resolvedTheme.inkPrimary,
+            alignment: .left,
+            lineBreakMode: .byTruncatingMiddle
+        )
+        self.dateLabel = NSTextField.gotooOpticallyCenteredLabel(
+            dateText,
+            font: DesignTokens.fontMonoDigits(10.5),
+            textColor: AppState.shared.resolvedTheme.inkTertiary,
+            alignment: .right,
+            lineBreakMode: .byTruncatingTail
+        )
+        super.init(frame: .zero)
+        wantsLayer = true
+        layer?.cornerRadius = 5
+        addSubview(iconView)
+        addSubview(nameLabel)
+        addSubview(dateLabel)
+        setAccessibilityElement(true)
+        setAccessibilityRole(.button)
+        setAccessibilityLabel(dateText.isEmpty ? item.name : "\(item.name), \(dateText)")
+    }
+
+    required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
+
+    func applyTheme(_ theme: ResolvedTheme) {
+        currentTheme = theme
+        iconView.tintColor = item.isDirectory ? theme.accent : theme.inkSecondary
+        nameLabel.textColor = theme.inkPrimary
+        dateLabel.textColor = theme.inkTertiary
+        updateHoverBackground()
+    }
+
+    private func updateHoverBackground() {
+        if isHovered {
+            layer?.backgroundColor = currentTheme.inkPrimary.withAlphaComponent(currentTheme.isDark ? 0.10 : 0.06).cgColor
+        } else {
+            layer?.backgroundColor = NSColor.clear.cgColor
+        }
+    }
+
+    override func updateTrackingAreas() {
+        super.updateTrackingAreas()
+        trackingAreas.forEach(removeTrackingArea)
+        addTrackingArea(
+            NSTrackingArea(
+                rect: bounds,
+                options: [.mouseEnteredAndExited, .activeInActiveApp, .inVisibleRect],
+                owner: self,
+                userInfo: nil
+            )
+        )
+    }
+
+    override func mouseEntered(with event: NSEvent) {
+        isHovered = true
+        updateHoverBackground()
+    }
+
+    override func mouseExited(with event: NSEvent) {
+        isHovered = false
+        updateHoverBackground()
+    }
+
+    override func mouseUp(with event: NSEvent) {
+        let pt = convert(event.locationInWindow, from: nil)
+        if bounds.contains(pt) {
+            onClick()
+        }
+    }
+
+    override func accessibilityPerformPress() -> Bool {
+        onClick()
+        return true
+    }
+
+    override func layout() {
+        super.layout()
+        let h = bounds.height
+        let w = bounds.width
+        let padX: CGFloat = 8
+        let iconW: CGFloat = 16
+        iconView.frame = NSRect(x: padX, y: 0, width: iconW, height: h)
+
+        let dateW: CGFloat = dateLabel.stringValue.isEmpty ? 0 : min(72, ceil(dateLabel.intrinsicContentSize.width) + 6)
+        let dateX = w - padX - dateW
+        dateLabel.frame = dateW > 0 ? NSRect(x: dateX, y: 0, width: dateW, height: h) : .zero
+
+        let nameX = padX + iconW + 6
+        let nameRight = dateW > 0 ? (dateX - 6) : (w - padX)
+        nameLabel.frame = NSRect(x: nameX, y: 0, width: max(40, nameRight - nameX), height: h)
+    }
+}
+
+@MainActor
+private final class SidebarFavoritePreviewPopoverViewController: NSViewController {
+
+    var onPointerPresenceChanged: ((Bool) -> Void)?
+    var onDismissByEscape: (() -> Void)?
+    var onSelectItem: ((URL, Bool) -> Void)?
+
+    private(set) var items: [SidebarFavoritePreviewItem] = []
+    private var folderTitle: String = ""
+
+    private let rootView = SidebarFavoritePreviewRootView(frame: .zero)
+    private let headerIcon = GotooCenteredSymbolView(
+        symbol: "folder.fill",
+        pointSize: 12,
+        weight: .medium
+    )
+    private let headerLabel = NSTextField.gotooOpticallyCenteredLabel(
+        "",
+        font: DesignTokens.fontTitle(12)
+    )
+    private let divider = BackgroundView(frame: .zero)
+    private let emptyLabel = NSTextField.gotooOpticallyCenteredLabel(
+        GotooL10n.text("sidebar.favorite.preview.empty", defaultValue: "No visible items"),
+        font: DesignTokens.fontSmall(11.5),
+        alignment: .center
+    )
+    private var rowViews: [SidebarFavoritePreviewItemRowView] = []
+
+    private static let relativeDateFormatter: RelativeDateTimeFormatter = {
+        let f = RelativeDateTimeFormatter()
+        f.unitsStyle = .abbreviated
+        return f
+    }()
+
+    override func loadView() {
+        rootView.onPointerPresenceChanged = { [weak self] inside in
+            self?.onPointerPresenceChanged?(inside)
+        }
+        rootView.onDismissByEscape = { [weak self] in
+            self?.onDismissByEscape?()
+        }
+        rootView.addSubview(headerIcon)
+        rootView.addSubview(headerLabel)
+        rootView.addSubview(divider)
+        rootView.addSubview(emptyLabel)
+        view = rootView
+    }
+
+    func update(folderTitle: String, items: [SidebarFavoritePreviewItem]) {
+        _ = self.view
+        self.folderTitle = folderTitle
+        self.items = items
+        headerLabel.stringValue = folderTitle
+
+        for row in rowViews {
+            row.removeFromSuperview()
+        }
+        rowViews.removeAll()
+
+        let now = Date()
+        for item in items {
+            let dateText: String
+            if let modifiedAt = item.modifiedAt {
+                dateText = Self.relativeDateFormatter.localizedString(for: modifiedAt, relativeTo: now)
+            } else {
+                dateText = ""
+            }
+            let row = SidebarFavoritePreviewItemRowView(item: item, dateText: dateText) { [weak self] in
+                self?.onSelectItem?(item.url, item.isDirectory)
+            }
+            rowViews.append(row)
+            rootView.addSubview(row)
+        }
+
+        emptyLabel.isHidden = !items.isEmpty
+        layoutContent()
+    }
+
+    func applyTheme(_ theme: ResolvedTheme) {
+        _ = self.view
+        headerIcon.tintColor = theme.accent
+        headerLabel.textColor = theme.inkPrimary
+        emptyLabel.textColor = theme.inkTertiary
+        divider.backgroundColor = theme.isIncreasedContrast ? theme.strokeStrong : theme.hairline
+        for row in rowViews {
+            row.applyTheme(theme)
+        }
+        layoutContent()
+    }
+
+    private func layoutContent() {
+        let width: CGFloat = 256
+        let padX: CGFloat = 10
+        let headerH: CGFloat = 28
+        let dividerH: CGFloat = AppState.shared.resolvedTheme.isIncreasedContrast ? DesignTokens.strokeRegular : DesignTokens.strokeHairline
+        let rowH: CGFloat = 26
+        let bodyPadY: CGFloat = 6
+
+        headerIcon.frame = NSRect(x: padX, y: 4, width: 16, height: headerH)
+        headerLabel.frame = NSRect(x: padX + 22, y: 4, width: width - padX * 2 - 22, height: headerH)
+        let dividerY = 4 + headerH + 2
+        divider.frame = NSRect(x: padX, y: dividerY, width: width - padX * 2, height: dividerH)
+
+        var y = dividerY + dividerH + bodyPadY
+        if rowViews.isEmpty {
+            emptyLabel.frame = NSRect(x: padX, y: y, width: width - padX * 2, height: rowH)
+            y += rowH + bodyPadY
+        } else {
+            emptyLabel.frame = .zero
+            for row in rowViews {
+                row.frame = NSRect(x: 4, y: y, width: width - 8, height: rowH)
+                y += rowH
+            }
+            y += bodyPadY
+        }
+
+        preferredContentSize = NSSize(width: width, height: ceil(y))
+        rootView.frame = NSRect(origin: .zero, size: preferredContentSize)
     }
 }
