@@ -1,6 +1,40 @@
 import AppKit
 import Foundation
 
+/// Shared plain-language formatter for server bookmark import outcomes.
+public enum BookmarkImportOutcomeFormatter {
+    public static func hasChanges(in plan: BookmarkImportPlanResult) -> Bool {
+        plan.addedCount > 0 || plan.overwrittenCount > 0
+    }
+
+    public static func statusSeverity(for plan: BookmarkImportPlanResult) -> StatusSeverity {
+        hasChanges(in: plan) ? .success : .info
+    }
+
+    public static func summary(for plan: BookmarkImportPlanResult) -> String {
+        guard hasChanges(in: plan) else {
+            if plan.skippedDuplicateCount > 0 {
+                let duplicateWord = plan.skippedDuplicateCount == 1 ? "duplicate" : "duplicates"
+                return "No servers added — \(plan.skippedDuplicateCount) \(duplicateWord) skipped"
+            }
+            return "No servers imported"
+        }
+
+        var parts: [String] = []
+        if plan.addedCount > 0 {
+            parts.append("\(plan.addedCount) added")
+        }
+        if plan.overwrittenCount > 0 {
+            parts.append("\(plan.overwrittenCount) overwritten")
+        }
+        if plan.skippedDuplicateCount > 0 {
+            let duplicateWord = plan.skippedDuplicateCount == 1 ? "duplicate" : "duplicates"
+            parts.append("\(plan.skippedDuplicateCount) \(duplicateWord) skipped")
+        }
+        return "Server bookmarks imported: \(parts.joined(separator: ", "))"
+    }
+}
+
 /// Preview and conflict-resolution window for importing remote server bookmarks from
 /// FileZilla, Cyberduck, Transmit, ForkLift, and `~/.ssh/config`.
 @MainActor
@@ -39,6 +73,7 @@ public final class BookmarkImportWindowController: GotooAccessibleWindowControll
     )
 
     private let skippedLabel = NSTextField.gotooOpticallyCenteredLabel("", font: DesignTokens.fontSmall(11), alignment: .left)
+    private let warningLabel = NSTextField.gotooOpticallyCenteredLabel("", font: DesignTokens.fontSmall(11), alignment: .left)
     private let targetGroupLabel = NSTextField.gotooOpticallyCenteredLabel(
         GotooL10n.text("bookmarkImport.targetGroupLabel", defaultValue: "Group Prefix"),
         font: DesignTokens.fontSmall(11.5),
@@ -77,12 +112,16 @@ public final class BookmarkImportWindowController: GotooAccessibleWindowControll
 
     private var headerTitleLabel: NSTextField?
     private var headerSubLabel: NSTextField?
+    private var isTargetGroupAutoFilled = false
 
     public private(set) var currentResult: BookmarkImportParseResult?
     public private(set) var selectedCandidateIDs: Set<UUID> = []
 
     internal var tableViewForTesting: NSTableView { tableView }
     internal var statusLabelForTesting: NSTextField { statusLabel }
+    internal var skippedLabelForTesting: NSTextField { skippedLabel }
+    internal var warningLabelForTesting: NSTextField { warningLabel }
+    internal var targetGroupFieldForTesting: GotooCapsuleTextField { targetGroupField }
     internal var chooseFileBtnForTesting: GotooPillButton { chooseFileBtn }
     internal var cancelBtnForTesting: GotooPillButton { cancelBtn }
     internal var importBtnForTesting: GotooPillButton { importBtn }
@@ -117,6 +156,7 @@ public final class BookmarkImportWindowController: GotooAccessibleWindowControll
         headerSubLabel?.textColor = theme.inkTertiary
         sourceSummaryLabel.textColor = theme.inkSecondary
         skippedLabel.textColor = theme.warning
+        warningLabel.textColor = theme.warning
         targetGroupLabel.textColor = theme.inkSecondary
         duplicateLabel.textColor = theme.inkSecondary
         securityNoteLabel.textColor = theme.inkTertiary
@@ -137,6 +177,7 @@ public final class BookmarkImportWindowController: GotooAccessibleWindowControll
         selectNoneBtn.font = DesignTokens.fontMicro(10.5)
         sourceSummaryLabel.font = DesignTokens.fontSmall(11.5)
         skippedLabel.font = DesignTokens.fontSmall(11)
+        warningLabel.font = DesignTokens.fontSmall(11)
         targetGroupLabel.font = DesignTokens.fontSmall(11.5)
         duplicateLabel.font = DesignTokens.fontSmall(11.5)
         securityNoteLabel.font = DesignTokens.fontMicro(10.5)
@@ -230,11 +271,18 @@ public final class BookmarkImportWindowController: GotooAccessibleWindowControll
         skippedLabel.isHidden = true
         content.addSubview(skippedLabel)
 
+        warningLabel.lineBreakMode = .byTruncatingTail
+        warningLabel.isHidden = true
+        content.addSubview(warningLabel)
+
         content.addSubview(targetGroupLabel)
         targetGroupField.placeholderString = GotooL10n.text(
             "bookmarkImport.targetGroupPlaceholder",
             defaultValue: "Optional, e.g. Imported / Production"
         )
+        targetGroupField.onTextChanged = { [weak self] _ in
+            self?.isTargetGroupAutoFilled = false
+        }
         GotooAccessibilityHelpers.associateLabel(targetGroupLabel, with: targetGroupField)
         content.addSubview(targetGroupField)
 
@@ -259,6 +307,7 @@ public final class BookmarkImportWindowController: GotooAccessibleWindowControll
 
         cancelBtn.target = self
         cancelBtn.action = #selector(cancelClicked)
+        cancelBtn.keyEquivalent = "\u{1b}"
         content.addSubview(cancelBtn)
 
         importBtn.target = self
@@ -278,6 +327,7 @@ public final class BookmarkImportWindowController: GotooAccessibleWindowControll
         let miniBtnH = DesignTokens.scaledDimension(24)
         let summaryH = DesignTokens.scaledDimension(18)
         let skippedH = DesignTokens.scaledDimension(18)
+        let warningH = DesignTokens.scaledDimension(18)
         let fieldH = DesignTokens.scaledDimension(26)
         let checkH = DesignTokens.scaledDimension(20)
         let noteH = DesignTokens.scaledDimension(16)
@@ -285,8 +335,14 @@ public final class BookmarkImportWindowController: GotooAccessibleWindowControll
         let footerBtnH = DesignTokens.scaledDimension(28)
         let footerH = footerBtnH + 22
 
+        let showSkipped = !skippedLabel.isHidden
+        let showWarning = !warningLabel.isHidden
+        let skippedBlockH: CGFloat = showSkipped ? (skippedH + 6) : 0
+        let warningBlockH: CGFloat = showWarning ? (warningH + 6) : 0
+        let noticeBlockH = max(skippedH + 6, skippedBlockH + warningBlockH)
+
         let topChrome = 10 + headerTitleH + 3 + headerSubH + 20 + actionBtnH + 6 + summaryH + 6
-        let bottomChrome = footerH + 14 + statusH + 4 + noteH + 12 + fieldH + 8 + fieldH + 8 + skippedH + 6
+        let bottomChrome = footerH + 14 + statusH + 4 + noteH + 12 + fieldH + 8 + fieldH + 8 + noticeBlockH
         let targetH = max(540, topChrome + bottomChrome + 120)
         let width = max(640, content.bounds.width)
         if abs(content.bounds.height - targetH) > 0.5 {
@@ -338,10 +394,22 @@ public final class BookmarkImportWindowController: GotooAccessibleWindowControll
         targetGroupLabel.frame = NSRect(x: 24, y: groupRowY, width: 86, height: fieldH)
         targetGroupField.frame = NSRect(x: 118, y: groupRowY, width: W - 146, height: fieldH)
 
-        let skippedY = groupRowY + fieldH + 8
-        skippedLabel.frame = NSRect(x: 28, y: skippedY, width: W - 56, height: skippedH)
+        var noticeY = groupRowY + fieldH + 8
+        if showWarning {
+            warningLabel.frame = NSRect(x: 28, y: noticeY, width: W - 56, height: warningH)
+            noticeY += warningH + 6
+        } else {
+            warningLabel.frame = NSRect(x: 28, y: noticeY, width: W - 56, height: warningH)
+        }
 
-        let tableY = skippedY + skippedH + 6
+        if showSkipped {
+            skippedLabel.frame = NSRect(x: 28, y: noticeY, width: W - 56, height: skippedH)
+            noticeY += skippedH + 6
+        } else {
+            skippedLabel.frame = NSRect(x: 28, y: noticeY, width: W - 56, height: skippedH)
+        }
+
+        let tableY = max(groupRowY + fieldH + 8 + skippedH + 6, noticeY)
         let tableH = max(100, summaryY - 6 - tableY)
         tableScrollView.frame = NSRect(x: 28, y: tableY, width: W - 56, height: tableH)
     }
@@ -409,9 +477,6 @@ public final class BookmarkImportWindowController: GotooAccessibleWindowControll
     @objc private func importSSHConfigClicked() {
         let parsed = ServerBookmarkImporter.loadUserSSHConfigCandidates()
         applyParseResult(parsed)
-        if targetGroupField.stringValue.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-            targetGroupField.stringValue = "SSH Config"
-        }
         if parsed.candidates.isEmpty {
             showStatus(
                 GotooL10n.text("bookmarkImport.sshConfigEmpty", defaultValue: "No host entries found in ~/.ssh/config."),
@@ -429,7 +494,25 @@ public final class BookmarkImportWindowController: GotooAccessibleWindowControll
         }
     }
 
+    internal func applyParseResultForTesting(_ result: BookmarkImportParseResult) {
+        applyParseResult(result)
+    }
+
+    internal func simulateTargetGroupUserEditForTesting(_ value: String) {
+        targetGroupField.stringValue = value
+        targetGroupField.onTextChanged?(value)
+    }
+
     private func applyParseResult(_ result: BookmarkImportParseResult) {
+        if result.sourceFormat == .sshConfig {
+            if targetGroupField.stringValue.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                targetGroupField.stringValue = "SSH Config"
+                isTargetGroupAutoFilled = true
+            }
+        } else if isTargetGroupAutoFilled {
+            targetGroupField.stringValue = ""
+            isTargetGroupAutoFilled = false
+        }
         currentResult = result
         selectedCandidateIDs = Set(result.candidates.map(\.id))
         savePasswordsCheck.isChecked = false
@@ -441,8 +524,12 @@ public final class BookmarkImportWindowController: GotooAccessibleWindowControll
     private func refreshImportControls(announceSummary: Bool = false) {
         let candidates = currentResult?.candidates ?? []
         let skipped = currentResult?.skipped ?? []
+        let warnings = currentResult?.warnings ?? []
         let selectedCandidates = candidates.filter { selectedCandidateIDs.contains($0.id) }
         let selectedWithPasswords = selectedCandidates.filter(\.hasPassword).count
+
+        let wasSkippedHidden = skippedLabel.isHidden
+        let wasWarningHidden = warningLabel.isHidden
 
         var summaryMessage: String?
         if let result = currentResult {
@@ -462,6 +549,7 @@ public final class BookmarkImportWindowController: GotooAccessibleWindowControll
         var skippedMessage: String?
         if skipped.isEmpty {
             skippedLabel.isHidden = true
+            skippedLabel.stringValue = ""
             skippedLabel.toolTip = nil
         } else {
             let previewNames = skipped.prefix(3).map { "\($0.name) (\($0.protocolName))" }.joined(separator: ", ")
@@ -481,8 +569,31 @@ public final class BookmarkImportWindowController: GotooAccessibleWindowControll
             skippedMessage = formattedSkipped
         }
 
+        var warningAnnouncement: String?
+        if warnings.isEmpty {
+            warningLabel.isHidden = true
+            warningLabel.stringValue = ""
+            warningLabel.toolTip = nil
+        } else {
+            let formattedWarning: String
+            if warnings.count == 1 {
+                formattedWarning = "Warning: \(warnings[0])"
+                warningAnnouncement = formattedWarning
+            } else {
+                formattedWarning = "Warnings (\(warnings.count)): \(warnings[0]) (+\(warnings.count - 1) more)"
+                warningAnnouncement = "Warnings (\(warnings.count)): \(warnings.joined(separator: "; "))"
+            }
+            warningLabel.stringValue = formattedWarning
+            warningLabel.toolTip = warnings.joined(separator: "\n")
+            warningLabel.isHidden = false
+        }
+
+        if wasSkippedHidden != skippedLabel.isHidden || wasWarningHidden != warningLabel.isHidden {
+            layoutControls()
+        }
+
         if announceSummary, let summaryMessage {
-            let combinedAnnouncement = [summaryMessage, skippedMessage]
+            let combinedAnnouncement = [summaryMessage, skippedMessage, warningAnnouncement]
                 .compactMap { $0 }
                 .joined(separator: ". ")
             announcementService.announce(
@@ -537,7 +648,16 @@ public final class BookmarkImportWindowController: GotooAccessibleWindowControll
         refreshImportControls()
     }
 
+    public override func cancelOperation(_ sender: Any?) {
+        cancelClicked()
+    }
+
+    public func windowWillClose(_ notification: Notification) {
+        announcementService.cancelPending(for: .bookmarkImport)
+    }
+
     @objc private func cancelClicked() {
+        announcementService.cancelPending(for: .bookmarkImport)
         window?.close()
     }
 

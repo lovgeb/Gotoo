@@ -4646,6 +4646,8 @@ public final class ConnectServerWindowController: GotooAccessibleWindowControlle
         skipModePopUp.selectedCase(from: ServerSkipRuleOverrideMode.allCases) ?? .inherit
     }
     internal var currentSkipCustomInputForTesting: String { skipCustomField.stringValue }
+    internal var statusTextForTesting: String { statusLabel.stringValue }
+    internal var isStatusHiddenForTesting: Bool { statusLabel.isHidden }
 
     internal func setNameInputForTesting(_ name: String) {
         nameField.stringValue = name
@@ -4836,12 +4838,20 @@ public final class ConnectServerWindowController: GotooAccessibleWindowControlle
 
     @objc private func openImportBookmarksClicked() {
         let controller = BookmarkImportWindowController()
-        controller.onImportCompleted = { [weak self] _ in
-            self?.reloadSaved()
+        controller.onImportCompleted = { [weak self] plan in
+            self?.handleBookmarkImportCompleted(plan)
         }
         bookmarkImportController = controller
         controller.showWindow(nil)
         controller.window?.makeKeyAndOrderFront(nil)
+    }
+
+    internal func handleBookmarkImportCompleted(_ plan: BookmarkImportPlanResult) {
+        reloadSaved()
+        let theme = AppState.shared.resolvedTheme
+        let summary = BookmarkImportOutcomeFormatter.summary(for: plan)
+        let color = BookmarkImportOutcomeFormatter.hasChanges(in: plan) ? theme.success : theme.inkSecondary
+        showStatus(summary, color: color, isError: false, priority: .medium)
     }
 
     private func reloadSSHKeys(selecting path: String?, announce: Bool = true) {
