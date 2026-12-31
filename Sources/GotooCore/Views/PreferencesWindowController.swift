@@ -34,6 +34,17 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
     public var currentDefaultFileManagerSummaryText: String? { defaultFileManagerStatusLabel?.stringValue }
     public var currentBodyScrollY: CGFloat { bodyScroll.contentView.bounds.origin.y }
     public var currentEditorChoiceNamesForTesting: [String] { editorChoices.map(\.name) }
+    internal var uploadBandwidthLimitFieldForTesting: GotooCapsuleTextField? { uploadBandwidthLimitField }
+    internal var downloadBandwidthLimitFieldForTesting: GotooCapsuleTextField? { downloadBandwidthLimitField }
+
+    internal func commitBandwidthLimitsForTesting(uploadText: String, downloadText: String) {
+        uploadBandwidthLimitDebounce?.cancel()
+        downloadBandwidthLimitDebounce?.cancel()
+        uploadBandwidthLimitField?.stringValue = uploadText
+        downloadBandwidthLimitField?.stringValue = downloadText
+        commitUploadBandwidthLimit()
+        commitDownloadBandwidthLimit()
+    }
 
     public var renderedTextsInBodyForTesting: [String] {
         var result: [String] = []
@@ -422,6 +433,12 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
             self,
             selector: #selector(handleProfileSyncStatusNotification),
             name: ProfileSyncCoordinator.statusDidChangeNotification,
+            object: nil
+        )
+        NotificationCenter.default.addObserver(
+            self,
+            selector: #selector(handleBandwidthLimitsDidChangeNotification),
+            name: TaskQueue.bandwidthLimitsDidChangeNotification,
             object: nil
         )
     }
@@ -2720,7 +2737,7 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
                     title: GotooL10n.text("prefs.general.tasks.uploadLimitTitle", defaultValue: "Upload Speed Limit (KB/s)"),
                     subtitle: GotooL10n.text(
                         "prefs.general.tasks.uploadLimitSub",
-                        defaultValue: "Maximum SFTP and FTP upload bandwidth in KB/s; set 0 or leave blank for unlimited"
+                        defaultValue: "Maximum upload bandwidth in KB/s for WebDAV, cloud drives, SFTP, and FTP; set 0 or leave blank for unlimited"
                     ),
                     field: uploadLimitField
                 ),
@@ -2728,7 +2745,7 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
                     title: GotooL10n.text("prefs.general.tasks.downloadLimitTitle", defaultValue: "Download Speed Limit (KB/s)"),
                     subtitle: GotooL10n.text(
                         "prefs.general.tasks.downloadLimitSub",
-                        defaultValue: "Maximum SFTP and FTP download bandwidth in KB/s; set 0 or leave blank for unlimited"
+                        defaultValue: "Maximum download bandwidth in KB/s for WebDAV, cloud drives, SFTP, and FTP; set 0 or leave blank for unlimited"
                     ),
                     field: downloadLimitField
                 ),
@@ -8028,6 +8045,32 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
         }
         downloadBandwidthLimitDebounce = item
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.30, execute: item)
+    }
+
+    @objc private func handleBandwidthLimitsDidChangeNotification() {
+        syncBandwidthLimitFieldsFromTaskQueue()
+    }
+
+    private func syncBandwidthLimitFieldsFromTaskQueue() {
+        let up = TaskQueue.shared.uploadBandwidthLimitKBps
+        let down = TaskQueue.shared.downloadBandwidthLimitKBps
+        if let field = uploadBandwidthLimitField, !isEditingCapsuleField(field) {
+            let expected = up > 0 ? "\(up)" : ""
+            if field.stringValue != expected {
+                field.stringValue = expected
+            }
+        }
+        if let field = downloadBandwidthLimitField, !isEditingCapsuleField(field) {
+            let expected = down > 0 ? "\(down)" : ""
+            if field.stringValue != expected {
+                field.stringValue = expected
+            }
+        }
+    }
+
+    private func isEditingCapsuleField(_ capsule: GotooCapsuleTextField) -> Bool {
+        guard let editor = capsule.window?.firstResponder as? NSTextView else { return false }
+        return editor.delegate as AnyObject? === capsule.textField
     }
 
     private func commitDownloadBandwidthLimit() {
