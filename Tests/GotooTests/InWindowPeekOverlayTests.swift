@@ -1167,6 +1167,9 @@ struct InWindowPeekOverlayTests {
             pane.resolvedSelectedEntries = [entry]
         }
 
+        controller.peekWindowControllerForTesting.screenVisibleFrameProviderForTesting = {
+            NSRect(x: 0, y: 0, width: 1440, height: 900)
+        }
         controller.toggleQuickLookPanel()
         let peekCtrl = controller.peekWindowControllerForTesting
         let peekWindow = try #require(peekCtrl.window as? NSPanel)

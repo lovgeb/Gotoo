@@ -456,7 +456,7 @@ public final class InWindowPeekOverlayView: NSView, TextScaleResponsive {
     )
     private let sizingModeBtn = GotooPillButton(
         title: GotooL10n.text("peek.sizingMode.label", defaultValue: "Window Size"),
-        symbol: "arrow.up.left.and.arrow.down.right",
+        symbol: "aspectratio",
         style: .neutral
     )
     private let markdownSourceBtn = GotooPillButton(

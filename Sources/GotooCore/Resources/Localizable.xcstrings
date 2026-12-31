@@ -42195,6 +42195,14 @@
             "value": "Stored remotely. Open it to download it."
           }
         },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "存储在远程。打开即可下载。"
+          }
+        }
+      }
+    },
     "peek.sizingMode.fixed": {
       "localizations": {
         "en": {
@@ -42271,14 +42279,6 @@
           "stringUnit": {
             "state": "translated",
             "value": "快速预览"
-          }
-        }
-      }
-    },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "存储在远程。打开即可下载。"
           }
         }
       }
