@@ -84,7 +84,7 @@ struct RemotePrefixStreamingTests {
             remotePath: "/var/log/my 'app' log.txt",
             maxBytes: 262_144
         ).get()
-        #expect(cmd == "head -c 262144 -- '/var/log/my '\"'\"'app'\"'\"' log.txt'")
+        #expect(cmd == "head -c 262144 -- '/var/log/my '\\''app'\\'' log.txt'")
 
         let dashCmd = try NetworkService.buildRemoteReadPrefixCommand(
             remotePath: "-leading-dash.log",

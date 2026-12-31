@@ -626,7 +626,19 @@ struct AccessibilityTargetSizeTests {
     }
 
     private func parseCSSPixels(_ rawValue: String?) throws -> Double {
-        let value = try #require(rawValue).trimmingCharacters(in: .whitespacesAndNewlines)
+        var value = try #require(rawValue).trimmingCharacters(in: .whitespacesAndNewlines)
+        if value.hasPrefix("var("), value.hasSuffix(")"),
+            let commaIndex = value.firstIndex(of: ",")
+        {
+            let fallbackStart = value.index(after: commaIndex)
+            let fallbackEnd = value.index(before: value.endIndex)
+            value = String(value[fallbackStart..<fallbackEnd]).trimmingCharacters(in: .whitespacesAndNewlines)
+        } else if value.hasPrefix("max("), value.hasSuffix(")"),
+            let commaIndex = value.firstIndex(of: ",")
+        {
+            let floorStart = value.index(value.startIndex, offsetBy: 4)
+            value = String(value[floorStart..<commaIndex]).trimmingCharacters(in: .whitespacesAndNewlines)
+        }
         #expect(value.hasSuffix("px"))
         return try #require(Double(value.dropLast(2)))
     }

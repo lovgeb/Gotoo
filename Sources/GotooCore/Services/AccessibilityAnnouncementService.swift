@@ -200,6 +200,25 @@ public final class AccessibilityAnnouncementService {
     public static let shared = AccessibilityAnnouncementService()
     public static let defaultDeduplicationWindow: TimeInterval = 2.0
 
+    private final class DeferredScheduledWork: AccessibilityScheduledWork {
+        private var underlying: AccessibilityScheduledWork?
+        private var isCancelled = false
+
+        func attach(_ work: AccessibilityScheduledWork) {
+            if isCancelled {
+                work.cancel()
+            } else {
+                underlying = work
+            }
+        }
+
+        func cancel() {
+            isCancelled = true
+            underlying?.cancel()
+            underlying = nil
+        }
+    }
+
     private struct PendingAnnouncement {
         let id: UUID
         let message: String
@@ -386,16 +405,18 @@ public final class AccessibilityAnnouncementService {
         }
 
         let tokenID = UUID()
-        let work = scheduler.schedule(after: effectiveDebounce) { [weak self] in
-            self?.flushPending(for: channel, expectedID: tokenID)
-        }
+        let workBox = DeferredScheduledWork()
         pendingByChannel[channel] = PendingAnnouncement(
             id: tokenID,
             message: trimmed,
             priority: priority,
             element: element,
-            work: work
+            work: workBox
         )
+        let work = scheduler.schedule(after: effectiveDebounce) { [weak self] in
+            self?.flushPending(for: channel, expectedID: tokenID)
+        }
+        workBox.attach(work)
     }
 
     /// 取消指定通道上尚未触发的防抖播报。

@@ -2736,7 +2736,9 @@ struct GotooTests {
 
         func verifyMetaAlignment(file: String = #filePath, line: Int = #line) {
             preview.layoutSubtreeIfNeeded()
-            let metaStack = findFirst(ofType: NSStackView.self, in: preview) { $0.orientation == .vertical }
+            let metaStack = findFirst(ofType: NSStackView.self, in: preview) {
+                $0.orientation == .vertical && !$0.isDescendant(of: preview.lazyPreviewBoxForTesting)
+            }
             #expect(metaStack != nil)
             guard let metaStack, let metaCard = metaStack.superview else { return }
 

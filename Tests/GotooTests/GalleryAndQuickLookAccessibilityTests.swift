@@ -304,7 +304,7 @@ struct GalleryAndQuickLookAccessibilityTests {
         gallery.frame = NSRect(x: 0, y: 0, width: 720, height: 420)
         gallery.currentDirectory = dir
 
-        let entries = FileService.loadEntries(at: dir)
+        let entries = FileService.loadEntries(at: dir, folderPlacement: .mixed)
         #expect(entries.count == 3)
         gallery.setEntries(entries)
         gallery.layoutSubtreeIfNeeded()

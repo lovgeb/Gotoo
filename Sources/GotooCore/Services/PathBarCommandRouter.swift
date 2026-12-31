@@ -391,12 +391,13 @@ public enum PathBarCommandRouter {
         let trimmed = input.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return nil }
         let hadTilde = trimmed.hasPrefix("~")
+        let hadTrailingSlash = trimmed.hasSuffix("/")
         let expanded = (trimmed as NSString).expandingTildeInPath
         let fm = FileManager.default
 
         let searchDir: URL
         let prefix: String
-        if expanded.hasSuffix("/") {
+        if hadTrailingSlash || expanded.hasSuffix("/") {
             searchDir = URL(fileURLWithPath: expanded)
             prefix = ""
         } else {

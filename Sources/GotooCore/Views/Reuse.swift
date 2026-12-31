@@ -2568,7 +2568,10 @@ public enum GotooKeyViewLoop {
             window.autorecalculatesKeyViewLoop = false
         }
 
-        guard !collected.isEmpty else { return [] }
+        guard !collected.isEmpty else {
+            window?.initialFirstResponder = nil
+            return []
+        }
         for idx in collected.indices {
             let nextIdx = (idx + 1) % collected.count
             collected[idx].nextKeyView = collected[nextIdx]
