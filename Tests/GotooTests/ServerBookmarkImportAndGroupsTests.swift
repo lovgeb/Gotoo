@@ -509,7 +509,7 @@ struct ServerBookmarkImportAndGroupsTests {
         let service = AccessibilityAnnouncementService(
             poster: poster,
             scheduler: scheduler,
-            now: { clock.now },
+            nowProvider: { clock.now },
             isLowPriorityEnabled: { true }
         )
         return (service, poster, scheduler)
