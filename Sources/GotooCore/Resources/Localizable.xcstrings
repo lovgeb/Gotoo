@@ -11579,6 +11579,38 @@
         }
       }
     },
+    "connectServer.saveAsDropletBtn": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Save as Droplet…"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "存储为上传小应用…"
+          }
+        }
+      }
+    },
+    "connectServer.saveAsDropletTip": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Export a standalone macOS upload droplet app for Desktop or Dock"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "导出独立的 macOS 上传小应用到桌面或程序坞"
+          }
+        }
+      }
+    },
     "connectServer.saveToSavedServers": {
       "localizations": {
         "en": {
@@ -17518,6 +17550,438 @@
           "stringUnit": {
             "state": "translated",
             "value": "没有搜索结果"
+          }
+        }
+      }
+    },
+    "droplet.action.openConnectServer": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Connect Server…"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "连接服务器…"
+          }
+        }
+      }
+    },
+    "droplet.action.revealInFinder": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Show in Finder"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "在访达中显示"
+          }
+        }
+      }
+    },
+    "droplet.error.assemblyFailed": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Failed to assemble droplet bundle: %@"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "组装上传小应用失败：%@"
+          }
+        }
+      }
+    },
+    "droplet.error.cancelled": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Upload cancelled."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "上传已取消。"
+          }
+        }
+      }
+    },
+    "droplet.error.codesignFailed": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Failed to ad-hoc sign droplet bundle: %@"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "本地签名上传小应用失败：%@"
+          }
+        }
+      }
+    },
+    "droplet.error.handoffUnreadable": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Could not read the droplet upload request. Please drop the files onto the droplet again."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "无法读取上传小应用请求，请重新将文件拖放到小应用图标上。"
+          }
+        }
+      }
+    },
+    "droplet.error.invalidName": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Please enter a valid droplet name."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "请输入有效的上传小应用名称。"
+          }
+        }
+      }
+    },
+    "droplet.error.missingLauncher": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "GotooDropletLauncher helper binary was not found. Rebuild or reinstall Gotoo.app."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "未找到 GotooDropletLauncher 助手程序，请重新构建或安装 Gotoo.app。"
+          }
+        }
+      }
+    },
+    "droplet.error.noValidFiles": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "None of the dropped files could be found on disk."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "磁盘上未找到任何拖放的本地文件。"
+          }
+        }
+      }
+    },
+    "droplet.error.unsupportedProtocolGeneric": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Upload droplets are only supported for SFTP, WebDAV, and FTP servers."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "上传小应用仅支持 SFTP、WebDAV 和 FTP 服务器。"
+          }
+        }
+      }
+    },
+    "droplet.notification.completedBody": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Uploaded %d item(s) to %@ (%@)."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "已上传 %d 个项目到 %@（%@）。"
+          }
+        }
+      }
+    },
+    "droplet.notification.completedTitle": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Droplet Upload Completed"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "小应用上传完成"
+          }
+        }
+      }
+    },
+    "droplet.notification.errorBody": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%@: %@"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%@：%@"
+          }
+        }
+      }
+    },
+    "droplet.notification.failedTitle": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Droplet Upload Failed"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "小应用上传失败"
+          }
+        }
+      }
+    },
+    "droplet.notification.missingServerBody": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "The saved server linked to this droplet was deleted. Open Connect Server to reconnect or recreate the droplet."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "该小应用关联的已存服务器已被删除。请打开“连接服务器”重新连接或重新导出小应用。"
+          }
+        }
+      }
+    },
+    "droplet.notification.missingServerTitle": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Droplet Server Not Found"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "未找到小应用关联服务器"
+          }
+        }
+      }
+    },
+    "droplet.notification.subtitle": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Upload Droplet"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "上传小应用"
+          }
+        }
+      }
+    },
+    "droplet.savePanel.conflictPolicyLabel": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Conflict Policy"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "冲突策略"
+          }
+        }
+      }
+    },
+    "droplet.savePanel.prompt": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Export Droplet"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "导出小应用"
+          }
+        }
+      }
+    },
+    "droplet.savePanel.remotePathLabel": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Remote Path"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "远程路径"
+          }
+        }
+      }
+    },
+    "droplet.savePanel.title": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Save Upload Droplet"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "导出上传小应用"
+          }
+        }
+      }
+    },
+    "droplet.status.allSkipped": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "All dropped items were skipped due to conflicts."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "所有拖放项目均因冲突已跳过。"
+          }
+        }
+      }
+    },
+    "droplet.status.exported": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Exported upload droplet: %@"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "已导出上传小应用：%@"
+          }
+        }
+      }
+    },
+    "droplet.status.queued": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Queued droplet upload (%d items) to %@"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "已加入队列上传 %d 个项目到 %@"
+          }
+        }
+      }
+    },
+    "droplet.task.title": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Droplet Upload (%d) → %@"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "小应用上传（%d 项）→ %@"
+          }
+        }
+      }
+    },
+    "droplet.unsupported.smb": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Unmounted SMB shares cannot be exported as upload droplets. Supported protocols: SFTP, WebDAV, and FTP."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "未挂载的 SMB 共享不支持导出为上传小应用，目前支持 SFTP、WebDAV 和 FTP。"
+          }
+        }
+      }
+    },
+    "droplet.unsupported.ssh": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "SSH servers are terminal-only. Save an SFTP, WebDAV, or FTP server to export an upload droplet."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "SSH 仅支持终端连接。请保存为 SFTP、WebDAV 或 FTP 服务器后再导出上传小应用。"
           }
         }
       }
@@ -63751,6 +64215,22 @@
           "stringUnit": {
             "state": "translated",
             "value": "删除项目主页"
+          }
+        }
+      }
+    },
+    "sidebar.menu.saveAsDroplet": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Save as Droplet…"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "存储为上传小应用…"
           }
         }
       }

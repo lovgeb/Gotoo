@@ -2022,6 +2022,9 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
             guard let self, let cfg = self.resolveServerConfig(id: id) else { return }
             self.launchExternalSSH(target: .savedServer(cfg))
         }
+        sidebarView.onExportServerDroplet = { [weak self] id in
+            self?.exportServerDroplet(id: id)
+        }
         sidebarView.onConnectSSHConfigHost = { [weak self] entry in
             self?.openEmbeddedSSHSession(target: .sshConfigHost(entry))
         }
@@ -18871,6 +18874,9 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
         ctrl.onOpenTailscaleSettings = { [weak self] in
             self?.showPreferences(page: .remoteHosts)
         }
+        ctrl.onExportDroplet = { [weak self, weak ctrl] cfg in
+            self?.presentExportDropletPanel(for: cfg, in: ctrl?.window ?? self?.window)
+        }
         ctrl.onUserDidMove = { [weak self] in
             guard let self, !self.isRepositioningDockedDialog else { return }
             self.serverDockedToMainWindow = false
@@ -18880,6 +18886,81 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
         positionDockedWindow(ctrl.window)
         ctrl.showWindow(nil)
         ctrl.window?.makeKeyAndOrderFront(nil)
+    }
+
+    public func exportServerDroplet(id: UUID) {
+        guard let cfg = resolveServerConfig(id: id) else { return }
+        presentExportDropletPanel(for: cfg, in: window)
+    }
+
+    public func presentExportDropletPanel(for server: ServerConnectionConfig, in hostWindow: NSWindow?) {
+        guard DropletExportService.isSupportedProtocol(server.kind) else {
+            let reason =
+                DropletExportService.unsupportedReason(for: server.kind)
+                ?? GotooL10n.text(
+                    "droplet.error.unsupportedProtocolGeneric",
+                    defaultValue: "Upload droplets are only supported for SFTP, WebDAV, and FTP servers."
+                )
+            state.setStatus(reason, severity: .error)
+            return
+        }
+
+        let panel = NSSavePanel()
+        panel.title = GotooL10n.text("droplet.savePanel.title", defaultValue: "Save Upload Droplet")
+        panel.prompt = GotooL10n.text("droplet.savePanel.prompt", defaultValue: "Export Droplet")
+        panel.canCreateDirectories = true
+        panel.allowedContentTypes = [.applicationBundle]
+        panel.allowsOtherFileTypes = false
+        panel.isExtensionHidden = false
+        panel.nameFieldStringValue = "\(DropletExportService.defaultDropletName(for: server)).app"
+        panel.directoryURL = FileManager.default.urls(for: .desktopDirectory, in: .userDomainMask).first
+
+        let accessory = DropletSaveAccessoryView(
+            defaultRemotePath: server.basePath,
+            defaultConflictPolicy: state.settings.defaultConflictPolicy
+        )
+        panel.accessoryView = accessory
+
+        Task { @MainActor [weak self] in
+            guard let destinationURL = await WindowSheetCoordinator.presentSavePanel(panel, in: hostWindow) else { return }
+            guard let self else { return }
+            let dropletName = destinationURL.deletingPathExtension().lastPathComponent
+            let options = DropletExportOptions(
+                dropletName: dropletName,
+                remotePathOverride: accessory.remotePathOverride,
+                conflictPolicy: accessory.selectedConflictPolicy
+            )
+            let exportResult: Result<URL, Error> = await BlockingIOExecutor.run {
+                do {
+                    let created = try DropletExportService.exportDroplet(
+                        for: server,
+                        options: options,
+                        destinationURL: destinationURL
+                    )
+                    return .success(created)
+                } catch {
+                    return .failure(error)
+                }
+            }
+            switch exportResult {
+            case .success(let dropletURL):
+                let msg = String(
+                    format: GotooL10n.text(
+                        "droplet.status.exported",
+                        defaultValue: "Exported upload droplet: %@"
+                    ),
+                    dropletURL.lastPathComponent
+                )
+                let revealAction = StatusAction(
+                    title: GotooL10n.text("droplet.action.revealInFinder", defaultValue: "Show in Finder")
+                ) {
+                    NSWorkspace.shared.activateFileViewerSelecting([dropletURL])
+                }
+                self.state.setStatus(msg, severity: .success, action: revealAction)
+            case .failure(let error):
+                self.state.setStatus(error.localizedDescription, severity: .error)
+            }
+        }
     }
 
     public static func preferencesDockedFrame(

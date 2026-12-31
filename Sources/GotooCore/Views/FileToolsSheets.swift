@@ -3483,6 +3483,7 @@ public final class CompressOptionsWindowController: GotooAccessibleWindowControl
 public final class ConnectServerWindowController: GotooAccessibleWindowController, NSWindowDelegate, GotooThemeable, TextScaleResponsive {
 
     public var onConnect: ((ServerConnectionConfig, String?) -> Void)?
+    public var onExportDroplet: ((ServerConnectionConfig) -> Void)?
     public var onOpenTailscaleSettings: (() -> Void)?
     public var onUserDidMove: (() -> Void)?
 
@@ -3536,6 +3537,15 @@ public final class ConnectServerWindowController: GotooAccessibleWindowControlle
         tooltip: GotooL10n.text(
             "connectServer.importBookmarksTip",
             defaultValue: "Import bookmarks from FileZilla, Cyberduck, Transmit, ForkLift, or ~/.ssh/config"
+        )
+    )
+    internal let saveDropletBtn = GotooPillButton(
+        title: GotooL10n.text("connectServer.saveAsDropletBtn", defaultValue: "Save as Droplet…"),
+        symbol: "arrow.up.doc",
+        style: .neutral,
+        tooltip: GotooL10n.text(
+            "connectServer.saveAsDropletTip",
+            defaultValue: "Export a standalone macOS upload droplet app for Desktop or Dock"
         )
     )
     private let cancelBtn = GotooPillButton(title: "取消", style: .neutral)
@@ -3658,6 +3668,7 @@ public final class ConnectServerWindowController: GotooAccessibleWindowControlle
         viewTranscriptBtn.font = footerBtnFont
         testConnectionBtn.font = footerBtnFont
         importBookmarksBtn.font = footerBtnFont
+        saveDropletBtn.font = footerBtnFont
         cancelBtn.font = footerBtnFont
         connectBtn.font = footerBtnFont
 
@@ -3723,9 +3734,10 @@ public final class ConnectServerWindowController: GotooAccessibleWindowControlle
         let transcriptBtnW = GotooScaledSheetLayout.buttonWidth(for: viewTranscriptBtn, minimum: 120, extraPadding: 8)
         let testW = GotooScaledSheetLayout.buttonWidth(for: testConnectionBtn, minimum: 92, extraPadding: 10)
         let importW = GotooScaledSheetLayout.buttonWidth(for: importBookmarksBtn, minimum: 136, extraPadding: 10)
+        let dropletW = GotooScaledSheetLayout.buttonWidth(for: saveDropletBtn, minimum: 136, extraPadding: 10)
         let cancelW = GotooScaledSheetLayout.buttonWidth(for: cancelBtn, minimum: 82, extraPadding: 10)
         let connectW = GotooScaledSheetLayout.buttonWidth(for: connectBtn, minimum: 84, extraPadding: 10)
-        let footerRequiredW = 16 + testW + 8 + importW + 16 + cancelW + 8 + connectW + 16
+        let footerRequiredW = 16 + testW + 8 + importW + 8 + dropletW + 16 + cancelW + 8 + connectW + 16
 
         let tlsW = max(ceil(tlsCheck.intrinsicContentSize.width), ceil(tsSSHCheck.intrinsicContentSize.width)) + 6
         let allowInsecureW = ceil(allowInsecureTLSCheck.intrinsicContentSize.width) + 6
@@ -3799,6 +3811,7 @@ public final class ConnectServerWindowController: GotooAccessibleWindowControlle
         footerDivider.frame = NSRect(x: 0, y: footerHeight, width: width, height: DesignTokens.strokeHairline)
         testConnectionBtn.frame = NSRect(x: 16, y: footerBottom, width: testW, height: btnH)
         importBookmarksBtn.frame = NSRect(x: testConnectionBtn.frame.maxX + 8, y: footerBottom, width: importW, height: btnH)
+        saveDropletBtn.frame = NSRect(x: importBookmarksBtn.frame.maxX + 8, y: footerBottom, width: dropletW, height: btnH)
         connectBtn.frame = NSRect(x: width - 16 - connectW, y: footerBottom, width: connectW, height: btnH)
         cancelBtn.frame = NSRect(x: connectBtn.frame.minX - 8 - cancelW, y: footerBottom, width: cancelW, height: btnH)
 
@@ -4109,6 +4122,9 @@ public final class ConnectServerWindowController: GotooAccessibleWindowControlle
         importBookmarksBtn.target = self
         importBookmarksBtn.action = #selector(openImportBookmarksClicked)
 
+        saveDropletBtn.target = self
+        saveDropletBtn.action = #selector(saveAsDropletClicked)
+
         cancelBtn.target = self
         cancelBtn.action = #selector(cancel)
         connectBtn.target = self
@@ -4116,6 +4132,7 @@ public final class ConnectServerWindowController: GotooAccessibleWindowControlle
         connectBtn.keyEquivalent = "\r"
         content.addSubview(testConnectionBtn)
         content.addSubview(importBookmarksBtn)
+        content.addSubview(saveDropletBtn)
         content.addSubview(cancelBtn)
         content.addSubview(connectBtn)
     }
@@ -4425,6 +4442,15 @@ public final class ConnectServerWindowController: GotooAccessibleWindowControlle
         if usesSSH {
             updateSSHPermissionBadge(announce: announce)
         }
+        let dropletSupported = DropletExportService.isSupportedProtocol(k)
+        saveDropletBtn.isEnabled = dropletSupported
+        saveDropletBtn.toolTip =
+            dropletSupported
+            ? GotooL10n.text(
+                "connectServer.saveAsDropletTip",
+                defaultValue: "Export a standalone macOS upload droplet app for Desktop or Dock"
+            )
+            : DropletExportService.unsupportedReason(for: k)
         refreshLocalityStatusHint(announce: announce)
         rebuildKeyViewLoopPreservingFirstResponder()
     }
@@ -4770,6 +4796,35 @@ public final class ConnectServerWindowController: GotooAccessibleWindowControlle
         window?.close()
     }
 
+    @objc private func saveAsDropletClicked() {
+        let theme = AppState.shared.resolvedTheme
+        switch buildValidatedConfig() {
+        case .failure(let err):
+            showStatus(err.message, color: theme.danger, isError: true)
+            return
+        case .success(let (cfg, pwd)):
+            guard DropletExportService.isSupportedProtocol(cfg.kind) else {
+                let reason =
+                    DropletExportService.unsupportedReason(for: cfg.kind)
+                    ?? GotooL10n.text(
+                        "droplet.error.unsupportedProtocolGeneric",
+                        defaultValue: "Upload droplets are only supported for SFTP, WebDAV, and FTP servers."
+                    )
+                showStatus(reason, color: theme.danger, isError: true)
+                return
+            }
+            lastValidationError = nil
+            AppState.shared.saveServer(cfg, password: pwd)
+            editingServerID = cfg.id
+            reloadSaved()
+            if let idx = savedPopUpEntries.firstIndex(where: { $0?.id == cfg.id }) {
+                savedPopUp.selectItem(at: idx)
+                deleteServerBtn.isEnabled = true
+            }
+            onExportDroplet?(cfg)
+        }
+    }
+
     @objc private func connect() {
         let theme = AppState.shared.resolvedTheme
         switch buildValidatedConfig() {
@@ -4784,6 +4839,83 @@ public final class ConnectServerWindowController: GotooAccessibleWindowControlle
             onConnect?(cfg, pwd)
             window?.close()
         }
+    }
+}
+
+/// Accessory view embedded in the droplet export `NSSavePanel` for configuring optional remote path override and conflict policy.
+@MainActor
+public final class DropletSaveAccessoryView: NSView {
+    private let remotePathLabel: NSTextField
+    private let remotePathField = GotooCapsuleTextField(frame: .zero)
+    private let conflictLabel: NSTextField
+    private let conflictPopUp = GotooPopUpButton(frame: .zero)
+
+    public var remotePathOverride: String? {
+        let trimmed = remotePathField.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
+        return trimmed.isEmpty ? nil : trimmed
+    }
+
+    public var selectedConflictPolicy: ConflictPolicyOption {
+        conflictPopUp.selectedCase(from: ConflictPolicyOption.allCases) ?? .ask
+    }
+
+    public init(
+        defaultRemotePath: String,
+        defaultConflictPolicy: ConflictPolicyOption
+    ) {
+        remotePathLabel = NSTextField.gotooOpticallyCenteredLabel(
+            GotooL10n.text("droplet.savePanel.remotePathLabel", defaultValue: "Remote Path"),
+            font: DesignTokens.fontSmall(11.5),
+            alignment: .right
+        )
+        conflictLabel = NSTextField.gotooOpticallyCenteredLabel(
+            GotooL10n.text("droplet.savePanel.conflictPolicyLabel", defaultValue: "Conflict Policy"),
+            font: DesignTokens.fontSmall(11.5),
+            alignment: .right
+        )
+        super.init(frame: NSRect(x: 0, y: 0, width: 420, height: 84))
+
+        let theme = AppState.shared.resolvedTheme
+        remotePathLabel.textColor = theme.inkSecondary
+        conflictLabel.textColor = theme.inkSecondary
+
+        remotePathField.placeholderString = defaultRemotePath.isEmpty ? "/" : defaultRemotePath
+        remotePathField.applyTheme()
+        conflictPopUp.setCases(ConflictPolicyOption.allCases, selected: defaultConflictPolicy, title: \.localizedTitle)
+
+        GotooAccessibilityHelpers.associateLabel(remotePathLabel, with: remotePathField)
+        GotooAccessibilityHelpers.associateLabel(conflictLabel, with: conflictPopUp)
+
+        addSubview(remotePathLabel)
+        addSubview(remotePathField)
+        addSubview(conflictLabel)
+        addSubview(conflictPopUp)
+        layoutControls()
+    }
+
+    required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
+
+    public override func layout() {
+        super.layout()
+        layoutControls()
+    }
+
+    private func layoutControls() {
+        let padX: CGFloat = 14
+        let padY: CGFloat = 12
+        let rowGap: CGFloat = 8
+        let fieldH: CGFloat = 26
+        let labelW: CGFloat = 112
+        let fieldX = padX + labelW + 8
+        let fieldW = max(160, bounds.width - fieldX - padX)
+
+        let bottomRowY = padY
+        conflictLabel.frame = NSRect(x: padX, y: bottomRowY, width: labelW, height: fieldH)
+        conflictPopUp.frame = NSRect(x: fieldX, y: bottomRowY, width: fieldW, height: fieldH)
+
+        let topRowY = bottomRowY + fieldH + rowGap
+        remotePathLabel.frame = NSRect(x: padX, y: topRowY, width: labelW, height: fieldH)
+        remotePathField.frame = NSRect(x: fieldX, y: topRowY, width: fieldW, height: fieldH)
     }
 }
 

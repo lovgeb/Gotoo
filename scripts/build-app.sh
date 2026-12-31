@@ -149,12 +149,16 @@ swift build "${SWIFT_BUILD_ARGS[@]}"
 BIN_DIR="$(swift build "${SWIFT_BUILD_ARGS[@]}" --show-bin-path)"
 BIN="$BIN_DIR/Gotoo"
 [ -f "$BIN" ] || { echo "构建产物缺失: $BIN" >&2; exit 1; }
+DROPLET_BIN="$BIN_DIR/GotooDropletLauncher"
+[ -f "$DROPLET_BIN" ] || { echo "构建产物缺失: $DROPLET_BIN" >&2; exit 1; }
 
 echo "==> 组装 bundle"
 rm -rf "$APP"
 mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources" "$APP/Contents/Helpers"
 cp "$BIN" "$APP/Contents/MacOS/Gotoo"
 chmod +x "$APP/Contents/MacOS/Gotoo"
+cp "$DROPLET_BIN" "$APP/Contents/Helpers/GotooDropletLauncher"
+chmod +x "$APP/Contents/Helpers/GotooDropletLauncher"
 if [ -f "$ROOT/docs/plugin-architecture-spec.md" ]; then
   cp "$ROOT/docs/plugin-architecture-spec.md" "$APP/Contents/Resources/plugin-architecture-spec.md"
 fi
@@ -271,6 +275,15 @@ cat > "$APP/Contents/Info.plist" <<'PLIST'
     <key>CFBundleURLTypes</key>
     <array>
         <dict>
+            <key>CFBundleURLName</key><string>Gotoo Custom URL</string>
+            <key>CFBundleTypeRole</key><string>Editor</string>
+            <key>LSHandlerRank</key><string>Owner</string>
+            <key>CFBundleURLSchemes</key>
+            <array>
+                <string>gotoo</string>
+            </array>
+        </dict>
+        <dict>
             <key>CFBundleURLName</key><string>File URL</string>
             <key>CFBundleTypeRole</key><string>Viewer</string>
             <key>LSHandlerRank</key><string>Alternate</string>
@@ -369,6 +382,9 @@ if [ -n "$KEYCHAIN_PATH" ]; then
 fi
 if [ -x "$APP/Contents/Helpers/gotoo-tsnet" ]; then
   codesign "${CODESIGN_ARGS[@]}" "$APP/Contents/Helpers/gotoo-tsnet" 2>&1 | tail -2
+fi
+if [ -x "$APP/Contents/Helpers/GotooDropletLauncher" ]; then
+  codesign "${CODESIGN_ARGS[@]}" "$APP/Contents/Helpers/GotooDropletLauncher" 2>&1 | tail -2
 fi
 codesign "${CODESIGN_ARGS[@]}" "$APP" 2>&1 | tail -2
 codesign --verify --deep --strict -vvv "$APP"
