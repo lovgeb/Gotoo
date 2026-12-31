@@ -41843,6 +41843,57 @@
         }
       }
     },
+    "packages.export.panelMessage": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Export installed packages as a Brewfile and setup list."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "将已安装的软件包导出为 Brewfile 与迁移安装清单。"
+          }
+        }
+      }
+    },
+    "packages.export.panelPrompt": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Save"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "存储"
+          }
+        }
+      }
+    },
+    "packages.export.panelTitle": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Save Package List"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "保存软件包清单"
+          }
+        }
+      }
+    },
     "palette.action.newProjectHub": {
       "extractionState": "manual",
       "localizations": {
@@ -45044,6 +45095,40 @@
           "stringUnit": {
             "state": "translated",
             "value": "未获原地覆写授权，仅允许更新本次打开或创建的文件：%@"
+          }
+        }
+      }
+    },
+    "plugin.bridge.error.packagesExportUnavailable": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "No package inspection report is available to export"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "当前没有可供导出的软件包扫描报告"
+          }
+        }
+      }
+    },
+    "plugin.bridge.error.packagesExportWriteFailed": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Failed to save package list: %@"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "保存软件包清单失败：%@"
           }
         }
       }

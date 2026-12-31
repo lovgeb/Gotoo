@@ -151,6 +151,10 @@ test("built-in plugins satisfy WCAG 2.2 SC 2.5.3 Label in Name across en and zh-
     assertLabelInName(pkgI18n.t("sort.size"), pkgI18n.t("sort.ariaLabel.size"), `dev-packages #sort-btn size (${locale})`);
     assertLabelInName(pkgI18n.t("sort.name"), pkgI18n.t("sort.ariaLabel.name"), `dev-packages #sort-btn name (${locale})`);
     assertLabelInName(pkgI18n.t("refresh.label"), pkgI18n.t("refresh.ariaLabel"), `dev-packages #refresh-btn (${locale})`);
+    assertLabelInName(pkgI18n.t("export.saveLabel"), pkgI18n.t("export.saveAriaLabel"), `dev-packages #save-list-btn (${locale})`);
+    assertLabelInName(pkgI18n.t("export.copyLabel"), pkgI18n.t("export.copyAriaLabel"), `dev-packages #copy-list-btn (${locale})`);
+    assertLabelInName(pkgI18n.t("tidy.autoremoveLabel"), pkgI18n.t("tidy.autoremoveTitle"), `dev-packages #copy-autoremove-btn (${locale})`);
+    assertLabelInName(pkgI18n.t("export.reveal"), pkgI18n.t("export.revealTitle"), `dev-packages .toast-reveal-btn (${locale})`);
     assertLabelInName(pkgI18n.t("action.retry"), pkgI18n.t("action.retryTitle"), `dev-packages .retry-btn (${locale})`);
     assertLabelInName(
       pkgI18n.t("pkg.copyUninstall"),
@@ -208,6 +212,8 @@ test("built-in plugins satisfy WCAG 2.2 SC 2.5.3 Label in Name across en and zh-
   const agentsHtml = fs.readFileSync(path.join(BUILTIN_DIR, "ai-agents/ui/index.html"), "utf8");
 
   assert.match(pkgHtml, /id="sort-btn"[\s\S]*?aria-label="Size\b/);
+  assert.match(pkgHtml, /id="save-list-btn"[\s\S]*?aria-label="Save List\b/);
+  assert.match(pkgHtml, /id="copy-list-btn"[\s\S]*?aria-label="Copy List\b/);
   assert.match(pkgHtml, /id="refresh-btn"[\s\S]*?aria-label="Refresh\b/);
   assert.match(pkgJs, /sortBtn\.setAttribute\(\s*"aria-label"/, "must sync #sort-btn aria-label when toggling sort mode");
   assert.match(agentsHtml, /id="copy-setup-btn"[\s\S]*?aria-label="Copy Setup\b/);
@@ -237,4 +243,137 @@ test("built-in plugin stylesheets enforce 24px target minimums, fluid text scali
   assert.match(calcCss, /--calc-line-height:\s*calc\(26px \* var\(--calc-text-scale\)\);/, "must preserve calculator editor line-height token");
   assert.doesNotMatch(calcCss, /\.toolbar\s*\{[^}]*\bheight:\s*36px;/, "calculator .toolbar must use fluid min-height instead of fixed 36px height");
   assert.doesNotMatch(calcCss, /\.menu-item\s*\{[^}]*\bheight:\s*26px;/, "calculator .menu-item must use fluid min-height instead of fixed 26px height");
+});
+
+test("dev-packages Tidy up filters (Left behind, Two of the same, Not run lately) compose with manager chips and search text", async () => {
+  const logicMod = await import(path.join(BUILTIN_DIR, "dev-packages/ui/app.js"));
+  const { filterPackages, computeTidyCounts } = logicMod.default || logicMod;
+
+  const samplePackages = [
+    {
+      id: "homebrew:ripgrep",
+      name: "ripgrep",
+      manager: "homebrew",
+      managerDisplayName: "Homebrew",
+      sizeBytes: 12_000_000,
+      description: "Fast regex search",
+      isOrphanDependency: false,
+      duplicateGroupKey: "ripgrep",
+      isUnused: false
+    },
+    {
+      id: "cargo:ripgrep",
+      name: "ripgrep",
+      manager: "cargo",
+      managerDisplayName: "Cargo",
+      sizeBytes: 14_000_000,
+      description: "Fast regex search crate",
+      isOrphanDependency: false,
+      duplicateGroupKey: "ripgrep",
+      isUnused: true
+    },
+    {
+      id: "homebrew:orphan-lib",
+      name: "orphan-lib",
+      manager: "homebrew",
+      managerDisplayName: "Homebrew",
+      sizeBytes: 4_000_000,
+      description: "Unused shared library",
+      isOrphanDependency: true,
+      duplicateGroupKey: null,
+      isUnused: true
+    },
+    {
+      id: "homebrew:node",
+      name: "node",
+      manager: "homebrew",
+      managerDisplayName: "Homebrew",
+      sizeBytes: 60_000_000,
+      description: "JavaScript runtime",
+      isOrphanDependency: false,
+      duplicateGroupKey: "node",
+      isUnused: false
+    },
+    {
+      id: "homebrew:node@24",
+      name: "node@24",
+      manager: "homebrew",
+      managerDisplayName: "Homebrew",
+      sizeBytes: 62_000_000,
+      description: "JavaScript runtime 24",
+      isOrphanDependency: false,
+      duplicateGroupKey: "node",
+      isUnused: true
+    },
+    {
+      id: "npm:typescript",
+      name: "typescript",
+      manager: "npm",
+      managerDisplayName: "npm",
+      sizeBytes: 30_000_000,
+      description: "TypeScript compiler",
+      isOrphanDependency: false,
+      duplicateGroupKey: null,
+      isUnused: false
+    }
+  ];
+
+  assert.deepEqual(computeTidyCounts(samplePackages, "all"), {
+    orphan: 1,
+    duplicate: 4,
+    unused: 3
+  });
+  assert.deepEqual(computeTidyCounts(samplePackages, "homebrew"), {
+    orphan: 1,
+    duplicate: 3,
+    unused: 2
+  });
+
+  // Left behind (orphan) filter
+  const orphans = filterPackages(samplePackages, { selectedTidy: "orphan" });
+  assert.deepEqual(orphans.map((p) => p.id), ["homebrew:orphan-lib"]);
+
+  // Two of the same (duplicate) filter
+  const duplicates = filterPackages(samplePackages, { selectedTidy: "duplicate", sortBy: "name" });
+  assert.deepEqual(duplicates.map((p) => p.id), [
+    "homebrew:node",
+    "homebrew:node@24",
+    "homebrew:ripgrep",
+    "cargo:ripgrep"
+  ]);
+
+  // Duplicate + manager chip composition
+  const brewDuplicates = filterPackages(samplePackages, {
+    selectedManager: "homebrew",
+    selectedTidy: "duplicate",
+    sortBy: "size"
+  });
+  assert.deepEqual(brewDuplicates.map((p) => p.id), [
+    "homebrew:node@24",
+    "homebrew:node",
+    "homebrew:ripgrep"
+  ]);
+
+  // Duplicate + search text composition
+  const nodeDuplicates = filterPackages(samplePackages, {
+    selectedTidy: "duplicate",
+    searchQuery: "node",
+    sortBy: "name"
+  });
+  assert.deepEqual(nodeDuplicates.map((p) => p.id), ["homebrew:node", "homebrew:node@24"]);
+
+  // Not run lately (unused) filter + manager + search composition
+  const unusedAll = filterPackages(samplePackages, { selectedTidy: "unused", sortBy: "name" });
+  assert.deepEqual(unusedAll.map((p) => p.id), [
+    "homebrew:node@24",
+    "homebrew:orphan-lib",
+    "cargo:ripgrep"
+  ]);
+
+  const unusedCargoRipgrep = filterPackages(samplePackages, {
+    selectedManager: "cargo",
+    selectedTidy: "unused",
+    searchQuery: "ripgrep"
+  });
+  assert.deepEqual(unusedCargoRipgrep.map((p) => p.id), ["cargo:ripgrep"]);
 });

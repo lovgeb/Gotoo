@@ -963,4 +963,481 @@ struct DeveloperPluginsAndBridgeTests {
         #expect(pip["status"] as? String == "failed")
         #expect(pip["errorMessage"] as? String == "pip3: broken environment")
     }
+
+    @Test("DeveloperPackageInspectorService detects Homebrew orphan dependencies, cask roots, multi-keg installs, and custom taps")
+    func homebrewOrphanGraphAndMultiKegDetection() throws {
+        let brewJSON = """
+            {
+              "formulae": [
+                {
+                  "name": "ripgrep",
+                  "full_name": "homebrew/core/ripgrep",
+                  "tap": "homebrew/core",
+                  "desc": "Fast search tool",
+                  "dependencies": ["pcre2"],
+                  "versions": { "stable": "14.1.0" },
+                  "installed": [{
+                    "version": "14.1.0",
+                    "installed_on_request": true,
+                    "runtime_dependencies": [{ "full_name": "pcre2" }]
+                  }]
+                },
+                {
+                  "name": "pcre2",
+                  "tap": "homebrew/core",
+                  "dependencies": ["zlib"],
+                  "versions": { "stable": "10.43" },
+                  "installed": [{ "version": "10.43", "installed_on_request": false }]
+                },
+                {
+                  "name": "zlib",
+                  "tap": "homebrew/core",
+                  "versions": { "stable": "1.3.1" },
+                  "installed": [{ "version": "1.3.1", "installed_on_request": false }]
+                },
+                {
+                  "name": "orphan-parent",
+                  "tap": "homebrew/core",
+                  "dependencies": ["orphan-child"],
+                  "versions": { "stable": "1.0.0" },
+                  "installed": [{ "version": "1.0.0", "installed_on_request": false }]
+                },
+                {
+                  "name": "orphan-child",
+                  "tap": "homebrew/core",
+                  "versions": { "stable": "0.5.0" },
+                  "installed": [{ "version": "0.5.0", "installed_on_request": false }]
+                },
+                {
+                  "name": "cask-dep-tool",
+                  "tap": "homebrew/core",
+                  "versions": { "stable": "2.0.0" },
+                  "installed": [{ "version": "2.0.0", "installed_on_request": false }]
+                },
+                {
+                  "name": "bun",
+                  "full_name": "oven-sh/bun/bun",
+                  "tap": "oven-sh/bun",
+                  "versions": { "stable": "1.2.0" },
+                  "installed": [
+                    { "version": "1.1.0", "installed_on_request": true },
+                    { "version": "1.2.0", "installed_on_request": true }
+                  ]
+                }
+              ],
+              "casks": [
+                {
+                  "token": "ghostty",
+                  "tap": "homebrew/cask",
+                  "installed": "1.1.0",
+                  "depends_on": { "formula": ["cask-dep-tool"] },
+                  "artifacts": [{ "app": ["Ghostty.app"] }]
+                }
+              ]
+            }
+            """
+        let data = Data(brewJSON.utf8)
+        let items = DeveloperPackageInspectorService.parseHomebrewJSON(data, cellarBasePath: "/opt/homebrew/Cellar")
+        #expect(items.count == 8)
+
+        let ripgrep = try #require(items.first(where: { $0.name == "ripgrep" }))
+        #expect(ripgrep.isOrphanDependency == false)
+        #expect(ripgrep.tap == "homebrew/core")
+
+        // Direct and transitive dependencies of an explicit formula are not orphans.
+        let pcre2 = try #require(items.first(where: { $0.name == "pcre2" }))
+        #expect(pcre2.isOrphanDependency == false)
+        let zlib = try #require(items.first(where: { $0.name == "zlib" }))
+        #expect(zlib.isOrphanDependency == false)
+
+        // Unreachable dependency chain is flagged as orphaned.
+        let orphanParent = try #require(items.first(where: { $0.name == "orphan-parent" }))
+        #expect(orphanParent.isOrphanDependency == true)
+        let orphanChild = try #require(items.first(where: { $0.name == "orphan-child" }))
+        #expect(orphanChild.isOrphanDependency == true)
+
+        // Formula depended on by an installed cask is protected from orphan detection.
+        let caskDep = try #require(items.first(where: { $0.name == "cask-dep-tool" }))
+        #expect(caskDep.isOrphanDependency == false)
+
+        // Multi-keg formula is flagged as a duplicate group and preserves custom tap.
+        let bun = try #require(items.first(where: { $0.name == "bun" }))
+        #expect(bun.duplicateGroupKey == "bun")
+        #expect(bun.tap == "oven-sh/bun")
+
+        // Cask app artifact extraction works without extra subprocesses.
+        let appNames = DeveloperPackageInspectorService.parseHomebrewCaskAppNames(data)
+        #expect(appNames["homebrew-cask:ghostty"] == ["Ghostty.app"])
+    }
+
+    @Test("DeveloperPackageInspectorService groups versioned formulae, multi-keg installs, and cross-manager duplicates")
+    func duplicateVersionGroupingAcrossManagers() throws {
+        #expect(DeveloperPackageInspectorService.normalizedDuplicateBaseName("node@24") == "node")
+        #expect(DeveloperPackageInspectorService.normalizedDuplicateBaseName("python@3.12") == "python")
+        #expect(DeveloperPackageInspectorService.normalizedDuplicateBaseName("@openai/codex") == "@openai/codex")
+
+        let input = [
+            DeveloperPackageItem(
+                id: "homebrew:node",
+                name: "node",
+                manager: .homebrew,
+                version: "23.0.0",
+                uninstallCommand: "brew uninstall node"
+            ),
+            DeveloperPackageItem(
+                id: "homebrew:node@24",
+                name: "node@24",
+                manager: .homebrew,
+                version: "24.1.0",
+                uninstallCommand: "brew uninstall node@24"
+            ),
+            DeveloperPackageItem(
+                id: "homebrew:ripgrep",
+                name: "ripgrep",
+                manager: .homebrew,
+                version: "14.1.0",
+                uninstallCommand: "brew uninstall ripgrep"
+            ),
+            DeveloperPackageItem(
+                id: "cargo:ripgrep",
+                name: "ripgrep",
+                manager: .cargo,
+                version: "14.1.0",
+                uninstallCommand: "cargo uninstall ripgrep"
+            ),
+            DeveloperPackageItem(
+                id: "homebrew:git",
+                name: "git",
+                manager: .homebrew,
+                version: "2.46.0",
+                uninstallCommand: "brew uninstall git",
+                duplicateGroupKey: "git"
+            ),
+            DeveloperPackageItem(
+                id: "npm:typescript",
+                name: "typescript",
+                manager: .npm,
+                version: "5.8.2",
+                uninstallCommand: "npm uninstall -g typescript"
+            ),
+        ]
+
+        let annotated = DeveloperPackageInspectorService.annotateDuplicates(input)
+        let node = try #require(annotated.first(where: { $0.id == "homebrew:node" }))
+        let node24 = try #require(annotated.first(where: { $0.id == "homebrew:node@24" }))
+        let rgBrew = try #require(annotated.first(where: { $0.id == "homebrew:ripgrep" }))
+        let rgCargo = try #require(annotated.first(where: { $0.id == "cargo:ripgrep" }))
+        let git = try #require(annotated.first(where: { $0.id == "homebrew:git" }))
+        let ts = try #require(annotated.first(where: { $0.id == "npm:typescript" }))
+
+        #expect(node.duplicateGroupKey == "node")
+        #expect(node24.duplicateGroupKey == "node")
+        #expect(rgBrew.duplicateGroupKey == "ripgrep")
+        #expect(rgCargo.duplicateGroupKey == "ripgrep")
+        #expect(git.duplicateGroupKey == "git")
+        #expect(ts.duplicateGroupKey == nil)
+    }
+
+    @Test("DeveloperPackageInspectorService classifies 90-day unused threshold and handles missing timestamps gracefully")
+    func unusedClassificationAndBridgeSerialization() throws {
+        let now = Date(timeIntervalSince1970: 1_800_000_000)
+        let days89Ago = now.addingTimeInterval(-89 * 86_400)
+        let days90Ago = now.addingTimeInterval(-90 * 86_400)
+        let days120Ago = now.addingTimeInterval(-120 * 86_400)
+
+        #expect(DeveloperPackageInspectorService.classifyUnused(lastUsedAt: nil, referenceDate: now) == false)
+        #expect(DeveloperPackageInspectorService.classifyUnused(lastUsedAt: days89Ago, referenceDate: now) == false)
+        #expect(DeveloperPackageInspectorService.classifyUnused(lastUsedAt: days90Ago, referenceDate: now) == true)
+        #expect(DeveloperPackageInspectorService.classifyUnused(lastUsedAt: days120Ago, referenceDate: now) == true)
+
+        let item = DeveloperPackageItem(
+            id: "homebrew:old-tool",
+            name: "old-tool",
+            manager: .homebrew,
+            version: "1.0.0",
+            installReason: "dependency",
+            uninstallCommand: "brew uninstall old-tool",
+            isOrphanDependency: true,
+            duplicateGroupKey: "old-tool",
+            lastUsedAt: "2026-01-01T00:00:00Z",
+            isUnused: true,
+            tap: "homebrew/core"
+        )
+        let dict = item.toBridgeDictionary()
+        #expect(dict["isOrphanDependency"] as? Bool == true)
+        #expect(dict["duplicateGroupKey"] as? String == "old-tool")
+        #expect(dict["lastUsedAt"] as? String == "2026-01-01T00:00:00Z")
+        #expect(dict["isUnused"] as? Bool == true)
+        #expect(dict["tap"] as? String == "homebrew/core")
+
+        let report = PackageInspectionReport(
+            scannedAt: "2026-06-01T00:00:00Z",
+            managers: [PackageManagerSummary(manager: .homebrew, available: true, packageCount: 1, totalSizeBytes: 0)],
+            packages: [item]
+        )
+        #expect(report.orphanCount == 1)
+        #expect(report.duplicateCount == 1)
+        #expect(report.unusedCount == 1)
+        let payload = report.toBridgePayload()
+        #expect(payload["orphanCount"] as? Int == 1)
+        #expect(payload["duplicateCount"] as? Int == 1)
+        #expect(payload["unusedCount"] as? Int == 1)
+    }
+
+    @Test("DeveloperPackageInspectorService formats deterministic Brewfile and multi-manager setup list")
+    func deterministicBrewfileFormatting() {
+        let report = PackageInspectionReport(
+            scannedAt: "2026-06-01T12:00:00Z",
+            managers: [],
+            packages: [
+                DeveloperPackageItem(
+                    id: "homebrew:ripgrep",
+                    name: "ripgrep",
+                    manager: .homebrew,
+                    version: "14.1.0",
+                    installReason: "explicit",
+                    uninstallCommand: "brew uninstall ripgrep",
+                    tap: "homebrew/core"
+                ),
+                DeveloperPackageItem(
+                    id: "homebrew:bun",
+                    name: "bun",
+                    manager: .homebrew,
+                    version: "1.2.0",
+                    installReason: "explicit",
+                    uninstallCommand: "brew uninstall bun",
+                    tap: "oven-sh/bun"
+                ),
+                DeveloperPackageItem(
+                    id: "homebrew:pcre2",
+                    name: "pcre2",
+                    manager: .homebrew,
+                    version: "10.43",
+                    installReason: "dependency",
+                    uninstallCommand: "brew uninstall pcre2",
+                    tap: "homebrew/core"
+                ),
+                DeveloperPackageItem(
+                    id: "homebrew-cask:ghostty",
+                    name: "ghostty",
+                    manager: .homebrew,
+                    version: "1.1.0",
+                    installReason: "cask",
+                    uninstallCommand: "brew uninstall --cask ghostty",
+                    tap: "homebrew/cask"
+                ),
+                DeveloperPackageItem(
+                    id: "npm:typescript",
+                    name: "typescript",
+                    manager: .npm,
+                    version: "5.8.2",
+                    installReason: "global",
+                    uninstallCommand: "npm uninstall -g typescript"
+                ),
+                DeveloperPackageItem(
+                    id: "pip:ruff",
+                    name: "ruff",
+                    manager: .pip,
+                    version: "0.9.1",
+                    installReason: "installed",
+                    uninstallCommand: "pip3 uninstall -y ruff"
+                ),
+                DeveloperPackageItem(
+                    id: "pipx:httpie",
+                    name: "httpie",
+                    manager: .pipx,
+                    version: "3.2.4",
+                    installReason: "isolated-cli",
+                    uninstallCommand: "pipx uninstall httpie"
+                ),
+                DeveloperPackageItem(
+                    id: "cargo:bat",
+                    name: "bat",
+                    manager: .cargo,
+                    version: "0.24.0",
+                    installReason: "binary-crate",
+                    uninstallCommand: "cargo uninstall bat"
+                ),
+                DeveloperPackageItem(
+                    id: "rubygems:bundler",
+                    name: "bundler",
+                    manager: .rubygems,
+                    version: "2.5.11",
+                    installReason: "default",
+                    uninstallCommand: "gem uninstall bundler"
+                ),
+                DeveloperPackageItem(
+                    id: "rubygems:cocoapods",
+                    name: "cocoapods",
+                    manager: .rubygems,
+                    version: "1.16.2",
+                    installReason: "installed",
+                    uninstallCommand: "gem uninstall cocoapods"
+                ),
+                DeveloperPackageItem(
+                    id: "go:golangci-lint",
+                    name: "golangci-lint",
+                    manager: .go,
+                    version: "v1.62.2",
+                    installReason: "go-install",
+                    uninstallCommand: "rm -i /Users/dev/go/bin/golangci-lint",
+                    description: "github.com/golangci/golangci-lint"
+                ),
+            ]
+        )
+
+        let output = DeveloperPackageInspectorService.formatSetupList(from: report)
+        #expect(output.contains("tap \"oven-sh/bun\""))
+        #expect(!output.contains("tap \"homebrew/core\""))
+        #expect(!output.contains("tap \"homebrew/cask\""))
+        #expect(output.contains("brew \"oven-sh/bun/bun\""))
+        #expect(output.contains("brew \"ripgrep\""))
+        #expect(!output.contains("brew \"pcre2\""))
+        #expect(output.contains("cask \"ghostty\""))
+        #expect(output.contains("# npm install -g typescript"))
+        #expect(output.contains("# pip3 install ruff"))
+        #expect(output.contains("# pipx install httpie"))
+        #expect(output.contains("# cargo install bat"))
+        #expect(output.contains("# gem install cocoapods"))
+        #expect(!output.contains("# gem install bundler"))
+        #expect(output.contains("# go install github.com/golangci/golangci-lint@v1.62.2"))
+    }
+
+    @MainActor
+    @Test("PluginBridgeHandler packages.exportList enforces permission gating, saves Brewfile via NSSavePanel, and preserves allowedSaveExtensions")
+    func bridgePackagesExportListPermissionAndSavePanel() async throws {
+        let root = try Self.makeTempDir(prefix: "gotoo-bridge-pkg-export")
+        defer { try? FileManager.default.removeItem(at: root) }
+
+        let host = MockHostContext()
+        host.activeDir = root
+
+        // Ensure allowedSaveExtensions was not weakened for generic workspace.saveFile.
+        #expect(!PluginBridgeHandler.allowedSaveExtensions.contains(""))
+        if case .success = PluginBridgeHandler.validateSafeFileName("Brewfile") {
+            Issue.record("Expected generic validateSafeFileName to continue rejecting extensionless Brewfile")
+        }
+
+        // Unprivileged plugin is denied packages.exportList.
+        let deniedPlugin = LoadedPlugin(
+            manifest: PluginManifest(
+                id: "com.example.no-pkg-export",
+                name: "No Export",
+                version: "1.0.0",
+                kind: [.widget],
+                slots: [.rightPanelTab],
+                widget: PluginWidgetConfig(entry: "ui/index.html"),
+                permissions: [.themeRead]
+            ),
+            rootURL: root,
+            source: .installed,
+            isEnabled: true
+        )
+        let deniedHandler = PluginBridgeHandler(
+            plugin: deniedPlugin,
+            hostContext: host,
+            pluginDataDirectory: root.appendingPathComponent("data-denied", isDirectory: true)
+        )
+        let deniedRes = await deniedHandler.handleRequest(method: "packages.exportList", params: [:])
+        switch deniedRes {
+        case .success:
+            Issue.record("Expected packages.exportList to be denied without system.packages.read")
+        case .failure(let error):
+            #expect(error.code == "permission_denied")
+        }
+
+        // Privileged plugin can format and save Brewfile through NSSavePanel.
+        let privilegedPlugin = LoadedPlugin(
+            manifest: PluginManifest(
+                id: "com.gotoo.packages",
+                name: "Packages",
+                version: "1.0.0",
+                kind: [.widget],
+                slots: [.rightPanelTab],
+                widget: PluginWidgetConfig(entry: "ui/index.html"),
+                permissions: [.systemPackagesRead]
+            ),
+            rootURL: root,
+            source: .builtIn,
+            isEnabled: true
+        )
+        let handler = PluginBridgeHandler(
+            plugin: privilegedPlugin,
+            hostContext: host,
+            pluginDataDirectory: root.appendingPathComponent("data-priv", isDirectory: true)
+        )
+        handler.packagesInspectorForTesting = { _ in
+            PackageInspectionReport(
+                scannedAt: "2026-06-01T12:00:00Z",
+                managers: [
+                    PackageManagerSummary(manager: .homebrew, available: true, packageCount: 2, totalSizeBytes: 2048)
+                ],
+                packages: [
+                    DeveloperPackageItem(
+                        id: "homebrew:jq",
+                        name: "jq",
+                        manager: .homebrew,
+                        version: "1.7.1",
+                        installReason: "explicit",
+                        uninstallCommand: "brew uninstall jq",
+                        tap: "homebrew/core"
+                    ),
+                    DeveloperPackageItem(
+                        id: "homebrew-cask:ghostty",
+                        name: "ghostty",
+                        manager: .homebrew,
+                        version: "1.1.0",
+                        installReason: "cask",
+                        uninstallCommand: "brew uninstall --cask ghostty",
+                        tap: "homebrew/cask"
+                    ),
+                ]
+            )
+        }
+
+        // Action "format" returns Brewfile content without opening NSSavePanel.
+        let formatPayload = try await handler.handleRequest(
+            method: "packages.exportList",
+            params: ["action": "format"]
+        ).get()
+        let formattedContent = try #require(formatPayload["content"] as? String)
+        #expect(formattedContent.contains("brew \"jq\""))
+        #expect(formattedContent.contains("cask \"ghostty\""))
+        #expect(formatPayload["defaultFileName"] as? String == "Brewfile")
+
+        // Cancellation returns saved=false, cancelled=true.
+        handler.packagesExportSavePanelForTesting = { panel in
+            #expect(panel.nameFieldStringValue == "Brewfile")
+            return nil
+        }
+        let cancelledPayload = try await handler.handleRequest(method: "packages.exportList", params: [:]).get()
+        #expect(cancelledPayload["saved"] as? Bool == false)
+        #expect(cancelledPayload["cancelled"] as? Bool == true)
+
+        // Confirmed save writes valid Brewfile to user-selected URL.
+        let outputURL = root.appendingPathComponent("Brewfile")
+        handler.packagesExportSavePanelForTesting = { panel in
+            #expect(panel.nameFieldStringValue == "Brewfile")
+            return outputURL
+        }
+        let savedPayload = try await handler.handleRequest(method: "packages.exportList", params: [:]).get()
+        #expect(savedPayload["saved"] as? Bool == true)
+        #expect(savedPayload["cancelled"] as? Bool == false)
+        #expect(savedPayload["fileName"] as? String == "Brewfile")
+        let written = try String(contentsOf: outputURL, encoding: .utf8)
+        #expect(written.contains("brew \"jq\""))
+        #expect(written.contains("cask \"ghostty\""))
+
+        // Blocked system directory is rejected even if returned by panel.
+        handler.packagesExportSavePanelForTesting = { _ in
+            URL(fileURLWithPath: "/System/Brewfile")
+        }
+        let blockedRes = await handler.handleRequest(method: "packages.exportList", params: [:])
+        switch blockedRes {
+        case .success:
+            Issue.record("Expected /System/Brewfile to be rejected")
+        case .failure(let error):
+            #expect(error.code == "unsafe_path")
+        }
+    }
 }
