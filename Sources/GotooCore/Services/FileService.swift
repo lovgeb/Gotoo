@@ -4034,7 +4034,7 @@ public enum FileService {
         return NSURL.fileURL(withPathComponents: common) ?? URL(fileURLWithPath: "/")
     }
 
-    private static let crc32Table: [UInt32] = (0..<256).map { i -> UInt32 in
+    public static let crc32Table: [UInt32] = (0..<256).map { i -> UInt32 in
         var c = UInt32(i)
         for _ in 0..<8 {
             c = (c & 1) != 0 ? (0xEDB88320 ^ (c >> 1)) : (c >> 1)
@@ -4042,9 +4042,15 @@ public enum FileService {
         return c
     }
 
-    private static func updateCRC32(_ initial: UInt32, data: Data) -> UInt32 {
+    public static func updateCRC32(_ initial: UInt32, data: Data) -> UInt32 {
+        data.withUnsafeBytes { rawBuffer in
+            updateCRC32(initial, bytes: rawBuffer)
+        }
+    }
+
+    public static func updateCRC32(_ initial: UInt32, bytes: UnsafeRawBufferPointer) -> UInt32 {
         var crc = initial
-        for byte in data {
+        for byte in bytes {
             let idx = Int((crc ^ UInt32(byte)) & 0xFF)
             crc = crc32Table[idx] ^ (crc >> 8)
         }

@@ -2135,6 +2135,8 @@ public final class StatusBarView: NSView {
         case .extract: return "doc.zipper"
         case .download: return "arrow.down.circle"
         case .upload: return "arrow.up.circle"
+        case .split: return "scissors"
+        case .combine: return "doc.on.doc.fill"
         }
     }
 

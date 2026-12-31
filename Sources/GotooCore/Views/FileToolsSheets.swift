@@ -6567,3 +6567,1315 @@ public final class ArchivePasswordPromptSheetController: GotooAccessibleWindowCo
         finish(with: entered)
     }
 }
+
+// MARK: - Split File Sheet
+
+@MainActor
+public final class SplitFileWindowController: GotooAccessibleWindowController, NSWindowDelegate, GotooThemeable, TextScaleResponsive {
+
+    public enum SizingModeOption: CaseIterable, Equatable, Sendable {
+        case preset
+        case customSize
+        case partCount
+
+        public var localizedTitle: String {
+            switch self {
+            case .preset:
+                return GotooL10n.text("fileTools.split.mode.preset", defaultValue: "Size Preset")
+            case .customSize:
+                return GotooL10n.text("fileTools.split.mode.customSize", defaultValue: "Custom Size")
+            case .partCount:
+                return GotooL10n.text("fileTools.split.mode.partCount", defaultValue: "Number of Parts")
+            }
+        }
+    }
+
+    public var onConfirm: ((FileSplitCombineService.SplitOptions) -> Void)?
+    public var announcementService: AccessibilityAnnouncementService = .shared
+    public private(set) var lastValidationError: String?
+
+    public let sourceURL: URL
+    public let sourceSize: Int64
+    public private(set) var destinationDirectory: URL
+
+    private let formCard = GotooCardView(frame: .zero)
+    private let formScrollView = NSScrollView(frame: .zero)
+    private let formDocumentView = FlippedView(frame: .zero)
+
+    private let sourceLabel = NSTextField.gotooOpticallyCenteredLabel(
+        GotooL10n.text("fileTools.split.label.source", defaultValue: "Source File"),
+        font: DesignTokens.fontSmall(11.5),
+        alignment: .right
+    )
+    private let sourceValueLabel = NSTextField.gotooOpticallyCenteredLabel(
+        "",
+        font: DesignTokens.fontSmall(12),
+        alignment: .left
+    )
+    private let modeLabel = NSTextField.gotooOpticallyCenteredLabel(
+        GotooL10n.text("fileTools.split.label.mode", defaultValue: "Split By"),
+        font: DesignTokens.fontSmall(11.5),
+        alignment: .right
+    )
+    internal let modePopUp = GotooPopUpButton(frame: .zero)
+    private let sizeLabel = NSTextField.gotooOpticallyCenteredLabel(
+        GotooL10n.text("fileTools.split.label.size", defaultValue: "Part Size"),
+        font: DesignTokens.fontSmall(11.5),
+        alignment: .right
+    )
+    internal let presetPopUp = GotooPopUpButton(frame: .zero)
+    internal let customSizeField = GotooCapsuleTextField(frame: .zero)
+    internal let unitPopUp = GotooPopUpButton(frame: .zero)
+    internal let partCountField = GotooCapsuleTextField(frame: .zero)
+
+    private let destinationLabel = NSTextField.gotooOpticallyCenteredLabel(
+        GotooL10n.text("fileTools.split.label.destination", defaultValue: "Destination"),
+        font: DesignTokens.fontSmall(11.5),
+        alignment: .right
+    )
+    internal let destinationField = GotooCapsuleTextField(frame: .zero)
+    private let browseBtn = GotooPillButton(
+        title: GotooL10n.text("fileTools.splitCombine.browse", defaultValue: "Browse…"),
+        style: .neutral
+    )
+
+    internal let generateCRCCheck = GotooCheckBox(
+        title: GotooL10n.text("fileTools.split.generateCRC", defaultValue: "Generate .crc checksum file (CRC32)"),
+        isChecked: true
+    )
+    internal let overwriteCheck = GotooCheckBox(
+        title: GotooL10n.text("fileTools.splitCombine.allowOverwrite", defaultValue: "Overwrite existing files in destination"),
+        isChecked: false
+    )
+
+    internal let summaryLabel = NSTextField(wrappingLabelWithString: "")
+    internal let validationErrorLabel = NSTextField(wrappingLabelWithString: "")
+
+    private let cancelBtn = GotooPillButton(
+        title: GotooL10n.text("common.cancel", defaultValue: "Cancel"),
+        style: .neutral
+    )
+    internal let okBtn = GotooPillButton(
+        title: GotooL10n.text("fileTools.split.apply", defaultValue: "Split"),
+        style: .accent
+    )
+
+    internal var visibleScreenFrameOverrideForTesting: NSRect?
+    internal var formCardForTesting: GotooCardView { formCard }
+
+    private var formLabels: [NSTextField] {
+        [sourceLabel, modeLabel, sizeLabel, destinationLabel]
+    }
+
+    public init(sourceURL: URL, sourceSize: Int64, defaultDestination: URL) {
+        self.sourceURL = sourceURL
+        self.sourceSize = max(0, sourceSize)
+        self.destinationDirectory = defaultDestination
+
+        let win = NSWindow(
+            contentRect: NSRect(x: 0, y: 0, width: 492, height: 320),
+            styleMask: [.titled, .closable],
+            backing: .buffered,
+            defer: false
+        )
+        win.title = GotooL10n.text("fileTools.split.title", defaultValue: "Split File")
+        win.isReleasedWhenClosed = false
+        super.init(window: win)
+        win.delegate = self
+
+        guard let content = win.contentView else { return }
+        let theme = AppState.shared.resolvedTheme
+        win.appearance = theme.appearance
+        win.titlebarAppearsTransparent = true
+        win.backgroundColor = theme.windowBackground
+        content.wantsLayer = true
+        content.layer?.backgroundColor = theme.windowBackground.cgColor
+
+        formCard.showsShadow = false
+        content.addSubview(formCard)
+
+        formScrollView.drawsBackground = false
+        formScrollView.borderType = .noBorder
+        formScrollView.hasVerticalScroller = true
+        formScrollView.hasHorizontalScroller = false
+        formScrollView.autohidesScrollers = true
+        formScrollView.documentView = formDocumentView
+        content.addSubview(formScrollView)
+
+        for label in formLabels {
+            label.textColor = theme.inkSecondary
+            formDocumentView.addSubview(label)
+        }
+
+        sourceValueLabel.stringValue = "\(sourceURL.lastPathComponent) (\(FileSizeFormatter.formatCompact(self.sourceSize)))"
+        sourceValueLabel.lineBreakMode = .byTruncatingMiddle
+        sourceValueLabel.toolTip = sourceURL.path
+        sourceValueLabel.textColor = theme.inkPrimary
+
+        modePopUp.setCases(SizingModeOption.allCases, selected: .preset, title: \.localizedTitle)
+        modePopUp.onSelect = { [weak self] _, _ in
+            self?.updateDynamicControls()
+        }
+
+        presetPopUp.setCases(FileSplitCombineService.SplitSizePreset.allCases, selected: .mb100, title: \.localizedTitle)
+        presetPopUp.onSelect = { [weak self] _, _ in
+            self?.refreshPlanSummary()
+        }
+
+        customSizeField.stringValue = "100"
+        customSizeField.placeholderString = "100"
+        customSizeField.onTextChanged = { [weak self] _ in
+            self?.refreshPlanSummary()
+        }
+        customSizeField.onSubmit = { [weak self] _ in self?.confirm() }
+
+        unitPopUp.setCases(FileSplitCombineService.SplitSizeUnit.allCases, selected: .mb, title: \.localizedTitle)
+        unitPopUp.onSelect = { [weak self] _, _ in
+            self?.refreshPlanSummary()
+        }
+
+        partCountField.stringValue = "4"
+        partCountField.placeholderString = "4"
+        partCountField.onTextChanged = { [weak self] _ in
+            self?.refreshPlanSummary()
+        }
+        partCountField.onSubmit = { [weak self] _ in self?.confirm() }
+
+        destinationField.stringValue = defaultDestination.path
+        destinationField.placeholderString = GotooL10n.text(
+            "fileTools.splitCombine.destinationPlaceholder",
+            defaultValue: "Destination folder path"
+        )
+        destinationField.onTextChanged = { [weak self] newText in
+            let trimmed = newText.trimmingCharacters(in: .whitespacesAndNewlines)
+            if !trimmed.isEmpty {
+                self?.destinationDirectory = URL(fileURLWithPath: trimmed)
+            }
+            self?.refreshPlanSummary()
+        }
+        destinationField.onSubmit = { [weak self] _ in self?.confirm() }
+
+        browseBtn.target = self
+        browseBtn.action = #selector(browseDestination)
+
+        generateCRCCheck.onToggle = { [weak self] _ in
+            self?.refreshPlanSummary()
+        }
+        overwriteCheck.onToggle = { [weak self] _ in
+            self?.refreshPlanSummary()
+        }
+
+        summaryLabel.font = DesignTokens.fontSmall(11)
+        summaryLabel.textColor = theme.inkSecondary
+        summaryLabel.alignment = .left
+
+        validationErrorLabel.font = DesignTokens.fontSmall(11)
+        validationErrorLabel.textColor = theme.danger
+        validationErrorLabel.alignment = .left
+        validationErrorLabel.isHidden = true
+
+        GotooAccessibilityHelpers.associateLabel(modeLabel, with: modePopUp)
+        GotooAccessibilityHelpers.associateLabel(sizeLabel, with: presetPopUp)
+        GotooAccessibilityHelpers.associateLabel(destinationLabel, with: destinationField)
+
+        for v: NSView in [
+            sourceValueLabel,
+            modePopUp,
+            presetPopUp,
+            customSizeField,
+            unitPopUp,
+            partCountField,
+            destinationField,
+            browseBtn,
+            generateCRCCheck,
+            overwriteCheck,
+            summaryLabel,
+            validationErrorLabel,
+        ] {
+            formDocumentView.addSubview(v)
+        }
+
+        cancelBtn.target = self
+        cancelBtn.action = #selector(cancel)
+        okBtn.target = self
+        okBtn.action = #selector(confirm)
+        okBtn.keyEquivalent = "\r"
+        content.addSubview(cancelBtn)
+        content.addSubview(okBtn)
+
+        registerForThemeUpdates()
+        updateDynamicControls(rebuildLoop: false)
+        applyTheme()
+        rebuildKeyViewLoop()
+    }
+
+    required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
+
+    public override func preferredInitialFirstResponder() -> NSView? {
+        switch selectedMode {
+        case .preset: return presetPopUp
+        case .customSize: return customSizeField.textField
+        case .partCount: return partCountField.textField
+        }
+    }
+
+    public var selectedMode: SizingModeOption {
+        modePopUp.selectedCase(from: SizingModeOption.allCases) ?? .preset
+    }
+
+    public var selectedPreset: FileSplitCombineService.SplitSizePreset {
+        presetPopUp.selectedCase(from: FileSplitCombineService.SplitSizePreset.allCases) ?? .mb100
+    }
+
+    public var selectedUnit: FileSplitCombineService.SplitSizeUnit {
+        unitPopUp.selectedCase(from: FileSplitCombineService.SplitSizeUnit.allCases) ?? .mb
+    }
+
+    public func currentSplitOptions() -> FileSplitCombineService.SplitOptions? {
+        let destPath = destinationField.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !destPath.isEmpty else { return nil }
+        let destURL = URL(fileURLWithPath: destPath)
+
+        let sizingMode: FileSplitCombineService.SplitSizingMode
+        switch selectedMode {
+        case .preset:
+            sizingMode = .preset(selectedPreset)
+        case .customSize:
+            let trimmed = customSizeField.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard let value = Int64(trimmed), value > 0 else { return nil }
+            sizingMode = .custom(value: value, unit: selectedUnit)
+        case .partCount:
+            let trimmed = partCountField.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard let count = Int(trimmed), count >= 1 else { return nil }
+            sizingMode = .partCount(count)
+        }
+
+        return FileSplitCombineService.SplitOptions(
+            sourceURL: sourceURL,
+            destinationDirectory: destURL,
+            sizingMode: sizingMode,
+            generateCRCFile: generateCRCCheck.isChecked,
+            allowOverwrite: overwriteCheck.isChecked
+        )
+    }
+
+    internal func selectModeForTesting(_ mode: SizingModeOption) {
+        modePopUp.selectCase(mode, in: SizingModeOption.allCases)
+        updateDynamicControls()
+    }
+
+    internal func selectPresetForTesting(_ preset: FileSplitCombineService.SplitSizePreset) {
+        presetPopUp.selectCase(preset, in: FileSplitCombineService.SplitSizePreset.allCases)
+        refreshPlanSummary()
+    }
+
+    internal func triggerConfirmForTesting() {
+        confirm()
+    }
+
+    private func updateDynamicControls(rebuildLoop: Bool = true) {
+        let mode = selectedMode
+        presetPopUp.isHidden = mode != .preset
+        customSizeField.isHidden = mode != .customSize
+        unitPopUp.isHidden = mode != .customSize
+        partCountField.isHidden = mode != .partCount
+
+        switch mode {
+        case .preset:
+            sizeLabel.stringValue = GotooL10n.text("fileTools.split.label.preset", defaultValue: "Preset")
+            GotooAccessibilityHelpers.associateLabel(sizeLabel, with: presetPopUp)
+        case .customSize:
+            sizeLabel.stringValue = GotooL10n.text("fileTools.split.label.customSize", defaultValue: "Part Size")
+            GotooAccessibilityHelpers.associateLabel(sizeLabel, with: customSizeField)
+        case .partCount:
+            sizeLabel.stringValue = GotooL10n.text("fileTools.split.label.partCount", defaultValue: "Parts")
+            GotooAccessibilityHelpers.associateLabel(sizeLabel, with: partCountField)
+        }
+
+        refreshPlanSummary()
+        applyTextScale()
+        if rebuildLoop {
+            rebuildKeyViewLoop()
+        }
+    }
+
+    private func refreshPlanSummary() {
+        guard let options = currentSplitOptions() else {
+            summaryLabel.stringValue = ""
+            showValidationError(
+                GotooL10n.text("fileTools.split.error.invalidParameters", defaultValue: "Enter a valid positive size or part count."),
+                announce: false
+            )
+            okBtn.isEnabled = false
+            return
+        }
+
+        switch FileSplitCombineService.planSplit(options: options) {
+        case .success(let plan):
+            var partsText = String(
+                format: GotooL10n.text(
+                    "fileTools.split.summaryFormat",
+                    defaultValue: "%lld parts · up to %@ each"
+                ),
+                Int64(plan.partCount),
+                FileSizeFormatter.formatCompact(plan.partSize)
+            )
+            if let free = plan.availableDestinationBytes {
+                let freeText = String(
+                    format: GotooL10n.text("fileTools.splitCombine.freeSpaceFormat", defaultValue: "%@ free"),
+                    FileSizeFormatter.formatCompact(free)
+                )
+                partsText += " · \(freeText)"
+            }
+            summaryLabel.stringValue = partsText
+
+            if !options.allowOverwrite && !plan.conflictingURLs.isEmpty {
+                let names = plan.conflictingURLs.prefix(2).map(\.lastPathComponent).joined(separator: ", ")
+                showValidationError(
+                    String(
+                        format: GotooL10n.text(
+                            "fileTools.splitCombine.error.destinationExistsFormat",
+                            defaultValue: "Destination already contains existing file(s): %@"
+                        ),
+                        names
+                    ),
+                    announce: false
+                )
+                okBtn.isEnabled = false
+            } else {
+                clearValidationError()
+                okBtn.isEnabled = true
+            }
+        case .failure(let err):
+            summaryLabel.stringValue = ""
+            showValidationError(err.message, announce: false)
+            okBtn.isEnabled = false
+        }
+    }
+
+    private func showValidationError(_ message: String, announce: Bool) {
+        lastValidationError = message
+        validationErrorLabel.isHidden = false
+        validationErrorLabel.setAccessibleStatus(
+            message,
+            priority: .high,
+            channel: .fileTools,
+            service: announcementService,
+            element: window,
+            announce: announce
+        )
+    }
+
+    private func clearValidationError() {
+        lastValidationError = nil
+        validationErrorLabel.stringValue = ""
+        validationErrorLabel.isHidden = true
+    }
+
+    public func applyTheme() {
+        let theme = AppState.shared.resolvedTheme
+        window?.appearance = theme.appearance
+        window?.backgroundColor = theme.windowBackground
+        window?.contentView?.layer?.backgroundColor = theme.windowBackground.cgColor
+        for label in formLabels {
+            label.textColor = theme.inkSecondary
+        }
+        sourceValueLabel.textColor = theme.inkPrimary
+        summaryLabel.textColor = theme.inkSecondary
+        validationErrorLabel.textColor = theme.danger
+        customSizeField.applyTheme()
+        partCountField.applyTheme()
+        destinationField.applyTheme()
+        formCard.needsDisplay = true
+        modePopUp.needsDisplay = true
+        presetPopUp.needsDisplay = true
+        unitPopUp.needsDisplay = true
+        browseBtn.needsDisplay = true
+        generateCRCCheck.needsDisplay = true
+        overwriteCheck.needsDisplay = true
+        cancelBtn.needsDisplay = true
+        okBtn.needsDisplay = true
+        applyTextScale()
+    }
+
+    public func applyTextScale() {
+        guard let win = window, let content = win.contentView else { return }
+
+        let labelFont = DesignTokens.fontSmall(11.5)
+        let valueFont = DesignTokens.fontSmall(12)
+        let hintFont = DesignTokens.fontSmall(11)
+        let buttonFont = DesignTokens.fontMedium(11)
+
+        for label in formLabels {
+            label.font = labelFont
+        }
+        sourceValueLabel.font = valueFont
+        summaryLabel.font = hintFont
+        validationErrorLabel.font = hintFont
+        modePopUp.applyTextScale()
+        presetPopUp.applyTextScale()
+        unitPopUp.applyTextScale()
+        customSizeField.applyTextScale()
+        partCountField.applyTextScale()
+        destinationField.applyTextScale()
+        generateCRCCheck.applyTextScale()
+        overwriteCheck.applyTextScale()
+        browseBtn.font = buttonFont
+        cancelBtn.font = buttonFont
+        okBtn.font = buttonFont
+
+        let fieldH = GotooScaledSheetLayout.controlHeight(26)
+        let checkH = max(
+            GotooScaledSheetLayout.controlHeight(DesignTokens.minPointerTargetSize),
+            max(ceil(generateCRCCheck.intrinsicContentSize.height), ceil(overwriteCheck.intrinsicContentSize.height))
+        )
+        let btnH = GotooScaledSheetLayout.controlHeight(28)
+        let rowGap = GotooScaledSheetLayout.rowSpacing(10)
+        let docPadV = GotooScaledSheetLayout.rowSpacing(14)
+        let docPadL: CGFloat = 12
+        let docPadR: CGFloat = 14
+        let labelGap: CGFloat = 10
+        let footerBottom = GotooScaledSheetLayout.rowSpacing(14)
+        let footerGap = GotooScaledSheetLayout.rowSpacing(12)
+        let footerHeight = footerBottom + btnH + footerGap
+        let topMargin = GotooScaledSheetLayout.rowSpacing(18)
+
+        let labelW = GotooScaledSheetLayout.labelWidth(for: formLabels, minimum: 86, padding: 6)
+        let fieldX = docPadL + labelW + labelGap
+        let browseW = GotooScaledSheetLayout.buttonWidth(for: browseBtn, minimum: 74, extraPadding: 8)
+        let okW = GotooScaledSheetLayout.buttonWidth(for: okBtn, minimum: 84, extraPadding: 8)
+        let cancelW = GotooScaledSheetLayout.buttonWidth(for: cancelBtn, minimum: 76, extraPadding: 8)
+
+        let showSummary = !summaryLabel.stringValue.isEmpty
+        let showError = !validationErrorLabel.isHidden && !validationErrorLabel.stringValue.isEmpty
+
+        let desiredW = max(GotooScaledSheetLayout.textHeight(492), fieldX + 260 + docPadR + 36)
+        let visibleFrame = visibleScreenFrameOverrideForTesting ?? win.screen?.visibleFrame
+
+        let previewFieldW = max(180, desiredW - 34 - fieldX - docPadR)
+        let summaryH =
+            showSummary
+            ? GotooScaledSheetLayout.wrappingTextHeight(
+                for: summaryLabel.stringValue,
+                font: hintFont,
+                width: previewFieldW,
+                minimum: GotooScaledSheetLayout.singleLineHeight(for: hintFont, minimum: 16)
+            ) : 0
+        let errorH =
+            showError
+            ? GotooScaledSheetLayout.wrappingTextHeight(
+                for: validationErrorLabel.stringValue,
+                font: hintFont,
+                width: previewFieldW,
+                minimum: GotooScaledSheetLayout.singleLineHeight(for: hintFont, minimum: 16)
+            ) : 0
+
+        var docH = docPadV + fieldH * 4 + rowGap * 3 + rowGap + checkH + rowGap + checkH + docPadV
+        if showSummary { docH += rowGap + summaryH }
+        if showError { docH += rowGap + errorH }
+
+        let desiredH = max(310, footerHeight + docH + 2 + topMargin)
+        let bounded = GotooScaledSheetLayout.boundedSheetSize(
+            desired: NSSize(width: desiredW, height: desiredH),
+            minSize: NSSize(width: 472, height: 310),
+            screenVisibleFrame: visibleFrame
+        )
+        GotooScaledSheetLayout.applyContentSize(bounded, to: win)
+
+        let width = content.bounds.width
+        let height = content.bounds.height
+        let cardH = max(120, height - footerHeight - topMargin)
+        formCard.frame = NSRect(x: 16, y: footerHeight, width: width - 32, height: cardH)
+        formScrollView.frame = formCard.frame.insetBy(dx: 1, dy: 1)
+
+        let docW = max(240, formScrollView.contentSize.width)
+        let fieldW = max(160, docW - fieldX - docPadR)
+        formDocumentView.frame = NSRect(x: 0, y: 0, width: docW, height: max(docH, formScrollView.contentSize.height))
+
+        var y = docPadV
+        sourceLabel.frame = NSRect(x: docPadL, y: y, width: labelW, height: fieldH)
+        sourceValueLabel.frame = NSRect(x: fieldX, y: y, width: fieldW, height: fieldH)
+        y += fieldH + rowGap
+
+        modeLabel.frame = NSRect(x: docPadL, y: y, width: labelW, height: fieldH)
+        modePopUp.frame = NSRect(x: fieldX, y: y, width: min(fieldW, 220), height: fieldH)
+        y += fieldH + rowGap
+
+        sizeLabel.frame = NSRect(x: docPadL, y: y, width: labelW, height: fieldH)
+        presetPopUp.frame = NSRect(x: fieldX, y: y, width: min(fieldW, 220), height: fieldH)
+        let unitW: CGFloat = 78
+        let customW = max(90, min(140, fieldW - unitW - 8))
+        customSizeField.frame = NSRect(x: fieldX, y: y, width: customW, height: fieldH)
+        unitPopUp.frame = NSRect(x: customSizeField.frame.maxX + 8, y: y, width: unitW, height: fieldH)
+        partCountField.frame = NSRect(x: fieldX, y: y, width: min(120, fieldW), height: fieldH)
+        y += fieldH + rowGap
+
+        destinationLabel.frame = NSRect(x: docPadL, y: y, width: labelW, height: fieldH)
+        let destFieldW = max(100, fieldW - browseW - 8)
+        destinationField.frame = NSRect(x: fieldX, y: y, width: destFieldW, height: fieldH)
+        browseBtn.frame = NSRect(x: destinationField.frame.maxX + 8, y: y, width: browseW, height: fieldH)
+        y += fieldH + rowGap
+
+        generateCRCCheck.frame = NSRect(x: fieldX, y: y, width: fieldW, height: checkH)
+        y += checkH + rowGap
+
+        overwriteCheck.frame = NSRect(x: fieldX, y: y, width: fieldW, height: checkH)
+        y += checkH
+
+        if showSummary {
+            y += rowGap
+            summaryLabel.frame = NSRect(x: fieldX, y: y, width: fieldW, height: summaryH)
+            y += summaryH
+        } else {
+            summaryLabel.frame = .zero
+        }
+
+        if showError {
+            y += rowGap
+            validationErrorLabel.frame = NSRect(x: fieldX, y: y, width: fieldW, height: errorH)
+        } else {
+            validationErrorLabel.frame = .zero
+        }
+
+        okBtn.frame = NSRect(x: width - 16 - okW, y: footerBottom, width: okW, height: btnH)
+        cancelBtn.frame = NSRect(x: okBtn.frame.minX - 8 - cancelW, y: footerBottom, width: cancelW, height: btnH)
+    }
+
+    @objc private func browseDestination() {
+        let panel = NSOpenPanel()
+        panel.canChooseFiles = false
+        panel.canChooseDirectories = true
+        panel.canCreateDirectories = true
+        panel.allowsMultipleSelection = false
+        panel.directoryURL = destinationDirectory
+        panel.title = GotooL10n.text("fileTools.splitCombine.chooseDestinationTitle", defaultValue: "Choose Destination Folder")
+        let hostWindow = window
+        Task { @MainActor [weak self] in
+            guard let url = await WindowSheetCoordinator.presentSingleOpenPanel(panel, in: hostWindow) else { return }
+            guard let self else { return }
+            self.destinationDirectory = url
+            self.destinationField.stringValue = url.path
+            self.refreshPlanSummary()
+            self.applyTextScale()
+        }
+    }
+
+    @objc private func cancel() {
+        window?.close()
+    }
+
+    @objc private func confirm() {
+        refreshPlanSummary()
+        guard okBtn.isEnabled, let options = currentSplitOptions() else {
+            if let err = lastValidationError {
+                showValidationError(err, announce: true)
+            }
+            applyTextScale()
+            return
+        }
+        onConfirm?(options)
+        window?.close()
+    }
+
+    public func windowWillClose(_ notification: Notification) {
+        announcementService.cancelPending(for: .fileTools)
+    }
+}
+
+// MARK: - Combine Files Sheet
+
+@MainActor
+public final class CombineFilesWindowController:
+    GotooAccessibleWindowController,
+    NSWindowDelegate,
+    GotooThemeable,
+    TextScaleResponsive,
+    NSTableViewDataSource,
+    NSTableViewDelegate
+{
+    private enum ColumnID {
+        static let index = NSUserInterfaceItemIdentifier("combine.index")
+        static let name = NSUserInterfaceItemIdentifier("combine.name")
+        static let size = NSUserInterfaceItemIdentifier("combine.size")
+    }
+
+    public var onConfirm: ((FileSplitCombineService.CombineOptions) -> Void)?
+    public var announcementService: AccessibilityAnnouncementService = .shared
+    public private(set) var lastValidationError: String?
+
+    public private(set) var partURLs: [URL]
+    public private(set) var crcFileURL: URL?
+    public private(set) var crcManifest: FileSplitCombineService.CRCFileManifest?
+    public private(set) var destinationDirectory: URL
+
+    private let listCard = GotooCardView(frame: .zero)
+    private let tableScrollView = NSScrollView(frame: .zero)
+    internal let tableView = NSTableView(frame: .zero)
+
+    private let moveUpBtn = GotooPillButton(
+        title: GotooL10n.text("fileTools.combine.moveUp", defaultValue: "Move Up"),
+        style: .neutral
+    )
+    private let moveDownBtn = GotooPillButton(
+        title: GotooL10n.text("fileTools.combine.moveDown", defaultValue: "Move Down"),
+        style: .neutral
+    )
+    private let addPartsBtn = GotooPillButton(
+        title: GotooL10n.text("fileTools.combine.addParts", defaultValue: "Add…"),
+        style: .neutral
+    )
+    private let removePartBtn = GotooPillButton(
+        title: GotooL10n.text("fileTools.combine.removePart", defaultValue: "Remove"),
+        style: .neutral
+    )
+
+    private let formCard = GotooCardView(frame: .zero)
+    private let outputNameLabel = NSTextField.gotooOpticallyCenteredLabel(
+        GotooL10n.text("fileTools.combine.label.outputName", defaultValue: "Output Name"),
+        font: DesignTokens.fontSmall(11.5),
+        alignment: .right
+    )
+    internal let outputNameField = GotooCapsuleTextField(frame: .zero)
+    private let destinationLabel = NSTextField.gotooOpticallyCenteredLabel(
+        GotooL10n.text("fileTools.combine.label.destination", defaultValue: "Destination"),
+        font: DesignTokens.fontSmall(11.5),
+        alignment: .right
+    )
+    internal let destinationField = GotooCapsuleTextField(frame: .zero)
+    private let browseBtn = GotooPillButton(
+        title: GotooL10n.text("fileTools.splitCombine.browse", defaultValue: "Browse…"),
+        style: .neutral
+    )
+    private let crcLabel = NSTextField.gotooOpticallyCenteredLabel(
+        GotooL10n.text("fileTools.combine.label.crc", defaultValue: "Checksum"),
+        font: DesignTokens.fontSmall(11.5),
+        alignment: .right
+    )
+    private let crcStatusLabel = NSTextField.gotooOpticallyCenteredLabel(
+        "",
+        font: DesignTokens.fontSmall(11.5),
+        alignment: .left
+    )
+    private let chooseCRCBtn = GotooPillButton(
+        title: GotooL10n.text("fileTools.combine.chooseCRC", defaultValue: "Choose .crc…"),
+        style: .neutral
+    )
+    internal let verifyCRCCheck = GotooCheckBox(
+        title: GotooL10n.text("fileTools.combine.verifyCRC", defaultValue: "Verify size and CRC32 checksum"),
+        isChecked: true
+    )
+    internal let overwriteCheck = GotooCheckBox(
+        title: GotooL10n.text("fileTools.splitCombine.allowOverwrite", defaultValue: "Overwrite existing files in destination"),
+        isChecked: false
+    )
+
+    internal let summaryLabel = NSTextField(wrappingLabelWithString: "")
+    internal let validationErrorLabel = NSTextField(wrappingLabelWithString: "")
+
+    private let cancelBtn = GotooPillButton(
+        title: GotooL10n.text("common.cancel", defaultValue: "Cancel"),
+        style: .neutral
+    )
+    internal let okBtn = GotooPillButton(
+        title: GotooL10n.text("fileTools.combine.apply", defaultValue: "Combine"),
+        style: .accent
+    )
+
+    internal var visibleScreenFrameOverrideForTesting: NSRect?
+    internal var formCardForTesting: GotooCardView { formCard }
+
+    private var formLabels: [NSTextField] {
+        [outputNameLabel, destinationLabel, crcLabel]
+    }
+
+    public init(discovery: FileSplitCombineService.CombineDiscoveryResult, defaultDestination: URL) {
+        self.partURLs = discovery.partURLs
+        self.crcFileURL = discovery.crcFileURL
+        self.crcManifest = discovery.crcManifest
+        self.destinationDirectory = defaultDestination
+
+        let win = NSWindow(
+            contentRect: NSRect(x: 0, y: 0, width: 540, height: 470),
+            styleMask: [.titled, .closable],
+            backing: .buffered,
+            defer: false
+        )
+        win.title = GotooL10n.text("fileTools.combine.title", defaultValue: "Combine Files")
+        win.isReleasedWhenClosed = false
+        super.init(window: win)
+        win.delegate = self
+
+        guard let content = win.contentView else { return }
+        let theme = AppState.shared.resolvedTheme
+        win.appearance = theme.appearance
+        win.titlebarAppearsTransparent = true
+        win.backgroundColor = theme.windowBackground
+        content.wantsLayer = true
+        content.layer?.backgroundColor = theme.windowBackground.cgColor
+
+        listCard.showsShadow = false
+        content.addSubview(listCard)
+
+        let idxCol = NSTableColumn(identifier: ColumnID.index)
+        idxCol.title = "#"
+        idxCol.width = 36
+        idxCol.minWidth = 30
+        idxCol.maxWidth = 48
+
+        let nameCol = NSTableColumn(identifier: ColumnID.name)
+        nameCol.title = GotooL10n.text("fileTools.combine.column.part", defaultValue: "Part File")
+        nameCol.width = 320
+        nameCol.minWidth = 140
+
+        let sizeCol = NSTableColumn(identifier: ColumnID.size)
+        sizeCol.title = GotooL10n.text("fileTools.combine.column.size", defaultValue: "Size")
+        sizeCol.width = 96
+        sizeCol.minWidth = 72
+
+        tableView.addTableColumn(idxCol)
+        tableView.addTableColumn(nameCol)
+        tableView.addTableColumn(sizeCol)
+        tableView.usesAlternatingRowBackgroundColors = false
+        tableView.rowHeight = 24
+        tableView.allowsMultipleSelection = false
+        tableView.allowsEmptySelection = true
+        tableView.backgroundColor = .clear
+        tableView.dataSource = self
+        tableView.delegate = self
+
+        tableScrollView.drawsBackground = false
+        tableScrollView.borderType = .noBorder
+        tableScrollView.hasVerticalScroller = true
+        tableScrollView.autohidesScrollers = true
+        tableScrollView.documentView = tableView
+        content.addSubview(tableScrollView)
+
+        moveUpBtn.target = self
+        moveUpBtn.action = #selector(movePartUp)
+        moveDownBtn.target = self
+        moveDownBtn.action = #selector(movePartDown)
+        addPartsBtn.target = self
+        addPartsBtn.action = #selector(addParts)
+        removePartBtn.target = self
+        removePartBtn.action = #selector(removeSelectedPart)
+        for btn in [moveUpBtn, moveDownBtn, addPartsBtn, removePartBtn] {
+            content.addSubview(btn)
+        }
+
+        formCard.showsShadow = false
+        content.addSubview(formCard)
+
+        for label in formLabels {
+            label.textColor = theme.inkSecondary
+            content.addSubview(label)
+        }
+
+        outputNameField.stringValue = discovery.suggestedOutputName
+        outputNameField.onTextChanged = { [weak self] _ in
+            self?.refreshState()
+        }
+        outputNameField.onSubmit = { [weak self] _ in self?.confirm() }
+
+        destinationField.stringValue = defaultDestination.path
+        destinationField.onTextChanged = { [weak self] newText in
+            let trimmed = newText.trimmingCharacters(in: .whitespacesAndNewlines)
+            if !trimmed.isEmpty {
+                self?.destinationDirectory = URL(fileURLWithPath: trimmed)
+            }
+            self?.refreshState()
+        }
+        destinationField.onSubmit = { [weak self] _ in self?.confirm() }
+
+        browseBtn.target = self
+        browseBtn.action = #selector(browseDestination)
+
+        chooseCRCBtn.target = self
+        chooseCRCBtn.action = #selector(chooseCRCFile)
+
+        crcStatusLabel.lineBreakMode = .byTruncatingMiddle
+        verifyCRCCheck.isChecked = discovery.crcFileURL != nil
+        verifyCRCCheck.isEnabled = discovery.crcFileURL != nil
+        overwriteCheck.onToggle = { [weak self] _ in
+            self?.refreshState()
+        }
+
+        summaryLabel.font = DesignTokens.fontSmall(11)
+        summaryLabel.textColor = theme.inkSecondary
+        validationErrorLabel.font = DesignTokens.fontSmall(11)
+        validationErrorLabel.textColor = theme.danger
+        validationErrorLabel.isHidden = true
+
+        GotooAccessibilityHelpers.associateLabel(outputNameLabel, with: outputNameField)
+        GotooAccessibilityHelpers.associateLabel(destinationLabel, with: destinationField)
+
+        for v: NSView in [
+            outputNameField,
+            destinationField,
+            browseBtn,
+            crcStatusLabel,
+            chooseCRCBtn,
+            verifyCRCCheck,
+            overwriteCheck,
+            summaryLabel,
+            validationErrorLabel,
+        ] {
+            content.addSubview(v)
+        }
+
+        cancelBtn.target = self
+        cancelBtn.action = #selector(cancel)
+        okBtn.target = self
+        okBtn.action = #selector(confirm)
+        okBtn.keyEquivalent = "\r"
+        content.addSubview(cancelBtn)
+        content.addSubview(okBtn)
+
+        registerForThemeUpdates()
+        tableView.reloadData()
+        refreshState()
+        applyTheme()
+        rebuildKeyViewLoop()
+    }
+
+    required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
+
+    public override func preferredInitialFirstResponder() -> NSView? {
+        outputNameField.textField
+    }
+
+    public func currentCombineOptions() -> FileSplitCombineService.CombineOptions? {
+        let trimmedName = outputNameField.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
+        let destPath = destinationField.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !partURLs.isEmpty, FileSplitCombineService.isValidSinglePathComponent(trimmedName), !destPath.isEmpty else { return nil }
+        return FileSplitCombineService.CombineOptions(
+            partURLs: partURLs,
+            destinationDirectory: URL(fileURLWithPath: destPath),
+            outputFileName: trimmedName,
+            crcFileURL: crcFileURL,
+            verifyCRC: verifyCRCCheck.isChecked && crcFileURL != nil,
+            allowOverwrite: overwriteCheck.isChecked
+        )
+    }
+
+    internal func movePartUpForTesting(at index: Int) {
+        guard index > 0, index < partURLs.count else { return }
+        partURLs.swapAt(index, index - 1)
+        tableView.reloadData()
+        tableView.selectRowIndexes(IndexSet(integer: index - 1), byExtendingSelection: false)
+        refreshState()
+    }
+
+    internal func movePartDownForTesting(at index: Int) {
+        guard index >= 0, index + 1 < partURLs.count else { return }
+        partURLs.swapAt(index, index + 1)
+        tableView.reloadData()
+        tableView.selectRowIndexes(IndexSet(integer: index + 1), byExtendingSelection: false)
+        refreshState()
+    }
+
+    internal func removePartForTesting(at index: Int) {
+        guard partURLs.indices.contains(index) else { return }
+        partURLs.remove(at: index)
+        tableView.reloadData()
+        refreshState()
+    }
+
+    internal func triggerConfirmForTesting() {
+        confirm()
+    }
+
+    // MARK: - NSTableViewDataSource / Delegate
+
+    public func numberOfRows(in tableView: NSTableView) -> Int {
+        partURLs.count
+    }
+
+    public func tableView(_ tableView: NSTableView, viewFor tableColumn: NSTableColumn?, row: Int) -> NSView? {
+        guard partURLs.indices.contains(row), let colID = tableColumn?.identifier else { return nil }
+        let theme = AppState.shared.resolvedTheme
+        let url = partURLs[row]
+        let text: String
+        let alignment: NSTextAlignment
+        let font: NSFont
+
+        switch colID {
+        case ColumnID.index:
+            text = "\(row + 1)"
+            alignment = .right
+            font = DesignTokens.fontMonoDigits(11)
+        case ColumnID.name:
+            text = url.lastPathComponent
+            alignment = .left
+            font = DesignTokens.fontSmall(11.5)
+        case ColumnID.size:
+            let bytes = (try? url.resourceValues(forKeys: [.fileSizeKey]).fileSize).map(Int64.init) ?? 0
+            text = FileSizeFormatter.formatCompact(bytes)
+            alignment = .right
+            font = DesignTokens.fontMonoDigits(11)
+        default:
+            text = ""
+            alignment = .left
+            font = DesignTokens.fontSmall(11.5)
+        }
+
+        let label = NSTextField.gotooOpticallyCenteredLabel(text, font: font, alignment: alignment)
+        label.lineBreakMode = .byTruncatingMiddle
+        label.textColor = colID == ColumnID.name ? theme.inkPrimary : theme.inkSecondary
+        return label
+    }
+
+    public func tableViewSelectionDidChange(_ notification: Notification) {
+        updatePartButtons()
+    }
+
+    private func updatePartButtons() {
+        let row = tableView.selectedRow
+        let valid = row >= 0 && row < partURLs.count
+        moveUpBtn.isEnabled = valid && row > 0
+        moveDownBtn.isEnabled = valid && row + 1 < partURLs.count
+        removePartBtn.isEnabled = valid
+    }
+
+    private func refreshState() {
+        updatePartButtons()
+
+        if let crcFileURL {
+            if let manifest = crcManifest {
+                crcStatusLabel.stringValue = "\(crcFileURL.lastPathComponent) (CRC32: \(manifest.crc32Hex))"
+            } else {
+                crcStatusLabel.stringValue = crcFileURL.lastPathComponent
+            }
+            verifyCRCCheck.isEnabled = true
+        } else {
+            crcStatusLabel.stringValue = GotooL10n.text("fileTools.combine.noCRCFound", defaultValue: "No .crc file selected")
+            verifyCRCCheck.isChecked = false
+            verifyCRCCheck.isEnabled = false
+        }
+
+        let totalBytes: Int64 = partURLs.reduce(Int64(0)) { acc, url in
+            let size = (try? url.resourceValues(forKeys: [.fileSizeKey]).fileSize).map(Int64.init) ?? 0
+            return acc + max(0, size)
+        }
+        var summary = String(
+            format: GotooL10n.text("fileTools.combine.summaryFormat", defaultValue: "%lld parts · %@ total"),
+            Int64(partURLs.count),
+            FileSizeFormatter.formatCompact(totalBytes)
+        )
+        if let free = FileSplitCombineService.availableDiskSpace(at: destinationDirectory) {
+            let freeText = String(
+                format: GotooL10n.text("fileTools.splitCombine.freeSpaceFormat", defaultValue: "%@ free"),
+                FileSizeFormatter.formatCompact(free)
+            )
+            summary += " · \(freeText)"
+        }
+        summaryLabel.stringValue = summary
+
+        let trimmedName = outputNameField.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
+        if partURLs.isEmpty {
+            showValidationError(
+                GotooL10n.text("fileTools.combine.error.noPartsSelected", defaultValue: "Select at least one part file to combine."),
+                announce: false
+            )
+            okBtn.isEnabled = false
+            return
+        }
+        if !FileSplitCombineService.isValidSinglePathComponent(trimmedName) {
+            showValidationError(
+                GotooL10n.text("fileTools.combine.error.invalidOutputName", defaultValue: "Output file name is invalid."),
+                announce: false
+            )
+            okBtn.isEnabled = false
+            return
+        }
+        let targetURL = destinationDirectory.appendingPathComponent(trimmedName)
+        if !overwriteCheck.isChecked && FileManager.default.fileExists(atPath: targetURL.path) {
+            showValidationError(
+                String(
+                    format: GotooL10n.text(
+                        "fileTools.splitCombine.error.destinationExistsFormat",
+                        defaultValue: "Destination already contains existing file(s): %@"
+                    ),
+                    trimmedName
+                ),
+                announce: false
+            )
+            okBtn.isEnabled = false
+            return
+        }
+        if let free = FileSplitCombineService.availableDiskSpace(at: destinationDirectory), free < totalBytes {
+            showValidationError(
+                String(
+                    format: GotooL10n.text(
+                        "fileTools.splitCombine.error.insufficientDiskSpaceFormat",
+                        defaultValue: "Not enough free disk space in destination (need %@, available %@)."
+                    ),
+                    FileSizeFormatter.formatCompact(totalBytes),
+                    FileSizeFormatter.formatCompact(free)
+                ),
+                announce: false
+            )
+            okBtn.isEnabled = false
+            return
+        }
+
+        clearValidationError()
+        okBtn.isEnabled = true
+    }
+
+    private func showValidationError(_ message: String, announce: Bool) {
+        lastValidationError = message
+        validationErrorLabel.isHidden = false
+        validationErrorLabel.setAccessibleStatus(
+            message,
+            priority: .high,
+            channel: .fileTools,
+            service: announcementService,
+            element: window,
+            announce: announce
+        )
+    }
+
+    private func clearValidationError() {
+        lastValidationError = nil
+        validationErrorLabel.stringValue = ""
+        validationErrorLabel.isHidden = true
+    }
+
+    public func applyTheme() {
+        let theme = AppState.shared.resolvedTheme
+        window?.appearance = theme.appearance
+        window?.backgroundColor = theme.windowBackground
+        window?.contentView?.layer?.backgroundColor = theme.windowBackground.cgColor
+        for label in formLabels {
+            label.textColor = theme.inkSecondary
+        }
+        crcStatusLabel.textColor = theme.inkPrimary
+        summaryLabel.textColor = theme.inkSecondary
+        validationErrorLabel.textColor = theme.danger
+        outputNameField.applyTheme()
+        destinationField.applyTheme()
+        listCard.needsDisplay = true
+        formCard.needsDisplay = true
+        tableView.reloadData()
+        for btn in [moveUpBtn, moveDownBtn, addPartsBtn, removePartBtn, browseBtn, chooseCRCBtn, cancelBtn, okBtn] {
+            btn.needsDisplay = true
+        }
+        verifyCRCCheck.needsDisplay = true
+        overwriteCheck.needsDisplay = true
+        applyTextScale()
+    }
+
+    public func applyTextScale() {
+        guard let win = window, let content = win.contentView else { return }
+
+        let labelFont = DesignTokens.fontSmall(11.5)
+        let hintFont = DesignTokens.fontSmall(11)
+        let buttonFont = DesignTokens.fontMedium(11)
+
+        for label in formLabels {
+            label.font = labelFont
+        }
+        crcStatusLabel.font = labelFont
+        summaryLabel.font = hintFont
+        validationErrorLabel.font = hintFont
+        outputNameField.applyTextScale()
+        destinationField.applyTextScale()
+        verifyCRCCheck.applyTextScale()
+        overwriteCheck.applyTextScale()
+        for btn in [moveUpBtn, moveDownBtn, addPartsBtn, removePartBtn, browseBtn, chooseCRCBtn, cancelBtn, okBtn] {
+            btn.font = buttonFont
+        }
+
+        let fieldH = GotooScaledSheetLayout.controlHeight(26)
+        let checkH = max(
+            GotooScaledSheetLayout.controlHeight(DesignTokens.minPointerTargetSize),
+            max(ceil(verifyCRCCheck.intrinsicContentSize.height), ceil(overwriteCheck.intrinsicContentSize.height))
+        )
+        let btnH = GotooScaledSheetLayout.controlHeight(28)
+        let listBtnH = GotooScaledSheetLayout.controlHeight(24)
+        let rowGap = GotooScaledSheetLayout.rowSpacing(8)
+        let footerBottom = GotooScaledSheetLayout.rowSpacing(14)
+        let footerGap = GotooScaledSheetLayout.rowSpacing(10)
+        let footerHeight = footerBottom + btnH + footerGap
+        let topMargin = GotooScaledSheetLayout.rowSpacing(16)
+        let listHeight: CGFloat = 148
+
+        let desiredW = GotooScaledSheetLayout.textHeight(540)
+        let desiredH = max(470, footerHeight + 190 + listBtnH + listHeight + topMargin + 36)
+        let visibleFrame = visibleScreenFrameOverrideForTesting ?? win.screen?.visibleFrame
+        let bounded = GotooScaledSheetLayout.boundedSheetSize(
+            desired: NSSize(width: desiredW, height: desiredH),
+            minSize: NSSize(width: 500, height: 450),
+            screenVisibleFrame: visibleFrame
+        )
+        GotooScaledSheetLayout.applyContentSize(bounded, to: win)
+
+        let width = content.bounds.width
+        let height = content.bounds.height
+
+        let listTop = height - topMargin
+        listCard.frame = NSRect(x: 16, y: listTop - listHeight, width: width - 32, height: listHeight)
+        tableScrollView.frame = listCard.frame.insetBy(dx: 1, dy: 1)
+
+        let listBtnY = listCard.frame.minY - rowGap - listBtnH
+        let upW = GotooScaledSheetLayout.buttonWidth(for: moveUpBtn, minimum: 76, extraPadding: 6)
+        let downW = GotooScaledSheetLayout.buttonWidth(for: moveDownBtn, minimum: 86, extraPadding: 6)
+        let addW = GotooScaledSheetLayout.buttonWidth(for: addPartsBtn, minimum: 66, extraPadding: 6)
+        let remW = GotooScaledSheetLayout.buttonWidth(for: removePartBtn, minimum: 72, extraPadding: 6)
+
+        moveUpBtn.frame = NSRect(x: 16, y: listBtnY, width: upW, height: listBtnH)
+        moveDownBtn.frame = NSRect(x: moveUpBtn.frame.maxX + 6, y: listBtnY, width: downW, height: listBtnH)
+        removePartBtn.frame = NSRect(x: width - 16 - remW, y: listBtnY, width: remW, height: listBtnH)
+        addPartsBtn.frame = NSRect(x: removePartBtn.frame.minX - 6 - addW, y: listBtnY, width: addW, height: listBtnH)
+
+        let formCardTop = listBtnY - rowGap
+        let formCardH = max(140, formCardTop - footerHeight)
+        formCard.frame = NSRect(x: 16, y: footerHeight, width: width - 32, height: formCardH)
+
+        let labelW = GotooScaledSheetLayout.labelWidth(for: formLabels, minimum: 88, padding: 6)
+        let labelX: CGFloat = 28
+        let fieldX = labelX + labelW + 10
+        let fieldW = max(180, width - 28 - fieldX)
+        let browseW = GotooScaledSheetLayout.buttonWidth(for: browseBtn, minimum: 74, extraPadding: 8)
+        let crcBtnW = GotooScaledSheetLayout.buttonWidth(for: chooseCRCBtn, minimum: 96, extraPadding: 8)
+
+        var y = formCard.frame.maxY - 12 - fieldH
+        outputNameLabel.frame = NSRect(x: labelX, y: y, width: labelW, height: fieldH)
+        outputNameField.frame = NSRect(x: fieldX, y: y, width: fieldW, height: fieldH)
+
+        y -= fieldH + rowGap
+        destinationLabel.frame = NSRect(x: labelX, y: y, width: labelW, height: fieldH)
+        let destW = max(100, fieldW - browseW - 8)
+        destinationField.frame = NSRect(x: fieldX, y: y, width: destW, height: fieldH)
+        browseBtn.frame = NSRect(x: destinationField.frame.maxX + 8, y: y, width: browseW, height: fieldH)
+
+        y -= fieldH + rowGap
+        crcLabel.frame = NSRect(x: labelX, y: y, width: labelW, height: fieldH)
+        let crcTextW = max(80, fieldW - crcBtnW - 8)
+        crcStatusLabel.frame = NSRect(x: fieldX, y: y, width: crcTextW, height: fieldH)
+        chooseCRCBtn.frame = NSRect(x: crcStatusLabel.frame.maxX + 8, y: y, width: crcBtnW, height: fieldH)
+
+        y -= checkH + rowGap
+        verifyCRCCheck.frame = NSRect(x: fieldX, y: y, width: fieldW, height: checkH)
+
+        y -= checkH + 4
+        overwriteCheck.frame = NSRect(x: fieldX, y: y, width: fieldW, height: checkH)
+
+        let lineH = GotooScaledSheetLayout.singleLineHeight(for: hintFont, minimum: 16)
+        y -= lineH + 6
+        summaryLabel.frame = NSRect(x: fieldX, y: y, width: fieldW, height: lineH)
+
+        if !validationErrorLabel.isHidden && !validationErrorLabel.stringValue.isEmpty {
+            y -= lineH + 4
+            validationErrorLabel.frame = NSRect(x: fieldX, y: y, width: fieldW, height: lineH)
+        } else {
+            validationErrorLabel.frame = .zero
+        }
+
+        let okW = GotooScaledSheetLayout.buttonWidth(for: okBtn, minimum: 86, extraPadding: 8)
+        let cancelW = GotooScaledSheetLayout.buttonWidth(for: cancelBtn, minimum: 76, extraPadding: 8)
+        okBtn.frame = NSRect(x: width - 16 - okW, y: footerBottom, width: okW, height: btnH)
+        cancelBtn.frame = NSRect(x: okBtn.frame.minX - 8 - cancelW, y: footerBottom, width: cancelW, height: btnH)
+    }
+
+    @objc private func movePartUp() {
+        movePartUpForTesting(at: tableView.selectedRow)
+    }
+
+    @objc private func movePartDown() {
+        movePartDownForTesting(at: tableView.selectedRow)
+    }
+
+    @objc private func removeSelectedPart() {
+        removePartForTesting(at: tableView.selectedRow)
+    }
+
+    @objc private func addParts() {
+        let panel = NSOpenPanel()
+        panel.canChooseFiles = true
+        panel.canChooseDirectories = false
+        panel.allowsMultipleSelection = true
+        panel.directoryURL = partURLs.first?.deletingLastPathComponent() ?? destinationDirectory
+        panel.title = GotooL10n.text("fileTools.combine.addPartsTitle", defaultValue: "Add Part Files")
+        let hostWindow = window
+        Task { @MainActor [weak self] in
+            guard let urls = await WindowSheetCoordinator.presentOpenPanel(panel, in: hostWindow), !urls.isEmpty else { return }
+            guard let self else { return }
+            let existing = Set(self.partURLs.map { $0.standardizedFileURL.path })
+            let added = urls.filter { FileSplitCombineService.isLocalRegularFile($0) && !existing.contains($0.standardizedFileURL.path) }
+            if !added.isEmpty {
+                self.partURLs.append(contentsOf: added)
+                self.tableView.reloadData()
+                self.refreshState()
+            }
+        }
+    }
+
+    @objc private func browseDestination() {
+        let panel = NSOpenPanel()
+        panel.canChooseFiles = false
+        panel.canChooseDirectories = true
+        panel.canCreateDirectories = true
+        panel.allowsMultipleSelection = false
+        panel.directoryURL = destinationDirectory
+        panel.title = GotooL10n.text("fileTools.splitCombine.chooseDestinationTitle", defaultValue: "Choose Destination Folder")
+        let hostWindow = window
+        Task { @MainActor [weak self] in
+            guard let url = await WindowSheetCoordinator.presentSingleOpenPanel(panel, in: hostWindow) else { return }
+            guard let self else { return }
+            self.destinationDirectory = url
+            self.destinationField.stringValue = url.path
+            self.refreshState()
+            self.applyTextScale()
+        }
+    }
+
+    @objc private func chooseCRCFile() {
+        let panel = NSOpenPanel()
+        panel.canChooseFiles = true
+        panel.canChooseDirectories = false
+        panel.allowsMultipleSelection = false
+        panel.directoryURL = crcFileURL?.deletingLastPathComponent() ?? partURLs.first?.deletingLastPathComponent()
+        panel.title = GotooL10n.text("fileTools.combine.chooseCRCTitle", defaultValue: "Choose .crc Checksum File")
+        let hostWindow = window
+        Task { @MainActor [weak self] in
+            guard let url = await WindowSheetCoordinator.presentSingleOpenPanel(panel, in: hostWindow) else { return }
+            guard let self else { return }
+            switch FileSplitCombineService.CRCFileManifest.parse(from: url) {
+            case .success(let manifest):
+                self.crcFileURL = url
+                self.crcManifest = manifest
+                self.verifyCRCCheck.isChecked = true
+                if self.outputNameField.stringValue.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                    self.outputNameField.stringValue = manifest.filename
+                }
+                self.refreshState()
+                self.applyTextScale()
+            case .failure(let err):
+                self.showValidationError(err.message, announce: true)
+                self.applyTextScale()
+            }
+        }
+    }
+
+    @objc private func cancel() {
+        window?.close()
+    }
+
+    @objc private func confirm() {
+        refreshState()
+        guard okBtn.isEnabled, let options = currentCombineOptions() else {
+            if let err = lastValidationError {
+                showValidationError(err, announce: true)
+            }
+            applyTextScale()
+            return
+        }
+        onConfirm?(options)
+        window?.close()
+    }
+
+    public func windowWillClose(_ notification: Notification) {
+        announcementService.cancelPending(for: .fileTools)
+    }
+}

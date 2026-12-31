@@ -70,6 +70,8 @@ public final class TaskQueue {
         case extract = "解压"
         case download = "下载"
         case upload = "上传"
+        case split = "Split"
+        case combine = "Combine"
 
         public var localizedTitle: String {
             switch self {
@@ -85,6 +87,10 @@ public final class TaskQueue {
                 return GotooL10n.text("taskQueue.kind.download", defaultValue: "Download")
             case .upload:
                 return GotooL10n.text("taskQueue.kind.upload", defaultValue: "Upload")
+            case .split:
+                return GotooL10n.text("taskQueue.kind.split", defaultValue: "Split")
+            case .combine:
+                return GotooL10n.text("taskQueue.kind.combine", defaultValue: "Combine")
             }
         }
     }
@@ -175,6 +181,8 @@ public final class TaskQueue {
         )
         case remoteSync(work: @Sendable (TaskItem, @escaping @Sendable (Double, Int64, Int64) -> Void) -> OpResult)
         case remoteAsync(work: @Sendable (TaskItem, @escaping @Sendable (Double, Int64, Int64) -> Void) async -> OpResult)
+        case split(options: FileSplitCombineService.SplitOptions)
+        case combine(options: FileSplitCombineService.CombineOptions)
         case custom(work: @Sendable () -> OpResult)
     }
 
@@ -1004,6 +1012,61 @@ public final class TaskQueue {
         return task
     }
 
+    /// Enqueues a streaming local file split job with live throughput/ETA and cooperative pause/cancel.
+    @discardableResult
+    public func enqueueSplit(options: FileSplitCombineService.SplitOptions) -> TaskItem {
+        let title = String(
+            format: GotooL10n.text("taskQueue.split.titleFormat", defaultValue: "Split %@ → %@"),
+            options.sourceURL.lastPathComponent,
+            options.destinationDirectory.lastPathComponent
+        )
+        let sourceDirs = options.sourceURL.isFileURL ? [options.sourceURL.deletingLastPathComponent()] : []
+        let task = TaskItem(
+            kind: .split,
+            title: title,
+            destination: options.destinationDirectory,
+            sourceDirectories: sourceDirs,
+            isSessionOnly: true
+        )
+        task.transferDescriptor = .split(options: options)
+        prepareExecutionClosures(for: task, overrideLocalURLs: nil)
+        tasks.append(task)
+        emitChange()
+        pump()
+        return task
+    }
+
+    /// Enqueues a streaming local file combine job with optional CRC32 verification and cooperative pause/cancel.
+    @discardableResult
+    public func enqueueCombine(options: FileSplitCombineService.CombineOptions) -> TaskItem {
+        let title = String(
+            format: GotooL10n.text("taskQueue.combine.titleFormat", defaultValue: "Combine %lld parts → %@"),
+            Int64(options.partURLs.count),
+            options.outputFileName
+        )
+        var seenDirs = Set<String>()
+        var sourceDirs: [URL] = []
+        for url in options.partURLs where url.isFileURL {
+            let parent = url.deletingLastPathComponent()
+            if seenDirs.insert(parent.standardizedFileURL.path).inserted {
+                sourceDirs.append(parent)
+            }
+        }
+        let task = TaskItem(
+            kind: .combine,
+            title: title,
+            destination: options.destinationDirectory,
+            sourceDirectories: sourceDirs,
+            isSessionOnly: true
+        )
+        task.transferDescriptor = .combine(options: options)
+        prepareExecutionClosures(for: task, overrideLocalURLs: nil)
+        tasks.append(task)
+        emitChange()
+        pump()
+        return task
+    }
+
     /// 供测试或自定义后台步骤直接入队。
     @discardableResult
     public func enqueueCustom(
@@ -1110,7 +1173,7 @@ public final class TaskQueue {
                         taskItem.completedPairs = [(from: first.url, to: targetDir)]
                     }
                     return res
-                case .download, .upload:
+                case .download, .upload, .split, .combine:
                     return .success(())
                 }
             }
@@ -1123,6 +1186,51 @@ public final class TaskQueue {
         case .remoteAsync(let work):
             task.workClosure = nil
             task.asyncWorkClosure = work
+        case .split(let options):
+            task.asyncWorkClosure = nil
+            task.workClosure = { [weak self] taskItem in
+                let report = Self.makeProgressReporter(queue: self, task: taskItem)
+                let res = FileSplitCombineService.split(
+                    options: options,
+                    pauseGate: taskItem.pauseGate,
+                    progress: { done, total in
+                        let ratio = total > 0 ? min(1.0, Double(done) / Double(total)) : 1.0
+                        report(ratio, done, total)
+                    }
+                )
+                switch res {
+                case .success(let splitResult):
+                    var outputs = splitResult.partURLs
+                    if let crcURL = splitResult.crcFileURL {
+                        outputs.append(crcURL)
+                    }
+                    taskItem.completedPairs = outputs.map { (from: options.sourceURL, to: $0) }
+                    return .success(())
+                case .failure(let err):
+                    return .failure(err)
+                }
+            }
+        case .combine(let options):
+            task.asyncWorkClosure = nil
+            task.workClosure = { [weak self] taskItem in
+                let report = Self.makeProgressReporter(queue: self, task: taskItem)
+                let res = FileSplitCombineService.combine(
+                    options: options,
+                    pauseGate: taskItem.pauseGate,
+                    progress: { done, total in
+                        let ratio = total > 0 ? min(1.0, Double(done) / Double(total)) : 1.0
+                        report(ratio, done, total)
+                    }
+                )
+                switch res {
+                case .success(let combineResult):
+                    let sourceRef = options.partURLs.first ?? options.destinationDirectory
+                    taskItem.completedPairs = [(from: sourceRef, to: combineResult.outputURL)]
+                    return .success(())
+                case .failure(let err):
+                    return .failure(err)
+                }
+            }
         case .custom(let work):
             task.asyncWorkClosure = nil
             task.workClosure = { _ in work() }
@@ -1545,7 +1653,10 @@ public final class TaskQueue {
                 }
                 let pairs = task.completedPairs
                 task.completedPairs = []
-                if !pairs.isEmpty && (task.kind == .move || task.kind == .copy || task.kind == .compress || task.kind == .extract) {
+                if !pairs.isEmpty
+                    && (task.kind == .move || task.kind == .copy || task.kind == .compress || task.kind == .extract
+                        || task.kind == .split || task.kind == .combine)
+                {
                     onTransferCompleted?(task.kind, pairs)
                 }
                 task.transferDescriptor = nil

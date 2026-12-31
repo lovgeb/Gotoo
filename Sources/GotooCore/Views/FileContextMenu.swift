@@ -58,6 +58,8 @@ public final class FileContextMenu: NSObject {
         case resetFolderAppearance
         case compress
         case compressWithOptions
+        case splitFile
+        case combineFiles
         case browseArchive
         case openArchiveWithSystem
         case extract
@@ -1351,6 +1353,27 @@ public final class FileContextMenu: NSObject {
         archiveSub.autoenablesItems = false
         add(archiveSub, GotooL10n.text("contextMenu.compressToZip", defaultValue: "Compress to ZIP"), #selector(actCompress), enabled: true)
         add(archiveSub, GotooL10n.text("contextMenu.compressOptions", defaultValue: "Compression Options…"), #selector(actCompressOpts), enabled: true)
+        let canSplit = single && FileSplitCombineService.isSplittableEntry(entries[0])
+        let canCombine = FileSplitCombineService.isCombinableSelection(entries)
+        if canSplit || canCombine {
+            archiveSub.addItem(.separator())
+            if canSplit {
+                add(
+                    archiveSub,
+                    GotooL10n.text("contextMenu.splitFile", defaultValue: "Split File…"),
+                    #selector(actSplitFile),
+                    enabled: true
+                )
+            }
+            if canCombine {
+                add(
+                    archiveSub,
+                    GotooL10n.text("contextMenu.combineFiles", defaultValue: "Combine Files…"),
+                    #selector(actCombineFiles),
+                    enabled: true
+                )
+            }
+        }
         if single && entries[0].isArchive {
             archiveSub.addItem(.separator())
             add(
@@ -2170,6 +2193,8 @@ public final class FileContextMenu: NSObject {
     }
     @objc private func actCompress() { onAction?(.compress) }
     @objc private func actCompressOpts() { onAction?(.compressWithOptions) }
+    @objc private func actSplitFile() { onAction?(.splitFile) }
+    @objc private func actCombineFiles() { onAction?(.combineFiles) }
     @objc private func actBrowseArchive() { onAction?(.browseArchive) }
     @objc private func actOpenArchiveWithSystem() { onAction?(.openArchiveWithSystem) }
     @objc private func actExtract() { onAction?(.extract) }
