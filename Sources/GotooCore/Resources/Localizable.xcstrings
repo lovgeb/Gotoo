@@ -3593,6 +3593,22 @@
         }
       }
     },
+    "autoInbox.error.emptyPrompt": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Enter a rule description before adding a rule"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "请先输入规则描述，再添加规则"
+          }
+        }
+      }
+    },
     "autoInbox.error.loadFailed": {
       "localizations": {
         "en": {
@@ -3689,6 +3705,22 @@
         }
       }
     },
+    "autoInbox.pendingCell.reviewA11y": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Review changes for %@"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "预览「%@」的变更"
+          }
+        }
+      }
+    },
     "autoInbox.pendingCell.skip": {
       "localizations": {
         "en": {
@@ -3701,6 +3733,22 @@
           "stringUnit": {
             "state": "translated",
             "value": "忽略"
+          }
+        }
+      }
+    },
+    "autoInbox.pendingCell.skipA11y": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Skip suggestion for %@"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "跳过「%@」的整理建议"
           }
         }
       }
@@ -3945,6 +3993,22 @@
         }
       }
     },
+    "autoInbox.ruleCell.deleteA11y": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Delete rule %@"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "删除规则「%@」"
+          }
+        }
+      }
+    },
     "autoInbox.ruleCell.deleteTooltip": {
       "localizations": {
         "en": {
@@ -3957,6 +4021,22 @@
           "stringUnit": {
             "state": "translated",
             "value": "删除规则"
+          }
+        }
+      }
+    },
+    "autoInbox.ruleCell.editA11y": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Edit rule %@"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "编辑规则「%@」"
           }
         }
       }
@@ -3977,6 +4057,22 @@
         }
       }
     },
+    "autoInbox.ruleCell.modeA11y": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Execution mode for %@"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "规则「%@」执行方式"
+          }
+        }
+      }
+    },
     "autoInbox.ruleCell.modeTooltip": {
       "localizations": {
         "en": {
@@ -3989,6 +4085,54 @@
           "stringUnit": {
             "state": "translated",
             "value": "点击切换执行模式（先审后执 / 自动执行）"
+          }
+        }
+      }
+    },
+    "autoInbox.ruleCell.stateDisabled": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Disabled"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "已停用"
+          }
+        }
+      }
+    },
+    "autoInbox.ruleCell.stateEnabled": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Enabled"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "已启用"
+          }
+        }
+      }
+    },
+    "autoInbox.ruleCell.toggleA11y": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Toggle rule %@"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "切换规则「%@」开关"
           }
         }
       }
@@ -4137,6 +4281,22 @@
         }
       }
     },
+    "autoInbox.status.clearedAllPending": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Cleared %d pending suggestions"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "已清空 %d 条待审建议"
+          }
+        }
+      }
+    },
     "autoInbox.status.ruleAdded": {
       "localizations": {
         "en": {
@@ -4153,6 +4313,70 @@
         }
       }
     },
+    "autoInbox.status.ruleDeleted": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Deleted rule \"%@\""
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "已删除规则「%@」"
+          }
+        }
+      }
+    },
+    "autoInbox.status.ruleDisabled": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Disabled rule \"%@\""
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "已停用规则「%@」"
+          }
+        }
+      }
+    },
+    "autoInbox.status.ruleEnabled": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Enabled rule \"%@\""
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "已启用规则「%@」"
+          }
+        }
+      }
+    },
+    "autoInbox.status.ruleModeSwitched": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Switched \"%@\" to %@"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "已将规则「%@」切换为%@"
+          }
+        }
+      }
+    },
     "autoInbox.status.ruleUpdated": {
       "localizations": {
         "en": {
@@ -4165,6 +4389,22 @@
           "stringUnit": {
             "state": "translated",
             "value": "已更新规则：%@"
+          }
+        }
+      }
+    },
+    "autoInbox.status.skippedPending": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Skipped suggestion for %@"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "已跳过「%@」的整理建议"
           }
         }
       }
@@ -5838,6 +6078,22 @@
         }
       }
     },
+    "bookmarkImport.col.select": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Select"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "选择"
+          }
+        }
+      }
+    },
     "bookmarkImport.duplicate.keepBoth": {
       "localizations": {
         "en": {
@@ -6174,6 +6430,22 @@
         }
       }
     },
+    "bookmarkImport.rowCheckbox.accessibilityLabel": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Select %@ (%@)"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "选择 %@（%@）"
+          }
+        }
+      }
+    },
     "bookmarkImport.savePasswordsCheck": {
       "localizations": {
         "en": {
@@ -6314,6 +6586,38 @@
           "stringUnit": {
             "state": "translated",
             "value": "%@ · 共解析 %lld 个服务器（已选 %lld 个）"
+          }
+        }
+      }
+    },
+    "bookmarkImport.table.accessibilityHelp": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Select the server bookmarks to import"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "勾选需要导入的服务器书签"
+          }
+        }
+      }
+    },
+    "bookmarkImport.table.accessibilityLabel": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Imported Server Bookmarks"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "待导入服务器书签列表"
           }
         }
       }
@@ -15019,6 +15323,23 @@
         }
       }
     },
+    "convert.status.completedWithErrors": {
+      "comment": "Status bar message when conversion finishes with some failures",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Converted %lld item(s), %lld failed: %@"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "已完成 %lld 项，失败 %lld 项：%@"
+          }
+        }
+      }
+    },
     "convert.status.completedWithFailures.images": {
       "comment": "Completion status when an image-only batch finishes with some failures",
       "localizations": {
@@ -15083,23 +15404,6 @@
           "stringUnit": {
             "state": "translated",
             "value": "已转换 %lld 个视频（%lld 个失败）"
-          }
-        }
-      }
-    },
-    "convert.status.completedWithErrors": {
-      "comment": "Status bar message when conversion finishes with some failures",
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Converted %lld item(s), %lld failed: %@"
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "已完成 %lld 项，失败 %lld 项：%@"
           }
         }
       }
@@ -22528,6 +22832,70 @@
         }
       }
     },
+    "fileInfo.status.timestampsNoChanges": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Change Created or Modified date before applying."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "请先修改创建时间或修改时间再应用。"
+          }
+        }
+      }
+    },
+    "fileInfo.status.timestampsPartialFailure": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Updated %d items; failed: %@"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "已更新 %d 项，部分失败：%@"
+          }
+        }
+      }
+    },
+    "fileInfo.status.timestampsUpdated": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Updated timestamps"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "已更新文件时间"
+          }
+        }
+      }
+    },
+    "fileInfo.status.timestampsUpdatedBatch": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Updated timestamps for %d items"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "已更新 %d 个项目的时间"
+          }
+        }
+      }
+    },
     "fileInfo.status.unlockingItems": {
       "localizations": {
         "en": {
@@ -22572,6 +22940,166 @@
           "stringUnit": {
             "state": "translated",
             "value": "正在更新标签…"
+          }
+        }
+      }
+    },
+    "fileInfo.status.updatingTimestamps": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Updating timestamps…"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "正在更新时间…"
+          }
+        }
+      }
+    },
+    "fileInfo.timestamps.apply": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Apply Dates"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "应用时间"
+          }
+        }
+      }
+    },
+    "fileInfo.timestamps.created": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Created"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "创建时间"
+          }
+        }
+      }
+    },
+    "fileInfo.timestamps.mixedBoth": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Multiple Values"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "多个值"
+          }
+        }
+      }
+    },
+    "fileInfo.timestamps.mixedCreated": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Created: Multiple Values"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "创建时间：多个值"
+          }
+        }
+      }
+    },
+    "fileInfo.timestamps.mixedCreatedHelp": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Selected items have different creation dates. Leave unchanged to keep each item's current creation date when applying."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "所选项目具有不同的创建时间。不修改此项并在应用时将保留各项目原有的创建时间。"
+          }
+        }
+      }
+    },
+    "fileInfo.timestamps.mixedModified": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Modified: Multiple Values"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "修改时间：多个值"
+          }
+        }
+      }
+    },
+    "fileInfo.timestamps.mixedModifiedHelp": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Selected items have different modification dates. Leave unchanged to keep each item's current modification date when applying."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "所选项目具有不同的修改时间。不修改此项并在应用时将保留各项目原有的修改时间。"
+          }
+        }
+      }
+    },
+    "fileInfo.timestamps.modified": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Modified"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "修改时间"
+          }
+        }
+      }
+    },
+    "fileInfo.timestamps.title": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Timestamps"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "时间"
           }
         }
       }
@@ -29544,6 +30072,198 @@
         }
       }
     },
+    "gallery.a11y.announce.activeItem": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%@, %@, item %lld of %lld"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%@，%@，第 %lld 项，共 %lld 项"
+          }
+        }
+      }
+    },
+    "gallery.a11y.announce.activeItemNameOnly": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%@, item %lld of %lld"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%@，第 %lld 项，共 %lld 项"
+          }
+        }
+      }
+    },
+    "gallery.a11y.announce.folderCount.one": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%@, 1 item"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%@，1 个项目"
+          }
+        }
+      }
+    },
+    "gallery.a11y.announce.folderCount.other": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%@, %lld items"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%@，%lld 个项目"
+          }
+        }
+      }
+    },
+    "gallery.a11y.announce.livePreview": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Quick Look preview ready for %@"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%@ 的快速查看预览已就绪"
+          }
+        }
+      }
+    },
+    "gallery.a11y.announce.textPreview": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Text preview ready for %@"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%@ 的文本预览已就绪"
+          }
+        }
+      }
+    },
+    "gallery.a11y.container": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Gallery View"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "画廊视图"
+          }
+        }
+      }
+    },
+    "gallery.a11y.filmstrip": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Gallery Filmstrip"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "画廊胶片条"
+          }
+        }
+      }
+    },
+    "gallery.a11y.heroPreview": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Gallery Preview"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "画廊预览"
+          }
+        }
+      }
+    },
+    "gallery.a11y.status.cut": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Cut"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "已剪切"
+          }
+        }
+      }
+    },
+    "gallery.a11y.status.hidden": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Hidden"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "隐藏"
+          }
+        }
+      }
+    },
+    "gallery.a11y.stripItemHelp": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Use Left and Right Arrow keys to browse, Space for Quick Look, Return to rename, or Command-Down Arrow to open."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "使用左右方向键浏览，空格键快速查看，回车键重命名，或 Command-下方向键打开。"
+          }
+        }
+      }
+    },
     "ghostDiff.aiPreferences": {
       "localizations": {
         "en": {
@@ -33445,6 +34165,118 @@
         }
       }
     },
+    "markdown.editor.a11y.editor": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Markdown Source Editor"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Markdown 源码编辑器"
+          }
+        }
+      }
+    },
+    "markdown.editor.a11y.outline": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Document Outline"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "文档大纲"
+          }
+        }
+      }
+    },
+    "markdown.editor.a11y.outlineHelp": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Select a heading to jump to its section"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "选择标题以跳转至对应章节"
+          }
+        }
+      }
+    },
+    "markdown.editor.a11y.outlineHidden": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Outline hidden"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "已隐藏大纲"
+          }
+        }
+      }
+    },
+    "markdown.editor.a11y.outlineShown": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Outline shown"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "已显示大纲"
+          }
+        }
+      }
+    },
+    "markdown.editor.a11y.preview": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Markdown Preview"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Markdown 预览"
+          }
+        }
+      }
+    },
+    "markdown.editor.a11y.viewMode": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "View Mode"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "视图模式"
+          }
+        }
+      }
+    },
     "markdown.editor.action.cancel": {
       "localizations": {
         "en": {
@@ -34101,6 +34933,70 @@
         }
       }
     },
+    "markdown.peek.a11y.previewView": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Markdown Preview"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Markdown 预览"
+          }
+        }
+      }
+    },
+    "markdown.peek.a11y.showingPreview": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Showing Markdown preview"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "已切换至 Markdown 预览视图"
+          }
+        }
+      }
+    },
+    "markdown.peek.a11y.showingSource": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Showing Markdown source"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "已切换至 Markdown 源码视图"
+          }
+        }
+      }
+    },
+    "markdown.peek.a11y.sourceView": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Markdown Source"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Markdown 源码"
+          }
+        }
+      }
+    },
     "markdown.peek.tooltip.toggleSource": {
       "localizations": {
         "en": {
@@ -34113,6 +35009,125 @@
           "stringUnit": {
             "state": "translated",
             "value": "切换 Markdown 源码视图"
+          }
+        }
+      }
+    },
+    "mcp.installer.error.invalidJSONRoot": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Existing config file is not a valid JSON object: %@"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "现有配置文件不是有效的 JSON 对象：%@"
+          }
+        }
+      }
+    },
+    "mcp.installer.error.invalidJSONServersContainer": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Existing mcpServers field is not a JSON object: %@"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "现有的 mcpServers 字段不是 JSON 对象：%@"
+          }
+        }
+      }
+    },
+    "mcp.installer.error.invalidTargetPath": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Target config path could not be validated safely: %@"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "无法安全校验目标配置路径：%@"
+          }
+        }
+      }
+    },
+    "mcp.installer.error.sensitiveTargetPath": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Target config path is protected by PrivacyGuard: %@"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "目标配置路径受 PrivacyGuard 保护，禁止写入：%@"
+          }
+        }
+      }
+    },
+    "mcp.installer.error.serializationFailed": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Could not serialize updated MCP config: %@"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "无法序列化更新后的 MCP 配置：%@"
+          }
+        }
+      }
+    },
+    "mcp.installer.error.unreadableExistingConfig": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Could not read existing MCP config file: %@"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "无法读取现有的 MCP 配置文件：%@"
+          }
+        }
+      }
+    },
+    "mcp.installer.error.writeFailed": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Could not write MCP config file: %@"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "无法写入 MCP 配置文件：%@"
           }
         }
       }
@@ -39204,6 +40219,38 @@
         }
       }
     },
+    "peek.a11y.infoDrawerHidden": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Information drawer hidden"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "已收起信息抽屉"
+          }
+        }
+      }
+    },
+    "peek.a11y.infoDrawerShown": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Information drawer shown"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "已展开信息抽屉"
+          }
+        }
+      }
+    },
     "peek.action.addToHub": {
       "localizations": {
         "en": {
@@ -39508,54 +40555,6 @@
         }
       }
     },
-    "peek.a11y.infoDrawerHidden": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Information drawer hidden"
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "已收起信息抽屉"
-          }
-        }
-      }
-    },
-    "peek.a11y.infoDrawerShown": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Information drawer shown"
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "已展开信息抽屉"
-          }
-        }
-      }
-    },
-    "peek.overlay.a11y.label": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Quick Look Preview"
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "快速查看预览"
-          }
-        }
-      }
-    },
     "peek.info.availability": {
       "localizations": {
         "en": {
@@ -39744,6 +40743,22 @@
           "stringUnit": {
             "state": "translated",
             "value": "无可用应用程序"
+          }
+        }
+      }
+    },
+    "peek.overlay.a11y.label": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Quick Look Preview"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "快速查看预览"
           }
         }
       }
@@ -43964,6 +44979,295 @@
         }
       }
     },
+    "prefs.ai.mcp.btn.install": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Install"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "安装"
+          }
+        }
+      }
+    },
+    "prefs.ai.mcp.btn.uninstall": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Uninstall"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "卸载"
+          }
+        }
+      }
+    },
+    "prefs.ai.mcp.btn.updatePath": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Update Path"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "更新路径"
+          }
+        }
+      }
+    },
+    "prefs.ai.mcp.confirm.installMessage": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Gotoo will update only the \"gotoo\" MCP server entry in:\n%@\n\nExisting settings, sibling MCP servers, and comments will be preserved, and a backup will be created if the file already exists."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Gotoo 仅会在以下文件中更新 \"gotoo\" MCP 服务条目：\n%@\n\n现有配置、其他 MCP 服务及注释均会完整保留；若文件已存在，写入前将自动创建备份。"
+          }
+        }
+      }
+    },
+    "prefs.ai.mcp.confirm.installTitle": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Install Gotoo MCP for %@?"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "为 %@ 安装 Gotoo MCP？"
+          }
+        }
+      }
+    },
+    "prefs.ai.mcp.confirm.uninstallMessage": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Gotoo will remove only the \"gotoo\" entry from:\n%@\n\nAll other settings and sibling MCP servers will remain intact, and a backup will be created before writing."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Gotoo 仅会从以下文件中移除 \"gotoo\" 条目：\n%@\n\n其他所有配置与同级 MCP 服务均保持不变，写入前将自动创建备份。"
+          }
+        }
+      }
+    },
+    "prefs.ai.mcp.confirm.uninstallTitle": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Uninstall Gotoo MCP from %@?"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "从 %@ 卸载 Gotoo MCP？"
+          }
+        }
+      }
+    },
+    "prefs.ai.mcp.confirm.updateMessage": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Gotoo will update the \"gotoo\" executable path in:\n%@\n\nAll other settings and MCP servers will be preserved, and a backup will be created before writing."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Gotoo 将在以下文件中更新 \"gotoo\" 可执行文件路径：\n%@\n\n其他所有配置与 MCP 服务均会保留，写入前将自动创建备份。"
+          }
+        }
+      }
+    },
+    "prefs.ai.mcp.confirm.updateTitle": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Update Gotoo MCP Path for %@?"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "更新 %@ 的 Gotoo MCP 路径？"
+          }
+        }
+      }
+    },
+    "prefs.ai.mcp.status.connected": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Connected"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "已连接"
+          }
+        }
+      }
+    },
+    "prefs.ai.mcp.status.installed": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Installed"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "已安装"
+          }
+        }
+      }
+    },
+    "prefs.ai.mcp.status.installedSuccess": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "✓ Installed Gotoo MCP for %@"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "✓ 已为 %@ 安装 Gotoo MCP"
+          }
+        }
+      }
+    },
+    "prefs.ai.mcp.status.mutationFailed": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "✕ %@ MCP update failed: %@"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "✕ %@ MCP 更新失败：%@"
+          }
+        }
+      }
+    },
+    "prefs.ai.mcp.status.notInstalled": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Not Installed"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "未安装"
+          }
+        }
+      }
+    },
+    "prefs.ai.mcp.status.pathOutdated": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Path Outdated"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "路径已过期"
+          }
+        }
+      }
+    },
+    "prefs.ai.mcp.status.uninstalledSuccess": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "✓ Removed Gotoo MCP from %@"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "✓ 已从 %@ 移除 Gotoo MCP"
+          }
+        }
+      }
+    },
+    "prefs.ai.mcp.status.updatedSuccess": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "✓ Updated Gotoo MCP path for %@"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "✓ 已更新 %@ 的 Gotoo MCP 路径"
+          }
+        }
+      }
+    },
     "prefs.ai.mcpClientPickerTitle": {
       "extractionState": "manual",
       "localizations": {
@@ -44010,6 +45314,23 @@
           "stringUnit": {
             "state": "translated",
             "value": "✓ 已复制 MCP 客户端配置 JSON 至剪贴板"
+          }
+        }
+      }
+    },
+    "prefs.ai.mcpCopiedTOMLForClientStatus": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "✓ Copied %@ MCP config TOML to clipboard"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "✓ 已复制 %@ 的 MCP 配置 TOML 到剪贴板"
           }
         }
       }
@@ -59332,6 +60653,134 @@
         }
       }
     },
+    "quicklook.a11y.codePreview": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Code preview"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "代码预览"
+          }
+        }
+      }
+    },
+    "quicklook.a11y.codePreviewNamed": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Code preview of %@"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%@ 的代码预览"
+          }
+        }
+      }
+    },
+    "quicklook.a11y.livePreview": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Quick Look preview of %@"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%@ 的快速查看预览"
+          }
+        }
+      }
+    },
+    "quicklook.a11y.placeholder": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "No preview available"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "暂无可用预览"
+          }
+        }
+      }
+    },
+    "quicklook.a11y.previewImage": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Preview image"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "预览图像"
+          }
+        }
+      }
+    },
+    "quicklook.a11y.previewThumbnail": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Preview of %@, %@"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%@ 预览，%@"
+          }
+        }
+      }
+    },
+    "quicklook.a11y.previewThumbnailNameOnly": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Preview of %@"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%@ 预览"
+          }
+        }
+      }
+    },
+    "quicklook.a11y.surface": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Inline Preview"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "内联预览"
+          }
+        }
+      }
+    },
     "remoteArchive.action.compress": {
       "localizations": {
         "en": {
@@ -59344,182 +60793,6 @@
           "stringUnit": {
             "state": "translated",
             "value": "压缩"
-          }
-        }
-      }
-    },
-    "remoteSize.action.calculate": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Calculate"
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "计算"
-          }
-        }
-      }
-    },
-    "remoteSize.action.cancel": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Cancel"
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "取消"
-          }
-        }
-      }
-    },
-    "remoteSize.announcement.completed": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Remote folder size: %@"
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "远程文件夹大小：%@"
-          }
-        }
-      }
-    },
-    "remoteSize.announcement.completedWithItems": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Remote folder size: %@ (%d items)"
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "远程文件夹大小：%@（共 %d 项）"
-          }
-        }
-      }
-    },
-    "remoteSize.error.cancelled": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Remote folder size calculation was cancelled"
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "已取消计算远程文件夹大小"
-          }
-        }
-      }
-    },
-    "remoteSize.error.unsupportedProtocol": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Remote folder size calculation is not supported for this protocol."
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "当前协议不支持远程文件夹大小计算。"
-          }
-        }
-      }
-    },
-    "remoteSize.format.bytesAndItems": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "%@ (%lld bytes · %d items)"
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "%@ (%lld 字节 · 共 %d 项)"
-          }
-        }
-      }
-    },
-    "remoteSize.format.bytesOnly": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "%@ (%lld bytes)"
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "%@ (%lld 字节)"
-          }
-        }
-      }
-    },
-    "remoteSize.status.calculating": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Calculating…"
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "正在计算…"
-          }
-        }
-      }
-    },
-    "remoteSize.tooltip.calculate": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Calculate remote folder size"
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "计算远程文件夹大小"
-          }
-        }
-      }
-    },
-    "remoteSize.tooltip.cancel": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Cancel remote folder size calculation"
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "取消计算远程文件夹大小"
           }
         }
       }
@@ -59856,6 +61129,182 @@
           "stringUnit": {
             "state": "translated",
             "value": "无效的 POSIX 权限模式"
+          }
+        }
+      }
+    },
+    "remoteSize.action.calculate": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Calculate"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "计算"
+          }
+        }
+      }
+    },
+    "remoteSize.action.cancel": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Cancel"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "取消"
+          }
+        }
+      }
+    },
+    "remoteSize.announcement.completed": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Remote folder size: %@"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "远程文件夹大小：%@"
+          }
+        }
+      }
+    },
+    "remoteSize.announcement.completedWithItems": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Remote folder size: %@ (%d items)"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "远程文件夹大小：%@（共 %d 项）"
+          }
+        }
+      }
+    },
+    "remoteSize.error.cancelled": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Remote folder size calculation was cancelled"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "已取消计算远程文件夹大小"
+          }
+        }
+      }
+    },
+    "remoteSize.error.unsupportedProtocol": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Remote folder size calculation is not supported for this protocol."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "当前协议不支持远程文件夹大小计算。"
+          }
+        }
+      }
+    },
+    "remoteSize.format.bytesAndItems": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%@ (%lld bytes · %d items)"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%@ (%lld 字节 · 共 %d 项)"
+          }
+        }
+      }
+    },
+    "remoteSize.format.bytesOnly": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%@ (%lld bytes)"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%@ (%lld 字节)"
+          }
+        }
+      }
+    },
+    "remoteSize.status.calculating": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Calculating…"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "正在计算…"
+          }
+        }
+      }
+    },
+    "remoteSize.tooltip.calculate": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Calculate remote folder size"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "计算远程文件夹大小"
+          }
+        }
+      }
+    },
+    "remoteSize.tooltip.cancel": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Cancel remote folder size calculation"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "取消计算远程文件夹大小"
           }
         }
       }
@@ -66358,6 +67807,70 @@
         }
       }
     },
+    "smartFolder.dateOp.notAfter": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "not after"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "不晚于"
+          }
+        }
+      }
+    },
+    "smartFolder.dateOp.notBefore": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "not before"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "不早于"
+          }
+        }
+      }
+    },
+    "smartFolder.dateOp.notBetween": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "not between"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "不在区间内"
+          }
+        }
+      }
+    },
+    "smartFolder.dateOp.notWithinDays": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "not within last"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "不在最近"
+          }
+        }
+      }
+    },
     "smartFolder.dateOp.withinDays": {
       "localizations": {
         "en": {
@@ -66406,6 +67919,22 @@
         }
       }
     },
+    "smartFolder.nameOp.doesNotBeginWith": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "does not begin with"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "不以…开头"
+          }
+        }
+      }
+    },
     "smartFolder.nameOp.doesNotContain": {
       "localizations": {
         "en": {
@@ -66418,6 +67947,38 @@
           "stringUnit": {
             "state": "translated",
             "value": "不包含"
+          }
+        }
+      }
+    },
+    "smartFolder.nameOp.doesNotEndWith": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "does not end with"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "不以…结尾"
+          }
+        }
+      }
+    },
+    "smartFolder.nameOp.doesNotMatchRegex": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "does not match regex"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "不匹配正则"
           }
         }
       }
@@ -66450,6 +68011,22 @@
           "stringUnit": {
             "state": "translated",
             "value": "等于"
+          }
+        }
+      }
+    },
+    "smartFolder.nameOp.isNotExact": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "is not"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "不是"
           }
         }
       }
@@ -66550,6 +68127,246 @@
         }
       }
     },
+    "smartFolder.sheet.a11y.customTagValue": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Custom tag name"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "自定义标签名称"
+          }
+        }
+      }
+    },
+    "smartFolder.sheet.a11y.dateValue": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Date (YYYY-MM-DD)"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "日期（YYYY-MM-DD）"
+          }
+        }
+      }
+    },
+    "smartFolder.sheet.a11y.daysValue": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Number of days"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "天数"
+          }
+        }
+      }
+    },
+    "smartFolder.sheet.a11y.endDateValue": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "End date (YYYY-MM-DD)"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "结束日期（YYYY-MM-DD）"
+          }
+        }
+      }
+    },
+    "smartFolder.sheet.a11y.extensionValue": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "File extension"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "文件扩展名"
+          }
+        }
+      }
+    },
+    "smartFolder.sheet.a11y.groupOperator": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Rule group match condition"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "条件组匹配方式"
+          }
+        }
+      }
+    },
+    "smartFolder.sheet.a11y.keywordValue": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Keyword"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "关键词"
+          }
+        }
+      }
+    },
+    "smartFolder.sheet.a11y.kindValue": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "File kind"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "文件类型"
+          }
+        }
+      }
+    },
+    "smartFolder.sheet.a11y.nameValue": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Filename text"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "文件名文本"
+          }
+        }
+      }
+    },
+    "smartFolder.sheet.a11y.ruleAttribute": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Rule attribute"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "条件属性"
+          }
+        }
+      }
+    },
+    "smartFolder.sheet.a11y.ruleOperator": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Rule operator"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "条件运算符"
+          }
+        }
+      }
+    },
+    "smartFolder.sheet.a11y.sizeAmount": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "File size amount"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "文件大小数值"
+          }
+        }
+      }
+    },
+    "smartFolder.sheet.a11y.sizeUnit": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "File size unit"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "文件大小单位"
+          }
+        }
+      }
+    },
+    "smartFolder.sheet.a11y.startDateValue": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Start date (YYYY-MM-DD)"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "开始日期（YYYY-MM-DD）"
+          }
+        }
+      }
+    },
+    "smartFolder.sheet.a11y.tagValue": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Tag"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "标签"
+          }
+        }
+      }
+    },
     "smartFolder.sheet.addGroup": {
       "localizations": {
         "en": {
@@ -66626,6 +68443,22 @@
           "stringUnit": {
             "state": "translated",
             "value": "应用条件"
+          }
+        }
+      }
+    },
+    "smartFolder.sheet.chooseCatalogTagTooltip": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Choose from tag catalog"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "从标签目录中选择"
           }
         }
       }
@@ -67094,6 +68927,54 @@
         }
       }
     },
+    "smartFolder.sheet.summaryMissingName": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Enter a Smart Folder name to save"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "请输入智能文件夹名称后再保存"
+          }
+        }
+      }
+    },
+    "smartFolder.sheet.summaryMultipleErrors": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Fix %lld invalid rules before saving"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "保存前请修正 %lld 条无效规则"
+          }
+        }
+      }
+    },
+    "smartFolder.sheet.summaryOneError": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Fix 1 invalid rule before saving"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "保存前请修正 1 条无效规则"
+          }
+        }
+      }
+    },
     "smartFolder.sheet.summaryPreserved": {
       "localizations": {
         "en": {
@@ -67154,198 +69035,6 @@
           "stringUnit": {
             "state": "translated",
             "value": "小于"
-          }
-        }
-      }
-    },
-    "smartFolder.dateOp.notAfter": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "not after"
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "不晚于"
-          }
-        }
-      }
-    },
-    "smartFolder.dateOp.notBefore": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "not before"
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "不早于"
-          }
-        }
-      }
-    },
-    "smartFolder.dateOp.notBetween": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "not between"
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "不在区间内"
-          }
-        }
-      }
-    },
-    "smartFolder.dateOp.notWithinDays": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "not within last"
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "不在最近"
-          }
-        }
-      }
-    },
-    "smartFolder.nameOp.doesNotBeginWith": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "does not begin with"
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "不以…开头"
-          }
-        }
-      }
-    },
-    "smartFolder.nameOp.doesNotEndWith": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "does not end with"
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "不以…结尾"
-          }
-        }
-      }
-    },
-    "smartFolder.nameOp.doesNotMatchRegex": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "does not match regex"
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "不匹配正则"
-          }
-        }
-      }
-    },
-    "smartFolder.nameOp.isNotExact": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "is not"
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "不是"
-          }
-        }
-      }
-    },
-    "smartFolder.sheet.chooseCatalogTagTooltip": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Choose from tag catalog"
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "从标签目录中选择"
-          }
-        }
-      }
-    },
-    "smartFolder.sheet.summaryMissingName": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Enter a Smart Folder name to save"
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "请输入智能文件夹名称后再保存"
-          }
-        }
-      }
-    },
-    "smartFolder.sheet.summaryMultipleErrors": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Fix %lld invalid rules before saving"
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "保存前请修正 %lld 条无效规则"
-          }
-        }
-      }
-    },
-    "smartFolder.sheet.summaryOneError": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Fix 1 invalid rule before saving"
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "保存前请修正 1 条无效规则"
           }
         }
       }
@@ -73968,6 +75657,22 @@
         }
       }
     },
+    "undo.action.restoreTimestamps": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Restore timestamps"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "恢复时间"
+          }
+        }
+      }
+    },
     "undo.journalRollback.succeeded": {
       "localizations": {
         "en": {
@@ -74012,6 +75717,166 @@
           "stringUnit": {
             "state": "translated",
             "value": "已回滚的事务批次暂不支持重做。"
+          }
+        }
+      }
+    },
+    "undo.label.touchDateBatch": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Touch Modified Date (%d items)"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "批量更新修改时间（%d 项）"
+          }
+        }
+      }
+    },
+    "undo.label.touchDateSingle": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Touch Modified Date (%@)"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "更新修改时间（%@）"
+          }
+        }
+      }
+    },
+    "undo.label.updateTimestampsBatch": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Update Timestamps (%d items)"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "批量修改时间（%d 项）"
+          }
+        }
+      }
+    },
+    "undo.label.updateTimestampsSingle": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Update Timestamps (%@)"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "修改时间（%@）"
+          }
+        }
+      }
+    },
+    "undo.status.inProgress": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "An undo or redo operation is already in progress."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "撤销或重做操作正在进行中。"
+          }
+        }
+      }
+    },
+    "undo.status.nothingToRedo": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Nothing to redo"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "没有可重做的操作"
+          }
+        }
+      }
+    },
+    "undo.status.nothingToUndo": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Nothing to undo"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "没有可撤销的操作"
+          }
+        }
+      }
+    },
+    "undo.status.redid": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Redid: %@"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "已重做：%@"
+          }
+        }
+      }
+    },
+    "undo.status.redoing": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Redoing \"%@\"…"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "正在重做「%@」…"
+          }
+        }
+      }
+    },
+    "undo.status.undoing": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Undoing \"%@\"…"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "正在撤销「%@」…"
           }
         }
       }
@@ -75162,6 +77027,142 @@
         }
       }
     },
+    "welcome.mcp.checking": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Checking installed MCP clients…"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "正在检测已安装的 MCP 客户端…"
+          }
+        }
+      }
+    },
+    "welcome.mcp.connectButton": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Connect"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "连接"
+          }
+        }
+      }
+    },
+    "welcome.mcp.connectedFeedback": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Connected %@ to Gotoo MCP."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "已将 %@ 连接到 Gotoo MCP。"
+          }
+        }
+      }
+    },
+    "welcome.mcp.description": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Connect detected AI assistants to Gotoo's local --mcp-stdio server with one click."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "一键将已检测到的 AI 助手连接到 Gotoo 本地 --mcp-stdio 服务。"
+          }
+        }
+      }
+    },
+    "welcome.mcp.noneDetected": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "No supported MCP clients detected yet. You can configure any client later in AI Preferences."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "暂未检测到受支持的 MCP 客户端，您可稍后在 AI 偏好设置中手动配置。"
+          }
+        }
+      }
+    },
+    "welcome.mcp.openPrefsButton": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Open AI Preferences…"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "打开 AI 偏好设置…"
+          }
+        }
+      }
+    },
+    "welcome.mcp.openPrefsTooltip": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Manage all MCP clients, config snippets, and live handshake tests in AI Preferences"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "在 AI 偏好设置中管理全部 MCP 客户端、配置片段与实时握手测试"
+          }
+        }
+      }
+    },
+    "welcome.mcp.title": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "MCP Clients"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "MCP 客户端"
+          }
+        }
+      }
+    },
     "welcome.shortcuts.summary.finderCompatible": {
       "localizations": {
         "en": {
@@ -75943,1767 +77944,6 @@
           "stringUnit": {
             "state": "translated",
             "value": "当前工作区"
-          }
-        }
-      }
-    },
-    "bookmarkImport.col.select": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Select"
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "选择"
-          }
-        }
-      }
-    },
-    "bookmarkImport.table.accessibilityLabel": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Imported Server Bookmarks"
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "待导入服务器书签列表"
-          }
-        }
-      }
-    },
-    "bookmarkImport.table.accessibilityHelp": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Select the server bookmarks to import"
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "勾选需要导入的服务器书签"
-          }
-        }
-      }
-    },
-    "bookmarkImport.rowCheckbox.accessibilityLabel": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Select %@ (%@)"
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "选择 %@（%@）"
-          }
-        }
-      }
-    },
-    "markdown.editor.a11y.viewMode": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "View Mode"
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "视图模式"
-          }
-        }
-      }
-    },
-    "markdown.editor.a11y.editor": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Markdown Source Editor"
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Markdown 源码编辑器"
-          }
-        }
-      }
-    },
-    "markdown.editor.a11y.preview": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Markdown Preview"
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Markdown 预览"
-          }
-        }
-      }
-    },
-    "markdown.editor.a11y.outline": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Document Outline"
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "文档大纲"
-          }
-        }
-      }
-    },
-    "markdown.editor.a11y.outlineHelp": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Select a heading to jump to its section"
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "选择标题以跳转至对应章节"
-          }
-        }
-      }
-    },
-    "markdown.editor.a11y.outlineShown": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Outline shown"
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "已显示大纲"
-          }
-        }
-      }
-    },
-    "markdown.editor.a11y.outlineHidden": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Outline hidden"
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "已隐藏大纲"
-          }
-        }
-      }
-    },
-    "markdown.peek.a11y.sourceView": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Markdown Source"
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Markdown 源码"
-          }
-        }
-      }
-    },
-    "markdown.peek.a11y.previewView": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Markdown Preview"
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Markdown 预览"
-          }
-        }
-      }
-    },
-    "markdown.peek.a11y.showingSource": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Showing Markdown source"
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "已切换至 Markdown 源码视图"
-          }
-        }
-      }
-    },
-    "markdown.peek.a11y.showingPreview": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Showing Markdown preview"
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "已切换至 Markdown 预览视图"
-          }
-        }
-      }
-    },
-    "smartFolder.sheet.a11y.groupOperator": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Rule group match condition"
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "条件组匹配方式"
-          }
-        }
-      }
-    },
-    "smartFolder.sheet.a11y.ruleAttribute": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Rule attribute"
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "条件属性"
-          }
-        }
-      }
-    },
-    "smartFolder.sheet.a11y.ruleOperator": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Rule operator"
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "条件运算符"
-          }
-        }
-      }
-    },
-    "smartFolder.sheet.a11y.kindValue": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "File kind"
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "文件类型"
-          }
-        }
-      }
-    },
-    "smartFolder.sheet.a11y.extensionValue": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "File extension"
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "文件扩展名"
-          }
-        }
-      }
-    },
-    "smartFolder.sheet.a11y.nameValue": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Filename text"
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "文件名文本"
-          }
-        }
-      }
-    },
-    "smartFolder.sheet.a11y.sizeAmount": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "File size amount"
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "文件大小数值"
-          }
-        }
-      }
-    },
-    "smartFolder.sheet.a11y.sizeUnit": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "File size unit"
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "文件大小单位"
-          }
-        }
-      }
-    },
-    "smartFolder.sheet.a11y.daysValue": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Number of days"
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "天数"
-          }
-        }
-      }
-    },
-    "smartFolder.sheet.a11y.dateValue": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Date (YYYY-MM-DD)"
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "日期（YYYY-MM-DD）"
-          }
-        }
-      }
-    },
-    "smartFolder.sheet.a11y.startDateValue": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Start date (YYYY-MM-DD)"
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "开始日期（YYYY-MM-DD）"
-          }
-        }
-      }
-    },
-    "smartFolder.sheet.a11y.endDateValue": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "End date (YYYY-MM-DD)"
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "结束日期（YYYY-MM-DD）"
-          }
-        }
-      }
-    },
-    "smartFolder.sheet.a11y.tagValue": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Tag"
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "标签"
-          }
-        }
-      }
-    },
-    "smartFolder.sheet.a11y.customTagValue": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Custom tag name"
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "自定义标签名称"
-          }
-        }
-      }
-    },
-    "smartFolder.sheet.a11y.keywordValue": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Keyword"
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "关键词"
-          }
-        }
-      }
-    },
-    "mcp.installer.error.invalidJSONRoot": {
-      "extractionState": "manual",
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Existing config file is not a valid JSON object: %@"
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "现有配置文件不是有效的 JSON 对象：%@"
-          }
-        }
-      }
-    },
-    "mcp.installer.error.invalidJSONServersContainer": {
-      "extractionState": "manual",
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Existing mcpServers field is not a JSON object: %@"
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "现有的 mcpServers 字段不是 JSON 对象：%@"
-          }
-        }
-      }
-    },
-    "mcp.installer.error.invalidTargetPath": {
-      "extractionState": "manual",
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Target config path could not be validated safely: %@"
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "无法安全校验目标配置路径：%@"
-          }
-        }
-      }
-    },
-    "mcp.installer.error.sensitiveTargetPath": {
-      "extractionState": "manual",
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Target config path is protected by PrivacyGuard: %@"
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "目标配置路径受 PrivacyGuard 保护，禁止写入：%@"
-          }
-        }
-      }
-    },
-    "mcp.installer.error.serializationFailed": {
-      "extractionState": "manual",
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Could not serialize updated MCP config: %@"
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "无法序列化更新后的 MCP 配置：%@"
-          }
-        }
-      }
-    },
-    "mcp.installer.error.unreadableExistingConfig": {
-      "extractionState": "manual",
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Could not read existing MCP config file: %@"
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "无法读取现有的 MCP 配置文件：%@"
-          }
-        }
-      }
-    },
-    "mcp.installer.error.writeFailed": {
-      "extractionState": "manual",
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Could not write MCP config file: %@"
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "无法写入 MCP 配置文件：%@"
-          }
-        }
-      }
-    },
-    "prefs.ai.mcp.btn.install": {
-      "extractionState": "manual",
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Install"
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "安装"
-          }
-        }
-      }
-    },
-    "prefs.ai.mcp.btn.uninstall": {
-      "extractionState": "manual",
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Uninstall"
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "卸载"
-          }
-        }
-      }
-    },
-    "prefs.ai.mcp.btn.updatePath": {
-      "extractionState": "manual",
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Update Path"
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "更新路径"
-          }
-        }
-      }
-    },
-    "prefs.ai.mcp.confirm.installMessage": {
-      "extractionState": "manual",
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Gotoo will update only the \"gotoo\" MCP server entry in:\n%@\n\nExisting settings, sibling MCP servers, and comments will be preserved, and a backup will be created if the file already exists."
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Gotoo 仅会在以下文件中更新 \"gotoo\" MCP 服务条目：\n%@\n\n现有配置、其他 MCP 服务及注释均会完整保留；若文件已存在，写入前将自动创建备份。"
-          }
-        }
-      }
-    },
-    "prefs.ai.mcp.confirm.installTitle": {
-      "extractionState": "manual",
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Install Gotoo MCP for %@?"
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "为 %@ 安装 Gotoo MCP？"
-          }
-        }
-      }
-    },
-    "prefs.ai.mcp.confirm.uninstallMessage": {
-      "extractionState": "manual",
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Gotoo will remove only the \"gotoo\" entry from:\n%@\n\nAll other settings and sibling MCP servers will remain intact, and a backup will be created before writing."
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Gotoo 仅会从以下文件中移除 \"gotoo\" 条目：\n%@\n\n其他所有配置与同级 MCP 服务均保持不变，写入前将自动创建备份。"
-          }
-        }
-      }
-    },
-    "prefs.ai.mcp.confirm.uninstallTitle": {
-      "extractionState": "manual",
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Uninstall Gotoo MCP from %@?"
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "从 %@ 卸载 Gotoo MCP？"
-          }
-        }
-      }
-    },
-    "prefs.ai.mcp.confirm.updateMessage": {
-      "extractionState": "manual",
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Gotoo will update the \"gotoo\" executable path in:\n%@\n\nAll other settings and MCP servers will be preserved, and a backup will be created before writing."
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Gotoo 将在以下文件中更新 \"gotoo\" 可执行文件路径：\n%@\n\n其他所有配置与 MCP 服务均会保留，写入前将自动创建备份。"
-          }
-        }
-      }
-    },
-    "prefs.ai.mcp.confirm.updateTitle": {
-      "extractionState": "manual",
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Update Gotoo MCP Path for %@?"
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "更新 %@ 的 Gotoo MCP 路径？"
-          }
-        }
-      }
-    },
-    "prefs.ai.mcp.status.connected": {
-      "extractionState": "manual",
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Connected"
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "已连接"
-          }
-        }
-      }
-    },
-    "prefs.ai.mcp.status.installed": {
-      "extractionState": "manual",
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Installed"
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "已安装"
-          }
-        }
-      }
-    },
-    "prefs.ai.mcp.status.installedSuccess": {
-      "extractionState": "manual",
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "✓ Installed Gotoo MCP for %@"
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "✓ 已为 %@ 安装 Gotoo MCP"
-          }
-        }
-      }
-    },
-    "prefs.ai.mcp.status.mutationFailed": {
-      "extractionState": "manual",
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "✕ %@ MCP update failed: %@"
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "✕ %@ MCP 更新失败：%@"
-          }
-        }
-      }
-    },
-    "prefs.ai.mcp.status.notInstalled": {
-      "extractionState": "manual",
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Not Installed"
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "未安装"
-          }
-        }
-      }
-    },
-    "prefs.ai.mcp.status.pathOutdated": {
-      "extractionState": "manual",
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Path Outdated"
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "路径已过期"
-          }
-        }
-      }
-    },
-    "prefs.ai.mcp.status.uninstalledSuccess": {
-      "extractionState": "manual",
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "✓ Removed Gotoo MCP from %@"
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "✓ 已从 %@ 移除 Gotoo MCP"
-          }
-        }
-      }
-    },
-    "prefs.ai.mcp.status.updatedSuccess": {
-      "extractionState": "manual",
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "✓ Updated Gotoo MCP path for %@"
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "✓ 已更新 %@ 的 Gotoo MCP 路径"
-          }
-        }
-      }
-    },
-    "prefs.ai.mcpCopiedTOMLForClientStatus": {
-      "extractionState": "manual",
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "✓ Copied %@ MCP config TOML to clipboard"
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "✓ 已复制 %@ 的 MCP 配置 TOML 到剪贴板"
-          }
-        }
-      }
-    },
-    "welcome.mcp.checking": {
-      "extractionState": "manual",
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Checking installed MCP clients…"
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "正在检测已安装的 MCP 客户端…"
-          }
-        }
-      }
-    },
-    "welcome.mcp.connectButton": {
-      "extractionState": "manual",
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Connect"
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "连接"
-          }
-        }
-      }
-    },
-    "welcome.mcp.connectedFeedback": {
-      "extractionState": "manual",
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Connected %@ to Gotoo MCP."
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "已将 %@ 连接到 Gotoo MCP。"
-          }
-        }
-      }
-    },
-    "welcome.mcp.description": {
-      "extractionState": "manual",
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Connect detected AI assistants to Gotoo's local --mcp-stdio server with one click."
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "一键将已检测到的 AI 助手连接到 Gotoo 本地 --mcp-stdio 服务。"
-          }
-        }
-      }
-    },
-    "welcome.mcp.noneDetected": {
-      "extractionState": "manual",
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "No supported MCP clients detected yet. You can configure any client later in AI Preferences."
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "暂未检测到受支持的 MCP 客户端，您可稍后在 AI 偏好设置中手动配置。"
-          }
-        }
-      }
-    },
-    "welcome.mcp.openPrefsButton": {
-      "extractionState": "manual",
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Open AI Preferences…"
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "打开 AI 偏好设置…"
-          }
-        }
-      }
-    },
-    "welcome.mcp.openPrefsTooltip": {
-      "extractionState": "manual",
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Manage all MCP clients, config snippets, and live handshake tests in AI Preferences"
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "在 AI 偏好设置中管理全部 MCP 客户端、配置片段与实时握手测试"
-          }
-        }
-      }
-    },
-    "welcome.mcp.title": {
-      "extractionState": "manual",
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "MCP Clients"
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "MCP 客户端"
-          }
-        }
-      }
-    },
-    "fileInfo.status.timestampsNoChanges": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Change Created or Modified date before applying."
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "请先修改创建时间或修改时间再应用。"
-          }
-        }
-      }
-    },
-    "fileInfo.status.timestampsPartialFailure": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Updated %d items; failed: %@"
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "已更新 %d 项，部分失败：%@"
-          }
-        }
-      }
-    },
-    "fileInfo.status.timestampsUpdated": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Updated timestamps"
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "已更新文件时间"
-          }
-        }
-      }
-    },
-    "fileInfo.status.timestampsUpdatedBatch": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Updated timestamps for %d items"
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "已更新 %d 个项目的时间"
-          }
-        }
-      }
-    },
-    "fileInfo.status.updatingTimestamps": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Updating timestamps…"
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "正在更新时间…"
-          }
-        }
-      }
-    },
-    "fileInfo.timestamps.apply": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Apply Dates"
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "应用时间"
-          }
-        }
-      }
-    },
-    "fileInfo.timestamps.created": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Created"
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "创建时间"
-          }
-        }
-      }
-    },
-    "fileInfo.timestamps.mixedBoth": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Multiple Values"
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "多个值"
-          }
-        }
-      }
-    },
-    "fileInfo.timestamps.mixedCreated": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Created: Multiple Values"
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "创建时间：多个值"
-          }
-        }
-      }
-    },
-    "fileInfo.timestamps.mixedCreatedHelp": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Selected items have different creation dates. Leave unchanged to keep each item's current creation date when applying."
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "所选项目具有不同的创建时间。不修改此项并在应用时将保留各项目原有的创建时间。"
-          }
-        }
-      }
-    },
-    "fileInfo.timestamps.mixedModified": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Modified: Multiple Values"
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "修改时间：多个值"
-          }
-        }
-      }
-    },
-    "fileInfo.timestamps.mixedModifiedHelp": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Selected items have different modification dates. Leave unchanged to keep each item's current modification date when applying."
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "所选项目具有不同的修改时间。不修改此项并在应用时将保留各项目原有的修改时间。"
-          }
-        }
-      }
-    },
-    "fileInfo.timestamps.modified": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Modified"
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "修改时间"
-          }
-        }
-      }
-    },
-    "fileInfo.timestamps.title": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Timestamps"
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "时间"
-          }
-        }
-      }
-    },
-    "undo.action.restoreTimestamps": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Restore timestamps"
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "恢复时间"
-          }
-        }
-      }
-    },
-    "undo.label.touchDateBatch": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Touch Modified Date (%d items)"
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "批量更新修改时间（%d 项）"
-          }
-        }
-      }
-    },
-    "undo.label.touchDateSingle": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Touch Modified Date (%@)"
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "更新修改时间（%@）"
-          }
-        }
-      }
-    },
-    "undo.label.updateTimestampsBatch": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Update Timestamps (%d items)"
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "批量修改时间（%d 项）"
-          }
-        }
-      }
-    },
-    "undo.label.updateTimestampsSingle": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Update Timestamps (%@)"
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "修改时间（%@）"
-          }
-        }
-      }
-    },
-    "undo.status.inProgress": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "An undo or redo operation is already in progress."
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "撤销或重做操作正在进行中。"
-          }
-        }
-      }
-    },
-    "undo.status.nothingToRedo": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Nothing to redo"
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "没有可重做的操作"
-          }
-        }
-      }
-    },
-    "undo.status.nothingToUndo": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Nothing to undo"
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "没有可撤销的操作"
-          }
-        }
-      }
-    },
-    "undo.status.redid": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Redid: %@"
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "已重做：%@"
-          }
-        }
-      }
-    },
-    "undo.status.redoing": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Redoing \"%@\"…"
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "正在重做「%@」…"
-          }
-        }
-      }
-    },
-    "undo.status.undoing": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Undoing \"%@\"…"
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "正在撤销「%@」…"
-          }
-        }
-      }
-    },
-    "gallery.a11y.announce.activeItem": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "%@, %@, item %lld of %lld"
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "%@，%@，第 %lld 项，共 %lld 项"
-          }
-        }
-      }
-    },
-    "gallery.a11y.announce.activeItemNameOnly": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "%@, item %lld of %lld"
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "%@，第 %lld 项，共 %lld 项"
-          }
-        }
-      }
-    },
-    "gallery.a11y.announce.folderCount.one": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "%@, 1 item"
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "%@，1 个项目"
-          }
-        }
-      }
-    },
-    "gallery.a11y.announce.folderCount.other": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "%@, %lld items"
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "%@，%lld 个项目"
-          }
-        }
-      }
-    },
-    "gallery.a11y.announce.livePreview": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Quick Look preview ready for %@"
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "%@ 的快速查看预览已就绪"
-          }
-        }
-      }
-    },
-    "gallery.a11y.announce.textPreview": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Text preview ready for %@"
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "%@ 的文本预览已就绪"
-          }
-        }
-      }
-    },
-    "gallery.a11y.container": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Gallery View"
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "画廊视图"
-          }
-        }
-      }
-    },
-    "gallery.a11y.filmstrip": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Gallery Filmstrip"
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "画廊胶片条"
-          }
-        }
-      }
-    },
-    "gallery.a11y.heroPreview": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Gallery Preview"
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "画廊预览"
-          }
-        }
-      }
-    },
-    "gallery.a11y.status.cut": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Cut"
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "已剪切"
-          }
-        }
-      }
-    },
-    "gallery.a11y.status.hidden": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Hidden"
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "隐藏"
-          }
-        }
-      }
-    },
-    "gallery.a11y.stripItemHelp": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Use Left and Right Arrow keys to browse, Space for Quick Look, Return to rename, or Command-Down Arrow to open."
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "使用左右方向键浏览，空格键快速查看，回车键重命名，或 Command-下方向键打开。"
-          }
-        }
-      }
-    },
-    "quicklook.a11y.codePreview": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Code preview"
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "代码预览"
-          }
-        }
-      }
-    },
-    "quicklook.a11y.codePreviewNamed": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Code preview of %@"
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "%@ 的代码预览"
-          }
-        }
-      }
-    },
-    "quicklook.a11y.livePreview": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Quick Look preview of %@"
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "%@ 的快速查看预览"
-          }
-        }
-      }
-    },
-    "quicklook.a11y.placeholder": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "No preview available"
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "暂无可用预览"
-          }
-        }
-      }
-    },
-    "quicklook.a11y.previewImage": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Preview image"
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "预览图像"
-          }
-        }
-      }
-    },
-    "quicklook.a11y.previewThumbnail": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Preview of %@, %@"
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "%@ 预览，%@"
-          }
-        }
-      }
-    },
-    "quicklook.a11y.previewThumbnailNameOnly": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Preview of %@"
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "%@ 预览"
-          }
-        }
-      }
-    },
-    "quicklook.a11y.surface": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Inline Preview"
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "内联预览"
           }
         }
       }

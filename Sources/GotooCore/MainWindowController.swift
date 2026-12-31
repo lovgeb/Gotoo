@@ -19480,6 +19480,9 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
             ctrl.onRequestClose = { [weak self] in
                 self?.hideBottomAIPanel()
             }
+            ctrl.onKeyViewLoopNeedsRebuild = { [weak self] in
+                self?.rebuildKeyViewLoop()
+            }
             timelineWindow = ctrl
             bottomAIPanel.mountContentView(ctrl.rootView, for: .timeline)
             bottomAIPanel.mountHeaderAccessory(ctrl.embeddedHeaderAccessoryView, for: .timeline)
@@ -19676,6 +19679,9 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
             ctrl.onRequestClose = { [weak self] in
                 self?.hideBottomAIPanel()
             }
+            ctrl.onKeyViewLoopNeedsRebuild = { [weak self] in
+                self?.rebuildKeyViewLoop()
+            }
             dedupeWindow = ctrl
             bottomAIPanel.mountContentView(ctrl.rootView, for: .dedupe)
             bottomAIPanel.mountHeaderAccessory(ctrl.embeddedHeaderAccessoryView, for: .dedupe)
@@ -19737,6 +19743,9 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
             }
             ctrl.onRequestClose = { [weak self] in
                 self?.hideBottomAIPanel()
+            }
+            ctrl.onKeyViewLoopNeedsRebuild = { [weak self] in
+                self?.rebuildKeyViewLoop()
             }
             autoInboxWindow = ctrl
             bottomAIPanel.mountContentView(ctrl.rootView, for: .inbox)

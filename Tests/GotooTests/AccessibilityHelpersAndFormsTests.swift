@@ -656,4 +656,146 @@ struct AccessibilityHelpersAndFormsTests {
         #expect(termValue.contains("12 pt"))
         #expect(termValue.contains("$ ls -la"))
     }
+
+    @MainActor
+    @Test("Populated AutoInboxRulesWindowController exposes contextual row labels, 24pt+ targets, 200% reflow, and empty-prompt error")
+    func populatedAutoInboxAccessibilityAndScaling() async throws {
+        _ = NSApplication.shared
+        let prevScale = DesignTokens.activeTextScale
+        defer { DesignTokens.configureTextScale(prevScale) }
+        DesignTokens.configureTextScale(1.0)
+
+        let tempDir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("gotoo-a11y-inbox-populated-\(UUID().uuidString)", isDirectory: true)
+        let watchDir = tempDir.appendingPathComponent("Watch", isDirectory: true)
+        try FileManager.default.createDirectory(at: watchDir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: tempDir) }
+
+        let invoiceFile = watchDir.appendingPathComponent("AWS_Invoice_2025.pdf")
+        try Data("pdf".utf8).write(to: invoiceFile)
+
+        let db = try SQLiteDatabase(url: tempDir.appendingPathComponent("a11y-populated.sqlite"))
+        let engine = AutoInboxEngine(database: db)
+        let rule = WatchRuleCompiler.compile(
+            prompt: "Archive PDF invoices in \(watchDir.path) by year to \(tempDir.path)/Finance/{YYYY}",
+            executionMode: .reviewFirst
+        )
+        try engine.saveRule(rule)
+        _ = await engine.evaluateRule(rule)
+
+        let panel = BottomAIPanelView(frame: NSRect(x: 0, y: 0, width: 760, height: BottomAIPanelView.defaultHeight))
+        let hostWindow = NSWindow(
+            contentRect: NSRect(x: 0, y: 0, width: 760, height: BottomAIPanelView.defaultHeight),
+            styleMask: [.titled, .closable, .resizable],
+            backing: .buffered,
+            defer: false
+        )
+        hostWindow.contentView = panel
+
+        let inboxWC = AutoInboxRulesWindowController(engine: engine, embedded: true)
+        let poster = MockFontPickerPoster()
+        inboxWC.announcementService = AccessibilityAnnouncementService(poster: poster)
+        panel.setMode(.inbox)
+        panel.mountContentView(inboxWC.rootView, for: .inbox)
+        panel.mountHeaderAccessory(inboxWC.embeddedHeaderAccessoryView, for: .inbox)
+        inboxWC.applyScanErrorsForTesting(["Sample scan failure"], pending: 1)
+        panel.layoutSubtreeIfNeeded()
+
+        // 1. Audit populated Pending tab labels and >= 24pt targets
+        assertAllControlsLabeled(in: inboxWC.rootView, context: "Populated AutoInbox Pending", requireAtLeastOneControl: true)
+        let pendingCell = try #require(
+            inboxWC.pendingTableForTesting.view(atColumn: 0, row: 0, makeIfNecessary: true)
+        )
+        pendingCell.layoutSubtreeIfNeeded()
+        let pendingButtons = collectViews(ofType: GotooPillButton.self, in: pendingCell)
+        #expect(pendingButtons.count == 2)
+        for btn in pendingButtons {
+            let label = btn.accessibilityLabel()?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+            #expect(label.contains("AWS_Invoice_2025.pdf"))
+            #expect(btn.frame.width >= DesignTokens.minPointerTarget)
+            #expect(btn.frame.height >= DesignTokens.minPointerTarget)
+        }
+
+        // 2. Audit populated Rules tab labels and >= 24pt targets
+        inboxWC.switchTab(1)
+        inboxWC.editRuleRowForTesting(0)
+        panel.layoutSubtreeIfNeeded()
+
+        let headerAndInputControls: [NSView] = [
+            inboxWC.scanErrorsBtnForTesting,
+            inboxWC.scanNowIconBtnForTesting,
+            inboxWC.dismissAllIconBtnForTesting,
+            inboxWC.approveAllBtnForTesting,
+            inboxWC.tabSegForTesting,
+            inboxWC.execModePopForTesting,
+            inboxWC.cancelEditBtnForTesting,
+            inboxWC.addRuleBtnForTesting,
+        ]
+        for control in headerAndInputControls {
+            #expect(control.frame.height >= DesignTokens.minPointerTarget)
+            if control === inboxWC.scanNowIconBtnForTesting || control === inboxWC.dismissAllIconBtnForTesting {
+                #expect(control.frame.width >= DesignTokens.minPointerTarget)
+            }
+        }
+
+        let ruleCell = try #require(
+            inboxWC.rulesTableForTesting.view(atColumn: 0, row: 0, makeIfNecessary: true)
+        )
+        ruleCell.layoutSubtreeIfNeeded()
+        let toggles = collectViews(ofType: GotooToggleSwitch.self, in: ruleCell)
+        #expect(toggles.count == 1)
+        let toggle = try #require(toggles.first)
+        #expect(toggle.frame.width >= 36)
+        #expect(toggle.frame.height >= DesignTokens.minPointerTarget)
+        let toggleLabel = toggle.accessibilityLabel()?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        #expect(!toggleLabel.isEmpty)
+        #expect(toggleLabel.contains(rule.name))
+
+        let ruleButtons = collectViews(ofType: GotooPillButton.self, in: ruleCell)
+        #expect(ruleButtons.count == 3)
+        for btn in ruleButtons {
+            let label = btn.accessibilityLabel()?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+            #expect(!label.isEmpty)
+            #expect(label.contains(rule.name))
+            #expect(btn.frame.width >= DesignTokens.minPointerTarget)
+            #expect(btn.frame.height >= DesignTokens.minPointerTarget)
+        }
+
+        // 3. Empty prompt submission shows inline error, announces .high, and keeps focus in promptField
+        inboxWC.setPromptTextForTesting("   ")
+        let countBeforeEmptySubmit = poster.posted.count
+        inboxWC.triggerAddRuleForTesting()
+        #expect(!inboxWC.astPreviewStripForTesting.isHidden)
+        #expect(
+            inboxWC.astPreviewTextForTesting
+                == GotooL10n.text(
+                    "autoInbox.error.emptyPrompt",
+                    defaultValue: "Enter a rule description before adding a rule"
+                )
+        )
+        #expect(inboxWC.promptFieldForTesting.showsValidationError == true)
+        #expect(poster.posted.count == countBeforeEmptySubmit + 1)
+        #expect(poster.posted.last?.priority == .high)
+        let activeResponder = hostWindow.firstResponder
+        let focusedPrompt =
+            (activeResponder === inboxWC.promptFieldForTesting.textField)
+            || ((activeResponder as? NSTextView)?.delegate as? NSTextField === inboxWC.promptFieldForTesting.textField)
+        #expect(focusedPrompt)
+
+        // 4. 200% text scale refreshes fonts, target heights, wrapping, and vertical preset stacking
+        let baseAstFontPt = inboxWC.astPreviewLabelForTesting.font?.pointSize ?? 0
+        DesignTokens.configureTextScale(2.0)
+        panel.applyTextScale()
+        inboxWC.applyTextScale()
+        panel.frame = NSRect(x: 0, y: 0, width: 480, height: BottomAIPanelView.defaultHeight)
+        panel.layoutSubtreeIfNeeded()
+
+        #expect((inboxWC.astPreviewLabelForTesting.font?.pointSize ?? 0) > baseAstFontPt)
+        #expect(inboxWC.astPreviewLabelForTesting.lineBreakMode == .byWordWrapping)
+        #expect(inboxWC.astPreviewLabelForTesting.maximumNumberOfLines == 0)
+        #expect(inboxWC.emptyRulesPresetStackForTesting.orientation == .vertical)
+        #expect(inboxWC.tabSegForTesting.frame.height >= DesignTokens.scaledDimension(DesignTokens.minPointerTarget))
+        #expect(inboxWC.execModePopForTesting.frame.height >= DesignTokens.scaledDimension(DesignTokens.minPointerTarget))
+        #expect(inboxWC.addRuleBtnForTesting.frame.height >= DesignTokens.scaledDimension(DesignTokens.minPointerTarget))
+    }
 }
