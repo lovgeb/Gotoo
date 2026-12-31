@@ -126,11 +126,13 @@ public enum DropletExportService {
     public static let bundleIdentifierPrefix = "com.gotoo.droplet."
     public static let supportedProtocols: Set<ServerProtocolKind> = [.sftp, .webdav, .ftp]
 
-    private static let installedAppHelpersDirectoryURL = URL(
+    @usableFromInline
+    static let installedAppHelpersDirectoryURL = URL(
         fileURLWithPath: "/Applications/Gotoo.app/Contents/Helpers",
         isDirectory: true
     )
 
+    @usableFromInline
     static var defaultAllowDebugBuildFallback: Bool {
         #if DEBUG
             return true

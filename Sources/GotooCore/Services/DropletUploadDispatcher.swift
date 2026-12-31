@@ -97,12 +97,12 @@ public enum DropletDispatchOutcome: Sendable, Equatable {
 /// directly into `TaskQueue` for headless uploads without opening a remote pane.
 @MainActor
 public final class DropletUploadDispatcher {
-    public static let urlScheme = "gotoo"
-    public static let urlHost = "droplet-upload"
-    public static let requestQueryItemName = "request"
-    public static let maxHandoffPayloadBytes = 1_048_576
-    public static let maxHandoffAge: TimeInterval = 300
-    public static let maxHandoffFutureSkew: TimeInterval = 60
+    nonisolated public static let urlScheme = "gotoo"
+    nonisolated public static let urlHost = "droplet-upload"
+    nonisolated public static let requestQueryItemName = "request"
+    nonisolated public static let maxHandoffPayloadBytes = 1_048_576
+    nonisolated public static let maxHandoffAge: TimeInterval = 300
+    nonisolated public static let maxHandoffFutureSkew: TimeInterval = 60
 
     public typealias RemoteEntriesLoader =
         @Sendable (ServerConnectionConfig, String, String?, TailscaleDialRoute?) async -> [FileEntry]

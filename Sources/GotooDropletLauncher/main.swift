@@ -151,8 +151,8 @@ private final class DropletLauncherDelegate: NSObject, NSApplicationDelegate {
     }
 }
 
-let app = NSApplication.shared
-let delegate = DropletLauncherDelegate()
+private let app = NSApplication.shared
+private let delegate = DropletLauncherDelegate()
 app.delegate = delegate
 app.setActivationPolicy(.accessory)
 app.run()
