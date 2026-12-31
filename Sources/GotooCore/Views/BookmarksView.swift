@@ -458,7 +458,7 @@ public final class BookmarksView: NSView, NSTextFieldDelegate, GotooThemeable, T
         } else {
             queryFiltered = tagFiltered.filter { bm in
                 bm.displayTitle.localizedCaseInsensitiveContains(trimmedQuery)
-                    || bm.displaySubtitle.localizedCaseInsensitiveContains(trimmedQuery)
+                    || (bm.displaySubtitle?.localizedCaseInsensitiveContains(trimmedQuery) ?? false)
                     || (bm.webURL?.localizedCaseInsensitiveContains(trimmedQuery) ?? false)
                     || (bm.linkMetadata?.descriptionText?.localizedCaseInsensitiveContains(trimmedQuery) ?? false)
                     || bm.tags.contains { $0.localizedCaseInsensitiveContains(trimmedQuery) }
@@ -933,6 +933,16 @@ public final class BookmarksView: NSView, NSTextFieldDelegate, GotooThemeable, T
         filterField.textColor = theme.inkPrimary
     }
 
+    public func applyTextScale() {
+        setTypographyTier(typographyTier)
+        applyTheme()
+        for card in cardViews {
+            card.applyTextScale()
+        }
+        needsLayout = true
+        layoutSubtreeIfNeeded()
+    }
+
     public func setTypographyTier(_ tier: TypographyTier) {
         typographyTier = tier
         let metrics = DesignTokens.typography(for: tier)
@@ -1014,6 +1024,7 @@ internal final class BookmarkItemCardView: NSView, NSDraggingSource, GotooThemea
     private let collections: [BookmarkCollection]
     private var isSelected: Bool
     private var isHovered: Bool = false
+    private var typographyTier: TypographyTier = .standard
     private var mouseDownPoint: NSPoint?
     private var trackingArea: NSTrackingArea?
 
@@ -1095,7 +1106,7 @@ internal final class BookmarkItemCardView: NSView, NSDraggingSource, GotooThemea
         titleLabel.maximumNumberOfLines = (layoutMode == .list) ? 1 : 2
         addSubview(titleLabel)
 
-        domainLabel.stringValue = bookmark.linkMetadata?.displayDomain ?? bookmark.resolvedWebURL?.host ?? bookmark.displaySubtitle
+        domainLabel.stringValue = bookmark.linkMetadata?.displayDomain ?? bookmark.resolvedWebURL?.host ?? bookmark.displaySubtitle ?? ""
         domainLabel.lineBreakMode = .byTruncatingTail
         addSubview(domainLabel)
 
@@ -1395,7 +1406,15 @@ internal final class BookmarkItemCardView: NSView, NSDraggingSource, GotooThemea
         starButton.contentTintColor = bookmark.isStarred ? NSColor.systemYellow : theme.inkTertiary
     }
 
+    func applyTextScale() {
+        setTypographyTier(typographyTier)
+        applyTheme()
+        needsLayout = true
+        layoutSubtreeIfNeeded()
+    }
+
     func setTypographyTier(_ tier: TypographyTier) {
+        typographyTier = tier
         let metrics = DesignTokens.typography(for: tier)
         titleLabel.font = DesignTokens.fontTitle(max(12, metrics.bodySize))
         domainLabel.font = DesignTokens.fontSmall(metrics.metaSize)

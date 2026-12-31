@@ -1117,6 +1117,10 @@ public enum BookmarksLocationURL {
         make(.collection(collectionID))
     }
 
+    public static func collectionURL(id: UUID) -> URL {
+        make(collectionID: id)
+    }
+
     public static func parse(_ url: URL) -> Target? {
         guard url.scheme?.lowercased() == scheme else { return nil }
         let host = url.host?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() ?? ""
@@ -1145,6 +1149,10 @@ public enum BookmarksLocationURL {
 
     public static var localizedTitle: String {
         GotooL10n.text("bookmarks.title", defaultValue: "Bookmarks")
+    }
+
+    public static var localizedFavouritesTitle: String {
+        GotooL10n.text("bookmarks.scope.favourites", defaultValue: "Favourites")
     }
 }
 

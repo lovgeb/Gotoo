@@ -729,7 +729,7 @@ public final class PathBarView: GotooFocusableView, NSTextFieldDelegate {
             case .favourites:
                 crumbs.append(
                     (
-                        GotooL10n.text("bookmarks.scope.favourites", defaultValue: "Favourites"),
+                        BookmarksLocationURL.localizedFavouritesTitle,
                         BookmarksLocationURL.favouritesURL,
                         "star.fill"
                     ))
@@ -741,11 +741,6 @@ public final class PathBarView: GotooFocusableView, NSTextFieldDelegate {
                 crumbs.append((name, BookmarksLocationURL.make(collectionID: colID), icon))
             }
             for (idx, crumb) in crumbs.enumerated() {
-                if idx > 0 {
-                    let chev = ChevronView(frame: .zero)
-                    scrollContainer.addSubview(chev)
-                    chevronViews.append(chev)
-                }
                 let isLast = (idx == crumbs.count - 1)
                 let btn = SegmentButton(
                     title: crumb.title,

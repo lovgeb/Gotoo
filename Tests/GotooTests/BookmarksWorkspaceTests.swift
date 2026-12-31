@@ -6,6 +6,7 @@ import Testing
 @Suite("Bookmarks Workspace & Global Capture", .serialized)
 struct BookmarksWorkspaceTests {
 
+    @MainActor
     private func makeIsolatedAppState() -> (AppState, URL) {
         let dir = FileManager.default.temporaryDirectory
             .appendingPathComponent("gotoo-bookmarks-test-\(UUID().uuidString)", isDirectory: true)

@@ -390,7 +390,8 @@ public enum FileDragDrop {
     }
 
     /// 从拖拽信息中提取书签 ID（用于将书签卡片拖放到侧栏集合）。
-    nonisolated public static func draggedBookmarkID(from info: NSDraggingInfo) -> UUID? {
+    @MainActor
+    public static func draggedBookmarkID(from info: NSDraggingInfo) -> UUID? {
         guard
             let raw = info.draggingPasteboard.string(forType: bookmarkIDPasteboardType)?
                 .trimmingCharacters(in: .whitespacesAndNewlines),
