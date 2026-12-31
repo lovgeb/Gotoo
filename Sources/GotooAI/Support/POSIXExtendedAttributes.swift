@@ -16,6 +16,55 @@ public enum POSIXExtendedAttributes {
         }
     }
 
+    /// Lists all extended attribute names on a path using a two-pass `listxattr` query.
+    ///
+    /// Uses `XATTR_NOFOLLOW` by default so symbolic links are inspected directly without following targets.
+    /// Retries up to 3 times if the attribute list grows concurrently between passes (`ERANGE`).
+    /// Returns an empty array if no attributes exist or the path cannot be queried.
+    public static func list(
+        atPath path: String,
+        options: Int32 = XATTR_NOFOLLOW
+    ) -> [String] {
+        for _ in 0..<3 {
+            let len = listxattr(path, nil, 0, options)
+            guard len >= 0 else { return [] }
+            if len == 0 {
+                return []
+            }
+            var buf = [CChar](repeating: 0, count: len)
+            let readLen = buf.withUnsafeMutableBufferPointer { ptr -> Int in
+                guard let base = ptr.baseAddress else { return -1 }
+                return listxattr(path, base, len, options)
+            }
+            if readLen >= 0 {
+                return parseAttributeNameList(buf.prefix(readLen))
+            }
+            guard errno == ERANGE else { return [] }
+        }
+        return []
+    }
+
+    private static func parseAttributeNameList(_ buffer: ArraySlice<CChar>) -> [String] {
+        var names: [String] = []
+        var currentBytes: [UInt8] = []
+        currentBytes.reserveCapacity(64)
+
+        for ch in buffer {
+            if ch == 0 {
+                if !currentBytes.isEmpty {
+                    names.append(String(decoding: currentBytes, as: UTF8.self))
+                    currentBytes.removeAll(keepingCapacity: true)
+                }
+            } else {
+                currentBytes.append(UInt8(bitPattern: ch))
+            }
+        }
+        if !currentBytes.isEmpty {
+            names.append(String(decoding: currentBytes, as: UTF8.self))
+        }
+        return names
+    }
+
     /// Queries the byte length of an extended attribute, returning a negative value if absent or inaccessible.
     public static func size(
         named name: String,

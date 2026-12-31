@@ -123,6 +123,28 @@ public final class FileInfoWindowController: GotooAccessibleWindowController, NS
         }
     }
 
+    public enum QuarantineConfirmationChoice: Sendable, Equatable {
+        case cancel
+        case clearTopLevel
+        case clearRecursive
+    }
+
+    private struct ExtendedAttributesSnapshot: Sendable {
+        let isApplicable: Bool
+        let singleAttributes: [ExtendedAttributesService.AttributeEntry]
+        let totalAttributeCount: Int
+        let quarantinedItemCount: Int
+        let hasLocalDirectory: Bool
+
+        static let unavailable = ExtendedAttributesSnapshot(
+            isApplicable: false,
+            singleAttributes: [],
+            totalAttributeCount: 0,
+            quarantinedItemCount: 0,
+            hasLocalDirectory: false
+        )
+    }
+
     private struct LocalItemInput: Sendable {
         let url: URL
         let fileExtension: String
@@ -175,6 +197,7 @@ public final class FileInfoWindowController: GotooAccessibleWindowController, NS
         let resolvedOriginalPath: String?
         let imageDimensionsSummary: String?
         let openWith: OpenWithSnapshot
+        let extendedAttributes: ExtendedAttributesSnapshot
     }
 
     private struct WriteRefreshResult: Sendable {
@@ -242,6 +265,7 @@ public final class FileInfoWindowController: GotooAccessibleWindowController, NS
     public var onRenamed: ((FileEntry, String) -> Void)?
     public var onMetadataChanged: (() -> Void)?
     public var onCalculateHash: ((FileEntry) -> Void)?
+    public var quarantineConfirmationHandlerForTesting: ((_ itemCount: Int, _ includesDirectory: Bool) -> QuarantineConfirmationChoice)?
     public var announcementService: AccessibilityAnnouncementService
 
     // Scrollable body host & persistent mode containers (reused across all selection updates)
@@ -355,6 +379,22 @@ public final class FileInfoWindowController: GotooAccessibleWindowController, NS
     private let lockedCheck = GotooCheckBox(title: "已锁定 (防止修改与删除)", isChecked: false)
     private let hideExtensionCheck = GotooCheckBox(title: "隐藏扩展名", isChecked: false)
 
+    // Collapsible Extended Attributes section (local items only)
+    private let divXattr = HairlineView(frame: .zero)
+    private let xattrToggleBtn = GotooPillButton(title: "Extended Attributes", symbol: "chevron.right", style: .ghost)
+    private let clearQuarantineBtn = GotooPillButton(title: "Clear Quarantine", symbol: "shield.slash", style: .destructive)
+    private let xattrEmptyLabel = NSTextField(labelWithString: "No extended attributes")
+    private let xattrMultiSummaryLabel = NSTextField(labelWithString: "")
+    private let xattrListCard = BackgroundView(frame: .zero)
+    private let xattrListScrollView = GotooScrollView(frame: .zero)
+    private let xattrTableView = NSTableView(frame: .zero)
+    private let xattrTableAdapter = FileInfoXattrTableAdapter()
+    private let xattrPreviewCard = BackgroundView(frame: .zero)
+    private let xattrPreviewScrollView = GotooScrollView(frame: .zero)
+    private let xattrPreviewTextView = NSTextView(frame: .zero)
+    private let xattrCopyValueBtn = GotooPillButton(title: "Copy Value", symbol: "doc.on.doc", style: .neutral)
+    private let xattrRemoveBtn = GotooPillButton(title: "Remove Attribute", symbol: "trash", style: .destructive)
+
     // Shared footer views
     private let footerDivider = HairlineView(frame: .zero)
     private let statusHintLabel = NSTextField(labelWithString: "")
@@ -381,6 +421,13 @@ public final class FileInfoWindowController: GotooAccessibleWindowController, NS
     private var isWritingHideExtension = false
     private var isWritingTags = false
     private var isWritingTimestamps = false
+    private var isWritingXattr = false
+    private var isXattrExpanded = false
+    private var xattrAttributes: [ExtendedAttributesService.AttributeEntry] = []
+    private var selectedXattrName: String?
+    private var xattrTotalCount = 0
+    private var xattrQuarantinedItemCount = 0
+    private var xattrHasLocalDirectory = false
     private var hasMixedCreationDates = false
     private var hasMixedModificationDates = false
     private var didEditCreationDate = false
@@ -396,6 +443,10 @@ public final class FileInfoWindowController: GotooAccessibleWindowController, NS
 
     private var localEditableEntries: [FileEntry] {
         entries.filter { !$0.isRemote && !$0.isArchiveMember && $0.url.isFileURL }
+    }
+
+    private var isXattrSectionApplicable: Bool {
+        !entries.isEmpty && localEditableEntries.count == entries.count
     }
 
     private var remoteEditableCandidateEntries: [FileEntry] {
@@ -620,6 +671,12 @@ public final class FileInfoWindowController: GotooAccessibleWindowController, NS
         isWritingHideExtension = false
         isWritingTags = false
         isWritingTimestamps = false
+        isWritingXattr = false
+        xattrAttributes = []
+        selectedXattrName = nil
+        xattrTotalCount = 0
+        xattrQuarantinedItemCount = 0
+        xattrHasLocalDirectory = false
         didEditCreationDate = false
         didEditModificationDate = false
         isCalculatingRemoteSize = false
@@ -1001,6 +1058,105 @@ public final class FileInfoWindowController: GotooAccessibleWindowController, NS
             self?.applyHiddenExtension(checked)
         }
         metadataContainer.addSubview(hideExtensionCheck)
+
+        // Extended Attributes collapsible section
+        sectionDividers.append(divXattr)
+        metadataContainer.addSubview(divXattr)
+
+        xattrToggleBtn.controlSize = .small
+        xattrToggleBtn.font = DesignTokens.fontSmall(11.5)
+        xattrToggleBtn.symbolPointSize = 10
+        xattrToggleBtn.horizontalPadding = 6
+        xattrToggleBtn.verticalPadding = 2
+        xattrToggleBtn.target = self
+        xattrToggleBtn.action = #selector(toggleExtendedAttributesSection)
+        xattrToggleBtn.setAccessibilityLabel("Extended Attributes")
+        metadataContainer.addSubview(xattrToggleBtn)
+
+        clearQuarantineBtn.controlSize = .small
+        clearQuarantineBtn.font = DesignTokens.fontSmall(11)
+        clearQuarantineBtn.symbolPointSize = 10.5
+        clearQuarantineBtn.horizontalPadding = 8
+        clearQuarantineBtn.verticalPadding = 2
+        clearQuarantineBtn.target = self
+        clearQuarantineBtn.action = #selector(clearQuarantineClicked)
+        clearQuarantineBtn.isHidden = true
+        metadataContainer.addSubview(clearQuarantineBtn)
+
+        xattrEmptyLabel.font = DesignTokens.fontSmall(11)
+        xattrEmptyLabel.isHidden = true
+        tertiaryLabels.append(xattrEmptyLabel)
+        metadataContainer.addSubview(xattrEmptyLabel)
+
+        xattrMultiSummaryLabel.font = DesignTokens.fontSmall(11)
+        xattrMultiSummaryLabel.lineBreakMode = .byWordWrapping
+        xattrMultiSummaryLabel.maximumNumberOfLines = 2
+        xattrMultiSummaryLabel.isHidden = true
+        secondaryLabels.append(xattrMultiSummaryLabel)
+        metadataContainer.addSubview(xattrMultiSummaryLabel)
+
+        xattrListCard.cornerRadius = DesignTokens.radiusControl
+        xattrListCard.isHidden = true
+        let nameCol = NSTableColumn(identifier: FileInfoXattrTableAdapter.nameColumnID)
+        nameCol.resizingMask = .autoresizingMask
+        xattrTableView.addTableColumn(nameCol)
+        xattrTableView.headerView = nil
+        xattrTableView.backgroundColor = .clear
+        xattrTableView.intercellSpacing = NSSize(width: 0, height: 1)
+        xattrTableView.allowsMultipleSelection = false
+        xattrTableView.allowsEmptySelection = true
+        xattrTableView.rowHeight = DesignTokens.minPointerTarget
+        xattrTableView.dataSource = xattrTableAdapter
+        xattrTableView.delegate = xattrTableAdapter
+        xattrTableAdapter.onSelectIndex = { [weak self] idx in
+            self?.handleExtendedAttributeSelectionChanged(index: idx)
+        }
+        xattrListScrollView.documentView = xattrTableView
+        xattrListScrollView.hasVerticalScroller = true
+        xattrListScrollView.hasHorizontalScroller = false
+        xattrListScrollView.autohidesScrollers = true
+        xattrListScrollView.drawsBackground = false
+        xattrListScrollView.borderType = .noBorder
+        xattrListCard.addSubview(xattrListScrollView)
+        metadataContainer.addSubview(xattrListCard)
+
+        xattrPreviewCard.cornerRadius = DesignTokens.radiusControl
+        xattrPreviewCard.isHidden = true
+        xattrPreviewTextView.isEditable = false
+        xattrPreviewTextView.isSelectable = true
+        xattrPreviewTextView.isRichText = false
+        xattrPreviewTextView.drawsBackground = false
+        xattrPreviewTextView.font = DesignTokens.fontMonospace(11)
+        xattrPreviewTextView.textContainerInset = NSSize(width: 6, height: 5)
+        xattrPreviewTextView.isVerticallyResizable = true
+        xattrPreviewTextView.isHorizontallyResizable = false
+        xattrPreviewTextView.autoresizingMask = [.width]
+        xattrPreviewTextView.textContainer?.widthTracksTextView = true
+        xattrPreviewScrollView.documentView = xattrPreviewTextView
+        xattrPreviewScrollView.hasVerticalScroller = true
+        xattrPreviewScrollView.hasHorizontalScroller = false
+        xattrPreviewScrollView.autohidesScrollers = true
+        xattrPreviewScrollView.drawsBackground = false
+        xattrPreviewScrollView.borderType = .noBorder
+        xattrPreviewCard.addSubview(xattrPreviewScrollView)
+        metadataContainer.addSubview(xattrPreviewCard)
+
+        xattrCopyValueBtn.controlSize = .small
+        xattrCopyValueBtn.font = DesignTokens.fontSmall(11)
+        xattrCopyValueBtn.symbolPointSize = 10.5
+        xattrCopyValueBtn.target = self
+        xattrCopyValueBtn.action = #selector(copySelectedExtendedAttributeValue)
+        xattrCopyValueBtn.isHidden = true
+        metadataContainer.addSubview(xattrCopyValueBtn)
+
+        xattrRemoveBtn.controlSize = .small
+        xattrRemoveBtn.font = DesignTokens.fontSmall(11)
+        xattrRemoveBtn.symbolPointSize = 10.5
+        xattrRemoveBtn.target = self
+        xattrRemoveBtn.action = #selector(removeSelectedExtendedAttribute)
+        xattrRemoveBtn.isHidden = true
+        metadataContainer.addSubview(xattrRemoveBtn)
+
         bodyDocView.addSubview(metadataContainer)
 
         // 5. Shared footer
@@ -1058,7 +1214,16 @@ public final class FileInfoWindowController: GotooAccessibleWindowController, NS
         let timestampsTitleW = max(layout.labelWidth(56), ceil(timestampsTitleLabel.intrinsicContentSize.width))
         let applyTimestampsW = max(layout.dimension(84), ceil(applyTimestampsBtn.intrinsicContentSize.width))
         let timestampsHeaderMinW = leftX + timestampsTitleW + layout.dimension(12) + applyTimestampsW + leftX
-        let desiredBaseW = max(layout.dimension(472), permRowMinW, dateRowMinW, timestampsHeaderMinW)
+        let xattrToggleMinW = max(layout.dimension(160), ceil(xattrToggleBtn.intrinsicContentSize.width))
+        let clearQuarantineMinW = max(layout.dimension(124), ceil(clearQuarantineBtn.intrinsicContentSize.width))
+        let xattrHeaderMinW = leftX + xattrToggleMinW + layout.dimension(8) + clearQuarantineMinW + leftX
+        let xattrActionMinW =
+            leftX
+            + max(layout.dimension(96), ceil(xattrCopyValueBtn.intrinsicContentSize.width))
+            + layout.dimension(8)
+            + max(layout.dimension(124), ceil(xattrRemoveBtn.intrinsicContentSize.width))
+            + leftX
+        let desiredBaseW = max(layout.dimension(472), permRowMinW, dateRowMinW, timestampsHeaderMinW, xattrHeaderMinW, xattrActionMinW)
 
         // Compute content height for empty / single / multi modes.
         let visibleFrame = win.screen?.visibleFrame ?? NSScreen.main?.visibleFrame
@@ -1191,6 +1356,32 @@ public final class FileInfoWindowController: GotooAccessibleWindowController, NS
         let commentBlockH = labelH + layout.rowSpacing(6) + fieldRowH
         let openWithBlockH = labelH + layout.rowSpacing(6) + popUpRowH
         let permBlockH = permHeaderH + innerGap + permGridH
+
+        let showXattrSection = isXattrSectionApplicable
+        let xattrHeaderH = max(layout.targetHeight(24), labelH)
+        let xattrRowH = layout.targetHeight(24)
+        let xattrListH = CGFloat(min(max(xattrAttributes.count, 1), 4)) * xattrRowH + layout.dimension(6)
+        let xattrPreviewH = layout.dimension(88)
+        let xattrActionRowH = layout.targetHeight(24)
+        let xattrSectionH: CGFloat
+        if !showXattrSection {
+            xattrSectionH = 0
+        } else if !isXattrExpanded {
+            xattrSectionH = dividerPad + dividerH + dividerPad + xattrHeaderH
+        } else if isMulti {
+            let multiSummaryH = measuredWrappingHeight(xattrMultiSummaryLabel, width: resolvedContentW, minimumHeight: labelH)
+            xattrSectionH = dividerPad + dividerH + dividerPad + xattrHeaderH + innerGap + multiSummaryH
+        } else if xattrAttributes.isEmpty {
+            xattrSectionH = dividerPad + dividerH + dividerPad + xattrHeaderH + innerGap + labelH
+        } else {
+            xattrSectionH =
+                dividerPad + dividerH + dividerPad
+                + xattrHeaderH + innerGap
+                + xattrListH + innerGap
+                + xattrPreviewH + innerGap
+                + xattrActionRowH
+        }
+
         let metaCardH = ceil(
             cardPadTop
                 + timestampsBlockH + dividerPad + dividerH + dividerPad
@@ -1198,7 +1389,7 @@ public final class FileInfoWindowController: GotooAccessibleWindowController, NS
                 + commentBlockH + dividerPad + dividerH + dividerPad
                 + openWithBlockH + dividerPad + dividerH + dividerPad
                 + permBlockH + dividerPad + dividerH + dividerPad
-                + checkRowH + cardPadBottom
+                + checkRowH + xattrSectionH + cardPadBottom
         )
 
         let topPad = layout.dimension(14)
@@ -1542,6 +1733,107 @@ public final class FileInfoWindowController: GotooAccessibleWindowController, NS
         lockedCheck.frame = NSRect(x: leftX, y: y, width: resolvedLockedW, height: checkRowH)
         let hideX = lockedCheck.frame.maxX + layout.dimension(8)
         hideExtensionCheck.frame = NSRect(x: hideX, y: y, width: max(layout.dimension(100), W - leftX - hideX), height: checkRowH)
+
+        // Extended Attributes collapsible section
+        if showXattrSection {
+            divXattr.isHidden = false
+            xattrToggleBtn.isHidden = false
+            y -= dividerPad + dividerH
+            divXattr.frame = NSRect(x: leftX, y: y, width: contentW, height: dividerH)
+            y -= dividerPad + xattrHeaderH
+
+            let showClearQuarantine = xattrQuarantinedItemCount > 0
+            clearQuarantineBtn.isHidden = !showClearQuarantine
+            let clearQW = showClearQuarantine ? max(layout.dimension(124), ceil(clearQuarantineBtn.intrinsicContentSize.width)) : 0
+            if showClearQuarantine {
+                clearQuarantineBtn.frame = NSRect(
+                    x: W - leftX - clearQW,
+                    y: y,
+                    width: clearQW,
+                    height: xattrHeaderH
+                )
+            } else {
+                clearQuarantineBtn.frame = .zero
+            }
+
+            let toggleMaxW =
+                showClearQuarantine
+                ? max(layout.dimension(120), clearQuarantineBtn.frame.minX - layout.dimension(8) - leftX)
+                : contentW
+            let toggleW = min(max(layout.dimension(150), ceil(xattrToggleBtn.intrinsicContentSize.width)), toggleMaxW)
+            xattrToggleBtn.frame = NSRect(x: leftX, y: y, width: toggleW, height: xattrHeaderH)
+
+            if isXattrExpanded {
+                if isMulti {
+                    xattrEmptyLabel.isHidden = true
+                    xattrListCard.isHidden = true
+                    xattrPreviewCard.isHidden = true
+                    xattrCopyValueBtn.isHidden = true
+                    xattrRemoveBtn.isHidden = true
+                    xattrMultiSummaryLabel.isHidden = false
+                    let multiSummaryH = measuredWrappingHeight(xattrMultiSummaryLabel, width: contentW, minimumHeight: labelH)
+                    y -= innerGap + multiSummaryH
+                    xattrMultiSummaryLabel.frame = NSRect(x: leftX, y: y, width: contentW, height: multiSummaryH)
+                } else if xattrAttributes.isEmpty {
+                    xattrMultiSummaryLabel.isHidden = true
+                    xattrListCard.isHidden = true
+                    xattrPreviewCard.isHidden = true
+                    xattrCopyValueBtn.isHidden = true
+                    xattrRemoveBtn.isHidden = true
+                    xattrEmptyLabel.isHidden = false
+                    y -= innerGap + labelH
+                    xattrEmptyLabel.frame = NSRect(x: leftX, y: y, width: contentW, height: labelH)
+                } else {
+                    xattrMultiSummaryLabel.isHidden = true
+                    xattrEmptyLabel.isHidden = true
+                    xattrListCard.isHidden = false
+                    xattrPreviewCard.isHidden = false
+                    xattrCopyValueBtn.isHidden = false
+                    xattrRemoveBtn.isHidden = false
+
+                    y -= innerGap + xattrListH
+                    xattrListCard.frame = NSRect(x: leftX, y: y, width: contentW, height: xattrListH)
+                    xattrListScrollView.frame = xattrListCard.bounds.insetBy(dx: 2, dy: 2)
+                    xattrTableView.rowHeight = xattrRowH
+                    if let col = xattrTableView.tableColumns.first {
+                        col.width = max(120, xattrListScrollView.contentSize.width)
+                    }
+
+                    y -= innerGap + xattrPreviewH
+                    xattrPreviewCard.frame = NSRect(x: leftX, y: y, width: contentW, height: xattrPreviewH)
+                    xattrPreviewScrollView.frame = xattrPreviewCard.bounds.insetBy(dx: 2, dy: 2)
+                    xattrPreviewTextView.frame.size.width = max(120, xattrPreviewScrollView.contentSize.width)
+
+                    y -= innerGap + xattrActionRowH
+                    let removeW = max(layout.dimension(124), ceil(xattrRemoveBtn.intrinsicContentSize.width))
+                    let copyW = max(layout.dimension(96), ceil(xattrCopyValueBtn.intrinsicContentSize.width))
+                    xattrRemoveBtn.frame = NSRect(x: W - leftX - removeW, y: y, width: removeW, height: xattrActionRowH)
+                    xattrCopyValueBtn.frame = NSRect(
+                        x: max(leftX, xattrRemoveBtn.frame.minX - layout.dimension(8) - copyW),
+                        y: y,
+                        width: copyW,
+                        height: xattrActionRowH
+                    )
+                }
+            } else {
+                xattrEmptyLabel.isHidden = true
+                xattrMultiSummaryLabel.isHidden = true
+                xattrListCard.isHidden = true
+                xattrPreviewCard.isHidden = true
+                xattrCopyValueBtn.isHidden = true
+                xattrRemoveBtn.isHidden = true
+            }
+        } else {
+            divXattr.isHidden = true
+            xattrToggleBtn.isHidden = true
+            clearQuarantineBtn.isHidden = true
+            xattrEmptyLabel.isHidden = true
+            xattrMultiSummaryLabel.isHidden = true
+            xattrListCard.isHidden = true
+            xattrPreviewCard.isHidden = true
+            xattrCopyValueBtn.isHidden = true
+            xattrRemoveBtn.isHidden = true
+        }
     }
 
     private func resizeWindowContentIfNeeded(to size: NSSize) {
@@ -1792,6 +2084,9 @@ public final class FileInfoWindowController: GotooAccessibleWindowController, NS
         let canHideExtension = !hideExtTargets.isEmpty
         hideExtensionCheck.isChecked = canHideExtension && hideExtTargets.allSatisfy(\.hasHiddenExtension)
         hideExtensionCheck.isEnabled = canHideExtension
+
+        // Extended Attributes (populated asynchronously in background snapshot for local entries only)
+        syncExtendedAttributesUI()
     }
 
     private func applyPermissionModesToUI(rawModes: [Int]) {
@@ -2206,6 +2501,10 @@ public final class FileInfoWindowController: GotooAccessibleWindowController, NS
         let openWith = computeOpenWithSnapshot(input: input)
         if Task.isCancelled { return nil }
 
+        // 7. Extended Attributes enumeration (local non-archive items only; XATTR_NOFOLLOW + 64 KiB cap)
+        let extendedAttributes = computeExtendedAttributesSnapshot(input: input)
+        if Task.isCancelled { return nil }
+
         return MetadataSnapshot(
             generation: input.generation,
             creationDateUniform: timestampSummary.creationUniform,
@@ -2224,7 +2523,51 @@ public final class FileInfoWindowController: GotooAccessibleWindowController, NS
             allHiddenExtension: allHiddenExtension,
             resolvedOriginalPath: resolvedOriginalPath,
             imageDimensionsSummary: imageDimensionsSummary,
-            openWith: openWith
+            openWith: openWith,
+            extendedAttributes: extendedAttributes
+        )
+    }
+
+    nonisolated private static func computeExtendedAttributesSnapshot(
+        input: MetadataSnapshotInput
+    ) -> ExtendedAttributesSnapshot {
+        guard !input.localItems.isEmpty, input.localItems.count == input.totalEntryCount else {
+            return .unavailable
+        }
+
+        if input.localItems.count == 1, let single = input.localItems.first {
+            if Task.isCancelled { return .unavailable }
+            let attrs = ExtendedAttributesService.listAttributes(at: single.url, includeValues: true)
+            let isQuarantined = attrs.contains(where: \.isQuarantine)
+            return ExtendedAttributesSnapshot(
+                isApplicable: true,
+                singleAttributes: attrs,
+                totalAttributeCount: attrs.count,
+                quarantinedItemCount: isQuarantined ? 1 : 0,
+                hasLocalDirectory: single.isDirectory
+            )
+        }
+
+        var totalCount = 0
+        var quarantinedCount = 0
+        var hasLocalDirectory = false
+        for item in input.localItems {
+            if Task.isCancelled { return .unavailable }
+            let summary = ExtendedAttributesService.inspectSummary(at: item.url)
+            totalCount += summary.attributeCount
+            if summary.isQuarantined {
+                quarantinedCount += 1
+            }
+            if item.isDirectory {
+                hasLocalDirectory = true
+            }
+        }
+        return ExtendedAttributesSnapshot(
+            isApplicable: true,
+            singleAttributes: [],
+            totalAttributeCount: totalCount,
+            quarantinedItemCount: quarantinedCount,
+            hasLocalDirectory: hasLocalDirectory
         )
     }
 
@@ -2552,6 +2895,11 @@ public final class FileInfoWindowController: GotooAccessibleWindowController, NS
             hideExtensionCheck.isChecked = snapshot.allHiddenExtension
             hideExtensionCheck.isEnabled = snapshot.canHideExtension
         }
+
+        // Extended Attributes state
+        if !isWritingXattr {
+            applyExtendedAttributesSnapshot(snapshot.extendedAttributes)
+        }
     }
 
     private func applyOpenWithSnapshot(_ openWith: OpenWithSnapshot) {
@@ -2668,6 +3016,21 @@ public final class FileInfoWindowController: GotooAccessibleWindowController, NS
         multiCalcRemoteSizeBtn.needsDisplay = true
         hashBtn.needsDisplay = true
         closeBtn.needsDisplay = true
+        let xattrBorderWidth = theme.isIncreasedContrast ? DesignTokens.strokeRegular : DesignTokens.strokeHairline
+        let xattrBorderColor = theme.isIncreasedContrast ? theme.strokeStrong : theme.hairline
+        for card in [xattrListCard, xattrPreviewCard] {
+            card.backgroundColor = theme.surfaceBackground
+            card.borderWidth = xattrBorderWidth
+            card.borderColor = xattrBorderColor
+            card.needsDisplay = true
+        }
+        xattrListScrollView.applyThemeToScrollers()
+        xattrPreviewScrollView.applyThemeToScrollers()
+        xattrPreviewTextView.textColor = theme.inkPrimary
+        xattrTableView.reloadData()
+        for btn in [xattrToggleBtn, clearQuarantineBtn, xattrCopyValueBtn, xattrRemoveBtn] {
+            btn.needsDisplay = true
+        }
         for row in permChecks {
             for chip in row {
                 chip.applyTheme()
@@ -2741,6 +3104,15 @@ public final class FileInfoWindowController: GotooAccessibleWindowController, NS
         permOctalField.applyTextScale()
         lockedCheck.applyTextScale()
         hideExtensionCheck.applyTextScale()
+        xattrToggleBtn.font = DesignTokens.fontSmall(11.5)
+        clearQuarantineBtn.font = DesignTokens.fontSmall(11)
+        xattrEmptyLabel.font = DesignTokens.fontSmall(11)
+        xattrMultiSummaryLabel.font = DesignTokens.fontSmall(11)
+        xattrPreviewTextView.font = DesignTokens.fontMonospace(11)
+        xattrCopyValueBtn.font = DesignTokens.fontSmall(11)
+        xattrRemoveBtn.font = DesignTokens.fontSmall(11)
+        xattrTableView.rowHeight = UtilityWindowScaledLayout().targetHeight(24)
+        xattrTableView.reloadData()
         statusHintLabel.font = DesignTokens.fontSmall(11)
 
         copyPathBtn.font = DesignTokens.fontMicro(10)
@@ -2758,6 +3130,10 @@ public final class FileInfoWindowController: GotooAccessibleWindowController, NS
             changeAllBtn,
             applyEnclosedBtn,
             applyPermBtn,
+            xattrToggleBtn,
+            clearQuarantineBtn,
+            xattrCopyValueBtn,
+            xattrRemoveBtn,
             hashBtn,
             closeBtn,
         ] {
@@ -2847,6 +3223,58 @@ public final class FileInfoWindowController: GotooAccessibleWindowController, NS
     public func focusPermissionsSection() {
         guard permOctalField.isEnabled else { return }
         window?.makeFirstResponder(permOctalField.textField)
+    }
+
+    public func focusExtendedAttributesSection() {
+        guard isXattrSectionApplicable else { return }
+        if !isXattrExpanded {
+            isXattrExpanded = true
+            syncExtendedAttributesUI()
+            layoutPersistentViews()
+            rebuildKeyViewLoop()
+        }
+        if !isMultiSelectionMode && !xattrAttributes.isEmpty {
+            window?.makeFirstResponder(xattrTableView)
+        } else {
+            window?.makeFirstResponder(xattrToggleBtn)
+        }
+    }
+
+    public var isExtendedAttributesSectionVisibleForTesting: Bool {
+        isXattrSectionApplicable && !xattrToggleBtn.isHidden
+    }
+
+    public var isExtendedAttributesExpandedForTesting: Bool { isXattrExpanded }
+    public var extendedAttributesForTesting: [ExtendedAttributesService.AttributeEntry] { xattrAttributes }
+    public var extendedAttributeCountForTesting: Int { xattrTotalCount }
+    public var quarantinedItemCountForTesting: Int { xattrQuarantinedItemCount }
+    public var isClearQuarantineVisibleForTesting: Bool { !clearQuarantineBtn.isHidden }
+    public var selectedExtendedAttributeValueForTesting: String { xattrPreviewTextView.string }
+
+    public func setExtendedAttributesExpandedForTesting(_ expanded: Bool) {
+        guard isXattrSectionApplicable else { return }
+        isXattrExpanded = expanded
+        syncExtendedAttributesUI()
+        layoutPersistentViews()
+    }
+
+    public func selectExtendedAttributeForTesting(named name: String) {
+        guard let idx = xattrAttributes.firstIndex(where: { $0.name == name }) else { return }
+        selectedXattrName = name
+        xattrTableView.selectRowIndexes(IndexSet(integer: idx), byExtendingSelection: false)
+        updateExtendedAttributePreview()
+    }
+
+    public func triggerCopyExtendedAttributeValueForTesting() {
+        copySelectedExtendedAttributeValue()
+    }
+
+    public func triggerRemoveSelectedExtendedAttributeForTesting() {
+        removeSelectedExtendedAttribute()
+    }
+
+    public func triggerClearQuarantineForTesting() {
+        clearQuarantineClicked()
     }
 
     public func setOctalPermissionsForTesting(_ text: String) {
@@ -3931,12 +4359,337 @@ public final class FileInfoWindowController: GotooAccessibleWindowController, NS
         window?.makeFirstResponder(nil)
     }
 
+    private func applyExtendedAttributesSnapshot(_ snapshot: ExtendedAttributesSnapshot) {
+        guard snapshot.isApplicable else {
+            xattrAttributes = []
+            selectedXattrName = nil
+            xattrTotalCount = 0
+            xattrQuarantinedItemCount = 0
+            xattrHasLocalDirectory = false
+            syncExtendedAttributesUI()
+            layoutPersistentViews()
+            return
+        }
+
+        xattrAttributes = snapshot.singleAttributes
+        xattrTotalCount = snapshot.totalAttributeCount
+        xattrQuarantinedItemCount = snapshot.quarantinedItemCount
+        xattrHasLocalDirectory = snapshot.hasLocalDirectory
+
+        if let currentName = selectedXattrName, xattrAttributes.contains(where: { $0.name == currentName }) {
+            // Preserve current selection across refreshes
+        } else {
+            selectedXattrName = xattrAttributes.first?.name
+        }
+
+        syncExtendedAttributesUI()
+        layoutPersistentViews()
+        rebuildKeyViewLoop()
+    }
+
+    private func syncExtendedAttributesUI() {
+        let countSuffix = xattrTotalCount > 0 ? " (\(xattrTotalCount))" : ""
+        xattrToggleBtn.title = "Extended Attributes\(countSuffix)"
+        xattrToggleBtn.symbolName = isXattrExpanded ? "chevron.down" : "chevron.right"
+        xattrToggleBtn.invalidateIntrinsicContentSize()
+        xattrToggleBtn.needsDisplay = true
+
+        clearQuarantineBtn.isEnabled = !isWritingXattr && xattrQuarantinedItemCount > 0
+        clearQuarantineBtn.invalidateIntrinsicContentSize()
+        clearQuarantineBtn.needsDisplay = true
+
+        if isMultiSelectionMode {
+            let itemCount = localEditableEntries.count
+            let attrWord = xattrTotalCount == 1 ? "attribute" : "attributes"
+            if xattrQuarantinedItemCount > 0 {
+                xattrMultiSummaryLabel.stringValue =
+                    "\(xattrTotalCount) extended \(attrWord) across \(itemCount) items · \(xattrQuarantinedItemCount) quarantined"
+            } else if xattrTotalCount > 0 {
+                xattrMultiSummaryLabel.stringValue =
+                    "\(xattrTotalCount) extended \(attrWord) across \(itemCount) items"
+            } else {
+                xattrMultiSummaryLabel.stringValue = "No extended attributes across \(itemCount) items"
+            }
+            xattrTableAdapter.attributes = []
+            xattrTableView.reloadData()
+            xattrPreviewTextView.string = ""
+            xattrCopyValueBtn.isEnabled = false
+            xattrRemoveBtn.isEnabled = false
+            return
+        }
+
+        xattrTableAdapter.attributes = xattrAttributes
+        xattrTableView.reloadData()
+
+        if let selectedName = selectedXattrName,
+            let idx = xattrAttributes.firstIndex(where: { $0.name == selectedName })
+        {
+            xattrTableView.selectRowIndexes(IndexSet(integer: idx), byExtendingSelection: false)
+        } else if !xattrAttributes.isEmpty {
+            selectedXattrName = xattrAttributes[0].name
+            xattrTableView.selectRowIndexes(IndexSet(integer: 0), byExtendingSelection: false)
+        } else {
+            xattrTableView.deselectAll(nil)
+        }
+        updateExtendedAttributePreview()
+    }
+
+    private func selectedExtendedAttribute() -> ExtendedAttributesService.AttributeEntry? {
+        if let name = selectedXattrName,
+            let match = xattrAttributes.first(where: { $0.name == name })
+        {
+            return match
+        }
+        let row = xattrTableView.selectedRow
+        if row >= 0 && row < xattrAttributes.count {
+            return xattrAttributes[row]
+        }
+        return nil
+    }
+
+    private func handleExtendedAttributeSelectionChanged(index: Int) {
+        if index >= 0 && index < xattrAttributes.count {
+            selectedXattrName = xattrAttributes[index].name
+        } else {
+            selectedXattrName = nil
+        }
+        updateExtendedAttributePreview()
+    }
+
+    private func updateExtendedAttributePreview() {
+        guard let selected = selectedExtendedAttribute() else {
+            xattrPreviewTextView.string = ""
+            xattrCopyValueBtn.isEnabled = false
+            xattrRemoveBtn.isEnabled = false
+            return
+        }
+        xattrPreviewTextView.string = selected.decodedValue?.previewText ?? ""
+        xattrCopyValueBtn.isEnabled = !xattrPreviewTextView.string.isEmpty
+        xattrRemoveBtn.isEnabled = !isWritingXattr
+    }
+
+    @objc private func toggleExtendedAttributesSection() {
+        guard isXattrSectionApplicable else { return }
+        isXattrExpanded.toggle()
+        syncExtendedAttributesUI()
+        layoutPersistentViews()
+        rebuildKeyViewLoop()
+    }
+
+    @objc private func copySelectedExtendedAttributeValue() {
+        guard let selected = selectedExtendedAttribute() else { return }
+        let valueText = selected.decodedValue?.previewText ?? ""
+        guard !valueText.isEmpty else { return }
+        NSPasteboard.general.clearContents()
+        NSPasteboard.general.setString(valueText, forType: .string)
+        setStatusHint("Copied value for \(selected.name)", severity: .success)
+    }
+
+    @objc private func removeSelectedExtendedAttribute() {
+        guard !isWritingXattr,
+            let selected = selectedExtendedAttribute(),
+            localEditableEntries.count == 1,
+            let targetURL = localEditableEntries.first?.url
+        else {
+            return
+        }
+
+        if selected.isQuarantine {
+            clearQuarantineClicked()
+            return
+        }
+
+        let generation = selectionGeneration
+        let attrName = selected.name
+        isWritingXattr = true
+        xattrRemoveBtn.isEnabled = false
+        clearQuarantineBtn.isEnabled = false
+        setStatusHint("Removing \(attrName)…", severity: .info)
+
+        trackWriteTask { [weak self] in
+            let result = await Task.detached(priority: .utility) {
+                ExtendedAttributesService.removeAttribute(named: attrName, at: targetURL)
+            }.value
+
+            guard let self else { return }
+            let isSameSelection = (self.selectionGeneration == generation)
+            if isSameSelection {
+                self.isWritingXattr = false
+            }
+            switch result {
+            case .success:
+                if isSameSelection {
+                    self.setStatusHint("Removed extended attribute \(attrName)", severity: .success)
+                    self.scheduleBackgroundLoads(debounced: false)
+                }
+                self.onMetadataChanged?()
+            case .failure(let failure):
+                if isSameSelection {
+                    self.updateExtendedAttributePreview()
+                    self.clearQuarantineBtn.isEnabled = self.xattrQuarantinedItemCount > 0
+                    self.setStatusHint("Failed to remove \(attrName): \(failure.message)", severity: .error)
+                }
+            }
+        }
+    }
+
+    private func requestQuarantineConfirmation(
+        itemCount: Int,
+        includesDirectory: Bool
+    ) async -> QuarantineConfirmationChoice {
+        if let hook = quarantineConfirmationHandlerForTesting {
+            return hook(itemCount, includesDirectory)
+        }
+
+        let cancelTitle = GotooL10n.text("common.cancel", defaultValue: "Cancel")
+        if includesDirectory {
+            let dirMessage =
+                "Removing com.apple.quarantine bypasses macOS Gatekeeper security checks. "
+                + "Only proceed if you trust this source. Clearing recursively skips symbolic links."
+            let response = await WindowSheetCoordinator.presentAlert(
+                in: window,
+                title: "Clear Gatekeeper Quarantine?",
+                message: dirMessage,
+                buttons: ["Clear Recursively", "Clear Folder Only", cancelTitle],
+                style: .warning,
+                destructiveButtonIndices: [0, 1]
+            )
+            switch response {
+            case .alertFirstButtonReturn:
+                return .clearRecursive
+            case .alertSecondButtonReturn:
+                return .clearTopLevel
+            default:
+                return .cancel
+            }
+        }
+
+        let itemDesc = itemCount > 1 ? "these \(itemCount) items" : "this item"
+        let confirmed = await WindowSheetCoordinator.confirm(
+            in: window,
+            title: "Clear Gatekeeper Quarantine?",
+            message:
+                "Removing com.apple.quarantine bypasses macOS Gatekeeper security checks for \(itemDesc). Only proceed if you trust the source.",
+            confirmTitle: "Clear Quarantine",
+            cancelTitle: cancelTitle,
+            style: .warning,
+            isDestructive: true
+        )
+        return confirmed ? .clearTopLevel : .cancel
+    }
+
+    @objc private func clearQuarantineClicked() {
+        guard !isWritingXattr, isXattrSectionApplicable else { return }
+        let targetURLs = localEditableEntries.map(\.url)
+        guard !targetURLs.isEmpty else { return }
+
+        let includesDirectory = xattrHasLocalDirectory
+        let generation = selectionGeneration
+
+        trackWriteTask { [weak self] in
+            guard let self else { return }
+            let choice = await self.requestQuarantineConfirmation(
+                itemCount: targetURLs.count,
+                includesDirectory: includesDirectory
+            )
+            guard choice != .cancel else { return }
+            guard self.selectionGeneration == generation else { return }
+
+            let recursive = (choice == .clearRecursive)
+            self.isWritingXattr = true
+            self.clearQuarantineBtn.isEnabled = false
+            self.xattrRemoveBtn.isEnabled = false
+            self.setStatusHint("Clearing Gatekeeper quarantine…", severity: .info)
+
+            let report = await Task.detached(priority: .utility) {
+                ExtendedAttributesService.clearQuarantine(at: targetURLs, recursive: recursive)
+            }.value
+
+            let isSameSelection = (self.selectionGeneration == generation)
+            if isSameSelection {
+                self.isWritingXattr = false
+                let severity: StatusSeverity =
+                    report.hasFailures ? .error : (report.clearedCount > 0 ? .success : .info)
+                self.setStatusHint(report.summaryMessage, severity: severity)
+                self.scheduleBackgroundLoads(debounced: false)
+            }
+            if report.clearedCount > 0 {
+                self.onMetadataChanged?()
+            }
+        }
+    }
+
     private func circleImage(color: NSColor, size: CGFloat) -> NSImage {
         NSImage(size: NSSize(width: size, height: size), flipped: false) { _ in
             color.setFill()
             NSBezierPath(ovalIn: NSRect(x: 1, y: 1, width: size - 2, height: size - 2)).fill()
             return true
         }
+    }
+}
+
+@MainActor
+private final class FileInfoXattrTableAdapter: NSObject, NSTableViewDataSource, NSTableViewDelegate {
+    static let nameColumnID = NSUserInterfaceItemIdentifier("xattrNameSize")
+
+    var attributes: [ExtendedAttributesService.AttributeEntry] = []
+    var onSelectIndex: ((Int) -> Void)?
+
+    func numberOfRows(in tableView: NSTableView) -> Int {
+        attributes.count
+    }
+
+    func tableView(_ tableView: NSTableView, viewFor tableColumn: NSTableColumn?, row: Int) -> NSView? {
+        guard row >= 0 && row < attributes.count else { return nil }
+        let entry = attributes[row]
+        let cell = Reuse.cell(tableView, FileInfoXattrRowCell.self)
+        cell.configure(entry: entry)
+        return cell
+    }
+
+    func tableViewSelectionDidChange(_ notification: Notification) {
+        guard let tableView = notification.object as? NSTableView else { return }
+        onSelectIndex?(tableView.selectedRow)
+    }
+}
+
+@MainActor
+private final class FileInfoXattrRowCell: NSTableCellView {
+    private let nameLabel = NSTextField(labelWithString: "")
+    private let sizeLabel = NSTextField(labelWithString: "")
+
+    override init(frame frameRect: NSRect) {
+        super.init(frame: frameRect)
+        nameLabel.lineBreakMode = .byTruncatingMiddle
+        nameLabel.usesSingleLineMode = true
+        sizeLabel.alignment = .right
+        sizeLabel.usesSingleLineMode = true
+        addSubview(nameLabel)
+        addSubview(sizeLabel)
+    }
+
+    required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
+
+    override func layout() {
+        super.layout()
+        let h = bounds.height
+        let labelH = min(h, DesignTokens.scaledDimension(16))
+        let y = floor((h - labelH) / 2)
+        let sizeW = min(max(52, ceil(sizeLabel.intrinsicContentSize.width) + 4), bounds.width * 0.38)
+        sizeLabel.frame = NSRect(x: bounds.width - sizeW - 8, y: y, width: sizeW, height: labelH)
+        nameLabel.frame = NSRect(x: 8, y: y, width: max(40, sizeLabel.frame.minX - 14), height: labelH)
+    }
+
+    func configure(entry: ExtendedAttributesService.AttributeEntry) {
+        let theme = AppState.shared.resolvedTheme
+        nameLabel.font = DesignTokens.fontSmall(11)
+        sizeLabel.font = DesignTokens.fontMonoDigits(10.5)
+        nameLabel.stringValue = entry.name
+        nameLabel.toolTip = entry.name
+        nameLabel.textColor = entry.isQuarantine ? theme.warning : theme.inkPrimary
+        sizeLabel.stringValue = "\(entry.byteSize) B"
+        sizeLabel.textColor = theme.inkTertiary
+        needsLayout = true
     }
 }
 

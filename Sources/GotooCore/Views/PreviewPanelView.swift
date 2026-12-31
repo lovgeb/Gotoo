@@ -16,6 +16,7 @@ public final class PreviewPanelView: NSView {
     public var onShare: (([FileEntry], NSView) -> Void)?
     public var onQuickActions: (([FileEntry], NSView) -> Void)?
     public var onNavigateToURL: ((URL) -> Void)?
+    public var onShowInfo: (([FileEntry]) -> Void)?
     public var announcementService: AccessibilityAnnouncementService = .shared
 
     private struct LoadedPreviewState: Equatable {
@@ -127,6 +128,8 @@ public final class PreviewPanelView: NSView {
     private let textStatsRow = MetaRowView(key: GotooL10n.text("preview.meta.textStatsLabel", defaultValue: "Content"))
     private let appVersionRow = MetaRowView(key: GotooL10n.text("preview.meta.appVersion", defaultValue: "Version"))
     private let whereFromRow = MetaRowView(key: GotooL10n.text("preview.meta.whereFrom", defaultValue: "Where from"))
+    private let quarantineRow = MetaRowView(key: "Quarantine", emphasizeWarning: true)
+    private let xattrCountRow = MetaRowView(key: "Extended Attrs")
     private let permRow = MetaRowView(key: "权限")
     private let modifiedRow = MetaRowView(key: "修改时间")
     private let createdRow = MetaRowView(key: "创建时间")
@@ -317,6 +320,8 @@ public final class PreviewPanelView: NSView {
             textStatsRow,
             appVersionRow,
             whereFromRow,
+            quarantineRow,
+            xattrCountRow,
         ]
     }
 
@@ -341,6 +346,8 @@ public final class PreviewPanelView: NSView {
             textStatsRow,
             appVersionRow,
             whereFromRow,
+            quarantineRow,
+            xattrCountRow,
             pathRow,
             tagsRow,
             createdRow,
@@ -352,6 +359,13 @@ public final class PreviewPanelView: NSView {
     internal var folderTreeViewForTesting: FolderTreePreviewView { folderTreeView }
     internal var isFolderTreeVisibleForTesting: Bool { !folderTreeView.isHidden }
     internal var isLazyPreviewVisibleForTesting: Bool { !lazyPreviewBox.isHidden }
+    internal var quarantineRowTextForTesting: String {
+        metaRowDataVisible[ObjectIdentifier(quarantineRow)] == true ? quarantineRow.valueText : ""
+    }
+    internal var xattrCountRowTextForTesting: String {
+        metaRowDataVisible[ObjectIdentifier(xattrCountRow)] == true ? xattrCountRow.valueText : ""
+    }
+    public func triggerOpenInfoFromXattrForTesting() { actOpenInfoForExtendedAttributes() }
     internal var richMetaValuesForTesting: [String: String] {
         let pairs: [(String, MetaRowView)] = [
             ("dims", dimsRow),
@@ -369,6 +383,8 @@ public final class PreviewPanelView: NSView {
             ("textStats", textStatsRow),
             ("appVersion", appVersionRow),
             ("whereFrom", whereFromRow),
+            ("quarantine", quarantineRow),
+            ("xattrCount", xattrCountRow),
         ]
         var out: [String: String] = [:]
         for (key, row) in pairs where dataVisibleMetaRowIDs.contains(ObjectIdentifier(row)) {
@@ -714,10 +730,24 @@ public final class PreviewPanelView: NSView {
             cameraRow, lensRow, colorProfileRow, capturedRow,
             pdfPagesRow, pdfTitleRow, pdfAuthorRow, pdfCreatorRow,
             videoDurationRow, videoResolutionRow, videoFrameRateRow,
-            textStatsRow, appVersionRow, whereFromRow,
+            textStatsRow, appVersionRow, whereFromRow, quarantineRow, xattrCountRow,
             permRow, modifiedRow, createdRow, pathRow,
         ] {
             metaStack.addArrangedSubview(row)
+        }
+        quarantineRow.setAction(
+            symbolName: "info.circle",
+            tooltip: "Inspect Extended Attributes in Get Info (⌘I)",
+            accessibilityLabel: "Open Get Info"
+        ) { [weak self] in
+            self?.actOpenInfoForExtendedAttributes()
+        }
+        xattrCountRow.setAction(
+            symbolName: "info.circle",
+            tooltip: "Inspect Extended Attributes in Get Info (⌘I)",
+            accessibilityLabel: "Open Get Info"
+        ) { [weak self] in
+            self?.actOpenInfoForExtendedAttributes()
         }
         setMetaRow(kindRow, dataVisible: true)
         setMetaRow(tagsRow, dataVisible: false)
@@ -1878,6 +1908,7 @@ public final class PreviewPanelView: NSView {
         sizeCancellationToken = cancelToken
         let entryID = entry.id
         let isRemote = entry.isRemote
+        let isArchiveMember = entry.isArchiveMember
         let isDirectory = entry.isDirectory
         let isPackage = entry.isPackage
         let isImage = entry.isImage
@@ -1906,7 +1937,7 @@ public final class PreviewPanelView: NSView {
                 }.value
 
             async let richMetaTask: RichFileMetadata = Task.detached(priority: .userInitiated) {
-                guard !isRemote else { return .empty }
+                guard !isRemote && !isArchiveMember else { return .empty }
                 return await RichMetadataService.extract(
                     for: previewURL,
                     isDirectory: isDirectory,
@@ -2005,6 +2036,8 @@ public final class PreviewPanelView: NSView {
         apply(textStatsRow, value: meta.formattedTextStats)
         apply(appVersionRow, value: meta.formattedAppVersion)
         apply(whereFromRow, value: meta.whereFrom)
+        apply(quarantineRow, value: meta.quarantineSummary)
+        apply(xattrCountRow, value: meta.formattedExtendedAttributeCount)
 
         return changed
     }
@@ -2237,6 +2270,15 @@ public final class PreviewPanelView: NSView {
     @objc private func actSimilar() { if let first = currentEntries.first { onFindSimilar?(first) } }
     @objc private func actDownloadForPreview() { if let first = currentEntries.first { onDownloadForPreview?(first) } }
 
+    private func actOpenInfoForExtendedAttributes() {
+        guard !currentEntries.isEmpty else { return }
+        if let onShowInfo {
+            onShowInfo(currentEntries)
+        } else if let mwc = window?.windowController as? MainWindowController {
+            mwc.showInfoDialog(forEntries: currentEntries)
+        }
+    }
+
     private func cancelRemoteSizeCalculation() {
         remoteSizeTask?.cancel()
         remoteSizeTask = nil
@@ -2379,12 +2421,18 @@ public final class PreviewPanelView: NSView {
 private final class MetaRowView: NSView {
     private let keyLabel = NSTextField(labelWithString: "")
     private let valLabel = NSTextField(labelWithString: "—")
+    private let actionBtn = NSButton(frame: .zero)
+    private let emphasizeWarning: Bool
     private var keyWidthConstraint: NSLayoutConstraint?
+    private var valTrailingToEdgeConstraint: NSLayoutConstraint?
+    private var valTrailingToActionConstraint: NSLayoutConstraint?
+    private var onAction: (() -> Void)?
 
     var valueFontSize: CGFloat { valLabel.font?.pointSize ?? 0 }
     var valueText: String { valLabel.stringValue }
 
-    init(key: String) {
+    init(key: String, emphasizeWarning: Bool = false) {
+        self.emphasizeWarning = emphasizeWarning
         super.init(frame: .zero)
         keyLabel.stringValue = key
         keyLabel.font = DesignTokens.fontSmall(11)
@@ -2401,15 +2449,32 @@ private final class MetaRowView: NSView {
         valLabel.setContentHuggingPriority(.required, for: .vertical)
         valLabel.setContentCompressionResistancePriority(.required, for: .vertical)
 
+        actionBtn.isBordered = false
+        actionBtn.bezelStyle = .inline
+        actionBtn.imagePosition = .imageOnly
+        actionBtn.imageScaling = .scaleProportionallyDown
+        actionBtn.isHidden = true
+        actionBtn.target = self
+        actionBtn.action = #selector(actionClicked)
+        actionBtn.setContentHuggingPriority(.required, for: .horizontal)
+        actionBtn.setContentCompressionResistancePriority(.required, for: .horizontal)
+
         setContentHuggingPriority(.required, for: .vertical)
         setContentCompressionResistancePriority(.required, for: .vertical)
 
         keyLabel.translatesAutoresizingMaskIntoConstraints = false
         valLabel.translatesAutoresizingMaskIntoConstraints = false
+        actionBtn.translatesAutoresizingMaskIntoConstraints = false
         addSubview(keyLabel)
         addSubview(valLabel)
+        addSubview(actionBtn)
         let keyW = keyLabel.widthAnchor.constraint(equalToConstant: 56)
         keyWidthConstraint = keyW
+        let valToEdge = valLabel.trailingAnchor.constraint(equalTo: trailingAnchor)
+        let valToAction = valLabel.trailingAnchor.constraint(equalTo: actionBtn.leadingAnchor, constant: -4)
+        valToAction.isActive = false
+        valTrailingToEdgeConstraint = valToEdge
+        valTrailingToActionConstraint = valToAction
         NSLayoutConstraint.activate([
             heightAnchor.constraint(greaterThanOrEqualToConstant: 14),
             keyLabel.leadingAnchor.constraint(equalTo: leadingAnchor),
@@ -2418,14 +2483,38 @@ private final class MetaRowView: NSView {
             keyLabel.bottomAnchor.constraint(lessThanOrEqualTo: bottomAnchor),
             keyW,
             valLabel.leadingAnchor.constraint(equalTo: keyLabel.trailingAnchor, constant: 6),
-            valLabel.trailingAnchor.constraint(equalTo: trailingAnchor),
+            valToEdge,
             valLabel.topAnchor.constraint(equalTo: topAnchor),
             valLabel.bottomAnchor.constraint(equalTo: bottomAnchor),
+            actionBtn.trailingAnchor.constraint(equalTo: trailingAnchor),
+            actionBtn.centerYAnchor.constraint(equalTo: centerYAnchor),
+            actionBtn.widthAnchor.constraint(equalToConstant: 16),
+            actionBtn.heightAnchor.constraint(equalToConstant: 16),
         ])
         applyTheme()
     }
 
     required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
+
+    func setAction(symbolName: String, tooltip: String, accessibilityLabel: String, handler: @escaping () -> Void) {
+        onAction = handler
+        if let img = NSImage(systemSymbolName: symbolName, accessibilityDescription: accessibilityLabel) {
+            let cfg = NSImage.SymbolConfiguration(pointSize: 10.5, weight: .regular)
+            let configured = img.withSymbolConfiguration(cfg) ?? img
+            configured.isTemplate = true
+            actionBtn.image = configured
+        }
+        actionBtn.toolTip = tooltip
+        actionBtn.setAccessibilityLabel(accessibilityLabel)
+        actionBtn.isHidden = false
+        valTrailingToEdgeConstraint?.isActive = false
+        valTrailingToActionConstraint?.isActive = true
+        applyTheme()
+    }
+
+    @objc private func actionClicked() {
+        onAction?()
+    }
 
     func applyTypography(_ scale: TypographyScale) {
         keyLabel.font = scale.metaFont
@@ -2436,7 +2525,8 @@ private final class MetaRowView: NSView {
     func applyTheme() {
         let theme = AppState.shared.resolvedTheme
         keyLabel.textColor = theme.inkTertiary
-        valLabel.textColor = theme.inkPrimary
+        valLabel.textColor = emphasizeWarning ? theme.warning : theme.inkPrimary
+        actionBtn.contentTintColor = emphasizeWarning ? theme.warning : theme.inkTertiary
     }
 
     func setValue(_ text: String) {

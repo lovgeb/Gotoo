@@ -129,9 +129,56 @@ struct POSIXExtendedAttributesTests {
 
         #expect(POSIXExtendedAttributes.size(named: attrName, atPath: missingPath) < 0)
         #expect(POSIXExtendedAttributes.read(named: attrName, atPath: missingPath) == nil)
+        #expect(POSIXExtendedAttributes.list(atPath: missingPath).isEmpty)
         #expect(failureCode(POSIXExtendedAttributes.write(Data("x".utf8), named: attrName, atPath: missingPath)) == ENOENT)
         #expect(failureCode(POSIXExtendedAttributes.remove(named: attrName, atPath: missingPath, ignoreMissing: true)) == ENOENT)
         #expect(failureCode(POSIXExtendedAttributes.remove(named: attrName, atPath: missingPath, ignoreMissing: false)) == ENOENT)
         #expect(!expectedFailure.description.isEmpty)
+    }
+
+    @Test("List enumerates multiple attributes, returns empty for clean files, and respects XATTR_NOFOLLOW on symlinks")
+    func listAttributesAndSymlinkBehavior() throws {
+        let dir = try makeTempDir()
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        let targetURL = dir.appendingPathComponent("listed.txt")
+        let linkURL = dir.appendingPathComponent("listed-link.txt")
+        try Data("hello".utf8).write(to: targetURL)
+        try FileManager.default.createSymbolicLink(at: linkURL, withDestinationURL: targetURL)
+
+        let baselineNames = Set(POSIXExtendedAttributes.list(atPath: targetURL.path))
+
+        let attrA = "com.gotoo.test.list.alpha"
+        let attrB = "com.gotoo.test.list.beta"
+        let linkAttr = "com.gotoo.test.list.linkOnly"
+
+        #expect(isSuccess(POSIXExtendedAttributes.write(Data("a".utf8), named: attrA, atPath: targetURL.path)))
+        #expect(isSuccess(POSIXExtendedAttributes.write(Data(), named: attrB, atPath: targetURL.path)))
+        #expect(isSuccess(POSIXExtendedAttributes.write(Data("link".utf8), named: linkAttr, atPath: linkURL.path)))
+
+        let listedTarget = Set(POSIXExtendedAttributes.list(atPath: targetURL.path))
+        #expect(listedTarget.contains(attrA))
+        #expect(listedTarget.contains(attrB))
+        #expect(!listedTarget.contains(linkAttr))
+        #expect(listedTarget.isSuperset(of: baselineNames))
+
+        // Default XATTR_NOFOLLOW inspects the symlink itself, not the target.
+        let listedLinkNoFollow = Set(POSIXExtendedAttributes.list(atPath: linkURL.path))
+        #expect(listedLinkNoFollow.contains(linkAttr))
+        #expect(!listedLinkNoFollow.contains(attrA))
+        #expect(!listedLinkNoFollow.contains(attrB))
+
+        // Passing options: 0 follows the symlink to the target's attributes.
+        let listedLinkFollow = Set(POSIXExtendedAttributes.list(atPath: linkURL.path, options: 0))
+        #expect(listedLinkFollow.contains(attrA))
+        #expect(listedLinkFollow.contains(attrB))
+        #expect(!listedLinkFollow.contains(linkAttr))
+
+        // After removing the custom attributes, they no longer appear in list output.
+        #expect(isSuccess(POSIXExtendedAttributes.remove(named: attrA, atPath: targetURL.path)))
+        #expect(isSuccess(POSIXExtendedAttributes.remove(named: attrB, atPath: targetURL.path)))
+        let afterRemoval = Set(POSIXExtendedAttributes.list(atPath: targetURL.path))
+        #expect(!afterRemoval.contains(attrA))
+        #expect(!afterRemoval.contains(attrB))
     }
 }
