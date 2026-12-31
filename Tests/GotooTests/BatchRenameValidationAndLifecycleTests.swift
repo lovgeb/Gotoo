@@ -412,7 +412,7 @@ struct BatchRenameValidationAndLifecycleTests {
         let legacy = try #require(decodedLegacy.first)
         #expect(legacy.steps == nil)
         #expect(legacy.resolvedSteps.count == 2)
-        #expect(legacy.resolvedSteps.allSatisfy(\.isEnabled))
+        #expect(legacy.resolvedSteps.allSatisfy { $0.isEnabled })
 
         // Save via BatchRenameWindowController with a disabled step and reload to verify exact isEnabled preservation.
         let entries = try makeEntries(in: dir)
