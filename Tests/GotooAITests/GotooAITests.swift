@@ -2327,6 +2327,152 @@ extension GotooAITests {
         #expect(!searchAfter.contains("roadmap.md"))
     }
 
+    @Test("MCPServerBridge gotoo_search_semantic enforces indexedRoots, rejects out-of-scope directories, and hot-reloads shrinking roots")
+    func mcpServerBridgeSearchEnforcesAllowedRoots() async throws {
+        let dir = try makeTempDir()
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        let allowedRoot = dir.appendingPathComponent("AllowedWorkspace", isDirectory: true)
+        let ignoredSubdir = allowedRoot.appendingPathComponent("private-drafts", isDirectory: true)
+        let removedRoot = dir.appendingPathComponent("RemovedWorkspace", isDirectory: true)
+        let outsideRoot = dir.appendingPathComponent("OutsideWorkspace", isDirectory: true)
+        try FileManager.default.createDirectory(at: ignoredSubdir, withIntermediateDirectories: true)
+        try FileManager.default.createDirectory(at: removedRoot, withIntermediateDirectories: true)
+        try FileManager.default.createDirectory(at: outsideRoot, withIntermediateDirectories: true)
+
+        try "private-drafts/\n".write(
+            to: allowedRoot.appendingPathComponent(".gotooignore"),
+            atomically: true,
+            encoding: .utf8
+        )
+
+        let allowedDoc = allowedRoot.appendingPathComponent("quarterly_budget_allowed.txt")
+        let removedDoc = removedRoot.appendingPathComponent("quarterly_budget_removed.txt")
+        let outsideDoc = outsideRoot.appendingPathComponent("quarterly_budget_outside.txt")
+        try Data("Project Zephyr quarterly budget summary".utf8).write(to: allowedDoc)
+        try Data("Project Zephyr quarterly budget Zephyr Zephyr confidential".utf8).write(to: removedDoc)
+        try Data("Project Zephyr quarterly budget outside Zephyr".utf8).write(to: outsideDoc)
+
+        let escapingSymlink = allowedRoot.appendingPathComponent("escape_link")
+        try FileManager.default.createSymbolicLink(at: escapingSymlink, withDestinationURL: outsideRoot)
+
+        let db = try SQLiteDatabase(url: dir.appendingPathComponent("mcp-search-roots.sqlite"))
+        let store = SemanticIndexStore(database: db)
+        let ctxURL = dir.appendingPathComponent("workspace-context.json")
+        let pendingDir = dir.appendingPathComponent("PendingPlans", isDirectory: true)
+        let settingsURL = dir.appendingPathComponent("settings.json")
+
+        var indexSettings = AISettings()
+        indexSettings.indexedRoots = [allowedRoot.path, removedRoot.path, outsideRoot.path]
+        _ = await store.indexDirectory(allowedRoot, settings: indexSettings, recursive: true, maxFiles: 50, respectAllowedRoots: false)
+        _ = await store.indexDirectory(removedRoot, settings: indexSettings, recursive: true, maxFiles: 50, respectAllowedRoots: false)
+        _ = await store.indexDirectory(outsideRoot, settings: indexSettings, recursive: true, maxFiles: 50, respectAllowedRoots: false)
+
+        func makeSearchRequest(id: Int, query: String, directory: String? = nil, limit: Int = 10) throws -> String {
+            var arguments: [String: Any] = ["query": query, "limit": limit]
+            if let directory {
+                arguments["directory"] = directory
+            }
+            let reqObj: [String: Any] = [
+                "jsonrpc": "2.0",
+                "id": id,
+                "method": "tools/call",
+                "params": [
+                    "name": "gotoo_search_semantic",
+                    "arguments": arguments,
+                ],
+            ]
+            return String(data: try JSONSerialization.data(withJSONObject: reqObj), encoding: .utf8)!
+        }
+
+        func writeSettings(_ ai: AISettings) throws {
+            let aiData = try JSONEncoder().encode(ai)
+            let aiObj = try JSONSerialization.jsonObject(with: aiData)
+            let wrapper: [String: Any] = ["ai": aiObj]
+            let data = try JSONSerialization.data(withJSONObject: wrapper, options: [.prettyPrinted])
+            try data.write(to: settingsURL, options: .atomic)
+        }
+
+        // 1. Empty indexedRoots must fail closed
+        var emptySettings = AISettings()
+        emptySettings.indexedRoots = []
+        let closedBridge = MCPServerBridge(
+            indexStore: store,
+            contextURL: ctxURL,
+            pendingPlansDir: pendingDir,
+            settings: emptySettings
+        )
+        let closedResp = try #require(await closedBridge.handleJSONLine(try makeSearchRequest(id: 201, query: "Zephyr")))
+        #expect(closedResp.contains(#""isError":true"#))
+        #expect(!closedResp.contains("quarterly_budget_allowed.txt"))
+
+        // 2. Out-of-scope, symlink-escaping, and .gotooignore directories are rejected; in-scope directory succeeds
+        var scopedSettings = AISettings()
+        scopedSettings.indexedRoots = [allowedRoot.path]
+        let scopedBridge = MCPServerBridge(
+            indexStore: store,
+            contextURL: ctxURL,
+            pendingPlansDir: pendingDir,
+            settings: scopedSettings
+        )
+
+        let outsideDirResp = try #require(
+            await scopedBridge.handleJSONLine(try makeSearchRequest(id: 202, query: "Zephyr", directory: outsideRoot.path))
+        )
+        #expect(outsideDirResp.contains(#""isError":true"#))
+
+        let symlinkDirResp = try #require(
+            await scopedBridge.handleJSONLine(try makeSearchRequest(id: 203, query: "Zephyr", directory: escapingSymlink.path))
+        )
+        #expect(symlinkDirResp.contains(#""isError":true"#))
+
+        let ignoredDirResp = try #require(
+            await scopedBridge.handleJSONLine(try makeSearchRequest(id: 204, query: "Zephyr", directory: ignoredSubdir.path))
+        )
+        #expect(ignoredDirResp.contains(#""isError":true"#))
+
+        let inScopeDirResp = try #require(
+            await scopedBridge.handleJSONLine(try makeSearchRequest(id: 205, query: "Zephyr", directory: allowedRoot.path))
+        )
+        #expect(inScopeDirResp.contains(#""isError":false"#))
+        #expect(inScopeDirResp.contains("quarterly_budget_allowed.txt"))
+
+        // 3. Previously indexed hits outside indexedRoots are filtered out and do not crowd out allowed hits when limit == 1
+        let filteredResp = try #require(
+            await scopedBridge.handleJSONLine(try makeSearchRequest(id: 206, query: "Zephyr", limit: 1))
+        )
+        #expect(filteredResp.contains(#""isError":false"#))
+        #expect(filteredResp.contains("quarterly_budget_allowed.txt"))
+        #expect(!filteredResp.contains("quarterly_budget_removed.txt"))
+        #expect(!filteredResp.contains("quarterly_budget_outside.txt"))
+
+        // 4. Hot-reloading settings.json when indexedRoots shrinks immediately hides removed root hits
+        var initialReloadSettings = AISettings()
+        initialReloadSettings.indexedRoots = [allowedRoot.path, removedRoot.path]
+        try writeSettings(initialReloadSettings)
+
+        let reloadBridge = MCPServerBridge(
+            indexStore: store,
+            contextURL: ctxURL,
+            pendingPlansDir: pendingDir,
+            settings: initialReloadSettings,
+            settingsURL: settingsURL
+        )
+        let beforeShrink = try #require(await reloadBridge.handleJSONLine(try makeSearchRequest(id: 207, query: "Zephyr")))
+        #expect(beforeShrink.contains("quarterly_budget_allowed.txt"))
+        #expect(beforeShrink.contains("quarterly_budget_removed.txt"))
+        #expect(!beforeShrink.contains("quarterly_budget_outside.txt"))
+
+        var shrunkSettings = initialReloadSettings
+        shrunkSettings.removeIndexedRoot(removedRoot.path)
+        try writeSettings(shrunkSettings)
+
+        let afterShrink = try #require(await reloadBridge.handleJSONLine(try makeSearchRequest(id: 208, query: "Zephyr")))
+        #expect(afterShrink.contains("quarterly_budget_allowed.txt"))
+        #expect(!afterShrink.contains("quarterly_budget_removed.txt"))
+        #expect(!afterShrink.contains("quarterly_budget_outside.txt"))
+    }
+
     @Test("OpenAICompatibleProvider.discoverModels queries /models, falls back to /api/tags, and enforces privacy rules")
     func openAICompatibleDiscoverModels() async throws {
         let mock = MockAIProbeURLProtocol.makeSession()
