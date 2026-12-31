@@ -125,6 +125,7 @@ public final class FileListView: NSView {
     public func setTypographyTier(_ tier: TypographyTier) {
         guard typographyTier != tier else { return }
         typographyTier = tier
+        clearActiveRenameState(notifyTable: false)
         table.rowHeight = AppState.shared.settings.density.scaledListRowHeight(for: tier)
         if table.numberOfRows > 0 {
             table.noteHeightOfRows(withIndexesChanged: IndexSet(integersIn: 0..<table.numberOfRows))
@@ -154,6 +155,8 @@ public final class FileListView: NSView {
     private var manualColumnWidths: [String: CGFloat] = [:]
     private var autoFittedColumnWidths: [String: CGFloat] = [:]
     private var isUpdatingColumnsProgrammatically: Bool = false
+    private var activeRenameEntryID: String?
+    private var activeRenameRowHeight: CGFloat?
     private static let maxAutoFitSampleRows: Int = 200
     public private(set) var isSearchResultsMode: Bool = false
     public private(set) var isFlatViewMode: Bool = false
@@ -749,6 +752,7 @@ public final class FileListView: NSView {
         bottomFadeScrim.baseColor = theme.canvasBackground
         scrollView.applyThemeToScrollers()
         table.rowHeight = AppState.shared.settings.density.scaledListRowHeight(for: typographyTier)
+        clearActiveRenameState(notifyTable: false)
         if table.numberOfRows > 0 {
             table.noteHeightOfRows(withIndexesChanged: IndexSet(integersIn: 0..<table.numberOfRows))
         }
@@ -990,6 +994,7 @@ public final class FileListView: NSView {
         self.rowIndexByEntryID = rowByEntryID
         self.childRowIndicesByParentID = childrenByParent
 
+        clearActiveRenameState(notifyTable: false)
         table.reloadData()
 
         if !prevSelectedIDs.isEmpty {
@@ -1855,14 +1860,84 @@ public final class FileListView: NSView {
         let row = table.selectedRow
         let nameCol = nameColumnIndex
         guard row >= 0, nameCol >= 0, let entry = entryAtRow(row) else { return false }
+        clearActiveRenameState(notifyTable: true)
         table.scrollRowToVisible(row)
         if let cell = table.view(atColumn: nameCol, row: row, makeIfNecessary: true) as? FileNameCellView {
-            cell.beginRename(entry: entry) { [weak self] newName in
+            let entryID = entry.id
+            activeRenameEntryID = entryID
+            activeRenameRowHeight = nil
+            let columnWidth = table.tableColumns[safe: nameCol]?.width
+            cell.beginRename(
+                entry: entry,
+                initialCellWidth: columnWidth,
+                onHeightChange: { [weak self] height in
+                    self?.updateActiveRenameHeight(height, forEntryID: entryID)
+                },
+                onEnd: { [weak self] in
+                    self?.clearActiveRenameState(forEntryID: entryID, notifyTable: true)
+                }
+            ) { [weak self] newName in
                 self?.onInlineRename?(entry, newName)
             }
             return true
         }
         return false
+    }
+
+    private func updateActiveRenameHeight(_ height: CGFloat, forEntryID entryID: String) {
+        guard activeRenameEntryID == entryID else { return }
+        let previous = activeRenameRowHeight
+        activeRenameRowHeight = height
+        if let previous, abs(previous - height) < 0.5 {
+            return
+        }
+        guard let row = rowIndexByEntryID[entryID], row >= 0, row < table.numberOfRows else { return }
+        NSAnimationContext.runAnimationGroup { context in
+            context.duration = 0
+            table.noteHeightOfRows(withIndexesChanged: IndexSet(integer: row))
+        }
+        table.scrollRowToVisible(row)
+    }
+
+    private func clearActiveRenameState(forEntryID entryID: String? = nil, notifyTable: Bool) {
+        if let entryID, activeRenameEntryID != entryID {
+            return
+        }
+        guard let prevEntryID = activeRenameEntryID else {
+            activeRenameRowHeight = nil
+            return
+        }
+        activeRenameEntryID = nil
+        activeRenameRowHeight = nil
+        guard notifyTable,
+            let row = rowIndexByEntryID[prevEntryID],
+            row >= 0,
+            row < table.numberOfRows
+        else {
+            return
+        }
+        NSAnimationContext.runAnimationGroup { context in
+            context.duration = 0
+            table.noteHeightOfRows(withIndexesChanged: IndexSet(integer: row))
+        }
+    }
+
+    private func recalculateActiveRenameHeightIfNeeded() {
+        guard let entryID = activeRenameEntryID,
+            let row = rowIndexByEntryID[entryID],
+            row >= 0,
+            row < table.numberOfRows
+        else {
+            return
+        }
+        let nameCol = nameColumnIndex
+        guard nameCol >= 0,
+            let cell = table.view(atColumn: nameCol, row: row, makeIfNecessary: false) as? FileNameCellView
+        else {
+            return
+        }
+        let columnWidth = table.tableColumns[safe: nameCol]?.width
+        cell.recalculateRenameHeight(forCellWidth: columnWidth)
     }
 
     private func updateHeaderTitles() {
@@ -2192,6 +2267,7 @@ extension FileListView: NSMenuDelegate {
         if colID == "comments" {
             resetFinderCommentState()
         }
+        clearActiveRenameState(notifyTable: false)
         syncColumnsAndLayout()
         table.reloadData()
     }
@@ -2200,6 +2276,7 @@ extension FileListView: NSMenuDelegate {
         AppState.shared.updateSettings { s in
             s.autoCloseListColumns.toggle()
         }
+        clearActiveRenameState(notifyTable: false)
         syncColumnsAndLayout()
         table.reloadData()
     }
@@ -2247,14 +2324,18 @@ extension FileListView: NSTableViewDataSource, NSTableViewDelegate {
             return s <= 1.0 ? base : ceil(base * s)
         }
         let baseHeight = AppState.shared.settings.density.scaledListRowHeight(for: typographyTier)
-        if case .entry(let entry, _, _, _, _) = displayRows[safe: row],
-            contentSnippetsByPath[entry.url.standardizedFileURL.path] != nil
-        {
-            let s = DesignTokens.activeTextScale
-            let extra: CGFloat = s <= 1.0 ? 16 : ceil(16 * s)
-            return baseHeight + extra
+        var rowHeight = baseHeight
+        if case .entry(let entry, _, _, _, _) = displayRows[safe: row] {
+            if contentSnippetsByPath[entry.url.standardizedFileURL.path] != nil {
+                let s = DesignTokens.activeTextScale
+                let extra: CGFloat = s <= 1.0 ? 16 : ceil(16 * s)
+                rowHeight += extra
+            }
+            if entry.id == activeRenameEntryID, let renameHeight = activeRenameRowHeight {
+                rowHeight = max(rowHeight, renameHeight)
+            }
         }
-        return baseHeight
+        return rowHeight
     }
 
     internal func rowHeightForTesting(at row: Int) -> CGFloat {
@@ -2403,6 +2484,7 @@ extension FileListView: NSTableViewDataSource, NSTableViewDelegate {
         manualColumnWidths[colID] = clampedW
         autoFittedColumnWidths.removeValue(forKey: colID)
         syncColumnsAndLayout()
+        recalculateActiveRenameHeightIfNeeded()
     }
 
     // MARK: - Drag & Drop
@@ -2676,7 +2758,11 @@ final class FileNameCellView: NSTableCellView, NSTextFieldDelegate {
     private let transferLabel = NSTextField(labelWithString: "")
     private let tagStack = NSStackView()
     private var renameCommit: ((String) -> Void)?
+    private var renameHeightChanged: ((CGFloat) -> Void)?
+    private var renameEnded: (() -> Void)?
+    private var lastReportedRenameHeight: CGFloat?
     private var originalName = ""
+    static let maxRenameLines: Int = 5
     var onToggleDisclosure: ((Bool) -> Void)?
     private var treeDepth: Int = 0
     private let snippetField = NSTextField.gotooOpticallyCenteredLabel(
@@ -2696,6 +2782,11 @@ final class FileNameCellView: NSTableCellView, NSTextFieldDelegate {
 
     override func prepareForReuse() {
         super.prepareForReuse()
+        let endHandler = renameEnded
+        renameCommit = nil
+        renameEnded = nil
+        resetInlineRenamePresentation()
+        endHandler?()
         folderAppearanceTask?.cancel()
         folderAppearanceTask = nil
         folderNoteTask?.cancel()
@@ -2765,6 +2856,7 @@ final class FileNameCellView: NSTableCellView, NSTextFieldDelegate {
         nameField.drawsBackground = false
         nameField.focusRingType = .none
         nameField.lineBreakMode = .byTruncatingMiddle
+        nameField.maximumNumberOfLines = 1
         nameField.delegate = self
 
         snippetField.isBordered = false
@@ -2814,18 +2906,28 @@ final class FileNameCellView: NSTableCellView, NSTextFieldDelegate {
     override func layout() {
         super.layout()
         let h = bounds.height
+        let baseRowH = AppState.shared.settings.density.scaledListRowHeight(for: typographyTier)
+        let isInlineEditing = nameField.isEditable
+        let anchorBandH = isInlineEditing ? min(h, baseRowH) : h
+        let anchorBandOriginY = isInlineEditing ? (h - anchorBandH) : 0
+
         let iconSz = AppState.shared.settings.density.effectiveIconSize(for: typographyTier)
         let depthIndent = CGFloat(treeDepth) * 16
         let disclosureW = DesignTokens.minPointerTarget
         let disclosureX = DesignTokens.listPillInset + depthIndent
-        let disclosureH = max(h, DesignTokens.minPointerTarget)
-        let disclosureY = round(((h - disclosureH) / 2) * 2) / 2
+        let disclosureH = max(anchorBandH, DesignTokens.minPointerTarget)
+        let disclosureY = anchorBandOriginY + round(((anchorBandH - disclosureH) / 2) * 2) / 2
         disclosureButton.frame = NSRect(x: disclosureX, y: disclosureY, width: disclosureW, height: disclosureH)
         let spinSz: CGFloat = 10
         let spinX = round((disclosureX + (disclosureW - spinSz) / 2) * 2) / 2
-        expansionSpinner.frame = NSRect(x: spinX, y: round(((h - spinSz) / 2) * 2) / 2, width: spinSz, height: spinSz)
+        expansionSpinner.frame = NSRect(
+            x: spinX,
+            y: anchorBandOriginY + round(((anchorBandH - spinSz) / 2) * 2) / 2,
+            width: spinSz,
+            height: spinSz
+        )
         let rail = disclosureX + disclosureW + 2
-        let iconY = round(((h - iconSz) / 2) * 2) / 2
+        let iconY = anchorBandOriginY + round(((anchorBandH - iconSz) / 2) * 2) / 2
         iconView.frame = NSRect(x: rail, y: iconY, width: iconSz, height: iconSz)
         symlinkBadge.frame = NSRect(x: rail + iconSz - 8, y: iconY, width: 9, height: 9)
 
@@ -2835,8 +2937,8 @@ final class FileNameCellView: NSTableCellView, NSTextFieldDelegate {
             let desiredTagH = tagStack.arrangedSubviews.reduce(CGFloat(0)) { maxH, subview in
                 max(maxH, subview.intrinsicContentSize.height)
             }
-            let tagH = min(h, max(16, desiredTagH))
-            let tagY = round(((h - tagH) / 2) * 2) / 2
+            let tagH = min(anchorBandH, max(16, desiredTagH))
+            let tagY = anchorBandOriginY + round(((anchorBandH - tagH) / 2) * 2) / 2
             tagStack.frame = NSRect(x: rightX - tagsW, y: tagY, width: tagsW, height: tagH)
             rightX -= (tagsW + 6)
         } else {
@@ -2845,19 +2947,29 @@ final class FileNameCellView: NSTableCellView, NSTextFieldDelegate {
 
         if !cloudBadgeView.isHidden {
             let badgeW: CGFloat = 14
-            cloudBadgeView.frame = NSRect(x: rightX - badgeW, y: round(((h - badgeW) / 2) * 2) / 2, width: badgeW, height: badgeW)
+            cloudBadgeView.frame = NSRect(
+                x: rightX - badgeW,
+                y: anchorBandOriginY + round(((anchorBandH - badgeW) / 2) * 2) / 2,
+                width: badgeW,
+                height: badgeW
+            )
             rightX -= (badgeW + 4)
         }
 
         if !transferLabel.isHidden {
             let lblW = min(40, max(24, ceil(transferLabel.intrinsicContentSize.width) + 2))
-            transferLabel.frame = NSRect(x: rightX - lblW, y: 0, width: lblW, height: h)
+            transferLabel.frame = NSRect(x: rightX - lblW, y: anchorBandOriginY, width: lblW, height: anchorBandH)
             rightX -= (lblW + 4)
         }
 
         if !transferSpinner.isHidden {
             let spSz: CGFloat = 12
-            transferSpinner.frame = NSRect(x: rightX - spSz, y: round(((h - spSz) / 2) * 2) / 2, width: spSz, height: spSz)
+            transferSpinner.frame = NSRect(
+                x: rightX - spSz,
+                y: anchorBandOriginY + round(((anchorBandH - spSz) / 2) * 2) / 2,
+                width: spSz,
+                height: spSz
+            )
             rightX -= (spSz + 4)
         }
 
@@ -3081,12 +3193,9 @@ final class FileNameCellView: NSTableCellView, NSTextFieldDelegate {
         }
 
         renameCommit = nil
+        renameEnded = nil
         originalName = entry.name
-        nameField.isEditable = false
-        nameField.isSelectable = false
-        nameField.drawsBackground = false
-        nameField.layer?.borderWidth = 0
-        nameField.layer?.borderColor = nil
+        resetInlineRenamePresentation()
         nameField.font = DesignTokens.fontBody(density.effectiveListFontSize(for: typographyTier))
         nameField.stringValue = entry.displayName(showExtension: showExtension)
         nameField.textColor = resolvedNameColor(selected: selected, entry: entry, theme: theme)
@@ -3237,10 +3346,153 @@ final class FileNameCellView: NSTableCellView, NSTextFieldDelegate {
         return textColor.blendedToEnsureContrast(over: effectiveBG, minimumRatio: 5.0, target: theme.inkPrimary)
     }
 
-    func beginRename(entry: FileEntry, onCommit: @escaping (String) -> Void) {
+    static func measuredWrappedTextHeight(
+        for text: String,
+        font: NSFont,
+        width: CGFloat,
+        maxLines: Int = maxRenameLines
+    ) -> CGFloat {
+        let effectiveWidth = max(20, width - 4)
+        let paragraph = NSMutableParagraphStyle()
+        paragraph.lineBreakMode = .byCharWrapping
+        let sample = text.isEmpty ? " " : text
+        let storage = NSTextStorage(
+            string: sample,
+            attributes: [
+                .font: font,
+                .paragraphStyle: paragraph,
+            ]
+        )
+        let layoutManager = NSLayoutManager()
+        let container = NSTextContainer(size: NSSize(width: effectiveWidth, height: .greatestFiniteMagnitude))
+        container.lineFragmentPadding = 2
+        container.maximumNumberOfLines = max(1, maxLines)
+        container.lineBreakMode = .byCharWrapping
+        layoutManager.addTextContainer(container)
+        storage.addLayoutManager(layoutManager)
+        layoutManager.ensureLayout(for: container)
+        let usedHeight = ceil(layoutManager.usedRect(for: container).height)
+        let singleLineHeight = ceil(layoutManager.defaultLineHeight(for: font))
+        let maxHeight = singleLineHeight * CGFloat(max(1, maxLines))
+        return min(maxHeight, max(singleLineHeight, usedHeight))
+    }
+
+    private func availableNameTextWidth(forCellWidth cellWidth: CGFloat) -> CGFloat {
+        let iconSz = AppState.shared.settings.density.effectiveIconSize(for: typographyTier)
+        let depthIndent = CGFloat(treeDepth) * 16
+        let disclosureW = DesignTokens.minPointerTarget
+        let disclosureX = DesignTokens.listPillInset + depthIndent
+        let rail = disclosureX + disclosureW + 2
+
+        var rightX = cellWidth - 12
+        let tagsW = computedTagsWidth
+        if tagsW > 0 {
+            rightX -= (tagsW + 6)
+        }
+        if !cloudBadgeView.isHidden {
+            let badgeW: CGFloat = 14
+            rightX -= (badgeW + 4)
+        }
+        if !transferLabel.isHidden {
+            let lblW = min(40, max(24, ceil(transferLabel.intrinsicContentSize.width) + 2))
+            rightX -= (lblW + 4)
+        }
+        if !transferSpinner.isHidden {
+            let spSz: CGFloat = 12
+            rightX -= (spSz + 4)
+        }
+
+        let textX = rail + iconSz + 8
+        return max(30, rightX - textX - 4)
+    }
+
+    internal func measuredRenameRowHeight(for text: String, cellWidth: CGFloat? = nil) -> CGFloat {
+        let resolvedCellWidth: CGFloat
+        if let cellWidth, cellWidth > 0 {
+            resolvedCellWidth = cellWidth
+        } else if bounds.width > 0 {
+            resolvedCellWidth = bounds.width
+        } else {
+            resolvedCellWidth = 240
+        }
+        let fieldWidth = availableNameTextWidth(forCellWidth: resolvedCellWidth)
+        let font =
+            nameField.font
+            ?? DesignTokens.fontBody(AppState.shared.settings.density.effectiveListFontSize(for: typographyTier))
+        let wrappedTextH = Self.measuredWrappedTextHeight(for: text, font: font, width: fieldWidth)
+        let baseRowHeight = AppState.shared.settings.density.scaledListRowHeight(for: typographyTier)
+        let editorPadding: CGFloat = 6
+        if hasSnippet {
+            let s = DesignTokens.activeTextScale
+            let snippetExtra: CGFloat = s <= 1.0 ? 16 : ceil(16 * s)
+            let snippetH: CGFloat = s <= 1.0 ? 15 : ceil(15 * s)
+            return max(baseRowHeight + snippetExtra, wrappedTextH + editorPadding + snippetH + 4)
+        }
+        return max(baseRowHeight, wrappedTextH + editorPadding + 4)
+    }
+
+    private func updateRenameHeight(for text: String, cellWidth: CGFloat? = nil) {
+        let targetHeight = measuredRenameRowHeight(for: text, cellWidth: cellWidth)
+        if let last = lastReportedRenameHeight, abs(last - targetHeight) < 0.5 {
+            return
+        }
+        lastReportedRenameHeight = targetHeight
+        needsLayout = true
+        renameHeightChanged?(targetHeight)
+    }
+
+    func recalculateRenameHeight(forCellWidth cellWidth: CGFloat? = nil) {
+        guard nameField.isEditable else { return }
+        let liveText = nameField.currentEditor()?.string ?? nameField.stringValue
+        updateRenameHeight(for: liveText, cellWidth: cellWidth)
+    }
+
+    private func resetInlineRenamePresentation() {
+        nameField.isEditable = false
+        nameField.isSelectable = false
+        nameField.drawsBackground = false
+        nameField.layer?.borderWidth = 0
+        nameField.layer?.borderColor = nil
+        nameField.lineBreakMode = .byTruncatingMiddle
+        nameField.maximumNumberOfLines = 1
+        if let nameCell = nameField.cell as? OpticallyCenteredTextFieldCell {
+            nameCell.wraps = false
+            nameCell.isScrollable = false
+            nameCell.lineBreakMode = .byTruncatingMiddle
+        } else {
+            nameField.cell?.wraps = false
+            nameField.cell?.isScrollable = false
+            nameField.cell?.lineBreakMode = .byTruncatingMiddle
+        }
+        renameHeightChanged = nil
+        lastReportedRenameHeight = nil
+        needsLayout = true
+    }
+
+    func beginRename(
+        entry: FileEntry,
+        initialCellWidth: CGFloat? = nil,
+        onHeightChange: ((CGFloat) -> Void)? = nil,
+        onEnd: (() -> Void)? = nil,
+        onCommit: @escaping (String) -> Void
+    ) {
         renameCommit = onCommit
+        renameHeightChanged = onHeightChange
+        renameEnded = onEnd
+        lastReportedRenameHeight = nil
         originalName = entry.name
         nameField.stringValue = entry.name
+        if let nameCell = nameField.cell as? OpticallyCenteredTextFieldCell {
+            nameCell.wraps = true
+            nameCell.isScrollable = false
+            nameCell.lineBreakMode = .byCharWrapping
+        } else {
+            nameField.cell?.wraps = true
+            nameField.cell?.isScrollable = false
+            nameField.cell?.lineBreakMode = .byCharWrapping
+        }
+        nameField.lineBreakMode = .byCharWrapping
+        nameField.maximumNumberOfLines = 0
         nameField.isEditable = true
         nameField.isSelectable = true
         nameField.drawsBackground = true
@@ -3250,8 +3502,16 @@ final class FileNameCellView: NSTableCellView, NSTextFieldDelegate {
         nameField.layer?.cornerRadius = DesignTokens.radiusMicro
         nameField.layer?.borderWidth = 1.5
         nameField.layer?.borderColor = theme.accent.cgColor
+        updateRenameHeight(for: entry.name, cellWidth: initialCellWidth)
+        layoutSubtreeIfNeeded()
         window?.makeFirstResponder(nameField)
         if let editor = nameField.currentEditor() {
+            if let textView = editor as? NSTextView {
+                textView.isVerticallyResizable = true
+                textView.isHorizontallyResizable = false
+                textView.textContainer?.widthTracksTextView = true
+                textView.textContainer?.lineBreakMode = .byCharWrapping
+            }
             let ext = (entry.name as NSString).pathExtension
             if !entry.isDirectory && !ext.isEmpty {
                 let stemLen = (entry.name as NSString).deletingPathExtension.utf16.count
@@ -3259,6 +3519,18 @@ final class FileNameCellView: NSTableCellView, NSTextFieldDelegate {
             } else {
                 editor.selectAll(nil)
             }
+        }
+    }
+
+    func controlTextDidChange(_ obj: Notification) {
+        guard nameField.isEditable else { return }
+        let liveText =
+            (obj.userInfo?["NSFieldEditor"] as? NSText)?.string
+            ?? nameField.currentEditor()?.string
+            ?? nameField.stringValue
+        updateRenameHeight(for: liveText)
+        if let editor = nameField.currentEditor() {
+            editor.scrollRangeToVisible(editor.selectedRange)
         }
     }
 
@@ -3281,14 +3553,12 @@ final class FileNameCellView: NSTableCellView, NSTextFieldDelegate {
     }
 
     private func finishRename(commit: Bool) {
-        let newName = nameField.stringValue
-        nameField.isEditable = false
-        nameField.isSelectable = false
-        nameField.drawsBackground = false
-        nameField.layer?.borderWidth = 0
-        nameField.layer?.borderColor = nil
+        let newName = nameField.currentEditor()?.string ?? nameField.stringValue
         let handler = renameCommit
+        let endHandler = renameEnded
         renameCommit = nil
+        renameEnded = nil
+        resetInlineRenamePresentation()
         var v: NSView? = superview
         while let cur = v {
             if let tv = cur as? NSTableView {
@@ -3297,6 +3567,7 @@ final class FileNameCellView: NSTableCellView, NSTextFieldDelegate {
             }
             v = cur.superview
         }
+        endHandler?()
         if commit && newName != originalName && !newName.isEmpty {
             handler?(newName)
         } else {
