@@ -80315,6 +80315,166 @@
           }
         }
       }
+    },
+    "connectServer.error.invalidWebURL": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Invalid Web URL. Enter an http:// or https:// URL with a valid host."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "网站 URL 无效，请输入包含有效主机的 http:// 或 https:// 地址"
+          }
+        }
+      }
+    },
+    "connectServer.webRootPathLabel": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Web Root Path"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "网站根路径"
+          }
+        }
+      }
+    },
+    "connectServer.webRootPathPlaceholder": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Optional, defaults to Base Path (e.g. /var/www)"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "可选，默认使用根路径（例如：/var/www）"
+          }
+        }
+      }
+    },
+    "connectServer.webURLLabel": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Web URL"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "网站 URL"
+          }
+        }
+      }
+    },
+    "connectServer.webURLPlaceholder": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Optional, e.g. https://cdn.example.com"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "可选，例如：https://cdn.example.com"
+          }
+        }
+      }
+    },
+    "contextMenu.copyWebURL": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Copy Web URL"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "复制网站 URL"
+          }
+        }
+      }
+    },
+    "contextMenu.openWebURL": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Open Web URL"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "打开网站 URL"
+          }
+        }
+      }
+    },
+    "status.copiedWebURL": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Copied Web URL"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "已复制网站 URL"
+          }
+        }
+      }
+    },
+    "status.noMappedWebURL": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Selected items are outside the configured Web Root Path"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "所选项目不在已配置的网站根路径内"
+          }
+        }
+      }
+    },
+    "status.openedWebURLsCapped": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Opened the first %d Web URLs in browser"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "已在浏览器中打开前 %d 个网站 URL"
+          }
+        }
+      }
     }
   },
   "version": "1.0"

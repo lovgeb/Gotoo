@@ -4675,6 +4675,30 @@ public enum FileService {
         return lines.joined(separator: "\n")
     }
 
+    public static func mappedWebURLs(
+        for entries: [FileEntry],
+        server: ServerConnectionConfig
+    ) -> [URL] {
+        entries.compactMap { entry in
+            let remotePath: String
+            if let parsed = RemoteLocationURL.parse(entry.url) {
+                remotePath = parsed.remotePath
+            } else {
+                remotePath = entry.url.path
+            }
+            return server.mappedWebURL(forRemotePath: remotePath, isDirectory: entry.isDirectory)
+        }
+    }
+
+    public static func copyWebURLString(
+        for entries: [FileEntry],
+        server: ServerConnectionConfig
+    ) -> String? {
+        let urls = mappedWebURLs(for: entries, server: server)
+        guard !urls.isEmpty else { return nil }
+        return urls.map(\.absoluteString).joined(separator: "\n")
+    }
+
     // MARK: - 压缩 / 解压
 
     internal struct CompressCommandSpec: Equatable, Sendable {

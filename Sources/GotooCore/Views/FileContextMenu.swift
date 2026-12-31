@@ -68,6 +68,8 @@ public final class FileContextMenu: NSObject {
         case archiveCopyInternalPath
         case calculateHash
         case copyPath(PathCopyStyle)
+        case copyWebURL
+        case openWebURL
         case openEnclosingFolder
         case revealInFinder
         case share
@@ -200,7 +202,8 @@ public final class FileContextMenu: NSObject {
         supportsRemoteSSH: Bool = false,
         pane: PaneState? = nil,
         remoteServerKind: ServerProtocolKind? = nil,
-        settings: UserSettings? = nil
+        settings: UserSettings? = nil,
+        hasWebURLMapping: Bool = false
     ) -> NSMenu {
         activeStripMenuController = nil
         let menu = NSMenu()
@@ -421,6 +424,21 @@ public final class FileContextMenu: NSObject {
                     #selector(actCopyURL),
                     enabled: true
                 )
+                if hasWebURLMapping {
+                    copyPathSub.addItem(.separator())
+                    add(
+                        copyPathSub,
+                        GotooL10n.text("contextMenu.copyWebURL", defaultValue: "Copy Web URL"),
+                        #selector(actCopyWebURL),
+                        enabled: true
+                    )
+                    add(
+                        copyPathSub,
+                        GotooL10n.text("contextMenu.openWebURL", defaultValue: "Open Web URL"),
+                        #selector(actOpenWebURL),
+                        enabled: true
+                    )
+                }
                 copyPathItem.submenu = copyPathSub
                 menu.addItem(copyPathItem)
                 add(
@@ -2192,6 +2210,8 @@ public final class FileContextMenu: NSObject {
     @objc private func actCopyShell() { onAction?(.copyPath(.shellEscaped)) }
     @objc private func actCopyFilename() { onAction?(.copyPath(.filename)) }
     @objc private func actCopyURL() { onAction?(.copyPath(.fileURL)) }
+    @objc private func actCopyWebURL() { onAction?(.copyWebURL) }
+    @objc private func actOpenWebURL() { onAction?(.openWebURL) }
     @objc private func actOpenEnclosingFolder() { onAction?(.openEnclosingFolder) }
     @objc private func actReveal() { onAction?(.revealInFinder) }
     @objc private func actShare() { onAction?(.share) }

@@ -411,6 +411,8 @@ public enum ServerBookmarkImporter {
         let basePath = normalizeRemotePath(rawPath, kind: mapped.kind)
         let keyFile = expandTildeIfNeeded(stringValue(dict["Private Key File"]) ?? stringValue(dict["PrivateKeyFile"]))
         let password = stringValue(dict["Password"])
+        let rawWebURL = stringValue(dict["Web URL"]) ?? stringValue(dict["WebURL"])
+        let webURL = ServerConnectionConfig.normalizedWebURL(rawWebURL)
 
         let config = ServerConnectionConfig(
             name: displayName,
@@ -424,7 +426,8 @@ public enum ServerBookmarkImporter {
             sshIdentityFile: (mapped.kind == .sftp || mapped.kind == .ssh) ? keyFile : nil,
             proxyJump: nil,
             useTailscaleSSH: false,
-            groupPath: effectiveGroupPath
+            groupPath: effectiveGroupPath,
+            webURL: webURL
         )
         let candidate = ImportedServerCandidate(
             config: config,
@@ -844,6 +847,16 @@ public enum ServerBookmarkImporter {
                 ?? stringValue(dict["keyFile"])
                 ?? stringValue(dict["identityFile"])
         )
+        let rawWebURL =
+            stringValue(dict["rootURL"])
+            ?? stringValue(dict["RootURL"])
+            ?? stringValue(dict["webURL"])
+            ?? stringValue(dict["WebURL"])
+        let webURL = ServerConnectionConfig.normalizedWebURL(rawWebURL)
+        let rawWebRootPath =
+            stringValue(dict["webRootPath"])
+            ?? stringValue(dict["WebRootPath"])
+        let webRootPath = ServerConnectionConfig.normalizedWebRootPath(rawWebRootPath)
 
         let config = ServerConnectionConfig(
             name: displayName,
@@ -857,7 +870,9 @@ public enum ServerBookmarkImporter {
             sshIdentityFile: (mapped.kind == .sftp || mapped.kind == .ssh) ? keyFile : nil,
             proxyJump: nil,
             useTailscaleSSH: false,
-            groupPath: itemGroupPath
+            groupPath: itemGroupPath,
+            webURL: webURL,
+            webRootPath: webRootPath
         )
         candidates.append(
             ImportedServerCandidate(
