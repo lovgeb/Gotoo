@@ -23104,6 +23104,326 @@
         }
       }
     },
+    "fileInfo.xattr.clearFolderOnly": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Clear Folder Only"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "仅清除文件夹"
+          }
+        }
+      }
+    },
+    "fileInfo.xattr.clearQuarantine": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Clear Quarantine"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "清除隔离属性"
+          }
+        }
+      }
+    },
+    "fileInfo.xattr.clearRecursively": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Clear Recursively"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "递归清除"
+          }
+        }
+      }
+    },
+    "fileInfo.xattr.confirmQuarantineDirMessage": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Removing com.apple.quarantine bypasses macOS Gatekeeper security checks. Only proceed if you trust this source. Clearing recursively skips symbolic links."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "移除 com.apple.quarantine 将绕过 macOS Gatekeeper 安全检查。仅在信任此来源时继续。递归清除会自动跳过符号链接。"
+          }
+        }
+      }
+    },
+    "fileInfo.xattr.confirmQuarantineMultiMessage": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Removing com.apple.quarantine bypasses macOS Gatekeeper security checks for these %d items. Only proceed if you trust the source."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "移除 com.apple.quarantine 将为这 %d 个项目绕过 macOS Gatekeeper 安全检查。仅在信任来源时继续。"
+          }
+        }
+      }
+    },
+    "fileInfo.xattr.confirmQuarantineSingleMessage": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Removing com.apple.quarantine bypasses macOS Gatekeeper security checks for this item. Only proceed if you trust the source."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "移除 com.apple.quarantine 将为此项目绕过 macOS Gatekeeper 安全检查。仅在信任来源时继续。"
+          }
+        }
+      }
+    },
+    "fileInfo.xattr.confirmQuarantineTitle": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Clear Gatekeeper Quarantine?"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "清除 Gatekeeper 隔离属性？"
+          }
+        }
+      }
+    },
+    "fileInfo.xattr.copyValue": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Copy Value"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "复制值"
+          }
+        }
+      }
+    },
+    "fileInfo.xattr.empty": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "No extended attributes"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "无扩展属性"
+          }
+        }
+      }
+    },
+    "fileInfo.xattr.multiSummary": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%d extended attributes across %d items"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%2$d 个项目共 %1$d 项扩展属性"
+          }
+        }
+      }
+    },
+    "fileInfo.xattr.multiSummaryEmpty": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "No extended attributes across %d items"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%d 个项目均无扩展属性"
+          }
+        }
+      }
+    },
+    "fileInfo.xattr.multiSummaryQuarantined": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%d extended attributes across %d items · %d quarantined"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%2$d 个项目共 %1$d 项扩展属性 · %3$d 项已隔离"
+          }
+        }
+      }
+    },
+    "fileInfo.xattr.removeAttribute": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Remove Attribute"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "移除属性"
+          }
+        }
+      }
+    },
+    "fileInfo.xattr.statusClearingQuarantine": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Clearing Gatekeeper quarantine…"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "正在清除 Gatekeeper 隔离属性…"
+          }
+        }
+      }
+    },
+    "fileInfo.xattr.statusCopied": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Copied value for %@"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "已复制 %@ 的值"
+          }
+        }
+      }
+    },
+    "fileInfo.xattr.statusRemoveFailed": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Failed to remove %@: %@"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "移除 %@ 失败：%@"
+          }
+        }
+      }
+    },
+    "fileInfo.xattr.statusRemoved": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Removed extended attribute %@"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "已移除扩展属性 %@"
+          }
+        }
+      }
+    },
+    "fileInfo.xattr.statusRemoving": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Removing %@…"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "正在移除 %@…"
+          }
+        }
+      }
+    },
+    "fileInfo.xattr.title": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Extended Attributes"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "扩展属性"
+          }
+        }
+      }
+    },
+    "fileInfo.xattr.titleWithCount": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Extended Attributes (%d)"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "扩展属性 (%d)"
+          }
+        }
+      }
+    },
     "fileOp.action.createExtractDir": {
       "localizations": {
         "en": {
@@ -60159,6 +60479,22 @@
         }
       }
     },
+    "preview.meta.openGetInfo": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Open Get Info"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "打开简介"
+          }
+        }
+      }
+    },
     "preview.meta.pdfAuthor": {
       "localizations": {
         "en": {
@@ -60219,6 +60555,22 @@
           "stringUnit": {
             "state": "translated",
             "value": "标题"
+          }
+        }
+      }
+    },
+    "preview.meta.quarantine": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Quarantine"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "隔离状态"
           }
         }
       }
@@ -60331,6 +60683,38 @@
           "stringUnit": {
             "state": "translated",
             "value": "下载来源"
+          }
+        }
+      }
+    },
+    "preview.meta.xattrInspectTooltip": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Inspect Extended Attributes in Get Info (⌘I)"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "在简介中检查扩展属性 (⌘I)"
+          }
+        }
+      }
+    },
+    "preview.meta.xattrs": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Xattrs"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "扩展属性"
           }
         }
       }
