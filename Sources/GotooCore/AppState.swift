@@ -5128,6 +5128,11 @@ public final class AppState {
         }
         rebuildSidebarNodes()
         emit(.tabs)
+        setStatus(
+            BookmarkImportOutcomeFormatter.summary(for: plan),
+            severity: BookmarkImportOutcomeFormatter.statusSeverity(for: plan),
+            category: .remoteServer
+        )
         return plan
     }
 

@@ -8656,13 +8656,23 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
             onOpenImportBookmarks()
         } else {
             let ctrl = BookmarkImportWindowController()
-            ctrl.onImportCompleted = { [weak self] _ in
-                self?.showPage(.locations, preserveScroll: true)
+            ctrl.onImportCompleted = { [weak self] plan in
+                self?.handleBookmarkImportCompleted(plan)
             }
             bookmarkImportController = ctrl
             ctrl.showWindow(nil)
             ctrl.window?.makeKeyAndOrderFront(nil)
         }
+    }
+
+    internal func handleBookmarkImportCompleted(_ plan: BookmarkImportPlanResult) {
+        showPage(.locations, preserveScroll: true)
+        announcementService.announce(
+            BookmarkImportOutcomeFormatter.summary(for: plan),
+            priority: .medium,
+            channel: .bookmarkImport,
+            element: window
+        )
     }
 
     @objc private func clearRecentLocationsClicked() {
