@@ -200,7 +200,7 @@ struct InlineNewFileFormatChipsTests {
         }
 
         browser.showMode(.list, pushEntries: false)
-        browser.listView.setEntries([entry])
+        browser.listView.setEntries([entry], sortKey: .name, ascending: true)
         browser.listView.selectURLs([fileURL])
         browser.layoutSubtreeIfNeeded()
 
@@ -282,7 +282,9 @@ struct InlineNewFileFormatChipsTests {
             fileNamePattern: "Snippet.swift",
             defaultContent: "import Foundation\n"
         )
-        state.settings.newFileTemplates = [template]
+        state.updateSettings { settings in
+            settings.newFileTemplates = [template]
+        }
 
         let controller = MainWindowController(state: state)
         controller.previewPanel.disableLiveQuickLookView = true
