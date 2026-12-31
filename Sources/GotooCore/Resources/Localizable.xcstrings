@@ -12220,6 +12220,22 @@
         }
       }
     },
+    "contextMenu.alwaysOpenExtensionInEditorWith": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Always Open \".%@\" in Editor With"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "始终在编辑器中用此应用打开“.%@”"
+          }
+        }
+      }
+    },
     "contextMenu.archive": {
       "localizations": {
         "en": {
@@ -17294,6 +17310,86 @@
           "stringUnit": {
             "state": "translated",
             "value": "目标窗格：%@"
+          }
+        }
+      }
+    },
+    "editor.chooseDefaultAppForExtensionTitle": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Choose Default Editor for \".%@\" Files"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "为“.%@”文件选择默认编辑器"
+          }
+        }
+      }
+    },
+    "editor.openedItems": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Opened %d item(s) in editor"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "已在编辑器中打开 %d 项"
+          }
+        }
+      }
+    },
+    "editor.pinnedAppForExtension": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Always opening \".%@\" files in %@"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "已将“.%@”文件的默认编辑器设为 %@"
+          }
+        }
+      }
+    },
+    "editor.ruleAppMissing": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Configured editor \"%@\" was not found"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "未找到已配置的编辑器“%@”"
+          }
+        }
+      }
+    },
+    "editor.ruleAppMissingFallback": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Configured editor \"%@\" was not found; opened with %@ instead"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "未找到已配置的编辑器“%@”，已改用 %@ 打开"
           }
         }
       }
@@ -43903,6 +43999,22 @@
         }
       }
     },
+    "prefs.accessibility.newEditorRuleExtensions": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "New per-extension editor rule extensions"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "新增按扩展名编辑器规则的扩展名列表"
+          }
+        }
+      }
+    },
     "prefs.accessibility.newQuickLaunchKind": {
       "localizations": {
         "en": {
@@ -48367,6 +48479,246 @@
           "stringUnit": {
             "state": "translated",
             "value": "「在编辑器中打开」默认应用"
+          }
+        }
+      }
+    },
+    "prefs.general.editorRules.addBtn": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Choose App & Add…"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "选择应用并添加…"
+          }
+        }
+      }
+    },
+    "prefs.general.editorRules.addModalTitle": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Add Per-Extension Editor Rule"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "添加按扩展名编辑器规则"
+          }
+        }
+      }
+    },
+    "prefs.general.editorRules.chooseAppTitle": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Choose Editor App for Rule"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "为规则选择编辑器应用"
+          }
+        }
+      }
+    },
+    "prefs.general.editorRules.editModalTitle": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Edit Per-Extension Editor Rule"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "编辑按扩展名编辑器规则"
+          }
+        }
+      }
+    },
+    "prefs.general.editorRules.editTooltip": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Edit editor rule"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "编辑编辑器规则"
+          }
+        }
+      }
+    },
+    "prefs.general.editorRules.fieldApp": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Application"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "应用程序"
+          }
+        }
+      }
+    },
+    "prefs.general.editorRules.fieldExtensions": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Extensions"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "扩展名"
+          }
+        }
+      }
+    },
+    "prefs.general.editorRules.invalidExtSub": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Please specify one or more file extensions such as md, swift, or sql."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "请输入一个或多个文件扩展名，例如 md、swift 或 sql。"
+          }
+        }
+      }
+    },
+    "prefs.general.editorRules.invalidExtTitle": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Enter at Least One Extension"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "请至少输入一个扩展名"
+          }
+        }
+      }
+    },
+    "prefs.general.editorRules.missingAppSub": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%@ (App not found — will fall back to default editor)"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%@（未找到应用，将回退到默认编辑器）"
+          }
+        }
+      }
+    },
+    "prefs.general.editorRules.modalSub": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Separate multiple file extensions with commas (leading dots are optional)."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "多个扩展名请用逗号分隔（开头的点号可省略）。"
+          }
+        }
+      }
+    },
+    "prefs.general.editorRules.noExtensions": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "(No extensions)"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "（无扩展名）"
+          }
+        }
+      }
+    },
+    "prefs.general.editorRules.placeholder": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Extensions, e.g. md, markdown, sql"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "扩展名，如 md, markdown, sql"
+          }
+        }
+      }
+    },
+    "prefs.general.editorRules.subtitle": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Map file extensions (e.g. md, swift, sql) to specific apps for \"Open in Editor\". Unmatched files use the default editor above."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "为指定文件扩展名（如 md、swift、sql）分配「在编辑器中打开」使用的应用；未匹配的文件将使用上方默认编辑器。"
+          }
+        }
+      }
+    },
+    "prefs.general.editorRules.title": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Per-Extension Editor Rules"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "按扩展名指定编辑器"
           }
         }
       }
@@ -62585,6 +62937,22 @@
           "stringUnit": {
             "state": "translated",
             "value": "自定义内置终端 Shell"
+          }
+        }
+      }
+    },
+    "settings.import.stripped.fileTypeEditorRules": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Per-extension editor rules (%d)"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "按扩展名编辑器规则 (%d)"
           }
         }
       }

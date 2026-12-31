@@ -459,6 +459,82 @@ public struct HomeCustomizationSettings: Codable, Equatable, Sendable {
     public static let defaults = HomeCustomizationSettings()
 }
 
+/// Per-extension external editor mapping rule.
+public struct FileTypeEditorRule: Codable, Equatable, Identifiable, Sendable {
+    public var id: UUID
+    public var extensions: [String]
+    public var applicationPath: String
+    public var isEnabled: Bool
+
+    public static func normalizeExtension(_ raw: String) -> String {
+        var token = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        while token.hasPrefix(".") {
+            token.removeFirst()
+            token = token.trimmingCharacters(in: .whitespacesAndNewlines)
+        }
+        return token.lowercased()
+    }
+
+    public static func normalizeExtensions(_ raw: [String]) -> [String] {
+        var seen: Set<String> = []
+        var normalized: [String] = []
+        normalized.reserveCapacity(raw.count)
+        for token in raw {
+            let clean = normalizeExtension(token)
+            if !clean.isEmpty, seen.insert(clean).inserted {
+                normalized.append(clean)
+            }
+        }
+        return normalized
+    }
+
+    public static func parseExtensions(_ raw: String) -> [String] {
+        let separators = CharacterSet(charactersIn: ",; \t\n\r")
+        let tokens = raw.components(separatedBy: separators)
+        return normalizeExtensions(tokens)
+    }
+
+    public init(
+        id: UUID = UUID(),
+        extensions: [String],
+        applicationPath: String,
+        isEnabled: Bool = true
+    ) {
+        self.id = id
+        self.extensions = Self.normalizeExtensions(extensions)
+        self.applicationPath = applicationPath.trimmingCharacters(in: .whitespacesAndNewlines)
+        self.isEnabled = isEnabled
+    }
+
+    private enum CodingKeys: String, CodingKey {
+        case id
+        case extensions
+        case applicationPath
+        case isEnabled
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        id = try c.decodeIfPresent(UUID.self, forKey: .id) ?? UUID()
+        let rawExtensions = try c.decodeIfPresent([String].self, forKey: .extensions) ?? []
+        extensions = Self.normalizeExtensions(rawExtensions)
+        applicationPath = (try c.decodeIfPresent(String.self, forKey: .applicationPath) ?? "")
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        isEnabled = try c.decodeIfPresent(Bool.self, forKey: .isEnabled) ?? true
+    }
+
+    public func matches(fileExtension: String) -> Bool {
+        guard isEnabled else { return false }
+        let normalized = Self.normalizeExtension(fileExtension)
+        guard !normalized.isEmpty else { return false }
+        return Self.normalizeExtensions(extensions).contains(normalized)
+    }
+
+    public var displayExtensions: String {
+        Self.normalizeExtensions(extensions).map { ".\($0)" }.joined(separator: ", ")
+    }
+}
+
 /// 用户配置持久化（JSON 原子写入 ~/Library/Application Support/Gotoo/settings.json）。
 /// 远程服务器密码仅存系统 Keychain，不写入本文件。
 public struct UserSettings: Codable, Sendable {
@@ -611,6 +687,7 @@ public struct UserSettings: Codable, Sendable {
 
     public var newFileTemplates: [NewFileTemplate] = NewFileTemplate.builtInDefaults
     public var customEditorApp: String = ""
+    public var fileTypeEditorRules: [FileTypeEditorRule] = []
     public var diffToolPreset: String = ""
     public var customDiffToolCommand: String = ""
     public var quickLaunchItems: [QuickLaunchItem] = []
@@ -684,7 +761,7 @@ public struct UserSettings: Codable, Sendable {
         case showCloudLocations, showVolumesSection, showRemoteLocations
         case hiddenSidebarItemIDs, showHiddenSidebarItems
         case visibleListColumns, listColumnOrder, autoCloseListColumns, autoFitNameColumnOnOpen, calculateAllFolderSizes, automaticFolderSymbolsEnabled
-        case newFileTemplates, customEditorApp, diffToolPreset, customDiffToolCommand, quickLaunchItems
+        case newFileTemplates, customEditorApp, fileTypeEditorRules, diffToolPreset, customDiffToolCommand, quickLaunchItems
         case fileColoringEnabled, fileColoringIgnoreSelected, fileColorRules
         case transferSkipRulesEnabled, transferSkipRules
         case autoInstallAppPackages, autoEjectAfterAppInstall
@@ -876,6 +953,7 @@ public struct UserSettings: Codable, Sendable {
 
         newFileTemplates = try c.decodeIfPresent([NewFileTemplate].self, forKey: .newFileTemplates) ?? NewFileTemplate.builtInDefaults
         customEditorApp = try c.decodeIfPresent(String.self, forKey: .customEditorApp) ?? ""
+        fileTypeEditorRules = try c.decodeIfPresent([FileTypeEditorRule].self, forKey: .fileTypeEditorRules) ?? []
         diffToolPreset = (try c.decodeIfPresent(String.self, forKey: .diffToolPreset) ?? "")
             .trimmingCharacters(in: .whitespacesAndNewlines)
         customDiffToolCommand = (try c.decodeIfPresent(String.self, forKey: .customDiffToolCommand) ?? "")
@@ -925,6 +1003,55 @@ public struct UserSettings: Codable, Sendable {
     }
 
     public static let maxRecentLocationsCount: Int = 50
+
+    /// Creates or updates a per-extension editor rule for a single normalized extension.
+    /// Removes the extension from any other rules so the newly pinned app takes precedence cleanly.
+    @discardableResult
+    public mutating func upsertFileTypeEditorRule(
+        forExtension rawExtension: String,
+        applicationPath rawPath: String
+    ) -> FileTypeEditorRule? {
+        let normalizedExt = FileTypeEditorRule.normalizeExtension(rawExtension)
+        let trimmedPath = rawPath.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !normalizedExt.isEmpty, !trimmedPath.isEmpty else { return nil }
+
+        var updatedRuleID: UUID?
+        var rebuilt: [FileTypeEditorRule] = []
+        rebuilt.reserveCapacity(fileTypeEditorRules.count + 1)
+
+        for var rule in fileTypeEditorRules {
+            let normalizedList = FileTypeEditorRule.normalizeExtensions(rule.extensions)
+            if normalizedList == [normalizedExt] {
+                if updatedRuleID == nil {
+                    rule.extensions = [normalizedExt]
+                    rule.applicationPath = trimmedPath
+                    rule.isEnabled = true
+                    updatedRuleID = rule.id
+                    rebuilt.append(rule)
+                }
+                continue
+            }
+            let remaining = normalizedList.filter { $0 != normalizedExt }
+            if !remaining.isEmpty {
+                rule.extensions = remaining
+                rebuilt.append(rule)
+            }
+        }
+
+        if let updatedRuleID, let matched = rebuilt.first(where: { $0.id == updatedRuleID }) {
+            fileTypeEditorRules = rebuilt
+            return matched
+        }
+
+        let created = FileTypeEditorRule(
+            extensions: [normalizedExt],
+            applicationPath: trimmedPath,
+            isEnabled: true
+        )
+        rebuilt.append(created)
+        fileTypeEditorRules = rebuilt
+        return created
+    }
 
     public mutating func recordRecent(path: String, maxCount: Int = UserSettings.maxRecentLocationsCount) {
         let trimmed = path.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -1606,6 +1733,7 @@ public enum SettingsStore {
         }
         sanitized.quickLaunchItems = []
         sanitized.customEditorApp = ""
+        sanitized.fileTypeEditorRules = []
         let trimmedDiffPreset = sanitized.diffToolPreset.trimmingCharacters(in: .whitespacesAndNewlines)
         sanitized.diffToolPreset = Self.isBuiltInSafeDiffToolPreset(trimmedDiffPreset) ? trimmedDiffPreset : ""
         sanitized.customDiffToolCommand = ""
@@ -1668,6 +1796,17 @@ public enum SettingsStore {
         }
         if !settings.customEditorApp.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
             stripped.append("自定义外部编辑器")
+        }
+        if !settings.fileTypeEditorRules.isEmpty {
+            stripped.append(
+                String(
+                    format: GotooL10n.text(
+                        "settings.import.stripped.fileTypeEditorRules",
+                        defaultValue: "Per-extension editor rules (%d)"
+                    ),
+                    settings.fileTypeEditorRules.count
+                )
+            )
         }
         let diffPreset = settings.diffToolPreset.trimmingCharacters(in: .whitespacesAndNewlines)
         if !diffPreset.isEmpty && !Self.isBuiltInSafeDiffToolPreset(diffPreset) {

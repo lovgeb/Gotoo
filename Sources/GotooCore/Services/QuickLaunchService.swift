@@ -1,6 +1,185 @@
 import AppKit
 import Foundation
 
+/// Result of resolving which external editor app should open a file.
+public struct ExternalEditorResolution: Equatable, Sendable {
+    public enum Source: Equatable, Sendable {
+        case fileTypeRule(ruleID: UUID, matchedExtension: String)
+        case customDefault
+        case detectedDefault
+    }
+
+    public let applicationURL: URL?
+    public let source: Source
+    public let missingRuleAppPaths: [String]
+
+    public init(
+        applicationURL: URL?,
+        source: Source,
+        missingRuleAppPaths: [String] = []
+    ) {
+        self.applicationURL = applicationURL
+        self.source = source
+        self.missingRuleAppPaths = missingRuleAppPaths
+    }
+}
+
+/// Resolves per-extension editor rules with fallback to `customEditorApp` and `QuickLaunchService.defaultEditorPath()`.
+public enum ExternalEditorResolver {
+    public struct LaunchBatch: Equatable, Sendable {
+        public let applicationURL: URL
+        public let fileURLs: [URL]
+
+        public init(applicationURL: URL, fileURLs: [URL]) {
+            self.applicationURL = applicationURL
+            self.fileURLs = fileURLs
+        }
+    }
+
+    public static func normalizedExtension(for fileURL: URL) -> String {
+        guard !fileURL.hasDirectoryPath else { return "" }
+        return FileTypeEditorRule.normalizeExtension(fileURL.pathExtension)
+    }
+
+    public static func normalizedExtension(forFileName fileName: String) -> String {
+        FileTypeEditorRule.normalizeExtension((fileName as NSString).pathExtension)
+    }
+
+    public static func resolve(
+        forExtension rawExtension: String,
+        rules: [FileTypeEditorRule],
+        customEditorApp: String,
+        defaultEditorPathProvider: () -> String = QuickLaunchService.defaultEditorPath,
+        fileExists: (String) -> Bool = { FileManager.default.fileExists(atPath: $0) }
+    ) -> ExternalEditorResolution {
+        let ext = FileTypeEditorRule.normalizeExtension(rawExtension)
+        var missingRulePaths: [String] = []
+
+        if !ext.isEmpty {
+            for rule in rules where rule.isEnabled {
+                let normalizedRuleExts = FileTypeEditorRule.normalizeExtensions(rule.extensions)
+                guard normalizedRuleExts.contains(ext) else { continue }
+                let trimmedPath = rule.applicationPath.trimmingCharacters(in: .whitespacesAndNewlines)
+                guard !trimmedPath.isEmpty else { continue }
+                let expandedPath = (trimmedPath as NSString).expandingTildeInPath
+                if fileExists(expandedPath) {
+                    return ExternalEditorResolution(
+                        applicationURL: URL(fileURLWithPath: expandedPath),
+                        source: .fileTypeRule(ruleID: rule.id, matchedExtension: ext),
+                        missingRuleAppPaths: missingRulePaths
+                    )
+                }
+                if !missingRulePaths.contains(trimmedPath) {
+                    missingRulePaths.append(trimmedPath)
+                }
+            }
+        }
+
+        let trimmedCustom = customEditorApp.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !trimmedCustom.isEmpty {
+            let expandedCustom = (trimmedCustom as NSString).expandingTildeInPath
+            if fileExists(expandedCustom) {
+                return ExternalEditorResolution(
+                    applicationURL: URL(fileURLWithPath: expandedCustom),
+                    source: .customDefault,
+                    missingRuleAppPaths: missingRulePaths
+                )
+            }
+        }
+
+        let fallbackPath = defaultEditorPathProvider()
+        let expandedFallback = (fallbackPath.trimmingCharacters(in: .whitespacesAndNewlines) as NSString).expandingTildeInPath
+        let fallbackURL =
+            (!expandedFallback.isEmpty && fileExists(expandedFallback))
+            ? URL(fileURLWithPath: expandedFallback)
+            : nil
+        return ExternalEditorResolution(
+            applicationURL: fallbackURL,
+            source: .detectedDefault,
+            missingRuleAppPaths: missingRulePaths
+        )
+    }
+
+    public static func resolve(
+        for fileURL: URL,
+        rules: [FileTypeEditorRule],
+        customEditorApp: String,
+        defaultEditorPathProvider: () -> String = QuickLaunchService.defaultEditorPath,
+        fileExists: (String) -> Bool = { FileManager.default.fileExists(atPath: $0) }
+    ) -> ExternalEditorResolution {
+        resolve(
+            forExtension: normalizedExtension(for: fileURL),
+            rules: rules,
+            customEditorApp: customEditorApp,
+            defaultEditorPathProvider: defaultEditorPathProvider,
+            fileExists: fileExists
+        )
+    }
+
+    public static func resolve(
+        for entry: FileEntry,
+        rules: [FileTypeEditorRule],
+        customEditorApp: String,
+        defaultEditorPathProvider: () -> String = QuickLaunchService.defaultEditorPath,
+        fileExists: (String) -> Bool = { FileManager.default.fileExists(atPath: $0) }
+    ) -> ExternalEditorResolution {
+        let rawExt: String
+        if entry.isEffectiveFolder {
+            rawExt = ""
+        } else if !entry.fileExtension.isEmpty {
+            rawExt = entry.fileExtension
+        } else {
+            rawExt = (entry.name as NSString).pathExtension
+        }
+        return resolve(
+            forExtension: rawExt,
+            rules: rules,
+            customEditorApp: customEditorApp,
+            defaultEditorPathProvider: defaultEditorPathProvider,
+            fileExists: fileExists
+        )
+    }
+
+    /// Groups file URLs by resolved editor application URL while preserving first-seen app order and file order.
+    public static func groupFilesByEditor(
+        urls: [URL],
+        rules: [FileTypeEditorRule],
+        customEditorApp: String,
+        defaultEditorPathProvider: () -> String = QuickLaunchService.defaultEditorPath,
+        fileExists: (String) -> Bool = { FileManager.default.fileExists(atPath: $0) }
+    ) -> (batches: [LaunchBatch], missingRuleAppPaths: [String]) {
+        var batches: [LaunchBatch] = []
+        var indexByAppPath: [String: Int] = [:]
+        var missingPaths: [String] = []
+        var seenMissing: Set<String> = []
+
+        for fileURL in urls {
+            let resolution = resolve(
+                for: fileURL,
+                rules: rules,
+                customEditorApp: customEditorApp,
+                defaultEditorPathProvider: defaultEditorPathProvider,
+                fileExists: fileExists
+            )
+            for missing in resolution.missingRuleAppPaths where seenMissing.insert(missing).inserted {
+                missingPaths.append(missing)
+            }
+            guard let appURL = resolution.applicationURL else { continue }
+            let key = appURL.standardizedFileURL.path
+            if let idx = indexByAppPath[key] {
+                batches[idx] = LaunchBatch(
+                    applicationURL: batches[idx].applicationURL,
+                    fileURLs: batches[idx].fileURLs + [fileURL]
+                )
+            } else {
+                indexByAppPath[key] = batches.count
+                batches.append(LaunchBatch(applicationURL: appURL, fileURLs: [fileURL]))
+            }
+        }
+        return (batches, missingPaths)
+    }
+}
+
 /// 编辑器探测与「快捷启动」引擎（应用启动 + 命令行脚本 + 上下文变量替换）。
 public enum QuickLaunchService {
 
@@ -126,6 +305,28 @@ public enum QuickLaunchService {
         let cfg = NSWorkspace.OpenConfiguration()
         NSWorkspace.shared.open(urls, withApplicationAt: appURL, configuration: cfg)
         return true
+    }
+
+    /// Resolves per-extension editor rules for each URL, groups URLs by resolved app, and launches each app batch.
+    @discardableResult
+    public static func openInEditors(
+        urls: [URL],
+        rules: [FileTypeEditorRule],
+        customEditorApp: String
+    ) -> (launchedCount: Int, missingRuleAppPaths: [String]) {
+        guard !urls.isEmpty else { return (0, []) }
+        let grouped = ExternalEditorResolver.groupFilesByEditor(
+            urls: urls,
+            rules: rules,
+            customEditorApp: customEditorApp
+        )
+        var launchedCount = 0
+        for batch in grouped.batches where !batch.fileURLs.isEmpty {
+            let cfg = NSWorkspace.OpenConfiguration()
+            NSWorkspace.shared.open(batch.fileURLs, withApplicationAt: batch.applicationURL, configuration: cfg)
+            launchedCount += batch.fileURLs.count
+        }
+        return (launchedCount, grouped.missingRuleAppPaths)
     }
 
     public static func launch(
